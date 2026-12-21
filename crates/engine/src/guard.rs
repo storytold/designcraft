@@ -260,6 +260,7 @@ impl Session {
                     st.interaction = None;
                     st.bump_revision();
                 }
+                self.release_cache();
                 if let Some(dir) = self.recovery_dir.clone() {
                     if let Err(e) = crate::recovery::save(self, &dir) {
                         log::error!("crash recovery save after `{id}` failed: {e}");

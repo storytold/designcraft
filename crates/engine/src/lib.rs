@@ -1006,13 +1006,7 @@ impl Session {
                 self.refresh_pasteboards_of(a);
             }
             self.sync_tool_doc();
-            if self.docs.is_empty() {
-                // Retire this document generation's cache. In-flight render jobs may still
-                // own it, but must not repopulate the idle session's cache after closing.
-                self.cache = Arc::new(Cache::new());
-            } else {
-                self.release_cache();
-            }
+            self.release_cache();
         }
     }
 
@@ -1024,11 +1018,16 @@ impl Session {
     /// snapshot of the document it draws. If it composes after the release it can add entries
     /// (one per key, and one `previous` per story id) for that snapshot's stories, which keep the
     /// snapshot's story, styles and items alive. They go at the next release that finds the
-    /// snapshot unreachable from an open document (any close, revert or New Document preview
-    /// end), when the key's next composition replaces them, or when the last document closes and
-    /// the session gets a new cache. Nothing releases them in between: Save As and edits don't
-    /// call this, as they leave the stories of the live states in place.
-    pub(crate) fn release_cache(&self) {
+    /// snapshot unreachable (close, revert, preview replacement or end, keeping a preview
+    /// after clearing its history, or panic rollback), when the key's next composition replaces
+    /// them, or when the session becomes empty. Save As and ordinary edits keep the live stories.
+    pub(crate) fn release_cache(&mut self) {
+        if self.docs.is_empty() {
+            // In-flight render jobs may still own the old cache. Don't let them repopulate
+            // the idle session after the last document goes away.
+            self.cache = Arc::new(Cache::new());
+            return;
+        }
         let mut seen = std::collections::HashSet::new();
         let mut live: Vec<&Document> = Vec::new();
         for d in &self.docs {

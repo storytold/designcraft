@@ -188,3 +188,120 @@ fn closing_frees_exactly_what_the_closed_document_alone_held() {
     s.close_document(0);
     assert_eq!(s.cache.approx_bytes(), 0);
 }
+
+fn compose_preview_text(s: &mut Session) -> (Arc<Document>, StoryId) {
+    s.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text", "text": "preview"})).unwrap();
+    let doc = s.doc().unwrap().doc.clone();
+    let sid = *doc.stories.iter().next().unwrap().0;
+    s.cache.get(&doc, sid, None);
+    (doc, sid)
+}
+
+fn undo_preview_text(s: &mut Session) -> (Arc<Document>, StoryId) {
+    let (doc, sid) = compose_preview_text(s);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    assert!(s.cache.composed_for(&doc, sid).is_some(), "redo still owns the composed story");
+    (doc, sid)
+}
+
+#[test]
+fn replacing_the_only_preview_releases_its_redo() {
+    let mut s = Session::new();
+    let uid = s.preview_new_document(&json!({"pages": 1})).unwrap();
+    undo_preview_text(&mut s);
+    assert_ne!(s.preview_new_document(&json!({"pages": 2})).unwrap(), uid);
+    assert_eq!(s.docs.len(), 1);
+    assert_eq!((s.cache.len(), s.cache.approx_bytes()), (0, 0));
+}
+
+#[test]
+fn replacing_a_preview_keeps_an_edited_tab() {
+    replace_with_survivor(None);
+}
+
+#[test]
+fn replacing_a_preview_keeps_a_saved_tab() {
+    let path = std::env::temp_dir().join(format!("dc-cache-preview-{}.designcraft", std::process::id()));
+    replace_with_survivor(Some(&path));
+    let _ = std::fs::remove_file(path);
+}
+
+fn replace_with_survivor(path: Option<&std::path::Path>) {
+    let mut s = Session::new();
+    let first = s.preview_new_document(&json!({})).unwrap();
+    let (_, sid) = compose_preview_text(&mut s);
+    if let Some(path) = path {
+        s.execute("file.saveAs", &json!({"path": path})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty());
+    } else {
+        assert!(s.doc().unwrap().is_dirty());
+    }
+    let live = s.doc().unwrap().doc.clone();
+    let composed = s.cache.get(&live, sid, None);
+    let preview = s.preview_new_document(&json!({"pages": 1})).unwrap();
+    assert_eq!(s.docs.len(), 2);
+    let (discarded, story) = undo_preview_text(&mut s);
+    assert!(s.preview_new_document(&json!({"width": 0})).is_err());
+    assert!(s.cache.composed_for(&discarded, story).is_some());
+    assert_ne!(s.preview_new_document(&json!({"pages": 2})).unwrap(), preview);
+    assert_eq!((s.docs.len(), s.docs[0].uid), (2, first));
+    assert!(Arc::ptr_eq(&composed, &s.cache.composed_for(&s.docs[0].doc, sid).unwrap()));
+    assert!(s.cache.composed_for(&discarded, story).is_none());
+}
+
+#[test]
+fn keeping_a_clean_preview_releases_the_redo_it_discards() {
+    let mut s = Session::new();
+    let uid = s.preview_new_document(&json!({})).unwrap();
+    let (discarded, sid) = undo_preview_text(&mut s);
+    assert_eq!(s.keep_new_document_preview(), Some(0));
+    assert_eq!(s.doc().unwrap().uid, uid);
+    assert!(s.cache.composed_for(&discarded, sid).is_none());
+}
+
+#[test]
+fn ending_the_only_preview_isolates_late_render_jobs() {
+    let mut s = Session::new();
+    let uid = s.preview_new_document(&json!({})).unwrap();
+    let (doc, sid) = undo_preview_text(&mut s);
+    let render = s.cache.clone();
+    assert_eq!(s.end_new_document_preview(), Some(uid));
+    render.get(&doc, sid, None);
+    assert!(s.cache.is_empty());
+}
+
+fn roll_back_added_document(s: &mut Session) {
+    let (doc, sid) = document(1, 2);
+    let mut composed = false;
+    let result = s.guarded("test.addThenPanic", |s| {
+        s.add_document(DocState::new(doc, None));
+        s.cache.get(&s.doc().unwrap().doc, sid, None);
+        composed = true;
+        panic!("after composing the added document");
+    });
+    assert!(composed && result.is_err());
+}
+
+#[test]
+fn rollback_releases_only_the_added_documents_composition() {
+    let mut s = Session::new();
+    let sid = open_composed(&mut s, 1)[0];
+    let doc = s.doc().unwrap().doc.clone();
+    let composed = s.cache.get(&doc, sid, None);
+    let before = (s.cache.len(), s.cache.approx_bytes());
+    roll_back_added_document(&mut s);
+    assert_eq!(s.docs.len(), 1);
+    assert!(Arc::ptr_eq(&composed, &s.cache.composed_for(&s.doc().unwrap().doc, sid).unwrap()));
+    assert_eq!((s.cache.len(), s.cache.approx_bytes()), before);
+}
+
+#[test]
+fn rollback_to_an_empty_session_retires_the_cache() {
+    let mut s = Session::new();
+    let render = s.cache.clone();
+    roll_back_added_document(&mut s);
+    assert!(s.docs.is_empty());
+    assert_eq!((s.cache.len(), s.cache.approx_bytes()), (0, 0));
+    assert!(!Arc::ptr_eq(&render, &s.cache));
+}
