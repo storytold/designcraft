@@ -268,7 +268,7 @@ pub fn menu_command_def(lang: &str) -> craft_keymap::CommandDef {
 }
 
 /// Runs [`MENU_COMMAND`]: the row of the Paragraph panel menu whose English label is `params.row`, as the selection
-/// has it now. A row that is disabled, or one the menu does not have, is refused.
+/// has it now. A row that is disabled, or one the menu does not have, is refused; a row the app does not do yet says so.
 pub fn run_menu_row(app: &mut DesignApp, params: &Value) -> Result<Value, String> {
     let Some(label) = params.get("row").and_then(Value::as_str) else {
         return Err("`row` must name a row of the Paragraph panel menu".into());
@@ -277,6 +277,9 @@ pub fn run_menu_row(app: &mut DesignApp, params: &Value) -> Result<Value, String
     let Some(row) = groups.into_iter().flatten().find(|r| r.label == label) else {
         return Err(format!("the Paragraph panel menu has no row {label:?} now"));
     };
+    if row.action == ParagraphAction::Nothing && !row.enabled {
+        return Err(format!("{label} is not supported yet"));
+    }
     if !row.enabled {
         return Err(format!("{label} is not available for the selection"));
     }

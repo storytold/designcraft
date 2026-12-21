@@ -1977,6 +1977,7 @@ fn paragraph_panel_menu_is_on_its_tab_strip() {
     let in_window = |h: &Harness<'static, Shipping>, role: Role, name: &str| {
         h.query_all_by_role_and_label(role, name).map(|node| node.rect()).find(|r| window.contains(r.center()))
     };
+    assert!(in_window(&h, Role::Button, "Align left").is_some(), "the panel's content is drawn: {:?}", named_nodes(&h, "Align left"));
     assert!(in_window(&h, Role::Button, "Paragraph").is_none(), "no menu button in the panel: {:?}", named_nodes(&h, "Paragraph"));
     let click = |h: &mut Harness<'static, Shipping>, at: Pos2| {
         h.event(Event::PointerMoved(at));
