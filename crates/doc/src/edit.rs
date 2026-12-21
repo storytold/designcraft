@@ -960,8 +960,12 @@ impl Document {
     }
 
     /// [`Document::move_text_ranges`] for a [`crate::Story::move_text_reporting`] of `from`:
-    /// also shifts the ranges past the paragraph returns the move's delete inserted.
+    /// also shifts the ranges past the paragraph returns the move's delete inserted. A move that
+    /// changed nothing (its range is `from`) leaves the ranges as they are.
     pub fn moved_text_ranges(&mut self, story: StoryId, from: std::ops::Range<usize>, moved: &crate::TextMove) {
+        if moved.range == from {
+            return;
+        }
         self.move_text_ranges(story, from.clone(), moved.to);
         let len = from.len();
         // Highest first, so each offset is still where the return went in.
