@@ -232,8 +232,9 @@ fn resolved(s: &Session, kind: &str, name: &str) -> Value {
 }
 
 /// Deleting a parent with Preserve Formatting keeps the look of every style below it and of the text on them: a
-/// chain "Grp/P" → "C" → "G" with a different setting at each level, for each kind with Based On (object styles have
-/// none a command can set) and both delete commands. The cells and tables on such styles: `table_styles.rs`.
+/// chain "Grp/P" → "C" → "G" with a different setting at each level, for each kind whose Based On gives a style its
+/// look (an object style's, which IDML import, Load Styles and duplicate carry, doesn't: an object style applies only
+/// its own settings) and both delete commands. The cells and tables on such styles: `table_styles.rs`.
 #[test]
 fn preserve_formatting_keeps_child_styles_look_when_their_parent_is_deleted() {
     let levels: [(&str, [Value; 3]); 4] = [
