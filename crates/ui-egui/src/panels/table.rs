@@ -53,19 +53,11 @@ fn table_committed_choice(app: &DesignApp, ui: &mut egui::Ui, info: &Value, cont
         .filter(|value| choices.iter().any(|(actual, _)| actual == value))
 }
 
-#[derive(craft_ui::contract::MemoProps)]
-struct TableStylePlus;
-impl craft_ui_widgets::primitives::Glyph for TableStylePlus {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        crate::icons::paint(painter, rect, "plus", color);
-    }
-}
-
 fn table_new_style(app: &DesignApp, ui: &mut egui::Ui, info: &Value, kind: &str, choices: &[(String, String)], current: &str, label: &str) -> bool {
     use craft_ui_widgets::contract::{Props as _, Show as _};
     let (id, valid) = table_control_identity(app, ui, info, &format!("new-{kind}"), choices, current);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-    craft_ui_widgets::buttons::IconButton::new(craft_ui_widgets::primitives::IconSpec::glyph(&TableStylePlus))
+    craft_ui_widgets::buttons::IconButton::new(craft_ui_widgets::primitives::IconSpec::svg(crate::icons::id("plus")))
         .id(id)
         .label(label.to_owned())
         .tooltip(label.to_owned())
@@ -73,6 +65,62 @@ fn table_new_style(app: &DesignApp, ui: &mut egui::Ui, info: &Value, kind: &str,
         .size(craft_theme::ControlSize::Sm)
         .show_at(ui, rect)
         .clicked()
+}
+/// What the style menu next to the New Style button asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StyleAction {
+    Edit,
+    Duplicate,
+    Delete,
+}
+
+/// The menu of the current style: its options dialog, a copy of it, and deleting it (with what its users take). The
+/// built-in style has neither options nor a delete. Like the New Style button it belongs to the table it was shown for.
+fn table_style_menu(
+    app: &DesignApp,
+    ui: &mut egui::Ui,
+    info: &Value,
+    kind: &str,
+    choices: &[(String, String)],
+    current: &str,
+    label: &str,
+) -> Option<StyleAction> {
+    use craft_ui_widgets::buttons::IconButton;
+    use craft_ui_widgets::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+    use craft_ui_widgets::display::Divider;
+    use craft_ui_widgets::menu::{Menu, MenuItem};
+    use craft_ui_widgets::primitives::IconSpec;
+
+    let (id, valid) = table_control_identity(app, ui, info, &format!("menu-{kind}"), choices, current);
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+    let built_in = current == if kind == "cell" { designcraft_doc::NO_CELL_STYLE } else { designcraft_doc::BASIC_TABLE };
+    let name = crate::i18n::style_name(&lang, current).to_owned();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+    let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
+        .id(id)
+        .label(label.to_owned())
+        .tooltip(label.to_owned())
+        .enabled(valid)
+        .size(craft_theme::ControlSize::Sm)
+        .popup(PopupKind::Menu)
+        .show_at(ui, rect);
+    let mut chosen = None;
+    let _ = Menu::new(label.to_owned()).id_salt(("table_style_menu", kind, current)).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+        let item =
+            |ui: &mut egui::Ui, salt: &str, text: String, enabled: bool| MenuItem::new(text).id_salt(salt.to_owned()).enabled(enabled).show(ui).ran;
+        if item(ui, "edit", tr("Edit \"{name}\"…").replace("{name}", &name), !built_in) {
+            chosen = Some(StyleAction::Edit);
+        }
+        if item(ui, "duplicate", tr("Duplicate \"{name}\"").replace("{name}", &name), true) {
+            chosen = Some(StyleAction::Duplicate);
+        }
+        Divider::horizontal().show(ui);
+        if item(ui, "delete", tr("Delete \"{name}\"…").replace("{name}", &name), !built_in) {
+            chosen = Some(StyleAction::Delete);
+        }
+    });
+    chosen
 }
 // TABLE_STYLE_CONTROLS_END
 
@@ -85,7 +133,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// the table's identity (document uid and epoch, story and table), so a press held
 /// over one table's control never acts on another's.
 mod framework {
-    use super::{TableChoice, table_committed_choice, table_new_style};
+    use super::{StyleAction, TableChoice, table_committed_choice, table_new_style, table_style_menu};
     use crate::DesignApp;
     use craft_behavior::EditEvent;
     use craft_ui_widgets::buttons::Button;
@@ -173,9 +221,16 @@ mod framework {
         let (r0, c0) = (range["r0"].as_u64().unwrap_or(0) as usize, range["c0"].as_u64().unwrap_or(0) as usize);
         let sid = info["story"].clone();
         let tid = info["table"].clone();
-        let cell = info["cells"].as_array().and_then(|cs| cs.iter().find(|c| c["row"] == r0 && c["col"] == c0)).cloned().unwrap_or(Value::Null);
+        // The cell at the caret may be covered by a merged cell, which `cells` lists by its owner.
+        let covers = |c: &Value, row: usize, col: usize| {
+            let (r, k) = (c["row"].as_u64().unwrap_or(0) as usize, c["col"].as_u64().unwrap_or(0) as usize);
+            (r..r + c["rowSpan"].as_u64().unwrap_or(1).max(1) as usize).contains(&row)
+                && (k..k + c["colSpan"].as_u64().unwrap_or(1).max(1) as usize).contains(&col)
+        };
+        let cell = info["cells"].as_array().and_then(|cs| cs.iter().find(|c| covers(c, r0, c0))).cloned().unwrap_or(Value::Null);
         let mut commands = Commands::new();
         let mut run = |id: &str, params: Value, report: bool| commands.push((id.to_owned(), params, report));
+        let mut style_dialogs: Vec<(bool, StyleAction, String)> = Vec::new();
         Stack::new().id_salt(("table-panel", identity)).fill_width().show(ui, |ui, _| {
             Row::new().id_salt("cell-type").wrap(true).show(ui, |ui, _| {
                 caption(ui, tr("Cell Type"));
@@ -210,7 +265,7 @@ mod framework {
                 let ccur = cell["style"].as_str().filter(|s| !s.is_empty()).unwrap_or(designcraft_doc::NO_CELL_STYLE).to_string();
                 for (label, kind, names, cur) in [("Table Style", "table", tnames, tcur), ("Cell Style", "cell", cnames, ccur)] {
                     let choices: Vec<_> = names.into_iter().map(|name| (name.clone(), name)).collect();
-                    Row::new().id_salt(("style", kind)).show(ui, |ui, _| {
+                    Row::new().id_salt(("style", kind)).wrap(true).show(ui, |ui, _| {
                         let label = tr(label);
                         caption(ui, label.clone());
                         let choice = TableChoice { key: kind, label: &label, choices: &choices, current: &cur, width: 130.0 };
@@ -227,6 +282,14 @@ mod framework {
                                 run("style.cell.create", json!({"name": "Cell Style 1", "fromSelection": true}), false);
                             } else {
                                 run("style.table.create", json!({"name": "Table Style 1"}), false);
+                            }
+                        }
+                        let menu_label = tr(if kind == "cell" { "Cell Style Menu" } else { "Table Style Menu" });
+                        if let Some(action) = table_style_menu(app, ui, &info, kind, &choices, &cur, &menu_label) {
+                            if action == StyleAction::Duplicate {
+                                run(&format!("style.{kind}.duplicate"), json!({"name": cur}), true);
+                            } else {
+                                style_dialogs.push((kind == "cell", action, cur.clone()));
                             }
                         }
                     });
@@ -374,6 +437,12 @@ mod framework {
                 && report
             {
                 app.status_error("Table", e);
+            }
+        }
+        for (cell, action, name) in style_dialogs {
+            match action {
+                StyleAction::Edit => crate::dialogs::table_style_forms::open_options(app, cell, &name),
+                _ => crate::dialogs::table_style_forms::open_delete(app, cell, &name),
             }
         }
     }
@@ -817,7 +886,6 @@ mod installed_action_tests {
 #[cfg(test)]
 mod style_control_tests {
     use super::*;
-    use crate::theme::Tokens;
     use designcraft_doc::{Document, Selection, StoryId, Table};
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::{
@@ -927,7 +995,7 @@ mod style_control_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -1130,6 +1198,43 @@ mod style_control_tests {
             assert_eq!(h.state().session.journal, calls_after);
             undo(&mut h, &before);
         }
+    }
+
+    #[test]
+    fn ui_table_style_menu_duplicates_the_current_style_and_opens_its_options_and_delete_dialogs() {
+        use egui::accesskit::Role;
+        for cell in [true, false] {
+            let (mut app, made, _) = fixture();
+            let (kind, name, menu) = if cell { ("cell", CELL_STYLE, "Cell Style Menu") } else { ("table", TABLE_STYLE, "Table Style Menu") };
+            app.run(&format!("style.{kind}.apply"), apply_payload(name, &made, [1, 2], [1, 2])).unwrap();
+            let mut h = harness(app);
+            let journal = h.state().session.journal.len();
+            click(&mut h, Role::Button, menu);
+            click(&mut h, Role::MenuItem, &format!("Duplicate \"{name}\""));
+            assert_eq!(calls(h.state(), journal, &format!("style.{kind}.duplicate")), [json!({"name": name})]);
+
+            let (edit_id, delete_id) = if cell { ("cellStyleOptions", "deleteCellStyle") } else { ("tableStyleOptions", "deleteTableStyle") };
+            for (item, expected) in [(format!("Edit \"{name}\"…"), edit_id), (format!("Delete \"{name}\"…"), delete_id)] {
+                click(&mut h, Role::Button, menu);
+                click(&mut h, Role::MenuItem, &item);
+                assert_eq!(h.state_mut().ui.dialog.take().expect("a dialog opened").id, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn ui_table_style_menu_of_a_range_inside_a_merged_cell_names_the_merged_cells_style() {
+        use egui::accesskit::Role;
+        let (mut app, made, _) = fixture();
+        select(&mut app, &made, [0, 1], [0, 1]);
+        app.run("table.merge", json!({})).unwrap();
+        app.run("style.cell.apply", apply_payload(CELL_STYLE, &made, [0, 0], [0, 0])).unwrap();
+        select(&mut app, &made, [0, 0], [1, 1]);
+        let mut h = harness(app);
+        let journal = h.state().session.journal.len();
+        click(&mut h, Role::Button, "Cell Style Menu");
+        click(&mut h, Role::MenuItem, &format!("Duplicate \"{CELL_STYLE}\""));
+        assert_eq!(calls(h.state(), journal, "style.cell.duplicate"), [json!({"name": CELL_STYLE})]);
     }
 
     #[test]

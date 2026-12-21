@@ -94,6 +94,24 @@ impl Table {
         self.cells.get_mut(i)
     }
 
+    /// The swatch and tint the cell at (r, c) is filled with: its own fill, else, in a body row,
+    /// the table's alternating row fill, else its alternating column fill.
+    pub fn drawn_fill(&self, r: usize, c: usize) -> Option<(&str, f32)> {
+        let cell = self.cell(r, c)?;
+        if cell.has_fill() {
+            return Some((&cell.fill, cell.fill_tint));
+        }
+        let body = self.body_rows();
+        if !body.contains(&r) {
+            return None;
+        }
+        let o = &self.options;
+        o.alt_rows
+            .as_ref()
+            .and_then(|a| a.fill_for(r - body.start, body.len()))
+            .or_else(|| o.alt_cols.as_ref().and_then(|a| a.fill_for(c, self.ncols())))
+    }
+
     pub fn header_rows(&self) -> usize {
         self.rows.iter().take_while(|r| r.kind == RowKind::Header).count()
     }

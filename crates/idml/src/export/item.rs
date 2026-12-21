@@ -194,8 +194,9 @@ impl<'a> Ex<'a> {
         // import it doesn't take the style's.
         let styled = self.d.styles.object_effects(os).is_some();
         let ds = &it.effects.drop_shadow;
-        let (gf, df) = (&it.effects.gradient_feather, &it.effects.directional_feather);
-        if it.opacity < 1.0 || it.blend != designcraft_color::BlendMode::Normal || ds.on || it.effects.feather > 0.0 || gf.on || df.on || styled {
+        let fx = &it.effects;
+        let (gf, df) = (&fx.gradient_feather, &fx.directional_feather);
+        if it.opacity < 1.0 || it.blend != designcraft_color::BlendMode::Normal || fx.any() || styled {
             let gradient_feather = if gf.on {
                 let (angle, length, start) = gf.vector.map_or((Some(gf.angle), None, None), |[x0, y0, x1, y1]| {
                     (Some((-(y1 - y0)).atan2(x1 - x0).to_degrees()), Some((x1 - x0).hypot(y1 - y0)), Some([x0, y0]))
@@ -246,6 +247,75 @@ impl<'a> Ex<'a> {
                 }),
                 gradient_feather,
                 directional_feather,
+                inner_shadow: fx.inner_shadow.on.then(|| {
+                    let s = &fx.inner_shadow;
+                    craft_idml::model::InnerShadowValues {
+                        applied: true,
+                        blend_mode: Some(names::blend_out(s.mode).into()),
+                        color: Some(self.sw(&s.color)),
+                        opacity: Some(f64::from(s.opacity) * 100.0),
+                        angle: Some(self.d.light_angle(s.angle, s.global_light)),
+                        distance: Some(s.distance),
+                        // The angle is resolved above; the document's global light is not written.
+                        use_global_light: Some(false),
+                        choke_amount: Some(s.choke),
+                        size: Some(s.size),
+                    }
+                }),
+                outer_glow: fx.outer_glow.on.then(|| {
+                    let g = &fx.outer_glow;
+                    craft_idml::model::OuterGlowValues {
+                        applied: true,
+                        blend_mode: Some(names::blend_out(g.mode).into()),
+                        color: Some(self.sw(&g.color)),
+                        opacity: Some(f64::from(g.opacity) * 100.0),
+                        technique: None,
+                        spread: Some(g.spread),
+                        size: Some(g.size),
+                    }
+                }),
+                inner_glow: fx.inner_glow.on.then(|| {
+                    let g = &fx.inner_glow;
+                    craft_idml::model::InnerGlowValues {
+                        applied: true,
+                        blend_mode: Some(names::blend_out(g.mode).into()),
+                        color: Some(self.sw(&g.color)),
+                        opacity: Some(f64::from(g.opacity) * 100.0),
+                        technique: Some(glow_technique_out(g.technique).into()),
+                        spread: Some(g.choke),
+                        size: Some(g.size),
+                        source: Some(if g.center { "CenterSourced" } else { "EdgeSourced" }.into()),
+                    }
+                }),
+                bevel_and_emboss: fx.bevel.on.then(|| {
+                    let b = &fx.bevel;
+                    craft_idml::model::BevelAndEmbossValues {
+                        applied: true,
+                        style: Some("InnerBevel".into()),
+                        size: Some(b.size),
+                        depth: Some(b.depth),
+                        angle: Some(self.d.light_angle(b.angle, b.global_light)),
+                        use_global_light: Some(false),
+                        highlight_color: Some(self.sw(&b.highlight)),
+                        highlight_opacity: Some(f64::from(b.highlight_opacity) * 100.0),
+                        shadow_color: Some(self.sw(&b.shadow)),
+                        shadow_opacity: Some(f64::from(b.shadow_opacity) * 100.0),
+                    }
+                }),
+                satin: fx.satin.on.then(|| {
+                    let s = &fx.satin;
+                    craft_idml::model::SatinValues {
+                        applied: true,
+                        // The model's satin has no blend mode; InDesign's default applies.
+                        blend_mode: None,
+                        color: Some(self.sw(&s.color)),
+                        opacity: Some(f64::from(s.opacity) * 100.0),
+                        angle: Some(s.angle),
+                        distance: Some(s.distance),
+                        size: Some(s.size),
+                        invert_effect: Some(s.invert),
+                    }
+                }),
             };
             el.push(crate::xml::from_craft(transparency.to_el(&uid(it.id.0))));
         }
@@ -436,17 +506,20 @@ fn object_export_option(it: &Item) -> Option<El> {
 
 /// `TextWrapPreference` of a page item or a placed graphic.
 fn text_wrap_pref(w: &designcraft_doc::TextWrap) -> El {
-    let paths: Vec<_> = w.path.iter().filter(|p| !p.is_empty()).map(path_geometry_value).collect();
+    let paths: Vec<_> = w.path.as_deref().filter(|p| !p.is_empty()).map(path_geometry_value).into_iter().collect();
     let mut el = crate::xml::from_craft(craft_idml::model::TextWrapPreference::to_el(
         names::wrap_mode_out(w.mode),
         w.invert,
         names::wrap_side_out(w.side),
-        names::contour_type_out(w.contour),
+        if w.user_modified && !paths.is_empty() { "UserModifiedPath" } else { names::contour_type_out(w.contour) },
         w.offsets,
         &paths,
     ));
     if let Some(c) = el.find_mut("ContourOption") {
         c.set("IncludeInsideEdges", bool_s(w.inside_edges));
+        if w.contour == designcraft_doc::ContourType::PhotoshopPath && !w.contour_path.is_empty() {
+            c.set("ContourPathName", &w.contour_path);
+        }
     }
     el
 }
@@ -558,6 +631,13 @@ pub(crate) fn path_to_uri(path: &str) -> String {
         }
     }
     out
+}
+
+fn glow_technique_out(t: designcraft_doc::GlowTechnique) -> &'static str {
+    match t {
+        designcraft_doc::GlowTechnique::Softer => "Softer",
+        designcraft_doc::GlowTechnique::Precise => "Precise",
+    }
 }
 
 #[cfg(test)]

@@ -70,6 +70,21 @@ fn package(frames: &[String]) -> Vec<u8> {
     ])
 }
 
+/// An empty `ContentType="GraphicType"` placeholder with an object style of its own is still a
+/// graphic frame: a selection click inside it selects it, not the objects behind.
+#[test]
+fn an_empty_graphic_placeholder_with_its_own_object_style_is_picked_by_its_area() {
+    let frames = vec![
+        frame(1, 0.0, 0.0, "").replace(r#"ContentType="GraphicType""#, r#"ContentType="GraphicType" AppliedObjectStyle="ObjectStyle/Placeholder""#),
+        frame(2, 100.0, 0.0, "").replace(r#"ContentType="GraphicType""#, r#"ContentType="Unassigned""#),
+    ];
+    let d = import_idml(&package(&frames)).unwrap();
+    let at = |x| designcraft_geom::Point::new(x, 15.0);
+    let pick = |x| d.pick_stack(designcraft_doc::SpreadRef::Doc(0), at(x), 2.0, &[]).next();
+    assert!(pick(20.0).is_some(), "a click inside the empty graphic placeholder picks it");
+    assert_eq!(pick(120.0), None, "a click inside an unassigned frame passes through");
+}
+
 #[test]
 fn nested_graphic_layers_preserve_hierarchy_on_roundtrip() {
     let option = r#"<GraphicLayerOption UpdateLinkOption="KeepOverrides">
@@ -136,6 +151,35 @@ fn graphic_layer_options_survive_for_each_placement_of_a_shared_asset() {
     assert_eq!(options(&loaded.document), options(&reopened));
     let twice = zip_text(&export_idml(&reopened), "Spreads/");
     assert_eq!(twice.matches("<GraphicLayer ").count(), 2);
+}
+
+#[test]
+fn import_idml_linked_converts_each_resolved_link_before_reading_the_next() {
+    let frames = [frame(1, 0.0, 0.0, &image(1, PHOTO, None)), frame(2, 100.0, 0.0, &image(2, "file:///tmp/second.png", None))];
+    let reads = std::cell::Cell::new(0usize);
+    let links_seen = std::cell::RefCell::new(Vec::new());
+    let imported = import_idml_linked(
+        &package(&frames),
+        &|uri| {
+            let n = reads.get();
+            assert_eq!(links_seen.borrow().len(), n, "prior link must be handed off before reading {uri}");
+            reads.set(n + 1);
+            Some(vec![uri.len() as u8; 16])
+        },
+        &Default::default(),
+        &|_, _, _| None,
+        &|_, asset| {
+            let link = asset.link.clone().unwrap_or_default();
+            links_seen.borrow_mut().push(link.clone());
+            let source =
+                designcraft_doc::LinkedSource { path: link, relative: None, document: None, len: asset.data.len(), fingerprint: None, hash: None };
+            asset.data = designcraft_doc::AssetData::linked(source);
+            asset.storage = designcraft_doc::Storage::Linked;
+        },
+    )
+    .unwrap();
+    assert_eq!((reads.get(), links_seen.borrow().len(), imported.document.assets.len()), (2, 2, 2));
+    assert!(imported.document.assets.values().all(|a| a.storage == designcraft_doc::Storage::Linked && a.data.embedded_bytes().is_none()));
 }
 
 #[test]

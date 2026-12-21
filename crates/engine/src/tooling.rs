@@ -82,6 +82,9 @@ impl Session {
         if matches!(self.tool.id(), "selection" | "directSelection") {
             self.last_selection_tool = self.tool.id();
         }
+        if id == "freeTransform" {
+            self.free_transform_frame();
+        }
         // Any other tool unloads the place cursor.
         if id != "placeGun" {
             self.loaded = None;
@@ -89,8 +92,14 @@ impl Session {
         }
         // Leaving a Type tool keeps the text frame selected; the Eyedropper keeps the text
         // selection so clicking text or an image applies formatting or colour to it.
-        if !matches!(self.tool.id(), "type" | "verticalType" | "eyedropper")
-            && let Some(st) = self.active_mut()
+        if !matches!(self.tool.id(), "type" | "verticalType" | "eyedropper") {
+            self.text_selection_to_frame();
+        }
+    }
+
+    /// A text selection gives way to its frame.
+    fn text_selection_to_frame(&mut self) {
+        if let Some(st) = self.active_mut()
             && let Some(t) = st.selection.text.take()
             && let Some(f) = t.frame.or_else(|| st.doc.story(t.story).and_then(|s| s.frames.first().copied()))
         {
@@ -108,6 +117,9 @@ impl Session {
             let prev = self.tool_doc;
             self.tool_doc = uid;
             self.text_drag = false;
+            if self.tool.id() == "freeTransform" {
+                self.free_transform_frame();
+            }
             let mut settle = self.tool.clear_document_gesture();
             if let Some(t) = self.temp_tool.as_deref_mut() {
                 settle |= t.clear_document_gesture();
@@ -122,6 +134,15 @@ impl Session {
                 self.refused_gesture = false;
             }
         }
+    }
+
+    /// Free Transform works on frames (it has no content handles): a selected graphic or a text
+    /// selection gives way to its frame, whose handles then show.
+    pub(crate) fn free_transform_frame(&mut self) {
+        if let Some(st) = self.active_mut() {
+            st.selection.content = false;
+        }
+        self.text_selection_to_frame();
     }
 
     fn settle_selection_interaction_of(&mut self, uid: u64) {
@@ -165,7 +186,7 @@ impl Session {
 
     pub fn layout(&self) -> CanvasLayout {
         match self.active() {
-            Some(st) => CanvasLayout::new(&st.doc, st.editing_parents),
+            Some(st) => st.canvas_layout(),
             None => CanvasLayout::default(),
         }
     }
@@ -175,7 +196,7 @@ impl Session {
         let doc = st.doc.clone();
         let sel = st.selection.clone();
         let layer = st.active_layer;
-        let layout = CanvasLayout::new(&doc, st.editing_parents);
+        let layout = st.canvas_layout();
         let cache = self.cache.clone();
         let cx = ToolContext {
             doc: &doc,
@@ -206,7 +227,7 @@ impl Session {
     /// Hand, Zoom and a loaded place cursor, where Cmd means something else or nothing.
     fn borrowed_selection_tool(&self) -> Option<&'static str> {
         match self.tool.id() {
-            "selection" | "directSelection" | "hand" | "zoom" | "placeGun" => None,
+            "selection" | "directSelection" | "hand" | "zoom" | "freeTransform" | "placeGun" => None,
             _ => Some(self.last_selection_tool),
         }
     }
@@ -401,8 +422,10 @@ impl Session {
             label: label.into(),
             doc: st.doc.clone(),
             selection: st.selection.clone(),
+            pasteboard_bounds: st.pasteboard_bounds.clone(),
             preview: None,
             revision: st.revision,
+            id: crate::next_interaction(),
             tool,
         });
         Ok(())
@@ -424,6 +447,13 @@ impl Session {
             && let Some(i) = st.interaction.as_mut()
         {
             i.preview = Some((cmd.to_string(), params));
+            // A Free Transform side-handle drag begins as a resize and is a shear while Cmd is
+            // held: the undo step is named for what it commits.
+            match (cmd, i.label.as_str()) {
+                ("transform.shear", "Resize") => i.label = "Shear".into(),
+                ("transform.resize", "Shear") => i.label = "Resize".into(),
+                _ => {}
+            }
         }
         // Journal only the committed result.
         if r.is_ok() {
@@ -448,7 +478,10 @@ impl Session {
                     st.bump_revision();
                 }
             }
-            let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection };
+            let prev_doc = it.doc.clone();
+            let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection, pasteboard_bounds: it.pasteboard_bounds };
+            st.remap_pasteboards(&prev_doc);
+            st.shrink_pasteboards();
             self.record_undo_entry(entry);
         }
         if let Some((c, p)) = it.preview {
@@ -467,6 +500,7 @@ impl Session {
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
+            st.restore_pasteboards(&it.pasteboard_bounds);
             if self.transforms.2 {
                 self.transforms.0.pop();
                 self.transforms.2 = false;
@@ -485,6 +519,7 @@ impl Session {
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
+            st.restore_pasteboards(&it.pasteboard_bounds);
         }
     }
 }

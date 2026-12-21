@@ -7,6 +7,7 @@ const LANGUAGE_TABLES: &[(&str, &[(&str, &str)])] = &[
     ("cs", cs::TABLE),
     ("de", de::TABLE),
     ("fr", fr::TABLE),
+    ("he", he::TABLE),
     ("hu", hu::TABLE),
     ("it", it::TABLE),
     ("ja", ja::TABLE),
@@ -22,6 +23,7 @@ const LANGUAGE_TABLES: &[(&str, &[(&str, &str)])] = &[
 const CONTEXT_TABLES: &[(&str, &[(&str, &str, &str)])] = &[
     ("ar", ar::CONTEXT),
     ("cs", cs::CONTEXT),
+    ("he", he::CONTEXT),
     ("hu", hu::CONTEXT),
     ("ja", ja::CONTEXT),
     ("pl", pl::CONTEXT),
@@ -373,6 +375,7 @@ fn a_column_count_and_a_list_number_read_differently() {
         ("de", "Anzahl:", "Zahl:"),
         ("ja", "数:", "番号:"),
         ("uk", "Кількість:", "Номер:"),
+        ("he", "כמות:", "מספר:"),
         ("ar", "العدد:", "الرقم:"),
         ("fr", "Nombre :", "Numéro:"),
         ("zh", "数量：", "编号："),
@@ -492,10 +495,20 @@ fn missing_translations_report() {
 }
 
 #[test]
-fn only_arabic_lays_out_right_to_left() {
+fn only_arabic_and_hebrew_lay_out_right_to_left() {
     for (code, _) in LANGUAGES {
-        assert_eq!(is_rtl(code), *code == "ar", "{code}");
+        assert_eq!(is_rtl(code), matches!(*code, "ar" | "he"), "{code}");
     }
+}
+
+#[test]
+fn hebrew_counts_of_one_use_the_singular() {
+    assert_eq!(count_label("he", "pages", 1), "1 עמוד");
+    assert_eq!(count_label("he", "pages", 5), "5 עמודים");
+    assert_eq!(count_label("he", "errors", 1), "1 שגיאה");
+    assert_eq!(count_label("he", "errors", 3), "3 שגיאות");
+    assert_eq!(count_label("he", "layers", 1), "1 שכבה");
+    assert_eq!(count_label("he", "layers", 2), "2 שכבות");
 }
 
 /// Built-in style and workspace names follow the interface language; names people give their
@@ -553,7 +566,11 @@ fn interface_strings() -> HashSet<&'static str> {
     keys.extend(crate::panel_docking::DOCK_LABELS.iter().map(|(_, english)| *english));
     // File › New's Units list passes each unit's name to `tr`.
     keys.extend(crate::new_document::NEW_DOCUMENT_UNITS.map(|unit| unit.label()));
+    // The Mojikumi Set menu passes each built-in set's name to `tr`.
+    keys.extend(crate::dialogs::style_cjk::BUILT_IN_MOJIKUMI.iter().map(|(_, name)| *name));
     // UI labels passed to `tr` that no other catalog has yet.
+    // The text context menu's spelling rows.
+    keys.extend([crate::menus::spelling::NO_SUGGESTIONS, crate::menus::spelling::UNCHECKED]);
     keys.extend([
         "Auto-Sizing",
         "Color Theme",
@@ -645,6 +662,17 @@ fn interface_strings() -> HashSet<&'static str> {
         "Text Anchor",
         "Transparency Flattener",
         "Use Document Style Definition",
+        // Adjust Layout dialog labels (translations live in storytold/craft-i18n).
+        "Bleed out of range",
+        "Font size limits must satisfy {lowest} <= min <= max <= {highest} pt",
+        "Include locked objects and guides",
+        "Limit scaled text sizes",
+        "Margins out of range",
+        "Max:",
+        "Page size out of range (1 pt to 216 in)",
+        "Scale margins with the page size",
+        "Scale text with the page size",
+        "The document the dialog opened on is no longer the active one",
         // Status-bar messages.
         "Alternate layout",
         "Couldn't write recovery data: {error}",
@@ -680,4 +708,11 @@ fn czech_counts_use_the_plural_form_for_the_number() {
 fn japanese_names_decimal_inches_as_indesign_does() {
     // InDesign's Japanese unit lists (Preferences › Units & Increments) read デシマルインチ.
     assert_eq!(tr("ja", designcraft_geom::units::Unit::InchesDecimal.label()), "デシマルインチ");
+}
+
+#[test]
+fn japanese_fill_frame_labels_do_not_read_as_a_colour_command() {
+    // 塗りつぶす paints an area with colour; the command scales the content to cover the frame.
+    assert_eq!(tr("ja", "Fill Frame Proportionally"), "フレーム全体を内容で埋める");
+    assert_eq!(tr("ja", "Fill proportionally"), "フレーム全体を内容で埋める");
 }

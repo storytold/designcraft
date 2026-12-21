@@ -485,6 +485,123 @@ fn an_anchored_placement_keeps_its_layer_choice_in_saves_and_exports() {
     assert!(a2b["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains("exported as images"))), "{a2b}");
 }
 
+/// A placed PDF anchored in a text frame that the export replaces with an image (a soft effect, or
+/// the transparency flattener) is drawn as that image, at the file's default layers. The export
+/// says so, as it does when the frame is drawn as it is and the choice can't be applied.
+#[test]
+fn an_anchored_placement_in_a_rasterised_frame_still_warns_of_its_layer_choice() {
+    use designcraft_doc::{AnchoredObject, Content, Graphic, Item, Shape, SpreadRef};
+    use designcraft_geom::{Affine, Rect, shapes};
+
+    let warned = |p: &serde_json::Value, setup: &dyn Fn(&mut Session, u64)| {
+        let mut d = designcraft_doc::Document::new(&Default::default());
+        let asset = designcraft_doc::AssetId(d.alloc());
+        d.add_asset(designcraft_doc::Asset {
+            id: asset,
+            name: "anchored.pdf".into(),
+            mime: "application/pdf".into(),
+            data: designcraft_doc::AssetData::embedded(two_layer_pdf()),
+            ..Default::default()
+        });
+        let mut item =
+            Item::new(designcraft_doc::ItemId(d.alloc()), d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+        // A choice naming a layer the file doesn't have: no export can apply it.
+        let layer = [("Name", "Elsewhere"), ("OriginalVisibility", "true"), ("CurrentVisibility", "false")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        item.content = Content::Graphic(Graphic {
+            asset,
+            size: (40.0, 40.0),
+            xf: Affine::IDENTITY,
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+            layer_options: Some(designcraft_doc::GraphicLayerOptions { layers: vec![layer], ..Default::default() }),
+        });
+        let layer = d.default_layer();
+        let (frame, story) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 80.0, 80.0), layer, "Body", Default::default()).unwrap();
+        d.story_mut(story).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
+        let mut s = Session::new();
+        s.add_document(crate::DocState::new(d, None));
+        setup(&mut s, frame.0);
+        let out = s.execute("file.exportPdf", p).unwrap();
+        out["warnings"].as_array().unwrap().iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING)
+    };
+    assert!(warned(&json!({}), &|_, _| {}), "drawn as it is");
+    assert!(
+        warned(&json!({}), &|s, frame| {
+            s.execute("object.feather", &json!({"ids": [frame], "width": 4})).unwrap();
+        }),
+        "replaced by an image for its soft effect"
+    );
+    assert!(
+        warned(&json!({"flatten": "high"}), &|s, frame| {
+            std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(designcraft_doc::ItemId(frame)).unwrap().opacity = 0.5;
+        }),
+        "replaced by an image by the transparency flattener"
+    );
+}
+
+/// A placed PDF that the transparency flattener paints into an image stays in the copy, drawn
+/// with its choice under an image that shows its default layers. The export says so, where it
+/// applies the choice without a warning when nothing is flattened over the placement.
+#[test]
+fn a_placement_under_a_flattened_region_still_warns_of_its_layer_choice() {
+    use designcraft_doc::{Content, Graphic, Item, Shape, SpreadRef};
+    use designcraft_geom::{Affine, Rect, shapes};
+
+    let warned = |over: Rect| {
+        let mut d = designcraft_doc::Document::new(&Default::default());
+        let asset = designcraft_doc::AssetId(d.alloc());
+        d.add_asset(designcraft_doc::Asset {
+            id: asset,
+            name: "placed.pdf".into(),
+            mime: "application/pdf".into(),
+            data: designcraft_doc::AssetData::embedded(two_layer_pdf()),
+            ..Default::default()
+        });
+        let layer = d.default_layer();
+        let mut placed = Item::new(designcraft_doc::ItemId(d.alloc()), layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)));
+        // A choice the PDF export applies: it hides a layer the file has.
+        let layers = [("Red", "true", "false"), ("Blue", "true", "true")]
+            .into_iter()
+            .map(|(name, original, current)| {
+                [("Name", name), ("OriginalVisibility", original), ("CurrentVisibility", current)]
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            })
+            .collect();
+        placed.content = Content::Graphic(Graphic {
+            asset,
+            size: (40.0, 40.0),
+            xf: Affine::IDENTITY,
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+            layer_options: Some(designcraft_doc::GraphicLayerOptions { layers, ..Default::default() }),
+        });
+        d.insert_item(SpreadRef::Doc(0), placed, None).unwrap();
+        let mut glass = Item::new(designcraft_doc::ItemId(d.alloc()), layer, Shape::Rectangle, shapes::rectangle(over));
+        glass.opacity = 0.5;
+        d.insert_item(SpreadRef::Doc(0), glass, None).unwrap();
+        let mut s = Session::new();
+        s.add_document(crate::DocState::new(d, None));
+        let out = s.execute("file.exportPdf", &json!({"flatten": "high"})).unwrap();
+        assert!(out["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains("transparency flattened"))), "{out}");
+        out["warnings"].as_array().unwrap().iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING)
+    };
+    assert!(warned(Rect::new(0.0, 0.0, 80.0, 80.0)), "the image covers the placement");
+    assert!(!warned(Rect::new(300.0, 300.0, 340.0, 340.0)), "the image is elsewhere");
+}
+
 /// Relinking a placed PDF to an image leaves the item's layer fields behind. They are no longer a
 /// placed-PDF choice: the package report asks for a graphic whose asset is a PDF, the same thing
 /// the export walks ask for, so it does not name the stale field, and exports run unaffected.

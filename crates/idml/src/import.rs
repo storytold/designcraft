@@ -41,6 +41,27 @@ pub(crate) use package::{percent_decode, uri_to_path};
 use text_attrs::mojikumi_row;
 use values::{nums, xmp_date};
 
+/// Whether a story holds a table, footnote, note or anchored item, which `Story::text` leaves
+/// out: a frame whose story holds only these still has body content.
+fn has_body_objects(nodes: &[craft_idml::model::TextNode]) -> bool {
+    use craft_idml::model::TextNode as Node;
+    let mut stack: Vec<&Node> = nodes.iter().collect();
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Table(_) | Node::Item(_) => return true,
+            Node::Paragraph(r) | Node::Character(r) => stack.extend(r.children.iter()),
+            Node::Container(c) => {
+                if matches!(c.name.as_str(), "Footnote" | "Note" | "EndnoteRange") {
+                    return true;
+                }
+                stack.extend(c.children.iter());
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn top_el(node: &TopLevelNode) -> El {
     crate::xml::from_craft(node.to_el())
 }
@@ -104,15 +125,32 @@ pub fn import_idml_report_with_fonts(
     previews: &HashMap<String, Arc<Vec<u8>>>,
     glyph_char: GlyphChar<'_>,
 ) -> Result<Imported> {
+    import_idml_linked(bytes, read_link, previews, glyph_char, &|_, _| {})
+}
+
+/// [`import_idml_report_with_fonts`], passing each asset whose bytes came from `read_link`
+/// (together with the link string passed to `read_link`) to `link_asset` as it is imported, so the
+/// caller can move its bytes into linked storage instead of holding every linked file in memory at
+/// once.
+pub fn import_idml_linked(
+    bytes: &[u8],
+    read_link: &dyn Fn(&str) -> Option<Vec<u8>>,
+    previews: &HashMap<String, Arc<Vec<u8>>>,
+    glyph_char: GlyphChar<'_>,
+    link_asset: &dyn Fn(&str, &mut Asset),
+) -> Result<Imported> {
     let mut pkg = Package::open(bytes)?;
     let package = pkg.document()?;
     let root = package.root;
     let top = package.top;
     let mut warnings = package.warnings;
-    let mut im = Importer::new(read_link, previews, glyph_char);
+    let mut im = Importer::new(read_link, previews, glyph_char, link_asset);
     if let Some(m) = package.metadata {
         im.created = xmp_date(&m, "xmp:CreateDate");
         im.modified = xmp_date(&m, "xmp:ModifyDate");
+        im.indesign_creator = craft_idml::value::xmp_value(&m, "xmp:CreatorTool")
+            .or_else(|| craft_idml::value::xmp_value(&m, "xap:CreatorTool"))
+            .is_some_and(|v| v.contains("InDesign"));
     }
     im.run(&root, &top)?;
     if im.repaired_tab_lists > 0 {
@@ -165,6 +203,7 @@ struct Importer<'r> {
     read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>,
     /// Graphic `Self` → stand-in image for a linked file that can't be read.
     previews: &'r HashMap<String, Arc<Vec<u8>>>,
+    link_asset: &'r dyn Fn(&str, &mut Asset),
     /// See [`import_idml_report_with_fonts`].
     glyph_char: GlyphChar<'r>,
     /// (family, style, glyph id) → the character `glyph_char` found, or the warning why there is
@@ -221,6 +260,12 @@ struct Importer<'r> {
     parent_layer: Option<LayerId>,
     stories: BTreeMap<StoryId, Story>,
     story_ids: HashMap<String, StoryId>,
+    /// Stories whose file holds text, known before any story is parsed (an anchored frame is
+    /// read while its host story is parsed, before a later story is).
+    stories_with_text: HashSet<StoryId>,
+    /// Empty own stories of frames that took their TextPath's story: dropped after threading
+    /// unless some frame still uses them.
+    superseded_stories: Vec<StoryId>,
     parents: Vec<Spread>,
     /// Things read but not kept as they were, for the import report.
     warnings: Vec<String>,
@@ -232,12 +277,16 @@ struct Importer<'r> {
     spreads: Vec<Spread>,
     page_index: HashMap<String, usize>,
     item_ids: HashMap<String, ItemId>,
+    /// Self ids of page items of a kind the importer does not read (buttons, EPS text, ...), so
+    /// an `OverrideList` slot naming one is told apart from an id that names nothing.
+    unread_item_ids: HashSet<String>,
     assets: BTreeMap<AssetId, Arc<Asset>>,
     /// Content lookup for `assets`, so each placed graphic doesn't compare against every earlier one.
     asset_index: designcraft_doc::AssetIndex,
     /// Assets read from a link path at a page and crop (with a Bounding Box crop's recorded box,
-    /// as bits), so later placements of that path, page and crop reuse them unread.
-    linked_assets: HashMap<(String, u32, designcraft_doc::PdfCrop, Option<[u64; 4]>), AssetId>,
+    /// as bits), along with any SVG viewBox size sniffed from their bytes before linking, so
+    /// later placements of that path, page and crop reuse them unread.
+    linked_assets: HashMap<(String, u32, designcraft_doc::PdfCrop, Option<[u64; 4]>), (AssetId, Option<(f64, f64)>)>,
     ctx: ItemCtx,
     sections: Vec<Section>,
     footnote_options: designcraft_doc::FootnoteOptions,
@@ -262,7 +311,7 @@ struct Importer<'r> {
     /// Destination Self → element name, for the kinds this importer does not read.
     other_dests: HashMap<String, String>,
     /// Each `Hyperlink`: its name, its source's Self and its destination's Self.
-    links: Vec<(String, String, String)>,
+    links: Vec<(String, String, String, bool)>,
     /// Cross-reference format Self → name.
     xref_format_names: HashMap<String, String>,
     xref_formats: Vec<designcraft_doc::XrefFormat>,
@@ -277,13 +326,21 @@ struct Importer<'r> {
     /// Creation and modification times (Unix seconds) from the package metadata.
     created: Option<i64>,
     modified: Option<i64>,
+    /// Whether `META-INF/metadata.xml` names InDesign as `CreatorTool`.
+    indesign_creator: bool,
     /// Tab lists [`TabStop::sanitized_list`] had to repair (an import warning).
     repaired_tab_lists: usize,
-    toc: Option<designcraft_doc::Toc>,
+    tocs: Vec<designcraft_doc::Toc>,
+    toc_styles: Vec<designcraft_doc::TocStyle>,
 }
 
 impl<'r> Importer<'r> {
-    fn new(read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>, previews: &'r HashMap<String, Arc<Vec<u8>>>, glyph_char: GlyphChar<'r>) -> Self {
+    fn new(
+        read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>,
+        previews: &'r HashMap<String, Arc<Vec<u8>>>,
+        glyph_char: GlyphChar<'r>,
+        link_asset: &'r dyn Fn(&str, &mut Asset),
+    ) -> Self {
         let specials: Vec<Swatch> = designcraft_color::default_swatches().into_iter().filter(|s| s.locked).collect();
         let mut swatch_names = HashMap::new();
         swatch_names.insert("Swatch/None".to_string(), swatch::NONE.to_string());
@@ -296,6 +353,7 @@ impl<'r> Importer<'r> {
         Importer {
             read_link,
             previews,
+            link_asset,
             glyph_char,
             glyph_chars: HashMap::new(),
             bullet_warned: HashSet::new(),
@@ -333,6 +391,8 @@ impl<'r> Importer<'r> {
             parent_layer: None,
             stories: BTreeMap::new(),
             story_ids: HashMap::new(),
+            stories_with_text: HashSet::new(),
+            superseded_stories: Vec::new(),
             parents: Vec::new(),
             warnings: Vec::new(),
             rotated_cells: 0,
@@ -340,6 +400,7 @@ impl<'r> Importer<'r> {
             spreads: Vec::new(),
             page_index: HashMap::new(),
             item_ids: HashMap::new(),
+            unread_item_ids: HashSet::new(),
             assets: BTreeMap::new(),
             asset_index: designcraft_doc::AssetIndex::new(),
             linked_assets: HashMap::new(),
@@ -364,8 +425,10 @@ impl<'r> Importer<'r> {
             xref_page_vars: HashSet::new(),
             created: None,
             modified: None,
+            indesign_creator: false,
             repaired_tab_lists: 0,
-            toc: None,
+            tocs: Vec::new(),
+            toc_styles: Vec::new(),
         }
     }
 
@@ -383,6 +446,9 @@ impl<'r> Importer<'r> {
                 TopKind::TransparencyPreference => {
                     if let Some(v) = e.get("BlendingSpace") {
                         self.settings.blend_space = if v == "RGB" { designcraft_doc::BlendSpace::Rgb } else { designcraft_doc::BlendSpace::Cmyk };
+                    }
+                    if let Some(a) = e.num("GlobalLightAngle") {
+                        self.settings.global_light = a;
                     }
                 }
                 TopKind::TextPreference => {
@@ -500,21 +566,9 @@ impl<'r> Importer<'r> {
         Ok(())
     }
 
-    /// Read the package's parts into the document: preferences, graphics and styles, the footnote
-    /// options (with the custom marks a document label keeps), layers, then spreads and stories.
-    fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
-        self.read_preferences(top);
-        self.read_composite_fonts(top);
-        self.read_cjk_tables(top)?;
-        self.graphics(top);
-        self.styles(top);
-        if let Some(e) = top_els_of(top, TopKind::FootnoteOption).next() {
-            self.footnote_option(&e);
-        }
-        self.footnote_marks_label(root);
-        if let Some(e) = top_els_of(top, TopKind::EpubExportPreference).next() {
-            self.epub_split(&e);
-        }
+    /// Read the layers. IDML lists them back to front; the document keeps them front to back, and
+    /// a document without any gets one.
+    fn read_layers(&mut self, top: &[TopLevelNode]) {
         for e in top_els_of(top, TopKind::Layer) {
             let id = LayerId(self.alloc());
             let color = match e.prop_el("LayerColor") {
@@ -556,6 +610,24 @@ impl<'r> Importer<'r> {
                 suppress_wrap_when_hidden: false,
             });
         }
+    }
+
+    /// Read the package's parts into the document: preferences, graphics and styles, the footnote
+    /// options (with the custom marks a document label keeps), layers, then spreads and stories.
+    fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
+        self.read_preferences(top);
+        self.read_composite_fonts(top);
+        self.read_cjk_tables(top)?;
+        self.graphics(top);
+        self.styles(top);
+        if let Some(e) = top_els_of(top, TopKind::FootnoteOption).next() {
+            self.footnote_option(&e);
+        }
+        self.footnote_marks_label(root);
+        if let Some(e) = top_els_of(top, TopKind::EpubExportPreference).next() {
+            self.epub_split(&e);
+        }
+        self.read_layers(top);
         for e in top_els_of(top, TopKind::CrossReferenceFormat) {
             self.xref_format(&e);
         }
@@ -589,13 +661,16 @@ impl<'r> Importer<'r> {
             if let Some(s) = source.values.self_id() {
                 self.story_ids.insert(s.to_string(), id);
             }
+            if !source.text(|a| text_attrs::ace_char(&a.code().to_string())).is_empty() || has_body_objects(&source.children) {
+                self.stories_with_text.insert(id);
+            }
             pending_stories.push((id, source.clone()));
         }
         for (id, source) in pending_stories {
             let story = self.story_from_model(id, source, ParaFormat::default());
             self.stories.insert(id, story);
         }
-        self.toc = self.toc_of(top);
+        (self.toc_styles, self.tocs) = self.tocs_of(top);
         self.place_index_xrefs();
         // Cross-references point at their hyperlink's destination.
         for h in top_els_of(top, TopKind::Hyperlink) {
@@ -616,9 +691,14 @@ impl<'r> Importer<'r> {
             }
             master_ids.push(id);
         }
+        let first_parent = self.parents.len();
         for (m, id) in masters.iter().zip(master_ids) {
             let sp = self.spread_from_model(m, id, true);
             self.parents.push(sp);
+        }
+        // Then their override pairs, once every parent item is registered.
+        for (index, m) in masters.iter().enumerate() {
+            self.link_parent_page_overrides(first_parent + index, m);
         }
         for model_spread in top.iter().filter(|node| node.kind == TopKind::Spread).filter_map(TopLevelNode::spread) {
             let id = SpreadId(self.alloc());
@@ -667,6 +747,14 @@ impl<'r> Importer<'r> {
             );
         }
         self.link_threads();
+        // A frame that took its TextPath's story leaves its own empty story without a frame:
+        // drop it unless something else is set in it.
+        for sid in std::mem::take(&mut self.superseded_stories) {
+            if self.stories.get(&sid).is_some_and(|s| s.frames.is_empty() && s.text.is_empty()) {
+                self.stories.remove(&sid);
+                self.story_ids.retain(|_, v| *v != sid);
+            }
+        }
         Ok(())
     }
 
@@ -696,7 +784,7 @@ impl<'r> Importer<'r> {
                 TopKind::Hyperlink => {
                     if let (Some(src), Some(dest)) = (attr_or_prop(&e, "Source"), attr_or_prop(&e, "Destination")) {
                         let name = e.get("Name").unwrap_or("").trim().to_string();
-                        self.links.push((name, src, dest));
+                        self.links.push((name, src, dest, xsd_true(e.get("Visible"))));
                     }
                 }
                 // A destination kind this importer does not read (an external page, say): kept
@@ -745,7 +833,7 @@ impl<'r> Importer<'r> {
     fn hyperlink_list(&mut self) -> Vec<designcraft_doc::Hyperlink> {
         use designcraft_doc::{HyperlinkDest as D, HyperlinkSource as S};
         let mut out: Vec<designcraft_doc::Hyperlink> = Vec::new();
-        for (name, src, dest) in std::mem::take(&mut self.links) {
+        for (name, src, dest, visible) in std::mem::take(&mut self.links) {
             // A cross-reference's source is its own kind and is joined to its anchor elsewhere.
             if self.xref_srcs.contains_key(&src) {
                 continue;
@@ -807,7 +895,7 @@ impl<'r> Importer<'r> {
                 },
             };
             let name = if name.is_empty() { dest.label() } else { name };
-            out.push(designcraft_doc::Hyperlink { id: self.alloc(), name, source, dest });
+            out.push(designcraft_doc::Hyperlink { id: self.alloc(), name, source, dest, visible });
         }
         out
     }
@@ -846,7 +934,8 @@ impl<'r> Importer<'r> {
             bookmarks: vec![],
             user_words: vec![],
             hyphenation_exceptions: vec![],
-            toc: self.toc.take(),
+            tocs: std::mem::take(&mut self.tocs),
+            toc_styles: std::mem::take(&mut self.toc_styles),
             text_variables: self.text_vars.take().unwrap_or_else(designcraft_doc::vars::defaults),
             footnote_options: std::mem::take(&mut self.footnote_options),
             xref_formats: std::mem::take(&mut self.xref_formats),
@@ -880,4 +969,9 @@ impl<'r> Importer<'r> {
         d.drop_generated_xref_text();
         Ok((d, std::mem::take(&mut self.warnings)))
     }
+}
+
+/// `xsd:boolean` writes true as `true` or `1`, with whitespace around it collapsed.
+pub(crate) fn xsd_true(v: Option<&str>) -> bool {
+    matches!(v.map(str::trim), Some("true" | "1"))
 }

@@ -1,3 +1,5 @@
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
 use super::{
     CellAddr, Content, ItemId, Point, Result, Selection, Session, StoryId, TextSel, Value, bad, bool_or, compose, floor_char_boundary, id_param,
     json, ok, point_param, str_param,
@@ -188,7 +190,7 @@ fn text_composition(cs: std::sync::Arc<compose::ComposedStory>, cell: Option<Cel
 /// The composed line holding the character at byte `pos`, or an empty line's return if it has one.
 fn line_at(cs: &compose::ComposedStory, text: &str, pos: usize) -> Option<(usize, usize)> {
     let lines = || cs.frames.iter().flat_map(|f| f.lines.iter());
-    let (a, e) = lines().find(|l| l.range.contains(&pos)).map(|l| (l.range.start, l.range.end)).or_else(|| line_of(cs, pos))?;
+    let (a, e) = lines().find(|l| l.range.contains(&pos)).map(|l| (l.range.start, l.range.end)).or_else(|| line_of(cs, pos, false))?;
     Some(if a == e && text.as_bytes().get(e) == Some(&b'\n') { (a, e + 1) } else { (a, e) })
 }
 
@@ -299,11 +301,41 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The end of the character at `i`: a whole grapheme cluster, so a Thai letter with its vowel
+/// and tone mark (กี่), a letter with a combining accent or an emoji sequence is passed over and
+/// deleted as one. The clusters are those of the whole text, so a caret that Backspace left inside
+/// one (between two regional indicators of a flag) deletes through the end of it. Only the text
+/// around `i` is looked at, so a long story costs no more than a short one.
 pub fn next_char(s: &str, i: usize) -> usize {
-    s[i.min(s.len())..].chars().next().map(|c| i + c.len_utf8()).unwrap_or(s.len())
+    let i = floor_char_boundary(s, i.min(s.len()));
+    // A story marker (page break, anchor, ...) is one character of its own, whatever mark follows.
+    if let Some(c) = s[i..].chars().next().filter(|&c| is_story_marker(c)) {
+        return i + c.len_utf8();
+    }
+    GraphemeCursor::new(i, s.len(), true).next_boundary(s, 0).ok().flatten().unwrap_or(s.len())
 }
 
+/// The start of the cluster that holds `i`: `i` itself when it is a boundary, else the one before.
+fn cluster_start(s: &str, i: usize) -> usize {
+    let mut cursor = GraphemeCursor::new(i, s.len(), true);
+    if cursor.is_boundary(s, 0).unwrap_or(true) { i } else { cursor.prev_boundary(s, 0).ok().flatten().unwrap_or(0) }
+}
+
+/// The start of the character (grapheme cluster) before `i`.
 pub fn prev_char(s: &str, i: usize) -> usize {
+    let i = i.min(s.len());
+    let Some(g) = s[..i].graphemes(true).next_back() else { return 0 };
+    let start = i - g.len();
+    // A story marker is one character of its own, whatever mark follows: stop between them.
+    match g.chars().next().filter(|&c| is_story_marker(c)) {
+        Some(c) if g.len() > c.len_utf8() => start + c.len_utf8(),
+        _ => start,
+    }
+}
+
+/// The start of the code point before `i`: what Backspace removes, so a mistyped Thai vowel or
+/// tone mark goes without its letter.
+pub fn prev_code_point(s: &str, i: usize) -> usize {
     s[..i.min(s.len())].chars().next_back().map(|c| i - c.len_utf8()).unwrap_or(0)
 }
 
@@ -311,27 +343,49 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '\'' || c == '’'
 }
 
+/// The private-use characters a story keeps its page breaks, anchors and other markers in.
+fn is_story_marker(c: char) -> bool {
+    ('\u{E000}'..='\u{E1FF}').contains(&c)
+}
+
+/// A leading prepend character (Arabic number signs and the like), which joins the cluster after it.
+fn is_prepend(c: char) -> bool {
+    matches!(c, '\u{600}'..='\u{605}' | '\u{6DD}' | '\u{70F}' | '\u{890}' | '\u{891}' | '\u{8E2}')
+}
+
+/// A cluster that is part of a word: one that starts with a word character (the marks after it,
+/// such as a Thai tone mark, go with it; a leading prepend character does not hide it). A comma or
+/// a story marker with a mark after it is not a word.
+fn is_word_cluster(g: &str) -> bool {
+    g.chars().find(|&c| !is_prepend(c)).is_some_and(is_word)
+}
+
+/// The end of the word at or after `i`. The clusters are those of the whole text, so a caret that
+/// Backspace left between a letter and its mark counts as inside that letter's word. Clusters are
+/// read one at a time from the one holding `i`, so the text before it is not segmented.
 pub fn next_word(s: &str, i: usize) -> usize {
-    let mut j = i;
+    let i = floor_char_boundary(s, i.min(s.len()));
+    let mut k = cluster_start(s, i);
+    let mut cursor = GraphemeCursor::new(k, s.len(), true);
     let mut seen = false;
-    for (k, c) in s[i..].char_indices() {
-        if is_word(c) {
+    while let Ok(Some(end)) = cursor.next_boundary(s, 0) {
+        if is_word_cluster(&s[k..end]) {
             seen = true;
         } else if seen {
-            return i + k;
+            return k.max(i);
         }
-        j = i + k + c.len_utf8();
+        k = end;
     }
-    j
+    s.len()
 }
 
 pub fn prev_word(s: &str, i: usize) -> usize {
     let mut seen = false;
-    for (k, c) in s[..i].char_indices().rev() {
-        if is_word(c) {
+    for (k, g) in s[..i].grapheme_indices(true).rev() {
+        if is_word_cluster(g) {
             seen = true;
         } else if seen {
-            return k + c.len_utf8();
+            return k + g.len();
         }
     }
     0
@@ -400,6 +454,7 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = str_param(p, "dir").unwrap_or("right").to_string();
     let extend = bool_or(p, "extend", false);
     let word = bool_or(p, "word", false);
+    let last_end = s.line_end_caret.take();
     let st = s.doc()?;
     let t = st.selection.text.ok_or_else(|| bad("text.move", "no caret"))?;
     let story = st.doc.text_story(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
@@ -407,6 +462,9 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     // In a cell, lines come from the cell's own composition.
     let cs = text_composition(s.cache.get(&st.doc, t.story, None), t.cell);
     let pos = t.focus.min(text.len());
+    // End put the caret at a soft line break and nothing has changed since: the caret stays on the
+    // line End was pressed on, not the next line it is drawn on.
+    let held = last_end.is_some_and(|(sel, rev)| sel == t && rev == st.revision);
     // Vertical lines run top to bottom and follow each other right to left: Down and Up move along
     // the line (Right and Left of horizontal text), Left and Right to the next and previous line.
     let vertical_text = compose::caret(&cs, pos).and_then(|(fi, ..)| cs.frames.get(fi)).is_some_and(|f| f.vertical);
@@ -417,6 +475,7 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
         (true, "right") => "up",
         (_, d) => d,
     };
+    let mut at_break = false;
     let collapse_to = |left: bool| if left { t.range().start } else { t.range().end };
     let new = match dir {
         "left" if !extend && !t.is_caret() => collapse_to(true),
@@ -439,9 +498,15 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        "up" | "down" => vertical(&cs, pos, dir == "up").unwrap_or(pos),
-        "lineStart" => line_of(&cs, pos).map(|l| l.0).unwrap_or(0),
-        "lineEnd" => line_of(&cs, pos).map(|l| l.1).unwrap_or(text.len()),
+        "up" | "down" => vertical(&cs, pos, dir == "up", held).unwrap_or(pos),
+        "lineStart" => line_of(&cs, pos, held).map(|l| l.0).unwrap_or(0),
+        "lineEnd" => match line_end(&cs, &text, pos, held) {
+            Some((p, ambiguous)) => {
+                at_break = ambiguous;
+                p
+            }
+            None => text.len(),
+        },
         "storyStart" => 0,
         "storyEnd" => text.len(),
         other => return Err(bad("text.move", format!("unknown dir `{other}`"))),
@@ -452,19 +517,52 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     // Moving the caret leaves the selected cells, so typing inserts at the caret.
     stm.selection.cells = None;
     stm.bump_revision();
+    let rev = stm.revision;
+    let caret = stm.selection.text.filter(|_| at_break);
+    s.line_end_caret = caret.map(|c| (c, rev));
     Ok(json!({"pos": new}))
 }
 
-fn line_of(cs: &compose::ComposedStory, pos: usize) -> Option<(usize, usize)> {
-    cs.frames.iter().flat_map(|f| f.lines.iter()).find(|l| pos >= l.range.start && pos <= l.range.end).map(|l| (l.range.start, l.range.end))
+/// The line the caret at `pos` is on. At a soft wrap, where one line ends and the next starts at
+/// `pos`, the caret is drawn on the next line (only a paragraph's last line owns its end), unless
+/// `held`: End put it there, so it stays on the line End was pressed on.
+fn caret_line_of(cs: &compose::ComposedStory, pos: usize, held: bool) -> Option<&compose::Line> {
+    let lines = || cs.frames.iter().flat_map(|f| f.lines.iter());
+    held.then(|| lines().find(|l| l.range.end == pos && l.range.start < pos))
+        .flatten()
+        .or_else(|| lines().find(|l| pos >= l.range.start && (pos < l.range.end || (pos == l.range.end && l.last_in_para))))
+        .or_else(|| lines().find(|l| pos >= l.range.start && pos <= l.range.end))
 }
 
-fn vertical(cs: &compose::ComposedStory, pos: usize, up: bool) -> Option<usize> {
-    let (fi, x, caret_y, _, _) = compose::caret(cs, pos)?;
+fn line_of(cs: &compose::ComposedStory, pos: usize, held: bool) -> Option<(usize, usize)> {
+    caret_line_of(cs, pos, held).map(|l| (l.range.start, l.range.end))
+}
+
+/// Where End puts the caret, and whether that is a soft line break, where the caret is also the
+/// start of the next line: the end of the line's text. A line that wraps ends before the spaces the
+/// break trimmed, or after its last character when it has none (a long word, CJK text, a break after
+/// a hyphen).
+fn line_end(cs: &compose::ComposedStory, text: &str, pos: usize, held: bool) -> Option<(usize, bool)> {
+    let l = caret_line_of(cs, pos, held)?;
+    let (start, end) = (l.range.start, l.range.end);
+    if l.last_in_para {
+        return Some((end, false));
+    }
+    let trimmed = start + text.get(start..end)?.trim_end_matches(char::is_whitespace).len();
+    if trimmed > start && trimmed < end {
+        return Some((trimmed, false));
+    }
+    Some((end, true))
+}
+
+fn vertical(cs: &compose::ComposedStory, pos: usize, up: bool, held: bool) -> Option<usize> {
+    let (fi, x, caret_y, _, _) = compose::caret_held(cs, pos, held)?;
     let lines: Vec<(usize, &compose::Line)> = cs.frames.iter().enumerate().flat_map(|(i, f)| f.lines.iter().map(move |l| (i, l))).collect();
     // Match the line by the bytes it owns. A warichu caret sits on a small-line baseline, so it
     // does not equal the parent line's baseline.
-    let cur = lines.iter().position(|(i, l)| *i == fi && pos >= l.range.start && pos <= l.range.end && (pos < l.range.end || l.last_in_para))?;
+    let cur = held.then(|| lines.iter().position(|(i, l)| *i == fi && l.range.end == pos && l.range.start < pos)).flatten().or_else(|| {
+        lines.iter().position(|(i, l)| *i == fi && pos >= l.range.start && pos <= l.range.end && (pos < l.range.end || l.last_in_para))
+    })?;
     let (_, l) = lines.get(cur)?;
     if let Some(y) = compose::adjacent_row(l, x, caret_y, up)
         && let Some(p) = compose::hit(cs, fi, Point::new(x, y))
@@ -921,5 +1019,110 @@ mod sentence_selection_tests {
         assert_eq!(para_bounds(s, 6), (5, 13));
         assert_eq!(para_bounds(s, 0), (0, 4));
         assert_eq!(para_bounds(s, s.len()), (s.len(), s.len()));
+    }
+}
+
+#[cfg(test)]
+mod thai_caret_tests {
+    use serde_json::json;
+
+    use super::{next_char, next_word, prev_char};
+    use crate::Session;
+
+    #[test]
+    fn next_char_ends_the_cluster_of_the_whole_text() {
+        // Backspace removed the second flag letter, leaving a caret between `A` and `C`, which now
+        // pair up: Delete takes the `C` alone, the rest of that pair, not the `C` and the `D` after it.
+        let text = "\u{1F1E6}\u{1F1E8}\u{1F1E9}";
+        let i = "\u{1F1E6}".len();
+        assert_eq!(next_char(text, i), "\u{1F1E6}\u{1F1E8}".len());
+        assert_eq!(next_char(text, 0), "\u{1F1E6}\u{1F1E8}".len());
+        assert_eq!(next_char("กี่ป", 0), "กี่".len());
+        assert_eq!(next_char("กี่", "กี่".len()), "กี่".len());
+    }
+
+    #[test]
+    fn a_long_story_is_not_segmented_from_its_start() {
+        // 200 000 Thai clusters before the caret: the helpers read only around it.
+        let head = "กี่".repeat(200_000);
+        let text = format!("{head}กี่ปี น้ำ");
+        let at = head.len();
+        for _ in 0..20 {
+            assert_eq!(next_char(&text, at), at + "กี่".len());
+            assert_eq!(next_word(&text, at + "ก".len()), at + "กี่ปี".len());
+        }
+        // A caret inside a flag run: the pair is found without reading the text before it.
+        let flags = format!("{head}\u{1F1E6}\u{1F1E8}\u{1F1E9}");
+        let i = head.len() + "\u{1F1E6}".len();
+        assert_eq!(next_char(&flags, i), head.len() + "\u{1F1E6}\u{1F1E8}".len());
+    }
+
+    #[test]
+    fn a_story_marker_is_one_character_even_before_a_mark() {
+        // A page break followed by a Thai vowel mark would otherwise form one cluster: Delete
+        // takes the marker alone, and the mark does not make a word of it.
+        let marker = designcraft_doc::PAGE_BREAK;
+        let text = format!("ก{marker}\u{E33}ข");
+        let at = "ก".len();
+        assert_eq!(next_char(&text, at), at + marker.len_utf8());
+        assert_eq!(next_word(&text, 0), "ก".len());
+        // Left steps back over the mark, then over the marker.
+        let end = "ก".len() + marker.len_utf8() + "\u{E33}".len();
+        assert_eq!(prev_char(&text, end), at + marker.len_utf8());
+        assert_eq!(prev_char(&text, at + marker.len_utf8()), at);
+    }
+
+    #[test]
+    fn punctuation_with_a_mark_does_not_join_the_words_around_it() {
+        let text = "foo,\u{E33}bar";
+        assert_eq!(next_word(text, 0), "foo".len());
+        assert_eq!(next_word(text, "foo".len()), text.len());
+        // A leading prepend character (U+0600) still belongs to the word it starts.
+        assert_eq!(next_word("\u{600}1 x", 0), "\u{600}1".len());
+    }
+
+    #[test]
+    fn next_word_from_inside_a_cluster_ends_the_current_word() {
+        // Backspace left the caret between the base letter and its vowel/tone marks: the word
+        // that letter belongs to ends at its own end, not at the end of the next word.
+        let text = "กี่ปี น้ำ";
+        let base = "ก".len();
+        assert_eq!(next_word(text, base), "กี่ปี".len());
+        assert_eq!(next_word(text, "กี".len()), "กี่ปี".len());
+        assert_eq!(next_word("กี่ น้ำ", base), "กี่".len());
+        assert_eq!(next_word(text, "กี่ปี น".len()), text.len());
+        assert_eq!(next_word(text, text.len()), text.len());
+    }
+
+    /// The caret steps over a Thai letter with its vowel and tone mark as one character, by
+    /// character and by word, and Delete removes all of it; Backspace removes only the last mark,
+    /// so a mistyped vowel or tone mark can be fixed without retyping its letter.
+    #[test]
+    fn thai_letters_with_their_marks_move_and_delete_as_one() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 200], "content": "text", "text": "กี่ปี น้ำ"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        let at = |s: &mut Session, pos: usize| {
+            s.execute("text.select", &json!({"story": sid, "anchor": pos})).unwrap();
+        };
+        let mv = |s: &mut Session, dir: &str, word: bool| {
+            s.execute("text.move", &json!({"dir": dir, "word": word})).unwrap()["pos"].as_u64().unwrap() as usize
+        };
+        let text = |s: &Session| s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().text.clone();
+        at(&mut s, 0);
+        assert_eq!(mv(&mut s, "right", false), "กี่".len());
+        assert_eq!(mv(&mut s, "right", false), "กี่ปี".len());
+        assert_eq!(mv(&mut s, "left", false), "กี่".len());
+        at(&mut s, 0);
+        assert_eq!(mv(&mut s, "right", true), "กี่ปี".len(), "the tone mark doesn't end the word");
+        at(&mut s, "กี่ปี น้ำ".len());
+        assert_eq!(mv(&mut s, "left", true), "กี่ปี ".len());
+        at(&mut s, 0);
+        s.execute("text.delete", &json!({"forward": true})).unwrap();
+        assert_eq!(text(&s), "ปี น้ำ");
+        at(&mut s, "ปี น้ำ".len());
+        s.execute("text.delete", &json!({})).unwrap();
+        assert_eq!(text(&s), "ปี น้");
     }
 }

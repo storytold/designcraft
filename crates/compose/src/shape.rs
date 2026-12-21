@@ -58,6 +58,9 @@ pub struct Glyph {
     /// Resolved CJK boundary constraint, independent of glyph outlines.
     pub break_after: Option<bool>,
     pub cjk_hang: f64,
+    /// The tracking after this glyph, which hangs past the measure when the glyph ends a line (as in
+    /// InDesign, where a line that fits but for its last glyph's tracking is not overset).
+    pub track_hang: f64,
     pub moji: crate::mojikumi::Metrics,
     pub ideographic_space_elastic: bool,
     pub character_alignment: designcraft_doc::cjk::CharacterAlignment,
@@ -82,6 +85,9 @@ pub struct Glyph {
     /// Part of the bullet or number the paragraph's list adds: not the line's own text, so it
     /// doesn't raise the Ascent first baseline.
     pub list_label: bool,
+    /// The zero-width stand-in of one character of hidden conditional text or a tracked
+    /// deletion (see [`HIDDEN`]); a typed U+2060 is not one.
+    pub hidden_text: bool,
 }
 
 impl Glyph {
@@ -100,7 +106,7 @@ impl Glyph {
         self.is_space() || self.ch == NBSP
     }
     pub fn is_letter(&self) -> bool {
-        self.ch.is_alphabetic() || matches!(self.ch, '\'' | '’')
+        crate::hyphen::is_letter(self.ch)
     }
 }
 
@@ -387,21 +393,16 @@ pub(crate) fn shape_para(input: ShapeInput<'_, '_>, table: &mut StyleTable<'_>) 
     ShapedPara { glyphs, range }
 }
 
-/// The pieces of a paragraph's text with their resolved styles (a footnote reference's custom
-/// mark in its own character style), and the ranges they cover.
-fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Vec<Piece>, Vec<std::ops::Range<usize>>) {
-    let db = input.db;
-    let styles = input.styles;
-    let story = input.story;
-    let range = input.range.clone();
-    let para_chars = input.para_chars;
-    let auto_leading = input.auto_leading;
-    let sub = input.sub;
-    let nested = input.nested;
-    let grep = input.grep;
-    let lines = input.lines;
-    let drop_cap = input.drop_cap;
-    let mut overlays: Vec<(std::ops::Range<usize>, String)> = lines.to_vec();
+/// The drop cap, nested and GREP character-style ranges of the paragraph `text[range]`, in
+/// application order (later wins); `drop_cap` is where the drop cap ends and its style.
+pub(crate) fn style_overlays(
+    text: &str,
+    range: std::ops::Range<usize>,
+    nested: &[designcraft_doc::NestedStyle],
+    grep: &[designcraft_doc::GrepStyle],
+    drop_cap: (usize, &str),
+) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut overlays = Vec::new();
     // The drop cap's style is the nested styles' leading "through 1 Dropcap" entry (the form IDML
     // stores it in). Set (`[None]` included), it restyles that entry; a real one stands in for a
     // missing entry. Either way the nested styles after it start after the drop cap.
@@ -420,13 +421,32 @@ fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Ve
         _ => nested,
     };
     if !nested.is_empty() || !grep.is_empty() {
-        overlays.extend(crate::overlay::overlays(&story.text, range.clone(), nested, grep, drop_cap.0));
+        overlays.extend(crate::overlay::overlays(text, range.clone(), nested, grep, drop_cap.0));
     }
     if let Some(s) = cap_style
         && drop_cap.0 > range.start
     {
         overlays.push((range.start..drop_cap.0, s.to_string()));
     }
+    overlays
+}
+
+/// The pieces of a paragraph's text with their resolved styles (a footnote reference's custom
+/// mark in its own character style), and the ranges they cover.
+fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Vec<Piece>, Vec<std::ops::Range<usize>>) {
+    let db = input.db;
+    let styles = input.styles;
+    let story = input.story;
+    let range = input.range.clone();
+    let para_chars = input.para_chars;
+    let auto_leading = input.auto_leading;
+    let sub = input.sub;
+    let nested = input.nested;
+    let grep = input.grep;
+    let lines = input.lines;
+    let drop_cap = input.drop_cap;
+    let mut overlays: Vec<(std::ops::Range<usize>, String)> = lines.to_vec();
+    overlays.extend(style_overlays(&story.text, range.clone(), nested, grep, drop_cap));
     // Each run, cut where nested / GREP styles start and end.
     let bands = overlay_bands(&overlays);
     let mut segments: Vec<(usize, usize, &[usize], &designcraft_doc::CharFormat)> = Vec::new();
@@ -581,6 +601,7 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
                 }
                 let mut g = control_glyph(&face, &first.props, first.env, first.style, first.range.start + k, c);
                 g.ch = HIDDEN;
+                g.hidden_text = true;
                 (g.ascent, g.typo_ascent, g.descent, g.leading, g.cap, g.xh) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
                 glyphs.push(g);
             }
@@ -656,8 +677,23 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
         shape_run(db, &story.text, range, &first.props, first.env, &StyleRuns(&runs), sub, &mut glyphs);
         // A cluster (a ligature, a letter with its marks) that spans two styles would paint one
         // of them in the other's colour: shape those pieces apart instead.
-        let spans_cut = |g: &Glyph| runs[1..].iter().any(|&(cut, _)| g.byte < cut && cut < g.byte + g.len);
-        if group.len() > 1 && glyphs[start..].iter().any(spans_cut) {
+        // The exception is a base with its marks where every style that starts inside the cluster
+        // is painted by a glyph of the cluster, as a mark drawn by a glyph of its own is: it keeps
+        // its shaping. A mark the shaper composed into its base's glyph (e and an acute into é)
+        // has no glyph to paint, so the pieces are shaped apart and the mark keeps its own style.
+        let run = &glyphs[start..];
+        let spans_cut = |k: usize| {
+            let g = &run[k];
+            let mut cuts = runs[1..].iter().filter(|&&(cut, _)| g.byte < cut && cut < g.byte + g.len).peekable();
+            if cuts.peek().is_none() {
+                return false;
+            }
+            let marks_only_after_first = story.text.get(g.byte..g.byte + g.len).is_some_and(|s| s.chars().skip(1).all(is_mark));
+            // The cluster's glyphs follow its first one, which owns its bytes.
+            let cluster = &run[k..k + run[k..].iter().take_while(|o| o.byte == g.byte).count()];
+            !(marks_only_after_first && cuts.all(|&(_, style)| cluster.iter().any(|o| o.style == style)))
+        };
+        if group.len() > 1 && (0..run.len()).any(spans_cut) {
             glyphs.truncate(start);
             for p in group {
                 shape_run(db, &story.text, p.range.clone(), &p.props, p.env, &StyleRuns(&[(p.range.start, p.style)]), sub, &mut glyphs);
@@ -725,6 +761,8 @@ pub(crate) fn collapse_tcy(glyphs: &mut [Glyph], vertical: bool) {
             across += g.adv;
             g.adv = step;
             g.dx = 0.0;
+            // The glyph's advance is the em step now, with no tracking in it to hang.
+            g.track_hang = 0.0;
         }
         i = j;
     }
@@ -843,12 +881,16 @@ fn shape_run(
         let after = p.trailing_aki.unwrap_or(0.0).clamp(0.0, 100.0) * em;
         g.dx += before - left * tsume;
         g.adv += before + after - (left + right) * tsume;
+        // Tsume takes the room beside the outline, tracking included; only what is left hangs.
+        g.track_hang = (g.track_hang - right * tsume).max(0.0).min(g.adv);
     }
     crate::shatai::fit_advances(run, p);
     if p.jidori > 0 && !run.is_empty() && !run.iter().any(|g| g.ch.is_control()) {
         let clusters: Vec<usize> = run.iter().enumerate().filter(|(_, g)| g.len > 0).map(|(i, _)| i).collect();
         let natural: f64 = run.iter().map(|g| g.adv).sum();
         let target = f64::from(p.jidori.min(10000)) * em;
+        // The grid sets each cell's width: no tracking hangs past it.
+        run.iter_mut().for_each(|g| g.track_hang = 0.0);
         if clusters.len() == 1 {
             if let Some(g) = run.first_mut() {
                 g.dx += (target - natural) * 0.5;
@@ -1083,6 +1125,109 @@ fn word_map(key: WordKey) -> Arc<RwLock<WordMap>> {
     m
 }
 
+/// What the pair of a word space and the first letter of the word after it does to the two glyphs
+/// beyond what each has shaped alone: the space's advance, the letter's advance and vertical offset.
+#[derive(Clone, Copy)]
+struct SpaceKern {
+    space_gid: u32,
+    letter_gid: u32,
+    space_advance: i32,
+    letter_advance: i32,
+    letter_y_offset: i32,
+}
+
+/// What kerning the space (`space`, `pair[0]`) and the letter (`letter`, `pair[1]`) shaped together
+/// adds to what each has shaped alone, None when shaping them together changes the glyphs. The
+/// letter's horizontal offset is moved into the two advances: a `kern` table gives the second glyph
+/// of a pair the offset along with its share of the advance, which draws the letter that far left
+/// when the space before it is not there (the line broke at it), outside the line. With the offset
+/// in the space's advance, the letter sits where it did within a line and at the line's start when
+/// the space is gone, and the glyphs after it are where they were.
+fn space_kern(pair: [&ShapedGlyph; 2], space: &ShapedGlyph, letter: &ShapedGlyph) -> Option<SpaceKern> {
+    let [ps, pl] = pair;
+    if (ps.gid, pl.gid) != (space.gid, letter.gid) {
+        return None;
+    }
+    let dx = pl.x_offset - letter.x_offset;
+    Some(SpaceKern {
+        space_gid: space.gid,
+        letter_gid: letter.gid,
+        space_advance: ps.x_advance - space.x_advance + dx,
+        letter_advance: pl.x_advance - letter.x_advance - dx,
+        letter_y_offset: pl.y_offset - letter.y_offset,
+    })
+}
+
+/// Each glyph's own character (a byte of `src`), which picks its style, when a style changes
+/// inside a segment. `layout` is `src` shaped as in one style: its clusters stay the units that
+/// tracking, kashida sites and mojikumi see. `split` is the same text shaped with a cluster per
+/// character. Within each layout unit a glyph takes the character of the split glyph with the
+/// same id. A split cluster that still holds several characters (the shaper merges marks it
+/// reorders, such as fatha typed before shadda) is resolved by the glyph each character maps to,
+/// or else by the glyph `forms` shapes for the unit's base with that character alone (a mark the
+/// font substitutes, such as an accent above a capital). Glyphs with no match keep their unit's
+/// first character.
+fn paint_bytes(
+    src: &str,
+    layout: &[ShapedGlyph],
+    split: &[ShapedGlyph],
+    glyph_for: impl Fn(char) -> u32,
+    forms: impl Fn(&str) -> Vec<u32>,
+) -> Vec<usize> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let starts = |g: &[ShapedGlyph]| {
+        let mut s: Vec<usize> = g.iter().map(|g| g.cluster).collect();
+        s.sort_unstable();
+        s.dedup();
+        s
+    };
+    // A cluster ends where the next one starts (found by binary search in the sorted starts).
+    let end_of = |starts: &[usize], at: usize| starts.get(starts.partition_point(|&s| s <= at)).copied().unwrap_or(src.len());
+    // The layout unit that holds byte `at`.
+    let layout_starts = starts(layout);
+    let unit_of = |at: usize| layout_starts[..layout_starts.partition_point(|&s| s <= at)].last().copied();
+    let split_starts = starts(split);
+    let mut claimed: HashSet<usize> = HashSet::new();
+    let own: Vec<usize> = split
+        .iter()
+        .map(|g| {
+            let chars = src.get(g.cluster..end_of(&split_starts, g.cluster)).unwrap_or("");
+            if chars.chars().nth(1).is_none() {
+                return g.cluster;
+            }
+            let base = unit_of(g.cluster).filter(|&u| u < g.cluster).and_then(|u| src.get(u..)).and_then(|t| t.chars().next());
+            let draws = |c: char| {
+                glyph_for(c) == g.gid
+                    || base.is_some_and(|b| {
+                        let alone: String = [b, c].iter().collect();
+                        forms(&alone).contains(&g.gid)
+                    })
+            };
+            let at = chars.char_indices().map(|(i, c)| (g.cluster + i, c)).find(|&(at, c)| !claimed.contains(&at) && draws(c));
+            at.map_or(g.cluster, |(at, _)| {
+                claimed.insert(at);
+                at
+            })
+        })
+        .collect();
+    // The split glyphs of each layout unit, in order: a layout glyph only looks in its own unit.
+    // Keyed by glyph id too, so a layout glyph takes the first split glyph with its id at once.
+    let mut pools: HashMap<(usize, u32), VecDeque<usize>> = HashMap::new();
+    for (j, g) in split.iter().enumerate() {
+        if let Some(unit) = unit_of(g.cluster) {
+            pools.entry((unit, g.gid)).or_default().push_back(j);
+        }
+    }
+    layout
+        .iter()
+        .map(|g| {
+            let unit = g.cluster..end_of(&layout_starts, g.cluster);
+            let found = pools.get_mut(&(g.cluster, g.gid)).and_then(|pool| pool.pop_front());
+            found.map_or(g.cluster, |j| own[j].clamp(unit.start, unit.end.saturating_sub(1).max(unit.start)))
+        })
+        .collect()
+}
+
 /// Shape `src` word by word through a cache (like a browser's word cache): the text is split
 /// after each U+0020 so repeated words are shaped once. Shaping does not cross word spaces in the
 /// scripts we lay out, and clusters stay byte offsets into `src`.
@@ -1094,8 +1239,7 @@ fn shape_cached(
     lang: Option<&'static str>,
     caps: bool,
     vertical: bool,
-    (before, after): (&str, &str),
-    unjoined: bool,
+    context: designcraft_fonts::ShapeContext<'_>,
 ) -> Vec<ShapedGlyph> {
     use designcraft_fonts::ShapeContext;
     let map = |c: char| if caps { c.to_uppercase().next().unwrap_or(c) } else { c };
@@ -1106,9 +1250,10 @@ fn shape_cached(
             designcraft_fonts::shape_with_context(face, s, feats, map, context)
         }
     };
-    if src.len() < 2 || !src.contains(' ') || src.chars().any(designcraft_fonts::is_rtl) {
-        return shape(src, ShapeContext { before, after, language: lang, unjoined });
+    if context.split_marks || src.len() < 2 || !src.contains(' ') || src.chars().any(designcraft_fonts::is_rtl) {
+        return shape(src, context);
     }
+    let unjoined = context.unjoined;
     let words = word_map((face.id(), vertical, caps, format!("{feats:?}"), lang, unjoined));
     let pieces: Vec<&str> = src.split_inclusive(' ').collect();
     let mut found: Vec<Option<Arc<[ShapedGlyph]>>> = {
@@ -1130,11 +1275,62 @@ fn shape_cached(
         }
         w.extend(fresh);
     }
-    let mut out = Vec::with_capacity(src.len());
+    // Shaping does not cross the space, so a word's first letter is not kerned against the space
+    // before it, a pair many fonts kern (space and T, V, W, Y) and InDesign does: it comes from the
+    // two characters shaped alone, through the same cache, less the same two characters each
+    // shaped alone: what the pair adds to the glyphs, whatever the features did to them already.
+    // Horizontal text only: an upright run advances down the line and is kerned by `vkrn`.
+    let alone = |key: String| -> Arc<[ShapedGlyph]> {
+        let cached = words.read().unwrap_or_else(|e| e.into_inner()).get(key.as_str()).cloned();
+        cached.unwrap_or_else(|| {
+            let g: Arc<[ShapedGlyph]> = shape(&key, ShapeContext { language: lang, ..Default::default() }).into();
+            let mut w = words.write().unwrap_or_else(|e| e.into_inner());
+            if w.len() >= WORD_CACHE_MAX {
+                w.clear();
+            }
+            w.insert(key.into(), g.clone());
+            g
+        })
+    };
+    // The plain space is the same at every boundary and a letter's pair is the same each time it
+    // comes back, so each is looked up once per call.
+    let mut after_space: Vec<Option<SpaceKern>> = vec![None; pieces.len()];
+    let mut space_alone: Option<Arc<[ShapedGlyph]>> = None;
+    let mut by_letter: HashMap<char, Option<SpaceKern>> = HashMap::new();
+    for k in (1..pieces.len()).filter(|_| !vertical) {
+        let Some(c) = pieces[k].chars().next().filter(|&c| c != ' ' && pieces[k - 1].ends_with(' ')) else { continue };
+        after_space[k] = *by_letter.entry(c).or_insert_with(|| {
+            let space = space_alone.get_or_insert_with(|| alone(" ".into())).clone();
+            let (pair, letter) = (alone(format!(" {c}")), alone(c.to_string()));
+            if let ([ps, pl], [s], [l]) = (&*pair, &*space, &*letter) { space_kern([ps, pl], s, l) } else { None }
+        });
+    }
+    let mut out: Vec<ShapedGlyph> = Vec::with_capacity(src.len());
     let mut start = 0;
-    for (piece, glyphs) in pieces.iter().zip(found) {
+    for (k, (piece, glyphs)) in pieces.iter().zip(found).enumerate() {
         let glyphs = glyphs.unwrap_or_else(|| Arc::from(Vec::new()));
-        out.extend(glyphs.iter().map(|g| ShapedGlyph { cluster: g.cluster + start, ..*g }));
+        // The space that ended the word before is kerned against this word's first letter. What
+        // the pair adds to the two glyphs, as `space_kern` sets it down, is added here: the space's
+        // advance (with the letter's horizontal offset folded in), the letter's advance and its
+        // vertical offset. The letter's own horizontal offset and the space's offsets are left as
+        // shaped, so the letter keeps its place at a line start when the space is trimmed.
+        let mut letter_kern = None;
+        if let (Some(kern), Some(space), Some(letter)) = (after_space[k], out.last_mut(), glyphs.first())
+            && space.gid == kern.space_gid
+            && space.cluster + 1 == start
+            && letter.gid == kern.letter_gid
+        {
+            space.x_advance += kern.space_advance;
+            letter_kern = Some(kern);
+        }
+        out.extend(glyphs.iter().enumerate().map(|(n, g)| {
+            let mut g = ShapedGlyph { cluster: g.cluster + start, ..*g };
+            if let (0, Some(kern)) = (n, letter_kern) {
+                g.x_advance += kern.letter_advance;
+                g.y_offset += kern.letter_y_offset;
+            }
+            g
+        }));
         start += piece.len();
     }
     out
@@ -1234,7 +1430,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         sy: k * p.v_scale,
         shift,
         ascent,
-        typo_ascent: face.typo_ascent * k,
+        typo_ascent: face.typo_ascent * p.size / face.upem,
         descent,
         leading,
         cap,
@@ -1248,6 +1444,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         space: face.advance(face.glyph_for(' ')) * k * p.h_scale,
         break_after: None,
         cjk_hang: 0.0,
+        track_hang: 0.0,
         moji: crate::mojikumi::Metrics { explicit_before: p.leading_aki.is_some(), explicit_after: p.trailing_aki.is_some(), ..Default::default() },
         ideographic_space_elastic: false,
         character_alignment: p.character_alignment,
@@ -1264,6 +1461,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         lang: designcraft_doc::language_tag(&p.language),
         upright: false,
         list_label: false,
+        hidden_text: false,
     }
 }
 
@@ -1371,6 +1569,14 @@ fn shape_segment(
     // Tate-chu-yoko is set across the line, so it stays horizontal.
     let mut shaped: Vec<ShapedGlyph> = Vec::new();
     let mut upright: Vec<bool> = Vec::new();
+    // A style that changes on a mark inside the segment (a coloured haraka): the segment is laid
+    // out as in one style, and each glyph takes the style of its own character. Other style
+    // changes fall between clusters, and each glyph takes its cluster's style.
+    let split_marks = replacement.is_none()
+        && styles.0.iter().any(|&(cut, style)| {
+            range.start < cut && cut < range.end && text.get(cut..).and_then(|t| t.chars().next()).is_some_and(is_mark) && styles.at(cut - 1) != style
+        });
+    let mut paint: Vec<usize> = Vec::new();
     // Hyphens the face lacks are shaped as its hyphen-minus, in the run (kerning, spaces); orientation,
     // clusters and so the glyphs' text stay the original characters'.
     let stand_in = with_stand_in_hyphens(face, src);
@@ -1382,7 +1588,33 @@ fn shape_segment(
             Some(_) => ("", ""),
         };
         let sr = stand_in_offset(starts, r.start, true)..stand_in_offset(starts, r.end, true);
-        let g = shape_cached(face, &shaping[sr.clone()], if up { &upright_feats } else { &feats }, lang, caps, up, around, auto_leading.unjoined);
+        let context = designcraft_fonts::ShapeContext {
+            before: around.0,
+            after: around.1,
+            language: lang,
+            split_marks: false,
+            unjoined: auto_leading.unjoined,
+        };
+        let run_feats = if up { &upright_feats } else { &feats };
+        let g = shape_cached(face, &shaping[sr.clone()], run_feats, lang, caps, up, context);
+        if split_marks {
+            let split =
+                shape_cached(face, &shaping[sr.clone()], run_feats, lang, caps, up, designcraft_fonts::ShapeContext { split_marks: true, ..context });
+            let map = |c: char| if caps { c.to_uppercase().next().unwrap_or(c) } else { c };
+            let glyph_for = |c: char| face.glyph_for(map(c));
+            let forms = |s: &str| {
+                let alone = designcraft_fonts::ShapeContext { language: lang, unjoined: auto_leading.unjoined, ..Default::default() };
+                let g = if up {
+                    designcraft_fonts::shape_vertical(face, s, run_feats, map, alone)
+                } else {
+                    designcraft_fonts::shape_with_context(face, s, run_feats, map, alone)
+                };
+                g.into_iter().map(|g| g.gid).collect::<Vec<u32>>()
+            };
+            paint.extend(
+                paint_bytes(&shaping[sr.clone()], &g, &split, glyph_for, forms).into_iter().map(|b| stand_in_offset(starts, b + sr.start, false)),
+            );
+        }
         upright.extend(std::iter::repeat_n(up, g.len()));
         shaped.extend(g.into_iter().map(|g| ShapedGlyph { cluster: stand_in_offset(starts, g.cluster + sr.start, false), ..g }));
     }
@@ -1402,6 +1634,9 @@ fn shape_segment(
     } else {
         Vec::new()
     };
+    // The next cluster offset greater than each glyph's, for all glyphs at once (a scan of the later
+    // glyphs per glyph made a long cluster of many marks quadratic).
+    let next_cluster = next_greater(&shaped.iter().map(|g| g.cluster).collect::<Vec<_>>());
     for (gi, sg) in shaped.iter().enumerate() {
         let up = upright.get(gi).copied().unwrap_or(false);
         let (byte, len, ch) = if replacement.is_some() {
@@ -1413,7 +1648,7 @@ fn shape_segment(
             (range.start, if gi == 0 { range.len() } else { 0 }, if space { ' ' } else { marker })
         } else {
             let cl = range.start + sg.cluster;
-            let end = shaped[gi + 1..].iter().map(|r| range.start + r.cluster).find(|&c| c > cl).unwrap_or(range.end);
+            let end = next_cluster.get(gi).copied().flatten().map_or(range.end, |c| range.start + c);
             (cl, end.saturating_sub(cl), text[cl..].chars().next().unwrap_or(' '))
         };
         let last_in_cluster = gi + 1 == n || shaped[gi + 1].cluster != sg.cluster;
@@ -1423,7 +1658,7 @@ fn shape_segment(
             if !first_in_cluster {
                 return Box::from("");
             }
-            let end = shaped[gi + 1..].iter().map(|r| r.cluster).find(|&c| c > sg.cluster).unwrap_or(src.len());
+            let end = next_cluster.get(gi).copied().flatten().unwrap_or(src.len());
             Box::from(src.get(sg.cluster..end).unwrap_or(""))
         });
         let shrink = small_caps_shrink(small, src.get(sg.cluster..).and_then(|s| s.chars().next()).unwrap_or(ch));
@@ -1437,6 +1672,8 @@ fn shape_segment(
         let (ascent, descent) = if up { (em_top * k_v, -em_bottom * k_v) } else { (ascent, descent) };
         let body = adv;
         let mut track = 0.0;
+        // The tracking after this glyph that hangs when it ends a line: none where none is applied.
+        let mut track_hang = 0.0;
         if ch == SOFT_HYPHEN {
             adv = 0.0;
         } else if track_delta != 0.0
@@ -1445,6 +1682,7 @@ fn shape_segment(
             && !(check_joins && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end))
         {
             track = track_delta;
+            track_hang = tracking.max(0.0);
             adv += track;
         }
         let mark = face.glyph_is_mark(sg.gid);
@@ -1464,13 +1702,13 @@ fn shape_segment(
             sy: k * p.v_scale * shrink,
             shift,
             ascent,
-            typo_ascent: face.typo_ascent * k,
+            typo_ascent: face.typo_ascent * p.size / face.upem,
             descent,
             leading,
             cap,
             xh,
             size,
-            style: styles.at(byte),
+            style: styles.at(paint.get(gi).map_or(byte, |p| range.start + p)),
             no_break: p.no_break,
             locked_advance: p.jidori > 0,
             tcy: p.tate_chu_yoko.then_some([0.0; 3]),
@@ -1478,6 +1716,7 @@ fn shape_segment(
             space,
             break_after: None,
             cjk_hang: 0.0,
+            track_hang,
             moji: crate::mojikumi::Metrics {
                 body,
                 explicit_before: p.leading_aki.is_some(),
@@ -1503,6 +1742,7 @@ fn shape_segment(
             lang,
             upright: up,
             list_label: false,
+            hidden_text: false,
         });
     }
 }
@@ -1599,7 +1839,8 @@ fn split_auto_tcy<'f>(
             continue;
         }
         let mut at = a;
-        for r in auto.iter().filter(|r| r.start < b && r.end > a) {
+        // `auto` ascends and doesn't overlap: the first range reaching into this run is a search away.
+        for r in auto[auto.partition_point(|r| r.end <= a)..].iter().take_while(|r| r.start < b) {
             let (s, e) = (r.start.max(a), r.end.min(b));
             if at < s {
                 out.push((at, s, props.clone(), fmt, base.clone()));
@@ -1616,10 +1857,41 @@ fn split_auto_tcy<'f>(
     out
 }
 
+/// For each value, the first later value that is greater than it (a monotonic stack: one pass).
+fn next_greater(values: &[usize]) -> Vec<Option<usize>> {
+    let mut out = vec![None; values.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, v) in values.iter().enumerate() {
+        while let Some(&top) = stack.last()
+            && values.get(top).is_some_and(|t| t < v)
+        {
+            if let Some(slot) = out.get_mut(top) {
+                *slot = Some(*v);
+            }
+            stack.pop();
+        }
+        stack.push(i);
+    }
+    out
+}
+
 /// Auto tate-chu-yoko groups wider than their em are scaled across to fit it.
 fn fit_auto_tcy(glyphs: &mut [Glyph], auto: &[std::ops::Range<usize>]) {
-    for r in auto {
-        let group: Vec<usize> = glyphs.iter().enumerate().filter(|(_, g)| g.tcy.is_some() && r.contains(&g.byte)).map(|(i, _)| i).collect();
+    // The glyphs of each group, in one pass (a scan of every glyph per group made many groups
+    // quadratic). `auto` ascends and doesn't overlap, so a glyph's group is a search.
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); auto.len()];
+    for (i, g) in glyphs.iter().enumerate() {
+        if g.tcy.is_none() {
+            continue;
+        }
+        let at = auto.partition_point(|r| r.end <= g.byte);
+        if let (Some(r), Some(group)) = (auto.get(at), groups.get_mut(at))
+            && r.contains(&g.byte)
+        {
+            group.push(i);
+        }
+    }
+    for group in groups {
         let width: f64 = group.iter().filter_map(|&i| glyphs.get(i)).map(|g| g.adv).sum();
         let em = group.iter().filter_map(|&i| glyphs.get(i)).map(|g| g.size).fold(0.0, f64::max);
         let k = if width > 0.0 { em / width } else { 1.0 };
@@ -1658,6 +1930,8 @@ pub(crate) fn hyphen_after(g: &Glyph) -> Glyph {
     h.rendered_char = '-';
     h.moji = Default::default();
     h.generated_text = None;
+    // The generated hyphen has no tracking after it, whatever the glyph before it had.
+    h.track_hang = 0.0;
     h
 }
 
@@ -1711,7 +1985,7 @@ fn overlay_bands(overlays: &[(std::ops::Range<usize>, String)]) -> Vec<(usize, V
 
 #[cfg(test)]
 mod tests {
-    use super::{joins_after_cluster, overlay_bands};
+    use super::{joins_after_cluster, next_greater, overlay_bands};
 
     /// The band sweep finds the same overlays, in the same order, as checking every overlay at
     /// each boundary.
@@ -1766,6 +2040,12 @@ mod tests {
         // Latin text does not join.
         assert!(!joins_after_cluster("abc", &[0, 1, 2], 0, 3));
     }
+
+    #[test]
+    fn next_greater_handles_equal_and_falling_clusters() {
+        assert_eq!(next_greater(&[]), vec![]);
+        assert_eq!(next_greater(&[0, 0, 0, 4, 4, 2, 5, 5]), vec![Some(4), Some(4), Some(4), Some(5), Some(5), Some(5), None, None]);
+    }
 }
 
 #[cfg(test)]
@@ -1785,5 +2065,35 @@ mod style_of_substitute_tests {
         assert_eq!(style_of_substitute("Malgun Gothic"), Some(true));
         assert_eq!(style_of_substitute("Batang"), Some(false));
         assert_eq!(style_of_substitute("Helvetica"), None, "a name that says neither");
+    }
+}
+
+#[cfg(test)]
+mod space_kern_tests {
+    use super::{ShapedGlyph, space_kern};
+
+    fn glyph(gid: u32, x_advance: i32, x_offset: i32) -> ShapedGlyph {
+        ShapedGlyph { gid, cluster: 0, x_advance, y_advance: 0, x_offset, y_offset: 0, safe_tatweel_before: false, rtl: false }
+    }
+
+    /// A `kern` table shares a pair's value between the two glyphs: the first's advance takes half,
+    /// the second's advance and offset the rest. When the line breaks at the space, the space is gone
+    /// and the letter must start the line where an unkerned letter does, not left of it by its
+    /// share; within a line it sits, and the glyphs after it sit, where the pair put them.
+    #[test]
+    fn a_kern_tables_shared_pair_leaves_the_letter_at_the_line_start_when_the_space_is_gone() {
+        let (space, letter) = (glyph(3, 250, 0), glyph(7, 600, 0));
+        // A pair value of -30 units as a `kern` table gives it: -15 to the space, -15 to the letter's advance and offset.
+        let pair = [glyph(3, 250 - 15, 0), glyph(7, 600 - 15, -15)];
+        let kern = space_kern([&pair[0], &pair[1]], &space, &letter).expect("the same glyphs");
+        // Within a line: where the pair put the letter and what follows it.
+        let letter_at = 250 + kern.space_advance;
+        let next_at = letter_at + 600 + kern.letter_advance;
+        assert_eq!(letter_at, pair[0].x_advance + pair[1].x_offset, "the letter is drawn where the pair draws it");
+        assert_eq!(next_at, pair[0].x_advance + pair[1].x_advance, "what follows is where the pair puts it");
+        // With the space trimmed at a line's start the letter keeps no offset (it is drawn at the start)
+        // and no advance of the pair's (what follows it is where an unkerned letter puts it).
+        assert_eq!(kern.letter_advance, 0);
+        assert_eq!(kern.letter_y_offset, 0);
     }
 }

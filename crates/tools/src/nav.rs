@@ -114,6 +114,8 @@ pub struct PlaceGun {
     cur: Point,
     columns: usize,
     rows: usize,
+    column_gutter: f64,
+    row_gutter: f64,
 }
 
 impl Tool for PlaceGun {
@@ -126,6 +128,8 @@ impl Tool for PlaceGun {
                 self.start = Some(ev.pos);
                 self.columns = 1;
                 self.rows = 1;
+                self.column_gutter = PLACE_GRID_GUTTER;
+                self.row_gutter = PLACE_GRID_GUTTER;
                 self.cur = ev.pos;
                 vec![]
             }
@@ -152,11 +156,19 @@ impl Tool for PlaceGun {
                 // Arrow keys during the drag set a grid: the queued images fill its cells. A drag
                 // too small for the grid's cells places one frame instead, as the overlay shows.
                 let r = designcraft_geom::Rect::from_points(sa, b);
-                if !grid_cells(r, self.columns, self.rows).is_empty() {
-                    return vec![Action::Exec(
-                        "place.grid".into(),
-                        json!({"spread": crate::spread_json(sr), "rect": [r.x0, r.y0, r.x1, r.y1], "columns": self.columns, "rows": self.rows, "gutter": PLACE_GRID_GUTTER}),
-                    )];
+                if !grid_cells(r, self.columns, self.rows, self.column_gutter, self.row_gutter).is_empty() {
+                    let mut params = json!({
+                        "spread": crate::spread_json(sr),
+                        "rect": [r.x0, r.y0, r.x1, r.y1],
+                        "columns": self.columns,
+                        "rows": self.rows,
+                        "columnGutter": self.column_gutter,
+                        "rowGutter": self.row_gutter,
+                    });
+                    if self.column_gutter == self.row_gutter {
+                        params["gutter"] = json!(self.column_gutter);
+                    }
+                    return vec![Action::Exec("place.grid".into(), params)];
                 }
                 // The frame the drag drew: at the graphic's proportions from where it started.
                 let r = cx.loaded.map_or_else(|| designcraft_geom::Rect::from_points(sa, b), |size| proportional(sa, b, size).0);
@@ -171,7 +183,7 @@ impl Tool for PlaceGun {
     fn busy(&self) -> bool {
         self.start.is_some()
     }
-    fn key(&mut self, cx: &ToolContext, key: crate::ToolKey, _mods: Mods) -> Vec<Action> {
+    fn key(&mut self, cx: &ToolContext, key: crate::ToolKey, mods: Mods) -> Vec<Action> {
         use crate::ToolKey;
         // Escape drops the current image and loads the next; `place.cancel` clears them all. With
         // nothing loaded there is nothing to drop: Escape only leaves the tool.
@@ -182,9 +194,21 @@ impl Tool for PlaceGun {
             }
             return vec![Action::Exec("place.skip".into(), json!({}))];
         }
-        // During a drag the arrow keys change the grid, and are handled even when it is already
-        // at its limit, so they don't go on to nudge the selection.
+        // During a drag the arrow keys change the grid (or its gutters with Cmd/Ctrl), and are
+        // handled even at a limit, so they don't go on to nudge the selection.
         if self.start.is_some() {
+            if mods.cmd || mods.ctrl {
+                let base = cx.doc.settings.keyboard_increment;
+                let step = if base.is_finite() && base > 0.0 { base } else { 1.0 } * if mods.shift { 10.0 } else { 1.0 };
+                match key {
+                    ToolKey::Right => self.column_gutter = (self.column_gutter + step).clamp(0.0, MAX_PLACE_GRID_GUTTER),
+                    ToolKey::Left => self.column_gutter = (self.column_gutter - step).clamp(0.0, MAX_PLACE_GRID_GUTTER),
+                    ToolKey::Up => self.row_gutter = (self.row_gutter + step).clamp(0.0, MAX_PLACE_GRID_GUTTER),
+                    ToolKey::Down => self.row_gutter = (self.row_gutter - step).clamp(0.0, MAX_PLACE_GRID_GUTTER),
+                    _ => return vec![],
+                }
+                return vec![Action::Handled];
+            }
             match key {
                 ToolKey::Right => self.columns = (self.columns + 1).min(100),
                 ToolKey::Left => self.columns = self.columns.saturating_sub(1).max(1),
@@ -214,7 +238,13 @@ impl Tool for PlaceGun {
         // release does. The cells are the release's, worked out on the spread: on a rotated spread
         // its columns don't run across the canvas.
         if !click && let Some((sr, sa)) = cx.layout.spread_at(a) {
-            let cells = grid_cells(designcraft_geom::Rect::from_points(sa, cx.layout.to_spread(sr, self.cur)), self.columns, self.rows);
+            let cells = grid_cells(
+                designcraft_geom::Rect::from_points(sa, cx.layout.to_spread(sr, self.cur)),
+                self.columns,
+                self.rows,
+                self.column_gutter,
+                self.row_gutter,
+            );
             if !cells.is_empty() {
                 let on_canvas = |x: f64, y: f64| cx.layout.to_canvas(sr, Point::new(x, y));
                 return cells
@@ -253,28 +283,33 @@ Y: {pct}"
     }
 }
 
-/// The gutter between place-grid cells, in points. The tool sends it with `place.grid`, so the
-/// preview and what lands can't disagree if the command's default changes.
+/// The default gutter between place-grid cells, in points. The tool sends its gutters with
+/// `place.grid`, so the preview and what lands can't disagree if the command's default changes.
 const PLACE_GRID_GUTTER: f64 = 6.0;
+/// Upper bound on interactive place-grid gutters, in points.
+const MAX_PLACE_GRID_GUTTER: f64 = 10_000.0;
 
-/// The cells of a `columns` × `rows` place grid drawn over `rect`, [`PLACE_GRID_GUTTER`] apart, as
-/// `place.grid` lays them out. None for a 1 × 1 grid, or when `rect` is too small for the cells to
-/// have a positive size: then the drag places one frame.
-fn grid_cells(rect: designcraft_geom::Rect, columns: usize, rows: usize) -> Vec<designcraft_geom::Rect> {
+/// The cells of a `columns` × `rows` place grid drawn over `rect`, with `column_gutter` between
+/// columns and `row_gutter` between rows, as `place.grid` lays them out. None for a 1 × 1 grid, or
+/// when `rect` is too small for the cells to have a positive size: then the drag places one frame.
+fn grid_cells(rect: designcraft_geom::Rect, columns: usize, rows: usize, column_gutter: f64, row_gutter: f64) -> Vec<designcraft_geom::Rect> {
     let (columns, rows) = (columns.clamp(1, 100), rows.clamp(1, 100));
     if columns == 1 && rows == 1 {
         return vec![];
     }
-    let w = (rect.width() - PLACE_GRID_GUTTER * (columns - 1) as f64) / columns as f64;
-    let h = (rect.height() - PLACE_GRID_GUTTER * (rows - 1) as f64) / rows as f64;
-    if !(w > 0.0 && h > 0.0) {
+    if !column_gutter.is_finite() || column_gutter < 0.0 || !row_gutter.is_finite() || row_gutter < 0.0 {
+        return vec![];
+    }
+    let w = (rect.width() - column_gutter * (columns - 1) as f64) / columns as f64;
+    let h = (rect.height() - row_gutter * (rows - 1) as f64) / rows as f64;
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return vec![];
     }
     (0..rows)
         .flat_map(|row| {
             (0..columns).map(move |column| {
-                let x = rect.x0 + column as f64 * (w + PLACE_GRID_GUTTER);
-                let y = rect.y0 + row as f64 * (h + PLACE_GRID_GUTTER);
+                let x = rect.x0 + column as f64 * (w + column_gutter);
+                let y = rect.y0 + row as f64 * (h + row_gutter);
                 designcraft_geom::Rect::new(x, y, x + w, y + h)
             })
         })
@@ -541,7 +576,7 @@ impl Tool for PageTool {
                 });
                 let object = page
                     .filter(|p| object_based(cx.doc, *p))
-                    .and_then(|p| cx.hit(ev.pos).map(|(_, id)| id).filter(|id| cx.doc.page_of_item(*id) == Some(p)));
+                    .and_then(|p| cx.pick(ev.pos).map(|(_, id)| id).filter(|id| cx.doc.page_of_item(*id) == Some(p)));
                 let ids: Vec<u64> = object.map(|id| id.0).into_iter().collect();
                 if page == cx.selection.page && cx.selection.items.iter().map(|i| i.0).eq(ids.iter().copied()) {
                     return vec![];

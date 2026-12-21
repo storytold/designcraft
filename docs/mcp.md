@@ -210,14 +210,14 @@ config works across the suite) keep the agent to the folders you give it:
   reads as a file that isn't there.
 - Every file a command writes must lie inside a **write root**: `save_document`, `export_png`,
   `render_page` with a `path`, `file.save`, `file.saveAs`, `file.saveACopy`, `file.exportPdf`,
-  `file.exportEpub`, `file.exportFixedEpub`, `file.exportHtml`, `file.exportText`, `file.exportXml`,
+  `file.exportPng`, `file.exportJpeg`, `file.exportEpub`, `file.exportFixedEpub`, `file.exportHtml`, `file.exportText`, `file.exportXml`,
   `file.exportIdml`, `file.printBooklet`, `snippet.export`, `swatch.save`, `library.new` and the
   library's saves, `book.new`, `book.add`, `book.paginate`, `book.syncStyles`, `book.exportPdf`,
   `file.package`, `links.copyTo` and `file.recovery.save` / `file.recovery.open` with a `dir`
   (reopening removes the entries it read). `file.package` and `links.copyTo` check their folder
   before they create anything.
 - `book.paginate` and `book.syncStyles` rewrite a book's chapters, so they also refuse, before
-  writing anything, while a chapter they would rewrite lies outside the book's own folder (links
+  writing anything, while a chapter they may rewrite lies outside the book's own folder (links
   resolved), unless given `{"allowOutside": true}`. `book.outsideFolder` lists those chapters to
   ask about first (#1597). Consent only allows chapters outside the book's folder: a chapter outside every write root is
   still refused. The chapters are listed by the file an update would write (links resolved).
@@ -315,6 +315,10 @@ call passes `table` (the id that `table.insert` and `table.get` return) and, opt
 in the document, or not in the given `story`, is an error, and so is a `story` that is not a non-negative integer. The
 Table menu items stay disabled while nothing in a table is selected.
 
+`table.get` returns the table model. `table.layout` returns where the table is drawn: each row and cell placed in a
+frame, with its page, its rect on that page, the fill and edge strokes as drawn, whether a cell's content doesn't fit,
+and the rows that didn't fit in any frame.
+
 ## Text and image fitting
 
 Hyphenation is on by default for new text (`hyphenate: true`). To turn it off, select the text or a text frame,
@@ -369,7 +373,7 @@ Use `execute` with `object.fit` to fit a selected graphic frame (or pass `ids`):
 | `type_text` | Type at the text insertion point (or into the focused dialog field in the app) |
 | `ime` | Input method events at the Type tool's caret: `preedit` (marked text in place, `active` = converting clause in characters), `commit` (typed as one step) |
 | `click` / `drag` | Real pointer input at screen points (connected only) |
-| `menu_list`, `ui_inspect`, `ui_set` | Menu tree, UI state, change UI state (connected only) |
+| `menu_list`, `ui_inspect`, `ui_set` | Menu tree, UI state, change UI state (connected only). `ui_set` sets the interface theme with `theme`, `appearanceMode`, `contrast`, `motion` (`scope: "suite"` or `"app"`; without it, theme and mode go to DesignCraft's own choice while it has one, else to the suite; see the control protocol's Interface theme), `ui_inspect` → `appearance` reports it |
 | `dialog_set` / `dialog_confirm` / `dialog_cancel` | Fill in and close the open dialog (connected only) |
 
 Tool failures come back as results with `isError: true` and a message the model can act on; protocol errors use
@@ -399,6 +403,15 @@ execute          {"command": "type.char", "params": {"size": 28}}
 place_image      {"path": "/tmp/photo.jpg", "x": 36, "y": 220, "width": 523}
 render_page      {"page": 0}       → PNG image
 ```
+
+A text or graphic frame that `frame.create` makes takes the document's default object style: the
+default text frame style for a text frame (its fill, stroke, corners, effects, Text Frame General
+Options and paragraph style) and the default graphic frame style for a graphic frame. An unassigned
+frame (`content: "unassigned"`) takes the document's fill and stroke for new objects instead. An image placed
+into a new frame (`file.place`, `place_image`, the loaded place cursor, a grid or a contact sheet)
+also takes the default graphic frame style, and so does a video or sound file that `file.place`
+places into a new frame. An image placed into an existing frame keeps
+that frame's own formatting.
 
 Or with the Type tool, the way a user would:
 

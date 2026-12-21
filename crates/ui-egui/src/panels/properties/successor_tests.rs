@@ -2,7 +2,9 @@
 //! checks (the document, the commands, the undo steps and what the panel shows) and runs them in a window whose context has
 //! the craft UI runtime installed and the app's framework flag on, so the panel draws its framework body. Where the old
 //! test named a native control (the paragraph panel's `☰` menu button and its padded or ticked row labels) the successor
-//! names the framework control (the `Paragraph` menu button; a row is named without a tick, and its state is its toggle).
+//! names the framework control. The Paragraph panel's menu is the dock's panel menu on its tab strip, which this window
+//! does not draw: those successors run the menu's rows through `window.paragraphMenu` and read its checks from
+//! `paragraph_menu::panel_menu`; `panel_docking::tests::paragraph_panel_menu_is_on_its_tab_strip` drives the menu itself.
 //! The old tests stay until each one is deleted with its native body.
 
 use egui_kittest::{
@@ -12,6 +14,7 @@ use egui_kittest::{
 
 use super::framework_test_kit as ln;
 use super::framework_test_kit::Window;
+use super::text::openable;
 use super::*;
 
 fn language(app: &mut DesignApp) -> Value {
@@ -69,7 +72,7 @@ fn links_harness(app: DesignApp, width: f32) -> Harness<'static, DesignApp> {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -108,7 +111,7 @@ fn stroke_panel_shows_the_text_stroke_options_while_text_is_selected() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -135,7 +138,7 @@ fn text_stroke_panel_keeps_the_weight_in_range() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -166,7 +169,7 @@ fn properties_text_stroke_weight_keeps_the_character_range() {
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -224,7 +227,9 @@ fn links_panel_distinguishes_same_named_sources_and_keeps_link_actions() {
 #[test]
 fn links_panel_keeps_long_source_paths_inside_a_narrow_panel() {
     let path = "/project/assets/studio-a/very-long-folder-name/another-long-folder-name/photo.svg";
-    let (app, _, _) = linked_graphics(&[Some(path)]);
+    let (mut app, _, _) = linked_graphics(&[Some(path)]);
+    // Nothing is selected at first, so the row is chosen by the click below.
+    app.session.active_mut().unwrap().selection.items.clear();
     let mut h = links_harness(app, 240.0);
     let source = h.get_by_label(path).rect();
     assert!(source.width() < 150.0, "the source is truncated to its column: {source:?}");
@@ -463,7 +468,7 @@ fn stroke_panel_with_no_selection_edits_default_stroke_for_pencil_tool() {
 
 /// The Paragraph panel on a First Line Only paragraph: Align to Baseline Grid shows pressed
 /// and keeps First Line Only, and the panel menu checks Only Align First Line to Grid.
-/// Successor of `paragraph_panel_keeps_first_line_only` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_keeps_first_line_only` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_keeps_first_line_only() {
     let mut app = text_app();
@@ -475,43 +480,39 @@ fn paragraph_panel_keeps_first_line_only() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Align to Baseline Grid").click();
     h.run_steps(3);
     assert_eq!(text_attrs(h.state_mut()).unwrap()["para"]["gridAlign"], "firstLineOnly");
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
-    // The row is named without its tick; its check is its toggle.
-    let row = h.get_by_label("Only Align First Line to Grid");
-    assert_eq!(row.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "the panel menu checks Only Align First Line to Grid");
+    let menu = crate::panels::properties::paragraph_menu::panel_menu(h.state_mut());
+    let row = menu.iter().flatten().find(|e| e.row == "Only Align First Line to Grid").expect("the menu has Only Align First Line to Grid");
+    assert_eq!(row.checked, Some(true), "the panel menu checks Only Align First Line to Grid");
 }
 
-/// Successor of `paragraph_panel_menu_toggles_ignore_optical_margin` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_menu_toggles_ignore_optical_margin` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_menu_toggles_ignore_optical_margin() {
     let mut h = panel_harness(text_app(), paragraph_panel);
     h.run_steps(3);
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
-    h.get_by_label("Ignore Optical Margin").click();
+    crate::menus::run_ui(h.state_mut(), crate::panels::properties::paragraph_menu::MENU_COMMAND, &json!({"row": "Ignore Optical Margin"}))
+        .unwrap()
+        .unwrap();
     h.run_steps(3);
     assert_eq!(text_attrs(h.state_mut()).unwrap()["para"]["ignoreOpticalMargin"], true);
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
-    h.get_by_label("Ignore Optical Margin").click();
+    crate::menus::run_ui(h.state_mut(), crate::panels::properties::paragraph_menu::MENU_COMMAND, &json!({"row": "Ignore Optical Margin"}))
+        .unwrap()
+        .unwrap();
     h.run_steps(3);
     assert_eq!(text_attrs(h.state_mut()).unwrap()["para"]["ignoreOpticalMargin"], false);
 }
 
-/// Successor of `paragraph_panel_menu_define_lists_opens_its_dialog` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_menu_define_lists_opens_its_dialog` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_menu_define_lists_opens_its_dialog() {
     let mut h = panel_harness(text_app(), paragraph_panel);
     h.run_steps(3);
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
-    h.get_by_label("Define Lists…").click();
+    crate::menus::run_ui(h.state_mut(), crate::panels::properties::paragraph_menu::MENU_COMMAND, &json!({"row": "Define Lists…"})).unwrap().unwrap();
     h.run_steps(3);
     assert!(h.state_mut().ui.dialog.is_some(), "Define Lists");
 }
 
-/// Successor of `paragraph_panel_is_laid_out_as_indesigns_with_its_panel_menu` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_is_laid_out_as_indesigns_with_its_panel_menu` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_is_laid_out_as_indesigns_with_its_panel_menu() {
     let mut h = panel_harness(text_app(), paragraph_panel);
@@ -560,22 +561,21 @@ fn paragraph_panel_is_laid_out_as_indesigns_with_its_panel_menu() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Align to Baseline Grid").click();
     h.run_steps(3);
     assert_eq!(para(&mut h)["gridAlign"], "allLines");
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
+    let menu = crate::panels::properties::paragraph_menu::panel_menu(h.state_mut());
     for l in ["Balance Ragged Lines", "Keep Options…", "Drop Caps and Nested Styles…", "GREP Styles…", "Define Lists…", "Restart/Continue Numbering"]
     {
-        let _ = h.get_by_label(l);
+        assert!(menu.iter().flatten().any(|e| e.row == l), "the panel menu has {l}");
     }
-    h.get_by_label("Only Align First Line to Grid").click();
+    crate::menus::run_ui(h.state_mut(), crate::panels::properties::paragraph_menu::MENU_COMMAND, &json!({"row": "Only Align First Line to Grid"}))
+        .unwrap()
+        .unwrap();
     h.run_steps(3);
     assert_eq!(para(&mut h)["gridAlign"], "firstLineOnly");
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Do Not Align to Baseline Grid").click();
     h.run_steps(3);
     assert_eq!(para(&mut h)["gridAlign"], "none");
     // Keep Options… opens the selected paragraphs' Keep Options, and OK applies them.
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
-    h.get_by_label("Keep Options…").click();
+    crate::menus::run_ui(h.state_mut(), crate::panels::properties::paragraph_menu::MENU_COMMAND, &json!({"row": "Keep Options…"})).unwrap().unwrap();
     h.run_steps(3);
     let app = h.state_mut();
     let d = app.ui.dialog.as_mut().expect("Keep Options");
@@ -602,7 +602,11 @@ fn field_rect(h: &Harness<'_, DesignApp>, label: &str) -> egui::Rect {
 
 /// A harness drawing `panel` for `app` (fonts installed before the first frame).
 fn panel_harness(app: DesignApp, panel: fn(&mut DesignApp, &mut egui::Ui)) -> Harness<'static, DesignApp> {
-    crate::test_window::builder::<DesignApp>().with_size(vec2(320.0, 1400.0)).build_ui_state(
+    panel_harness_at_width(app, panel, 320.0)
+}
+
+fn panel_harness_at_width(app: DesignApp, panel: fn(&mut DesignApp, &mut egui::Ui), width: f32) -> Harness<'static, DesignApp> {
+    crate::test_window::builder::<DesignApp>().with_size(vec2(width, 1400.0)).build_ui_state(
         move |ui, app: &mut DesignApp| {
             let id = egui::Id::unique("test_fonts");
             if ui.data(|d| d.get_temp::<bool>(id)).is_none() {
@@ -738,10 +742,152 @@ fn character_size_field_reads_the_unit_typed() {
     for (typed, pt) in [("13Q", 13.0 * designcraft_geom::units::PT_PER_Q), ("5mm", 5.0 * designcraft_geom::units::PT_PER_MM), ("14", 14.0)] {
         // The Size field by its name (its caption carries the name too); the framework paints the unit beside the
         // number instead of writing it into the value.
-        let field = field_rect(&h, "Size");
+        let field = field_rect(&h, "Font Size");
         type_in_field(&mut h, field, typed);
         let got = size(h.state_mut());
         assert!((got - pt).abs() < 1e-6, "{typed}: {got} pt, want {pt}");
+    }
+}
+
+/// The Character panel's scale and skew fields: each shows the selected text's value and edits only its own
+/// attribute, as one undo step.
+#[test]
+fn character_panel_edits_each_scale_as_a_percentage_and_the_skew() {
+    let mut app = text_app();
+    app.run("type.char", json!({"attrs": {"hScale": 0.86}})).unwrap();
+    let mut h = panel_harness(app, character_panel);
+    h.run_steps(3);
+    let displayed = named_field(&h, "Horizontal Scale").value().unwrap();
+    assert_eq!(displayed.trim_end_matches('%').trim().parse::<f64>(), Ok(86.0), "{displayed}");
+    let horizontal = field_rect(&h, "Horizontal Scale");
+    let vertical = field_rect(&h, "Vertical Scale");
+    let skew = field_rect(&h, "Skew (False Italic)");
+
+    let shape = |app: &mut DesignApp| {
+        let chars = text_attrs(app).unwrap()["chars"].clone();
+        (chars["hScale"].as_f64().unwrap(), chars["vScale"].as_f64().unwrap(), chars["skew"].as_f64().unwrap_or(0.0))
+    };
+    let before = shape(h.state_mut());
+    type_in_field(&mut h, horizontal, "75%");
+    assert_eq!(shape(h.state_mut()), (0.75, before.1, before.2));
+    type_in_field(&mut h, vertical, "125%");
+    assert_eq!(shape(h.state_mut()), (0.75, 1.25, before.2));
+    type_in_field(&mut h, skew, "12");
+    let after = shape(h.state_mut());
+    assert_eq!((after.0, after.1), (0.75, 1.25));
+    assert!(after.2 > before.2, "the skew field slants the text: {before:?} -> {after:?}");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(shape(h.state_mut()), (0.75, 1.25, before.2));
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(shape(h.state_mut()), after);
+}
+
+/// Two fields to a row when the panel has the room, with vertical scale before horizontal; one to a row when not.
+#[test]
+fn character_scale_fields_share_a_row_only_when_the_panel_has_room() {
+    for (width, beside) in [(260.0, true), (160.0, false)] {
+        let mut h = panel_harness_at_width(text_app(), character_panel, width);
+        h.run_steps(3);
+        let vertical = field_rect(&h, "Vertical Scale");
+        let horizontal = field_rect(&h, "Horizontal Scale");
+        if beside {
+            assert!(vertical.right() <= horizontal.left() && vertical.bottom() > horizontal.top(), "{width}: {vertical:?}, {horizontal:?}");
+        } else {
+            assert!(vertical.bottom() <= horizontal.top(), "{width}: {vertical:?}, {horizontal:?}");
+        }
+        // Every field stays inside the panel, and no two overlap.
+        let labels = ["Font Size", "Leading", "Kerning", "Tracking", "Vertical Scale", "Horizontal Scale", "Baseline Shift", "Skew (False Italic)"];
+        let rects = labels.map(|label| field_rect(&h, label));
+        for (label, r) in labels.iter().zip(&rects) {
+            assert!(r.left() >= 0.0 && r.right() <= width, "{width}: {label} runs past the panel: {r:?}");
+        }
+        for (i, a) in rects.iter().enumerate() {
+            for (j, b) in rects.iter().enumerate().skip(i + 1) {
+                assert!(!a.intersects(*b), "{width}: {} overlaps {}", labels[i], labels[j]);
+            }
+        }
+        // The scale and shift fields sit apart from the size and spacing fields: the gap between the groups is wider
+        // than the one between two rows of a group.
+        let row_gap = if beside { rects[2].top() - rects[0].bottom() } else { rects[1].top() - rects[0].bottom() };
+        let group_gap = vertical.top() - rects[3].bottom();
+        assert!(group_gap > row_gap, "{width}: the groups are {group_gap} apart, rows {row_gap}");
+    }
+}
+
+#[test]
+fn character_scale_fields_follow_the_current_text_selection() {
+    let mut app = text_app();
+    let story = app.session.active().unwrap().selection.text.unwrap().story;
+    app.run("text.select", json!({"story": story.0, "anchor": 0, "focus": 1})).unwrap();
+    app.run("type.char", json!({"attrs": {"hScale": 0.86}})).unwrap();
+    app.run("edit.selectAll", json!({})).unwrap();
+    let mut h = panel_harness_at_width(app, character_panel, 560.0);
+    h.run_steps(3);
+    // The selection's character attributes come from the first selected character.
+    let displayed = named_field(&h, "Horizontal Scale").value().unwrap();
+    assert_eq!(displayed.trim_end_matches('%').trim().parse::<f64>(), Ok(86.0), "{displayed}");
+    // Other text shows its own value.
+    h.state_mut().run("text.select", json!({"story": story.0, "anchor": 2, "focus": 3})).unwrap();
+    h.run_steps(3);
+    let displayed = named_field(&h, "Horizontal Scale").value().unwrap();
+    assert_eq!(displayed.trim_end_matches('%').trim().parse::<f64>(), Ok(100.0), "{displayed}");
+
+    h.state_mut().run("selection.set", json!({"ids": []})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Select text or a text frame.").is_some());
+    for label in ["Horizontal Scale", "Vertical Scale", "Skew (False Italic)"] {
+        assert!(h.query_by_label(label).is_none(), "{label} has no text target");
+    }
+}
+
+/// An unfinished edit in a Character panel field belongs to the text it was started for: selecting other text with the
+/// same value drops it, and Enter then changes neither text.
+#[test]
+fn a_character_field_draft_does_not_move_to_other_selected_text() {
+    let mut app = text_app();
+    let story = app.session.active().unwrap().selection.text.unwrap().story;
+    let select = |app: &mut DesignApp, from: usize| {
+        app.run("text.select", json!({"story": story.0, "anchor": from, "focus": from + 1})).unwrap();
+    };
+    let chars_at = |app: &mut DesignApp, from: usize| {
+        select(app, from);
+        let chars = text_attrs(app).unwrap()["chars"].clone();
+        (chars["hScale"].as_f64(), chars["size"].as_f64(), chars["kerning"].clone())
+    };
+    let initial = [chars_at(&mut app, 0), chars_at(&mut app, 3)];
+    assert_eq!(initial[0], initial[1], "both characters show the same values");
+    select(&mut app, 0);
+    let mut h = panel_harness(app, character_panel);
+    h.run_steps(3);
+    let undo = undo_steps(h.state());
+    for label in ["Horizontal Scale", "Font Size", "Kerning"] {
+        let at = field_rect(&h, label);
+        type_field_draft(&mut h, at, "50");
+        h.run_steps(2);
+        select(h.state_mut(), 3);
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!([chars_at(h.state_mut(), 0), chars_at(h.state_mut(), 3)], initial, "{label}: neither character changed");
+        assert_eq!(undo_steps(h.state()), undo, "{label}: the dropped draft made no change");
+        select(h.state_mut(), 0);
+        h.run_steps(2);
+    }
+}
+
+/// Tab moves through the Character panel's fields in reading order: across each row, then down.
+#[test]
+fn tab_walks_the_character_fields_in_reading_order() {
+    let mut h = panel_harness(text_app(), character_panel);
+    h.run_steps(3);
+    let order = ["Font Size", "Leading", "Kerning", "Tracking", "Vertical Scale", "Horizontal Scale", "Baseline Shift", "Skew (False Italic)"];
+    named_field(&h, order[0]).focus();
+    h.run_steps(2);
+    for pair in order.windows(2) {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        let focused = h.query_all_by(|n| is_field(n) && n.is_focused()).next().and_then(|n| n.accesskit_node().label());
+        assert_eq!(focused.as_deref(), Some(pair[1]), "Tab from {}", pair[0]);
     }
 }
 
@@ -876,6 +1022,18 @@ fn double_clicking_a_fill_chip_opens_the_color_picker() {
     double_click(&mut h, "Text fill swatch");
     let d = h.state().ui.dialog.clone().expect("the Color Picker");
     assert_eq!((d.id.as_str(), d.s("target"), d.b("text")), ("colorPicker", "fill".into(), true));
+}
+
+/// Presses the `•••` that ends the section headed `heading`: the first More Options button below that heading.
+fn press_more_below(h: &mut Harness<'_, DesignApp>, heading: &str) {
+    let top = h.get_by_label(heading).rect().bottom();
+    let more = h
+        .get_all_by_label("More Options")
+        .filter(|n| n.rect().top() >= top)
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap_or_else(|| panic!("a More Options button below {heading}"));
+    more.click();
+    h.run_steps(3);
 }
 
 fn panel(app: DesignApp) -> Harness<'static, DesignApp> {
@@ -1054,6 +1212,8 @@ fn properties_frame_fitting_sets_auto_fit_and_opens_its_options() {
     let graphic = |app: &DesignApp| app.session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().graphic().unwrap().clone();
     assert_eq!(graphic(&app).auto_fit, designcraft_doc::Fitting::None);
     let mut h = panel(app);
+    // Invert is behind Text Wrap's •••.
+    press_more_below(&mut h, "Text Wrap");
     // A checkbox its section disables says so: Invert, with no text wrap.
     use egui_kittest::kittest::NodeT;
     assert!(h.get_by_label("Invert").accesskit_node().is_disabled());
@@ -1066,6 +1226,9 @@ fn properties_frame_fitting_sets_auto_fit_and_opens_its_options() {
     let g = graphic(h.state());
     let r = g.xf.transform_rect_bbox(designcraft_geom::Rect::new(0.0, 0.0, g.size.0, g.size.1));
     assert!(r.width() > 250.0, "refitted to the larger frame: {r:?}");
+    // Options is behind Frame Fitting's •••.
+    assert!(h.query_by_label("Options").is_none(), "Options hidden until •••");
+    press_more_below(&mut h, "Frame Fitting");
     h.get_by_label("Options").click();
     h.run_steps(3);
     assert!(h.state().ui.dialog.is_some(), "Frame Fitting Options opens");
@@ -1083,6 +1246,8 @@ fn properties_text_wrap_shows_and_sets_the_offsets() {
     app.run("object.textWrap", json!({"mode": "boundingBox", "offset": 0})).unwrap();
     let offsets = |app: &DesignApp| app.session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().wrap.offsets;
     let mut h = panel(app);
+    // The offsets are behind Text Wrap's •••.
+    press_more_below(&mut h, "Text Wrap");
     // The fields between the Text Wrap heading and Quick Actions: Top, Left, Bottom, Right.
     let fields = |h: &Harness<'_, DesignApp>| {
         let (top, bottom) = (h.get_by_label("Text Wrap").rect().bottom(), h.get_by_label("Quick Actions").rect().top());
@@ -1335,6 +1500,8 @@ fn transform_flips_and_rotates_from_properties() {
     let id = app.run("frame.create", json!({"rect": [72, 72, 300, 200]})).unwrap()["id"].as_u64().unwrap();
     app.run("selection.set", json!({"ids": [id]})).unwrap();
     let mut h = panel(app);
+    // The flips and quarter turns are behind Transform's •••.
+    press_more_below(&mut h, "Transform");
     let xf = |h: &Harness<'_, DesignApp>| h.state().session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().xf;
     // Flip Horizontal mirrors the frame (a negative determinant); Flip Vertical as well brings it
     // back to a half turn, as in the tutorial's petal.
@@ -1777,4 +1944,233 @@ fn named_field<'h>(h: &'h Harness<'_, DesignApp>, name: &'h str) -> egui_kittest
     h.query_all_by(|n| matches!(n.role(), egui::accesskit::Role::TextInput | egui::accesskit::Role::SpinButton) && n.label().as_deref() == Some(name))
         .last()
         .unwrap_or_else(|| panic!("no field named {name}"))
+}
+
+/// Properties › Object Style lists the document's object styles and applies the one chosen to the selected frame.
+#[test]
+fn properties_object_style_dropdown_applies_the_chosen_style() {
+    let mut app = ln::document();
+    let id = ln::rectangle(&mut app);
+    for name in ["Framed", "Plain"] {
+        app.run("style.object.create", json!({"name": name, "fromSelection": false})).unwrap();
+    }
+    let style_of = |app: &DesignApp| app.session.active().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().object_style.clone();
+    assert_ne!(style_of(&app), "Framed");
+    let mut h = ln::open(app, object_style_section);
+    ln::pick(&mut h, "Object Style", "Framed");
+    ln::steps(&mut h, 3);
+    assert_eq!(style_of(h.state()), "Framed");
+}
+
+/// The sections' `•••` state is part of the saved UI state: a panel reopened with it restored shows the extras
+/// without a click, and a state saved before the setting existed loads with every section folded.
+#[test]
+fn properties_more_state_survives_a_save_and_load_of_the_ui_state() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 300, 200]})).unwrap()["id"].as_u64().unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let mut h = panel(app);
+    assert!(h.query_by_label("Flip Horizontal").is_none(), "Transform's extras are folded at first");
+    press_more_below(&mut h, "Transform");
+    assert!(h.state().ui.properties_more.transform, "the press is kept in the UI state");
+    let saved = serde_json::to_vec(&h.state().ui).unwrap();
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui = crate::UiState::from_preferences_json(&saved).unwrap();
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 300, 200]})).unwrap()["id"].as_u64().unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let h = panel(app);
+    h.get_by_label("Flip Horizontal");
+
+    let old: crate::UiState = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.properties_more, crate::PropertiesMore::default());
+}
+
+/// Flex Layout is in Properties only where it applies: nothing for one plain object, one Create Flex Layout button
+/// for several, the whole section for a Flex Layout container.
+#[test]
+fn properties_shows_flex_layout_only_where_it_applies() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let ids: Vec<u64> =
+        [72, 172].into_iter().map(|x| app.run("frame.create", json!({"rect": [x, 72, x + 60, 132]})).unwrap()["id"].as_u64().unwrap()).collect();
+    app.run("selection.set", json!({"ids": [ids[0]]})).unwrap();
+    let mut h = panel(app);
+    assert!(h.query_by_label("Flex Layout").is_none() && h.query_by_label("Create Flex Layout").is_none(), "one plain object: nothing");
+
+    h.state_mut().run("selection.set", json!({"ids": ids})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Flex Layout").is_some(), "several objects: the section");
+    assert!(h.query_by_label("Direction").is_none() && h.query_by_label("Row").is_none(), "but only the create button");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Create Flex Layout").click();
+    h.run_steps(3);
+    assert!(
+        h.state().session.active().unwrap().selection.items.iter().any(|i| h
+            .state()
+            .session
+            .active()
+            .unwrap()
+            .doc
+            .item(*i)
+            .is_some_and(|it| it.flex.is_some()))
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Row").is_some(), "a container: the whole section");
+}
+
+/// A placed image's Quick Actions: Edit Original and Reveal open the linked file
+/// and its folder; Embed copies the file into the document and keeps the link for Unembed.
+#[test]
+fn image_quick_actions_open_the_link_and_embed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my photo.png");
+    std::fs::write(&path, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    // The system opener, recording what it was asked to open.
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = opened.clone();
+    let services = crate::Services {
+        open_path: Some(Box::new(move |p: &std::path::Path, reveal: bool| {
+            log.borrow_mut().push((p.to_path_buf(), reveal));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+    app.run("file.place", json!({"path": path.to_string_lossy(), "frame": id, "link": true})).unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let mut h = panel(app);
+    let _ = h.get_by_label("Import File");
+    h.get_by_label("Edit Original").click();
+    h.run_steps(2);
+    h.get_by_label("Reveal in File Manager").click();
+    h.run_steps(2);
+    // The file itself, opened, then revealed in the file manager; no browser URL.
+    assert_eq!(*opened.borrow(), [(path.clone(), false), (path.clone(), true)]);
+    // The commands the buttons run work without the panel, on the selected image.
+    h.state_mut().run("links.editOriginal", json!({})).unwrap();
+    assert_eq!(opened.borrow().last(), Some(&(path.clone(), false)));
+    h.state_mut().run("links.reveal", json!({})).unwrap();
+    assert_eq!(opened.borrow().last(), Some(&(path.clone(), true)));
+    assert!(h.state().ui.pending_urls.is_empty());
+    // Embedding keeps the link for Unembed, and a save writes the bytes into the document.
+    h.get_by_label("Embed").click();
+    h.run_steps(3);
+    let st = h.state().session.active().unwrap();
+    let g = st.doc.item(designcraft_doc::ids::ItemId(id)).unwrap().graphic().unwrap().clone();
+    let asset = &st.doc.assets[&g.asset];
+    assert_eq!(asset.link.as_deref(), path.to_str());
+    assert_eq!(asset.storage, designcraft_doc::Storage::Embedded, "embedded");
+}
+
+/// Edit Original hands the opener only an existing image or document: a program, a URL or a
+/// missing file is refused with a status message. Reveal takes any existing file.
+#[test]
+fn image_quick_actions_refuse_links_that_are_not_images_on_this_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("photo.png");
+    std::fs::write(&png, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    let exe = dir.path().join("setup.exe");
+    std::fs::write(&exe, b"MZ").unwrap();
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = opened.clone();
+    let services = crate::Services {
+        open_path: Some(Box::new(move |p: &std::path::Path, reveal: bool| {
+            log.borrow_mut().push((p.to_path_buf(), reveal));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+    app.run("file.place", json!({"path": png.to_string_lossy(), "frame": id, "link": true})).unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let aid = app.session.doc().unwrap().doc.item(designcraft_doc::ids::ItemId(id)).unwrap().graphic().unwrap().asset;
+    let missing = dir.path().join("gone.png");
+    let mut h = panel(app);
+    for link in [
+        exe.to_string_lossy().to_string(),
+        "https://example.com/photo.png".to_string(),
+        "ms-msdt:/id PCWDiagnostic".to_string(),
+        missing.to_string_lossy().to_string(),
+    ] {
+        {
+            let app = h.state_mut();
+            app.ui.status.clear();
+            let st = app.session.doc_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut st.doc);
+            std::sync::Arc::make_mut(doc.assets.get_mut(&aid).unwrap()).link = Some(link.clone());
+        }
+        h.run_steps(2);
+        h.get_by_label("Edit Original").click();
+        h.run_steps(2);
+        assert!(!h.state().ui.status.is_empty(), "{link}: a status message");
+        if link != exe.to_string_lossy() {
+            assert!(h.state_mut().run("links.reveal", json!({})).is_err(), "{link}: Reveal refuses it");
+        }
+    }
+    // The exe is refused for Edit Original; Reveal of a real file still works.
+    assert!(opened.borrow().is_empty(), "{:?}", opened.borrow());
+    assert!(openable(&exe, true).is_ok() && openable(&png, false).is_ok());
+    assert!(openable(&exe, false).is_err() && openable(&missing, true).is_err());
+}
+
+/// A relative link opens the file beside the document, wherever the app was started from.
+#[test]
+fn image_quick_actions_resolve_a_relative_link_against_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("pics")).unwrap();
+    let path = dir.path().join("pics").join("photo.png");
+    std::fs::write(&path, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = opened.clone();
+    let services = crate::Services {
+        open_path: Some(Box::new(move |p: &std::path::Path, reveal: bool| {
+            log.borrow_mut().push((p.to_path_buf(), reveal));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+    app.run("file.place", json!({"path": path.to_string_lossy(), "frame": id, "link": true})).unwrap();
+    app.run("file.saveAs", json!({"path": dir.path().join("doc.designcraft").to_string_lossy()})).unwrap();
+    // The link stored relative to the document, as a moved project keeps it.
+    let st = app.session.doc_mut().unwrap();
+    let doc = std::sync::Arc::make_mut(&mut st.doc);
+    let aid = doc.item(designcraft_doc::ids::ItemId(id)).unwrap().graphic().unwrap().asset;
+    std::sync::Arc::make_mut(doc.assets.get_mut(&aid).unwrap()).link = Some("pics/photo.png".into());
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    let mut h = panel(app);
+    h.get_by_label("Edit Original").click();
+    h.run_steps(2);
+    let got = opened.borrow().first().cloned().expect("the opener was asked");
+    assert_eq!(got.0, path, "the file beside the document: {:?}", got.0);
+}
+
+/// Without a system opener (the web build), Edit Original and Reveal grey out: a browser
+/// won't open a file:// URL. Embed still works.
+#[test]
+fn without_an_opener_the_linked_file_actions_grey_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.png");
+    std::fs::write(&path, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+    app.run("file.place", json!({"path": path.to_string_lossy(), "frame": id, "link": true})).unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    // The commands the buttons run say so too, for a script or an agent.
+    assert!(!crate::menus::enabled(&app, "links.editOriginal"));
+    assert!(app.run("links.editOriginal", json!({})).is_err() && app.run("links.reveal", json!({})).is_err());
+    let h = panel(app);
+    use egui_kittest::kittest::NodeT;
+    assert!(h.get_by_label("Edit Original").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("Embed").accesskit_node().is_disabled());
+    assert!(h.state().ui.pending_urls.is_empty());
 }

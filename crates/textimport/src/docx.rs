@@ -9,7 +9,7 @@ use craft_wordmodel::para::{InlineObject, NoteKind, Paragraph};
 use craft_wordmodel::props::{Align as WordAlign, CharProps as WordCharProps, NumRef, ParaProps as WordParaProps, Underline, VertAlign};
 use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::styles::{StyleKind, StyleSheet};
-use designcraft_doc::story::{BASIC_PARAGRAPH, NO_CHAR_STYLE};
+use designcraft_doc::story::{BASIC_PARAGRAPH, CharRun, NO_CHAR_STYLE};
 use designcraft_doc::{CharAttrs, CharFormat, ListCounter, ListType, NumberStyle, ParaAttrs, ParaFormat, ParaProps, Story, StoryId, Table};
 
 use crate::{ImportError, Imported, ImportedStyle};
@@ -340,6 +340,98 @@ fn plain_blocks(blocks: &[std::sync::Arc<Block>]) -> String {
     out
 }
 
+/// A table cell's text in pieces, each with the character format of its run.
+type CellPieces = Vec<(String, CharFormat)>;
+
+fn push_piece(out: &mut CellPieces, text: &str, format: &CharFormat) {
+    if text.is_empty() {
+        return;
+    }
+    match out.last_mut() {
+        Some((s, f)) if f == format => s.push_str(text),
+        _ => out.push((text.to_string(), format.clone())),
+    }
+}
+
+/// A separator between a cell's paragraphs or rows: it takes the format of the piece before it.
+fn push_separator(out: &mut CellPieces, text: &str) {
+    let format = out.last().map_or_else(CharFormat::default, |(_, f)| f.clone());
+    push_piece(out, text, &format);
+}
+
+/// [`plain_blocks`], with the character format of each run kept.
+fn plain_pieces(blocks: &[std::sync::Arc<Block>], names: &HashMap<String, String>, out: &mut CellPieces) {
+    let mut first = true;
+    for block in blocks {
+        match block.as_ref() {
+            Block::Para(p) => {
+                if !first {
+                    push_separator(out, "\n");
+                }
+                first = false;
+                para_pieces(p, names, out);
+            }
+            Block::Table(t) => {
+                for row in &t.rows {
+                    if !first {
+                        push_separator(out, "\n");
+                    }
+                    first = false;
+                    for (i, cell) in row.cells.iter().enumerate() {
+                        if i > 0 {
+                            push_separator(out, "\t");
+                        }
+                        plain_pieces(&cell.blocks, names, out);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The text of `p` as [`Paragraph::final_text`] reads it (deletions left out, inline objects
+/// expanded, page and column breaks ending the line), in pieces of one character format each.
+fn para_pieces(p: &Paragraph, names: &HashMap<String, String>, out: &mut CellPieces) {
+    let runs: Vec<(std::ops::Range<usize>, &WordCharProps)> = p.run_ranges().collect();
+    let formats: Vec<CharFormat> = runs.iter().map(|(_, props)| char_format(props, names)).collect();
+    let is_break = |c: char| matches!(c, designcraft_doc::PAGE_BREAK | designcraft_doc::COLUMN_BREAK);
+    let mut run = 0usize;
+    let mut object_i = 0usize;
+    let mut buf = [0u8; 4];
+    for (at, c) in p.text.char_indices() {
+        while run < runs.len() && runs[run].0.end <= at {
+            run += 1;
+        }
+        let current = runs.get(run).filter(|(range, _)| range.start <= at).map(|(_, props)| (props, &formats[run]));
+        let deleted = current.is_some_and(|(props, _)| props.del.is_some());
+        let default = CharFormat::default();
+        let format = current.map_or(&default, |(_, f)| f);
+        if c == craft_wordmodel::para::OBJ {
+            if !deleted && let Some(object) = p.objects.get(object_i) {
+                push_piece(out, &object.plain_text().chars().map(|c| if is_break(c) { '\n' } else { c }).collect::<String>(), format);
+            }
+            object_i = object_i.saturating_add(1);
+        } else if !deleted {
+            push_piece(out, if is_break(c) { "\n" } else { c.encode_utf8(&mut buf) }, format);
+        }
+    }
+}
+
+/// Put the runs' character formats on a cell whose text was built from plain strings, from the
+/// same text in pieces. Only a layout that covers the text exactly is used.
+fn format_cell(text: &mut Story, pieces: &CellPieces) {
+    let mut runs: Vec<CharRun> = Vec::new();
+    for (s, format) in pieces {
+        match runs.last_mut() {
+            Some(last) if last.format == *format => last.len += s.len(),
+            _ => runs.push(CharRun { len: s.len(), format: format.clone() }),
+        }
+    }
+    if !runs.is_empty() && runs.iter().map(|r| r.len).sum::<usize>() == text.text.len() {
+        text.chars = runs;
+    }
+}
+
 fn word_text(c: char) -> char {
     use craft_wordmodel::para::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK};
     match c {
@@ -350,11 +442,21 @@ fn word_text(c: char) -> char {
     }
 }
 
+/// What the document was read from: it names the file in the warnings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    Word,
+    Markdown,
+}
+
 struct ImportContext<'a> {
     doc: &'a craft_wordmodel::Document,
     names: &'a HashMap<String, String>,
     default_para: String,
     warned_objects: bool,
+    /// A link's address was left out.
+    lost_links: bool,
+    source: Source,
     notes_done: HashSet<u32>,
     note_bytes: usize,
     warnings: Vec<String>,
@@ -377,6 +479,7 @@ struct ImportContext<'a> {
 fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
     let Some(part) = ctx.doc.parts.get(&id) else { return Story::with_text(StoryId(0), "", ParaFormat::default()) };
     if part.blocks.iter().any(|b| matches!(b.as_ref(), Block::Table(_))) {
+        note_cell_links(ctx, &part.blocks);
         return Story::with_text(StoryId(0), &plain_blocks(&part.blocks), ParaFormat::default());
     }
     let mut note = Story::new(StoryId(0));
@@ -391,8 +494,26 @@ fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
     note
 }
 
+/// Note the link targets in `p`: its text comes in, but stories have no place for them yet. A
+/// link inside the file itself (a table of contents) is not one to report.
+fn note_links(ctx: &mut ImportContext<'_>, p: &Paragraph) {
+    ctx.lost_links |=
+        p.runs.iter().any(|r| r.len > 0 && r.props.del.is_none() && r.props.link.as_deref().is_some_and(|l| !l.is_empty() && !l.starts_with('#')));
+}
+
+/// [`note_links`] for every paragraph of `blocks`, which come in as plain text.
+fn note_cell_links(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>]) {
+    for block in blocks {
+        match block.as_ref() {
+            Block::Para(p) => note_links(ctx, p),
+            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| note_cell_links(ctx, &c.blocks)),
+        }
+    }
+}
+
 fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) {
     let para_at = st.len();
+    note_links(ctx, p);
     let style = p.props.style.as_ref().and_then(|id| ctx.names.get(id)).cloned().unwrap_or_else(|| ctx.default_para.clone());
 
     let mut attrs = para_attrs(&p.props);
@@ -470,10 +591,15 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                             // Importing the footnote moves its lists on and notes its number
                             // mark's style; a footnote past the budget is left empty, so it
                             // must leave none of that behind.
-                            let before = (ctx.note_numbering.clone(), ctx.note_mark_styles.clone(), ctx.warned_objects, ctx.warnings.clone());
+                            let before = (
+                                ctx.note_numbering.clone(),
+                                ctx.note_mark_styles.clone(),
+                                (ctx.warned_objects, ctx.lost_links),
+                                ctx.warnings.clone(),
+                            );
                             let note = note_story(ctx, *id);
                             if ctx.note_bytes.saturating_add(note.text.len()) > MAX_NOTE_BYTES {
-                                (ctx.note_numbering, ctx.note_mark_styles, ctx.warned_objects, ctx.warnings) = before;
+                                (ctx.note_numbering, ctx.note_mark_styles, (ctx.warned_objects, ctx.lost_links), ctx.warnings) = before;
                                 add_warning(
                                     &mut ctx.warnings,
                                     format!(
@@ -511,7 +637,10 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                     other => {
                         let text = other.plain_text();
                         if text.is_empty() {
-                            ctx.warned_objects = true;
+                            // Bookmarks and other zero-width markers lose nothing.
+                            if !other.is_marker() {
+                                ctx.warned_objects = true;
+                            }
                         } else {
                             st.insert_with(st.len(), text, last_format.clone().unwrap_or_default());
                         }
@@ -555,6 +684,15 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
     }
 }
 
+/// Whether a paragraph in `blocks` (or in a table nested in them) holds an object that has no text
+/// and is not a zero-width marker.
+fn blocks_lose_objects(blocks: &[std::sync::Arc<Block>]) -> bool {
+    blocks.iter().any(|b| match b.as_ref() {
+        Block::Para(p) => p.objects.iter().any(|o| !o.is_marker() && o.plain_text().is_empty()),
+        Block::Table(t) => t.rows.iter().any(|r| r.cells.iter().any(|c| blocks_lose_objects(&c.blocks))),
+    })
+}
+
 fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], st: &mut Story) {
     let mut first = st.is_empty();
     // Whether the last paragraph added no text. In a footnote an empty paragraph still gets its
@@ -572,10 +710,25 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                 was_empty = st.len() == before;
             }
             Block::Table(table) => {
+                // A cell's pictures and other objects have no text: they are lost like the body's.
+                if table.rows.iter().any(|r| r.cells.iter().any(|c| blocks_lose_objects(&c.blocks))) {
+                    ctx.warned_objects = true;
+                }
                 let rows: Vec<Vec<String>> = table.rows.iter().map(|r| r.cells.iter().map(|c| plain_blocks(&c.blocks)).collect()).collect();
                 if !rows.is_empty() {
                     let id = st.tables.keys().next_back().copied().unwrap_or(0).saturating_add(1);
-                    let t = Table::from_strings(id, &rows, 300.0, &ParaFormat::default(), &CharFormat::default());
+                    let mut t = Table::from_strings(id, &rows, 300.0, &ParaFormat::default(), &CharFormat::default());
+                    // The same cells' runs, to put their character formats back.
+                    for (r, row) in table.rows.iter().enumerate() {
+                        for (c, cell) in row.cells.iter().enumerate() {
+                            let mut pieces = CellPieces::new();
+                            plain_pieces(&cell.blocks, ctx.names, &mut pieces);
+                            note_cell_links(ctx, &cell.blocks);
+                            if let Some(target) = t.cell_mut(r, c) {
+                                format_cell(&mut target.text, &pieces);
+                            }
+                        }
+                    }
                     st.insert_table(st.len(), t);
                     first = st.text.ends_with('\n');
                     was_empty = false;
@@ -590,7 +743,14 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     Ok(import_document(&doc))
 }
 
-fn import_document(doc: &craft_wordmodel::Document) -> Imported {
+/// A craft-wordmodel document (read from Word, or from Markdown by craft-markdown) as a story with
+/// its styles.
+pub(crate) fn import_document(doc: &craft_wordmodel::Document) -> Imported {
+    import_document_from(doc, Source::Word)
+}
+
+/// [`import_document`] for a document read from `source`.
+pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Source) -> Imported {
     let (mut para_styles, mut char_styles, names) = style_records(&doc.styles);
     let builtin_styles = craft_wordmodel::styles::StyleSheet::builtin();
     let is_default_stylesheet = doc.styles.as_ref() == &builtin_styles;
@@ -619,6 +779,8 @@ fn import_document(doc: &craft_wordmodel::Document) -> Imported {
         names: &names,
         default_para,
         warned_objects: false,
+        lost_links: false,
+        source,
         notes_done: HashSet::new(),
         note_bytes: 0,
         warnings: Vec::new(),
@@ -630,12 +792,22 @@ fn import_document(doc: &craft_wordmodel::Document) -> Imported {
     append_blocks(&mut ctx, &doc.body, &mut story);
     story.end_paragraphs_at_breaks();
     if ctx.warned_objects {
-        add_warning(&mut ctx.warnings, "Images, drawings and endnotes in the Word file were not imported (place them separately).".into());
+        let message = match ctx.source {
+            Source::Word => "Images, drawings and endnotes in the Word file were not imported (place them separately).",
+            Source::Markdown => "Embedded images in the Markdown file were not imported (place them separately).",
+        };
+        add_warning(&mut ctx.warnings, message.into());
+    }
+    // Markdown reports its links itself (`markdown::import`).
+    if ctx.lost_links && ctx.source == Source::Word {
+        add_warning(&mut ctx.warnings, "Links came in as their text: their addresses were not imported.".into());
     }
     // Styles used in the body and in its footnotes, and on the footnotes' number marks.
     let stories = || std::iter::once(&story).chain(story.notes.iter().map(|n| &n.text));
     let used_p: HashSet<String> = stories().flat_map(|s| s.paras.iter().map(|p| p.style.clone())).collect();
-    let mut used_c: HashSet<String> = stories().flat_map(|s| s.runs().map(|(_, f)| f.style.clone())).collect();
+    let mut used_c: HashSet<String> = HashSet::new();
+    // Every story's runs, the cells of its tables (and of tables in notes) too.
+    story.for_each_text_mut(&mut |s| used_c.extend(s.runs().map(|(_, f)| f.style.clone())));
     used_c.extend(std::mem::take(&mut ctx.note_mark_styles));
     let keep = |list: &mut Vec<ImportedStyle>, used: &HashSet<String>| {
         let mut want = used.clone();
@@ -651,7 +823,8 @@ fn import_document(doc: &craft_wordmodel::Document) -> Imported {
     };
     keep(&mut para_styles, &used_p);
     keep(&mut char_styles, &used_c);
-    Imported { story, para_styles, char_styles, warnings: ctx.warnings }
+    let default_para = (ctx.default_para != BASIC_PARAGRAPH).then(|| ctx.default_para.clone());
+    Imported { story, para_styles, char_styles, default_para, warnings: ctx.warnings }
 }
 
 fn add_warning(warnings: &mut Vec<String>, message: String) {

@@ -262,6 +262,11 @@ pub(crate) struct State {
     shown: Option<(Option<Instant>, Arc<Vec<Value>>)>,
     live: Arc<AtomicUsize>,
     pool: Pool,
+    /// Whether each window had the focus when it was last seen.
+    focused: HashMap<egui::ViewportId, bool>,
+    /// A window came back to the front since the files were last asked: the next check is due at once, even if one
+    /// is still running.
+    refresh_pending: bool,
     #[cfg(test)]
     hooks: Option<Hooks>,
 }
@@ -326,12 +331,15 @@ impl State {
             }
         }
 
-        let due = self.checked.get(&key.uid).is_none_or(|checked| checked.key != key || Instant::now() >= checked.due);
+        self.note_focus(ctx.viewport_id(), ctx.input(|i| i.viewport().focused).unwrap_or(true));
+
+        let due = self.refresh_pending || self.checked.get(&key.uid).is_none_or(|checked| checked.key != key || Instant::now() >= checked.due);
         if due && self.in_flight.is_none() && self.retry_at.is_none() {
             self.next_token = self.next_token.wrapping_add(1);
             let (token, stop) = (self.next_token, Arc::new(AtomicBool::new(false)));
             if self.worker.as_ref().is_some_and(|worker| worker.submit(Job { token, snapshot: snapshot.clone(), stop: Arc::clone(&stop) })) {
                 self.in_flight = Some(InFlight { token, key, stop, stopping: None });
+                self.refresh_pending = false;
             } else {
                 self.worker = None;
                 self.retry_at = Some(Instant::now() + RETRY_AFTER);
@@ -348,6 +356,15 @@ impl State {
             ctx.request_repaint_after(checked.due.saturating_duration_since(Instant::now()));
         }
         Rows { values, unavailable: self.retry_at.is_some(), verified }
+    }
+
+    /// A linked file edited in another program shows as modified when a window comes back, not only when the check's
+    /// interval ends (up to [`REFRESH_MAX`] on a slow share): the next check is due at once. Each window has its own
+    /// focus, so two windows that disagree don't read as one regaining it every frame.
+    pub(crate) fn note_focus(&mut self, window: egui::ViewportId, focused: bool) {
+        if self.focused.insert(window, focused) != Some(true) && focused {
+            self.refresh_pending = true;
+        }
     }
 
     fn spawn(&self, ctx: &egui::Context) -> Option<Worker> {
@@ -605,6 +622,65 @@ mod tests {
         assert_eq!(refresh_after(Duration::from_millis(30)), REFRESH_MIN, "a quick check is repeated after two seconds");
         assert_eq!(refresh_after(Duration::from_secs(4)), Duration::from_secs(4), "a slow share is idle as long as it was busy");
         assert_eq!(refresh_after(Duration::from_secs(3600)), REFRESH_MAX);
+    }
+
+    #[test]
+    fn the_files_are_asked_again_when_the_window_regains_focus() {
+        let ctx = egui::Context::default();
+        let (mut state, _) = state(|_| vec![row(1, "checking")], |_, _| Some(vec![row(1, "ok")]));
+        assert_eq!(statuses(&settle(&mut state, &ctx, key(1, 1))), ["ok"]);
+        state.note_focus(egui::ViewportId::ROOT, false);
+        state.note_focus(egui::ViewportId::ROOT, true);
+        state.rows(&ctx, snapshot(key(1, 1)));
+        assert!(state.checking(), "coming back to the window checks the files before the interval ends");
+    }
+
+    #[test]
+    fn two_windows_that_disagree_do_not_count_as_a_window_coming_back() {
+        let ctx = egui::Context::default();
+        let (mut state, _) = state(|_| vec![row(1, "checking")], |_, _| Some(vec![row(1, "ok")]));
+        let (first, second) = (egui::ViewportId::ROOT, egui::ViewportId::from_hash_of("second"));
+        state.note_focus(first, true);
+        state.note_focus(second, false);
+        assert_eq!(statuses(&settle(&mut state, &ctx, key(1, 1))), ["ok"]);
+        for _ in 0..3 {
+            state.note_focus(first, true);
+            state.note_focus(second, false);
+        }
+        state.rows(&ctx, snapshot(key(1, 1)));
+        assert!(!state.checking());
+    }
+
+    #[test]
+    fn a_window_back_while_a_check_runs_is_checked_again_afterwards() {
+        let ctx = egui::Context::default();
+        let checks = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&checks);
+        let (mut state, _) = state(
+            |_| vec![row(1, "checking")],
+            move |_, _| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                Some(vec![row(1, "ok")])
+            },
+        );
+        state.rows(&ctx, snapshot(key(1, 1)));
+        assert!(state.checking());
+        state.note_focus(egui::ViewportId::ROOT, false);
+        state.note_focus(egui::ViewportId::ROOT, true);
+        // The check that was running began before the window came back, so a second one follows it.
+        assert_eq!(statuses(&settle(&mut state, &ctx, key(1, 1))), ["ok"]);
+        assert_eq!(checks.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_window_that_keeps_the_focus_waits_for_the_interval() {
+        let ctx = egui::Context::default();
+        let (mut state, _) = state(|_| vec![row(1, "checking")], |_, _| Some(vec![row(1, "ok")]));
+        state.note_focus(egui::ViewportId::ROOT, true);
+        assert_eq!(statuses(&settle(&mut state, &ctx, key(1, 1))), ["ok"]);
+        state.note_focus(egui::ViewportId::ROOT, true);
+        state.rows(&ctx, snapshot(key(1, 1)));
+        assert!(!state.checking());
     }
 
     #[test]

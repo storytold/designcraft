@@ -26,9 +26,11 @@ pub(crate) const PARAGRAPH_STYLE_OPTIONS: Form = Form::new(paragraph_style_optio
 /// Character Style Options, with its live preview.
 pub(crate) const CHARACTER_STYLE_OPTIONS: Form = Form::new(character_style_options).width(760.0).footer(preview);
 /// Delete Paragraph Style: what the text using it is reassigned to.
-pub(crate) const DELETE_PARAGRAPH_STYLE: Form = Form::new(delete_paragraph_style).width(380.0);
+pub(crate) const DELETE_PARAGRAPH_STYLE: Form = Form::new(delete_paragraph_style).width(380.0).fixed_size();
 /// Delete Character Style: what the text using it is reassigned to.
-pub(crate) const DELETE_CHARACTER_STYLE: Form = Form::new(delete_character_style).width(380.0);
+pub(crate) const DELETE_CHARACTER_STYLE: Form = Form::new(delete_character_style).width(380.0).fixed_size();
+/// Delete Object Style: what the objects using it are reassigned to.
+pub(crate) const DELETE_OBJECT_STYLE: Form = Form::new(delete_object_style).width(380.0).fixed_size();
 /// The Ruby dialog: the reading over the selected text and the four ruby panes.
 pub(crate) const RUBY: Form = Form::new(cjk_forms::ruby).width(700.0);
 /// Load Styles: which styles of the chosen file to bring in, and what to do on a name conflict.
@@ -155,7 +157,7 @@ fn paragraph_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> 
                 Divider::vertical().show(ui);
                 Stack::new().id_salt("paragraph_style_page").fill_width().show(ui, |ui, _| match section.as_str() {
                     "export" => export_tagging(app, ui, d, &name),
-                    "nested" => paragraph_forms::nested_styles(lang, ui, d, &attrs, &cnames),
+                    "nested" => paragraph_forms::nested_styles(lang, ui, d, &attrs, &cnames, &|| true),
                     "grep" => paragraph_forms::grep_styles(lang, ui, d, &attrs, &cnames),
                     // The shared character sections (dialogs/char_sections.rs).
                     "chars" => crate::dialogs::char_sections::basic(app, ui, d, &cf),
@@ -244,6 +246,7 @@ fn paragraph_general(
                     d.fields.insert("nextStyle".into(), if picked.is_empty() { Value::Null } else { json!(picked) });
                 }
             });
+            shortcut_field(app, ui, d, &doc.styles, (true, name.as_str()), &style.shortcut);
         });
         // Reset To Base: the style keeps nothing of its own (the edits made here stay).
         if !new && push(ui, "reset_to_base", &tr(app, "Reset To Base"), !based_name.is_empty() && based_name != designcraft_doc::NO_PARA_STYLE) {
@@ -407,6 +410,8 @@ fn character_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> 
                     }
                 });
             });
+            // Why OK didn't apply (a taken name, an action in progress), below every section.
+            status_line(ui, d, &app.ui.language);
         });
     }
     None
@@ -459,11 +464,150 @@ fn character_general(
                     d.fields.insert("basedOn".into(), json!(picked));
                 }
             });
+            shortcut_field(app, ui, d, styles, (false, name.as_str()), &style.shortcut);
         });
-        status_line(ui, d, lang);
         heading(ui, &tr(app, "Style Settings:"));
         message(ui, &parts.join(" + "), false);
     });
+}
+
+/// The Shortcut field of both style dialogs, held in the `shortcut` field once changed. A click or Enter on the
+/// recorder starts recording (`shortcutRecording`); the next chord with Cmd or Ctrl held, or a function key, becomes
+/// the shortcut, and Escape stops. Clear leaves the style without one. A chord an app command or another style holds
+/// is refused, naming its holder, and recording goes on.
+fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designcraft_doc::Styles, own: (bool, &str), stored: &str) {
+    use craft_keymap::{Chord, Key};
+    let platform = app.keymap.platform();
+    let current = match d.fields.get("shortcut") {
+        Some(Value::String(s)) => s.clone(),
+        _ => stored.to_owned(),
+    };
+    // The recorder takes focus back while it records, so a control that took focus since (a click on Style Name)
+    // ends the recording before the recorder is shown.
+    let recorder_key = egui::Id::unique("style_shortcut_recorder");
+    let mut recording = d.b("shortcutRecording");
+    if recording {
+        let recorder = ui.data(|m| m.get_temp::<egui::Id>(recorder_key));
+        let focused = ui.memory(|m| m.focused());
+        if focused.is_some() && focused != recorder {
+            recording = false;
+            stop_recording(d);
+        }
+    }
+    let shown = if recording {
+        tr(app, "Press keys…")
+    } else {
+        match Chord::parse(&current) {
+            Ok(c) => c.display(platform),
+            Err(_) if current.is_empty() => tr(app, "None"),
+            Err(_) => current.clone(),
+        }
+    };
+    let label = tr(app, "Shortcut:");
+    let hint = if platform.is_mac() {
+        tr(app, "Click, then press a key with Command or Control held, or a function key. Escape stops.")
+    } else {
+        tr(app, "Click, then press a key with Ctrl held, or a function key. Escape stops.")
+    };
+    field(ui, &label, "shortcut", |ui| {
+        Row::new().id_salt("style_shortcut_row").gap(Gap::Tight).show(ui, |ui, _| {
+            let out = craft_menu::shortcuts::ChordRecorder::new(tr(app, "Shortcut"), recording, shown.clone())
+                .id_salt("style_shortcut")
+                .description(hint.clone())
+                .tooltip(hint.clone())
+                .show(ui);
+            ui.data_mut(|m| m.insert_temp(recorder_key, out.response.id));
+            if out.started {
+                out.response.request_focus();
+                d.fields.insert("shortcutRecording".into(), json!(true));
+            } else if recording
+                && (!out.response.has_focus()
+                    // A click on a part that takes no focus (a label, blank space) clears focus, and the recorder takes it
+                    // back while it records, so the press itself ends the recording.
+                    || ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !out.response.rect.contains(p))))
+            {
+                // Focus went elsewhere (a click outside, another control): recording ends with nothing recorded.
+                stop_recording(d);
+            }
+            for chord in out.chords {
+                if chord == Chord::plain(Key::Escape) {
+                    stop_recording(d);
+                    break;
+                }
+                match shortcut_refusal(app, styles, own, chord) {
+                    None => {
+                        d.fields.insert("shortcut".into(), json!(chord.to_string()));
+                        d.fields.remove("shortcutRefused");
+                        d.fields.remove("shortcutRecording");
+                        break;
+                    }
+                    Some(why) => {
+                        craft_ui::runtime::access::announce(ui.ctx(), why.clone(), craft_ui::runtime::access::Politeness::Polite);
+                        d.fields.insert("shortcutRefused".into(), json!(why));
+                    }
+                }
+            }
+            if push(ui, "style_shortcut_clear", &tr(app, "Clear"), !current.is_empty()) {
+                d.fields.insert("shortcut".into(), json!(""));
+                d.fields.remove("shortcutRefused");
+                d.fields.remove("shortcutRecording");
+            }
+        });
+    });
+    let refused = d.s("shortcutRefused");
+    if !refused.is_empty() {
+        message(ui, &refused, true);
+    }
+}
+
+/// Recording ends without a chord taken: the refusal of an earlier try no longer applies to anything shown.
+fn stop_recording(d: &mut Dialog) {
+    d.fields.remove("shortcutRecording");
+    d.fields.remove("shortcutRefused");
+}
+
+/// `chord` with Ctrl counted as Cmd, as the engine compares style shortcuts: a document's shortcuts must differ on
+/// every system, and off macOS the two are one key.
+fn cmd_folded(c: craft_keymap::Chord) -> craft_keymap::Chord {
+    craft_keymap::Chord::new(craft_keymap::Mods { cmd: c.mods.cmd || c.mods.ctrl, ctrl: false, ..c.mods }, c.key)
+}
+
+/// Why `chord` can't be the style's shortcut: no Cmd or Ctrl and not a function key (typing keeps those keys), a
+/// text-editing chord, a chord the system keeps, or one an app command or another style holds.
+fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (bool, &str), chord: craft_keymap::Chord) -> Option<String> {
+    let keymap = &app.keymap;
+    let platform = keymap.platform();
+    let chord = chord.effective(platform);
+    let shown = chord.display(platform);
+    if !(chord.has_command() || chord.is_function_key()) {
+        let needs = if platform.is_mac() {
+            "A style shortcut needs Command or Control held, or a function key."
+        } else {
+            "A style shortcut needs Ctrl held, or a function key."
+        };
+        return Some(tr(app, needs));
+    }
+    if keymap.is_reserved(&chord) {
+        return Some(tr(app, "{chord} is reserved by the system.").replace("{chord}", &shown));
+    }
+    // The document may be opened on another system: a chord that edits text there (Ctrl+K on macOS) is refused too.
+    use craft_keymap::{Platform, text_editing_chords};
+    let edits_text = [Platform::Mac, Platform::Windows, Platform::Linux].into_iter().any(|p| text_editing_chords(p).contains(&chord.effective(p)));
+    if edits_text || !keymap.typing_rule().fires(&chord, platform) {
+        return Some(tr(app, "{chord} edits text, so it can't apply a style.").replace("{chord}", &shown));
+    }
+    if let Some(command) = keymap.holders(&chord).first() {
+        let label = keymap.bindable(command).map_or_else(|| command.id.to_string(), |c| tr(app, &c.label));
+        return Some(tr(app, "{chord} is the shortcut of {command}.").replace("{chord}", &shown).replace("{command}", &label));
+    }
+    let paragraphs = styles.paragraph.iter().map(|s| (true, &s.name, &s.shortcut));
+    let holder = paragraphs
+        .chain(styles.character.iter().map(|s| (false, &s.name, &s.shortcut)))
+        .find(|(para, name, sc)| (*para, name.as_str()) != own && craft_keymap::Chord::parse(sc).is_ok_and(|c| cmd_folded(c) == cmd_folded(chord)));
+    holder.map(|(para, name, _)| {
+        let message = if para { "{chord} is the shortcut of paragraph style {name}." } else { "{chord} is the shortcut of character style {name}." };
+        tr(app, message).replace("{chord}", &shown).replace("{name}", crate::i18n::style_name(&app.ui.language, name))
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -515,6 +659,32 @@ fn delete_paragraph_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> O
 
 fn delete_character_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     delete_style(app, ui, d, false)
+}
+
+/// A plain confirmation when no object uses the style; otherwise also the style they take instead.
+fn delete_object_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let name = d.s("name");
+    let lang = app.ui.language.clone();
+    let question = crate::i18n::tr(&lang, "Delete the object style \"{name}\"?").replace("{name}", crate::i18n::style_name(&lang, &name));
+    let st = app.session.active()?;
+    let in_use = st.doc.placed_items().iter().any(|it| it.object_style == name);
+    let names: Vec<String> = st.doc.styles.object.iter().map(|o| o.name.clone()).filter(|n| *n != name).collect();
+    if !d.fields.contains_key("replaceWith") {
+        d.fields.insert("replaceWith".into(), json!(designcraft_doc::NO_OBJECT_STYLE));
+    }
+    let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
+    let replace = d.s("replaceWith");
+    let prompt = crate::i18n::tr(&lang, "This style is in use. Objects using it will be reassigned to:").to_string();
+    Stack::new().id_salt("delete_style_object").fill_width().show(ui, |ui, _| {
+        line(ui, &question);
+        if in_use {
+            message(ui, &prompt, false);
+            if let Some(next) = pick(ui, "delete_object_replace", &prompt, &replace, &entries, true) {
+                d.fields.insert("replaceWith".into(), json!(next));
+            }
+        }
+    });
+    None
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -619,14 +789,14 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
     use egui_kittest::{Harness, kittest::Queryable};
 
-    type Window = Harness<'static, DesignApp>;
+    pub(crate) type Window = Harness<'static, DesignApp>;
 
-    fn app_of() -> DesignApp {
+    pub(crate) fn app_of() -> DesignApp {
         let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
         app.ui.language = "en".to_owned();
         app.run("file.new", json!({})).unwrap();
@@ -634,7 +804,7 @@ mod tests {
     }
 
     /// The app's dialog host with the framework installed, as the desktop shell runs it.
-    fn open(mut app: DesignApp) -> Window {
+    pub(crate) fn open(mut app: DesignApp) -> Window {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         app.raw_input_hook(&ctx, &mut egui::RawInput::default());
@@ -643,7 +813,7 @@ mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -691,7 +861,7 @@ mod tests {
     }
 
     /// Clicks the first control of `role` named `label`.
-    fn click(h: &mut Window, role: Role, label: &str) {
+    pub(crate) fn click(h: &mut Window, role: Role, label: &str) {
         let at = h.query_all_by_role_and_label(role, label).next().unwrap_or_else(|| panic!("no {role:?} named {label}")).rect().center();
         click_at(h, at);
     }
@@ -723,14 +893,14 @@ mod tests {
     }
 
     /// Chooses `option` in the menu named `label`.
-    fn choose(h: &mut Window, label: &str, option: &str) {
+    pub(crate) fn choose(h: &mut Window, label: &str, option: &str) {
         click(h, Role::ComboBox, label);
         let at = h.get_by_label(option).rect().center();
         click_at(h, at);
     }
 
     /// Types `text` over what the field named `label` of `role` holds, by real pointer and key events.
-    fn type_into(h: &mut Window, role: Role, label: &str, text: &str) {
+    pub(crate) fn type_into(h: &mut Window, role: Role, label: &str, text: &str) {
         click(h, role, label);
         for pressed in [true, false] {
             event(h, Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
@@ -740,15 +910,15 @@ mod tests {
         steps(h, 3);
     }
 
-    fn dialog(h: &Window) -> &Dialog {
+    pub(crate) fn dialog(h: &Window) -> &Dialog {
         h.state().ui.dialog.as_ref().expect("the dialog is open")
     }
 
-    fn shows(h: &Window, label: &str) -> bool {
+    pub(crate) fn shows(h: &Window, label: &str) -> bool {
         h.query_all_by_label(label).next().is_some()
     }
 
-    fn journal(h: &Window, command: &str) -> Vec<Value> {
+    pub(crate) fn journal(h: &Window, command: &str) -> Vec<Value> {
         h.state().session.journal.iter().filter(|(id, _)| id == command).map(|(_, params)| params.clone()).collect()
     }
 
@@ -769,7 +939,15 @@ mod tests {
 
     #[test]
     fn every_style_dialog_has_a_framework_form() {
-        for id in ["paragraphStyleOptions", "characterStyleOptions", "deleteParagraphStyle", "deleteCharacterStyle", "loadStyles", "ruby"] {
+        for id in [
+            "paragraphStyleOptions",
+            "characterStyleOptions",
+            "deleteParagraphStyle",
+            "deleteCharacterStyle",
+            "deleteObjectStyle",
+            "loadStyles",
+            "ruby",
+        ] {
             assert!(super::super::form(id).is_some(), "{id} is registered with the host");
         }
     }
@@ -900,6 +1078,21 @@ mod tests {
         assert!(h.state().ui.dialog.is_none());
         let styles = &h.state().session.active().unwrap().doc.styles;
         assert!(styles.char_style("Term").is_some() && styles.char_style("Key Term").is_none());
+    }
+
+    /// A points field reads a length typed in another unit: 5 mm in the Size field is 5 mm of type, not 5 pt.
+    #[test]
+    fn character_size_converts_a_typed_millimetre_length() {
+        let mut app = app_of();
+        app.run("style.character.create", json!({"name": "Key Term"})).unwrap();
+        crate::dialogs::open_style_options(&mut app, false, "Key Term");
+        let mut h = open(app);
+        click_section(&mut h, "Basic Character Formats");
+        type_into(&mut h, Role::SpinButton, "Size:", "5mm");
+        click(&mut h, Role::Button, "OK");
+        let size = h.state().session.active().unwrap().doc.styles.char_style("Key Term").unwrap().chars.size;
+        let five_mm = 5.0 * 72.0 / 25.4;
+        assert!(size.is_some_and(|pt| (pt - five_mm).abs() < 0.01), "5mm is {five_mm} pt, the style got {size:?}");
     }
 
     fn load_dialog() -> DesignApp {
