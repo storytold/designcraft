@@ -471,3 +471,17 @@ fn change_all_skips_the_story_of_an_anchored_frame_it_deleted() {
     assert_eq!(story(&s, sid).text, "Q b");
     assert_eq!(s.execute("anchored.list", &json!({})).unwrap().as_array().map(Vec::len), Some(0));
 }
+
+/// Text a Change puts against a table anchor it didn't match (through a lookaround, or by
+/// replacing the return beside it) starts a paragraph of its own, so it is drawn.
+#[test]
+fn text_a_change_puts_beside_a_table_anchor_starts_a_paragraph() {
+    for (find, change) in [(r"(?<=\x{E009})", "x"), (r"\r(?=\x{E009})", "x"), (r"(?<=\x{E009})\r", "x")] {
+        let (mut s, sid) = body_with_marker("table");
+        let r = s.execute("find.change", &json!({"find": find, "grep": true, "change": change})).unwrap();
+        assert_eq!(r["count"], 1, "{find}: {r}");
+        drawn(&mut s, sid).unwrap_or_else(|e| panic!("{find}: {e}"));
+        let st = story(&s, sid);
+        assert!(st.tables.len() == 1 && st.text.contains('x'), "{find}: {:?}", st.text);
+    }
+}

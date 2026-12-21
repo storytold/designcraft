@@ -871,24 +871,33 @@ fn end_paragraphs(new: &str, next: Option<char>, clip_at: &mut [usize], kept: &m
     out
 }
 
-/// `new` with a paragraph return between each kept table anchor and anything next to it: its
-/// own text, a formatted clipboard copy (`clip`, going in at each of `clip_at`) or the story text
-/// before (`prev`) or after (`next`) the replaced range. A table anchor is alone in its paragraph,
-/// and typing next to one starts a paragraph the same way. The offsets in `clip_at` and `kept`
-/// move with the text after them; a return between a copy and an anchor stays on the anchor's
-/// side.
+/// `new`, replacing a range between the story characters `prev` and `next`, with a paragraph
+/// return between each table anchor and anything the replacement puts next to it: its own text,
+/// a formatted clipboard copy (`clip`, going in at each of `clip_at`) or story text it brings up
+/// against the anchor. That covers the anchors it keeps (`kept`) and the ones just outside the
+/// range. A table anchor is alone in its paragraph, and typing next to one starts a paragraph the
+/// same way. The offsets in `clip_at` and `kept` move with the text after them; a return between
+/// a copy and an anchor stays on the anchor's side.
 fn isolate_table_anchors(new: &str, prev: Option<char>, next: Option<char>, clip: Option<&str>, clip_at: &mut [usize], kept: &mut [Kept]) -> String {
-    let n = designcraft_doc::TABLE_ANCHOR.len_utf8();
+    use designcraft_doc::TABLE_ANCHOR;
+    let n = TABLE_ANCHOR.len_utf8();
+    let clip_first = |at: usize| clip.and_then(|c| c.chars().next()).filter(|_| clip_at.contains(&at));
+    let clip_last = |at: usize| clip.and_then(|c| c.chars().next_back()).filter(|_| clip_at.contains(&at));
     // (offset, the return goes after a clipboard copy at that offset)
     let mut returns: Vec<(usize, bool)> = Vec::new();
+    // The anchors on either side of the range.
+    if prev == Some(TABLE_ANCHOR) && clip_first(0).or_else(|| new.chars().next()).or(next).is_some_and(|c| c != '\n') {
+        returns.push((0, false));
+    }
+    if next == Some(TABLE_ANCHOR) && clip_last(new.len()).or_else(|| new.chars().next_back()).or(prev).is_some_and(|c| c != '\n') {
+        returns.push((new.len(), true));
+    }
     for a in kept.iter().map(|k| k.at).filter(|&a| new.get(a..).is_some_and(|t| t.starts_with(designcraft_doc::TABLE_ANCHOR))) {
         let (before, after) = (new.get(..a).unwrap_or_default(), new.get(a + n..).unwrap_or_default());
-        let clip_last = clip.and_then(|c| c.chars().next_back()).filter(|_| clip_at.contains(&a));
-        if clip_last.or_else(|| before.chars().next_back()).or(prev).is_some_and(|c| c != '\n') {
+        if clip_last(a).or_else(|| before.chars().next_back()).or(prev).is_some_and(|c| c != '\n') {
             returns.push((a, true));
         }
-        let clip_first = clip.and_then(|c| c.chars().next()).filter(|_| clip_at.contains(&(a + n)));
-        if clip_first.or_else(|| after.chars().next()).or(next).is_some_and(|c| c != '\n') {
+        if clip_first(a + n).or_else(|| after.chars().next()).or(next).is_some_and(|c| c != '\n') {
             returns.push((a + n, false));
         }
     }
@@ -1318,8 +1327,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                     if new.contains(designcraft_doc::is_break_char) {
                         *new = end_paragraphs(new, next, clip_at, kept);
                     }
-                    if !kept.is_empty() {
-                        let prev = st.text.get(..range.start).and_then(|t| t.chars().next_back());
+                    let prev = st.text.get(..range.start).and_then(|t| t.chars().next_back());
+                    if !kept.is_empty() || prev == Some(designcraft_doc::TABLE_ANCHOR) || next == Some(designcraft_doc::TABLE_ANCHOR) {
                         *new = isolate_table_anchors(new, prev, next, clip_text, clip_at, kept);
                     }
                     // Over a footnote reference or an anchored object the change doesn't keep,
