@@ -290,9 +290,14 @@ fn a_paste_into_its_source_file_opened_again_keeps_actions_on_objects_left_behin
     s.execute("file.close", &json!({})).unwrap();
     s.execute("file.open", &json!({"path": path})).unwrap();
     let r = s.execute("edit.paste", &json!({})).unwrap();
+    // The file open a second time is the same document too.
+    s.execute("file.open", &json!({"path": path})).unwrap();
+    let again = s.execute("edit.paste", &json!({})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(r.get("droppedActions").is_none(), "{r}");
-    let pasted = r["ids"][0].as_u64().unwrap();
+    for r in [&r, &again] {
+        assert!(r.get("droppedActions").is_none(), "{r}");
+    }
+    let pasted = again["ids"][0].as_u64().unwrap();
     assert_eq!(kinds(&events(&mut s, pasted), "releaseOrTap"), ["showHide"]);
 }
 

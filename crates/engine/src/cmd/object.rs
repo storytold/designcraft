@@ -1510,14 +1510,16 @@ pub(in crate::cmd) fn clip_source(s: &Session) -> CopySource {
     let Some(clip) = &s.clipboard else { return unknown() };
     let to_doc = s.active().and_then(|a| a.path.as_deref());
     if let Some(origin) = s.clip_origin.as_ref().filter(|o| o.is_of(clip)) {
-        // A file closed after the copy and opened again is a new document with the same file and creation time.
-        let reopened = |st: &crate::DocState| origin.path.is_some() && st.path == origin.path && st.doc.created == clip.doc.created;
-        return match s.docs.iter().position(|st| st.uid == origin.uid).or_else(|| s.docs.iter().position(reopened)) {
-            Some(i) if Some(i) == s.active => CopySource::SameDocument,
-            // The clipping's relative paths and anchors are as they were at the copy, even if the source has been
-            // saved elsewhere since.
-            _ => CopySource::other_with_anchors(origin.anchors.clone(), origin.path.as_deref(), to_doc),
-        };
+        // The source's file opened again (after a close, or a second time) is a new document with the same file
+        // and creation time.
+        let same =
+            |st: &crate::DocState| st.uid == origin.uid || (origin.path.is_some() && st.path == origin.path && st.doc.created == clip.doc.created);
+        if s.active().is_some_and(same) {
+            return CopySource::SameDocument;
+        }
+        // The clipping's relative paths and anchors are as they were at the copy, even if the source has been saved
+        // elsewhere since.
+        return CopySource::other_with_anchors(origin.anchors.clone(), origin.path.as_deref(), to_doc);
     }
     let mut matching = s.docs.iter().enumerate().filter(|(_, st)| st.doc.created == clip.doc.created && st.doc.title == clip.doc.title);
     let from = matching.clone().find(|(i, _)| Some(*i) == s.active).or_else(|| matching.next());
