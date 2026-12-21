@@ -3798,6 +3798,21 @@ fn overflowing_table_border_and_corner_start_resizes() {
     let a = drag(&d, border_in);
     assert_eq!(previewed(&a), "table.resizeBorder", "{a:?}");
     assert!(matches!(a.last(), Some(Action::Preview(_, p)) if p["index"] == 2), "{a:?}");
+    // With the last column selected, a press on its overflowing cell drags the column.
+    {
+        let cells = designcraft_doc::TableSel { story: sid, table: tid, range: designcraft_doc::CellRange::new(0, 2, 2, 2) };
+        let (s, l) = (Selection { cells: Some(cells), ..Default::default() }, CanvasLayout::new(&d, false));
+        let cx = ctx(&d, &s, &c, &l);
+        let xf = cx.item_canvas_xf(id).unwrap() * inner;
+        let (from, to) = (xf * last.center(), xf * Point::new(last.center().x, r.y0 + 2.0));
+        assert!((inner * last.center()).x > 310.0, "the cell lies outside the frame");
+        let mut t = create("type");
+        assert_eq!(t.cursor(&cx, from, Mods::default()), Cursor::Move);
+        assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, from.x, from.y)).is_empty());
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, to.x, to.y));
+        let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, to.x, to.y));
+        assert!(matches!(&up[..], [Action::Exec(cmd, p)] if cmd == "table.dropCells" && p["frame"] == id.0), "{up:?}");
+    }
     // An object in front of the overflowing part takes the press.
     let (corner, border) = (inner * corner_in, inner * border_in);
     add_rect(&mut d, Rect::new(corner.x - 10.0, border.y - 10.0, corner.x + 10.0, corner.y + 10.0));

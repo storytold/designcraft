@@ -439,12 +439,21 @@ fn whole_rows_or_cols(cx: &ToolContext) -> bool {
 /// Is canvas point `pos` over a cell of the selected whole rows or columns (where a press starts
 /// dragging them)? Cells of a table wider than its frame count where they overflow it too.
 fn over_selected_tracks(cx: &ToolContext, pos: Point) -> bool {
+    selected_tracks_frame(cx, pos).is_some()
+}
+
+/// The unlocked text frame laying out the cell of the selected whole rows or columns under canvas
+/// point `pos`, inside the frame or where the table overflows it.
+fn selected_tracks_frame(cx: &ToolContext, pos: Point) -> Option<ItemId> {
     if !whole_rows_or_cols(cx) {
-        return false;
+        return None;
     }
-    let Some(ts) = cx.selection.cells else { return false };
+    let ts = cx.selection.cells?;
     table_part_at(cx, pos, |it| {
         let sid = it.text_frame()?.story;
+        if cx.doc.story(sid).is_none_or(|s| s.tables.is_empty()) {
+            return None;
+        }
         let xf = cx.item_canvas_xf(it.id)? * cx.doc.text_xf(it);
         let det = xf.determinant().abs();
         if !(det.is_finite() && det > 1e-12) {
@@ -453,9 +462,10 @@ fn over_selected_tracks(cx: &ToolContext, pos: Point) -> bool {
         let cs = cx.cache.get(cx.doc, sid, None);
         let fi = cs.frames.iter().position(|f| f.frame == it.id)?;
         // A cell of any table here ends the search: only the selected tracks' cells start a drag.
-        compose::hit_cell(&cs, fi, xf.inverse() * pos).map(|(table, r, c, _)| sid == ts.story && table == ts.table && ts.range.contains(r, c))
+        compose::hit_cell(&cs, fi, xf.inverse() * pos)
+            .map(|(table, r, c, _)| (sid == ts.story && table == ts.table && ts.range.contains(r, c)).then_some(it.id))
     })
-    .unwrap_or(false)
+    .flatten()
 }
 
 impl TypeTool {
@@ -660,6 +670,16 @@ impl TypeTool {
                 cursor: e.cursor,
             });
             return vec![Action::Begin("Select Table".into()), edge_select_preview(e.story, e.hit.table, e.frame, axis, range)];
+        }
+        // A press on the selected whole rows or columns, also where their table overflows its
+        // frame: wait to see whether this is a drag.
+        if ev.click_count() == 1
+            && !ev.mods.shift
+            && let Some(fid) = selected_tracks_frame(cx, ev.pos)
+        {
+            let sp = cx.layout.spread_at(ev.pos).map(|(_, p)| p).unwrap_or(ev.pos);
+            self.cell_drag = Some((fid.0, sp));
+            return vec![];
         }
         // Text frames take the caret (locked ones too, as in InDesign); an empty frame
         // becomes one, unless it's locked: then the press draws a new text frame over it.
