@@ -128,6 +128,39 @@ fn legacy_presets_move_into_the_store_once_and_stay_for_older_builds() {
     assert!(presets::get::<NewDocument>(&s, "Flyer").is_none(), "a deleted preset stays deleted without the new keys");
 }
 
+/// A start that moves only some legacy presets leaves the rest to the next start, which moves only those: a preset
+/// moved and deleted in between stays deleted, also when the legacy list holds its name twice.
+#[test]
+fn a_retried_migration_brings_back_no_deleted_preset() {
+    let legacy = json!({"documentPresets": [
+        {"title": "Flyer", "width": 400, "height": 600, "pages": 3, "facingPages": false},
+        {"title": "Flyer", "width": 410, "height": 610, "pages": 1, "facingPages": false},
+        {"title": "Poster", "width": 500, "height": 700, "pages": 1, "facingPages": false},
+    ]});
+    let dir = tempfile::tempdir().unwrap();
+    let start_in = |dir: &std::path::Path| {
+        let mut s = Session::new();
+        s.set_preset_place(Place::Folder(Some(dir.to_owned())));
+        s.prefs = serde_json::from_value(legacy.clone()).unwrap();
+        presets::migrate_legacy(&mut s);
+        s
+    };
+    // A folder where Poster's file goes: its write fails.
+    let blocked = dir.path().join("presets").join(NewDocument::ID).join("Poster.json");
+    std::fs::create_dir_all(&blocked).unwrap();
+    let mut s = start_in(dir.path());
+    assert!(presets::get::<NewDocument>(&s, "Flyer").is_some() && presets::get::<NewDocument>(&s, "Poster").is_none());
+    run(&mut s, "preset.delete", json!({"kind": "document", "names": ["Flyer"]}));
+    let kept = presets::get::<NewDocument>(&s, "Flyer 2");
+    assert!(kept.is_some(), "the second `Flyer` moves under another name");
+
+    std::fs::remove_dir(&blocked).unwrap();
+    let s = start_in(dir.path());
+    assert!(presets::get::<NewDocument>(&s, "Poster").is_some(), "the preset that failed moves on the next start");
+    assert!(presets::get::<NewDocument>(&s, "Flyer").is_none(), "a deleted preset stays deleted");
+    assert_eq!(presets::get::<NewDocument>(&s, "Flyer 2"), kept);
+}
+
 /// An old name finds only a preset made from it: not a user preset that already had the spelling the store would
 /// give it, which a save under the old name leaves alone, and never a user preset when it is a built-in's name. A
 /// rename takes the old name along.

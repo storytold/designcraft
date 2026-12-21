@@ -322,6 +322,16 @@ const LEGACY_NAMES: NameMap = NameMap {
     section: "preset_legacy_names",
 };
 
+/// The legacy entries a migration moved or left to a preset that already had their name, so a start that runs it
+/// again leaves them alone: `<kind id>/<stored name>` to the old name. Keyed by the stored name, which tells apart
+/// entries the old lists hold under one name; [`migrate_kind`] gives out names the same way on every start. Kept
+/// once the migration is done, so a start after a failed marker write also leaves them alone.
+const MOVED: NameMap = NameMap {
+    #[cfg(not(target_arch = "wasm32"))]
+    file: "legacy-moved.json",
+    section: "preset_legacy_moved",
+};
+
 /// The string entries of a JSON map; anything else reads as no default.
 fn defaults_of(v: Option<Value>) -> Defaults {
     let Some(Value::Object(map)) = v else { return Defaults::new() };
@@ -409,10 +419,10 @@ fn put_default(s: &mut Session, id: &str, name: Option<String>, when: impl FnOnc
     Ok(true)
 }
 
-/// Kind `T`'s old-name records: old name to stored name.
-fn legacy_aliases<T: PresetKind>(place: &Place) -> std::result::Result<Defaults, String> {
+/// Kind `T`'s entries of `map`, which keys them `<kind id>/<name>`, without the prefix.
+fn kind_entries<T: PresetKind>(place: &Place, map: &NameMap) -> std::result::Result<Defaults, String> {
     let prefix = format!("{}/", T::ID);
-    Ok(load_map(place, &LEGACY_NAMES)?.into_iter().filter_map(|(key, stored)| Some((key.strip_prefix(&prefix)?.to_owned(), stored))).collect())
+    Ok(load_map(place, map)?.into_iter().filter_map(|(key, stored)| Some((key.strip_prefix(&prefix)?.to_owned(), stored))).collect())
 }
 
 /// The user preset the legacy `file.*` commands saved or migrated under the old name `old`, when it still exists. A
@@ -421,23 +431,24 @@ fn legacy_alias<T: PresetKind>(s: &Session, old: &str) -> Option<String> {
     if !T::BUILTIN_OVERRIDE && builtin::<T>(old).is_some() {
         return None;
     }
-    let aliases = legacy_aliases::<T>(&s.preset_place).ok()?;
+    let aliases = kind_entries::<T>(&s.preset_place, &LEGACY_NAMES).ok()?;
     let stored = aliases.into_iter().find_map(|(o, stored)| same_name(&o, old.trim()).then_some(stored))?;
     user_exists(&folder::<T>(s), &stored).then_some(stored)
 }
 
-/// Changes kind `T`'s old-name records with `edit` and keeps them in the place.
-fn edit_legacy_aliases<T: PresetKind>(place: &Place, edit: impl FnOnce(&mut Defaults)) -> std::result::Result<(), String> {
+/// Changes kind `T`'s entries of `map` (as [`kind_entries`] gives them) with `edit` and keeps them in the place. Works
+/// on the map as the place holds it now, so what another window wrote stays, and never writes over one it can't read.
+fn edit_kind_entries<T: PresetKind>(place: &Place, map: &NameMap, edit: impl FnOnce(&mut Defaults)) -> std::result::Result<(), String> {
     let prefix = format!("{}/", T::ID);
-    let (ours, mut rest): (Defaults, Defaults) = load_map(place, &LEGACY_NAMES)?.into_iter().partition(|(key, _)| key.starts_with(&prefix));
+    let (ours, mut rest): (Defaults, Defaults) = load_map(place, map)?.into_iter().partition(|(key, _)| key.starts_with(&prefix));
     let mut ours: Defaults = ours.into_iter().map(|(key, stored)| (key[prefix.len()..].to_owned(), stored)).collect();
     let before = ours.clone();
     edit(&mut ours);
     if ours == before {
         return Ok(());
     }
-    rest.extend(ours.into_iter().map(|(old, stored)| (format!("{prefix}{old}"), stored)));
-    store_map(place, &LEGACY_NAMES, &rest)
+    rest.extend(ours.into_iter().map(|(key, value)| (format!("{prefix}{key}"), value)));
+    store_map(place, map, &rest)
 }
 
 /// Records that the old name `old` finds the stored name `stored`.
@@ -839,7 +850,7 @@ fn rename_user<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: 
     let default_failed = put_default(s, T::ID, Some(to.clone()), |d| d.is_some_and(|d| same_name(d, &from))).err();
     let mut failures: Vec<String> =
         default_failed.map(|e| format!("the default {} preset still names `{from}`: {e}", noun::<T>())).into_iter().collect();
-    let moved = edit_legacy_aliases::<T>(&s.preset_place, |aliases| {
+    let moved = edit_kind_entries::<T>(&s.preset_place, &LEGACY_NAMES, |aliases| {
         aliases.values_mut().filter(|stored| same_name(stored, &from)).for_each(|stored| stored.clone_from(&to));
     });
     if let Err(e) = moved {
@@ -895,7 +906,7 @@ fn delete_user<T: PresetKind>(s: &mut Session, cmd: &str, names: &[String]) -> R
         .err()
         .map(|e| format!("the default {} preset still names a deleted one: {e}", noun::<T>()));
     let aliases_failed =
-        edit_legacy_aliases::<T>(&s.preset_place, |aliases| aliases.retain(|_, stored| !deleted.iter().any(|n| same_name(n, stored))))
+        edit_kind_entries::<T>(&s.preset_place, &LEGACY_NAMES, |aliases| aliases.retain(|_, stored| !deleted.iter().any(|n| same_name(n, stored))))
             .err()
             .map(|e| format!("old names of the deleted presets may find a preset saved later under their names: {e}"));
     let default_failed = match (default_failed, aliases_failed) {
@@ -920,7 +931,8 @@ fn delete_user<T: PresetKind>(s: &mut Session, cmd: &str, names: &[String]) -> R
 /// Copies the preset lists older builds kept in the preferences (`Prefs::document_presets`,
 /// `Prefs::export_presets`) into the store, once: a name a user preset already has is skipped, and
 /// the lists themselves stay as they are so an older build still reads them. The store records
-/// that it was done, so a preset deleted since stays deleted. A failed write leaves the migration
+/// each entry it moved and that the whole was done, so a preset deleted since stays deleted. A
+/// failed write, or a record of moved entries that can't be read, leaves the entries not yet moved
 /// to the next start.
 pub fn migrate_legacy(s: &mut Session) {
     if migrated(&s.preset_place) {
@@ -936,11 +948,19 @@ pub fn migrate_legacy(s: &mut Session) {
     s.presets_changed();
 }
 
-/// Whether every entry is in the folder or can never be (its settings are refused). Each entry
-/// gets a name the rules allow ([`legacy_name`]); names are given out the same way on every
-/// start, so a migration that runs again finds what it wrote.
+/// Whether every entry is in the folder, recorded in [`MOVED`], or can never be (its settings are refused). Each entry
+/// gets a name the rules allow ([`legacy_name`]); names are given out the same way on every start, so a migration that
+/// runs again finds what it wrote, and leaves alone what an earlier start recorded, also when its preset is gone.
 fn migrate_kind<T: PresetKind>(s: &Session, legacy: &[Value]) -> bool {
     let folder = folder::<T>(s);
+    // Without the record a start can't tell a preset moved and deleted since from one never moved, so nothing moves.
+    let moved = match kind_entries::<T>(&s.preset_place, &MOVED) {
+        Ok(moved) => moved,
+        Err(e) => {
+            log::warn!("presets: the old {} presets stay in the old list for now: {e}", T::ID);
+            return false;
+        }
+    };
     let mut done = true;
     let mut taken: Vec<String> = Vec::new();
     let mut aliases = Vec::new();
@@ -955,16 +975,26 @@ fn migrate_kind<T: PresetKind>(s: &Session, legacy: &[Value]) -> bool {
             continue;
         }
         value.set_name(&name);
+        let earlier = moved.get(&name) == Some(&old);
         // The old name finds the preset only when it holds this entry: written now, or by an earlier start.
         let holds_it = if user_exists(&folder, &name) {
             load_live(&folder, &name).is_some_and(|v| same_settings(&v, &value, &name))
+        } else if earlier {
+            false
         } else if let Err(e) = folder.save(&name, &value) {
             log::warn!("presets: `{name}` ({}) could not be moved into the preset store: {e}", T::ID);
             done = false;
-            false
+            continue;
         } else {
             true
         };
+        // Recorded only once the preset holds the entry or another preset keeps the name. A preset written but not
+        // recorded is found by the next start, which records it.
+        if !earlier && let Err(e) = edit_kind_entries::<T>(&s.preset_place, &MOVED, |record| _ = record.insert(name.clone(), old.clone())) {
+            log::warn!("presets: the moved {} presets could not be recorded: {e}", T::ID);
+            done = false;
+            break;
+        }
         if name != old.trim() {
             log::info!("presets: `{old}` ({}) moves into the preset store as `{name}`", T::ID);
             // A built-in's name finds the built-in, so it gets no record.
@@ -973,7 +1003,7 @@ fn migrate_kind<T: PresetKind>(s: &Session, legacy: &[Value]) -> bool {
             }
         }
     }
-    let recorded = edit_legacy_aliases::<T>(&s.preset_place, |records| {
+    let recorded = edit_kind_entries::<T>(&s.preset_place, &LEGACY_NAMES, |records| {
         for (old, name) in &aliases {
             record_alias(records, old, name);
         }
@@ -1038,14 +1068,14 @@ pub fn save_legacy<T: PresetKind>(s: &mut Session, name: &str, value: T) -> std:
             user_name::<T>(&mapped)?;
             let folder = folder::<T>(s);
             // A name another old name records is kept for it, also while its preset is missing.
-            let aliases = legacy_aliases::<T>(&s.preset_place)?;
+            let aliases = kind_entries::<T>(&s.preset_place, &LEGACY_NAMES)?;
             let recorded = |n: &str| aliases.iter().any(|(o, stored)| !same_name(o, name) && same_name(stored, n));
             let taken = |n: &str| user_name::<T>(n).is_err() || user_exists(&folder, n) || recorded(n);
             if taken(&mapped) { free_name(&mapped, "", taken).ok_or_else(|| format!("no free name for `{name}`"))? } else { mapped }
         }
     };
     let kept = save(s, &target, value, true)?;
-    edit_legacy_aliases::<T>(&s.preset_place, |aliases| record_alias(aliases, name, &kept))
+    edit_kind_entries::<T>(&s.preset_place, &LEGACY_NAMES, |aliases| record_alias(aliases, name, &kept))
         .map_err(|e| format!("saved as `{kept}`, but `{name}` won't find it: {e}"))?;
     Ok(kept)
 }
