@@ -54,6 +54,8 @@ pub enum SkipReason {
     NoPage,
     /// No view before (Previous View) or after (Next View) the current one.
     NoView,
+    /// The button itself is hidden in the preview, and a viewer can't press what it doesn't show.
+    Hidden,
 }
 
 /// One open document's preview. `shown` and `states` hold only what presses changed; everything
@@ -100,11 +102,14 @@ impl ButtonRuntime {
         self.states.retain(|id, _| find(doc, *id).is_some());
     }
 
-    /// Run the enabled actions of `id`'s `event` list in order.
+    /// Run the enabled actions of `id`'s `event` list in order; none of them when the preview hides the button.
     pub fn press(&mut self, doc: &Document, cache: &Cache, id: ItemId, event: ButtonEvent) -> Vec<Effect> {
-        let Some(list) = find(doc, id).and_then(|it| it.button.as_ref()).and_then(|b| b.events.iter().find(|e| e.event == event)) else {
+        let Some(it) = find(doc, id) else { return Vec::new() };
+        let Some(list) = it.button.as_ref().and_then(|b| b.events.iter().find(|e| e.event == event)) else {
             return Vec::new();
         };
+        // Hidden as [`ButtonRuntime::apply`] draws it.
+        let hidden = !self.is_shown(it) || it.hidden;
         let event_supported = event.supported(ExportTarget::Preview);
         // Next and Previous Page count from the button's own page.
         let own_page = doc.page_of_placed_item(id).unwrap_or(self.page);
@@ -116,6 +121,10 @@ impl ButtonRuntime {
             }
             let action = &entry.action;
             let skip = |reason| Effect::Skipped { index, kind: action.kind(), reason };
+            if hidden {
+                effects.push(skip(SkipReason::Hidden));
+                continue;
+            }
             if !event_supported || !action.supported(ExportTarget::Preview) {
                 effects.push(skip(SkipReason::Unsupported));
                 continue;

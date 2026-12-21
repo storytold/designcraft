@@ -556,3 +556,72 @@ fn data_merge_points_each_records_actions_at_its_own_copies() {
         assert_eq!(named_by(item), [target], "record {page} acts on its own copy");
     }
 }
+
+/// An edit checks what it gives and keeps the rest as stored: a destination whose anchor is gone and a state action
+/// whose object is gone still take a new zoom or loop setting.
+#[test]
+fn an_action_whose_target_is_gone_can_still_be_edited() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let host = s.execute("frame.create", &json!({"rect": [72, 200, 300, 300], "content": "text", "text": "Host"})).unwrap();
+    s.execute("text.select", &json!({"story": host["story"], "anchor": 4, "focus": 4})).unwrap();
+    let anchor = s.execute("anchor.create", &json!({"name": "Top"})).unwrap()["id"].as_u64().unwrap();
+    let parts = [frame(&mut s, 72.0), frame(&mut s, 144.0)];
+    let m = s.execute("states.create", &json!({"ids": parts})).unwrap()["id"].as_u64().unwrap();
+    let b = frame(&mut s, 400.0);
+    s.execute("button.addAction", &json!({"ids": [b], "action": "destination", "anchor": anchor})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [b], "action": "nextState", "object": m})).unwrap();
+    s.execute("edit.clear", &json!({"ids": [host["id"], m]})).unwrap();
+    let issues = s.execute("button.issues", &json!({"target": "preview"})).unwrap();
+    assert_eq!(issues.as_array().unwrap().iter().filter(|i| i["reason"] == "broken").count(), 2, "{issues}");
+
+    s.execute("button.editAction", &json!({"id": b, "index": 0, "zoom": "fitPage"})).unwrap();
+    s.execute("button.editAction", &json!({"id": b, "index": 1, "wrap": true})).unwrap();
+    let actions = button(&mut s, b)["events"][0]["actions"].clone();
+    assert_eq!((actions[0]["action"]["anchor"].as_u64(), &actions[0]["action"]["zoom"]), (Some(anchor), &json!("fitPage")), "{actions}");
+    assert_eq!((actions[1]["action"]["object"].as_u64(), &actions[1]["action"]["wrap"]), (Some(m), &json!(true)), "{actions}");
+    assert!(s.execute("button.editAction", &json!({"id": b, "index": 0, "anchor": anchor})).is_err(), "a given anchor is checked");
+}
+
+/// Buttons that show and hide each other hold one list together, each without itself, and edit it as one.
+#[test]
+fn buttons_that_name_each_other_edit_their_shared_list_together() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let (a, b, c) = (frame(&mut s, 72.0), frame(&mut s, 200.0), frame(&mut s, 300.0));
+    s.execute("button.set", &json!({"ids": [a, b, c], "action": "firstPage"})).unwrap();
+    let targets = json!([{"id": a, "show": false}, {"id": c, "show": true}, {"id": b, "show": false}]);
+    s.execute("button.addAction", &json!({"ids": [a, b], "action": "showHide", "targets": targets})).unwrap();
+    let shows = |s: &mut Session, id: u64| -> Vec<u64> {
+        let actions = button(s, id)["events"][0]["actions"].clone();
+        let show = actions.as_array().unwrap().iter().find(|e| e["action"]["kind"] == "showHide").unwrap()["action"]["targets"].clone();
+        show.as_array().unwrap().iter().map(|t| t["id"].as_u64().unwrap()).collect()
+    };
+    assert_eq!((shows(&mut s, a), shows(&mut s, b)), (vec![c, b], vec![a, c]), "each leaves itself out");
+
+    s.execute("button.editAction", &json!({"ids": [a, b], "index": 1, "enabled": false})).unwrap();
+    s.execute("button.moveAction", &json!({"ids": [a, b], "from": 1, "to": 0})).unwrap();
+    assert_eq!((shows(&mut s, a), shows(&mut s, b)), (vec![c, b], vec![a, c]), "the edits keep each button's own targets");
+    for id in [a, b] {
+        assert_eq!(events(&mut s, id)[0].1, [("showHide".to_string(), false), ("goToFirstPage".to_string(), true)]);
+    }
+    s.execute("button.removeAction", &json!({"ids": [a, b], "index": 0})).unwrap();
+    assert_eq!(kinds(&events(&mut s, a), "releaseOrTap"), ["goToFirstPage"]);
+    assert_eq!(kinds(&events(&mut s, b), "releaseOrTap"), ["goToFirstPage"]);
+
+    // Lists that differ by more than the button itself are still refused.
+    s.execute("button.addAction", &json!({"ids": [a], "action": "showHide", "targets": [{"id": c}]})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [b], "action": "showHide", "targets": [{"id": a}]})).unwrap();
+    assert!(s.execute("button.removeAction", &json!({"ids": [a, b], "index": 1})).is_err());
+}
+
+/// Buttons on parent pages are listed with the others.
+#[test]
+fn the_button_list_holds_buttons_on_parent_pages() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let on_parent =
+        s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [10, 50, 30, 70]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("button.set", &json!({"ids": [on_parent], "action": "nextPage"})).unwrap();
+    assert_eq!(kinds(&events(&mut s, on_parent), "releaseOrTap"), ["goToNextPage"]);
+}
