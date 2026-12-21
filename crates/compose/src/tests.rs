@@ -16604,6 +16604,26 @@ fn cached_cell_and_footnote_file_name_variables_update_on_rename() {
 }
 
 #[test]
+fn a_variable_added_to_a_cached_cell_follows_renames() {
+    // The cache remembers which variables a story shows. A variable typed into a cell of a story
+    // it already composed without one must still make a rename recompose the story.
+    let glyphs = |cs: &ComposedStory| -> usize {
+        cs.frames.iter().flat_map(|f| f.lines.iter()).map(|l| l.glyphs.iter().filter(|g| g.visible && g.adv > 0.0).count()).sum()
+    };
+    let (mut d, sid, _) = table_doc(Rect::new(0.0, 0.0, 400.0, 400.0), designcraft_doc::Table::new(77, 1, 1, 0, 0, 300.0));
+    d.title = "Short".into();
+    let cache = Cache::new();
+    cache.get(&d, sid, None);
+    let var = designcraft_doc::vars::var_char(d.variable("File Name").unwrap()).unwrap().to_string();
+    Arc::make_mut(d.story_mut(sid).unwrap().tables.values_mut().next().unwrap()).cell_mut(0, 0).unwrap().text.insert(0, &var);
+    let before = glyphs(&cache.get(&d, sid, None).frames[0].tables[0].cells[0].text);
+    d.title = "CatalogEdition".into();
+    let fresh = glyphs(&compose_story(&d, sid, &ComposeOptions::default()).frames[0].tables[0].cells[0].text);
+    assert!(fresh > before, "rename lengthens the cell text: {before} -> {fresh}");
+    assert_eq!(glyphs(&cache.get(&d, sid, None).frames[0].tables[0].cells[0].text), fresh);
+}
+
+#[test]
 fn many_stories_in_continuing_lists_compose_quickly() {
     // Regression: each story's cache lookup searched the whole item tree per story and per list
     // to order the stories by page, so a 677-story book took 69 s to compose and a second per
