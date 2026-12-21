@@ -67,28 +67,6 @@ fn margin_in(r: Rect, inset: f32) -> f32 {
     inset.min(r.width().min(r.height()) / 10.0).max(0.0)
 }
 
-/// The line the point `p` of the proxy `r` (its grid `margin` inside it) belongs to: the first of [`zones`] whose
-/// outline holds it, on the outline included. Every point of `r` belongs to exactly one line, and no point outside it.
-/// The proxy's parts hit with the same outlines; tests read the map through this.
-#[cfg(test)]
-fn line_at(r: Rect, margin: f32, p: Pos2) -> Option<usize> {
-    if !r.contains(p) {
-        return None;
-    }
-    zones(r, margin).iter().position(|zone| on_or_inside(&zone.outline, p))
-}
-
-/// Whether `p` lies inside the polygon `outline` (even-odd) or within a hundredth of a point of its edge.
-#[cfg(test)]
-fn on_or_inside(outline: &[Pos2], p: Pos2) -> bool {
-    let edges = || outline.iter().zip(outline.iter().cycle().skip(1));
-    let on = edges().any(|(a, b)| {
-        let t = if a == b { 0.0 } else { ((p - *a).dot(*b - *a) / (*b - *a).length_sq()).clamp(0.0, 1.0) };
-        p.distance(*a + (*b - *a) * t) <= 0.01
-    });
-    on || edges().filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)).count() % 2 == 1
-}
-
 /// The area each line owns, in [`EDGE_NAMES`] order: its outline (the hit area and the focus ring) and the convex
 /// pieces it is made of (the hover tint).
 struct Zone {
@@ -100,8 +78,8 @@ struct Zone {
 /// from its corners to its centre and each piece belongs to the cell side it rests on, so an outer line owns two
 /// pieces and an inner line four. Where an inner line meets an outer one, the outer line keeps a quarter cell of the
 /// inner line next to it: a press on or just beside the middle of an outer line is the outer line's. In the margin, a
-/// point belongs to the nearest outer line, the corners cut on their diagonal. On a cut, a point is the first line's in
-/// [`EDGE_NAMES`] order: the centre crossing is the inner horizontal line's.
+/// point belongs to the nearest outer line, the corners cut on their diagonal. The hit test's half-open even-odd rule
+/// gives a point on a cut to one of the two lines beside it, and the centre crossing to the inner horizontal line.
 fn zones(r: Rect, margin: f32) -> [Zone; 6] {
     let g = r.shrink(margin);
     let c = g.center();
@@ -114,14 +92,22 @@ fn zones(r: Rect, margin: f32) -> [Zone; 6] {
     let quarter = |a: Pos2, b: Pos2| a + (b - a) / 4.0;
     let (vt, vb, hl, hr) = (quarter(mt, c), quarter(mb, c), quarter(ml, c), quarter(mr, c));
     let zone = |outline: &[Pos2], pieces: &[&[Pos2]]| Zone { outline: outline.to_vec(), pieces: pieces.iter().map(|p| p.to_vec()).collect() };
-    [
+    let mut zones = [
         zone(&[wtl, wtr, gtr, ptr, vt, ptl, gtl], &[&[wtl, wtr, gtr, gtl], &[gtl, mt, vt, ptl], &[mt, gtr, ptr, vt]]),
         zone(&[wbl, gbl, pbl, vb, pbr, gbr, wbr], &[&[wbl, gbl, gbr, wbr], &[gbl, pbl, vb, mb], &[mb, vb, pbr, gbr]]),
         zone(&[wtl, gtl, ptl, hl, pbl, gbl, wbl], &[&[wtl, gtl, gbl, wbl], &[gtl, ptl, hl, ml], &[ml, hl, pbl, gbl]]),
         zone(&[wtr, wbr, gbr, pbr, hr, ptr, gtr], &[&[wtr, wbr, gbr, gtr], &[gtr, mr, hr, ptr], &[mr, gbr, pbr, hr]]),
         zone(&[hl, ptl, c, ptr, hr, pbr, c, pbl], &[&[hl, ptl, c], &[hl, c, pbl], &[c, ptr, hr], &[c, hr, pbr]]),
         zone(&[vt, ptr, c, pbr, vb, pbl, c, ptl], &[&[vt, ptr, c], &[vt, c, ptl], &[c, pbr, vb], &[c, vb, pbl]]),
-    ]
+    ];
+    // Neighbouring outlines run along their shared cuts in the same direction, so the hit test computes the same
+    // crossing for both and a point on a cut is in exactly one of them; with the two running opposite ways, rounding
+    // puts some such points in both or in neither. Top, bottom and inner horizontal run clockwise; the lines beside
+    // them run the other way.
+    for at in [2, 3, 5] {
+        zones[at].outline.reverse();
+    }
+    zones
 }
 
 /// A click on the proxy.
@@ -384,9 +370,9 @@ pub(crate) mod framework {
     pub(crate) struct EdgeProxyStyle {
         surface: SurfaceLook,
         focus: FocusLook,
-        /// The side of one of the grid's 2 × 2 cells.
+        /// The cell side the proxy measures its size by.
         cell: f32,
-        /// Between the well's edge and the grid: at most a tenth of the proxy's side.
+        /// The margin between the well's edge and the grid, at most: a smaller proxy takes a tenth of its side.
         inset: f32,
         /// The cells inside the lines.
         paper: Stateful<StyleColor>,
@@ -487,8 +473,8 @@ pub(crate) mod framework {
 
         fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
             let current = cx.value().copied().unwrap_or([false; 6]);
-            // Each line's hit area is its zone of `line_at`: the zones cover the proxy and never overlap, so no point
-            // is decided by part order.
+            // Each line's hit area is its zone: the zones cover the proxy and never overlap, so no point is decided by
+            // part order.
             for (at, zone) in zones(rect, margin_in(rect, cx.style.inset)).into_iter().enumerate() {
                 let part = cx
                     .part(Self::part(at), HitShape::Polygon(zone.outline.clone()))
@@ -541,8 +527,10 @@ pub(crate) mod framework {
             let margin = margin_in(cx.rect, cx.style.inset);
             let draw = ui.draw();
             draw.fill(&PaintShape::Rect(cx.rect.shrink(margin), egui::CornerRadius::ZERO), cx.resolve(&cx.style.paper));
-            let focused = cx.focus_visible().then(|| cx.active_part()).flatten();
-            let hovered = |at: usize| cx.part(Self::part(at)).hovered;
+            // A disabled proxy shows no hover or focus.
+            let live = !cx.state().is_disabled();
+            let focused = (live && cx.focus_visible()).then(|| cx.active_part()).flatten();
+            let hovered = |at: usize| live && cx.part(Self::part(at)).hovered;
             for (at, zone) in zones(cx.rect, margin).into_iter().enumerate() {
                 if hovered(at) || focused == Some(Self::part(at)) {
                     for piece in zone.pieces {
@@ -741,52 +729,51 @@ mod tests {
 
     use super::*;
 
+    /// The lines whose hit area (the arena's own polygon test) holds `p`.
+    fn hit_by(zones: &[Zone; 6], p: Pos2) -> Vec<usize> {
+        (0..zones.len()).filter(|at| craft_behavior::HitShape::Polygon(zones[*at].outline.clone()).hit(p)).collect()
+    }
+
     #[test]
     fn proxy_hit_areas_cover_the_proxy_once_each_line_owning_one_piece_around_it() {
-        // The control bar's size and the dialogs' size; the grid's corner at a fraction of a point.
-        for side in [46.0, 64.0] {
+        // The control bar's size and the dialogs' sizes; the grid's corners at fractions of a point.
+        for side in [46.0, 64.0, 80.0] {
             let r = Rect::from_min_size(pos2(10.0, 20.0), vec2(side, side));
             let margin = margin_in(r, 8.0);
             let zones = zones(r, margin);
-            let n = side as usize + 1;
-            let at = |i: usize, j: usize| r.min + vec2(i as f32, j as f32);
-            let mut owner = vec![[false; 6]; n * n];
-            for j in 0..n {
-                for i in 0..n {
-                    let p = at(i, j);
-                    let line = line_at(r, margin, p).unwrap_or_else(|| panic!("{side}: {p:?} belongs to no line"));
-                    owner[j * n + i][line] = true;
-                    // The areas don't overlap: away from the cuts, no other outline holds the point.
-                    let off_cuts: Vec<Pos2> = [vec2(0.02, 0.0), vec2(-0.02, 0.0), vec2(0.0, 0.02), vec2(0.0, -0.02)].map(|d| p + d).into();
-                    for (k, zone) in zones.iter().enumerate().filter(|(k, _)| *k != line) {
-                        assert!(
-                            off_cuts.iter().any(|q| !on_or_inside(&zone.outline, *q)),
-                            "{side}: {p:?} belongs to line {line} and inside line {k}'s area"
-                        );
-                    }
+            // Every quarter point of the proxy (its right and bottom edges are the next widget's) is in exactly one
+            // line's area: on the cuts too, so no pixel is dead or shared.
+            let steps = (side * 4.0) as usize;
+            for j in 0..steps {
+                for i in 0..steps {
+                    let p = r.min + vec2(i as f32, j as f32) / 4.0;
+                    let hit = hit_by(&zones, p);
+                    assert_eq!(hit.len(), 1, "{side}: {p:?} is in the areas of lines {hit:?}");
                 }
             }
-            for outside in [r.min - vec2(1.0, 0.0), r.max + vec2(0.0, 1.0)] {
-                assert_eq!(line_at(r, margin, outside), None, "{side}: {outside:?} is outside the proxy");
+            for outside in [r.min - vec2(0.5, 0.0), r.min - vec2(0.0, 0.5), r.max + vec2(0.5, 0.5)] {
+                assert!(hit_by(&zones, outside).is_empty(), "{side}: {outside:?} is outside the proxy");
             }
+            // Each line's points are one piece: a flood fill over the whole points from the first reaches them all.
             // The crossing is inner horizontal's; the inner vertical's two halves meet there.
-            let c = (n / 2) * n + n / 2;
-            owner[c][5] = true;
+            let n = side as usize;
+            let owner: Vec<usize> = (0..n * n).map(|k| hit_by(&zones, r.min + vec2((k % n) as f32, (k / n) as f32))[0]).collect();
+            let centre = (n / 2) * n + n / 2;
+            assert_eq!(owner[centre], 4, "{side}: the crossing is the inner horizontal line's");
             for line in 0..6 {
-                // One piece: a flood fill from its first point reaches all its points.
-                let all: Vec<usize> = (0..n * n).filter(|k| owner[*k][line]).collect();
+                let mine = |k: usize| owner[k] == line || (line == 5 && k == centre);
+                let all: Vec<usize> = (0..n * n).filter(|k| mine(*k)).collect();
                 let mut seen = vec![false; n * n];
                 let mut stack = vec![all[0]];
                 seen[all[0]] = true;
                 while let Some(k) = stack.pop() {
-                    let (i, j) = (k % n, k / n);
-                    for (di, dj) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
-                        let (ni, nj) = (i as i32 + di, j as i32 + dj);
+                    let (i, j) = ((k % n) as i32, (k / n) as i32);
+                    for (ni, nj) in [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)] {
                         if ni < 0 || nj < 0 || ni >= n as i32 || nj >= n as i32 {
                             continue;
                         }
                         let nk = nj as usize * n + ni as usize;
-                        if owner[nk][line] && !seen[nk] {
+                        if mine(nk) && !seen[nk] {
                             seen[nk] = true;
                             stack.push(nk);
                         }
@@ -796,11 +783,15 @@ mod tests {
             }
             for (line, points) in line_test_points(r) {
                 for p in points {
-                    assert_eq!(line_at(r, margin, p), Some(line), "{side}: {p:?} on line {line}");
+                    assert_eq!(hit_by(&zones, p), [line], "{side}: {p:?} on line {line}");
                 }
             }
             for (line, (a, b)) in lines_in(r, margin).into_iter().enumerate().take(4) {
-                assert_eq!(line_at(r, margin, a + (b - a) / 2.0), Some(line), "{side}: the middle of outer line {line} is its own");
+                let middle = a + (b - a) / 2.0;
+                // On the line, and a point either side of it.
+                for p in [middle, middle + (b - a).rot90().normalized(), middle - (b - a).rot90().normalized()] {
+                    assert_eq!(hit_by(&zones, p), [line], "{side}: the middle of outer line {line} is its own ({p:?})");
+                }
             }
         }
     }
@@ -897,33 +888,49 @@ mod tests {
         let key = egui::Id::unique("cell_stroke_edges");
         let proxy = h.get_by_role_and_label(egui::accesskit::Role::Group, "Cell edges").rect();
         let lines = lines_in(proxy, margin_in(proxy, f32::INFINITY));
-        // The widest stroke drawn along the line `at`.
+        // The strokes drawn along the line `at` (width and colour), and the filled meshes inside the proxy.
         let drawn = |h: &Harness<'_, DesignApp>, at: usize| {
             let (a, b) = lines[at];
             let along = |p: &[Pos2]| p.len() == 2 && [(p[0], p[1]), (p[1], p[0])].iter().any(|(x, y)| x.distance(a) < 0.5 && y.distance(b) < 0.5);
-            fn walk(s: &egui::Shape, along: &dyn Fn(&[Pos2]) -> bool, widest: &mut f32) {
+            fn walk(s: &egui::Shape, proxy: Rect, along: &dyn Fn(&[Pos2]) -> bool, out: &mut (Vec<(f32, egui::epaint::ColorMode)>, usize)) {
                 match s {
-                    egui::Shape::LineSegment { points, stroke } if along(points) => *widest = widest.max(stroke.width),
-                    egui::Shape::Path(p) if along(&p.points) => *widest = widest.max(p.stroke.width),
-                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, along, widest)),
+                    egui::Shape::LineSegment { points, stroke } if along(points) => {
+                        out.0.push((stroke.width, egui::epaint::ColorMode::Solid(stroke.color)))
+                    }
+                    egui::Shape::Path(p) if along(&p.points) => out.0.push((p.stroke.width, p.stroke.color.clone())),
+                    egui::Shape::Mesh(m) if !m.vertices.is_empty() && m.vertices.iter().all(|v| proxy.expand(0.5).contains(v.pos)) => out.1 += 1,
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, proxy, along, out)),
                     _ => {}
                 }
             }
-            let mut widest = 0.0;
-            h.output().shapes.iter().for_each(|s| walk(&s.shape, &along, &mut widest));
-            widest
+            let mut out = (vec![], 0);
+            h.output().shapes.iter().for_each(|s| walk(&s.shape, proxy, &along, &mut out));
+            out
         };
         let mut expected = [true; 6];
         for (line, points) in line_test_points(proxy) {
+            // Each line is a named check box over its point.
+            let check = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, framework::EDGE_LABELS[line]).rect();
             for p in points {
+                assert!(check.contains(p), "{}'s check box lies over {p:?}", EDGE_NAMES[line]);
                 // Half a second after the click before, so this one is not its double-click.
                 h.hover_at(proxy.max + vec2(40.0, 40.0));
                 h.run_steps(30);
-                let rest = drawn(&h, line);
+                let (rest, rest_fills) = drawn(&h, line);
                 h.hover_at(p);
                 h.run_steps(2);
+                let (hover, hover_fills) = drawn(&h, line);
                 let chosen = if expected[line] { "chosen" } else { "not chosen" };
-                assert!(drawn(&h, line) > rest, "{} ({chosen}) stands out under the pointer", EDGE_NAMES[line]);
+                // Under the pointer the line is drawn over a wider halo of another colour, and its area is tinted.
+                let line_ink = rest.iter().map(|(_, color)| color.clone()).collect::<Vec<_>>();
+                let widest_rest = rest.iter().map(|(w, _)| *w).fold(0.0, f32::max);
+                assert!(
+                    hover.iter().any(|(w, color)| *w > widest_rest && !line_ink.contains(color))
+                        && hover.iter().filter(|(w, _)| *w > widest_rest).count() >= 2,
+                    "{} ({chosen}) is drawn over a halo under the pointer: {rest:?} -> {hover:?}",
+                    EDGE_NAMES[line]
+                );
+                assert!(hover_fills > rest_fills, "{}'s area is tinted under the pointer", EDGE_NAMES[line]);
                 h.drag_at(p);
                 h.drop_at(p);
                 h.run_steps(3);
