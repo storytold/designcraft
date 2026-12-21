@@ -233,12 +233,6 @@ pub(crate) fn open(app: &mut DesignApp) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-/// Each ink of an `ink.list` result by name and kind, in order.
-fn identities(list: &Value) -> Vec<(Option<&str>, Option<&str>)> {
-    let inks = list.get("inks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    inks.iter().map(|ink| (ink.get("name").and_then(Value::as_str), ink.get("kind").and_then(Value::as_str))).collect()
-}
-
 /// OK: one `ink.options` with every change, or nothing when nothing changed. An unusable density, inks that changed
 /// since the dialog opened, or a call the engine refuses keep the dialog open with its edits and say why. A draft of
 /// another document, or of one reverted since, or one that can't be read, closes with the reason on the status line.
@@ -258,12 +252,14 @@ pub(crate) fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> 
         }
     };
     let Some(params) = params else { return Ok(Value::Null) };
-    // `ink.options` names inks; a rename or a new swatch since the dialog opened could give a name to another ink.
+    // `ink.options` names inks, and the draft holds differences from the inks as the dialog listed them: after any
+    // change to the document's inks (a rename, a new swatch, a spot deleted and made again under its name) a name
+    // could denote another ink, or the draft could undo the change. An ink listed the same in every field takes it.
     let now = match app.run("ink.list", json!({})) {
         Ok(now) => now,
         Err(e) => return keep_open(app, d, e),
     };
-    if d.fields.get("list").map(identities) != Some(identities(&now)) {
+    if d.fields.get("list") != Some(&now) {
         return keep_open(app, d, tr("The document's inks changed after the Ink Manager opened. Cancel, then open it again."));
     }
     match app.run("ink.options", params) {
@@ -582,6 +578,26 @@ mod tests {
         assert!(!state.type_text("en", 1).1, "{:?}", state.type_text("en", 1));
         let navy = state.type_text("en", 2);
         assert!(navy.1 && navy.0.contains("Gold"), "{navy:?}");
+    }
+
+    /// OK applies the draft only to the inks it was made from: a spot deleted and made again under its name since
+    /// the dialog opened keeps the dialog open and keeps its own settings.
+    #[test]
+    fn ok_refuses_a_draft_of_an_ink_made_again_since_it_opened() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("swatch.create", json!({"name": "Gold", "spot": true, "color": {"c": 0, "m": 20, "y": 80, "k": 10}})).unwrap();
+        open(&mut app).unwrap();
+        let mut d = app.ui.dialog.clone().expect("the Ink Manager opened");
+        let mut state = State::of(&d).unwrap();
+        let gold = state.inks.iter().position(|i| i.name == "Gold").unwrap();
+        state.edits[gold].print = false;
+        state.store(&mut d);
+        app.run("swatch.delete", json!({"name": "Gold"})).unwrap();
+        app.run("swatch.create", json!({"name": "Gold", "spot": true, "color": {"c": 100, "m": 0, "y": 0, "k": 60}})).unwrap();
+        assert!(confirm(&mut app, &d).is_err() && app.ui.dialog.as_ref().is_some_and(|d| d.id == ID));
+        let list = app.run("ink.list", json!({})).unwrap();
+        assert!(list["inks"].as_array().unwrap().iter().any(|i| i["name"] == "Gold" && i["print"] == true), "{list}");
     }
 
     /// The keyboard reaches a row's print toggle and density field: Space on the row flips its print, Right moves from
