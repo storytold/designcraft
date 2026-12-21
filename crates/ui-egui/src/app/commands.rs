@@ -11,14 +11,9 @@ impl DesignApp {
         }
         // Only user-initiated runs touch the system clipboard, never the control channel's.
         let system_clipboard = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
-        let (mut params, dropped) = if system_clipboard {
-            match self.with_system_clipboard(id, params) {
-                super::clipboard::Pasted::Params { params, dropped } => (params, dropped),
-                super::clipboard::Pasted::Image(image) => return self.paste_clipboard_image(image),
-                super::clipboard::Pasted::Nothing => return self.nothing_to_paste(),
-            }
-        } else {
-            (params, Vec::new())
+        let (mut params, dropped) = match self.paste_input(id, params, system_clipboard) {
+            Ok(input) => input,
+            Err(done) => return done,
         };
         // Vector art copied in another app (Illustrator, VectorCraft, Figma) is SVG markup on the
         // system clipboard: with no insertion point it pastes as editable paths where text would go.
@@ -41,9 +36,7 @@ impl DesignApp {
         }
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
-        if r.is_ok() && matches!(id, "place.cycle" | "place.skip" | "place.cancel") {
-            canvas::announce_loaded_cursor(self);
-        }
+        self.announce_place_command(id, r.is_ok());
         // Where a save or an open gave the document its file, that path is resolved once here, in
         // the I/O path that just ran (#2712): resolving can block on an unreachable share, and the
         // export-name proposal reads the cache alone rather than paying that on the UI thread. A
@@ -82,6 +75,8 @@ impl DesignApp {
             Err(e) => self.status(e.clone()),
             // What was copied goes to the system clipboard too, whichever way Copy was chosen.
             Ok(v) if system_clipboard && matches!(id, "edit.copy" | "edit.cut") => self.copy_to_system_clipboard(v),
+            // Under control it goes to the control clipboard, never the user's.
+            Ok(v) if matches!(id, "edit.copy" | "edit.cut") => self.copy_to_control_clipboard(v),
             Ok(v) if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") => {
                 self.paste_notice(&dropped, v.get("warnings"))
             }
@@ -145,6 +140,7 @@ impl DesignApp {
                 self.session.reset_find_scope();
             }
         }
+        canvas::apply_view_shifts(self);
         // New documents get a fitted view.
         if let Some(st) = self.session.active() {
             let uid = st.uid;
@@ -156,5 +152,11 @@ impl DesignApp {
     pub fn select_tool(&mut self, id: &str) {
         let _ = self.run("tool.select", json!({"tool": id}));
         self.ui.flyout = None;
+    }
+
+    fn announce_place_command(&self, id: &str, ok: bool) {
+        if ok && matches!(id, "place.cycle" | "place.skip" | "place.cancel") {
+            canvas::announce_loaded_cursor(self);
+        }
     }
 }

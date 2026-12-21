@@ -19,6 +19,7 @@ use crate::{Result, Session};
 
 mod cell;
 mod content;
+mod layout;
 mod options;
 mod registry;
 mod selection;

@@ -760,8 +760,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fitting",
             ["Object", "Fitting"],
             None,
-            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — locked objects and objects on locked layers are left as they are",
-            has_selection,
+            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — a selected anchored graphic supports fitProportionally; locked objects and objects on locked layers are left as they are",
+            fit_enabled,
             fit
         ),
         cmd!(
@@ -4039,6 +4039,13 @@ fn fit_ref_param(p: &Value) -> Result<Option<usize>> {
     Ok(Some(r))
 }
 
+fn fit_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.active().and_then(|st| st.selection.anchored).is_some_and(|anchor| super::anchored::fit_available(s, anchor)) {
+        return Ok(());
+    }
+    has_selection(s)
+}
+
 fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     let ref_pt = fit_ref_param(p)?;
     let (height, width) = match str_param(p, "axis").unwrap_or("both") {
@@ -4048,6 +4055,15 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad("object.fit", format!("unknown axis `{other}`"))),
     };
     let mode = str_param(p, "mode").unwrap_or("fitProportionally").to_string();
+    if p.get("ids").is_none_or(Value::is_null)
+        && p.get("id").is_none_or(Value::is_null)
+        && let Some(anchor) = s.doc()?.selection.anchored
+    {
+        if mode != "fitProportionally" {
+            return Err(bad("object.fit", "anchored images support Fit Content Proportionally"));
+        }
+        return super::anchored::fit_graphic(s, anchor);
+    }
     let doc = &s.doc()?.doc;
     let ids: Vec<_> =
         targets(s, p)?.into_iter().filter(|id| doc.item(*id).is_some_and(|it| !it.locked && doc.layer(it.layer).is_none_or(|l| !l.locked))).collect();

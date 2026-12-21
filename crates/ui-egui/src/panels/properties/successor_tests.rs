@@ -2,7 +2,9 @@
 //! checks (the document, the commands, the undo steps and what the panel shows) and runs them in a window whose context has
 //! the craft UI runtime installed and the app's framework flag on, so the panel draws its framework body. Where the old
 //! test named a native control (the paragraph panel's `☰` menu button and its padded or ticked row labels) the successor
-//! names the framework control (the `Paragraph` menu button; a row is named without a tick, and its state is its toggle).
+//! names the framework control. The Paragraph panel's menu is the dock's panel menu on its tab strip, which this window
+//! does not draw: those successors run the menu's rows through `window.paragraphMenu` and read its checks from
+//! `paragraph_menu::panel_menu`; `panel_docking::tests::paragraph_panel_menu_is_on_its_tab_strip` drives the menu itself.
 //! The old tests stay until each one is deleted with its native body.
 
 use egui_kittest::{
@@ -466,7 +468,7 @@ fn stroke_panel_with_no_selection_edits_default_stroke_for_pencil_tool() {
 
 /// The Paragraph panel on a First Line Only paragraph: Align to Baseline Grid shows pressed
 /// and keeps First Line Only, and the panel menu checks Only Align First Line to Grid.
-/// Successor of `paragraph_panel_keeps_first_line_only` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_keeps_first_line_only` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_keeps_first_line_only() {
     let mut app = text_app();
@@ -478,43 +480,39 @@ fn paragraph_panel_keeps_first_line_only() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Align to Baseline Grid").click();
     h.run_steps(3);
     assert_eq!(text_attrs(h.state_mut()).unwrap()["para"]["gridAlign"], "firstLineOnly");
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
-    // The row is named without its tick; its check is its toggle.
-    let row = h.get_by_label("Only Align First Line to Grid");
-    assert_eq!(row.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "the panel menu checks Only Align First Line to Grid");
+    let menu = crate::panels::properties::paragraph_menu::panel_menu(h.state_mut());
+    let row = menu.iter().flatten().find(|e| e.row == "Only Align First Line to Grid").expect("the menu has Only Align First Line to Grid");
+    assert_eq!(row.checked, Some(true), "the panel menu checks Only Align First Line to Grid");
 }
 
-/// Successor of `paragraph_panel_menu_toggles_ignore_optical_margin` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_menu_toggles_ignore_optical_margin` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_menu_toggles_ignore_optical_margin() {
     let mut h = panel_harness(text_app(), paragraph_panel);
     h.run_steps(3);
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
-    h.get_by_label("Ignore Optical Margin").click();
+    crate::menus::run_ui(h.state_mut(), crate::panels::properties::paragraph_menu::MENU_COMMAND, &json!({"row": "Ignore Optical Margin"}))
+        .unwrap()
+        .unwrap();
     h.run_steps(3);
     assert_eq!(text_attrs(h.state_mut()).unwrap()["para"]["ignoreOpticalMargin"], true);
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
-    h.get_by_label("Ignore Optical Margin").click();
+    crate::menus::run_ui(h.state_mut(), crate::panels::properties::paragraph_menu::MENU_COMMAND, &json!({"row": "Ignore Optical Margin"}))
+        .unwrap()
+        .unwrap();
     h.run_steps(3);
     assert_eq!(text_attrs(h.state_mut()).unwrap()["para"]["ignoreOpticalMargin"], false);
 }
 
-/// Successor of `paragraph_panel_menu_define_lists_opens_its_dialog` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_menu_define_lists_opens_its_dialog` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_menu_define_lists_opens_its_dialog() {
     let mut h = panel_harness(text_app(), paragraph_panel);
     h.run_steps(3);
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
-    h.get_by_label("Define Lists…").click();
+    crate::menus::run_ui(h.state_mut(), crate::panels::properties::paragraph_menu::MENU_COMMAND, &json!({"row": "Define Lists…"})).unwrap().unwrap();
     h.run_steps(3);
     assert!(h.state_mut().ui.dialog.is_some(), "Define Lists");
 }
 
-/// Successor of `paragraph_panel_is_laid_out_as_indesigns_with_its_panel_menu` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.
+/// Successor of `paragraph_panel_is_laid_out_as_indesigns_with_its_panel_menu` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime, with the panel menu's rows run through `window.paragraphMenu` (see the module doc).
 #[test]
 fn paragraph_panel_is_laid_out_as_indesigns_with_its_panel_menu() {
     let mut h = panel_harness(text_app(), paragraph_panel);
@@ -563,22 +561,21 @@ fn paragraph_panel_is_laid_out_as_indesigns_with_its_panel_menu() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Align to Baseline Grid").click();
     h.run_steps(3);
     assert_eq!(para(&mut h)["gridAlign"], "allLines");
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
+    let menu = crate::panels::properties::paragraph_menu::panel_menu(h.state_mut());
     for l in ["Balance Ragged Lines", "Keep Options…", "Drop Caps and Nested Styles…", "GREP Styles…", "Define Lists…", "Restart/Continue Numbering"]
     {
-        let _ = h.get_by_label(l);
+        assert!(menu.iter().flatten().any(|e| e.row == l), "the panel menu has {l}");
     }
-    h.get_by_label("Only Align First Line to Grid").click();
+    crate::menus::run_ui(h.state_mut(), crate::panels::properties::paragraph_menu::MENU_COMMAND, &json!({"row": "Only Align First Line to Grid"}))
+        .unwrap()
+        .unwrap();
     h.run_steps(3);
     assert_eq!(para(&mut h)["gridAlign"], "firstLineOnly");
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Do Not Align to Baseline Grid").click();
     h.run_steps(3);
     assert_eq!(para(&mut h)["gridAlign"], "none");
     // Keep Options… opens the selected paragraphs' Keep Options, and OK applies them.
-    h.get_all_by_label("Paragraph").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("the panel menu button").click();
-    h.run_steps(3);
-    h.get_by_label("Keep Options…").click();
+    crate::menus::run_ui(h.state_mut(), crate::panels::properties::paragraph_menu::MENU_COMMAND, &json!({"row": "Keep Options…"})).unwrap().unwrap();
     h.run_steps(3);
     let app = h.state_mut();
     let d = app.ui.dialog.as_mut().expect("Keep Options");

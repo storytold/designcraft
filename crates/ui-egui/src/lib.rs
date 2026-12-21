@@ -103,8 +103,8 @@ pub use services::{
     Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services, WindowFrameFn, WriteFn,
 };
 pub use state::{
-    CanvasCache, ControlBarDock, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, PropertiesMore, SavedWorkspace, ScreenMode,
-    Shown, UiState, View, next_import_batch,
+    CanvasCache, ControlBarDock, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, PresentationBackground, PropertiesMore,
+    SavedWorkspace, ScreenMode, Shown, UiState, View, next_import_batch,
 };
 
 /// The bounded admission policy for `ui.screenshot` captures.
@@ -268,6 +268,8 @@ pub struct DesignApp {
     host_order_frame: Option<u64>,
     control_input_frame: std::sync::Arc<std::sync::atomic::AtomicBool>,
     clipboard_guard_installed: bool,
+    /// What control requests copy to and paste from, in place of the system clipboard.
+    control_clipboard: app::control_clipboard::ControlClipboard,
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
     /// The spelling section of the text context menu, worked out at the right-click.

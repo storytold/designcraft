@@ -1226,3 +1226,29 @@ fn every_image_the_place_cursor_loads_is_linked() {
     assert_eq!(used.len(), 3);
     assert!(used.iter().all(|id| d.assets[id].storage == designcraft_doc::Storage::Linked && d.assets[id].data.is_linked()));
 }
+
+/// Update right after a document opens, before its background check of the linked files is in:
+/// a file found changed is read again, not skipped as still being checked (#4104).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn update_right_after_opening_reads_a_changed_file() {
+    let dir = TempDir::new("update-while-checking");
+    let path = dir.0.join("art.png");
+    let (placed_bytes, later_bytes) = (png(10, 10), png(20, 10));
+    std::fs::write(&path, &placed_bytes).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = placed(&mut s, json!({"path": path.to_string_lossy()}));
+    let doc = dir.0.join("doc.designcraft");
+    s.execute("file.save", &json!({"path": doc.to_string_lossy()})).unwrap();
+    std::fs::write(&path, &later_bytes).unwrap();
+
+    let mut t = Session::new();
+    t.execute("file.open", &json!({"path": doc.to_string_lossy()})).unwrap();
+    assert!(t.doc().unwrap().links.checking(), "the open's check of the linked file is not in yet");
+    let r = t.execute("links.update", &json!({"asset": id.0})).unwrap();
+    assert_eq!(r["updated"], 1, "{r}");
+    let a = asset_of(&t, id);
+    assert_ne!(a.pixels, Some((10, 10)), "the graphic takes the changed file");
+    assert!(a.data.load().is_ok_and(|b| *b == later_bytes));
+}

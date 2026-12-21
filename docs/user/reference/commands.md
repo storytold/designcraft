@@ -4074,6 +4074,14 @@ How to read an entry:
 {count?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
+### `table.layout`
+
+**Get Table Layout**
+
+```text
+{story?, table?} → rows: [{row, kind: header|body|footer, repeated (a repeated header or footer copy), frame, page (document page, from 0; null on a parent page), column (text column in the frame), rect}] in story order; cells: [{row, col, rowSpan, colSpan, repeated, frame, page, rect, overset (the text doesn't fit), clipped (a graphic reaches past the cell's inset box), fill: {color, tint} | null, edges: {top, left, bottom, right}}]; overset: indices of the rows not placed. Read from the composition, as drawn: fills after alternating fills, edges after styles, alternating strokes and overrides. A side is null when nothing is drawn on it, one stroke {weight, color, tint, type, gapColor, gapTint}, or else a list of the drawn stretches, each a stroke with its `page` and `rect` (part of the side is drawn, or its neighbours draw different strokes). Each rect is [x, y, w, h] in points on its page (a rotated frame gives the bounding box); `page` and `rect` are null in a frame no spread places (an anchored frame whose host frame doesn't show it).
+```
+
 ### `table.merge`
 
 **Merge Cells** · menu: Table
