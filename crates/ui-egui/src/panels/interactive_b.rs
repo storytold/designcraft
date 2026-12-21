@@ -516,7 +516,8 @@ fn actions_view(app: &mut DesignApp, ui: &Ui, id: ItemId) -> Option<ActionsView>
     }
     let anchors = app.session.execute("anchor.list", &json!({})).map(|v| anchor_rows(&v)).unwrap_or_default();
     let documents: Vec<String> = app.session.documents().iter().filter(|d| d.uid != uid).filter_map(|d| d.path.clone()).collect();
-    // A path the export won't write (a network share or URL) is not read either: the row shows a missing target.
+    // A path that could reach another host or a device (a network share, a URL, a device prefix) is not read:
+    // the row shows a missing target.
     let other = selected.and_then(|i| match &rows.get(i)?.action {
         ButtonAction::GoToDestination { document, .. } if !document.is_empty() && designcraft_doc::is_safe_file_path(document) => {
             Some(resolve_path(doc_path.as_deref(), document))

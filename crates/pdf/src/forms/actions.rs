@@ -231,30 +231,28 @@ fn named(name: &str) -> Vec<Dict> {
     vec![action("Named", [("N", Object::name(name))])]
 }
 
-/// `path` as a PDF file specification string (ISO 32000-1 7.11.2): `/` separators, and a drive
-/// letter as the first component (`C:\a.pdf` is `/C/a.pdf`).
-fn pdf_path(path: &str) -> String {
-    let p = path.replace('\\', "/");
-    let b = p.as_bytes();
-    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' { format!("/{}/{}", &p[..1], p[2..].trim_start_matches('/')) } else { p }
-}
-
-/// The PDF exported from the document at `document`: the same path with a `.pdf` extension.
-fn exported_pdf_path(document: &str) -> String {
+/// The PDF exported from the document at `document`: the same path with a `.pdf` extension, as a
+/// file specification string ([`designcraft_doc::pdf_file_path`]).
+fn exported_pdf_path(document: &str) -> Option<String> {
+    // The document's own path is checked too: a new extension could drop what made it unsafe.
+    if !designcraft_doc::is_safe_file_path(document) {
+        return None;
+    }
     let d = document.replace('\\', "/");
     let name_at = d.rfind('/').map_or(0, |i| i + 1);
     let stem_end = d[name_at..].rfind('.').filter(|&i| i > 0).map_or(d.len(), |i| name_at + i);
-    pdf_path(&format!("{}.pdf", &d[..stem_end]))
+    designcraft_doc::pdf_file_path(&format!("{}.pdf", &d[..stem_end]))
 }
 
-/// A file specification dictionary for `path`.
-fn file_spec(path: &str) -> Dict {
-    let p = pdf_path(path);
+/// A file specification dictionary for `path`; `None` when no file specification can name it
+/// ([`designcraft_doc::pdf_file_path`]).
+fn file_spec(path: &str) -> Option<Dict> {
+    let p = designcraft_doc::pdf_file_path(path)?;
     let mut d = Dict::new();
     d.set("Type", Object::name("Filespec"));
     d.set("F", PdfString::literal(p.as_bytes()));
     d.set("UF", PdfString::text(&p));
-    d
+    Some(d)
 }
 
 /// What the actions resolve against.
@@ -313,17 +311,18 @@ impl Targets<'_> {
             A::GoToDestination { anchor, document, anchor_name, zoom } if document.is_empty() => {
                 page(self.doc.destination_anchor(*anchor, anchor_name).and_then(|a| self.cache.xref_index(self.doc).page_index(a.id)), zoom)
             }
-            // A network share or URL could make the reader's viewer contact an attacker, as for Open File.
-            A::GoToDestination { document, anchor_name, .. } if designcraft_doc::is_safe_file_path(document) => {
+            // A path no file specification can name (a network share, a URL, a root without a drive) is
+            // left out; `button_issues` reports it.
+            A::GoToDestination { document, anchor_name, .. } => {
+                let Some(file) = exported_pdf_path(document) else { return Vec::new() };
                 // A named destination of the other document's PDF; its first page without a name.
                 let dest = if anchor_name.is_empty() {
                     Object::Array(vec![Object::Int(0), Object::name("XYZ"), Object::Null, Object::Null, Object::Null])
                 } else {
                     Object::String(PdfString::literal(anchor_name.as_bytes()))
                 };
-                vec![action("GoToR", [("F", Object::String(PdfString::literal(exported_pdf_path(document).as_bytes()))), ("D", dest)])]
+                vec![action("GoToR", [("F", Object::String(PdfString::literal(file.as_bytes()))), ("D", dest)])]
             }
-            A::GoToDestination { .. } => Vec::new(),
             A::ShowHide { targets } => targets
                 .iter()
                 .filter(|t| t.id != own)
@@ -342,15 +341,15 @@ impl Targets<'_> {
             A::GoToState { .. } | A::GoToNextState { .. } | A::GoToPreviousState { .. } => Vec::new(),
             A::GoToPreviousView => named("GoBack"),
             A::GoToNextView => named("GoForward"),
-            A::OpenFile { path } if designcraft_doc::is_safe_file_path(path) => {
+            A::OpenFile { path } => {
+                let Some(spec) = file_spec(path) else { return Vec::new() };
                 if path.to_ascii_lowercase().ends_with(".pdf") {
                     let first = Object::Array(vec![Object::Int(0), Object::name("XYZ"), Object::Null, Object::Null, Object::Null]);
-                    vec![action("GoToR", [("F", Object::Dict(file_spec(path))), ("D", first)])]
+                    vec![action("GoToR", [("F", Object::Dict(spec)), ("D", first)])]
                 } else {
-                    vec![action("Launch", [("F", Object::Dict(file_spec(path))), ("NewWindow", Object::Bool(true))])]
+                    vec![action("Launch", [("F", Object::Dict(spec)), ("NewWindow", Object::Bool(true))])]
                 }
             }
-            A::OpenFile { .. } => Vec::new(),
             A::ViewZoom { view } => named(match view {
                 ViewZoom::ActualSize => "ActualSize",
                 ViewZoom::FitPage => "FitPage",

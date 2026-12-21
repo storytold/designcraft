@@ -189,3 +189,36 @@ fn a_page_step_past_either_end_is_reported() {
     };
     assert_eq!(broken(&d), ["goToPreviousPage"], "Previous Page on the first page goes nowhere; Next Page goes to page 2");
 }
+
+/// A PDF file specification `/a/b` names volume `a`, which a viewer may take as a network host: a stored path
+/// with a root but no drive letter is left out and reported, and relative and drive paths are still written.
+#[test]
+fn a_file_path_with_a_root_and_no_drive_is_not_written_as_a_file_specification() {
+    let mut d = Document::new(&NewDocument { pages: 1, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let id = ItemId(d.alloc());
+    let on = |action| ActionEntry { action, enabled: true };
+    let open = |path: &str| on(ButtonAction::OpenFile { path: path.into() });
+    let actions = vec![
+        open("/host/share/x.pdf"),
+        open("\\host\\share\\run.exe"),
+        on(ButtonAction::GoToDestination {
+            anchor: 0,
+            document: "/host/share/doc.designcraft".into(),
+            anchor_name: "Intro".into(),
+            zoom: Zoom::Inherit,
+        }),
+        open("docs/near.pdf"),
+        open("C:\\docs\\far.pdf"),
+    ];
+    let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(72.0, 72.0, 200.0, 120.0)));
+    it.name = "Open".into();
+    it.button = Some(Button { events: vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions }] });
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let (_, text) = export(&d, PdfOptions { media: true, ..PdfOptions::default() });
+    assert!(!text.contains("(/host"), "a root-absolute path is written as a file specification");
+    assert!(text.contains("(docs/near.pdf)") && text.contains("(/C/docs/far.pdf)"), "relative and drive paths are written");
+    let issues = designcraft_doc::button_issues(&d, designcraft_doc::ExportTarget::Pdf);
+    assert_eq!(issues.iter().map(|i| i.index).collect::<Vec<_>>(), [0, 1, 2], "the paths left out are reported: {issues:?}");
+}

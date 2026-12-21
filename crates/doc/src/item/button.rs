@@ -307,7 +307,9 @@ impl ButtonAction {
         }
     }
 
-    /// Whether `target` carries this action kind in this build.
+    /// Whether `target` carries this action kind in this build. A PDF carries a file path only as a
+    /// file specification ([`crate::pdf_file_path`]); an Open File with no path chosen yet stands for
+    /// its kind.
     pub fn supported(&self, target: ExportTarget) -> bool {
         use ExportTarget::{Epub, EpubFixed, Html, Pdf, Preview};
         match self {
@@ -318,14 +320,14 @@ impl ButtonAction {
             | ButtonAction::GoToPreviousPage { .. }
             | ButtonAction::GoToUrl { .. } => matches!(target, Pdf | Preview),
             ButtonAction::GoToDestination { document, .. } if document.is_empty() => matches!(target, Pdf | Preview),
-            ButtonAction::GoToDestination { .. } => matches!(target, Pdf),
+            ButtonAction::GoToDestination { document, .. } => matches!(target, Pdf) && crate::pdf_file_path(document).is_some(),
             ButtonAction::ShowHide { .. } => matches!(target, Pdf | Preview),
             // PDF output of states comes with multi-state objects as PDF layers (EXP-P11).
             ButtonAction::GoToState { .. } | ButtonAction::GoToNextState { .. } | ButtonAction::GoToPreviousState { .. } => {
                 matches!(target, Preview)
             }
             ButtonAction::GoToPreviousView | ButtonAction::GoToNextView => matches!(target, Pdf | Preview),
-            ButtonAction::OpenFile { .. } => matches!(target, Pdf),
+            ButtonAction::OpenFile { path } => matches!(target, Pdf) && (path.is_empty() || crate::pdf_file_path(path).is_some()),
             ButtonAction::ViewZoom { view } => match target {
                 Pdf => true,
                 Preview => view.is_zoom(),
