@@ -416,9 +416,8 @@ mod tests {
             let d = Dispatcher { text_first, ..Dispatcher::new() };
             let taken = d.take_presses(&mut input, false, |e| (*e == b).then_some(()));
             assert_eq!(taken.len(), 1);
-            let left: Vec<&Event> = input.events.iter().filter(|e| matches!(e, Event::Key { .. })).collect();
-            assert_eq!(left, [&shift_b], "text first: {text_first}");
-            assert!(!input.events.contains(&Event::Text("b".into())), "text first: {text_first}");
+            let left = if text_first { vec![Event::Text("B".into()), shift_b.clone()] } else { vec![shift_b.clone(), Event::Text("B".into())] };
+            assert_eq!(input.events, left, "text first: {text_first}");
         }
     }
 

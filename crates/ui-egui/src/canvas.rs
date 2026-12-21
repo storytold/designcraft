@@ -226,8 +226,11 @@ fn present_click(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, rect
         let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
         let back = |m: &egui::Modifiers| m.shift || (mac && m.ctrl && !m.command);
         let back = ui.input(|i| {
-            back(&i.modifiers)
-                || i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, modifiers, .. } if back(modifiers)))
+            let release = i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, modifiers, .. } => Some(*modifiers),
+                _ => None,
+            });
+            back(&release.unwrap_or(i.modifiers))
         });
         step_spread(app, if back { -1 } else { 1 });
         present_fit(app, rect);
