@@ -51,7 +51,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Relink to Folder…",
             ["Window", "Links"],
             None,
-            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`), preserveDimensions?: bool (as in links.relink)} → {relinked, notFound: [names], failed: [{name, error}: found files that couldn't be loaded, their graphics left as they were]}; like links.relink, placements take the new file's size, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached",
+            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`), preserveDimensions?: bool (as in links.relink)} → {relinked, notFound: [names]: the graphics in `assets`, or missing (with `missingOnly` false, only those known missing without a look at their stored path: never read, or found missing when the document was opened), that have no such file, failed: [{name, error}: found files that couldn't be loaded, their graphics left as they were]}; like links.relink, placements take the new file's size, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached",
             has_doc,
             relink_folder
         ),
@@ -1764,9 +1764,12 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
         };
         let cand = folder.and_then(|f| folder_candidate(stored, &f, ext.as_deref()));
         if let Some(cand) = cand.filter(|c| crate::io::exists(c)) {
-            // A link that already names this file is left alone (Update reads a changed one). Compared
-            // by its text only: a relink to a folder reads nothing outside that folder.
-            let already = a.link.as_deref().is_some_and(|l| Path::new(l) == cand);
+            // A link that already names this file is left alone (Update reads a changed one), unless
+            // nothing was ever read from it (an import that didn't find the file). Compared as paths,
+            // a relative link resolved against the document, without a look at the disk: a relink to
+            // a folder reads nothing outside that folder.
+            let unread = a.storage != Storage::Linked && !embedded_copy(a) && a.data.is_empty();
+            let already = !unread && a.link.as_deref().and_then(|l| crate::io::document_path(l, document).ok()).is_some_and(|l| l == cand);
             if !already {
                 todo.push((a.id, cand));
             }

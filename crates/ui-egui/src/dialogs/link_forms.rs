@@ -69,24 +69,24 @@ pub(crate) fn warning_dialog(uid: u64, problems: &LinkProblems, offer_search: bo
 }
 
 /// The check before output, from the confirm of the output dialog `d`: when the active
-/// document's links are missing or modified, holds `d` and asks first. `Some` is the confirm's
-/// answer while it asks; `None` lets the output go ahead (no problem, `d` already checked, or the
-/// statuses still being checked: the export's own warnings report what it finds).
+/// document's links are missing or modified, holds `d` and asks first. `Err` is the confirm's
+/// answer while it asks; `Ok` gives `d` back to go ahead with the output (no problem, `d` already
+/// checked, or the statuses still being checked: the export's own warnings report what it finds).
 /// The statuses are those of the files as they are now ([`current_rows`]): the links worker's
 /// last rows lag behind an edit or a file changed since they were made. Those rows decide only
 /// when the files don't answer in time.
-pub(crate) fn hold_output(app: &mut DesignApp, d: &Dialog) -> Option<Result<Value, String>> {
-    if d.b(CHECKED) {
-        return None;
+/// A pass through the check holds for this attempt only: `d` comes back without its mark, so a
+/// copy of it kept to be shown again after a failed output asks again.
+pub(crate) fn hold_output(app: &mut DesignApp, mut d: Dialog) -> Result<Dialog, Result<Value, String>> {
+    if d.fields.remove(CHECKED).is_some_and(|checked| checked == true) {
+        return Ok(d);
     }
-    let uid = app.session.active()?.uid;
-    let problems = current_rows(app)
-        .and_then(|rows| LinkProblems::from_rows(&rows))
-        .or_else(|| app.link_problems(uid))
-        .filter(|problems| !problems.is_empty())?;
-    app.link_open.held_output = Some(d.clone());
+    let Some(uid) = app.session.active().map(|st| st.uid) else { return Ok(d) };
+    let problems = current_rows(app).and_then(|rows| LinkProblems::from_rows(&rows)).or_else(|| app.link_problems(uid));
+    let Some(problems) = problems.filter(|problems| !problems.is_empty()) else { return Ok(d) };
+    app.link_open.held_output = Some(d);
     app.ui.dialog = Some(Dialog::new(OUTPUT, Value::Object(fields(uid, &problems))));
-    Some(Ok(Value::Null))
+    Err(Ok(Value::Null))
 }
 
 /// How long OK waits for the files before output. A share that doesn't answer holds the UI this
