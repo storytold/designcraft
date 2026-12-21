@@ -478,6 +478,12 @@ pub enum Overlay {
         content: bool,
         area: Rect,
     },
+    /// Repaint the anchored graphic at the current pointer offset inside its frame.
+    AnchoredImageMove {
+        anchor: designcraft_doc::AnchoredSel,
+        delta: designcraft_geom::Vec2,
+        area: Rect,
+    },
     /// The live-corner widget (yellow square): clicking it starts corner editing.
     LiveCornerWidget(Point),
     /// A live-corner diamond: dragging it sets the corner size.

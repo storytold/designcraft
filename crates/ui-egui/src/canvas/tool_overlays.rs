@@ -76,7 +76,7 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                     draw_content_ghost(painter, xf, doc, &layout, id);
                 }
             }
-            Overlay::AnchoredResize { .. } => {}
+            Overlay::AnchoredResize { .. } | Overlay::AnchoredImageMove { .. } => {}
             Overlay::LiveCornerWidget(p) => {
                 let r = Rect::from_center_size(xf.to_screen(p), vec2(6.0, 6.0));
                 painter.rect_filled(r, 0.0, LIVE_CORNER);

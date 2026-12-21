@@ -11,6 +11,7 @@ struct Key {
     view: Affine,
     size: (u32, u32),
     graphic: Overlay,
+    preview: bool,
 }
 
 /// Repaint the part of the canvas the dragged graphic occupies. Composition and the normal
@@ -23,14 +24,18 @@ pub(super) fn paint(
     layout: &CanvasLayout,
     overlays: &[Overlay],
     background: Color32,
+    preview: bool,
 ) {
-    let Some(overlay @ Overlay::AnchoredResize { anchor, from, to, content, area }) =
-        overlays.iter().find(|overlay| matches!(overlay, Overlay::AnchoredResize { .. }))
-    else {
+    let Some((overlay, anchor, area, item)) = overlays.iter().find_map(|overlay| match overlay {
+        Overlay::AnchoredResize { anchor, from, to, content, area } if !preview => {
+            Some((overlay, anchor, area, app.session.anchored_resize_preview(*anchor, *from, *to, *content)?))
+        }
+        Overlay::AnchoredImageMove { anchor, delta, area } => Some((overlay, anchor, area, app.session.anchored_move_preview(*anchor, *delta)?)),
+        _ => None,
+    }) else {
         return;
     };
     let Some(original) = doc.story(anchor.story).and_then(|story| story.objects.get(anchor.index)).map(|object| &object.item) else { return };
-    let Some(item) = app.session.anchored_resize_preview(*anchor, *from, *to, *content) else { return };
     let outset = designcraft_render::effect_outset(original).max(designcraft_render::effect_outset(&item));
     let rect = xf.rect(area.inflate(outset + 2.0, outset + 2.0)).intersect(painter.clip_rect());
     if !rect.is_positive() || !rect.is_finite() {
@@ -38,12 +43,19 @@ pub(super) fn paint(
     }
     // A bounded raster is enough for the live crop. The ordinary full-resolution canvas takes
     // over on release, after the new geometry is composed.
-    let scale = (640.0 / f64::from(rect.width().max(rect.height()))).min(1.0);
+    let scale = (640.0 / f64::from(rect.width().max(rect.height()))).min(f64::from(painter.ctx().pixels_per_point()));
     let size = ((f64::from(rect.width()) * scale).ceil() as u32, (f64::from(rect.height()) * scale).ceil() as u32);
     let view = xf.affine(scale, rect.min);
     let Some(state) = app.session.active() else { return };
-    let key =
-        Key { document: state.uid, revision: state.revision, images: designcraft_render::images::generation(), view, size, graphic: overlay.clone() };
+    let key = Key {
+        document: state.uid,
+        revision: state.revision,
+        images: designcraft_render::images::generation(),
+        view,
+        size,
+        graphic: overlay.clone(),
+        preview,
+    };
     let ctx = painter.ctx();
     let cache_id = egui::Id::unique(("anchored-resize-preview", app.pane, key.document));
     let cached = ctx.data(|data| data.get_temp::<(Key, egui::TextureHandle)>(cache_id));
@@ -51,7 +63,7 @@ pub(super) fn paint(
         texture.clone()
     } else {
         let placed: Vec<_> = layout.slots.iter().map(|slot| designcraft_render::Placed { spread: slot.spread, xf: slot.xf }).collect();
-        let mut options = screen_options(app, layout, false, scale);
+        let mut options = screen_options(app, layout, preview, scale);
         options.background = Some(background.to_array());
         options.anchored_preview = Some(Arc::new(item));
         let mut image = app.canvas.patcher.render(doc, &app.session.cache, &placed, size, view, &options);

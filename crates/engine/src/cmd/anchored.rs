@@ -167,23 +167,38 @@ fn transform_content(s: &mut Session, p: &Value) -> Result<Value> {
             .and_then(|story| story.objects.iter_mut().find(|obj| obj.item.id == id))
             .ok_or_else(|| bad("anchored.contentTransform", "anchored item not found"))?;
         let mut edited = obj.item.clone();
-        let Content::Graphic(ref mut graphic) = edited.content else {
-            return Err(bad("anchored.contentTransform", "not a graphic"));
-        };
-        // Scaling around the graphic's natural centre preserves its proportions.
-        let cx = graphic.size.0 / 2.0;
-        let cy = graphic.size.1 / 2.0;
-        if edited.xf.determinant().abs() < 1e-12 {
-            return Err(bad("anchored.contentTransform", "singular frame transform"));
-        }
-        let inner_delta = edited.xf.inverse() * designcraft_geom::Point::new(dx, dy) - edited.xf.inverse() * designcraft_geom::Point::ORIGIN;
-        graphic.xf = Affine::translate(inner_delta) * graphic.xf * Affine::translate((cx, cy)) * Affine::scale(scale) * Affine::translate((-cx, -cy));
-        if !valid_graphic_transform(graphic.xf) {
-            return Err(bad("anchored.contentTransform", "invalid resulting graphic transform"));
-        }
+        transform_graphic(&mut edited, designcraft_geom::Vec2::new(dx, dy), scale)?;
         *obj = Arc::new(AnchoredObject { item: edited, position: obj.position.clone(), caption_id: obj.caption_id });
         Ok(json!({"id": id.0}))
     })
+}
+
+fn transform_graphic(item: &mut Item, delta: designcraft_geom::Vec2, scale: f64) -> Result<()> {
+    let Content::Graphic(ref mut graphic) = item.content else {
+        return Err(bad("anchored.contentTransform", "not a graphic"));
+    };
+    // Scaling around the graphic's natural centre preserves its proportions.
+    let cx = graphic.size.0 / 2.0;
+    let cy = graphic.size.1 / 2.0;
+    if item.xf.determinant().abs() < 1e-12 {
+        return Err(bad("anchored.contentTransform", "singular frame transform"));
+    }
+    let inner_delta = item.xf.inverse() * designcraft_geom::Point::new(delta.x, delta.y) - item.xf.inverse() * designcraft_geom::Point::ORIGIN;
+    graphic.xf = Affine::translate(inner_delta) * graphic.xf * Affine::translate((cx, cy)) * Affine::scale(scale) * Affine::translate((-cx, -cy));
+    if !valid_graphic_transform(graphic.xf) {
+        return Err(bad("anchored.contentTransform", "invalid resulting graphic transform"));
+    }
+    Ok(())
+}
+
+impl Session {
+    /// Update the image transform in a temporary copy for painting the current drag position.
+    pub fn anchored_move_preview(&self, anchor: AnchoredSel, delta: designcraft_geom::Vec2) -> Option<Item> {
+        let doc = &self.active()?.doc;
+        let mut item = doc.story(anchor.story)?.objects.get(anchor.index)?.item.clone();
+        transform_graphic(&mut item, delta, 1.0).ok()?;
+        Some(item)
+    }
 }
 
 fn position_param(p: &Value, base: &AnchorPosition) -> Result<AnchorPosition> {
