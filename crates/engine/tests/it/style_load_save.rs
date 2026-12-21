@@ -104,7 +104,7 @@ fn saved_styles_load_back() {
 #[test]
 fn saved_styles_bring_the_stroke_styles_they_draw_with() {
     let mut src = new_doc();
-    for name in ["Rails", "Wire", "Rule", "Below", "Box", "Edge", "Cell", "Frame", "Border", "Band", "Mine"] {
+    for name in ["Rails", "Wire", "Rule", "Below", "Box", "Edge", "Cell", "Frame", "Border", "Band", "Column", "Mine"] {
         src.execute("strokeStyle.new", &json!({"name": name, "type": "stripes", "bands": [[0, 0.3], [0.7, 0.3]]})).unwrap();
     }
     for (kind, name) in [("object", "Card"), ("object", "Tag"), ("paragraph", "Ruled"), ("cell", "Boxed"), ("table", "Framed")] {
@@ -132,6 +132,7 @@ fn saved_styles_bring_the_stroke_styles_they_draw_with() {
         boxed.stroke = Some(CellStroke { kind: named("Cell"), ..CellStroke::default() });
         framed.border = Some(CellStroke { kind: named("Border"), ..CellStroke::default() });
         framed.row_strokes.first_stroke.kind = Some(named("Band"));
+        framed.column_strokes.next_stroke.kind = Some(named("Column"));
         framed.borders[0] = CellStrokeAttrs { weight: Some(1.0), kind: Some(named("Frame")), ..CellStrokeAttrs::default() };
         Ok(())
     })
@@ -145,7 +146,7 @@ fn saved_styles_bring_the_stroke_styles_they_draw_with() {
     let r = s.execute("style.load", &json!({"base64": file, "object": ["Card", "Tag"], "cell": ["Boxed"], "table": ["Framed"]})).unwrap();
     let d = &s.doc().unwrap().doc;
     let has = |n: &str| d.stroke_styles.iter().any(|x| x.name == n);
-    for n in ["Wire", "Rule", "Below", "Box", "Edge", "Cell", "Frame", "Border", "Band"] {
+    for n in ["Wire", "Rule", "Below", "Box", "Edge", "Cell", "Frame", "Border", "Band", "Column"] {
         assert!(has(n), "the stroke style {n} came with the style drawn with it: {r}");
     }
     for n in ["Gap", "RuleGap", "Ruby"] {
