@@ -268,6 +268,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "justification" => Some(super::text_forms::JUSTIFICATION),
         "hyphenation" => Some(super::text_forms::HYPHENATION),
         "insertXref" => Some(super::text_forms::INSERT_XREF),
+        "xrefFormats" => Some(super::text_forms::XREF_FORMATS),
         "paragraphLocal" => Some(super::paragraph_forms::PARAGRAPH_LOCAL),
         "textFrameOptions" => Some(super::frame_forms::TEXT_FRAME_OPTIONS),
         "fittingOptions" => Some(super::frame_forms::FITTING_OPTIONS),

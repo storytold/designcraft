@@ -28,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(query "xref.list", "Cross-References", [], None, "{} → [{story, pos, target, format, text}]", has_doc, list),
         cmd!(query "anchor.list", "Text Anchors", [], None, "{} → [{id, name, story, pos, page}]", has_doc, list_anchors),
-        cmd!(query "xref.formats", "Cross-Reference Formats", [], None, "{} → [{name, definition}]", has_doc, |s, _| {
+        cmd!(query "xref.formats", "Cross-Reference Formats", [], None, "{} → [{name, definition, charStyle?}]", has_doc, |s, _| {
             Ok(serde_json::to_value(&s.doc()?.doc.xref_formats).unwrap_or_default())
         }),
         cmd!(
@@ -36,9 +36,45 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define Cross-Reference Format…",
             ["Type", "Hyperlinks & Cross-References"],
             None,
-            "{name, definition} — building blocks: <fullPara />, <paraText />, <paraNum />, <pageNum />, <txtAnchrName />, <chapNum />, <fileName />, <partialPara delim=\":\" includeDelim=\"false\" />; creates or replaces",
+            "{name, definition, charStyle?} — building blocks: <fullPara />, <paraText />, <paraNum />, <pageNum />, <txtAnchrName />, <chapNum />, <fileName />, <partialPara delim=\":\" includeDelim=\"false\" />, <cs name=\"Style\">…</cs>; creates or replaces",
             has_doc,
             define_format
+        ),
+        cmd!(
+            "xref.renameFormat",
+            "Rename Cross-Reference Format",
+            [],
+            None,
+            "{name, to} — renames an existing cross-reference format and updates all cross-references using it",
+            has_doc,
+            rename_format
+        ),
+        cmd!(
+            "xref.duplicateFormat",
+            "Duplicate Cross-Reference Format",
+            [],
+            None,
+            "{name, to?} → {name} — duplicates an existing cross-reference format",
+            has_doc,
+            duplicate_format
+        ),
+        cmd!(
+            "xref.deleteFormat",
+            "Delete Cross-Reference Format",
+            [],
+            None,
+            "{name, replaceWith?} → {deleted, replaced} — deletes a cross-reference format (at least one format must remain)",
+            has_doc,
+            delete_format
+        ),
+        cmd!(
+            "xref.setFormats",
+            "Set Cross-Reference Formats",
+            [],
+            None,
+            "{formats: [{name, definition, charStyle?, originalName?}]} — replaces the document's cross-reference formats in one undo step, updating renamed or deleted references",
+            has_doc,
+            set_formats
         ),
         cmd!("xref.setFormat", "Set Cross-Reference Format", [], None, "{story, index, format}", has_doc, set_format),
     ]
@@ -81,10 +117,19 @@ fn destination(d: &mut designcraft_doc::Document, p: &Value) -> Result<u64> {
 fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let p = p.clone();
     s.edit(|d, sel| {
-        let format = str_param(&p, "format").unwrap_or("Full Paragraph & Page Number").to_string();
-        if d.xref_format(&format).is_none() {
-            return Err(bad("xref.insert", format!("no cross-reference format `{format}`")));
-        }
+        let format = match str_param(&p, "format") {
+            Some(name) => {
+                if d.xref_format(name).is_none() {
+                    return Err(bad("xref.insert", format!("no cross-reference format `{name}`")));
+                }
+                name.to_string()
+            }
+            None => d
+                .xref_format("Full Paragraph & Page Number")
+                .or_else(|| d.xref_formats.first())
+                .map(|f| f.name.clone())
+                .ok_or_else(|| bad("xref.insert", "no cross-reference formats defined"))?,
+        };
         let t = sel.text.ok_or_else(|| bad("xref.insert", "no insertion point"))?;
         // A new paragraph anchor before the caret in the same story shifts the caret.
         let len0 = d.story(t.story).map_or(0, |st| st.len());
@@ -161,14 +206,251 @@ fn list_anchors(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(Value::Array(out))
 }
 
-fn define_format(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = str_param(p, "name").ok_or_else(|| bad("xref.defineFormat", "missing name"))?.to_string();
-    let definition = str_param(p, "definition").ok_or_else(|| bad("xref.defineFormat", "missing definition"))?.to_string();
-    s.edit(|d, _| {
-        match d.xref_formats.iter_mut().find(|f| f.name == name) {
-            Some(f) => f.definition = definition.clone(),
-            None => d.xref_formats.push(XrefFormat { name: name.clone(), definition: definition.clone() }),
+fn parse_char_style(cmd_id: &str, d: &designcraft_doc::Document, val: Option<&Value>) -> Result<Option<Option<String>>> {
+    let Some(val) = val else { return Ok(None) };
+    match val {
+        Value::Null => Ok(Some(None)),
+        Value::String(s) => {
+            let norm = designcraft_doc::xref::normalize_char_style(Some(s));
+            if let Some(cs) = &norm
+                && d.styles.char_style(cs).is_none()
+            {
+                return Err(bad(cmd_id, format!("no character style `{cs}`")));
+            }
+            Ok(Some(norm))
         }
+        _ => Err(bad(cmd_id, "`charStyle` must be a character style name or null")),
+    }
+}
+
+fn unique_copy_name(formats: &[XrefFormat], base: &str) -> String {
+    let first = format!("{base} Copy");
+    if formats.iter().all(|f| f.name != first) {
+        return first;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base} Copy {n}");
+        if formats.iter().all(|f| f.name != candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn story_has_xrefs(st: &designcraft_doc::Story, depth: u32) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    !st.xrefs.is_empty()
+        || st.tables.values().any(|t| t.cells.iter().any(|c| story_has_xrefs(&c.text, depth + 1)))
+        || st.notes.iter().chain(&st.endnotes).any(|n| story_has_xrefs(&n.text, depth + 1))
+}
+
+fn rewrite_story_xrefs(st: &mut designcraft_doc::Story, map: &mut impl FnMut(&str) -> Option<(String, bool)>, depth: u32) -> usize {
+    if depth > 16 || !story_has_xrefs(st, depth) {
+        return 0;
+    }
+    let mut replaced = 0usize;
+    let mut changed = false;
+    for x in &mut st.xrefs {
+        if let Some((next, reset_edited)) = map(&x.format) {
+            let x = std::sync::Arc::make_mut(x);
+            x.format = next;
+            if reset_edited {
+                x.text = None;
+            }
+            changed = true;
+            replaced += 1;
+        }
+    }
+    for t in st.tables.values_mut() {
+        if t.cells.iter().any(|c| story_has_xrefs(&c.text, depth + 1)) {
+            for c in &mut std::sync::Arc::make_mut(t).cells {
+                let n = rewrite_story_xrefs(&mut c.text, map, depth + 1);
+                if n > 0 {
+                    changed = true;
+                    replaced += n;
+                }
+            }
+        }
+    }
+    for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+        if story_has_xrefs(&n.text, depth + 1) {
+            let k = rewrite_story_xrefs(&mut std::sync::Arc::make_mut(n).text, map, depth + 1);
+            if k > 0 {
+                changed = true;
+                replaced += k;
+            }
+        }
+    }
+    if changed {
+        st.rev = st.rev.wrapping_add(1);
+    }
+    replaced
+}
+
+fn rewrite_xref_formats(d: &mut designcraft_doc::Document, mut map: impl FnMut(&str) -> Option<(String, bool)>) -> usize {
+    let mut replaced = 0usize;
+    let sids: Vec<StoryId> = d.stories.keys().copied().collect();
+    for sid in sids {
+        if d.story(sid).is_none_or(|st| !story_has_xrefs(st, 0)) {
+            continue;
+        }
+        let Some(st) = d.story_mut(sid) else { continue };
+        replaced += rewrite_story_xrefs(st, &mut map, 0);
+    }
+    replaced
+}
+
+fn define_format(s: &mut Session, p: &Value) -> Result<Value> {
+    let name = str_param(p, "name").ok_or_else(|| bad("xref.defineFormat", "missing name"))?.trim().to_string();
+    if name.is_empty() {
+        return Err(bad("xref.defineFormat", "a cross-reference format needs a name"));
+    }
+    let definition = str_param(p, "definition").ok_or_else(|| bad("xref.defineFormat", "missing definition"))?.to_string();
+    let cs_param = p.get("charStyle").cloned();
+    s.edit(|d, _| {
+        let char_style = parse_char_style("xref.defineFormat", d, cs_param.as_ref())?;
+        match d.xref_formats.iter_mut().find(|f| f.name == name) {
+            Some(f) => {
+                f.definition = definition.clone();
+                if let Some(cs) = char_style {
+                    f.char_style = cs;
+                }
+            }
+            None => d.xref_formats.push(XrefFormat { name: name.clone(), definition: definition.clone(), char_style: char_style.flatten() }),
+        }
+        Ok(Value::Null)
+    })
+}
+
+fn rename_format(s: &mut Session, p: &Value) -> Result<Value> {
+    let name = str_param(p, "name").ok_or_else(|| bad("xref.renameFormat", "missing name"))?.to_string();
+    let to = str_param(p, "to").ok_or_else(|| bad("xref.renameFormat", "missing `to`"))?.trim().to_string();
+    if to.is_empty() {
+        return Err(bad("xref.renameFormat", "a cross-reference format needs a name"));
+    }
+    s.edit(|d, _| {
+        let Some(pos) = d.xref_formats.iter().position(|f| f.name == name) else {
+            return Err(bad("xref.renameFormat", format!("no cross-reference format `{name}`")));
+        };
+        if to != name && d.xref_formats.iter().any(|f| f.name == to) {
+            return Err(bad("xref.renameFormat", format!("a cross-reference format named `{to}` already exists")));
+        }
+        if to != name {
+            d.xref_formats[pos].name = to.clone();
+            rewrite_xref_formats(d, |cur| (cur == name).then(|| (to.clone(), false)));
+        }
+        Ok(json!({"name": to}))
+    })
+}
+
+fn duplicate_format(s: &mut Session, p: &Value) -> Result<Value> {
+    let name = str_param(p, "name").ok_or_else(|| bad("xref.duplicateFormat", "missing name"))?.to_string();
+    let requested = str_param(p, "to").map(|t| t.trim().to_string());
+    if requested.as_deref() == Some("") {
+        return Err(bad("xref.duplicateFormat", "a cross-reference format needs a name"));
+    }
+    s.edit(|d, _| {
+        let Some(pos) = d.xref_formats.iter().position(|f| f.name == name) else {
+            return Err(bad("xref.duplicateFormat", format!("no cross-reference format `{name}`")));
+        };
+        let new_name = match &requested {
+            Some(to) => {
+                if d.xref_formats.iter().any(|f| f.name == *to) {
+                    return Err(bad("xref.duplicateFormat", format!("a cross-reference format named `{to}` already exists")));
+                }
+                to.clone()
+            }
+            None => unique_copy_name(&d.xref_formats, &name),
+        };
+        let mut copy = d.xref_formats[pos].clone();
+        copy.name = new_name.clone();
+        d.xref_formats.insert(pos + 1, copy);
+        Ok(json!({"name": new_name}))
+    })
+}
+
+fn delete_format(s: &mut Session, p: &Value) -> Result<Value> {
+    let name = str_param(p, "name").ok_or_else(|| bad("xref.deleteFormat", "missing name"))?.to_string();
+    let replace_with = str_param(p, "replaceWith").map(str::to_string);
+    s.edit(|d, _| {
+        let Some(pos) = d.xref_formats.iter().position(|f| f.name == name) else {
+            return Err(bad("xref.deleteFormat", format!("no cross-reference format `{name}`")));
+        };
+        if d.xref_formats.len() <= 1 {
+            return Err(bad("xref.deleteFormat", "at least one cross-reference format must remain"));
+        }
+        let fallback = match &replace_with {
+            Some(rep) => {
+                if rep == &name || d.xref_format(rep).is_none() {
+                    return Err(bad("xref.deleteFormat", format!("no replacement cross-reference format `{rep}`")));
+                }
+                rep.clone()
+            }
+            None => d.xref_formats.iter().find(|f| f.name != name).map(|f| f.name.clone()).unwrap_or_default(),
+        };
+        d.xref_formats.remove(pos);
+        let replaced = rewrite_xref_formats(d, |cur| (cur == name).then(|| (fallback.clone(), true)));
+        Ok(json!({"deleted": name, "replaced": replaced}))
+    })
+}
+
+fn set_formats(s: &mut Session, p: &Value) -> Result<Value> {
+    let entries = p.get("formats").and_then(Value::as_array).ok_or_else(|| bad("xref.setFormats", "missing `formats` array"))?.clone();
+    if entries.is_empty() {
+        return Err(bad("xref.setFormats", "at least one cross-reference format is required"));
+    }
+    s.edit(|d, _| {
+        let old_names: std::collections::HashSet<String> = d.xref_formats.iter().map(|f| f.name.clone()).collect();
+        let mut next: Vec<XrefFormat> = Vec::with_capacity(entries.len());
+        let mut seen = std::collections::HashSet::with_capacity(entries.len());
+        let mut claimed = std::collections::HashSet::with_capacity(entries.len());
+        let mut renames: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut implicit_keeps: Vec<String> = Vec::new();
+        for entry in &entries {
+            let name = entry.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                return Err(bad("xref.setFormats", "each cross-reference format needs a name"));
+            }
+            if !seen.insert(name.clone()) {
+                return Err(bad("xref.setFormats", format!("duplicate cross-reference format name `{name}`")));
+            }
+            let definition = entry.get("definition").and_then(Value::as_str).unwrap_or("").to_string();
+            let char_style = parse_char_style("xref.setFormats", d, entry.get("charStyle"))?.flatten();
+            match entry.get("originalName") {
+                Some(v) => {
+                    if let Some(orig) = v.as_str().filter(|o| !o.is_empty())
+                        && old_names.contains(orig)
+                    {
+                        claimed.insert(orig.to_string());
+                        if orig != name {
+                            renames.entry(orig.to_string()).or_insert_with(|| name.clone());
+                        }
+                    }
+                }
+                None => implicit_keeps.push(name.clone()),
+            }
+            next.push(XrefFormat { name, definition, char_style });
+        }
+        for name in implicit_keeps {
+            if old_names.contains(&name) && !claimed.contains(&name) {
+                claimed.insert(name);
+            }
+        }
+        let first_name = next.first().map(|f| f.name.clone()).unwrap_or_default();
+        let surviving: std::collections::HashSet<String> = next.iter().map(|f| f.name.clone()).collect();
+        d.xref_formats = next;
+        rewrite_xref_formats(d, |cur| {
+            if let Some(renamed) = renames.get(cur) {
+                Some((renamed.clone(), false))
+            } else if (old_names.contains(cur) && !claimed.contains(cur)) || !surviving.contains(cur) {
+                Some((first_name.clone(), true))
+            } else {
+                None
+            }
+        });
         Ok(Value::Null)
     })
 }
@@ -498,5 +780,144 @@ mod tests {
         // A mark over the first character does not shorten the link to that character.
         let marked = width(true);
         assert!((marked - plain).abs() < 1.0, "the link still covers its words: {marked} vs {plain}");
+    }
+
+    #[test]
+    fn xref_format_commands_manage_formats_and_compose_character_styles() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Big", "chars": {"size": 24}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Small", "chars": {"size": 8}})).unwrap();
+        let sp = s.doc().unwrap().doc.page_loc(1).unwrap().0;
+        s.execute("frame.create", &json!({"spread": sp, "rect": [72, 72, 400, 200], "content": "text", "text": "Heading"})).unwrap();
+        let src =
+            s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "See ."})).unwrap()["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": src, "anchor": 4, "focus": 4})).unwrap();
+
+        // Define with format-level and component-level character styles.
+        s.execute(
+            "xref.defineFormat",
+            &json!({
+                "name": "Styled",
+                "definition": "<paraText /> <cs name=\"Big\"><pageNum /></cs>",
+                "charStyle": "Small"
+            }),
+        )
+        .unwrap();
+        s.execute("xref.insert", &json!({"paragraph": "Heading", "format": "Styled"})).unwrap();
+        assert_eq!(s.execute("xref.list", &json!({})).unwrap()[0]["text"], "Heading 2");
+
+        // Composition shapes the default span in Small (8 pt) and the <cs name="Big"> span in Big (24 pt).
+        let d = s.doc().unwrap().doc.clone();
+        let cs = s.cache.get(&d, StoryId(src), None);
+        let sizes: Vec<f64> = cs.frames[0]
+            .lines
+            .iter()
+            .flat_map(|l| &l.glyphs)
+            .filter(|g| g.byte == 4 && g.visible)
+            .map(|g| cs.styles[g.style as usize].size)
+            .collect();
+        assert!(sizes.contains(&8.0) && sizes.contains(&24.0), "both component styles composed: {sizes:?}");
+
+        // Duplicate, rename (updates existing CrossRef), delete (reassigns CrossRef), and undo.
+        let copy = s.execute("xref.duplicateFormat", &json!({"name": "Styled"})).unwrap()["name"].as_str().unwrap().to_string();
+        assert_eq!(copy, "Styled Copy");
+        s.execute("xref.renameFormat", &json!({"name": "Styled", "to": "Styled Renamed"})).unwrap();
+        assert_eq!(s.execute("xref.list", &json!({})).unwrap()[0]["format"], "Styled Renamed");
+
+        // Character style rename & delete cascade into xref_formats.
+        s.execute("style.character.edit", &json!({"name": "Big", "rename": "Huge"})).unwrap();
+        s.execute("style.character.delete", &json!({"name": "Small"})).unwrap();
+        let f = s.doc().unwrap().doc.xref_format("Styled Renamed").unwrap().clone();
+        assert_eq!(f.char_style, None);
+        assert!(f.definition.contains("<cs name=\"Huge\">"), "{}", f.definition);
+
+        // Delete format reassigns references to replacement.
+        let del = s.execute("xref.deleteFormat", &json!({"name": "Styled Renamed", "replaceWith": "Page Number"})).unwrap();
+        assert_eq!(del["replaced"], 1);
+        assert_eq!(s.execute("xref.list", &json!({})).unwrap()[0]["text"], "page 2");
+
+        // Batch setFormats commits atomically and validates names.
+        assert!(s.execute("xref.setFormats", &json!({"formats": []})).is_err());
+        assert!(s.execute("xref.setFormats", &json!({"formats": [{"name": "A", "definition": ""}, {"name": "A", "definition": ""}]})).is_err());
+        s.execute("xref.setFormats", &json!({"formats": [{"name": "Only", "definition": "p. <pageNum />", "originalName": "Page Number"}]})).unwrap();
+        assert_eq!(s.execute("xref.list", &json!({})).unwrap()[0]["text"], "p. 2");
+        assert!(s.execute("xref.deleteFormat", &json!({"name": "Only"})).is_err(), "cannot delete the last remaining format");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.execute("xref.list", &json!({})).unwrap()[0]["text"], "page 2");
+    }
+
+    #[test]
+    fn set_formats_resets_deleted_format_even_when_reused_and_rewrites_nested_stories() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Trail ", "chars": {"size": 14}})).unwrap();
+        let src = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Target\nAB"})).unwrap()["story"]
+            .as_u64()
+            .unwrap();
+        let sid = StoryId(src);
+        s.execute("xref.defineFormat", &json!({"name": "FmtA", "definition": "A:<pageNum />", "charStyle": "Trail "})).unwrap();
+        s.execute("xref.defineFormat", &json!({"name": "FmtB", "definition": "B:<pageNum />"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.xref_format("FmtA").unwrap().char_style.as_deref(), Some("Trail "));
+
+        // Insert two xrefs (FmtA and FmtB), give FmtB edited text, and also place xrefs inside a footnote and a table cell.
+        let anchor = s
+            .edit(|d, _| {
+                let anchor = d.paragraph_anchor(sid, 0).unwrap();
+                let st = d.story_mut(sid).unwrap();
+                let end = st.len();
+                st.insert_xref(end, CrossRef { target: anchor, format: "FmtA".into(), text: Some("edited-A".into()), page: None });
+                let end = st.len();
+                st.insert_xref(end, CrossRef { target: anchor, format: "FmtB".into(), text: Some("edited-B".into()), page: None });
+                let mut note_story = designcraft_doc::Story::with_text(StoryId(9001), "Note ", Default::default());
+                note_story.insert_xref(5, CrossRef { target: anchor, format: "FmtA".into(), ..Default::default() });
+                st.notes.push(std::sync::Arc::new(designcraft_doc::Footnote { id: 1, text: note_story }));
+                let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 80.0);
+                table.cells[0].text.insert_xref(0, CrossRef { target: anchor, format: "FmtA".into(), ..Default::default() });
+                st.tables.insert(1, std::sync::Arc::new(table));
+                Ok(anchor)
+            })
+            .unwrap();
+
+        // Case 1: delete FmtB and rename FmtA -> FmtB in the same batch.
+        // Old FmtB references must reset edited text and move to first format; FmtA references follow the rename.
+        s.execute(
+            "xref.setFormats",
+            &json!({"formats": [
+                {"name": "First", "definition": "F:<pageNum />", "originalName": "Page Number"},
+                {"name": "FmtB", "definition": "A2:<pageNum />", "originalName": "FmtA"}
+            ]}),
+        )
+        .unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap();
+        assert_eq!(st.xrefs[0].format, "FmtB");
+        assert_eq!(st.xrefs[0].text.as_deref(), Some("edited-A"), "renamed reference keeps edited text");
+        assert_eq!(st.xrefs[1].format, "First", "deleted format moved to first even though its name was reused");
+        assert_eq!(st.xrefs[1].text, None, "deleted format resets edited text");
+        assert_eq!(st.notes[0].text.xrefs[0].format, "FmtB", "footnote xref follows rename");
+        assert_eq!(st.tables[&1].cells[0].text.xrefs[0].format, "FmtB", "table cell xref follows rename");
+
+        // Case 2: delete FmtB and create a brand-new format named FmtB (`originalName: null`).
+        s.execute(
+            "xref.setFormats",
+            &json!({"formats": [
+                {"name": "First", "definition": "F:<pageNum />", "originalName": "First"},
+                {"name": "FmtB", "definition": "BrandNew", "originalName": null}
+            ]}),
+        )
+        .unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap();
+        assert_eq!(st.xrefs[0].format, "First", "deleted format moved to first when a new format reuses its name");
+        assert_eq!(st.xrefs[0].text, None, "deleted format resets edited text");
+        assert_eq!(st.notes[0].text.xrefs[0].format, "First", "footnote xref resets on delete");
+        assert_eq!(st.tables[&1].cells[0].text.xrefs[0].format, "First", "table cell xref resets on delete");
+
+        // Case 3: omitted format on xref.insert falls back to the first remaining format when default was removed,
+        // while an explicit unknown format is still rejected.
+        s.execute("text.select", &json!({"story": src, "anchor": 7, "focus": 7})).unwrap();
+        assert!(s.execute("xref.insert", &json!({"anchor": anchor, "format": "DoesNotExist"})).is_err());
+        s.execute("xref.insert", &json!({"anchor": anchor})).unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap();
+        assert!(st.xrefs.iter().any(|x| x.format == "First"));
     }
 }

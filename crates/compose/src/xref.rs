@@ -130,3 +130,29 @@ pub(crate) fn texts_after<'s>(
     }
     out
 }
+
+/// Styled runs of cross-references in `range` of `story` whose format carries a character style
+/// (format-wide or `<cs name="…">…</cs>`), by byte of their mark.
+pub(crate) fn styled_spans_after<'s>(
+    targets: &XrefTargets,
+    story: &Story,
+    range: std::ops::Range<usize>,
+    before: usize,
+    index: Option<&XrefIndex>,
+    starts: &dyn Fn() -> &'s NumberStarts,
+) -> HashMap<usize, Vec<xref::XrefSpan>> {
+    let mut out = HashMap::new();
+    if story.xrefs.is_empty() {
+        return out;
+    }
+    for (k, (i, _)) in story.text[range.clone()].match_indices(XREF_MARK).enumerate() {
+        if let Some(x) = story.xrefs.get(before + k) {
+            let page = index.and_then(|idx| idx.page(x.target));
+            let spans = targets.shown_spans(x, page, starts, usize::MAX).unwrap_or_default();
+            if spans.iter().any(|s| !s.char_styles.is_empty()) {
+                out.insert(range.start + i, spans);
+            }
+        }
+    }
+    out
+}

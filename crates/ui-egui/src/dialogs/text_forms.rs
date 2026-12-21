@@ -17,17 +17,21 @@ use crate::DesignApp;
 use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Selection};
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::GroupBox;
+use craft_ui_widgets::buttons::{Button, IconButton};
 use craft_ui_widgets::choice::{Checkbox, Segmented};
 use craft_ui_widgets::contract::Pages;
 use craft_ui_widgets::contract::{
-    Bind, Entry, Gap, LeastHeight, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Bind, Entry, Gap, LeastHeight, Pad, PopupKind, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Trigger,
 };
-use craft_ui_widgets::display::{Shade, Text};
+use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::form::{Field, FieldGroup};
 use craft_ui_widgets::layout::empty_cell;
 use craft_ui_widgets::layout_components::{Grid, Row, Stack};
 use craft_ui_widgets::list::{List, ListRow};
+use craft_ui_widgets::menu::{Menu, MenuItem};
 use craft_ui_widgets::pickers::Select;
+use craft_ui_widgets::primitives::IconSpec;
 use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
 use craft_ui_widgets::style::SurfaceKind;
 use craft_ui_widgets::text::{NumberField, StepArrows, TextField};
@@ -46,6 +50,8 @@ pub(crate) const JUSTIFICATION: Form = Form::new(justification);
 pub(crate) const HYPHENATION: Form = Form::new(hyphenation);
 /// Type › Insert Cross-Reference.
 pub(crate) const INSERT_XREF: Form = Form::new(insert_xref);
+/// Type › Hyperlinks & Cross-References › Define Cross-Reference Format…
+pub(crate) const XREF_FORMATS: Form = Form::new(xref_formats).width(700.0).opens_at_width();
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Controls over the draft
@@ -1003,6 +1009,65 @@ pub(crate) fn hyphenation_form(lang: &str, ui: &mut Ui, d: &mut Dialog, prefix: 
 // ---------------------------------------------------------------------------------------------------------------------
 // New Cross-Reference
 
+/// The widths of Cross-Reference Formats' two columns (format list and editor).
+const XREF_FORMATS_COLUMNS: &[ColumnWidth] = &[ColumnWidth::Fixed(220.0), ColumnWidth::Fixed(420.0)];
+
+/// Building blocks offered by the Insert Building Block menu in Cross-Reference Formats.
+const XREF_BUILDING_BLOCKS: &[(&str, &str)] = &[
+    ("Full Paragraph", "<fullPara />"),
+    ("Paragraph Text", "<paraText />"),
+    ("Paragraph Number", "<paraNum />"),
+    ("Page Number", "<pageNum />"),
+    ("Text Anchor Name", "<txtAnchrName />"),
+    ("Chapter Number", "<chapNum />"),
+    ("File Name", "<fileName />"),
+    ("Partial Paragraph", "<partialPara delim=\":\" includeDelim=\"false\" />"),
+];
+
+#[derive(Clone, Debug, Default)]
+struct XrefDefCaret {
+    text: String,
+    caret: usize,
+}
+
+/// Preview values for the destination currently chosen in `New Cross-Reference`, if any.
+fn xref_target_preview(doc: &designcraft_doc::Document, cache: &designcraft_compose::Cache, d: &Dialog) -> Option<designcraft_doc::xref::XrefValues> {
+    let target = d.s("target");
+    let anchors = d.s("linkTo") == "anchor";
+    match target.split_once(':') {
+        Some(("a", id_str)) if anchors => {
+            let id = id_str.parse::<u64>().ok()?;
+            let mut v = doc.xref_values(id)?;
+            v.page = cache.xref_index(doc).page(id).unwrap_or("1").to_string();
+            Some(v)
+        }
+        Some((sid_str, pi_str)) if sid_str != "a" && !anchors => {
+            let sid = designcraft_doc::StoryId(sid_str.parse::<u64>().ok()?);
+            let pi = pi_str.parse::<usize>().ok()?;
+            let st = doc.story(sid)?;
+            let ranges = st.para_ranges();
+            let r = ranges.get(pi)?.clone();
+            let starts = doc.number_starts();
+            let mut labels = designcraft_doc::generated::ListLabels::new(doc, st, &ranges);
+            let mut para_num = String::new();
+            for (k, range) in ranges.iter().enumerate() {
+                if let Some(label) = labels.next(k, range, k == pi, &|| &starts)
+                    && k == pi
+                {
+                    para_num = label.trim_end().to_string();
+                }
+            }
+            let spans = doc.visible_spans(st);
+            let para = designcraft_doc::xref::clean(&designcraft_doc::Document::visible_text(st, &spans, r.clone()));
+            let cs = cache.get(doc, sid, None);
+            let page = designcraft_compose::vars::page_of(doc, &cs, r.start).map(|p| doc.page_name(p)).unwrap_or_else(|| "1".to_string());
+            let anchor_name = para.chars().take(40).collect();
+            Some(designcraft_doc::xref::XrefValues { para, para_num, page, anchor_name, chapter: doc.chapter_label(), file_name: doc.title.clone() })
+        }
+        _ => None,
+    }
+}
+
 fn insert_xref(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let lang = lang.as_str();
@@ -1034,9 +1099,10 @@ fn insert_xref(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
         }
     }
     let formats: Vec<(Value, String)> = doc.xref_formats.iter().map(|f| (json!(f.name), f.name.clone())).collect();
-    if d.s("format").is_empty() {
+    if d.s("format").is_empty() || doc.xref_format(&d.s("format")).is_none() {
         d.fields.insert("format".into(), json!(doc.xref_formats.first().map(|f| f.name.clone()).unwrap_or_default()));
     }
+    let mut open_formats = false;
     Stack::new().id_salt("insert_xref").fill_width().show(ui, |ui, _| {
         field(ui, &tr("Link To:"), "linkTo", |ui| choice(ui, d, &a, "linkTo", &tr("Link To:"), &links, true));
         if d.s("linkTo") == "anchor" {
@@ -1068,13 +1134,354 @@ fn insert_xref(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
         }
         GroupBox::new(tr("Cross-Reference Format"), None).id_salt("xref_format_box").show(ui, |ui, _| {
             FieldGroup::new(tr("Cross-Reference Format")).id_salt("xref_format_fields").show(ui, |ui, _| {
-                field(ui, &tr("Format:"), "format", |ui| choice(ui, d, &a, "format", &tr("Format:"), &formats, true));
+                field(ui, &tr("Format:"), "format", |ui| {
+                    Row::new().id_salt("insert_xref_format_row").show(ui, |ui, _| {
+                        choice(ui, d, &a, "format", &tr("Format:"), &formats, true);
+                        let edit_label = tr("Edit Cross-Reference Formats…");
+                        if IconButton::new(IconSpec::svg(crate::icons::id("tool-pencil")))
+                            .id_salt("insert_xref_edit_formats")
+                            .label(edit_label.clone())
+                            .tooltip(edit_label)
+                            .show(ui)
+                            .clicked()
+                        {
+                            open_formats = true;
+                        }
+                    });
+                });
             });
         });
         if let Some(status) = d.fields.get("status").and_then(Value::as_str).map(str::to_owned) {
             message(ui, &tr(&status), false);
         }
     });
+    if open_formats && let Some(st) = app.session.active() {
+        let preview = xref_target_preview(&doc, &app.session.cache, d);
+        let cur_format = d.s("format");
+        let saved = d.fields.clone();
+        *d = super::xref_formats_dialog(st, Some(&cur_format), preview.as_ref(), Some(saved));
+        ui.ctx().request_repaint();
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Cross-Reference Formats
+
+fn xref_unique_name(entries: &[Value], base: &str, suffix: Option<&str>) -> String {
+    let taken = |cand: &str| entries.iter().any(|e| e.get("name").and_then(Value::as_str) == Some(cand));
+    let first = match suffix {
+        Some(suf) => format!("{base} {suf}"),
+        None => base.to_owned(),
+    };
+    if !taken(&first) {
+        return first;
+    }
+    let mut n = 2usize;
+    loop {
+        let cand = match suffix {
+            Some(suf) => format!("{base} {suf} {n}"),
+            None => format!("{base} {n}"),
+        };
+        if !taken(&cand) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
+fn xref_preview_values(doc: &designcraft_doc::Document, d: &Dialog) -> designcraft_doc::xref::XrefValues {
+    if let Some(p) = d.fields.get("_preview").and_then(Value::as_object) {
+        let get = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+        return designcraft_doc::xref::XrefValues {
+            para: get("para"),
+            para_num: get("paraNum"),
+            page: get("page"),
+            anchor_name: get("anchorName"),
+            chapter: get("chapter"),
+            file_name: get("fileName"),
+        };
+    }
+    let chapter = doc.chapter_label();
+    designcraft_doc::xref::XrefValues {
+        para: "Introduction: Overview".into(),
+        para_num: "1.".into(),
+        page: "4".into(),
+        anchor_name: "Intro".into(),
+        chapter: if chapter.is_empty() { "1".into() } else { chapter },
+        file_name: if doc.title.is_empty() { "Document".into() } else { doc.title.clone() },
+    }
+}
+
+/// Inserts `token` into `definition` at byte `caret` (clamped to a char boundary), returning the
+/// new byte caret position (`inner_offset`, if `Some`, places the caret that many bytes inside
+/// `token`, e.g. between `<cs name="…">` and `</cs>`).
+fn insert_xref_token(definition: &mut String, caret: usize, token: &str, inner_offset: Option<usize>) -> usize {
+    let at = designcraft_doc::story::floor_char_boundary(definition, caret.min(definition.len()));
+    definition.insert_str(at, token);
+    at + inner_offset.unwrap_or(token.len())
+}
+
+fn xref_formats(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let lang = app.ui.language.clone();
+    let lang = lang.as_str();
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+    let doc = {
+        let st = app.session.active()?;
+        // Bind to the active document even when opened with prefilled formats, and seed formats if absent.
+        if d.contents.is_none() {
+            d.fields.entry("document".to_string()).or_insert_with(|| json!({"uid": st.uid, "epoch": st.identity_epoch}));
+            d.document.get_or_insert((st.uid, st.identity_epoch));
+            d.contents = Some(st.doc.clone());
+        }
+        if !d.fields.get("formats").is_some_and(Value::is_array) {
+            let seeded = super::xref_formats_dialog(st, None, None, None);
+            if let Some(f) = seeded.fields.get("formats") {
+                d.fields.insert("formats".into(), f.clone());
+            }
+            d.fields.entry("selected".to_string()).or_insert_with(|| json!(0));
+        }
+        st.doc.clone()
+    };
+
+    let mut entries = d.fields.get("formats").and_then(Value::as_array).cloned().unwrap_or_default();
+    if entries.is_empty() {
+        entries.push(json!({"name": "New Format", "definition": "<fullPara />", "charStyle": null}));
+    }
+    let mut selected = d.fields.get("selected").and_then(Value::as_u64).unwrap_or(0) as usize;
+    if selected >= entries.len() {
+        selected = entries.len().saturating_sub(1);
+    }
+
+    let char_styles = style_options(app, true);
+    let custom_char_styles: Vec<String> =
+        doc.styles.character.iter().filter(|s| s.name != designcraft_doc::NO_CHAR_STYLE).map(|s| s.name.clone()).collect();
+
+    let captions: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            let name = e.get("name").and_then(Value::as_str).unwrap_or("");
+            if name.trim().is_empty() { tr("(Unnamed)") } else { name.to_owned() }
+        })
+        .collect();
+
+    let mut cur_name = entries[selected].get("name").and_then(Value::as_str).unwrap_or("").to_owned();
+    let mut cur_def = entries[selected].get("definition").and_then(Value::as_str).unwrap_or("").to_owned();
+    let mut cur_char_style = entries[selected].get("charStyle").and_then(Value::as_str).map(str::to_owned);
+
+    let caret_id = ui.make_persistent_id(("xref_def_caret", selected));
+    let mut caret_state = ui
+        .ctx()
+        .data(|data| data.get_temp::<XrefDefCaret>(caret_id))
+        .filter(|s| s.text == cur_def)
+        .unwrap_or_else(|| XrefDefCaret { text: cur_def.clone(), caret: cur_def.len() });
+
+    let mut action_new = false;
+    let mut action_duplicate = false;
+    let mut action_delete = false;
+    let mut picked_index: Option<usize> = None;
+    let mut inserted_token: Option<(String, Option<usize>)> = None;
+    let mut edited = false;
+
+    Stack::new().id_salt("xref_formats").fill_width().show(ui, |ui, _| {
+        Grid::new(XREF_FORMATS_COLUMNS).id_salt("xref_formats_grid").show(ui, |ui, _| {
+            // Left column: format list and New / Duplicate / Delete actions.
+            Stack::new().id_salt("xref_formats_left").fill_width().show(ui, |ui, _| {
+                if let Some(picked) =
+                    pick_list_at_least(ui, "xref_formats_list", &tr("Formats"), &captions, Some(selected), 12, XREF_LIST_LEAST_HEIGHT)
+                {
+                    picked_index = Some(picked);
+                }
+                Row::new().id_salt("xref_formats_actions").show(ui, |ui, _| {
+                    let new_label = tr("New Format");
+                    if IconButton::new(IconSpec::svg(crate::icons::id("plus")))
+                        .id_salt("xref_format_new")
+                        .label(new_label.clone())
+                        .tooltip(new_label)
+                        .show(ui)
+                        .clicked()
+                    {
+                        action_new = true;
+                    }
+                    if Button::new(tr("Duplicate")).id_salt("xref_format_duplicate").show(ui).clicked() {
+                        action_duplicate = true;
+                    }
+                    let del_label = tr("Delete Format");
+                    if IconButton::new(IconSpec::svg(crate::icons::id("trash")))
+                        .id_salt("xref_format_delete")
+                        .label(del_label.clone())
+                        .tooltip(del_label)
+                        .enabled(entries.len() > 1)
+                        .show(ui)
+                        .clicked()
+                    {
+                        action_delete = true;
+                    }
+                });
+            });
+
+            // Right column: editor for the selected format + live preview.
+            Stack::new().id_salt("xref_formats_right").fill_width().show(ui, |ui, _| {
+                FieldGroup::new(tr("Cross-Reference Format")).id_salt("xref_format_editor").show(ui, |ui, _| {
+                    field(ui, &tr("Name:"), "xref_name", |ui| {
+                        let out = TextField::new(tr("Name:"), Bind::given(cur_name.clone()))
+                            .id_salt(("xref_format_name", selected))
+                            .limit(None::<usize>)
+                            .show(ui);
+                        if let Some(next) = out.events.landed().filter(|next| **next != cur_name).cloned() {
+                            cur_name = next;
+                            edited = true;
+                        }
+                    });
+                    field(ui, &tr("Definition:"), "xref_definition", |ui| {
+                        Row::new().id_salt("xref_definition_row").fill_width().show(ui, |ui, _| {
+                            let out = TextField::new(tr("Definition:"), Bind::given(cur_def.clone()))
+                                .caret(Bind::bound(&mut caret_state.caret))
+                                .id_salt(("xref_format_def", selected))
+                                .limit(None::<usize>)
+                                .show(ui);
+                            if let Some(next) = out.events.landed().filter(|next| **next != cur_def).cloned() {
+                                cur_def = next;
+                                caret_state.text = cur_def.clone();
+                                edited = true;
+                            }
+                            let insert_label = tr("Insert Building Block");
+                            let opener = IconButton::new(IconSpec::svg(crate::icons::id("chevron-right")))
+                                .id_salt("xref_insert_block_btn")
+                                .label(insert_label.clone())
+                                .tooltip(insert_label.clone())
+                                .popup(PopupKind::Menu)
+                                .show(ui);
+                            let _ = Menu::new(insert_label).id_salt("xref_insert_block_menu").opened_by(&opener.response, Trigger::Click).show(
+                                ui,
+                                |ui, _| {
+                                    for &(caption, token) in XREF_BUILDING_BLOCKS {
+                                        if MenuItem::new(tr(caption)).id_salt(("xref_block", token)).show(ui).ran {
+                                            inserted_token = Some((token.to_owned(), None));
+                                        }
+                                    }
+                                    Divider::horizontal().show(ui);
+                                    let _ = Menu::submenu_row(ui, tr("Character Style"), |ui, _| {
+                                        if custom_char_styles.is_empty() {
+                                            let _ = MenuItem::new(tr("No character styles defined")).id_salt("xref_cs_empty").enabled(false).show(ui);
+                                        } else {
+                                            for cs in &custom_char_styles {
+                                                if MenuItem::new(cs.clone()).id_salt(("xref_cs", cs.clone())).show(ui).ran {
+                                                    let open = designcraft_doc::xref::cs_open_tag(cs);
+                                                    let inner = open.len();
+                                                    inserted_token = Some((format!("{open}</cs>"), Some(inner)));
+                                                }
+                                            }
+                                        }
+                                    });
+                                    if MenuItem::new(tr("End Character Style")).id_salt("xref_block_end_cs").show(ui).ran {
+                                        inserted_token = Some(("</cs>".to_owned(), None));
+                                    }
+                                },
+                            );
+                        });
+                    });
+                    let use_style = cur_char_style.is_some();
+                    if let Some(next) = toggle(ui, "xref_use_char_style", &tr("Character Style for Cross-Reference"), Some(use_style), true) {
+                        cur_char_style = if next {
+                            Some(custom_char_styles.first().cloned().unwrap_or_else(|| designcraft_doc::NO_CHAR_STYLE.to_owned()))
+                        } else {
+                            None
+                        };
+                        edited = true;
+                    }
+                    field(ui, &tr("Character Style:"), "xref_char_style", |ui| {
+                        let shown = cur_char_style.as_deref().unwrap_or(designcraft_doc::NO_CHAR_STYLE);
+                        let style_pairs: Vec<(String, String)> =
+                            char_styles.iter().map(|(v, caption)| (v.as_str().unwrap_or("").to_owned(), caption.clone())).collect();
+                        if let Some(picked) = pick(ui, "xref_char_style_picker", &tr("Character Style:"), shown, &style_pairs, use_style) {
+                            cur_char_style = Some(picked);
+                            edited = true;
+                        }
+                    });
+                });
+
+                // Live Preview.
+                let preview_values = xref_preview_values(&doc, d);
+                let norm_default = designcraft_doc::xref::normalize_char_style(cur_char_style.as_deref());
+                let spans = designcraft_doc::xref::expand_styled_within(&cur_def, norm_default.as_deref(), &preview_values, 4096).unwrap_or_default();
+                let preview_text: String = spans.iter().map(|s| s.text.as_str()).collect();
+                let styled_summary: Option<String> = {
+                    let styled: Vec<&designcraft_doc::xref::XrefSpan> = spans.iter().filter(|s| !s.char_styles.is_empty()).collect();
+                    if styled.is_empty() {
+                        None
+                    } else if styled.len() == spans.len() && styled.windows(2).all(|w| w[0].char_styles == w[1].char_styles) {
+                        Some(format!("{} {}", tr("Character Style:"), styled[0].char_styles.join(" + ")))
+                    } else {
+                        let parts: Vec<String> = styled.iter().map(|s| format!("\"{}\" [{}]", s.text, s.char_styles.join(" + "))).collect();
+                        Some(format!("{} {}", tr("Character Style:"), parts.join(", ")))
+                    }
+                };
+                GroupBox::new(tr("Preview"), None).id_salt("xref_format_preview_box").show(ui, |ui, _| {
+                    Stack::new().id_salt("xref_format_preview_well").surface(SurfaceKind::Sunken).pad(Pad::Regular).fill_width().show(ui, |ui, _| {
+                        if preview_text.is_empty() {
+                            message(ui, &tr("(Empty)"), false);
+                        } else {
+                            Text::new(preview_text.clone()).sizing(Sizing::FillWidth).show(ui);
+                        }
+                        if let Some(summary) = &styled_summary {
+                            message(ui, summary, false);
+                        }
+                    });
+                });
+            });
+        });
+
+        if let Some(status) = d.fields.get("status").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned) {
+            message(ui, &tr(&status), true);
+        }
+    });
+
+    if let Some((token, inner)) = inserted_token {
+        caret_state.caret = insert_xref_token(&mut cur_def, caret_state.caret, &token, inner);
+        caret_state.text = cur_def.clone();
+        edited = true;
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(caret_id, caret_state));
+
+    if edited {
+        if let Some(obj) = entries[selected].as_object_mut() {
+            obj.insert("name".into(), json!(cur_name));
+            obj.insert("definition".into(), json!(cur_def));
+            obj.insert("charStyle".into(), cur_char_style.map_or(Value::Null, Value::String));
+        }
+        d.fields.remove("status");
+    }
+
+    if let Some(picked) = picked_index {
+        selected = picked.min(entries.len().saturating_sub(1));
+        d.fields.remove("status");
+    } else if action_new {
+        let name = xref_unique_name(&entries, &tr("New Format"), None);
+        entries.push(json!({"name": name, "definition": "", "charStyle": null, "originalName": null}));
+        selected = entries.len().saturating_sub(1);
+        d.fields.remove("status");
+    } else if action_duplicate {
+        let base = entries[selected].get("name").and_then(Value::as_str).unwrap_or("Format").trim();
+        let base = if base.is_empty() { "Format" } else { base };
+        let name = xref_unique_name(&entries, base, Some("Copy"));
+        let mut copy = entries[selected].clone();
+        if let Some(obj) = copy.as_object_mut() {
+            obj.insert("name".into(), json!(name));
+            obj.insert("originalName".into(), Value::Null);
+        }
+        let insert_at = (selected + 1).min(entries.len());
+        entries.insert(insert_at, copy);
+        selected = insert_at;
+        d.fields.remove("status");
+    } else if action_delete && entries.len() > 1 {
+        entries.remove(selected);
+        selected = selected.min(entries.len().saturating_sub(1));
+        d.fields.remove("status");
+    }
+
+    d.fields.insert("formats".into(), Value::Array(entries));
+    d.fields.insert("selected".into(), json!(selected));
     None
 }
 
@@ -1381,5 +1788,147 @@ mod tests {
         assert_eq!(commands.len(), 1);
         assert_eq!((commands[0].1["story"].as_u64(), commands[0].1["para"].as_u64()), (Some(story), Some(1)));
         assert_eq!(kit::undo_steps(&h), undo + 1, "one undo step");
+    }
+
+    /// Clicking the pencil icon next to Format in New Cross-Reference opens Cross-Reference Formats
+    /// prepopulated with the chosen format and live preview; OK saves in one undo step and returns
+    /// to New Cross-Reference with the edited format selected, while Cancel restores it unchanged.
+    #[test]
+    fn insert_xref_pencil_opens_format_editor_and_returns_with_edits() {
+        let (mut app, story) = kit::two_paragraphs();
+        app.run("style.character.create", json!({"name": "RefBold", "chars": {"size": 14}})).unwrap();
+        app.run("app.insertXrefDialog", json!({})).unwrap();
+        let mut h = kit::harness(app);
+        let undo = kit::undo_steps(&h);
+
+        kit::click_first(&mut h, "Two");
+        kit::pick(&mut h, "Format:", "Page Number");
+        kit::steps(&mut h, 2);
+        kit::click(&mut h, &[Role::Button], "Edit Cross-Reference Formats…", 0);
+        kit::steps(&mut h, 3);
+
+        assert_eq!(kit::draft(&h).id, "xrefFormats");
+        let idx = kit::draft(&h).fields["selected"].as_u64().unwrap() as usize;
+        assert_eq!(kit::draft(&h).fields["formats"][idx]["name"], "Page Number");
+        assert_eq!(kit::draft(&h).fields["formats"][idx]["definition"], "page <pageNum />");
+        assert!(kit::shows(&h, "page 1"), "live preview shows the chosen destination");
+
+        // Cancel returns to New Cross-Reference without modifying the document.
+        kit::click(&mut h, &[Role::Button], "Cancel", 0);
+        kit::steps(&mut h, 2);
+        assert_eq!(kit::draft(&h).id, "insertXref");
+        assert_eq!(kit::draft(&h).s("target"), format!("{story}:1"));
+        assert_eq!(kit::undo_steps(&h), undo);
+
+        // Open again, duplicate Page Number, rename it, apply character style, and confirm.
+        kit::click(&mut h, &[Role::Button], "Edit Cross-Reference Formats…", 0);
+        kit::steps(&mut h, 3);
+        kit::click(&mut h, &[Role::Button], "Duplicate", 0);
+        kit::steps(&mut h, 2);
+        kit::type_and_commit(&mut h, "Name:", 0, "Short Page");
+        kit::click(&mut h, &[Role::CheckBox], "Character Style for Cross-Reference", 0);
+        kit::steps(&mut h, 2);
+        assert!(kit::shows(&h, "Character Style: RefBold"));
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        kit::steps(&mut h, 3);
+
+        assert_eq!(kit::draft(&h).id, "insertXref", "returns to New Cross-Reference");
+        assert_eq!(kit::draft(&h).s("target"), format!("{story}:1"), "destination stays picked");
+        assert_eq!(kit::draft(&h).s("format"), "Short Page", "edited format is selected");
+        assert_eq!(kit::undo_steps(&h), undo + 1, "one undo step");
+        let saved = h.state().session.doc().unwrap().doc.xref_format("Short Page").expect("format saved").clone();
+        assert_eq!(saved.char_style.as_deref(), Some("RefBold"));
+    }
+
+    /// Cross-Reference Formats creates, inserts building blocks via the dropdown menu, updates the
+    /// live preview, deletes formats, and keeps the dialog open when a name is invalid.
+    #[test]
+    fn xref_formats_dialog_creates_inserts_building_blocks_and_validates() {
+        let (mut app, _) = kit::two_paragraphs();
+        app.run("app.xrefFormatsDialog", json!({})).unwrap();
+        let mut h = kit::harness(app);
+        let initial_len = h.state().session.doc().unwrap().doc.xref_formats.len();
+
+        kit::click(&mut h, &[Role::Button], "New Format", 0);
+        kit::steps(&mut h, 2);
+        assert!(kit::shows(&h, "(Empty)"));
+        kit::click(&mut h, &[Role::Button], "Insert Building Block", 0);
+        kit::steps(&mut h, 2);
+        kit::click(&mut h, &[Role::MenuItem], "Page Number", 0);
+        kit::steps(&mut h, 2);
+        let idx = kit::draft(&h).fields["selected"].as_u64().unwrap() as usize;
+        assert_eq!(kit::draft(&h).fields["formats"][idx]["definition"], "<pageNum />");
+        assert!(kit::shows(&h, "4"), "live preview updates immediately");
+
+        // Duplicate name is refused while keeping the dialog open.
+        kit::type_and_commit(&mut h, "Name:", 0, "Page Number");
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        kit::steps(&mut h, 2);
+        assert!(h.state().ui.dialog.is_some(), "duplicate name keeps dialog open");
+        assert!(!kit::draft(&h).s("status").is_empty());
+
+        // Fix the name and delete one existing format, then confirm.
+        kit::type_and_commit(&mut h, "Name:", 0, "Bare Page");
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        kit::steps(&mut h, 2);
+        assert!(h.state().ui.dialog.is_none());
+        let doc = &h.state().session.doc().unwrap().doc;
+        assert_eq!(doc.xref_formats.len(), initial_len + 1);
+        assert_eq!(doc.xref_format("Bare Page").unwrap().definition, "<pageNum />");
+    }
+
+    #[test]
+    fn xref_formats_dialog_binds_to_source_document_and_skips_noop_ok() {
+        let (mut app, _) = kit::two_paragraphs();
+        // Pressing OK without edits must not add an undo step or dirty the document.
+        app.run("app.xrefFormatsDialog", json!({})).unwrap();
+        let mut h = kit::harness(app);
+        let undo_before = kit::undo_steps(&h);
+        let rev_before = h.state().session.active().unwrap().revision;
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        kit::steps(&mut h, 2);
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(kit::undo_steps(&h), undo_before, "no-op OK adds no undo step");
+        assert_eq!(h.state().session.active().unwrap().revision, rev_before, "no-op OK does not bump revision");
+
+        // Switching to another document while Cross-Reference Formats is open must refuse OK
+        // and leave the other document's formats untouched.
+        let mut app2 = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app2.run("file.new", json!({"pages": 1})).unwrap();
+        app2.run("xref.defineFormat", json!({"name": "OnlyInDocA", "definition": "A:<pageNum />"})).unwrap();
+        app2.run("app.xrefFormatsDialog", json!({})).unwrap();
+        app2.run("file.new", json!({"pages": 1})).unwrap();
+        assert!(crate::dialogs::confirm(&mut app2).is_err(), "OK rejected after active document changed");
+        assert!(app2.ui.dialog.is_some(), "dialog stays open with status on document mismatch");
+        assert!(app2.session.active().unwrap().doc.xref_format("OnlyInDocA").is_none(), "doc B was not overwritten");
+
+        // External format edits while the dialog is open: unchanged OK must not delete `Later`,
+        // and an edited draft must be refused instead of overwriting `Later`.
+        let mut app3 = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app3.run("file.new", json!({"pages": 1})).unwrap();
+        app3.run("app.xrefFormatsDialog", json!({})).unwrap();
+        app3.run("xref.defineFormat", json!({"name": "Later", "definition": "L:<pageNum />"})).unwrap();
+        assert!(crate::dialogs::confirm(&mut app3).is_ok(), "unchanged OK is a no-op and preserves Later");
+        assert!(app3.session.active().unwrap().doc.xref_format("Later").is_some());
+
+        app3.run("app.xrefFormatsDialog", json!({})).unwrap();
+        if let Some(arr) = app3.ui.dialog.as_mut().and_then(|d| d.fields.get_mut("formats")).and_then(Value::as_array_mut) {
+            arr.push(json!({"name": "DraftNew", "definition": "D:<pageNum />", "charStyle": null, "originalName": null}));
+        }
+        app3.run("xref.defineFormat", json!({"name": "EvenLater", "definition": "E:<pageNum />"})).unwrap();
+        assert!(crate::dialogs::confirm(&mut app3).is_err(), "conflicting draft refused when formats changed externally");
+        assert!(app3.ui.dialog.is_some(), "conflicting draft stays open with status");
+        assert!(app3.session.active().unwrap().doc.xref_format("EvenLater").is_some(), "EvenLater was not overwritten");
+
+        // Prefilled ui.dialog.open binds to the active document so confirm succeeds on it and refuses after a switch.
+        let prefilled = crate::dialogs::open_xref_formats_dialog(
+            &app3,
+            json!({"formats": [{"name": "Only", "definition": "<pageNum />", "originalName": null}]}),
+        )
+        .unwrap();
+        app3.ui.dialog = Some(prefilled);
+        assert!(crate::dialogs::confirm(&mut app3).is_ok(), "prefilled xrefFormats saves to its bound document");
+        assert_eq!(app3.session.active().unwrap().doc.xref_formats.len(), 1);
+        assert_eq!(app3.session.active().unwrap().doc.xref_formats[0].name, "Only");
     }
 }

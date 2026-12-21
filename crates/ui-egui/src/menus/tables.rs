@@ -213,7 +213,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "cmd:anchor.create",
             "-",
             "ui:app.insertXrefDialog",
-            "cmd:xref.defineFormat",
+            "ui:app.xrefFormatsDialog",
             "<",
             ">Text Variables",
             "cmd:variables.define",

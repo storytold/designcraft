@@ -15259,6 +15259,126 @@ fn cross_reference_text_breaks_at_its_spaces() {
     }
 }
 
+#[test]
+fn styled_cross_reference_layers_styles_adjusts_runs_composite_fonts_and_joining() {
+    use designcraft_doc::cjk::{CompositeFont, CompositeFontEntry};
+    use designcraft_doc::{CharAttrs, CharacterStyle, XrefFormat};
+
+    let (mut d, sid, _) = doc_with("Target\nSee X.", Rect::new(36.0, 36.0, 400.0, 400.0), ParaAttrs::default());
+    let anchor = d.paragraph_anchor(sid, 0).unwrap();
+    let red = "Red".to_owned();
+    {
+        let st = d.styles_mut();
+        st.composite_fonts.push(CompositeFont {
+            name: "BigComp".into(),
+            entries: vec![CompositeFontEntry { family: designcraft_fonts::DEFAULT_FAMILY.into(), relative_size: 2.0, ..Default::default() }],
+        });
+        st.character.push(CharacterStyle {
+            name: "BigBase".into(),
+            based_on: None,
+            chars: CharAttrs { size: Some(18.0), ..Default::default() },
+            shortcut: String::new(),
+        });
+        st.character.push(CharacterStyle {
+            name: "RedOnly".into(),
+            based_on: None,
+            chars: CharAttrs { fill: Some(red.clone()), ..Default::default() },
+            shortcut: String::new(),
+        });
+        st.character.push(CharacterStyle {
+            name: "CompStyle".into(),
+            based_on: None,
+            chars: CharAttrs { font_family: Some("CompositeFont/BigComp".into()), ..Default::default() },
+            shortcut: String::new(),
+        });
+    }
+    d.xref_formats.push(XrefFormat {
+        name: "Layered".into(),
+        definition: "A<cs name=\"RedOnly\">B</cs><cs name=\"[None]\">C</cs>".into(),
+        char_style: Some("BigBase".into()),
+    });
+    d.xref_formats.push(XrefFormat { name: "PlainAki".into(), definition: "AB".into(), char_style: None });
+    d.xref_formats.push(XrefFormat { name: "StyledAki".into(), definition: "AB".into(), char_style: Some("RedOnly".into()) });
+    d.xref_formats.push(XrefFormat { name: "CompFmt".into(), definition: "AB".into(), char_style: Some("CompStyle".into()) });
+
+    let at = d.story(sid).unwrap().text.find('X').unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.delete(at..at + 1);
+    st.insert_xref(at, designcraft_doc::CrossRef { target: anchor, format: "Layered".into(), ..Default::default() });
+
+    // 1. Format-wide BigBase (18 pt) stays beneath fill-only RedOnly, while [None] resets back to surrounding size.
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let xref_glyphs: Vec<(char, f64, String)> = cs.frames[0].lines[1]
+        .glyphs
+        .iter()
+        .filter(|g| g.byte == at && g.visible)
+        .map(|g| (g.rendered_char, cs.styles[g.style as usize].size, cs.styles[g.style as usize].fill.clone()))
+        .collect();
+    assert_eq!(xref_glyphs.len(), 3, "{xref_glyphs:?}");
+    assert_eq!(xref_glyphs[0].1, 18.0, "A inherits format-wide BigBase");
+    assert_eq!(xref_glyphs[1].1, 18.0, "B keeps format-wide BigBase beneath fill-only RedOnly");
+    assert_eq!(xref_glyphs[1].2, red, "B gets RedOnly fill");
+    assert!(xref_glyphs[2].1 < 18.0, "C resets to surrounding size via [None]: {:?}", xref_glyphs[2]);
+
+    // 2. Styled cross-references apply run adjustments (leading_aki) identically to unstyled ones.
+    d.story_mut(sid).unwrap().format_chars(at..at + designcraft_doc::XREF_MARK.len_utf8(), |f| {
+        f.over.leading_aki = Some(Some(0.5));
+    });
+    Arc::make_mut(&mut d.story_mut(sid).unwrap().xrefs[0]).format = "PlainAki".into();
+    let plain_w = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[1].end_x;
+    Arc::make_mut(&mut d.story_mut(sid).unwrap().xrefs[0]).format = "StyledAki".into();
+    let styled_w = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[1].end_x;
+    assert!((styled_w - plain_w).abs() < 1e-6, "styled xref preserves leading_aki: {styled_w} vs {plain_w}");
+
+    // 2b. Jidori fits a contiguous styled xref group once (matching unstyled width, not once per span).
+    d.xref_formats.push(XrefFormat { name: "SplitJidori".into(), definition: "A<cs name=\"RedOnly\">B</cs>".into(), char_style: None });
+    d.story_mut(sid).unwrap().format_chars(at..at + designcraft_doc::XREF_MARK.len_utf8(), |f| {
+        f.over.leading_aki = None;
+        f.over.jidori = Some(4);
+    });
+    Arc::make_mut(&mut d.story_mut(sid).unwrap().xrefs[0]).format = "PlainAki".into();
+    let plain_jidori_w = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[1].end_x;
+    Arc::make_mut(&mut d.story_mut(sid).unwrap().xrefs[0]).format = "SplitJidori".into();
+    let split_jidori_w = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[1].end_x;
+    assert!((split_jidori_w - plain_jidori_w).abs() < 1e-6, "styled xref applies jidori once per group: {split_jidori_w} vs {plain_jidori_w}");
+    d.story_mut(sid).unwrap().format_chars(at..at + designcraft_doc::XREF_MARK.len_utf8(), |f| {
+        f.over.jidori = None;
+    });
+
+    // 3. Composite font on a styled xref span resolves its entry's relative_size (2.0x).
+    d.story_mut(sid).unwrap().format_chars(at..at + designcraft_doc::XREF_MARK.len_utf8(), |f| {
+        f.over.leading_aki = None;
+    });
+    Arc::make_mut(&mut d.story_mut(sid).unwrap().xrefs[0]).format = "CompFmt".into();
+    let comp_cs = compose_story(&d, sid, &ComposeOptions::default());
+    let comp_sizes: Vec<f64> =
+        comp_cs.frames[0].lines[1].glyphs.iter().filter(|g| g.byte == at && g.visible).map(|g| comp_cs.styles[g.style as usize].size).collect();
+    assert!(comp_sizes.iter().all(|&sz| sz > 20.0), "composite font relative_size applied: {comp_sizes:?}");
+
+    // 4. Arabic letters join across a <cs> span boundary when an Arabic fallback font is available.
+    let db = designcraft_fonts::FontDb::global();
+    if db.fallback_for('ب', db.face(designcraft_fonts::DEFAULT_FAMILY, "Regular").id(), None).is_some() {
+        d.settings.glyph_fallback = true;
+        d.xref_formats.push(XrefFormat { name: "ArPlain".into(), definition: "بب".into(), char_style: None });
+        d.xref_formats.push(XrefFormat { name: "ArSplit".into(), definition: "ب<cs name=\"RedOnly\">ب</cs>".into(), char_style: None });
+        Arc::make_mut(&mut d.story_mut(sid).unwrap().xrefs[0]).format = "ArPlain".into();
+        let plain_gids: Vec<u32> = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[1]
+            .glyphs
+            .iter()
+            .filter(|g| g.byte == at && g.visible)
+            .map(|g| g.gid)
+            .collect();
+        Arc::make_mut(&mut d.story_mut(sid).unwrap().xrefs[0]).format = "ArSplit".into();
+        let split_gids: Vec<u32> = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[1]
+            .glyphs
+            .iter()
+            .filter(|g| g.byte == at && g.visible)
+            .map(|g| g.gid)
+            .collect();
+        assert_eq!(split_gids, plain_gids, "Arabic joining preserved across styled xref span boundary");
+    }
+}
+
 /// InDesign sets the first baseline of a frame (Ascent offset) from the font's ascender at the
 /// paragraph's size: a raised or lowered run does not move it, and neither does the lift of
 /// superscript or subscript, nor the smaller size of a whole subscript line (measured with 10 pt Arial
