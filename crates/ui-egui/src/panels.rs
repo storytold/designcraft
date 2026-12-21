@@ -21,6 +21,7 @@ pub mod styles;
 pub mod swatches;
 pub mod table;
 pub(crate) mod table_counts;
+pub(crate) mod table_read;
 pub mod table_styles;
 pub mod tabs;
 pub mod typography;
