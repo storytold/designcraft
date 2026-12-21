@@ -793,6 +793,7 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
         });
         chosen = shown.output.events.committed().cloned().filter(|next| *next != policy);
     });
+    status_line(ui, d, &lang);
     if let Some(on) = set_all {
         for (key, _) in groups {
             for row in d.fields.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
