@@ -73,7 +73,7 @@ mod framework {
     use craft_ui_widgets::buttons::Button;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
     use craft_ui_widgets::controls::disclosure::Disclosure;
-    use craft_ui_widgets::display::{Divider, Shade, Text};
+    use craft_ui_widgets::display::{Divider, Elide, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::style::TypeRole;
     use craft_ui_widgets::text::link_toggle;
@@ -348,7 +348,9 @@ mod framework {
                 {
                     ui.data_mut(|d| d.insert_temp(open_id, on));
                 }
-                place(ui, sub(b, ICON_W, 0.0, b.width() - ICON_W, FIELD_H), |ui| caption(ui, more.clone()));
+                // The title in the label shade, as the Character panel's disclosures have it; the disabled shade while
+                // there is no table.
+                Text::new(more.clone()).elide(Elide::End).show_at(ui, sub(b, ICON_W, 0.0, b.width() - ICON_W, FIELD_H));
                 if !open {
                     return;
                 }
@@ -663,7 +665,7 @@ mod installed_action_tests {
     }
 
     /// With a frame selected by the Selection tool there is no table to edit: the panel keeps its controls, each
-    /// disabled and blank, under the hint and Create Table….
+    /// disabled and blank, under the hint and Create Table…. At the narrowest dock the hint wraps inside the panel.
     #[test]
     fn with_a_frame_selected_every_control_shows_disabled_and_blank() {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -672,8 +674,11 @@ mod installed_action_tests {
         app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
         app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
         app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
-        let mut h = harness(app);
-        assert!(h.query_by_label(crate::i18n::tr(&h.state().app.ui.language, "Place the insertion point in a table, or create one.")).is_some());
+        let width = 220.0;
+        let mut h = harness_at(app, width);
+        let hint = h.get_by_label(crate::i18n::tr(&h.state().app.ui.language, "Place the insertion point in a table, or create one.")).rect();
+        let margin = control_box(&h, "More").left();
+        assert!(hint.left() >= margin - 0.5 && hint.right() <= width - margin + 0.5, "the hint runs past the panel: {hint:?}");
         assert!(!control(&h, "Create Table…").accesskit_node().is_disabled());
         for label in FIELDS.iter().chain(&TOGGLES) {
             let node = control(&h, label);
