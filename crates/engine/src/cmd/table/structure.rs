@@ -105,6 +105,18 @@ fn rect_arg(p: &Value) -> Result<Option<[f64; 4]>> {
     Ok(Some(r))
 }
 
+/// Where `table.insert` at `t` puts the table: the selected text it replaces, or for a caret at
+/// another table's captioned edge, the point past that caption, so the caption stays next to its
+/// table.
+fn insert_range(s: &Session, t: &TextSel) -> std::ops::Range<usize> {
+    let r = t.range();
+    if !r.is_empty() {
+        return r;
+    }
+    let at = s.active().and_then(|st| st.doc.text_story(t.story, t.cell)).map_or(r.start, |st| st.table_insert_point(r.start));
+    at..at
+}
+
 /// The first column's width and the text area's height of text frame `frame` (inside its insets).
 fn frame_inner(s: &Session, story: designcraft_doc::StoryId, frame: u64) -> Option<(f64, f64)> {
     let st = s.active()?;
@@ -211,7 +223,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // With `rect`, everything is checked before the frame is made, so a refusal leaves no frame.
     // The frame and the table are one undo step: a command run by an undoable one is part of it.
-    let (t, width, area_height, frame) = match rect {
+    let (t, at, width, area_height, frame) = match rect {
         Some(r) => {
             let sr = crate::cmd::spread_param(p, "table.insert")?;
             if s.doc()?.doc.spread(sr).is_none() {
@@ -234,12 +246,16 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             let t = TextSel { story, anchor: 0, focus: 0, frame: Some(designcraft_doc::ItemId(fid)), cell: None };
             // Composition sets the table inside the new paragraph's indents.
             let w = (w - para_indents(s, &t)).max(3.0 * cols as f64);
-            (t, w, Some(h), Some(fid))
+            (t, insert_range(s, &t), w, Some(h), Some(fid))
         }
         None => {
             let Some(t) = caret else { return Err(bad("table.insert", "no insertion point")) };
-            let width = p.get("width").and_then(Value::as_f64).unwrap_or_else(|| insert_width(s, &t, cols));
-            (t, width, None, None)
+            let at = insert_range(s, &t);
+            // The table's paragraph is split from the one at the insertion point, and composition
+            // sets the table inside that paragraph's indents.
+            let width =
+                p.get("width").and_then(Value::as_f64).unwrap_or_else(|| insert_width(s, &TextSel { anchor: at.start, focus: at.start, ..t }, cols));
+            (t, at, width, None, None)
         }
     };
     s.edit(|d, sel| {
@@ -268,14 +284,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(h) = area_height {
             share_drawn_height(&mut table, h);
         }
-        let r = t.range();
-        // A caret at another table's captioned edge inserts past that caption.
-        let r = if r.is_empty() {
-            let at = st.table_insert_point(r.start);
-            at..at
-        } else {
-            r
-        };
+        let r = at.clone();
         let len0 = st.len();
         st.delete(r.clone());
         st.insert_table(r.start, table);
