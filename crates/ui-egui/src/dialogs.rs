@@ -5356,9 +5356,14 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "loadStyles" => {
             let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
             if d.document.is_some_and(|doc| active != Some(doc)) {
-                // The dialog stays open: switching back to its document lets OK load there.
-                let e = crate::i18n::tr(&app.ui.language, "Load Styles: the document the dialog opened on is no longer active").to_string();
+                // The dialog stays open, saying why in its status line: switching back to its
+                // document lets OK load there.
+                const WHY: &str = "Load Styles: the document the dialog opened on is no longer active";
+                let e = crate::i18n::tr(&app.ui.language, WHY).to_string();
                 app.status(e.clone());
+                let mut d = d;
+                d.fields.insert("status".into(), json!(WHY));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
                 return Err(e);
             }

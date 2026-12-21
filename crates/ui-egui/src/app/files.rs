@@ -2064,6 +2064,22 @@ mod load_styles_tests {
         assert_eq!(names(&app), (vec![], vec!["Lead".to_string()]));
         assert!(app.session.documents()[1].doc.styles.char_style("Lead").is_none());
     }
+
+    /// OK with another document in front keeps the dialog open and says why inside it, read out to
+    /// a screen reader, so a user whose focus stays in the dialog learns why nothing loaded.
+    #[test]
+    fn ok_in_another_document_says_why_inside_the_dialog() {
+        let (mut app, path) = app_and_file("other-document");
+        app.run("app.loadCharacterStyles", json!({})).unwrap();
+        app.settle_dialogs();
+        app.run("file.new", json!({})).unwrap();
+        assert!(dialogs::confirm(&mut app).is_err());
+        std::fs::remove_file(&path).unwrap();
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert_eq!(d.id, "loadStyles");
+        assert!(d.fields.get("status").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()), "the dialog's status line says why");
+        assert!(d.announce_status, "and the status is read out");
+    }
 }
 
 /// Package folders handed over in a browser (`Services::pick_folder`, a dropped folder), which
