@@ -84,3 +84,21 @@ fn a_hidden_button_runs_nothing_until_it_is_shown() {
     assert!(shown[0].get("goToPage").is_some(), "shown, it runs: {shown}");
     assert_ne!(preview(&mut s)["page"], page);
 }
+
+/// The preview starts on the page the caller names (the page in view), and Reset can name one too.
+#[test]
+fn the_preview_starts_on_the_page_it_is_given() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3})).unwrap();
+    let b = frame(&mut s, 72.0);
+    s.execute("button.set", &json!({"ids": [b]})).unwrap();
+    s.execute("button.press", &json!({"id": b, "page": 2, "event": "rollOver"})).unwrap();
+    assert_eq!(preview(&mut s)["page"], 2, "a press with no preview running starts it on the given page");
+
+    s.execute("button.resetPreview", &json!({"page": 1})).unwrap();
+    assert_eq!(preview(&mut s)["page"], 1, "a reset starts the preview again on the given page");
+    s.execute("button.press", &json!({"id": b, "page": 2, "event": "rollOver"})).unwrap();
+    assert_eq!(preview(&mut s)["page"], 1, "a running preview keeps its page");
+
+    assert!(s.execute("button.resetPreview", &json!({"page": 3})).is_err(), "a page past the last is refused");
+}

@@ -79,7 +79,12 @@ impl Default for ButtonRuntime {
 impl ButtonRuntime {
     /// The document's own state, on the first page.
     pub fn new() -> Self {
-        ButtonRuntime { shown: HashMap::new(), states: HashMap::new(), page: 0, history: vec![0], cursor: 0 }
+        Self::starting_on(0)
+    }
+
+    /// The document's own state, on page index `page`.
+    pub fn starting_on(page: usize) -> Self {
+        ButtonRuntime { shown: HashMap::new(), states: HashMap::new(), page, history: vec![page], cursor: 0 }
     }
 
     /// Whether the preview shows `it`. Hidden Until Triggered counts only on buttons, form fields

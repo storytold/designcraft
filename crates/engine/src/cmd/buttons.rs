@@ -860,7 +860,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Press Button",
             [],
             None,
-            "{id, event?: releaseOrTap|release|tap|click|rollOver|rollOff|focus|blur (default releaseOrTap)} → {effects: [goToPage {page, zoom} | openUrl {url} | zoom {view} | skipped {index, kind, reason}]} — runs the event's actions in the button preview; the document doesn't change",
+            "{id, event?: releaseOrTap|release|tap|click|rollOver|rollOff|focus|blur (default releaseOrTap), page?: page index the preview starts on when none is running (default 0)} → {effects: [goToPage {page, zoom} | openUrl {url} | zoom {view} | skipped {index, kind, reason}]} — runs the event's actions in the button preview; the document doesn't change",
             super::has_doc,
             press_button
         ),
@@ -879,10 +879,19 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!(noundo "button.resetPreview", "Reset Button Preview", [], None, "{} — the button preview goes back to the document's own state", super::has_doc, |s, _| {
-            s.doc_mut()?.button_runtime = None;
-            Ok(Value::Null)
-        }),
+        cmd!(
+            noundo "button.resetPreview",
+            "Reset Button Preview",
+            [],
+            None,
+            "{page?: page index the preview starts on (default 0)} — the button preview goes back to the document's own state",
+            super::has_doc,
+            |s, p| {
+                let page = preview_start_page(s, "button.resetPreview", p)?;
+                s.doc_mut()?.button_runtime = page.map(crate::button_runtime::ButtonRuntime::starting_on);
+                Ok(Value::Null)
+            }
+        ),
     ]
 }
 
@@ -898,14 +907,27 @@ fn press_button(s: &mut crate::Session, p: &Value) -> crate::Result<Value> {
             .ok_or_else(|| super::bad(ID, format!("unknown event `{}`", v.as_str().map_or_else(|| v.to_string(), str::to_string))))?,
     };
     let id = p.get("id").and_then(Value::as_u64).map(ItemId).ok_or_else(|| super::bad(ID, "`id` required"))?;
+    let start = preview_start_page(s, ID, p)?.unwrap_or(0);
     let cache = s.cache.clone();
     let st = s.doc_mut()?;
     if !find_item(&st.doc, id).is_some_and(Item::is_visibility_target) {
         return Err(super::bad(ID, "no such button"));
     }
     let doc = st.doc.clone();
-    let effects = st.button_runtime.get_or_insert_with(ButtonRuntime::new).press(&doc, &cache, id, event);
+    let effects = st.button_runtime.get_or_insert_with(|| ButtonRuntime::starting_on(start)).press(&doc, &cache, id, event);
     Ok(json!({"effects": effects}))
+}
+
+/// The optional `page` param of the preview commands: a page index of the active document.
+fn preview_start_page(s: &crate::Session, cmd: &str, p: &Value) -> crate::Result<Option<usize>> {
+    let Some(v) = p.get("page").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let pages = s.doc()?.doc.page_count();
+    match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+        Some(n) if n < pages => Ok(Some(n)),
+        _ => Err(super::bad(cmd, format!("`page` must be a page index below {pages}"))),
+    }
 }
 
 #[cfg(test)]
