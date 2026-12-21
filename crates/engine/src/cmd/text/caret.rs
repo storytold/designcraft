@@ -392,11 +392,18 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
         return ok();
     }
     s.edit(|d, sel| {
+        // A copy is a slice of the story put back into it, made fit as any inserted slice is.
+        let mut piece = None;
+        let mut tables_as_text = 0;
+        if copy {
+            let mut p = d.text_story(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?.extract(r.clone());
+            tables_as_text = crate::cmd::edit::slice_for_story(d, sid, &mut p);
+            piece = Some(p);
+        }
         let (piece_len, at, before, report) = {
             let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             let before = crate::cmd::edit::anchored_table_ids(st);
-            let (piece_len, moved, report) = if copy {
-                let piece = st.extract(r.clone());
+            let (piece_len, moved, report) = if let Some(piece) = piece {
                 let end = st.insert_story(b, &piece);
                 (piece.text.len(), b..end, None)
             } else {
@@ -418,7 +425,9 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
         // Copied and moved tables get ids free in the whole story's tree, not only in the
         // receiving text.
         crate::cmd::edit::fresh_pasted_tables(d, sid, cell, &before)?;
-        Ok(json!({"moved": piece_len, "at": at}))
+        let mut result = json!({"moved": piece_len, "at": at});
+        crate::cmd::edit::report_tables_as_text(&mut result, tables_as_text);
+        Ok(result)
     })
 }
 

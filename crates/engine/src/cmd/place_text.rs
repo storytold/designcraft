@@ -261,11 +261,9 @@ pub(crate) fn reimport(
     }
     // Text on a path holds no tables, on update as on the first placement.
     let on_path = crate::cmd::edit::story_on_path(d, sid);
-    if on_path {
-        let n = imp.story.tables_to_text().len();
-        if n > 0 {
-            imp.warnings.push(crate::cmd::edit::tables_as_text_warning(n));
-        }
+    let n = crate::cmd::edit::slice_for_story(d, sid, &mut imp.story);
+    if n > 0 {
+        imp.warnings.push(crate::cmd::edit::tables_as_text_warning(n));
     }
     let once = spreadsheet && !on_path && options.table == designcraft_doc::SheetTable::FormattedOnce;
     // A story without the linked table to refresh is rebuilt.
@@ -666,10 +664,8 @@ pub(super) fn place_text(
             _ => None,
         }),
     };
-    if let Some(sid) = into
-        && crate::cmd::edit::story_on_path(&st.doc, sid)
-    {
-        let n = imp.story.tables_to_text().len();
+    if let Some(sid) = into {
+        let n = crate::cmd::edit::slice_for_story(&st.doc, sid, &mut imp.story);
         if n > 0 {
             warnings.push(crate::cmd::edit::tables_as_text_warning(n));
         }

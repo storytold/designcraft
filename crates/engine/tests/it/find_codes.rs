@@ -297,3 +297,27 @@ fn a_group_that_keeps_a_table_anchor_keeps_its_table() {
     s.doc().unwrap().doc.check().unwrap();
 }
 
+/// Type on a path holds no table: a formatted clipboard copy that Change puts there brings its
+/// tables in as their text, as a paste does, and says so.
+#[test]
+fn find_change_clipboard_brings_a_table_into_path_text_as_text() {
+    let (mut s, sid) = session("");
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    type_in_cell(&mut s, sid, table, 0, "Alpha");
+    let a = story(&s, sid).text.find(designcraft_doc::TABLE_ANCHOR).unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": a, "focus": a + designcraft_doc::TABLE_ANCHOR.len_utf8()})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let line = s.execute("line.create", &json!({"a": [72, 520], "b": [420, 520]})).unwrap()["id"].clone();
+    let path = StoryId(s.execute("type.onPath", &json!({"id": line, "text": "Along the line"})).unwrap()["story"].as_u64().unwrap());
+
+    let r = s.execute("find.change", &json!({"find": "line", "change": "^c"})).unwrap();
+    assert_eq!(r["count"], 1, "{r}");
+    assert!(r["tablesAsText"].as_u64().is_some_and(|n| n > 0) && r["warnings"].as_array().is_some_and(|w| !w.is_empty()), "{r}");
+    let st = story(&s, path);
+    assert!(st.tables.is_empty() && !st.text.contains(designcraft_doc::TABLE_ANCHOR), "{:?}", st.text);
+    assert!(st.text.contains("Alpha"), "{:?}", st.text);
+    let lines = s.execute("story.get", &json!({"story": path.0})).unwrap()["lines"].as_u64().unwrap();
+    assert!(lines > 0, "the path's text is set");
+    s.doc().unwrap().doc.check().unwrap();
+}

@@ -104,7 +104,7 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
         check(s, &re)?;
     }
     let journal = s.journal.len();
-    let (count, left_out) = change_each(s, &one, todo, start, first_only)?;
+    let (count, left_out, tables_as_text) = change_each(s, &one, todo, start, first_only)?;
     // The journal holds this command, not the ones it ran in each document. When one fails, the
     // command isn't journaled, so the entries of the documents it changed stay.
     s.journal.truncate(journal);
@@ -112,15 +112,17 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
     if left_out {
         out["clipboardObjectsLeftOut"] = json!(true);
     }
+    super::super::edit::report_tables_as_text(&mut out, tables_as_text);
     Ok(out)
 }
 
 /// Run the Document-scope request `one` in each document of `todo` (uids), each active while it
-/// runs ([`Session::in_document`]), until the first with a change when `first_only`. The document `start` was active when the command
-/// began: its undo step is the command's own. Returns the count and whether clipboard objects
-/// were left out anywhere.
-fn change_each(s: &mut Session, one: &Value, todo: Vec<u64>, start: u64, first_only: bool) -> Result<(u64, bool)> {
-    let (mut count, mut left_out) = (0u64, false);
+/// runs ([`Session::in_document`]), until the first with a change when `first_only`. The
+/// document `start` was active when the command began: its undo step is the command's own.
+/// Returns the count, whether clipboard objects were left out anywhere, and how many clipboard
+/// tables went into type on a path as their text.
+fn change_each(s: &mut Session, one: &Value, todo: Vec<u64>, start: u64, first_only: bool) -> Result<(u64, bool, usize)> {
+    let (mut count, mut left_out, mut tables_as_text) = (0u64, false, 0usize);
     for uid in todo {
         let Some(i) = s.documents().iter().position(|st| st.uid == uid) else { continue };
         let r = s.in_document(i, |s| {
@@ -137,11 +139,13 @@ fn change_each(s: &mut Session, one: &Value, todo: Vec<u64>, start: u64, first_o
         let n = r.get("count").and_then(Value::as_u64).unwrap_or(0);
         count += n;
         left_out |= r.get("clipboardObjectsLeftOut").and_then(Value::as_bool).unwrap_or(false);
+        tables_as_text =
+            tables_as_text.saturating_add(r.get("tablesAsText").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
         if first_only && n > 0 {
             break;
         }
     }
-    Ok((count, left_out))
+    Ok((count, left_out, tables_as_text))
 }
 
 /// Find Next past the end of the active document: the next document in the search's

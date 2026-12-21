@@ -392,8 +392,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
 /// Formatted text `slice` (copied from `source`, its [`text_source`]) pasted at the insertion
 /// point `t`, replacing the selected text.
 fn paste_slice(s: &mut Session, t: TextSel, mut slice: designcraft_doc::Story, source: &designcraft_doc::Document) -> Result<Value> {
-    // Type on a path can't hold a table: its tables come in as their text.
-    let tables_as_text = if story_on_path(&s.doc()?.doc, t.story) { slice.tables_to_text().len() } else { 0 };
+    let tables_as_text = slice_for_story(&s.doc()?.doc, t.story, &mut slice);
     check_paste_depth(&s.doc()?.doc, t.story, t.cell, &slice, "edit.paste")?;
     s.edit(|d, sel| {
         adopt_text(d, &mut slice, source);
@@ -452,10 +451,7 @@ fn paste_slice(s: &mut Session, t: TextSel, mut slice: designcraft_doc::Story, s
         // next Backspace edits text instead of clearing them.
         sel.cells = None;
         let mut result = json!({"pos": end, "formatted": true});
-        if tables_as_text > 0 {
-            result["tablesAsText"] = json!(tables_as_text);
-            result["warnings"] = json!([tables_as_text_warning(tables_as_text)]);
-        }
+        report_tables_as_text(&mut result, tables_as_text);
         Ok(result)
     })
 }
@@ -751,6 +747,22 @@ fn paste_text_frame(
 /// What paste and place say when type on a path takes `n` tables as their text.
 pub(crate) fn tables_as_text_warning(n: usize) -> String {
     format!("text on a path can't hold a table; {n} table(s) converted to text")
+}
+
+/// `slice` made fit to go into story `sid` of `doc`: type on a path can't hold a table, so there
+/// its tables become their text. Every insert of a story slice into a story goes through this.
+/// Returns how many tables became text; the operation reports that as `tablesAsText` with
+/// [`tables_as_text_warning`].
+pub(crate) fn slice_for_story(doc: &designcraft_doc::Document, sid: designcraft_doc::StoryId, slice: &mut designcraft_doc::Story) -> usize {
+    if story_on_path(doc, sid) { slice.tables_to_text().len() } else { 0 }
+}
+
+/// `result` with the `tablesAsText` count and its warning, when `n` tables became text.
+pub(crate) fn report_tables_as_text(result: &mut Value, n: usize) {
+    if n > 0 {
+        result["tablesAsText"] = json!(n);
+        result["warnings"] = json!([tables_as_text_warning(n)]);
+    }
 }
 
 /// Whether `story` runs through a frame of type on a path, which can't hold a table.

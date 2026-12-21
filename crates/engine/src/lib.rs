@@ -1178,7 +1178,7 @@ impl Session {
     /// to the session (the IME composition, the place cursor, the data preview, the find scope,
     /// the tool and colour state) are made.
     pub(crate) fn in_document<T>(&mut self, i: usize, f: impl FnOnce(&mut Session) -> T) -> T {
-        let active = std::mem::replace(&mut self.active, Some(i));
+        let active = self.active.replace(i);
         let out = f(self);
         self.active = active;
         out
