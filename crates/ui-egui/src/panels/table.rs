@@ -66,7 +66,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
 mod framework {
     use super::{TableChoice, table_committed_choice};
     use crate::DesignApp;
-    use crate::framework_transform::{Number, Quantity, icon_number, icon_tip, icon_toggle, number_field};
+    use crate::framework_transform::{Number, Quantity, STEP_W, icon_number, icon_tip, icon_toggle, number_field};
     use crate::panels::properties::{block, place, sub};
     use crate::panels::table_counts::{Axis, set_track_count};
     use crate::widgets::{FIELD_H, full_width};
@@ -239,15 +239,17 @@ mod framework {
                         .enumerate()
                 {
                     let (icon_at, field_at) = grid.cell(b, k);
-                    let field = Number::new(label, target.then_some(n as f64), Quantity::Plain { decimals: 0 }).revert_refused();
+                    let field = Number::new(label, target.then_some(n as f64), Quantity::Plain { decimals: 0 }).revert_refused().steps_outside();
                     let Some(Some(v)) = icon_number(ui, icon_at, field_at, fid(key), icon, field) else {
                         continue;
                     };
                     counts.push((axis, n, v.round().max(1.0) as usize));
                 }
-                // Row height: the rule with the row height's icon, then the value in the next cell's field place.
+                // Row height: the rule with the row height's icon, then the value in the next cell's field place. The rule's
+                // box starts where the fields' boxes do, after their step halves.
                 let row_label = tr("Row Height");
                 let (icon_at, rule_at) = grid.cell(b, 2);
+                let rule_at = egui::Rect::from_min_max(rule_at.min + egui::vec2(STEP_W, 0.0), rule_at.max);
                 icon_tip(ui, icon_at, "row-height", &row_label, target);
                 let modes: Vec<_> =
                     [("At Least", "atLeast"), ("Exactly", "exactly")].into_iter().map(|(label, mode)| (mode.to_owned(), tr(label))).collect();
@@ -261,7 +263,7 @@ mod framework {
                         (true, true) => "exactly",
                         (true, false) => "atLeast",
                     },
-                    width: grid.field_w,
+                    width: rule_at.width(),
                     tooltip: Some(&rule_label),
                 };
                 if let Some(mode) = place(ui, rule_at, |ui| table_committed_choice(app, ui, &info, &choice)) {
@@ -597,7 +599,9 @@ mod installed_action_tests {
             let (app, _) = table_app();
             let h = harness_at(app, width);
             let rect = |label: &str| control_box(&h, label);
-            let first = ["Rows", "Row Height Rule", "Column Width", "Top Inset", "Bottom Inset"].map(rect);
+            // Each field with its step halves fills its cell: the cells of a column share their left edge and all cells
+            // are as wide.
+            let first = ["Rows", "Column Width", "Top Inset", "Bottom Inset"].map(rect);
             let second = ["Columns", "Row Height", "Left Inset", "Right Inset"].map(rect);
             for column in [&first[..], &second[..]] {
                 for r in column {
@@ -606,6 +610,23 @@ mod installed_action_tests {
             }
             for r in first.iter().chain(&second) {
                 assert!((r.width() - first[0].width()).abs() < 0.5, "{width}: field widths differ: {r:?} vs {:?}", first[0]);
+            }
+            // The boxes inside them, after the step halves, and the rule select's box line up and are as wide.
+            let boxes = |labels: &[&str]| -> Vec<(String, egui::Rect)> { labels.iter().map(|l| (l.to_string(), control(&h, l).rect())).collect() };
+            let columns = [
+                boxes(&["Rows", "Row Height Rule", "Column Width", "Top Inset", "Bottom Inset"]),
+                boxes(&["Columns", "Row Height", "Left Inset", "Right Inset"]),
+            ];
+            let base = columns[0][0].1;
+            for column in &columns {
+                for (label, r) in column {
+                    assert!(
+                        (r.left() - column[0].1.left()).abs() < 0.5,
+                        "{width}: {label}'s box leaves its column's edge: {r:?} vs {:?}",
+                        column[0].1
+                    );
+                    assert!((r.width() - base.width()).abs() < 0.5, "{width}: {label}'s box is not as wide as the others: {r:?} vs {base:?}");
+                }
             }
             assert!(
                 (second[0].left() - first[0].left()).abs() < 0.5 || second[0].left() > first[0].right(),
