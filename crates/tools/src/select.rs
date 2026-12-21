@@ -736,6 +736,13 @@ fn anchored_content_is_frontmost(cx: &ToolContext, placed: &crate::anchored::Pla
         && crate::anchored::at(cx.doc, cx.cache, cx.layout, p).is_some_and(|front| front.sel == placed.sel && front.frame == placed.frame)
 }
 
+fn finish_anchored_image_move(cx: &ToolContext, sel: designcraft_doc::AnchoredSel, translation: Option<Vec2>) -> Action {
+    let Some(delta) = translation.filter(|delta| *delta != Vec2::ZERO && cx.selection.anchored == Some(sel)) else {
+        return Action::Handled;
+    };
+    Action::Exec("anchored.contentTransform".into(), json!({"story":sel.story.0,"index":sel.index,"dx":delta.x,"dy":delta.y}))
+}
+
 fn anchored_select(pl: &crate::anchored::Placed) -> Action {
     Action::Exec("anchored.select".into(), json!({"story": pl.sel.story.0, "index": pl.sel.index}))
 }
@@ -1918,17 +1925,7 @@ impl Tool for SelectionTool {
                         vec![Action::Commit, Action::Exec("selection.set".into(), released_point_selection(cx, wrap, anchor_release))]
                     }
                     Drag::AnchoredContent { sel, scale_frame: None, translation, .. } => {
-                        if let Some(delta) = translation
-                            && delta != Vec2::ZERO
-                            && cx.selection.anchored == Some(sel)
-                        {
-                            vec![Action::Exec(
-                                "anchored.contentTransform".into(),
-                                json!({"story":sel.story.0,"index":sel.index,"dx":delta.x,"dy":delta.y}),
-                            )]
-                        } else {
-                            vec![Action::Handled]
-                        }
+                        vec![finish_anchored_image_move(cx, sel, translation)]
                     }
                     Drag::Move { .. }
                     | Drag::AnchoredContent { .. }
