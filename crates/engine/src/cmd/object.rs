@@ -1441,7 +1441,7 @@ pub(in crate::cmd) enum CopySource {
     /// The document they are copied into: an object or anchor an action names that wasn't copied stays named.
     #[default]
     SameDocument,
-    /// The source's file opened again (after a close, a second time, or in another process). Its ids count up from
+    /// The source's file opened again in this session (after a close, or a second time). Its ids count up from
     /// the file's, so an id the source took after its last save may name another object here. An object or anchor
     /// an action names that wasn't copied stays named when `kept` has its id; else it is treated as from another
     /// document, `other`.
@@ -1478,11 +1478,11 @@ impl CopySource {
 
     /// Objects copied from the file `st` holds, as another document state copied them. An id is kept when it names
     /// an object or anchor of `st`'s document, of its file as `st` last saved or opened it, and of `source_file`
-    /// (the file as the source last saved or opened it; `None`: not known): each of them took the id from the file
-    /// they share, so it names the same thing.
-    fn reopened(st: &crate::DocState, source_file: Option<&Document>, other: CopySource) -> Self {
+    /// (the file as the source last saved or opened it): each of them took the id from the file they share, so it
+    /// names the same thing.
+    fn reopened(st: &crate::DocState, source_file: &Document, other: CopySource) -> Self {
         let mut kept = held_ids(&st.doc);
-        for file in std::iter::once(&*st.saved_doc).chain(source_file) {
+        for file in [&*st.saved_doc, source_file] {
             let held = held_ids(file);
             kept.retain(|id| held.contains(id));
         }
@@ -1539,11 +1539,12 @@ pub(super) fn duplicate_from_other_with_story_map(
 }
 
 /// Where the objects on the session's clipboard came from. A copy made in this session names its source
-/// document, open, closed or opened again from its file, by the source's file and anchors as they were at the copy. A
-/// clipping from another process is a copy of its document, so it keeps that document's creation time and title,
-/// and an open document with both (the active one first: a file open twice has two) is taken as its source; with
-/// none, it is another document that was never saved. Only the source itself is [`CopySource::SameDocument`]; its file
-/// opened again, here or in the other process, is [`CopySource::Reopened`].
+/// document, open, closed or opened again from its file, by the source's file and anchors as they were at the copy:
+/// only the source itself is [`CopySource::SameDocument`], and its file opened again is [`CopySource::Reopened`]. A
+/// clipping from another process is always from another document, as its ids may have been given to other objects
+/// here and nothing tells which. It keeps its document's creation time and title, and an open document with both
+/// (the active one first: a file open twice has two) gives its file and anchors; with none, it is a document that
+/// was never saved.
 pub(in crate::cmd) fn clip_source(s: &Session) -> CopySource {
     let unknown = || CopySource::OtherDocument { document: None, anchors: HashMap::new(), from_dir: None, to_doc: None };
     let Some(clip) = &s.clipboard else { return unknown() };
@@ -1557,7 +1558,10 @@ pub(in crate::cmd) fn clip_source(s: &Session) -> CopySource {
         return match s.active() {
             Some(st) if st.uid == origin.uid => CopySource::SameDocument,
             Some(st) if origin.path.is_some() && st.path == origin.path && st.doc.created == clip.doc.created => {
-                CopySource::reopened(st, Some(&origin.saved), other)
+                // The file as the source last saved it: now, while it is open with that file, else as at the copy.
+                let open = s.docs.iter().find(|d| d.uid == origin.uid && d.path == origin.path);
+                let saved = open.map_or(&origin.saved, |d| &d.saved_doc);
+                CopySource::reopened(st, saved, other)
             }
             _ => other,
         };
@@ -1565,7 +1569,6 @@ pub(in crate::cmd) fn clip_source(s: &Session) -> CopySource {
     let mut matching = s.docs.iter().enumerate().filter(|(_, st)| st.doc.created == clip.doc.created && st.doc.title == clip.doc.title);
     let from = matching.clone().find(|(i, _)| Some(*i) == s.active).or_else(|| matching.next());
     match from {
-        Some((i, st)) if Some(i) == s.active => CopySource::reopened(st, None, CopySource::other(&st.doc, st.path.as_deref(), to_doc)),
         Some((_, st)) => CopySource::other(&st.doc, st.path.as_deref(), to_doc),
         None => unknown(),
     }
