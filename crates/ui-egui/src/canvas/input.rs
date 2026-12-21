@@ -528,7 +528,16 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         let committed = app.session.committed_table_gesture.take().filter(|_| up);
         let gesture = committed.or_else(|| if up { duplicated_tracks(size_before, selected_table_size(&app.session)) } else { None });
         if let Err(err) = result {
-            app.status(err.to_string());
+            let err = err.to_string();
+            // A press on a repeated header or footer row is refused away from the keyboard focus:
+            // the status line says why, and so does the live region.
+            match app.session.repeated_row_at(e.pos, vi.zoom).filter(|text| *text == err) {
+                Some(text) => {
+                    let text = crate::i18n::tr(&app.ui.language, text).to_string();
+                    app.status_announced(text);
+                }
+                None => app.status(err),
+            }
         } else if let Some(g) = gesture
             && app.session.active().is_some_and(|st| st.interaction.is_none())
         {

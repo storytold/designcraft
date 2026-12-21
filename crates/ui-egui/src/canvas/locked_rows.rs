@@ -23,7 +23,7 @@ pub(super) fn lock_cursor(app: &DesignApp, resp: &egui::Response, xf: &Xf, p: Po
 }
 
 /// Puts "This row is hidden by Skip First" (or Skip Last) in the status bar once, when the text
-/// cursor moves into such a row, so the bar's live region announces it. The same row of another
+/// cursor moves into such a row, and says it through the live region. The same row of another
 /// document, or the same row hidden for the other reason, is a new note.
 pub(super) fn note_hidden_row(app: &mut DesignApp, ctx: &egui::Context) {
     let id = egui::Id::unique("canvas_hidden_row").with(app.pane);
@@ -37,6 +37,6 @@ pub(super) fn note_hidden_row(app: &mut DesignApp, ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(id, at));
     if let Some((_, _, text)) = note {
         let text = crate::i18n::tr(&app.ui.language, text).to_string();
-        app.status(text);
+        app.status_announced(text);
     }
 }

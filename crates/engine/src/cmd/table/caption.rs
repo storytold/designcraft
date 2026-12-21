@@ -104,10 +104,16 @@ fn move_to(st: &mut Story, table: u64, position: CaptionPosition, changes: &mut 
     // An `after` caption that ends the story has no return of its own: it gains one, moves with
     // it, and the return before it, now at the story's end, goes. A caret at the end of the anchor
     // paragraph stays there, and one at the end of the caption moves with it.
+    // A `before` caption whose anchor paragraph ends the story lands past a return that paragraph
+    // lacks: the anchor paragraph gains one at the story's end, the caption moves past it, and the
+    // caption's own return, now at the story's end, goes.
     let record = if old == CaptionPosition::After && ranges[last].end >= st.len() {
         let (start, end) = (ranges[first].start, ranges[last].end);
         let len = end - start;
         vec![Change::Return(end), Change::Move(start..end + 1, to), Change::Replace(start + len..start + len + 1, 0)]
+    } else if old == CaptionPosition::Before && ranges[anchor].end >= st.len() {
+        let end = ranges[anchor].end;
+        vec![Change::Return(end), Change::Move(moved, to), Change::Replace(end..end + 1, 0)]
     } else {
         vec![Change::Move(moved, to)]
     };

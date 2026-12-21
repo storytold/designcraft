@@ -452,8 +452,7 @@ impl DesignApp {
         }
         notes.extend(warnings.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
         if !notes.is_empty() {
-            self.status(notes.join("; "));
-            self.ui.status_announce = Some(self.ui.status.clone());
+            self.status_announced(notes.join("; "));
         }
     }
 

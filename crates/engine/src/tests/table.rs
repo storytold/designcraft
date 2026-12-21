@@ -2478,6 +2478,40 @@ fn a_new_table_takes_the_paragraph_indents_into_account() {
 }
 
 #[test]
+fn a_table_inserted_past_a_caption_fits_the_indents_of_the_paragraph_it_goes_into() {
+    for position in ["before", "after"] {
+        let (mut s, sid, _) = session_with_frame();
+        let first = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+        s.execute("table.options", &json!({"story": sid, "table": first, "caption": {"paragraphs": 1, "position": position}})).unwrap();
+        let at = story(&s).para_ranges()[story(&s).caption_paras(first)[0]].start;
+        s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+        s.execute("text.insert", &json!({"text": "Cap"})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"leftIndent": 100}})).unwrap();
+        // The caret at the anchor paragraph's captioned edge: the new table goes past the caption.
+        let st = story(&s);
+        let anchor = st.para_ranges()[st.paras.iter().position(|p| p.table == Some(first)).unwrap()].clone();
+        let edge = if position == "before" { anchor.start } else { anchor.end };
+        s.execute("text.select", &json!({"story": sid, "anchor": edge})).unwrap();
+
+        let made = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        let d = &s.doc().unwrap().doc;
+        let st = d.story(doc::StoryId(sid)).unwrap();
+        let indents = |id: u64| {
+            let pf = st.paras.iter().find(|p| p.table == Some(id)).unwrap();
+            let (pp, _) = d.styles.resolve_para(pf);
+            pp.left_indent + pp.right_indent
+        };
+        assert!(indents(made) > indents(first), "{position}: the new table's paragraph takes the caption paragraph's indent");
+        // The first table spans its paragraph's text column.
+        let column = st.tables[&first].width() + indents(first);
+        let width = st.tables[&made].width();
+        assert!(width + indents(made) <= column + 1e-6, "{position}: the {width} pt table fits its paragraph's {column} pt column less its indents");
+        check(&s);
+    }
+}
+
+#[test]
 fn a_drawn_table_fits_its_new_frame() {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 1})).unwrap();
@@ -3171,6 +3205,59 @@ fn a_caret_at_the_end_of_a_caption_that_ends_the_story_moves_with_it() {
     assert_eq!(&st.text[cap.clone()], "X");
     let caret = s.doc().unwrap().selection.text.unwrap();
     assert_eq!((caret.anchor, caret.focus), (cap.end, cap.end), "the caret stays at the end of the caption's text");
+    check(&s);
+}
+
+#[test]
+fn moving_a_before_caption_of_a_table_that_ends_the_story_keeps_text_ranges_inside_it() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    // Nothing after the table's paragraph, so the table ends the story.
+    let st = story(&s);
+    let a = st.paras.iter().position(|p| p.table == Some(tid)).unwrap();
+    let end = st.para_ranges()[a].end;
+    if end < st.len() {
+        s.execute("text.select", &json!({"story": sid, "anchor": end, "focus": st.len()})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+    }
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "before"}})).unwrap();
+    let at = story(&s).para_ranges()[story(&s).caption_paras(tid)[0]].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+    s.execute("text.insert", &json!({"text": "Cap"})).unwrap();
+    let st = story(&s);
+    let cap = st.para_ranges()[st.caption_paras(tid)[0]].clone();
+    let anchor = st.para_ranges()[st.paras.iter().position(|p| p.table == Some(tid)).unwrap()].clone();
+    assert_eq!(anchor.end, st.len(), "the table ends the story");
+    // One link on the caption's text, one that ends at the anchor paragraph's start.
+    for (from, to, url) in [(cap.start, cap.end, "https://example.org/cap"), (cap.start + 1, anchor.start, "https://example.org/edge")] {
+        s.execute("text.select", &json!({"story": sid, "anchor": from, "focus": to})).unwrap();
+        s.execute("hyperlink.create", &json!({"url": url})).unwrap();
+    }
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "after"}})).unwrap();
+    let st = story(&s);
+    let cap = st.para_ranges()[st.caption_paras(tid)[0]].clone();
+    assert_eq!(&st.text[cap.clone()], "Cap", "the caption's text moves with it");
+    let links: Vec<(usize, usize)> = s
+        .doc()
+        .unwrap()
+        .doc
+        .hyperlinks
+        .iter()
+        .filter_map(|h| match h.source {
+            doc::HyperlinkSource::Text { start, end, .. } => Some((start, end)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links.len(), 2, "both links stay");
+    for &(start, end) in &links {
+        assert!(start <= end && end <= st.len(), "link {start}..{end} lies within the story of {} bytes", st.len());
+    }
+    assert!(
+        links.iter().any(|&(start, end)| start <= cap.start && end >= cap.end),
+        "a link still covers the caption's text: {links:?}, caption {cap:?}"
+    );
     check(&s);
 }
 

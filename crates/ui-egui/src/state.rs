@@ -434,8 +434,9 @@ pub struct UiState {
     /// changed it; the canvas announces the change on its next frame.
     #[serde(skip)]
     pub(crate) table_announce_from: Option<crate::canvas::TableSelection>,
-    /// A status line message said aloud on the next frame through the polite live region: a
-    /// refused or partial paste.
+    /// A status line message said aloud on the next frame through the polite live region: one
+    /// that comes away from the keyboard focus, such as a refused or partial paste or a table note
+    /// on the canvas.
     #[serde(skip)]
     pub(crate) status_announce: Option<String>,
     pub frame_edges: bool,
