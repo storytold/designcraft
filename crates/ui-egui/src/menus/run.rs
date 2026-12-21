@@ -933,7 +933,12 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             f.insert("section".into(), json!(section));
             // A Preferences dialog this replaces is neither cancelled nor accepted: its unsaved theme pick goes.
             app.appearance.drop_draft();
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("preferences", Value::Object(f)));
+            let mut dialog = crate::dialogs::Dialog::new("preferences", Value::Object(f));
+            // The measures show in the horizontal unit the dialog opens with, so a bare number typed into one is read in it.
+            if let Some(unit) = dialog.fields.get("horizontalUnits").and_then(|u| serde_json::from_value(u.clone()).ok()) {
+                dialog.unit = unit;
+            }
+            app.ui.dialog = Some(dialog);
             Ok(Value::Null)
         }
         _ => return None,
