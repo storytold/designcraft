@@ -101,9 +101,10 @@ fn zones(r: Rect, margin: f32) -> [Zone; 6] {
         zone(&[vt, ptr, c, pbr, vb, pbl, c, ptl], &[&[vt, ptr, c], &[vt, c, ptl], &[c, pbr, vb], &[c, vb, pbl]]),
     ];
     // Neighbouring outlines run along their shared cuts in the same direction, so the hit test computes the same
-    // crossing for both and a point on a cut is in exactly one of them; with the two running opposite ways, rounding
-    // puts some such points in both or in neither. Top, bottom and inner horizontal run clockwise; the lines beside
-    // them run the other way.
+    // crossing for both: a point on a cut is in exactly one of them, and no point of the proxy is in none. With the two
+    // running opposite ways, rounding puts some such points in both or in neither. Only a point exactly on a corner
+    // where three areas meet may still round into more than one, and the arena picks one of them. Top, bottom and
+    // inner horizontal run clockwise; the lines beside them run the other way.
     for at in [2, 3, 5] {
         zones[at].outline.reverse();
     }
@@ -473,8 +474,9 @@ pub(crate) mod framework {
 
         fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
             let current = cx.value().copied().unwrap_or([false; 6]);
-            // Each line's hit area is its zone: the zones cover the proxy and never overlap, so no point is decided by
-            // part order.
+            // Each line's hit area is its zone: the zones cover the proxy without overlapping, so part order decides
+            // no press. `exact_hit` keeps each area as drawn: grown to the pointer's target size, the thin inner zones
+            // would overlap their neighbours (the hit map test checks the shapes as declared).
             for (at, zone) in zones(rect, margin_in(rect, cx.style.inset)).into_iter().enumerate() {
                 let part = cx
                     .part(Self::part(at), HitShape::Polygon(zone.outline.clone()))
