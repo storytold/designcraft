@@ -196,7 +196,8 @@ pub(super) fn guide_spread(app: &DesignApp) -> Option<Value> {
 /// or another item whose key a text field handles itself also comes back as that key press while a field has the keys.
 pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, params: &Value) {
     // The menu's gate drops a click while a dialog, About or Quick Apply is open; one queued before it opened goes too.
-    // Quit is the exception: it runs then, through the unsaved-changes prompt (`mac_bar::modal_rules`).
+    // Quit is the exception: it runs then as the window's close button does: with unsaved documents and a dialog open it
+    // keeps the dialog and does nothing (`mac_bar::modal_rules`).
     if (id != "app.quit" && crate::panel_docking::modal_open(app)) || !super::item_state(app, &crate::keys::command_ref(id, params)).enabled {
         return;
     }

@@ -43,7 +43,7 @@ fn the_mac_layout_puts_the_app_rows_in_the_app_menu() {
     assert!(at("help.discord") < at("app.preferences"), "{order:?}");
     assert_eq!(at("Language"), at("app.preferences") + 1, "{order:?}");
     assert_eq!(at("Appearance"), at("Language") + 1, "{order:?}");
-    assert_eq!(order.last().map(String::as_str), Some("app.quit"), "DesignCraft's own Quit, which asks about unsaved documents");
+    assert_eq!(order.last().map(String::as_str), Some("app.quit"), "DesignCraft's own Quit");
     let languages = app_menu.children.iter().find_map(|n| match n {
         Node::Submenu { role: Some(ItemRole::Language), children, .. } => Some(children),
         _ => None,
@@ -110,11 +110,28 @@ fn frame_edges_is_ctrl_cmd_h_on_the_mac_and_ctrl_h_elsewhere() {
     assert_eq!(rebound.bindings(&frame_edges), vec![own], "the user's chord stays");
 }
 
-/// A dialog greys the app's menu commands but not Quit, which asks about unsaved documents.
+/// A dialog greys the app's menu commands but not Quit.
 #[test]
 fn quit_runs_while_a_dialog_is_open() {
     let gate = Gate::default().modal(true);
     let rules = modal_rules();
     assert!(gate.allows_under(&rules, &CommandRef::new("app.quit")));
     assert!(!gate.allows_under(&rules, &CommandRef::new("file.save")));
+}
+
+/// A dialog alone has the keys only when nothing else (a text field, shortcut recording) does; ⌘Q then still quits.
+#[test]
+fn quit_key_passes_a_dialog_only_when_the_dialog_alone_has_the_keys() {
+    use super::super::keys::{dialog_alone_has_keys, take_quit_press};
+    assert!(dialog_alone_has_keys(true, false, false, false));
+    assert!(!dialog_alone_has_keys(false, false, false, false));
+    assert!(!dialog_alone_has_keys(true, true, false, false));
+    assert!(!dialog_alone_has_keys(true, false, true, false));
+    assert!(!dialog_alone_has_keys(true, false, false, true));
+    let app = mac_app();
+    let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    let mut events = vec![press(egui::Key::Q, egui::Modifiers::NONE), press(egui::Key::Q, egui::Modifiers::MAC_CMD)];
+    assert!(take_quit_press(&app, &mut events));
+    assert_eq!(events.len(), 1, "only the Quit press is taken");
+    assert!(!take_quit_press(&app, &mut events));
 }

@@ -22,7 +22,8 @@ const AFTER_ABOUT: [&str; 2] = ["help.checkForUpdates", "help.discord"];
 /// document allows. Clicked then, each comes back as the field's own key press (craft_menu's text-editing gate).
 const TEXT_FIELD_COMMANDS: [&str; 6] = ["edit.selectAll", "edit.copy", "edit.cut", "edit.paste", "edit.undo", "edit.redo"];
 
-/// What still runs from the menus while a dialog is open: Quit, which asks about unsaved documents.
+/// What still runs from the menus while a dialog is open: Quit, which runs as the window's close button does: with unsaved documents and a dialog open it keeps the dialog and
+/// does nothing.
 pub(crate) fn modal_rules() -> ModalRules {
     ModalRules::default().in_dialogs(["app.quit"])
 }
@@ -113,7 +114,7 @@ impl MacMenu {
         app.poll_native_actions(ctx, || clicks.next().map(|command| (command.id, command.params)));
     }
 
-    /// After the frame's pass: sets what may run from the menus (nothing of the app's while a dialog, About or Quick
+    /// After the frame's pass: sets what may run from the menus (nothing of the app's but Quit while a dialog, About or Quick
     /// Apply is open or a shortcut is being recorded; a text field's own keys while it has them), gives the model its
     /// state when a menu opened or the model was built again, and brings the menus up to date when the model, the
     /// shortcuts or the language changed.

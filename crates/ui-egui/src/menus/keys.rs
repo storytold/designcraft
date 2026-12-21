@@ -25,12 +25,54 @@ pub fn shortcuts(app: &mut DesignApp, ctx: &egui::Context) {
     app.sync_keymap();
     // Only a focused text field takes the keys: the canvas (or a button) having focus after a click
     // must not swallow tool shortcuts until Esc clears it.
+    #[cfg(target_os = "macos")]
+    if quit_key_through_dialog(app, ctx) {
+        return;
+    }
     if ctx.text_edit_focused() || keys_taken(app, ctx) {
         return;
     }
     let typing = app.session.wants_text();
     let keys = ctx.input_mut(|i| take_keys(app, i, typing));
     run_keys(app, ctx, keys, typing);
+}
+
+/// Whether a dialog alone has the keys: no Quick Apply, IME composition, context menu or menu search, no shortcut being
+/// recorded and no focused text field.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn dialog_alone_has_keys(dialog_open: bool, other_takes: bool, recording: bool, text_focused: bool) -> bool {
+    dialog_open && !other_takes && !recording && !text_focused
+}
+
+/// Takes the press of a key bound to Quit out of `events` and says whether there was one.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn take_quit_press(app: &DesignApp, events: &mut Vec<egui::Event>) -> bool {
+    let platform = app.keymap.platform();
+    let bindings = app.keymap.bindings(&craft_keymap::CommandRef::new("app.quit"));
+    let at = events.iter().position(|e| {
+        let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e else { return false };
+        bindings.iter().any(|b| {
+            !b.trigger.is_double()
+                && b.trigger.chord().is_some_and(|c| craft_keymap::egui::matches(&c.effective(platform), *key, modifiers, platform))
+        })
+    });
+    at.map(|i| events.remove(i)).is_some()
+}
+
+/// macOS only: the menu hands ⌘Q back as a key press, which a dialog would take. Quit runs as the menu's click does, as
+/// the window's close button does, while a dialog alone has the keys. Returns whether it ran.
+#[cfg(target_os = "macos")]
+fn quit_key_through_dialog(app: &mut DesignApp, ctx: &egui::Context) -> bool {
+    let other =
+        app.ui.palette.is_some() || app.session.tool_composing() || crate::canvas::context_menu_open(ctx) || crate::chrome::search_had_focus(ctx);
+    if !dialog_alone_has_keys(app.ui.dialog.is_some(), other, app.shortcut_recording(), ctx.text_edit_focused()) {
+        return false;
+    }
+    if !ctx.input_mut(|i| take_quit_press(app, &mut i.events)) {
+        return false;
+    }
+    activate(app, "app.quit", &serde_json::Value::Null);
+    true
 }
 
 /// Keys that a floating panel in its own OS window left over (craft-ui's
