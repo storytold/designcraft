@@ -874,6 +874,37 @@ mod installed_action_tests {
         assert_eq!(calls(&h, journal, "table.setCell").len(), 2, "unlike direction, existing cell alignment dispatches a repeated pick");
     }
 
+    /// Over cells whose insets differ, a side that differs is blank and takes no step, and the link starts off. Turning
+    /// the link on changes nothing by itself; the next edit gives every side of every target cell its value.
+    #[test]
+    fn mixed_insets_take_no_step_until_an_edit_through_the_link_sets_them_all() {
+        let (app, made) = table_app();
+        let mut h = harness(app);
+        let insets = |h: &Harness<'_, State>| [(0, 0), (0, 1)].map(|(r, c)| table(&h.state().app, &made).cell(r, c).unwrap().insets);
+        h.state_mut().app.run("table.setCell", json!({"row": 0, "col": 1, "insets": {"top": 9.0, "left": 6.0}})).unwrap();
+        select(&mut h.state_mut().app, &made, [0, 0], [0, 1]);
+        steps(&mut h, 2);
+        let before = insets(&h);
+        assert_ne!(before[0][0], before[1][0], "the tops differ");
+        assert!(control(&h, "Top Inset").value().is_none_or(|v| v.trim().is_empty()), "a mixed top is blank");
+
+        let journal = h.state().app.session.journal.len();
+        press(&mut h, "Increase Top Inset");
+        assert!(calls(&h, journal, "table.setCell").is_empty(), "a blank value takes no step: {:?}", insets(&h));
+        assert_eq!(insets(&h), before);
+
+        press(&mut h, "Make all settings the same");
+        assert!(calls(&h, journal, "table.setCell").is_empty(), "turning the link on edits nothing");
+        assert_eq!(insets(&h), before);
+        // The bottoms are the same in both cells, so the bottom steps, and linked, its value goes to every side.
+        assert_eq!(before[0][2], before[1][2]);
+        press(&mut h, "Increase Bottom Inset");
+        let after = insets(&h);
+        let value = after[0][0];
+        assert!(value > before[0][2], "the step raises the bottom: {after:?}");
+        assert!(after.iter().flatten().all(|v| *v == value), "linked, every side of both cells takes the value: {after:?}");
+    }
+
     #[test]
     fn installed_linked_insets_change_together_unlinked_one_side_and_rotation_turns_the_cells() {
         let (app, made) = table_app();

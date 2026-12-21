@@ -547,6 +547,12 @@ mod tests {
             assert!(!on(&h, label, Role::Button), "{label} is not pressed over mixed rotation");
         }
 
+        let insets = |h: &Harness<'_, Rig>| [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(r, c)| table(h, &made).cell(r, c).unwrap().insets);
+        let unstepped = insets(&h);
+        let step = node(&h, "Increase Left Inset", &[Role::Button]).rect().center();
+        click_at(&mut h, step);
+        assert_eq!(insets(&h), unstepped, "a blank side takes no step");
+
         let outside = table(&h, &made);
         commit(&mut h, "Row Height", "33pt");
         let t = table(&h, &made);

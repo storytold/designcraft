@@ -363,8 +363,11 @@ fn measure_text(
         ui.data_mut(|d| d.insert_temp(refocus, (part, pass)));
         ui.ctx().request_repaint();
     }
-    if let Some(by) = stepped {
-        return Some(Some(value.unwrap_or(0.0) + by));
+    // A blank value (mixed, or none yet) takes no step.
+    if let Some(by) = stepped
+        && let Some(v) = value
+    {
+        return Some(Some(v + by));
     }
     out.events.committed().copied().filter(|v| match (v, value) {
         (Some(v), Some(old)) => v.is_finite() && format_measure(*v, unit) != format_measure(old, unit),
