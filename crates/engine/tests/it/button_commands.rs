@@ -202,6 +202,32 @@ fn a_destination_stays_broken_after_a_new_anchor_takes_the_deleted_ones_place() 
 }
 
 #[test]
+fn a_zoom_edit_that_resends_a_broken_destination_keeps_it_broken() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2})).unwrap();
+    let tf = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "Intro and more"})).unwrap();
+    let select = |s: &mut Session, from: usize, to: usize| {
+        s.execute("text.select", &json!({"story": tf["story"].clone(), "anchor": from, "focus": to})).unwrap();
+    };
+    select(&mut s, 0, 0);
+    let intro = s.execute("anchor.create", &json!({"name": "Intro"})).unwrap()["id"].clone();
+    let b = frame(&mut s, 450.0);
+    s.execute("button.addAction", &json!({"ids": [b], "action": "destination", "anchor": intro})).unwrap();
+    select(&mut s, 0, designcraft_doc::ANCHOR_MARK.len_utf8());
+    s.execute("text.delete", &json!({})).unwrap();
+    select(&mut s, 5, 5);
+    let unrelated = s.execute("anchor.create", &json!({"name": "Unrelated"})).unwrap()["id"].clone();
+    assert_eq!(unrelated, intro, "the new anchor takes the deleted one's id (what this test is about)");
+
+    // The panel's zoom row sends the whole stored action with the new zoom.
+    let resend = json!({"ids": [b], "index": 0, "action": "destination", "anchor": intro, "document": "", "anchorName": "Intro", "zoom": "fitPage"});
+    s.execute("button.editAction", &resend).unwrap();
+    let issues = s.execute("button.issues", &json!({})).unwrap();
+    let broken = issues.as_array().unwrap().iter().any(|i| i["id"] == b && i["reason"] == "broken" && i["action"] == "goToDestination");
+    assert!(broken, "resending the stored anchor doesn't point the action at the new anchor: {issues}");
+}
+
+#[test]
 fn hostile_action_params_are_errors_that_leave_the_document_alone() {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 1})).unwrap();
@@ -613,7 +639,9 @@ fn an_action_whose_target_is_gone_can_still_be_edited() {
     let actions = button(&mut s, b)["events"][0]["actions"].clone();
     assert_eq!((actions[0]["action"]["anchor"].as_u64(), &actions[0]["action"]["zoom"]), (Some(anchor), &json!("fitPage")), "{actions}");
     assert_eq!((actions[1]["action"]["object"].as_u64(), &actions[1]["action"]["wrap"]), (Some(m), &json!(true)), "{actions}");
-    assert!(s.execute("button.editAction", &json!({"id": b, "index": 0, "anchor": anchor})).is_err(), "a given anchor is checked");
+    // The stored anchor resent unchanged is no change; another anchor that doesn't exist is refused.
+    s.execute("button.editAction", &json!({"id": b, "index": 0, "anchor": anchor, "zoom": "fitWidth"})).unwrap();
+    assert!(s.execute("button.editAction", &json!({"id": b, "index": 0, "anchor": anchor + 7})).is_err(), "a given anchor is checked");
 }
 
 /// Buttons that show and hide each other hold one list together, each without itself, and edit it as one.

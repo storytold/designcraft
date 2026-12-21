@@ -517,7 +517,8 @@ fn edit_action(s: &mut Session, p: &Value) -> Result<Value> {
             }
             other => other.clone(),
         };
-        let mut merged = serde_json::to_value(&current).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let stored = serde_json::to_value(&current).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let mut merged = stored.clone();
         merged.remove("kind");
         merged.insert("action".into(), json!(action_id(&current)));
         for key in ACTION_PARAMS.iter().chain(&["action"]) {
@@ -526,7 +527,10 @@ fn edit_action(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let same_kind = p.get("action").and_then(Value::as_str).is_none_or(|a| a == action_id(&current));
-        let gives_target = ["anchor", "document", "anchorName", "object", "state"].iter().any(|k| p.get(*k).is_some());
+        // A target the edit resends unchanged (a panel row sends the whole action) is not given:
+        // parsing it again would resolve a stored anchor id afresh, after the id was reused.
+        let gives_target =
+            ["anchor", "document", "anchorName", "object", "state"].iter().any(|k| p.get(*k).is_some_and(|v| stored.get(*k) != Some(v)));
         let cx = ParseCtx { kept: (same_kind && !gives_target).then_some(&current), ..ParseCtx::of(ID, s.doc()?) };
         entry.action = parse_action(&cx, &Value::Object(merged))?;
     }
