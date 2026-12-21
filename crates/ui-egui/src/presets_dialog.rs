@@ -872,12 +872,14 @@ mod tests {
         let mut app = kit::app(1, false);
         app.session.set_preset_place(Place::Folder(Some(dir.path().to_owned())));
         app.run("file.savePreset", json!({"name": "One", "width": 400, "height": 600})).unwrap();
+        app.run("file.saveExportPreset", json!({"name": "Client", "job": {"versions": [{"name": "Web", "format": "png"}]}})).unwrap();
         app.run("preset.setDefault", json!({"kind": "document", "name": "One"})).unwrap();
+        app.run("preset.setDefault", json!({"kind": "exportJob", "name": "Client"})).unwrap();
         // The defaults file can't be read or replaced.
         let defaults = dir.path().join("presets").join("defaults.json");
         std::fs::remove_file(&defaults).unwrap();
         std::fs::create_dir(&defaults).unwrap();
-        let kind = presets::kind("document").unwrap();
+        let (kind, jobs) = (presets::kind("document").unwrap(), presets::kind("exportJob").unwrap());
         let status = |app: &crate::DesignApp| app.ui.dialog.as_ref().and_then(|d| d.fields.get(super::STATUS)?.as_str().map(str::to_owned));
 
         app.run("app.managePresets", json!({"kind": "document", "select": "One"})).unwrap();
@@ -887,7 +889,7 @@ mod tests {
         let selected = app.ui.dialog.as_ref().and_then(|d| super::selected_key(d, "document"));
         assert_ne!(selected.as_deref(), Some("user:One"));
 
-        super::delete(&mut app, kind, Source::User, &["Uno".to_owned()]);
+        super::delete(&mut app, jobs, Source::User, &["Client".to_owned()]);
         let said = status(&app).unwrap_or_default();
         assert!(said.contains("Deleted") && said.contains("default"), "{said}");
     }

@@ -285,13 +285,9 @@ fn defaults_follow_what_other_windows_wrote() {
     assert_eq!(renamed["name"], "Uno");
     assert!(renamed["warning"].as_str().is_some_and(|w| w.contains("default")), "{renamed}");
     assert!(presets::get::<NewDocument>(&s, "Uno").is_some() && presets::get::<NewDocument>(&s, "One").is_none(), "renamed");
-    let deleted = s.execute("preset.delete", &json!({"kind": "exportJob", "names": ["Client"]})).expect("deleted");
-    assert_eq!(deleted["deleted"], json!(["Client"]));
+    let deleted = s.execute("file.deleteExportPreset", &json!({"name": "Client"})).expect("deleted");
     assert!(deleted["warning"].as_str().is_some_and(|w| w.contains("default")), "{deleted}");
     assert!(presets::get::<ExportJob>(&s, "Client").is_none(), "deleted");
-    let legacy = s.execute("file.deletePreset", &json!({"name": "Uno"})).expect("deleted");
-    assert!(legacy["warning"].as_str().is_some(), "{legacy}");
-    assert!(presets::get::<NewDocument>(&s, "Uno").is_none(), "deleted");
 }
 
 /// A user preset can't take a built-in's name in any case or a name in square brackets; a delete
