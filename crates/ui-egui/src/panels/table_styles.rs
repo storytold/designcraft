@@ -140,16 +140,24 @@ fn current(app: &mut DesignApp, kind: Kind) -> Option<(Current, Target)> {
     if !kind.is_cell() {
         return Some((Current::Style { name: table_style.to_owned(), from_table: false }, target));
     }
-    let owners = t.selected_owners(range);
-    let styles: Vec<&str> = owners.iter().filter_map(|&(r, c)| t.cell(r, c)).map(|c| c.style.as_str()).collect();
-    let first = *styles.first()?;
-    if styles.iter().any(|s| *s != first) {
+    // Each owner cell's style: its direct style, else the region style its table style gives it (a cell an IDML
+    // import left without a style name included), else [None]; and whether it comes from the table style.
+    let chains: Vec<designcraft_doc::CellChain> =
+        t.selected_owners(range).into_iter().map(|(r, c)| designcraft_doc::CellChain::of_cell(&st.doc.styles, t, r, c)).collect();
+    let styles: Vec<(&str, bool)> = chains
+        .iter()
+        .map(|ch| match (ch.direct.as_deref(), ch.region()) {
+            (Some(direct), _) => (direct, false),
+            (None, Some(region)) => (region, true),
+            (None, None) => (designcraft_doc::NO_CELL_STYLE, false),
+        })
+        .collect();
+    let (first, _) = *styles.first()?;
+    if styles.iter().any(|(s, _)| *s != first) {
         return Some((Current::Mixed, target));
     }
-    let regions = st.doc.styles.resolve_table_style(table_style);
-    let from_table = !first.is_empty() && owners.iter().all(|&(r, c)| regions.region_styles(t, r, c).last().map(String::as_str) == Some(first));
-    let name = if first.is_empty() { designcraft_doc::NO_CELL_STYLE } else { first };
-    Some((Current::Style { name: name.to_owned(), from_table }, target))
+    let from_table = styles.iter().all(|&(_, region)| region);
+    Some((Current::Style { name: first.to_owned(), from_table }, target))
 }
 
 /// What differs from the styles at the target, as `table.styleOverrides` reports it: the attribute names of the
@@ -772,5 +780,36 @@ mod tests {
         let mut h = harness(app);
         double_click(&mut h, designcraft_doc::NO_CELL_STYLE);
         assert_eq!(h.state_mut().ui.dialog.take().map(|d| d.id), Some("tableStyleOptions".to_owned()));
+    }
+
+    /// Cells that store no style name, as an IDML import leaves cells the file gives no cell style, show the region
+    /// style their table style gives them; a header and a body cell together are Mixed, which Break Link applies to.
+    #[test]
+    fn cells_without_a_style_name_show_their_region_style() {
+        use super::{Current, Kind, current};
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let frame = app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "text": ""})).unwrap();
+        app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+        let made = app.run("table.insert", json!({"rows": 3, "cols": 2, "headerRows": 1})).unwrap();
+        app.run("style.cell.create", json!({"name": "Heading", "vj": "center"})).unwrap();
+        app.run("style.cell.create", json!({"name": "Body", "fill": "[Black]"})).unwrap();
+        app.run("style.table.create", json!({"name": "Grid", "header": "Heading", "body": "Body"})).unwrap();
+        app.run("style.table.apply", json!({"name": "Grid", "table": made["table"]})).unwrap();
+        let (sid, tid) = (made["story"].as_u64().unwrap(), made["table"].as_u64().unwrap());
+        app.session
+            .edit(|d, _| {
+                let t = d.story_mut(designcraft_doc::StoryId(sid)).and_then(|st| st.find_table_mut(tid)).unwrap();
+                t.cells.iter_mut().for_each(|c| c.style.clear());
+                Ok(())
+            })
+            .unwrap();
+        let select = |app: &mut DesignApp, rows: [u64; 2]| {
+            app.run("table.select", json!({"story": sid, "table": tid, "rows": rows, "cols": [0, 0]})).unwrap();
+        };
+        select(&mut app, [0, 0]);
+        assert_eq!(current(&mut app, Kind::Cell).map(|(c, _)| c), Some(Current::Style { name: "Heading".into(), from_table: true }));
+        select(&mut app, [0, 1]);
+        assert_eq!(current(&mut app, Kind::Cell).map(|(c, _)| c), Some(Current::Mixed));
     }
 }

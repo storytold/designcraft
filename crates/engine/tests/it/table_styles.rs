@@ -463,6 +463,21 @@ fn deleting_a_cell_style_leaves_a_child_cell_edge_to_the_table_border() {
     );
 }
 
+/// A cell's own stroke colour that a delete without Preserve Formatting keeps still holds the edge
+/// against the table border, even when the edge ends up equal to a new cell's.
+#[test]
+fn a_kept_stroke_override_keeps_its_edge_after_a_delete_without_preserve_formatting() {
+    let (mut s, sid, table) = table_session();
+    s.execute("table.options", &json!({"table": table, "border": {"weight": 3, "color": "[Paper]"}})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Edge", "strokes": {"top": {"weight": 2, "color": "[Paper]"}}})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Edge", "table": table, "row": 0, "col": 0})).unwrap();
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "stroke": {"color": "[Black]", "edges": "top"}})).unwrap();
+    s.execute("style.cell.delete", &json!({"name": "Edge", "preserveFormatting": false})).unwrap();
+    let cell = s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(0, 0).unwrap().clone();
+    assert_eq!(cell.strokes[0].color, "[Black]", "the cell's own colour stays");
+    assert!(cell.border_overrides[0] && cell.stroke_defined[0], "and still holds the edge against the table border");
+}
+
 #[test]
 fn deleting_a_cell_style_keeps_a_child_cell_paragraph_style() {
     let (mut s, sid, table) = child_cell_and_replacement();

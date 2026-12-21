@@ -250,6 +250,10 @@ pub(super) fn cell_style_create(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         let name = designcraft_doc::Styles::unique_name(|n| d.styles.cell.iter().any(|c| c.name == n), &base);
         crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (crate::cmd::style::shortcut::StyleKind::Cell, &name))?;
+        // The final name can be the base the call names, or the missing base of a style that the new one is based on.
+        let mut chain: Vec<(String, Option<String>)> = d.styles.cell.iter().map(|c| (c.name.clone(), c.based_on.clone())).collect();
+        chain.push((name.clone(), cs.based_on.clone()));
+        check_no_loop(ID, &name, &chain)?;
         cs.name = name.clone();
         cs.shortcut = shortcut;
         d.styles_mut().cell.push(cs);
@@ -891,6 +895,10 @@ pub(super) fn table_style_create(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         let name = designcraft_doc::Styles::unique_name(|n| d.styles.table.iter().any(|c| c.name == n), &base);
         crate::cmd::style::shortcut::check_free(ID, &d.styles, &shortcut, (crate::cmd::style::shortcut::StyleKind::Table, &name))?;
+        // As for a cell style: the new style can't close a based-on loop.
+        let mut chain: Vec<(String, Option<String>)> = d.styles.table.iter().map(|t| (t.name.clone(), t.based_on.clone())).collect();
+        chain.push((name.clone(), ts.based_on.clone()));
+        check_no_loop(ID, &name, &chain)?;
         ts.name = name.clone();
         ts.shortcut = shortcut;
         d.styles_mut().table.push(ts);
@@ -1656,6 +1664,22 @@ mod style_tests {
             assert!(s.execute(id, &bad).is_err(), "{bad}");
         }
         assert!(s.execute("style.cell.edit", &json!({"name": "B", "basedOn": "[None]"})).is_ok());
+    }
+
+    #[test]
+    fn a_new_style_cannot_close_a_based_on_loop() {
+        let (mut s, _) = with_table();
+        for kind in ["cell", "table"] {
+            let create = format!("style.{kind}.create");
+            // The trimmed name is the base it names.
+            assert!(s.execute(&create, &json!({"name": " Self ", "basedOn": "Self"})).is_err(), "{kind}: based on itself");
+            // `X` names a missing base `Y`; a new `Y` based on `X` would close the loop.
+            s.execute(&create, &json!({"name": "X", "basedOn": "Y"})).unwrap();
+            assert!(s.execute(&create, &json!({"name": "Y", "basedOn": "X"})).is_err(), "{kind}: loop through another style");
+            let list = s.execute("style.list", &json!({})).unwrap();
+            let names = list[kind].as_array().unwrap();
+            assert!(!names.iter().any(|n| n == "Self" || n == "Y"), "{kind}: nothing was created: {names:?}");
+        }
     }
 
     #[test]
