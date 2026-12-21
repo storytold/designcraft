@@ -4691,3 +4691,14 @@ fn quick_apply_lists_recent_picks_first_and_only_the_kinds_it_is_told() {
     assert_eq!(app.ui.ui_scale, scale, "nothing else applied");
     assert_eq!(shown_types(&app.ui).len(), QuickType::ALL.len() - 1);
 }
+
+/// A click on a Mac menu row whose command can't run does nothing but say so in the status bar.
+#[test]
+fn native_click_on_a_command_that_cannot_run_says_so() {
+    let ctx = crate::test_window::context();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert!(!menu_enabled(&app, "object.group"), "nothing selected");
+    app.ui.status.clear();
+    native_frame(&mut app, &ctx, vec![], Some("object.group"));
+    assert_eq!(app.ui.status, "Group isn't available right now.");
+}

@@ -72,7 +72,7 @@ fn after_about(bar: &mut MenuBar) {
 /// after the document changed. With every item enabled the key reaches egui, where DesignCraft's keymap checks the
 /// real state, and a click is checked by [`super::activate_native`]. A craft-libs repin that sets
 /// `MacOptions::update_while_open` brings the greying back, with the state applied while a menu is open. The gate's
-/// greying (dialogs, shortcut recording, text editing) is set separately by [`MacMenu::sync`].
+/// greying (dialogs, shortcut recording) is set separately by [`MacMenu::sync`].
 pub(super) fn native_item_state(app: &DesignApp, command: &CommandRef) -> ItemState {
     super::item_state(app, command).enabled(true)
 }

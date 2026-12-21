@@ -334,6 +334,11 @@ fn menu_commands() -> &'static [(String, String)] {
     })
 }
 
+/// The English label of the first menu row of command `id`; none for a command no row runs.
+pub(super) fn menu_label(id: &str) -> Option<&'static str> {
+    menu_commands().iter().find(|(c, _)| c == id).map(|(_, label)| label.as_str())
+}
+
 /// The menu rows' commands that the framework's editing set (`EditCommands`) defines: Undo, Redo, Cut, Copy, Paste and
 /// the like. The board resolves those itself, so a row of one is greyed only by the state the app gives the board for it
 /// (`CommandInput::states`); a focused text field answers for its own.
