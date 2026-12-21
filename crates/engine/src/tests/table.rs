@@ -2468,6 +2468,40 @@ fn a_new_table_takes_the_paragraph_indents_into_account() {
 }
 
 #[test]
+fn a_table_inserted_past_a_caption_fits_the_indents_of_the_paragraph_it_goes_into() {
+    for position in ["before", "after"] {
+        let (mut s, sid, _) = session_with_frame();
+        let first = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+        s.execute("table.options", &json!({"story": sid, "table": first, "caption": {"paragraphs": 1, "position": position}})).unwrap();
+        let at = story(&s).para_ranges()[story(&s).caption_paras(first)[0]].start;
+        s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+        s.execute("text.insert", &json!({"text": "Cap"})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"leftIndent": 100}})).unwrap();
+        // The caret at the anchor paragraph's captioned edge: the new table goes past the caption.
+        let st = story(&s);
+        let anchor = st.para_ranges()[st.paras.iter().position(|p| p.table == Some(first)).unwrap()].clone();
+        let edge = if position == "before" { anchor.start } else { anchor.end };
+        s.execute("text.select", &json!({"story": sid, "anchor": edge})).unwrap();
+
+        let made = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        let d = &s.doc().unwrap().doc;
+        let st = d.story(doc::StoryId(sid)).unwrap();
+        let indents = |id: u64| {
+            let pf = st.paras.iter().find(|p| p.table == Some(id)).unwrap();
+            let (pp, _) = d.styles.resolve_para(pf);
+            pp.left_indent + pp.right_indent
+        };
+        assert!(indents(made) > indents(first), "{position}: the new table's paragraph takes the caption paragraph's indent");
+        // The first table spans its paragraph's text column.
+        let column = st.tables[&first].width() + indents(first);
+        let width = st.tables[&made].width();
+        assert!(width + indents(made) <= column + 1e-6, "{position}: the {width} pt table fits its paragraph's {column} pt column less its indents");
+        check(&s);
+    }
+}
+
+#[test]
 fn a_drawn_table_fits_its_new_frame() {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 1})).unwrap();
