@@ -83,6 +83,8 @@ fn bad_object_criteria_and_changes_are_refused_without_a_change() {
         (json!({"change": {"opacity": "half"}}), "opacity"),
         // The wrap has four offsets, so a fifth is no field.
         (json!({"attrs": {"wrap.offsets.4": 12}, "change": {"opacity": 0.5}}), "wrap.offsets.4"),
+        (json!({"attrs": {"effects.directionalFeather.widths.4": 2}, "change": {"opacity": 0.5}}), "widths.4"),
+        (json!({"selected": "true", "change": {"opacity": 0.5}}), "selected"),
     ] {
         let e = s.execute("find.changeObjects", &p).unwrap_err().to_string();
         assert!(e.contains(named), "{p}: {e}");

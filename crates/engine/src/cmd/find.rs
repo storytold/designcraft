@@ -18,8 +18,9 @@ pub fn specs() -> Vec<CommandSpec> {
         "{fill?, stroke?: swatch, strokeWeight?, opacity? (0–1), kind?: text|graphic|shape|line|group, layer?, label?, objectStyle?: object style name, attrs?: {path: value} (dotted paths into the object's saved fields under fill, stroke, corners, opacity, blend, effects, wrap or nonprinting, such as stroke.type.kind, stroke.tint, corners.corners.0.shape, wrap.mode, effects.dropShadow.distance; short forms stroke.kind, corners.shape and corners.size; a path holds when the object already has that value; an unknown root or path, or a value its field can't take, is an error), effectsOn?: {dropShadow|innerShadow|outerGlow|innerGlow|bevel|satin|basicFeather|directionalFeather|gradientFeather: bool} (on or off; an absent or null effect is ignored; basicFeather is on while effects.feather is above 0), select?: bool (default true)} → {ids} — Find/Change › Object, through the document (spreads, then parent spreads, nested objects included)",
         has_doc, |s, p| {
             s.reset_find_scope();
+            let select = objects::bool_param(p, "select", "find.objects")?.unwrap_or(true);
             let ids = objects::Criteria::parse(&s.doc()?.doc, p, "find.objects")?.find(&s.doc()?.doc);
-            if p.get("select").and_then(Value::as_bool).unwrap_or(true) && !ids.is_empty() {
+            if select && !ids.is_empty() {
                 let st = s.doc_mut()?;
                 st.selection = designcraft_doc::Selection::items(ids.clone());
                 st.bump_revision();
@@ -40,7 +41,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let d = &st.doc;
                 let crit = objects::Criteria::parse(d, p, ID)?;
                 let change = objects::Change::parse(d, p.get("change").unwrap_or(&Value::Null), ID)?;
-                let selected = bool_or(p, "selected", false);
+                let selected = objects::bool_param(p, "selected", ID).map(|v| v.unwrap_or(false))?;
                 let mut changed = Vec::new();
                 for sp in d.spreads.iter().chain(d.parents.iter()) {
                     for top in &sp.items {
@@ -851,7 +852,9 @@ fn change_request(d: &Document, p: &Value) -> Result<Option<Value>> {
 /// Refuses a Change All in `d` that [`change`] would refuse partway, before `d` is edited: one
 /// whose replacements pass the Change All limit, or whose formatted clipboard copy would nest
 /// tables too deep in a target it goes into. Run for every document of an All Documents Change
-/// before the first one changes, with the same accounting as [`change`].
+/// before the first one changes, with the same accounting as [`change`]. A target that an earlier
+/// edit removes (a footnote or anchored table replaced with its marker) is still counted, so near
+/// the limit this may refuse what [`change`] alone would make.
 fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<()> {
     let rewritten = glyph::params(d, p, true)?;
     let p = rewritten.as_ref().unwrap_or(p);
@@ -868,6 +871,7 @@ fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<(
         let budget = MAX_CHANGE_BYTES.saturating_sub(built);
         let edits = re.replacements(d, sid, cell, &r, text, &rep, clip.text(), grep, first_only, budget)?;
         let clips = edits.iter().map(|(_, e)| e.clip_at.len()).sum::<usize>();
+        let matched = !edits.is_empty();
         if let Some(slice) = deep
             && clips > 0
         {
@@ -880,6 +884,10 @@ fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<(
             let clip_bytes = clips.saturating_mul(clip_len);
             let room = budget.checked_sub(clip_bytes).ok_or_else(|| over_budget("the replacements", budget))?;
             built = built.saturating_add(check_normalized_budget(&story.text, &shifted, room)?).saturating_add(clip_bytes);
+        }
+        // As in `change`: `first` stops at the first target with a match.
+        if first_only && matched {
+            break;
         }
     }
     Ok(())

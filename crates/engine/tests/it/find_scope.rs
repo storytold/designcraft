@@ -126,8 +126,12 @@ fn all_documents_change_all_refuses_before_changing_any_document() {
 fn all_documents_change_all_over_the_limit_in_one_document_changes_none() {
     let mut s = Session::new();
     let a = open_with(&mut s, "x");
-    let many = vec!["x"; 80].join(" ");
+    // Three stories each under the limit, over it together.
+    let many = vec!["x"; 30].join(" ");
     open_with(&mut s, &many);
+    for x in [320.0, 420.0] {
+        s.execute("frame.create", &json!({"rect": [x, 36.0, x + 90.0, 300.0], "content": "text", "text": many})).unwrap();
+    }
     s.execute("file.activate", &json!({"index": 0})).unwrap();
     let before = undo_steps(&s);
     let big = "y".repeat(1 << 20);
@@ -135,4 +139,18 @@ fn all_documents_change_all_over_the_limit_in_one_document_changes_none() {
     assert!(e.contains("bytes"), "{e}");
     assert_eq!(story_text(&s, 0, a), "x", "the first document is unchanged");
     assert_eq!(undo_steps(&s), before, "no document gets an undo step");
+}
+
+/// All Documents Change with `first` changes the first match and is not refused for the later
+/// matches it doesn't change.
+#[test]
+fn all_documents_first_change_counts_only_the_first_match() {
+    let mut s = Session::new();
+    let a = open_with(&mut s, "x");
+    let b = s.execute("frame.create", &json!({"rect": [320, 36, 500, 300], "content": "text", "text": "x"})).unwrap()["story"].as_u64().unwrap();
+    // Each match alone fits the limit; both together would not.
+    let big = "y".repeat(40 << 20);
+    let r = s.execute("find.change", &json!({"find": "x", "change": big, "first": true, "scope": "allDocuments"})).unwrap();
+    assert_eq!(r["count"], 1);
+    assert!(story_text(&s, 0, a) == "x" || story_text(&s, 0, b) == "x", "one match is left");
 }

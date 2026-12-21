@@ -480,6 +480,15 @@ fn number_param(p: &Value, key: &str, cmd: &str) -> Result<Option<f64>> {
     }
 }
 
+/// The flag `p[key]`, absent or null as `None`; any other value is refused (a dropped `selected`
+/// would widen Change to every matching object).
+pub(super) fn bool_param(p: &Value, key: &str, cmd: &str) -> Result<Option<bool>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_bool().map(Some).ok_or_else(|| bad(cmd, format!("`{key}` is true or false, not {v}"))),
+    }
+}
+
 /// The kinds [`Criteria::kind_of`] tells apart.
 const KINDS: [&str; 5] = ["text", "graphic", "shape", "line", "group"];
 
