@@ -736,9 +736,11 @@ fn find_scope_zero_width_story_explicit_and_document_endpoints_terminate() {
     for scope in ["story", "explicit", "document"] {
         let (mut s, sid) = scope_session("é🙂");
         scope_select(&mut s, sid, 0, 0);
-        let mut p = json!({"find": "(?:)", "grep": true, "scope": scope});
+        let mut p = json!({"find": "(?:)", "grep": true});
         if scope == "explicit" {
             p["story"] = json!(sid.0);
+        } else {
+            p["scope"] = json!(scope);
         }
         for pos in [0, 2, 6] {
             scope_hit(&mut s, &p, sid, pos, pos);
