@@ -2431,6 +2431,84 @@ fn export_images_dialog_supports_selection_custom_area_and_custom_dimensions() {
     assert!(has_image_export_selection(&app2), "anchored selection enables Export Images › Selection");
 }
 
+/// Switching documents during Draw Area and pressing Esc keeps only format/image settings; the
+/// previous document's spread, scope, and area coordinates are not restored into the new document.
+#[test]
+fn draw_area_esc_after_document_switch_drops_doc_local_fields() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 200, "height": 100})).unwrap();
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("format".into(), json!("png"));
+    d.fields.insert("width".into(), json!("240"));
+    d.fields.insert("scope".into(), json!("area"));
+    d.fields.insert("spread".into(), json!(1));
+    d.fields.insert("areaX".into(), json!("12 pt"));
+    d.fields.insert("areaY".into(), json!("14 pt"));
+    d.fields.insert("areaW".into(), json!("80 pt"));
+    d.fields.insert("areaH".into(), json!("60 pt"));
+    let snapshot = d.clone();
+    begin_export_area_from_dialog(&mut app, &snapshot);
+    app.ui.dialog = None;
+
+    app.session.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 200, "height": 100})).unwrap();
+    let view = app.view_info();
+    app.session.tool_key(designcraft_tools::ToolKey::Escape, designcraft_tools::Mods::default(), view).unwrap();
+    app.after_engine();
+
+    let restored = app.ui.dialog.as_ref().expect("Esc reopens Export Images");
+    assert_eq!((restored.s("format").as_str(), restored.s("width").as_str()), ("png", "240"));
+    assert_eq!(restored.s("scope"), "pages", "doc-local area scope must not transfer to new document");
+    assert_eq!(restored.fields.get("spread"), Some(&json!(0)), "spread resets to active document's default spread");
+    for key in ["areaX", "areaY", "areaW", "areaH"] {
+        assert_eq!(restored.s(key), "", "{key} must not transfer to new document");
+    }
+}
+
+/// Native Selection export cancels instead of replacing an unapproved file when selection changes
+/// between the Save panel answer and the Replace Files confirmation.
+#[test]
+fn native_selection_export_cancels_when_targets_change_before_replace_confirm() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 100, "height": 60})).unwrap();
+    let f0 = app.session.execute("frame.create", &json!({"spread": 0, "rect": [10, 10, 50, 40]})).unwrap()["id"].clone();
+    let f1 = app.session.execute("frame.create", &json!({"spread": 1, "rect": [10, 10, 50, 40]})).unwrap()["id"].clone();
+    let f2 = app.session.execute("frame.create", &json!({"spread": 2, "rect": [10, 10, 50, 40]})).unwrap()["id"].clone();
+    for id in [&f0, &f1, &f2] {
+        app.session.execute("object.fill", &json!({"ids": [id], "swatch": "[Black]"})).unwrap();
+    }
+    app.session.execute("selection.set", &json!({"ids": [f0, f1]})).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("sel.png");
+    let out_1 = dir.path().join("sel-1.png");
+    let out_3 = dir.path().join("sel-3.png");
+    std::fs::write(&out_1, b"sentinel-1").unwrap();
+    std::fs::write(&out_3, b"sentinel-3").unwrap();
+
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(out.to_string_lossy().into_owned())));
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("format".into(), json!("png"));
+    d.fields.insert("scope".into(), json!("selection"));
+    d.fields.insert("ppi".into(), json!("72"));
+    confirm(&mut app).unwrap();
+
+    // First tick answers the Save panel and queues the Replace prompt for sel-1.png.
+    app.show_file_dialogs(None::<&crate::app::file_dialogs::testing::NoWindow>);
+    app.handle_file_dialog_answers();
+    assert!(app.file_dialogs_pending(), "Replace confirmation should be queued");
+
+    // Change selection to spreads 0 and 2 before approving the Replace prompt.
+    app.session.execute("selection.set", &json!({"ids": [f0, f2]})).unwrap();
+    app.show_file_dialogs(None::<&crate::app::file_dialogs::testing::NoWindow>);
+    app.handle_file_dialog_answers();
+
+    assert_eq!(std::fs::read(&out_3).unwrap(), b"sentinel-3", "unapproved destination must remain untouched");
+    assert_eq!(std::fs::read(&out_1).unwrap(), b"sentinel-1", "cancelled export must not write partial files");
+    assert!(app.ui.status.contains("changed"), "expected cancellation status, got: {:?}", app.ui.status);
+}
+
 fn make_checker_png_b64(side: u32) -> String {
     let mut pixels = Vec::with_capacity((side * side * 4) as usize);
     for y in 0..side {

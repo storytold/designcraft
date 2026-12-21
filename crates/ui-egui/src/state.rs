@@ -383,6 +383,14 @@ impl FlattenerHighlight {
     }
 }
 
+/// Export Images dialog fields preserved while the user drags a custom area on the canvas,
+/// tagged with the originating document `(uid, identity_epoch)`.
+#[derive(Clone, Debug)]
+pub struct ImageExportDraft {
+    pub doc: Option<(u64, u64)>,
+    pub fields: serde_json::Map<String, serde_json::Value>,
+}
+
 /// Persisted UI state.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -657,7 +665,7 @@ pub struct UiState {
     pub dialog: Option<dialogs::Dialog>,
     /// Export Images dialog fields preserved while the user drags a custom area on the canvas.
     #[serde(skip)]
-    pub image_export_draft: Option<serde_json::Map<String, serde_json::Value>>,
+    pub image_export_draft: Option<ImageExportDraft>,
     #[serde(skip)]
     pub palette: Option<String>,
     #[serde(skip)]

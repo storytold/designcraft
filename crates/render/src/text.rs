@@ -250,9 +250,20 @@ fn build(cs: &ComposedStory, ft: &FrameText) -> FrameGlyphs {
 }
 
 /// Spread-space ink bounds of a composed text frame: glyph outlines, underlines, strikethroughs,
-/// paragraph decorations, tables, and footnotes. Anchored objects are measured separately by
-/// `item_visual_bounds` so their strokes and effects are included.
-pub(crate) fn frame_ink_bounds(cs: &ComposedStory, ft: &FrameText, xf: Affine, printing_only: bool) -> Option<Rect> {
+/// paragraph decorations, tables, footnotes, and anchored objects (including their strokes and
+/// effects) at every recursive text level.
+pub(crate) fn frame_ink_bounds(
+    doc: &designcraft_doc::Document,
+    cache: &crate::Cache,
+    cs: &ComposedStory,
+    ft: &FrameText,
+    xf: Affine,
+    opts: &crate::RenderOptions,
+    depth: usize,
+) -> Option<Rect> {
+    if depth >= 64 {
+        return None;
+    }
     let db = FontDb::global();
     let mut acc: Option<Rect> = None;
     for l in &ft.lines {
@@ -261,7 +272,7 @@ pub(crate) fn frame_ink_bounds(cs: &ComposedStory, ft: &FrameText, xf: Affine, p
         }
     }
     for d in &ft.decos {
-        if d.nonprinting && printing_only {
+        if d.nonprinting && opts.printing_only {
             continue;
         }
         let b = match &d.path {
@@ -274,12 +285,19 @@ pub(crate) fn frame_ink_bounds(cs: &ComposedStory, ft: &FrameText, xf: Affine, p
         };
         acc = union(acc, b);
     }
+    for o in &ft.objects {
+        if let Some(ob) =
+            crate::draw::item_visual_bounds(doc, cache, &o.object.item, xf * Affine::translate(o.origin.to_vec2()), ShownOn::Own, opts, depth + 1)
+        {
+            acc = union(acc, ob);
+        }
+    }
     for t in &ft.tables {
         let sw = t.strokes.iter().map(|s| s.stroke.weight * 0.5).fold(0.0_f64, f64::max);
         acc = union(acc, xf.transform_rect_bbox(t.rect.inflate(sw, sw)));
         for c in &t.cells {
             if let Some(cft) = c.text.frames.first()
-                && let Some(cb) = frame_ink_bounds(&c.text, cft, xf * Affine::translate(c.origin.to_vec2()), printing_only)
+                && let Some(cb) = frame_ink_bounds(doc, cache, &c.text, cft, xf * Affine::translate(c.origin.to_vec2()), opts, depth + 1)
             {
                 acc = union(acc, cb);
             }
@@ -287,7 +305,7 @@ pub(crate) fn frame_ink_bounds(cs: &ComposedStory, ft: &FrameText, xf: Affine, p
     }
     for n in &ft.notes {
         if let Some(nft) = n.text.frames.first()
-            && let Some(nb) = frame_ink_bounds(&n.text, nft, xf * Affine::translate(n.origin.to_vec2()), printing_only)
+            && let Some(nb) = frame_ink_bounds(doc, cache, &n.text, nft, xf * Affine::translate(n.origin.to_vec2()), opts, depth + 1)
         {
             acc = union(acc, nb);
         }

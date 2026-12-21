@@ -337,7 +337,7 @@ fn image_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     };
     let has_selection = super::has_image_export_selection(app);
     let mut scope = match d.s("scope").as_str() {
-        "selection" if has_selection => "selection".to_owned(),
+        "selection" => "selection".to_owned(),
         "area" => "area".to_owned(),
         _ => "pages".to_owned(),
     };
@@ -357,7 +357,11 @@ fn image_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
                         Radio::new("pages".to_owned()).label(tr("Pages")).id_salt("image_export_scope_pages").show(ui);
                         text_chars(ui, d, "pages", &tr("Page Range:"), scope == "pages", 12);
                     });
-                    Radio::new("selection".to_owned()).label(tr("Selection")).id_salt("image_export_scope_selection").enabled(has_selection).show(ui);
+                    Radio::new("selection".to_owned())
+                        .label(tr("Selection"))
+                        .id_salt("image_export_scope_selection")
+                        .enabled(has_selection || scope == "selection")
+                        .show(ui);
                     Row::new().id_salt("image_export_scope_area_row").show(ui, |ui, _| {
                         Radio::new("area".to_owned()).label(tr("Custom Area")).id_salt("image_export_scope_area").show(ui);
                         draw_area |= Button::new(tr("Draw Area\u{2026}")).id_salt("image_export_draw_area").show(ui).clicked();
@@ -1480,6 +1484,24 @@ mod tests {
         kit::click(&mut h, BUTTON, "Draw Area\u{2026}", 0);
         assert!(h.state().ui.dialog.is_none(), "dialog closes to let the user drag on the page");
         assert_eq!(h.state().session.tool_id(), "exportArea");
-        assert_eq!(h.state().ui.image_export_draft.as_ref().and_then(|m| m.get("format")), Some(&json!("png")));
+        assert_eq!(h.state().ui.image_export_draft.as_ref().and_then(|d| d.fields.get("format")), Some(&json!("png")));
+    }
+
+    /// Clearing the selection while Export Images is open with Selection scope does not silently
+    /// rewrite the scope to Pages; confirming hits the empty-selection refusal instead.
+    #[test]
+    fn image_export_keeps_selection_scope_when_selection_clears() {
+        let mut app = kit::app(1, false);
+        let id = app.session.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap()["id"].clone();
+        app.session.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        crate::dialogs::open_image_export(&mut app);
+        app.ui.dialog.as_mut().unwrap().fields.insert("scope".into(), json!("selection"));
+        app.session.execute("selection.set", &json!({"ids": []})).unwrap();
+
+        let mut h = kit::harness_sized(app, egui::vec2(1000.0, 1200.0));
+        let _ = h.get_by_role_and_label(Role::Dialog, "Export Images");
+        assert_eq!(kit::draft(&h).s("scope"), "selection", "scope must remain selection when selection clears");
+        let err = crate::dialogs::confirm(h.state_mut()).unwrap_err();
+        assert!(err.contains("nothing is selected"), "expected empty-selection refusal, got: {err}");
     }
 }

@@ -34,8 +34,9 @@ struct Target {
     rect: Rect,
     /// Validated output pixel dimensions `(width, height)`.
     pixels: (u32, u32),
-    /// Print resolution `(x, y)` in ppi matching `pixels` over `rect`.
-    dpi: (f64, f64),
+    /// Print resolution `(x, y)` in ppi matching `pixels` over `rect`, or `None` when omitted
+    /// (for example, outside JPEG's representable density range).
+    dpi: Option<(f64, f64)>,
     /// When `Some`, draw only these items (and their descendants).
     only: Option<Vec<ItemId>>,
     /// When `Some`, draw only this anchored object.
@@ -120,6 +121,26 @@ fn target_pixels(r: Rect, ppi: f64, width: Option<u32>, height: Option<u32>) -> 
 /// `width` nor `height` was requested, preserves the exact requested `ppi`.
 fn target_dpi(r: Rect, pixels: (u32, u32), ppi: f64, width: Option<u32>, height: Option<u32>) -> (f64, f64) {
     if width.is_some() || height.is_some() { (f64::from(pixels.0) * 72.0 / r.width(), f64::from(pixels.1) * 72.0 / r.height()) } else { (ppi, ppi) }
+}
+
+/// Validates `dpi` against JPEG's representable density range (JFIF 1–65535 ppi for RGB/Gray,
+/// EXIF 1–100000 ppi for CMYK), omitting and warning instead of silently clamping or dropping it.
+fn checked_dpi(subject: &str, dpi: (f64, f64), kind: Kind, color: ImageColor, warnings: &mut Vec<String>) -> Option<(f64, f64)> {
+    let (x, y) = dpi;
+    if kind == Kind::Jpeg {
+        let (max_dpi, valid) = if color == ImageColor::Cmyk {
+            (100_000.0, x.is_finite() && y.is_finite() && (1.0..=100_000.0).contains(&x) && (1.0..=100_000.0).contains(&y))
+        } else {
+            (65_535.0, x.is_finite() && y.is_finite() && x >= 1.0 && y >= 1.0 && x.round() <= 65_535.0 && y.round() <= 65_535.0)
+        };
+        if !valid {
+            warnings.push(format!(
+                "{subject}: print resolution ({x:.1}\u{00d7}{y:.1} ppi) is outside JPEG's representable range (1\u{2013}{max_dpi:.0} ppi) and was omitted."
+            ));
+            return None;
+        }
+    }
+    Some(dpi)
 }
 
 /// Human-readable size refusal naming whichever sizing control (`width`/`height` or `ppi`) drove
@@ -315,7 +336,7 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
             let label = target_label(sr, &pages, "selection");
             let subject = format!("selection on {label}");
             let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
-            let dpi = target_dpi(rect, pixels, ppi, width, height);
+            let dpi = checked_dpi(&subject, target_dpi(rect, pixels, ppi, width, height), kind, color, &mut plan_warnings);
             vec![Target { spread: sr, rect, pixels, dpi, only: None, only_anchored: Some(anchored), paper: false, pages, label }]
         } else {
             let mut by_spread: Vec<(SpreadRef, Vec<ItemId>)> = Vec::new();
@@ -343,7 +364,7 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
                 };
                 let subject = format!("selection on {label}");
                 let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
-                let dpi = target_dpi(rect, pixels, ppi, width, height);
+                let dpi = checked_dpi(&subject, target_dpi(rect, pixels, ppi, width, height), kind, color, &mut plan_warnings);
                 out.push(Target { spread: sr, rect, pixels, dpi, only: Some(spread_ids), only_anchored: None, paper: false, pages, label });
             }
             if out.is_empty() {
@@ -376,7 +397,7 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
         };
         let label = target_label(sr, &pages, "area");
         let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, size_error("area", ppi, width, height)))?;
-        let dpi = target_dpi(rect, pixels, ppi, width, height);
+        let dpi = checked_dpi("area", target_dpi(rect, pixels, ppi, width, height), kind, color, &mut plan_warnings);
         vec![Target { spread: sr, rect, pixels, dpi, only: None, only_anchored: None, paper: !transparent, pages, label }]
     } else {
         let pages = pages_param(id, p, count)?.unwrap_or_else(|| (0..count).collect());
@@ -403,7 +424,7 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
                 let subject = format!("page {label}");
                 let (sr, rect) = Renderer::spread_export_rect(&st.doc, si, bleed).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
                 let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
-                let dpi = target_dpi(rect, pixels, ppi, width, height);
+                let dpi = checked_dpi(&subject, target_dpi(rect, pixels, ppi, width, height), kind, color, &mut plan_warnings);
                 out.push(Target { spread: sr, rect, pixels, dpi, only: None, only_anchored: None, paper: !transparent, pages: shown, label });
             }
             out
@@ -415,7 +436,7 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
                 let subject = format!("page {label}");
                 let (sr, rect) = Renderer::page_export_rect(&st.doc, abs, bleed).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
                 let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
-                let dpi = target_dpi(rect, pixels, ppi, width, height);
+                let dpi = checked_dpi(&subject, target_dpi(rect, pixels, ppi, width, height), kind, color, &mut plan_warnings);
                 out.push(Target { spread: sr, rect, pixels, dpi, only: None, only_anchored: None, paper: !transparent, pages: shown, label });
             }
             out
@@ -469,8 +490,8 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
                     .render_spread_rect_size(&st.doc, &s.cache, t.spread, t.rect, t.pixels, &opts)
                     .ok_or_else(|| bad(id, format!("page {label} is too large to render at {}\u{00d7}{} pixels", t.pixels.0, t.pixels.1)))?;
                 let bytes = match kind {
-                    Kind::Png => img.to_png_with_dpi(color, Some(t.dpi)),
-                    Kind::Jpeg => img.to_jpeg_with_dpi(quality, color, Some(t.dpi)),
+                    Kind::Png => img.to_png_with_dpi(color, t.dpi),
+                    Kind::Jpeg => img.to_jpeg_with_dpi(quality, color, t.dpi),
                 }
                 .map_err(|e| bad(id, format!("page {label}: {e}")))?;
                 (img.width, img.height, bytes)
@@ -1089,5 +1110,95 @@ mod tests {
         assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(20), Some(16)));
         let img = designcraft_images::decode_rgba(&base64_decode(r["images"][0]["base64"].as_str().unwrap())).unwrap();
         assert!(img.get_pixel(10, 8).0[3] == 255 && img.get_pixel(10, 8).0[0] < 40, "anchored object renders");
+    }
+
+    /// Selecting an object anchored inside another anchored text frame resolves its composed
+    /// ancestors and exports it instead of failing as nothing printable.
+    #[test]
+    fn nested_anchored_object_selection_exports() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 200, "height": 150})).unwrap();
+        let host = s.execute("frame.create", &json!({"rect": [10, 10, 180, 120], "content": "text", "text": "Host "})).unwrap();
+        let host_sid = host["story"].clone();
+        let outer = s.execute("frame.create", &json!({"rect": [0, 0, 80, 40], "content": "text", "text": "Out"})).unwrap();
+        let outer_id = outer["id"].clone();
+        let outer_sid = outer["story"].clone();
+        let inner = s.execute("frame.create", &json!({"rect": [0, 0, 22, 18]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [inner], "swatch": "[Black]"})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [outer_id], "story": host_sid, "pos": 5, "position": "inline"})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [inner], "story": outer_sid, "pos": 0, "position": "inline"})).unwrap();
+        s.execute("anchored.select", &json!({"story": outer_sid, "index": 0})).unwrap();
+
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72, "transparent": true})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(22), Some(18)));
+        let img = designcraft_images::decode_rgba(&base64_decode(r["images"][0]["base64"].as_str().unwrap())).unwrap();
+        assert!(img.get_pixel(11, 9).0[3] == 255 && img.get_pixel(11, 9).0[0] < 40, "nested anchored object renders");
+    }
+
+    /// A custom-positioned anchored object inside a table cell that extends past the host frame
+    /// is included in selection-export bounds rather than cropped.
+    #[test]
+    fn table_cell_anchored_object_is_included_in_selection_bounds() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 300, "height": 200})).unwrap();
+        let tf = s.execute("frame.create", &json!({"rect": [10, 10, 90, 90], "content": "text", "text": ""})).unwrap();
+        let frame_id = tf["id"].clone();
+        let host_sid = designcraft_doc::StoryId(tf["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": host_sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        let badge_id = s.execute("frame.create", &json!({"rect": [0, 0, 20, 20]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"ids": [badge_id], "swatch": "[Black]"})).unwrap();
+        let badge_item = s.doc().unwrap().doc.item(designcraft_doc::ItemId(badge_id)).unwrap().clone();
+        s.execute("edit.clear", &json!({"ids": [badge_id]})).unwrap();
+        s.edit(move |doc, _| {
+            let story = doc.story_mut(host_sid).unwrap();
+            let table_id = *story.tables.keys().next().unwrap();
+            let table = std::sync::Arc::make_mut(story.tables.get_mut(&table_id).unwrap());
+            let cell_story = &mut table.cells[0].text;
+            cell_story.insert(0, &designcraft_doc::OBJECT_MARK.to_string());
+            let obj = designcraft_doc::AnchoredObject::new(
+                badge_item,
+                designcraft_doc::AnchorPosition::Custom {
+                    x_relative: Default::default(),
+                    y_relative: Default::default(),
+                    x_offset: 140.0,
+                    y_offset: 0.0,
+                    object_point: 0,
+                    ref_point: 0,
+                    keep_within_column: false,
+                    spine_relative: false,
+                },
+            );
+            cell_story.insert_object(0, obj);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("selection.set", &json!({"ids": [frame_id]})).unwrap();
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72, "transparent": true})).unwrap();
+        let width = r["images"][0]["width"].as_u64().unwrap();
+        assert!(width > 120, "table cell anchored object extends exported bounds beyond host frame (80 pt): {width}");
+    }
+
+    /// JPEG exports whose computed DPI falls outside JFIF's 1–65535 ppi range keep their pixel
+    /// dimensions, omit the density field instead of clamping it, and emit a warning.
+    #[test]
+    fn jpeg_out_of_range_dpi_is_omitted_with_warning() {
+        let mut s = pages_with_a_box(1); // 100 x 50 pt
+
+        // Above JFIF max (1 pt exported at 1200 px -> 86400 ppi).
+        let hi = s.execute("file.exportJpeg", &json!({"area": [0, 0, 1, 1], "width": 1200})).unwrap();
+        let hi_jpg = base64_decode(hi["images"][0]["base64"].as_str().unwrap());
+        assert_eq!((hi["images"][0]["width"].as_u64(), hi["images"][0]["height"].as_u64()), (Some(1200), Some(1200)));
+        assert!(designcraft_images::raster_resolution(&hi_jpg).is_none(), "out-of-range high DPI must not be silently clamped to 65535");
+        let hi_warnings = hi["warnings"].as_array().unwrap();
+        assert!(hi_warnings.iter().any(|w| w.as_str().is_some_and(|m| m.contains("omitted"))), "expected DPI warning: {hi_warnings:?}");
+
+        // Below JFIF min (100 pt page exported at 1 px wide -> 0.72 ppi).
+        let lo = s.execute("file.exportJpeg", &json!({"width": 1})).unwrap();
+        let lo_jpg = base64_decode(lo["images"][0]["base64"].as_str().unwrap());
+        assert_eq!(lo["images"][0]["width"].as_u64(), Some(1));
+        assert!(designcraft_images::raster_resolution(&lo_jpg).is_none(), "out-of-range low DPI must be omitted");
+        let lo_warnings = lo["warnings"].as_array().unwrap();
+        assert!(lo_warnings.iter().any(|w| w.as_str().is_some_and(|m| m.contains("omitted"))), "expected DPI warning: {lo_warnings:?}");
     }
 }

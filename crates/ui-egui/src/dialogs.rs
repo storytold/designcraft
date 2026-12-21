@@ -2173,16 +2173,24 @@ pub fn open_image_export(app: &mut DesignApp) {
     open_image_export_with(app, json!({}));
 }
 
+/// Document-independent Export Images settings preserved when returning from Draw Area.
+const IMAGE_EXPORT_DRAFT_SETTINGS: &[&str] = &["format", "spreads", "ppi", "width", "height", "quality", "colorSpace", "bleed", "transparent"];
+
 /// Opens Export Images with pre-filled parameters (for example, after dragging a custom area on the
 /// canvas with the `exportArea` tool), preserving any format/image settings stashed when Draw Area
 /// was clicked inside the dialog.
 pub fn open_image_export_with(app: &mut DesignApp, params: Value) {
     let mut d = Dialog::new("exportImages", json!({}));
+    let active_doc = app.session.active().map(|st| (st.uid, st.identity_epoch));
     if let Some(stashed) = app.ui.image_export_draft.take() {
-        for key in ["format", "pages", "spreads", "ppi", "width", "height", "quality", "colorSpace", "bleed", "transparent"] {
-            if let Some(v) = stashed.get(key) {
-                d.fields.insert(key.into(), v.clone());
+        let same_doc = stashed.doc.is_some() && stashed.doc == active_doc;
+        for key in IMAGE_EXPORT_DRAFT_SETTINGS {
+            if let Some(v) = stashed.fields.get(*key) {
+                d.fields.insert((*key).into(), v.clone());
             }
+        }
+        if same_doc && let Some(v) = stashed.fields.get("pages") {
+            d.fields.insert("pages".into(), v.clone());
         }
     }
     let (hu, vu) = app.session.active().map_or((designcraft_geom::Unit::Points, designcraft_geom::Unit::Points), |st| {
@@ -2224,19 +2232,34 @@ pub fn open_image_export_with(app: &mut DesignApp, params: Value) {
 /// Restores the Export Images dialog stashed by Draw Area when the user presses Esc to cancel.
 pub fn reopen_image_export_from_draft(app: &mut DesignApp) {
     let Some(stashed) = app.ui.image_export_draft.take() else { return };
-    let mut d = Dialog::new("exportImages", Value::Object(stashed));
-    if let Some(st) = app.session.active() {
-        d.unit = st.doc.settings.horizontal_units;
-    }
+    let Some(st) = app.session.active() else { return };
+    let same_doc = stashed.doc == Some((st.uid, st.identity_epoch));
+    let unit = st.doc.settings.horizontal_units;
+    let mut d = if same_doc {
+        Dialog::new("exportImages", Value::Object(stashed.fields))
+    } else {
+        let mut d = Dialog::new("exportImages", json!({}));
+        for key in IMAGE_EXPORT_DRAFT_SETTINGS {
+            if let Some(v) = stashed.fields.get(*key) {
+                d.fields.insert((*key).into(), v.clone());
+            }
+        }
+        if let Some(sr) = default_image_export_spread(app) {
+            d.fields.insert("spread".into(), spread_ref_json(sr));
+        }
+        d
+    };
+    d.unit = unit;
     replace_dialog(app, d);
 }
 
 /// Stashes the current Export Images fields and switches to the `exportArea` tool so the user can
 /// drag a rectangle on the page and return directly to the dialog.
 pub(crate) fn begin_export_area_from_dialog(app: &mut DesignApp, d: &Dialog) {
-    let mut draft = d.fields.clone();
-    draft.remove("status");
-    app.ui.image_export_draft = Some(draft);
+    let mut fields = d.fields.clone();
+    fields.remove("status");
+    let doc = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    app.ui.image_export_draft = Some(crate::state::ImageExportDraft { doc, fields });
     app.select_tool("exportArea");
     app.status(crate::i18n::tr(&app.ui.language, EXPORT_AREA_HINT).to_string());
 }

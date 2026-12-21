@@ -127,7 +127,22 @@ pub(crate) fn image_labels(app: &DesignApp, p: &Value) -> Result<Vec<String>, St
 fn export_images_chosen(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let files = image_files(app, p);
     let p = p.clone();
-    app.ask_replace_files(Bound::Document, &files, move |app, _| write_image_files(app, &p))
+    #[cfg(not(target_arch = "wasm32"))]
+    let (is_selection, initial_files, approved_existing) =
+        (p.get("selection").and_then(Value::as_bool) == Some(true), files.clone(), crate::app::file_dialogs::existing_files(&files));
+    app.ask_replace_files(Bound::Document, &files, move |app, _| {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let current = image_files(app, &p);
+            let unapproved = crate::app::file_dialogs::existing_files(&current).into_iter().any(|f| !approved_existing.contains(&f));
+            if unapproved || (is_selection && current != initial_files) {
+                return Err(
+                    crate::i18n::tr(&app.ui.language, "Export cancelled: the files to write changed while waiting for confirmation.").to_string()
+                );
+            }
+        }
+        write_image_files(app, &p)
+    })
 }
 
 /// The files an Export Images of `p` (with its path) would write besides the path itself, which is the name the Save

@@ -465,7 +465,7 @@ impl DesignApp {
     ) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let existing: Vec<String> = files.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect();
+            let existing = existing_files(files);
             let Some(first) = existing.first() else { return then(self, String::new()) };
             let lang = &self.ui.language;
             let (title, description) = match existing.as_slice() {
@@ -556,6 +556,12 @@ pub(crate) fn with_path(p: &Value, key: &str, path: String) -> Value {
     let mut q = if p.is_object() { p.clone() } else { json!({}) };
     q[key] = json!(path);
     q
+}
+
+/// The subset of `files` that already exist on disk (used by replace-file confirmation checks).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn existing_files(files: &[String]) -> Vec<String> {
+    files.iter().filter(|f| std::path::Path::new(f).exists()).cloned().collect()
 }
 
 /// The key form of a saved document's path (#2712): its canonical path, so a symlinked folder, a

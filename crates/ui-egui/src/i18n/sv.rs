@@ -323,6 +323,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Export", "Exportera"),
     ("Export Page as PNG…", "Exportera sidan som PNG…"),
     ("Export Images…", "Exportera bilder…"),
+    ("Export Area as Image…", "Exportera område som bild…"),
     ("Export IDML…", "Exportera IDML…"),
     ("Export EPUB…", "Exportera EPUB…"),
     ("Export EPUB (Fixed Layout)…", "Exportera EPUB (fast layout)…"),

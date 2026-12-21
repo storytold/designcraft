@@ -3310,6 +3310,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("[Custom]", "[מותאם אישית]"),
     ("Adjust Layout…", "התאמת פריסה…"),
     ("Export Images…", "ייצוא תמונות…"),
+    ("Export Area as Image…", "ייצוא אזור כתמונה…"),
     ("Open Package Folder…", "פתיחת תיקיית האריזה…"),
     ("Move Pages to Document…", "העברת עמודים למסמך…"),
     ("Right-to-Left Mark", "סימן מימין לשמאל"),
