@@ -59,7 +59,7 @@ pub(super) fn clipping(decoded: craft_objects::Decoded) -> Result<(ClipSnapshot,
     // Point text pastes as auto-sized frames: fit them to their text now.
     let fit = crate::autosize::candidates(&doc, None);
     crate::autosize::fit(&mut doc, fit);
-    Ok((ClipSnapshot { doc: Arc::new(doc), origin: 0.0 }, report))
+    Ok((ClipSnapshot { doc: Arc::new(doc), origin: 0.0, copy: None }, report))
 }
 
 fn blend(b: co::BlendMode) -> designcraft_color::BlendMode {

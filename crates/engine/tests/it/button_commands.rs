@@ -271,10 +271,10 @@ fn lexical(path: &std::path::Path) -> std::path::PathBuf {
     out
 }
 
-/// A file closed after a copy and opened again is a new document, but the same one: a paste into it keeps the
-/// actions on objects that stayed behind.
+/// A file closed after a copy and opened again is another document: its ids may have gone to other objects, so a
+/// paste into it keeps no action on an object left behind.
 #[test]
-fn a_paste_into_its_source_file_opened_again_keeps_actions_on_objects_left_behind() {
+fn a_paste_into_its_source_file_opened_again_drops_actions_on_objects_left_behind() {
     let dir = std::env::temp_dir().join(format!("fnd-inter-reopen-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("a.designcraft").to_string_lossy().into_owned();
@@ -282,50 +282,66 @@ fn a_paste_into_its_source_file_opened_again_keeps_actions_on_objects_left_behin
     s.execute("file.new", &json!({"pages": 1})).unwrap();
     let (shower, target) = (frame(&mut s, 72.0), frame(&mut s, 200.0));
     s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
-    s.execute("button.addAction", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
+    s.execute("button.set", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
     s.execute("file.saveAs", &json!({"path": path})).unwrap();
     s.execute("selection.set", &json!({"ids": [shower]})).unwrap();
     s.execute("edit.copy", &json!({})).unwrap();
-
     s.execute("file.close", &json!({})).unwrap();
     s.execute("file.open", &json!({"path": path})).unwrap();
     let r = s.execute("edit.paste", &json!({})).unwrap();
-    // The file open a second time is the same document too.
-    s.execute("file.open", &json!({"path": path})).unwrap();
-    let again = s.execute("edit.paste", &json!({})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    for r in [&r, &again] {
-        assert!(r.get("droppedActions").is_none(), "{r}");
-    }
-    let pasted = again["ids"][0].as_u64().unwrap();
-    assert_eq!(kinds(&events(&mut s, pasted), "releaseOrTap"), ["showHide"]);
+    assert_eq!(r["droppedActions"].as_u64(), Some(1), "{r}");
 }
 
-/// An object drawn after the last save is not in the file: opened again, the file gives its id to the next object
-/// drawn, so a paste must not point an action at that object.
+/// One file open twice: each copy gives the ids after the file's to objects of its own, and either may save over
+/// the file, so a paste from one into the other keeps no action on an object left behind.
 #[test]
-fn a_paste_into_its_source_file_opened_again_drops_actions_on_objects_never_saved() {
-    let dir = std::env::temp_dir().join(format!("fnd-inter-reopen-unsaved-{}", std::process::id()));
+fn a_paste_into_the_same_file_open_twice_drops_actions_on_objects_left_behind() {
+    let dir = std::env::temp_dir().join(format!("fnd-inter-open-twice-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("a.designcraft").to_string_lossy().into_owned();
+    let path = dir.join("f.designcraft").to_string_lossy().into_owned();
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 1})).unwrap();
     let shower = frame(&mut s, 72.0);
     s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    s.execute("file.open", &json!({"path": path})).unwrap();
+
+    s.execute("file.activate", &json!({"index": 0})).unwrap();
     let target = frame(&mut s, 200.0);
     s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
     s.execute("button.set", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
     s.execute("selection.set", &json!({"ids": [shower]})).unwrap();
     s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.save", &json!({})).unwrap();
 
-    s.execute("file.close", &json!({})).unwrap();
-    s.execute("file.open", &json!({"path": path})).unwrap();
-    let other = frame(&mut s, 300.0);
+    s.execute("file.activate", &json!({"index": 1})).unwrap();
+    let own = frame(&mut s, 200.0);
+    // The file changed on disk, so it saves under another name first, then over the file.
+    s.execute("file.saveAs", &json!({"path": dir.join("g.designcraft").to_string_lossy()})).unwrap();
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
     let r = s.execute("edit.paste", &json!({})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(r["droppedActions"].as_u64(), Some(1), "{r} (new object {other}, unsaved target {target})");
+    assert_eq!(r["droppedActions"].as_u64(), Some(1), "{r} (own object {own}, the other copy's target {target})");
+}
+
+/// A clipboard manager may take the clipboard over, so a copy comes back as the private flavour: pasted into the
+/// document it came from, it keeps its actions on objects left behind.
+#[test]
+fn a_paste_of_its_own_copy_back_from_the_system_clipboard_keeps_actions_on_objects_left_behind() {
+    use designcraft_engine::clipboard::{decode_private, encode_private};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let (shower, target) = (frame(&mut s, 72.0), frame(&mut s, 200.0));
+    s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+    s.execute("button.set", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [shower]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let bytes = encode_private(s.clipboard.as_ref().unwrap()).expect("the flavour");
+    s.clipboard = Some(decode_private(&bytes).expect("it decodes"));
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    assert!(r.get("droppedActions").is_none(), "{r}");
     let pasted = r["ids"][0].as_u64().unwrap();
-    assert!(kinds(&events(&mut s, pasted), "releaseOrTap").is_empty(), "{:?}", events(&mut s, pasted));
+    assert_eq!(kinds(&events(&mut s, pasted), "releaseOrTap"), ["showHide"]);
 }
 
 /// Another process with the same file open gives the ids after the file's to objects of its own, so a clipping
@@ -356,32 +372,6 @@ fn a_paste_from_another_process_drops_actions_on_objects_left_behind() {
     let r = b.execute("edit.paste", &json!({})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(r["droppedActions"].as_u64(), Some(1), "{r} (own object {own}, other process's target {target})");
-}
-
-/// The source saved after the copy: its file now holds the object, so a paste into the file open a second time
-/// keeps the action on it.
-#[test]
-fn a_paste_into_its_source_file_open_twice_keeps_actions_on_objects_saved_after_the_copy() {
-    let dir = std::env::temp_dir().join(format!("fnd-inter-saved-after-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("a.designcraft").to_string_lossy().into_owned();
-    let mut s = Session::new();
-    s.execute("file.new", &json!({"pages": 1})).unwrap();
-    let shower = frame(&mut s, 72.0);
-    s.execute("file.saveAs", &json!({"path": path})).unwrap();
-    let target = frame(&mut s, 200.0);
-    s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
-    s.execute("button.set", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
-    s.execute("selection.set", &json!({"ids": [shower]})).unwrap();
-    s.execute("edit.copy", &json!({})).unwrap();
-    s.execute("file.save", &json!({})).unwrap();
-
-    s.execute("file.open", &json!({"path": path})).unwrap();
-    let r = s.execute("edit.paste", &json!({})).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(r.get("droppedActions").is_none(), "{r}");
-    let pasted = r["ids"][0].as_u64().unwrap();
-    assert_eq!(kinds(&events(&mut s, pasted), "releaseOrTap"), ["showHide"]);
 }
 
 /// Two documents made in the same second (always, on the web) with different titles: a copy from one that is
