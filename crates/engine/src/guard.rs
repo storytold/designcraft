@@ -216,11 +216,11 @@ impl Session {
                 let entries = frame.map(|f| f.entries).unwrap_or_default();
                 // The document goes back as it was, but ids the command handed out stay taken.
                 let mut live: std::collections::HashMap<u64, (crate::History, u64)> =
-                    self.docs.drain(..).map(|d| (d.uid, (d.history, d.id_floor.max(d.doc.next_id)))).collect();
+                    self.docs.drain(..).map(|d| (d.uid, (d.history, d.doc.id_base()))).collect();
                 for d in &mut docs {
-                    if let Some((h, floor)) = live.remove(&d.uid) {
+                    if let Some((h, taken)) = live.remove(&d.uid) {
                         d.history = h;
-                        d.id_floor = d.id_floor.max(floor);
+                        d.doc.id_floor.raise(taken);
                     }
                 }
                 for entry in entries.into_iter().rev() {

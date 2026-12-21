@@ -38,6 +38,8 @@ pub fn write<W: std::io::Write + std::io::Seek>(out: &mut W, doc: &Document, pre
         return Err(FormatError::Unsaveable(format!("object {} has a position or size that is not a finite number", id.0)));
     }
     let mut compact = doc.clone();
+    // Ids an undone state of this document handed out stay taken when the file is opened again.
+    compact.next_id = compact.id_base();
     compact.compact_assets();
     compact.write_legacy_buttons();
     check_document_readable(&compact)?;

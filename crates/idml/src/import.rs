@@ -953,6 +953,7 @@ impl<'r> Importer<'r> {
             created: self.created.unwrap_or_else(designcraft_doc::vars::now),
             modified: self.modified.unwrap_or(0),
             next_id: self.next_id,
+            id_floor: Default::default(),
             font_scope: 0,
             alpha_outlines: Vec::new(),
         };

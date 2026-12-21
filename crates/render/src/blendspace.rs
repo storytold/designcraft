@@ -129,6 +129,8 @@ fn same_document(old: &Document, new: &Document) -> bool {
         created,
         modified,
         next_id,
+        // Which ids new objects get: nothing drawn depends on it.
+        id_floor: _,
         font_scope,
         alpha_outlines,
     } = new;
