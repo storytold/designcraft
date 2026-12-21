@@ -192,16 +192,20 @@ impl MenuEntry {
     }
 }
 
-/// The Paragraph panel menu rows for the selection. Without text, a row that sets paragraph attributes has nothing to
-/// act on: it shows no check and is disabled; the dialog rows stay as they are.
+/// The Paragraph panel menu rows for the selection. A dialog row can run when its command can in the menus. Without
+/// text, a row that sets paragraph attributes has nothing to act on: it shows no check and is disabled.
 fn menu_rows_for_selection(app: &mut DesignApp) -> Vec<Vec<ParagraphRow>> {
     let attrs = text_attrs(app);
     let p = attrs.as_ref().map_or(Value::Null, |a| a["para"].clone());
     let mut groups = paragraph_menu_rows(app, &p);
-    if attrs.is_none() {
-        for row in groups.iter_mut().flatten().filter(|r| !matches!(r.action, ParagraphAction::Command(_))) {
-            row.checked = None;
-            row.enabled = false;
+    for row in groups.iter_mut().flatten() {
+        match row.action {
+            ParagraphAction::Command(id) => row.enabled &= crate::menus::menu_enabled(app, id),
+            _ if attrs.is_none() => {
+                row.checked = None;
+                row.enabled = false;
+            }
+            _ => {}
         }
     }
     groups
@@ -876,6 +880,16 @@ mod framework_tests {
         let mut h = open(app, crate::panels::properties::paragraph_panel);
         crate::menus::run_ui(h.state_mut(), super::MENU_COMMAND, &json!({"row": "Right to Left"})).unwrap().unwrap();
         assert_eq!(journal(&h, "type.para").last(), Some(&json!({"attrs": {"direction": "rightToLeft"}, "mirrorAlign": true})));
+    }
+
+    #[test]
+    fn the_paragraph_menus_dialog_rows_follow_the_menus_without_text() {
+        let mut app = document();
+        let menu = super::panel_menu(&mut app);
+        let row = menu.iter().flatten().find(|e| e.row == "Hyphenation…").expect("the menu has Hyphenation…");
+        assert!(!row.enabled, "Hyphenation… has no text to act on");
+        let ran = crate::menus::run_ui(&mut app, super::MENU_COMMAND, &json!({"row": "Hyphenation…"})).expect("a UI command");
+        assert!(ran.is_err() && app.ui.dialog.is_none(), "the row is refused: {ran:?}");
     }
 
     #[test]
