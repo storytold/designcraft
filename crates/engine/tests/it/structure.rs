@@ -126,3 +126,27 @@ fn xml_import_fills_a_story_wrapped_in_an_element() {
     assert_eq!(out["unmatched"], json!(0));
     assert!(export(&mut s).contains("Updated"));
 }
+
+#[test]
+fn reimporting_an_export_leaves_a_wrapped_story_to_its_own_element() {
+    let mut s = session();
+    let inside = tagged(&mut s, 72.0, "Story", "Inside");
+    tagged(&mut s, 300.0, "Story", "Outside");
+    s.execute("xml.newElement", &json!({"wrap": [{"item": inside}]})).unwrap();
+    let x = export(&mut s).replace("Outside", "Changed");
+    s.execute("file.importXml", &json!({"text": x})).unwrap();
+    let x = export(&mut s);
+    assert!(x.contains("Inside") && x.contains("Changed") && !x.contains("Outside"), "{x}");
+}
+
+#[test]
+fn a_wrapped_text_frame_made_unassigned_keeps_its_place_and_attributes() {
+    let mut s = session();
+    let id = tagged(&mut s, 72.0, "Story", "Text");
+    tagged(&mut s, 300.0, "Story", "After");
+    s.execute("xml.newElement", &json!({"wrap": [{"item": id}]})).unwrap();
+    s.execute("xml.setAttribute", &json!({"node": {"item": id}, "name": "kind", "value": "lead"})).unwrap();
+    s.execute("object.content", &json!({"type": "unassigned", "ids": [id]})).unwrap();
+    let x = export(&mut s);
+    assert!(at(&x, "<Article>") < at(&x, "kind=\"lead\"") && at(&x, "kind=\"lead\"") < at(&x, "</Article>"), "{x}");
+}

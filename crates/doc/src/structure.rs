@@ -261,6 +261,16 @@ impl Document {
         out
     }
 
+    /// Turns the stored element of `story` into an Item element of `frame`, for a frame that
+    /// keeps its tag when its story goes, so the element keeps its place and attributes.
+    pub fn story_element_to_item(&mut self, story: StoryId, frame: ItemId) {
+        for el in self.xml.elements.values_mut() {
+            if el.content == (XmlContent::Story { story }) {
+                el.content = XmlContent::Item { item: frame };
+            }
+        }
+    }
+
     /// Rewrites the stored tree from `structure()`: dead elements dropped, implicit nodes given
     /// new ids, Story and Item element tags set to the resolved tag. Every structure-editing
     /// command calls it first.
@@ -383,6 +393,8 @@ impl<'a> Resolver<'a> {
         let head = st.frames.first().copied();
         let head_tag =
             head.and_then(|h| self.on_doc.get(&h).copied().or_else(|| self.doc.item(h))).map(|it| it.xml_tag.as_str()).filter(|t| !t.is_empty());
+        // Artifact marks a frame as decoration; a story its frame doesn't head is not one.
+        let fallback = if struct_role(fallback) == StructRole::Artifact { "Story" } else { fallback };
         let tag = head_tag.unwrap_or(fallback).to_string();
         StructNode {
             element,

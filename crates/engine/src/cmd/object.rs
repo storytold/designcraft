@@ -3925,6 +3925,7 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     if empty {
                         d.stories.remove(&tf.story);
+                        d.story_element_to_item(tf.story, *id);
                     }
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;

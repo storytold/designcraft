@@ -1060,25 +1060,42 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
     let text = text_or_path(p, ID)?;
     let elements = parse(&text).map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
     let d = &s.doc()?.doc;
-    // Every story in the structure, at any depth, by tag, in structure order; each element
-    // under the root takes the next free one.
+    // Each element under the root takes the next free slot with its name, in structure order:
+    // a story at any depth, or an element at the root, which takes the stories inside it with
+    // it (`parse` reads only the root's children), so a later element never fills them.
+    struct Slot {
+        tag: String,
+        story: Option<StoryId>,
+        root: usize,
+        used: bool,
+    }
     let structure = d.structure();
-    let mut slots: Vec<(String, StoryId, bool)> = leaves(&structure)
-        .into_iter()
-        .filter_map(|n| match n.content {
-            XmlContent::Story { story } => Some((n.tag.clone(), story, false)),
-            _ => None,
-        })
-        .collect();
+    let mut slots = Vec::new();
+    for (root, n) in structure.iter().enumerate() {
+        if matches!(n.content, XmlContent::None | XmlContent::Unknown) {
+            slots.push(Slot { tag: n.tag.clone(), story: None, root, used: false });
+        }
+        for leaf in leaves(std::slice::from_ref(n)) {
+            if let XmlContent::Story { story } = leaf.content {
+                slots.push(Slot { tag: leaf.tag.clone(), story: Some(story), root, used: false });
+            }
+        }
+    }
     let reverse: Vec<(String, String)> = d.xml.style_map.iter().map(|(st, t)| (t.clone(), st.clone())).collect();
     let mut fills: Vec<(StoryId, Vec<(Option<String>, String)>)> = Vec::new();
     let mut unmatched = 0;
     for el in elements {
-        let Some(slot) = slots.iter_mut().find(|(t, _, used)| *t == el.name && !used) else {
+        let Some(i) = slots.iter().position(|s| s.tag == el.name && !s.used) else {
             unmatched += 1;
             continue;
         };
-        slot.2 = true;
+        slots[i].used = true;
+        let Some(story) = slots[i].story else {
+            let root = slots[i].root;
+            slots.iter_mut().filter(|s| s.root == root).for_each(|s| s.used = true);
+            unmatched += 1;
+            continue;
+        };
         let paras: Vec<(Option<String>, String)> = if el.children.is_empty() {
             el.text.trim().split('\n').map(|l| (None, l.trim().to_string())).collect()
         } else {
@@ -1087,7 +1104,7 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
                 .map(|(t, txt)| (reverse.iter().find(|(tag, _)| *tag == t).map(|(_, st)| st.clone()), txt.trim().to_string()))
                 .collect()
         };
-        fills.push((slot.1, paras));
+        fills.push((story, paras));
     }
     let placed = fills.len();
     s.edit(|d, _| {
