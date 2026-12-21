@@ -181,6 +181,7 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             _ => return None,
         },
         "edit.dynamicSpelling" => app.ui.dynamic_spelling,
+        "preflight.live" => app.ui.live_preflight,
         "app.language" => app.ui.language == params.get("lang").and_then(Value::as_str).unwrap_or(""),
         "app.flattener" => app.ui.pdf_export.resolved_flatten(&app.ui.flattener) == params.get("preset").and_then(Value::as_str).unwrap_or(""),
         "window.taskBar" => app.ui.task_bar,
@@ -307,7 +308,11 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
         return crate::canvas::can_go_through_history(app, if id == "view.goBack" { -1 } else { 1 });
     }
     if ui_label(id).is_some() {
-        return app.session.active().is_some() || id.starts_with("app.") || id.starts_with("window.") || id.starts_with("help.");
+        return app.session.active().is_some()
+            || id.starts_with("app.")
+            || id.starts_with("window.")
+            || id.starts_with("help.")
+            || id == "preflight.live";
     }
     enabled(app, id)
 }
