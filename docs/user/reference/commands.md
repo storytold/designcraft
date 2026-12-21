@@ -521,7 +521,7 @@ How to read an entry:
 **Reset Button Preview**
 
 ```text
-{page?: page index the preview starts on (default 0)} — the button preview goes back to the document's own state
+{page?: page index the preview starts on (default: the page the next button.press gives, else 0)} — the button preview goes back to the document's own state
 ```
 
 ### `button.set`

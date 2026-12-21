@@ -128,7 +128,8 @@ pub(super) fn document_ref(document: &str, this_doc: Option<&str>) -> String {
 
 /// `path`, a file an action names relative to the folder `from_dir`, as the document saved at
 /// `to_doc` names the same file ([`document_ref`]). An absolute path, or one an export won't write,
-/// stays as it is.
+/// stays as it is, and so does one whose rebased path an export won't write (`from_dir` on a
+/// network share): stored paths pass [`designcraft_doc::is_safe_file_path`].
 pub(super) fn rebase_file_ref(path: &str, from_dir: &std::path::Path, to_doc: Option<&str>) -> String {
     use std::path::{Component, PathBuf};
     if path.is_empty() || std::path::Path::new(path).is_absolute() || !designcraft_doc::is_safe_file_path(path) {
@@ -160,7 +161,8 @@ pub(super) fn rebase_file_ref(path: &str, from_dir: &std::path::Path, to_doc: Op
             }
         }
     }
-    document_ref(&full.to_string_lossy(), to_doc)
+    let rebased = document_ref(&full.to_string_lossy(), to_doc);
+    if designcraft_doc::is_safe_file_path(&rebased) { rebased } else { path.to_string() }
 }
 
 /// What an action's params are read against.
@@ -884,7 +886,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reset Button Preview",
             [],
             None,
-            "{page?: page index the preview starts on (default 0)} — the button preview goes back to the document's own state",
+            "{page?: page index the preview starts on (default: the page the next button.press gives, else 0)} — the button preview goes back to the document's own state",
             super::has_doc,
             |s, p| {
                 let page = preview_start_page(s, "button.resetPreview", p)?;
@@ -954,6 +956,15 @@ mod tests {
         assert_eq!(named.canonicalize().ok(), original.canonicalize().ok(), "{rebased}");
         assert!(named.exists(), "{rebased}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A relative path pasted from a document saved on a network share keeps its relative form:
+    /// rebased onto the share it would name a host, which a stored path may not.
+    #[test]
+    fn a_path_rebased_onto_a_network_share_stays_relative() {
+        let rebased = super::rebase_file_ref("x.pdf", std::path::Path::new(r"\\server\share\docs"), None);
+        assert!(designcraft_doc::is_safe_file_path(&rebased), "{rebased}");
+        assert_eq!(rebased, "x.pdf");
     }
 
     #[test]

@@ -180,7 +180,7 @@ impl crate::Document {
             });
         }
         self.next_id = self.next_id.max(top);
-        let mut next = self.next_id;
+        let mut next = self.id_base();
         let mut high = 0;
         let mut changed = 0;
         for st in self.stories.values_mut() {

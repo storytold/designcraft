@@ -68,7 +68,7 @@ pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
         };
         let label = e.label.clone();
         let prev_doc = st.doc.clone();
-        st.remember_ids();
+        st.doc.keep_ids_taken();
         st.history.redo.push(HistoryEntry {
             label: label.clone(),
             doc: prev_doc.clone(),
@@ -110,7 +110,7 @@ pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
         };
         let label = e.label.clone();
         let prev_doc = st.doc.clone();
-        st.remember_ids();
+        st.doc.keep_ids_taken();
         st.history.undo.push(HistoryEntry {
             label: label.clone(),
             doc: prev_doc.clone(),

@@ -491,6 +491,23 @@ fn a_file_saved_after_undo_does_not_reuse_the_ids_undo_put_aside() {
     assert!(new > undone, "the reopened file gives {new} to a new object; undo put aside {undone}");
 }
 
+/// Keeping undone ids taken is not an edit: after an undo, a command that changes nothing (a selection, a refused
+/// edit) leaves the very document undo put back, and the next new object still gets an id the undo didn't put aside.
+#[test]
+fn commands_that_change_nothing_after_undo_keep_the_document_undo_put_back() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let kept = frame(&mut s, 72.0);
+    let undone = frame(&mut s, 200.0);
+    s.execute("edit.undo", &json!({})).unwrap();
+    let doc = std::sync::Arc::clone(&s.doc().unwrap().doc);
+    s.execute("selection.set", &json!({"ids": [kept]})).unwrap();
+    assert!(s.execute("frame.create", &json!({"rect": "nowhere"})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "a command that changed nothing replaced the document");
+    let new = frame(&mut s, 300.0);
+    assert!(new > undone, "the new object gets {new}; undo put aside {undone}");
+}
+
 /// A clipboard manager may take the clipboard over, so a copy comes back as the private flavour: pasted into the
 /// document it came from, it keeps its actions on objects left behind.
 #[test]
