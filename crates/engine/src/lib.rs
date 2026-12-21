@@ -861,6 +861,8 @@ pub struct Session {
     pub(crate) find_context: Option<cmd::find::FindContext>,
     /// The objects copied last, or pasted last from another process's copy.
     pub clipboard: Option<clipboard::ClipSnapshot>,
+    /// Where the objects copied last in this session came from; it tells whether `clipboard` holds that copy.
+    pub(crate) clip_origin: Option<clipboard::ClipOrigin>,
     /// Crash-recovery folder (the app sets it; saving or closing a document removes its entry).
     pub recovery_dir: Option<std::path::PathBuf>,
     /// This session's number for the background recovery writer, which returns each result to
@@ -975,6 +977,7 @@ impl Session {
             staged_open: None,
             find_context: None,
             clipboard: None,
+            clip_origin: None,
             recovery_dir: None,
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,

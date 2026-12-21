@@ -18,6 +18,33 @@ pub struct ClipSnapshot {
     pub origin: f64,
 }
 
+/// Where this session's own object copy came from, kept beside it so Paste can tell a copy from the
+/// active document from one from another, even after the source has closed. It belongs to the copy
+/// whose clipping `clip` points at, and holds no part of the source document itself.
+#[derive(Clone, Debug)]
+pub(crate) struct ClipOrigin {
+    clip: std::sync::Weak<Document>,
+    /// The source's [`crate::DocState::uid`].
+    pub(crate) uid: u64,
+    /// The source's file when copied (`None`: never saved).
+    pub(crate) path: Option<String>,
+    /// The source's text anchors when copied, id to name.
+    pub(crate) anchors: std::collections::HashMap<u64, String>,
+}
+
+impl ClipOrigin {
+    pub(crate) fn new(clip: &Arc<Document>, uid: u64, path: Option<String>, anchors: std::collections::HashMap<u64, String>) -> Self {
+        ClipOrigin { clip: Arc::downgrade(clip), uid, path, anchors }
+    }
+
+    /// Whether this is the origin of `snap`. A clone of the copy's snapshot shares its clipping; a clipping
+    /// decoded from the system clipboard is another allocation. The weak pointer keeps the allocation, so no
+    /// later clipping can take its address.
+    pub(crate) fn is_of(&self, snap: &ClipSnapshot) -> bool {
+        std::ptr::eq(self.clip.as_ptr(), Arc::as_ptr(&snap.doc))
+    }
+}
+
 /// The MIME type of DesignCraft's own clipboard flavour.
 pub const PRIVATE_MIME: &str = "application/x-designcraft-clip-v1";
 
