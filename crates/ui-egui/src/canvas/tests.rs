@@ -4720,6 +4720,40 @@ fn an_automation_space_is_plain_in_a_japanese_input_mode() {
     assert_eq!(story_text(&mut app, &sid), " \u{3000}");
 }
 
+/// The framework holds what follows a press for the next frame. An automation space that arrives
+/// with the user's click is typed a frame later, and is still the space the script sent.
+#[test]
+fn an_automation_space_held_behind_a_click_is_still_plain() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx, "");
+    app.install_framework(&ctx);
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    let at = on_screen(&app, Point::new(100.0, 100.0));
+    let frame = |app: &mut DesignApp, events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
+        app.raw_input_hook(&ctx, &mut raw);
+        ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        })
+        .textures_delta
+        .clear();
+    };
+    frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut app, vec![button(true)]);
+    assert_eq!(story_text(&mut app, &sid), "", "the space waits behind the press");
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![button(false)]);
+    assert_eq!(story_text(&mut app, &sid), " ");
+    // Once typed, it is forgotten: the user's next Space is the input method's.
+    frame(&mut app, vec![egui::Event::Text(" ".into())]);
+    assert_eq!(story_text(&mut app, &sid), " \u{3000}");
+}
+
 /// Typing in one story must not re-proof the others; a language or dictionary change must.
 #[test]
 fn dynamic_spelling_reproofs_only_after_a_relevant_change() {

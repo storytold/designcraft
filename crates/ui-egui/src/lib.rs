@@ -295,6 +295,9 @@ pub struct DesignApp {
     injected_events: Vec<egui::Event>,
     /// The batch came from the control channel (private clipboard and provenance).
     injected_private: bool,
+    /// The text of injected batches that no UI pass has seen yet. It outlives its batch: the
+    /// framework holds what follows a press for the next frame.
+    injected_text: Vec<String>,
     /// What the document, dialog and focus were when that batch was injected.
     injected_generation: InputGeneration,
     /// The batch is in the host's pending raw input and not yet consumed by a settled pass.

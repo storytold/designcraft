@@ -149,6 +149,7 @@ impl DesignApp {
             self.injected_events.clear();
             self.injected_pending.store(false, std::sync::atomic::Ordering::Relaxed);
             self.injected_private = false;
+            self.injected_text.clear();
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -211,6 +212,7 @@ impl DesignApp {
         self.injected_generation = self.input_generation();
         self.injected_private = private;
         self.injected_events = batch.clone();
+        self.injected_text.extend(batch.iter().filter_map(|event| if let egui::Event::Text(text) = event { Some(text.clone()) } else { None }));
         self.injected_pending.store(true, std::sync::atomic::Ordering::Relaxed);
         raw.events.extend(batch);
         // Held until a settled UI pass runs with the fonts installed; a hidden logic tick, a
@@ -318,6 +320,22 @@ impl DesignApp {
         }
     }
 
+    /// Is `text` what an injected batch sent and no UI pass has seen yet?
+    pub(crate) fn is_injected_text(&self, text: &str) -> bool {
+        self.injected_text.iter().any(|sent| sent == text)
+    }
+
+    /// The text in `events` is no longer on its way: a pass saw it, or its batch was taken back.
+    pub(crate) fn forget_injected_text(&mut self, events: &[egui::Event]) {
+        for event in events {
+            if let egui::Event::Text(text) = event
+                && let Some(at) = self.injected_text.iter().position(|sent| sent == text)
+            {
+                self.injected_text.remove(at);
+            }
+        }
+    }
+
     /// Drop a batch whose document, dialog or focus changed before a UI pass could take it.
     /// The batch is still in the host's pending raw input; remove exactly the events we appended
     /// (contiguously, in order) so a subsequent forced paint cannot replay stale input.
@@ -326,6 +344,7 @@ impl DesignApp {
             return;
         }
         let events = std::mem::take(&mut self.injected_events);
+        self.forget_injected_text(&events);
         if !events.is_empty()
             && let Some(start) = raw.events.windows(events.len()).rposition(|window| window == events.as_slice())
         {
@@ -344,6 +363,7 @@ impl DesignApp {
             return;
         }
         let events = std::mem::take(&mut self.injected_events);
+        self.forget_injected_text(&events);
         if !events.is_empty() {
             if self.injected_private {
                 self.control_synthetic.splice(0..0, events);

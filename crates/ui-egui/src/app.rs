@@ -160,6 +160,7 @@ impl DesignApp {
             synthetic_injected: false,
             injected_events: Vec::new(),
             injected_private: false,
+            injected_text: Vec::new(),
             injected_generation: InputGeneration::default(),
             injected_pending: Default::default(),
             injected_settled: Default::default(),
@@ -462,6 +463,8 @@ impl DesignApp {
             self.injected_events.clear();
             self.injected_pending.store(false, std::sync::atomic::Ordering::Relaxed);
             self.injected_settled.store(false, std::sync::atomic::Ordering::Relaxed);
+            let seen = ctx.input(|i| i.events.clone());
+            self.forget_injected_text(&seen);
             self.ui_frame_end(&ctx);
         }
         self.perf.frame_ms = now_ms() - t0;
