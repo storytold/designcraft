@@ -1485,7 +1485,7 @@ How to read an entry:
 **Save Export Preset**
 
 ```text
-{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused; characters a file name can't hold become `-` and square brackets around the name go, and the old spelling still finds it (also `preset.*` with kind `exportJob`)
+{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused; characters a file name can't hold become `-` and square brackets around the name go (numbered when another preset has that spelling), and the old name still finds it (also `preset.*` with kind `exportJob`)
 ```
 
 ### `file.savePreset`
@@ -1493,7 +1493,7 @@ How to read an entry:
 **Save Document Preset**
 
 ```text
-{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused. Characters a file name can't hold become `-` and square brackets around the name go; `{name}` is the name kept, and the old spelling still finds it (also `preset.*` with kind `document`)
+{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused. Characters a file name can't hold become `-` and square brackets around the name go (numbered when another preset has that spelling); `{name}` is the name kept, and the old name still finds it (also `preset.*` with kind `document`)
 ```
 
 ### `file.serialize`
@@ -3439,7 +3439,7 @@ How to read an entry:
 **Delete Presets**
 
 ```text
-{kind, names: [string], source?: user|document = user} → {deleted}: deletes user presets or ones kept in the active document (an undo step); nothing is deleted when a name is missing or built-in
+{kind, names: [string], source?: user|document = user} → {deleted}: deletes user presets or ones kept in the active document (an undo step); nothing is deleted when a name is missing or built-in; a default naming one is cleared (an error naming the deleted presets says when it could not be)
 ```
 
 ### `preset.duplicate`
@@ -3503,7 +3503,7 @@ How to read an entry:
 **Rename Preset**
 
 ```text
-{kind, name, newName, source?: user|document = user} → {name}: renames a user preset or one kept in the active document (an undo step); a default naming it follows
+{kind, name, newName, source?: user|document = user} → {name}: renames a user preset or one kept in the active document (an undo step); a default naming it follows (an error after the rename says when it could not)
 ```
 
 ### `preset.save`

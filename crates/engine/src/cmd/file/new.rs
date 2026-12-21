@@ -60,8 +60,8 @@ impl crate::presets::PresetKind for NewDocument {
     }
 }
 
-/// A document preset by name (case ignored): the user's, or a built-in; also by the spelling the
-/// store gave a name older builds allowed.
+/// A document preset by name (case ignored): the user's, or a built-in; also the preset saved or
+/// migrated under a name older builds allowed that a file name can't hold.
 fn find_preset(s: &Session, name: &str) -> Option<NewDocument> {
     crate::presets::get_legacy::<NewDocument>(s, name)
 }
@@ -222,7 +222,7 @@ pub(super) fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let mut nd = NewDocument::default();
     apply_settings(&mut nd, p);
     check_size(CMD, &nd)?;
-    let name = crate::presets::save(s, &crate::presets::legacy_save_name(&name), nd, true).map_err(|e| bad(CMD, e))?;
+    let name = crate::presets::save_legacy(s, &name, nd).map_err(|e| bad(CMD, e))?;
     Ok(json!({"name": name}))
 }
 

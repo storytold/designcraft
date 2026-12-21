@@ -141,10 +141,12 @@ pub trait KindOps: Sync {
     /// Copies a preset to a user preset named `new_name`, or [`KindOps::copy_name`]. Returns the
     /// new name.
     fn duplicate(&self, s: &mut Session, cmd: &str, name: &str, source: Option<Source>, new_name: Option<&str>) -> Result<String>;
-    /// Renames a user preset or a document entry; a default naming it follows. Returns the name.
+    /// Renames a user preset or a document entry; a default naming it follows. Returns the name; an error after the
+    /// rename says so when the default could not follow.
     fn rename(&self, s: &mut Session, cmd: &str, name: &str, new_name: &str, source: Source) -> Result<String>;
     /// Deletes user presets or document entries: nothing when any name is missing or built-in.
-    /// Returns the names deleted; a default naming one is cleared.
+    /// Returns the names deleted; a default naming one is cleared, and an error that names the deleted presets says
+    /// when it could not be.
     fn delete(&self, s: &mut Session, cmd: &str, names: &[String], source: Source) -> Result<Vec<String>>;
     /// The kind's default preset, a built-in or a user preset; `None` clears it.
     fn set_default(&self, s: &mut Session, cmd: &str, name: Option<&str>) -> Result<()>;
@@ -297,12 +299,28 @@ fn mark_migrated(place: &Place) {
 /// Each kind's default preset: kind id to preset name.
 pub(crate) type Defaults = BTreeMap<String, String>;
 
-/// The file beside the preset folders that keeps the default presets, a JSON map of kind id to preset name. Kept with
-/// the presets, not in prefs.json, which is written only when the app quits.
-#[cfg(not(target_arch = "wasm32"))]
-const DEFAULTS_FILE: &str = "defaults.json";
-/// The settings section that keeps them for presets kept in settings.
-const DEFAULTS_SECTION: &str = "preset_defaults";
+/// Where a map of names beside the presets is kept: a JSON file beside the preset folders, or a settings section for
+/// presets kept in settings. Kept with the presets, not in prefs.json, which is written only when the app quits.
+struct NameMap {
+    #[cfg(not(target_arch = "wasm32"))]
+    file: &'static str,
+    section: &'static str,
+}
+
+/// The default presets: kind id to preset name.
+const DEFAULTS: NameMap = NameMap {
+    #[cfg(not(target_arch = "wasm32"))]
+    file: "defaults.json",
+    section: "preset_defaults",
+};
+
+/// The names the legacy `file.*` commands gave presets whose old names a file name can't hold: `<kind id>/<old name>`
+/// to the stored name. The old name then finds only the preset saved or migrated under it.
+const LEGACY_NAMES: NameMap = NameMap {
+    #[cfg(not(target_arch = "wasm32"))]
+    file: "legacy-names.json",
+    section: "preset_legacy_names",
+};
 
 /// The string entries of a JSON map; anything else reads as no default.
 fn defaults_of(v: Option<Value>) -> Defaults {
@@ -311,47 +329,121 @@ fn defaults_of(v: Option<Value>) -> Defaults {
 }
 
 fn load_defaults(place: &Place) -> Defaults {
+    load_map(place, &DEFAULTS).unwrap_or_else(|e| {
+        log::warn!("presets: {e}");
+        Defaults::new()
+    })
+}
+
+/// The map as the place holds it: empty when it has none. An error when the file is there but can't be read or
+/// parsed, so a write never replaces what it couldn't read.
+fn load_map(place: &Place, map: &NameMap) -> std::result::Result<Defaults, String> {
     match place {
         #[cfg(not(target_arch = "wasm32"))]
-        Place::Folder(dir) => {
-            let bytes = dir.as_ref().and_then(|d| std::fs::read(d.join(PRESETS_DIR).join(DEFAULTS_FILE)).ok());
-            defaults_of(bytes.and_then(|b| serde_json::from_slice(&b).ok()))
+        Place::Folder(None) => Ok(Defaults::new()),
+        #[cfg(not(target_arch = "wasm32"))]
+        Place::Folder(Some(dir)) => {
+            let path = dir.join(PRESETS_DIR).join(map.file);
+            match std::fs::read(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Defaults::new()),
+                Err(e) => Err(format!("could not read {}: {e}", path.display())),
+                // Anything but a map of names (a newer build's file, say) is kept as it is.
+                Ok(bytes) => serde_json::from_slice::<Defaults>(&bytes).map_err(|e| format!("could not read {}: {e}", path.display())),
+            }
         }
-        Place::Sections(store) => defaults_of(store.read(DEFAULTS_SECTION).and_then(|t| serde_json::to_value(t).ok())),
+        Place::Sections(store) => Ok(defaults_of(store.read(map.section).and_then(|t| serde_json::to_value(t).ok()))),
     }
 }
 
-fn store_defaults(place: &Place, defaults: &Defaults) -> std::result::Result<(), String> {
+fn store_map(place: &Place, map: &NameMap, names: &Defaults) -> std::result::Result<(), String> {
     match place {
         #[cfg(not(target_arch = "wasm32"))]
         Place::Folder(dir) => {
             let Some(dir) = dir else { return Ok(()) };
             let dir = dir.join(PRESETS_DIR);
-            let bytes = serde_json::to_vec_pretty(defaults).map_err(|e| e.to_string())?;
+            let bytes = serde_json::to_vec_pretty(names).map_err(|e| e.to_string())?;
             std::fs::create_dir_all(&dir)
-                .and_then(|()| crate::atomic::write_atomic(&dir.join(DEFAULTS_FILE), &bytes))
-                .map_err(|e| format!("could not keep the default presets: {e}"))
+                .and_then(|()| crate::atomic::write_atomic(&dir.join(map.file), &bytes))
+                .map_err(|e| format!("could not keep {}: {e}", map.section))
         }
         Place::Sections(store) => {
             // A `toml::Table` from JSON, so the engine needs no toml dependency of its own.
-            let table = serde_json::to_value(defaults).and_then(serde_json::from_value).map_err(|e| e.to_string())?;
-            store.write(DEFAULTS_SECTION, table);
+            let table = serde_json::to_value(names).and_then(serde_json::from_value).map_err(|e| e.to_string())?;
+            store.write(map.section, table);
             Ok(())
         }
     }
 }
 
-/// Sets kind `id`'s default preset to `name` (`None` clears it) and keeps the defaults in the place; when that write
-/// fails the default stays as it was.
-fn put_default(s: &mut Session, id: &str, name: Option<String>) -> std::result::Result<(), String> {
-    let mut defaults = s.preset_defaults.clone();
+/// Whether the place keeps nothing, so the session's own copy of a map is all there is.
+fn keeps_nothing(place: &Place) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Place::Folder(None) = place {
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = place;
+    false
+}
+
+/// Sets kind `id`'s default preset to `name` (`None` clears it) when `when` accepts its current default, and keeps the
+/// defaults in the place; when that write fails the default stays as it was. Works on the defaults as the place holds
+/// them now, so what another window set stays and decides `when`. Returns whether it changed the default.
+fn put_default(s: &mut Session, id: &str, name: Option<String>, when: impl FnOnce(Option<&String>) -> bool) -> std::result::Result<bool, String> {
+    let loaded = if keeps_nothing(&s.preset_place) { Ok(s.preset_defaults.clone()) } else { load_map(&s.preset_place, &DEFAULTS) };
+    let mut defaults = match loaded {
+        Ok(defaults) => defaults,
+        // What can't be read is never written over; the session's copy decides whether that is an error.
+        Err(e) => return if when(s.preset_defaults.get(id)) { Err(e) } else { Ok(false) },
+    };
+    if !when(defaults.get(id)) {
+        s.preset_defaults = defaults;
+        return Ok(false);
+    }
     match name {
         Some(name) => defaults.insert(id.to_owned(), name),
         None => defaults.remove(id),
     };
-    store_defaults(&s.preset_place, &defaults)?;
+    store_map(&s.preset_place, &DEFAULTS, &defaults)?;
     s.preset_defaults = defaults;
-    Ok(())
+    Ok(true)
+}
+
+/// Kind `T`'s old-name records: old name to stored name.
+fn legacy_aliases<T: PresetKind>(place: &Place) -> std::result::Result<Defaults, String> {
+    let prefix = format!("{}/", T::ID);
+    Ok(load_map(place, &LEGACY_NAMES)?.into_iter().filter_map(|(key, stored)| Some((key.strip_prefix(&prefix)?.to_owned(), stored))).collect())
+}
+
+/// The user preset the legacy `file.*` commands saved or migrated under the old name `old`, when it still exists. A
+/// built-in's name never reaches a user preset this way: the commands refuse it.
+fn legacy_alias<T: PresetKind>(s: &Session, old: &str) -> Option<String> {
+    if !T::BUILTIN_OVERRIDE && builtin::<T>(old).is_some() {
+        return None;
+    }
+    let aliases = legacy_aliases::<T>(&s.preset_place).ok()?;
+    let stored = aliases.into_iter().find_map(|(o, stored)| same_name(&o, old.trim()).then_some(stored))?;
+    user_exists(&folder::<T>(s), &stored).then_some(stored)
+}
+
+/// Changes kind `T`'s old-name records with `edit` and keeps them in the place.
+fn edit_legacy_aliases<T: PresetKind>(place: &Place, edit: impl FnOnce(&mut Defaults)) -> std::result::Result<(), String> {
+    let prefix = format!("{}/", T::ID);
+    let (ours, mut rest): (Defaults, Defaults) = load_map(place, &LEGACY_NAMES)?.into_iter().partition(|(key, _)| key.starts_with(&prefix));
+    let mut ours: Defaults = ours.into_iter().map(|(key, stored)| (key[prefix.len()..].to_owned(), stored)).collect();
+    let before = ours.clone();
+    edit(&mut ours);
+    if ours == before {
+        return Ok(());
+    }
+    rest.extend(ours.into_iter().map(|(old, stored)| (format!("{prefix}{old}"), stored)));
+    store_map(place, &LEGACY_NAMES, &rest)
+}
+
+/// Records that the old name `old` finds the stored name `stored`.
+fn record_alias(aliases: &mut Defaults, old: &str, stored: &str) {
+    aliases.retain(|o, _| !same_name(o, old.trim()));
+    aliases.insert(old.trim().to_owned(), stored.to_owned());
 }
 
 // ---------- names and messages ----------
@@ -513,7 +605,7 @@ pub fn save<T: PresetKind>(s: &mut Session, name: &str, mut value: T, replace: b
     if exists && !replace {
         return Err(format!("a preset named `{name}` exists"));
     }
-    if !exists && stored::<T>(s).len() >= T::MAX_USER {
+    if !exists && folder.list().len() >= T::MAX_USER {
         return Err(format!("at most {} saved {} presets", T::MAX_USER, noun::<T>()));
     }
     folder.save(&name, &value).map_err(|e| folder_error::<T>(&name, e))?;
@@ -703,7 +795,7 @@ impl<T: PresetKind> KindOps for Kind<T> {
             Some(name) if load_user::<T>(s, name).is_some() => Some(stored_name::<T>(s, name)),
             Some(name) => Some(builtin::<T>(name).map(|(n, _)| n).ok_or_else(|| bad(cmd, not_found::<T>(name)))?),
         };
-        put_default(s, T::ID, stored).map_err(|e| bad(cmd, e))?;
+        put_default(s, T::ID, stored, |_| true).map_err(|e| bad(cmd, e))?;
         s.presets_changed();
         Ok(())
     }
@@ -744,19 +836,25 @@ fn rename_user<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: 
     // craft-settings moves the file before it rewrites it, so a failed rename may have moved it.
     s.presets_changed();
     renamed.map_err(|e| bad(cmd, folder_error::<T>(&to, e)))?;
-    if s.preset_defaults.get(T::ID).is_some_and(|d| same_name(d, &from))
-        && let Err(e) = put_default(s, T::ID, Some(to.clone()))
-    {
-        log::warn!("presets: the default {} preset still names `{from}`: {e}", noun::<T>());
+    let default_failed = put_default(s, T::ID, Some(to.clone()), |d| d.is_some_and(|d| same_name(d, &from))).err();
+    let mut failures: Vec<String> =
+        default_failed.map(|e| format!("the default {} preset still names `{from}`: {e}", noun::<T>())).into_iter().collect();
+    let moved = edit_legacy_aliases::<T>(&s.preset_place, |aliases| {
+        aliases.values_mut().filter(|stored| same_name(stored, &from)).for_each(|stored| stored.clone_from(&to));
+    });
+    if let Err(e) = moved {
+        failures.push(format!("old names that found `{from}` don't find `{to}`: {e}"));
     }
     if let Ok(mut v) = folder.load(&to) {
         let before = v.clone();
         v.set_name(&to);
-        if v != before {
-            folder.save(&to, &v).map_err(|e| bad(cmd, folder_error::<T>(&to, e)))?;
+        if v != before
+            && let Err(e) = folder.save(&to, &v)
+        {
+            failures.push(folder_error::<T>(&to, e));
         }
     }
-    Ok(to)
+    if failures.is_empty() { Ok(to) } else { Err(bad(cmd, format!("renamed `{from}` to `{to}`, but {}", failures.join("; ")))) }
 }
 
 fn rename_in_document<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: &str) -> Result<String> {
@@ -793,17 +891,27 @@ fn delete_user<T: PresetKind>(s: &mut Session, cmd: &str, names: &[String]) -> R
         }
         deleted.push(n.clone());
     }
-    if s.preset_defaults.get(T::ID).is_some_and(|d| deleted.iter().any(|n| same_name(n, d)))
-        && let Err(e) = put_default(s, T::ID, None)
-    {
-        log::warn!("presets: the default {} preset still names a deleted preset: {e}", noun::<T>());
-    }
+    let default_failed = put_default(s, T::ID, None, |d| d.is_some_and(|d| deleted.iter().any(|n| same_name(n, d))))
+        .err()
+        .map(|e| format!("the default {} preset still names a deleted one: {e}", noun::<T>()));
+    let aliases_failed =
+        edit_legacy_aliases::<T>(&s.preset_place, |aliases| aliases.retain(|_, stored| !deleted.iter().any(|n| same_name(n, stored))))
+            .err()
+            .map(|e| format!("old names of the deleted presets may find a preset saved later under their names: {e}"));
+    let default_failed = match (default_failed, aliases_failed) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    };
     if !deleted.is_empty() {
         s.presets_changed();
     }
-    match failed {
-        Some(why) => Err(bad(cmd, partly_done(why, "deleted", &deleted))),
-        None => Ok(deleted),
+    match (failed, default_failed) {
+        (Some(why), default_failed) => {
+            let why = partly_done(why, "deleted", &deleted);
+            Err(bad(cmd, default_failed.map_or_else(|| why.clone(), |d| format!("{why}; {d}"))))
+        }
+        (None, Some(d)) => Err(bad(cmd, format!("deleted {}, but {d}", deleted.join(", ")))),
+        (None, None) => Ok(deleted),
     }
 }
 
@@ -835,24 +943,44 @@ fn migrate_kind<T: PresetKind>(s: &Session, legacy: &[Value]) -> bool {
     let folder = folder::<T>(s);
     let mut done = true;
     let mut taken: Vec<String> = Vec::new();
+    let mut aliases = Vec::new();
     for v in legacy {
         let Some((old, mut value)) = T::from_legacy(v) else { continue };
         let Some(name) = legacy_name::<T>(&old, &taken) else {
             log::warn!("presets: `{old}` ({}) has no usable name and stays in the old list only", T::ID);
             continue;
         };
-        if name != old {
-            log::info!("presets: `{old}` ({}) moves into the preset store as `{name}`", T::ID);
-        }
         taken.push(name.clone());
-        if user_exists(&folder, &name) || value.check().is_err() {
+        if value.check().is_err() {
             continue;
         }
         value.set_name(&name);
-        if let Err(e) = folder.save(&name, &value) {
+        // The old name finds the preset only when it holds this entry: written now, or by an earlier start.
+        let holds_it = if user_exists(&folder, &name) {
+            load_live(&folder, &name).is_some_and(|v| same_settings(&v, &value, &name))
+        } else if let Err(e) = folder.save(&name, &value) {
             log::warn!("presets: `{name}` ({}) could not be moved into the preset store: {e}", T::ID);
             done = false;
+            false
+        } else {
+            true
+        };
+        if name != old.trim() {
+            log::info!("presets: `{old}` ({}) moves into the preset store as `{name}`", T::ID);
+            // A built-in's name finds the built-in, so it gets no record.
+            if holds_it && (T::BUILTIN_OVERRIDE || builtin::<T>(&old).is_none()) {
+                aliases.push((old.clone(), name.clone()));
+            }
         }
+    }
+    let recorded = edit_legacy_aliases::<T>(&s.preset_place, |records| {
+        for (old, name) in &aliases {
+            record_alias(records, old, name);
+        }
+    });
+    if let Err(e) = recorded {
+        log::warn!("presets: the old names of moved {} presets could not be kept: {e}", T::ID);
+        done = false;
     }
     done
 }
@@ -868,9 +996,8 @@ fn legacy_name<T: PresetKind>(old: &str, taken: &[String]) -> Option<String> {
     free_name(&base, "", refused)
 }
 
-/// The spelling the store gives a name older builds allowed: [`legacy_mapped`], cut to the name limit. The same
-/// every time, so the legacy `file.*` commands find a migrated preset by the name they were given. `None` when nothing
-/// is left of it.
+/// The spelling the store gives a name older builds allowed: [`legacy_mapped`], cut to the name limit. `None` when
+/// nothing is left of it.
 fn legacy_spelling(old: &str) -> Option<String> {
     let cut: String = legacy_mapped(old).chars().take(MAX_NAME_CHARS).collect();
     let cut = cut.trim_end();
@@ -894,25 +1021,47 @@ fn legacy_mapped(old: &str) -> String {
     }
 }
 
-/// The spelling the legacy `file.*` commands save `name` under: [`legacy_mapped`], so a name they always allowed
-/// (`Q4: Report`, `[Draft]`) still saves. A name past the limit is not cut: the save refuses it.
-pub fn legacy_save_name(name: &str) -> String {
-    let mapped = legacy_mapped(name);
-    if mapped.is_empty() { name.trim().to_owned() } else { mapped }
+/// Saves `value` for the legacy `file.*` commands under `name`, replacing a preset of that name, and returns the name
+/// kept. A name they always allowed that a file name can't hold (`Q4: Report`, `[Draft]`) is kept as
+/// [`legacy_mapped`] spells it, numbered when another preset has that spelling, and the old name finds it from then
+/// on. A name past the limit is not cut: the save refuses it.
+pub fn save_legacy<T: PresetKind>(s: &mut Session, name: &str, value: T) -> std::result::Result<String, String> {
+    let name = name.trim();
+    if user_name::<T>(name).is_ok() || !T::BUILTIN_OVERRIDE && builtin::<T>(name).is_some() {
+        return save(s, name, value, true);
+    }
+    let target = match legacy_alias::<T>(s, name) {
+        Some(stored) => stored,
+        None => {
+            let mapped = legacy_mapped(name);
+            let mapped = if mapped.is_empty() { name.to_owned() } else { mapped };
+            user_name::<T>(&mapped)?;
+            let folder = folder::<T>(s);
+            // A name another old name records is kept for it, also while its preset is missing.
+            let aliases = legacy_aliases::<T>(&s.preset_place)?;
+            let recorded = |n: &str| aliases.iter().any(|(o, stored)| !same_name(o, name) && same_name(stored, n));
+            let taken = |n: &str| user_name::<T>(n).is_err() || user_exists(&folder, n) || recorded(n);
+            if taken(&mapped) { free_name(&mapped, "", taken).ok_or_else(|| format!("no free name for `{name}`"))? } else { mapped }
+        }
+    };
+    let kept = save(s, &target, value, true)?;
+    edit_legacy_aliases::<T>(&s.preset_place, |aliases| record_alias(aliases, name, &kept))
+        .map_err(|e| format!("saved as `{kept}`, but `{name}` won't find it: {e}"))?;
+    Ok(kept)
 }
 
-/// Preset `name` for the legacy `file.*` commands: by `name` (as [`get`]), else by the spelling
-/// [`legacy_save_name`] gives it.
+/// Preset `name` for the legacy `file.*` commands: by `name` (as [`get`]), else the preset they saved or migrated
+/// under that old name.
 pub fn get_legacy<T: PresetKind>(s: &Session, name: &str) -> Option<T> {
-    get::<T>(s, name).or_else(|| legacy_spelling(name).filter(|m| !same_name(m, name.trim())).and_then(|m| get::<T>(s, &m)))
+    get::<T>(s, name).or_else(|| legacy_alias::<T>(s, name).and_then(|stored| get::<T>(s, &stored)))
 }
 
-/// Deletes user preset `name` for the legacy `file.*` commands: by `name`, else by the spelling
-/// [`legacy_save_name`] gives it. Errors are `BadParams` of `cmd`.
+/// Deletes user preset `name` for the legacy `file.*` commands: by `name`, else the preset they saved or migrated
+/// under that old name. Errors are `BadParams` of `cmd`.
 pub fn delete_legacy<T: PresetKind>(s: &mut Session, cmd: &str, name: &str) -> Result<()> {
     let folder = folder::<T>(s);
-    let target = match legacy_spelling(name) {
-        Some(m) if !user_exists(&folder, name) && user_exists(&folder, &m) => m,
+    let target = match legacy_alias::<T>(s, name) {
+        Some(stored) if !user_exists(&folder, name) => stored,
         _ => name.to_owned(),
     };
     Kind::<T>::NEW.delete(s, cmd, &[target], Source::User).map(|_| ())

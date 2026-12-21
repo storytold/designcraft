@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     PresetKind, Source, bad_name, builtin, checked_name, doc_entries, find, folder, folder_error, free_name, kind, load_live, not_found,
-    not_in_document, noun, partly_done, same_settings, stored, stored_name, user_exists, user_name,
+    not_in_document, noun, partly_done, same_settings, stored_name, user_exists, user_name,
 };
 use crate::cmd::bad;
 use crate::{Result, Session};
@@ -212,12 +212,12 @@ fn import_into_user<T: PresetKind>(
     mut report: Imported,
 ) -> Result<Imported> {
     let folder = folder::<T>(s);
-    let existing = stored::<T>(s);
     // Read now, not from the cache: whether a preset may be replaced depends on the file as it is.
     let current = |n: &str| user_exists(&folder, n).then(|| load_live(&folder, n));
     let writes = plan::<T>(entries, on_conflict, &mut report, &current, &|n: &str| user_name::<T>(n).is_err());
     let added = report.added.len() + report.renamed.len();
-    if added > 0 && existing.len() + added > T::MAX_USER {
+    // Counted in the place now: another window may have saved presets since this session's cache was read.
+    if added > 0 && folder.list().len() + added > T::MAX_USER {
         return Err(bad(cmd, format!("at most {} saved {} presets: the import would add {added}", T::MAX_USER, noun::<T>())));
     }
     let mut written = Vec::with_capacity(writes.len());
