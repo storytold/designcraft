@@ -692,10 +692,14 @@ pub(crate) fn table_selection(app: &DesignApp) -> TableSelection {
 }
 
 /// Keeps the selection from before a change made away from the canvas's key handling, so the
-/// canvas announces it on its next frame.
+/// canvas announces it on its next frame. A kept selection from another document gives way, so
+/// a document switch followed by a change in the new document still announces that change.
 pub(crate) fn announce_table_change_later(app: &mut DesignApp, before: TableSelection) {
     if table_selection(app) != before {
-        app.ui.table_announce_from.get_or_insert(before);
+        match &mut app.ui.table_announce_from {
+            Some(kept) if kept.doc == before.doc => {}
+            slot => *slot = Some(before),
+        }
     }
 }
 
