@@ -30,7 +30,7 @@ pub(crate) struct ClipOrigin {
     pub(crate) path: Option<String>,
     /// The source's text anchors when copied, id to name.
     pub(crate) anchors: std::collections::HashMap<u64, String>,
-    /// The source as last saved when copied: the objects its file held.
+    /// The source as last saved when copied: the objects its file held then.
     pub(crate) saved: Arc<Document>,
 }
 
