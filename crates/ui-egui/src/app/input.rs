@@ -212,11 +212,18 @@ impl DesignApp {
         self.injected_generation = self.input_generation();
         self.injected_private = private;
         self.injected_events = batch.clone();
-        // What follows a press waits for the next frame, so behind one the batch's text is not
-        // in this frame's pass.
-        let behind_press = raw.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
-        self.injected_text
-            .extend(batch.iter().filter_map(|event| if let egui::Event::Text(text) = event { Some((text.clone(), behind_press)) } else { None }));
+        // What follows a press waits for the next frame, with the equal texts between them.
+        let press = raw.events.iter().position(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+        for event in &batch {
+            let egui::Event::Text(text) = event else { continue };
+            let arrival = match press {
+                Some(at) => crate::InjectedArrival::BehindPress(
+                    raw.events[at..].iter().filter(|other| matches!(other, egui::Event::Text(other) if other == text)).count(),
+                ),
+                None => crate::InjectedArrival::Last,
+            };
+            self.injected_text.push(crate::InjectedText { text: text.clone(), arrival });
+        }
         self.injected_pending.store(true, std::sync::atomic::Ordering::Relaxed);
         raw.events.extend(batch);
         // Held until a settled UI pass runs with the fonts installed; a hidden logic tick, a
@@ -325,50 +332,69 @@ impl DesignApp {
     }
 
     /// Is `text`, typed now, what an injected batch sent? Asked once for each text the pass
-    /// types, in order: the user's equal texts come first.
+    /// types, in order.
     pub(crate) fn take_injected_text(&mut self, text: &str) -> bool {
-        let Some(at) = self.injected_text_now.iter().position(|(sent, _)| sent == text) else { return false };
-        if self.injected_text_now[at].1 > 0 {
-            self.injected_text_now[at].1 -= 1;
-            return false;
-        }
-        self.injected_text_now.remove(at);
-        true
+        self.injected_text_now.iter_mut().find(|(sent, _)| sent == text).and_then(|(_, injected)| injected.pop_front()).unwrap_or(false)
     }
 
-    /// The injected texts among a pass's `events`, and the injected text still on its way after
-    /// them. A text behind a press in the input it joined is not in this pass, the first after it
-    /// joined: an equal text here is the user's. It may come in any later pass. A batch joins the
-    /// end of an input, so of equal texts in one pass the last are the batch's: each injected
-    /// text comes with the number of the user's ahead of it.
-    pub(crate) fn injected_text_in(&self, events: &[egui::Event]) -> (Vec<(String, usize)>, Vec<(String, bool)>) {
-        let mut waiting = self.injected_text.clone();
-        let mut sent: Vec<String> = Vec::new();
-        let texts = || events.iter().filter_map(|event| if let egui::Event::Text(text) = event { Some(text) } else { None });
-        for text in texts() {
-            if let Some(at) = waiting.iter().position(|(injected, behind_press)| injected == text && !behind_press) {
-                waiting.remove(at);
-                sent.push(text.clone());
+    /// Which of a pass's texts injected batches sent, and the injected text still on its way
+    /// after the pass. Of the occurrences of one text, a held one stands where it was held: after
+    /// the equal texts held ahead of it and the injected ones before it. One that joined this
+    /// frame with no press ahead of it is among the last. One behind a press is not here: it is
+    /// held from now on.
+    pub(crate) fn injected_text_in(&self, events: &[egui::Event]) -> (Vec<(String, std::collections::VecDeque<bool>)>, Vec<crate::InjectedText>) {
+        use crate::InjectedArrival::{BehindPress, Held, Last};
+        let mut now: Vec<(String, std::collections::VecDeque<bool>)> = Vec::new();
+        for event in events {
+            if let egui::Event::Text(text) = event {
+                match now.iter_mut().find(|(seen, _)| seen == text) {
+                    Some((_, injected)) => injected.push_back(false),
+                    None => now.push((text.clone(), std::iter::once(false).collect())),
+                }
             }
         }
-        for (_, behind_press) in &mut waiting {
-            *behind_press = false;
+        let mut waiting = Vec::new();
+        let mut held_before: Vec<(&str, usize)> = Vec::new();
+        for sent in &self.injected_text {
+            let place = now.iter_mut().find(|(seen, _)| *seen == sent.text).and_then(|(_, injected)| match sent.arrival {
+                Held(ahead) => {
+                    let before = held_before.iter().find(|(text, _)| *text == sent.text).map_or(0, |(_, count)| *count);
+                    injected.get_mut(ahead + before)
+                }
+                Last | BehindPress(_) => None,
+            });
+            match (place, sent.arrival) {
+                (Some(place), _) => {
+                    *place = true;
+                    match held_before.iter_mut().find(|(text, _)| *text == sent.text) {
+                        Some((_, count)) => *count += 1,
+                        None => held_before.push((&sent.text, 1)),
+                    }
+                }
+                (None, BehindPress(ahead)) => waiting.push(crate::InjectedText { text: sent.text.clone(), arrival: Held(ahead) }),
+                (None, _) => waiting.push(sent.clone()),
+            }
         }
-        let mut ahead: Vec<(String, usize)> = Vec::new();
-        for (at, text) in sent.iter().enumerate() {
-            // The user's: every equal text of the pass that no batch sent, all ahead of the first sent.
-            let users = texts().filter(|other| *other == text).count() - sent.iter().filter(|other| *other == text).count();
-            let first = !sent[..at].contains(text);
-            ahead.push((text.clone(), if first { users } else { 0 }));
+        // Those that joined this frame end it: the last occurrences no held one stands at.
+        for (text, injected) in &mut now {
+            let joined = waiting.iter().filter(|sent| sent.arrival == Last && sent.text == *text).count();
+            let free = injected.iter().rev().take_while(|taken| !**taken).count();
+            for _ in 0..joined.min(free) {
+                if let Some(at) = waiting.iter().position(|sent| sent.arrival == Last && sent.text == *text) {
+                    waiting.remove(at);
+                }
+            }
+            let from = injected.len() - joined.min(free);
+            injected.iter_mut().skip(from).for_each(|taken| *taken = true);
         }
-        (ahead, waiting)
+        (now, waiting)
     }
 
     /// The text in `events` is no longer on its way: its batch was taken back.
     fn forget_injected_text(&mut self, events: &[egui::Event]) {
         for event in events {
             if let egui::Event::Text(text) = event
-                && let Some(at) = self.injected_text.iter().position(|(sent, _)| sent == text)
+                && let Some(at) = self.injected_text.iter().rposition(|sent| sent.text == *text)
             {
                 self.injected_text.remove(at);
             }

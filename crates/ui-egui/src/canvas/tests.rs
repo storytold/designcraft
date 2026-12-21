@@ -4870,6 +4870,36 @@ fn the_users_space_in_the_pass_of_automation_spaces_follows_the_input_source() {
     assert_eq!(story_text(&mut app, &sid), "\u{3000}  \u{3000}");
 }
 
+/// An automation space a click held back leads the next frame, ahead of the Space the user types
+/// in that frame: the first is plain, the second the input method's.
+#[test]
+fn an_automation_space_held_behind_a_click_comes_before_the_users_next_space() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx, "");
+    app.install_framework(&ctx);
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    let at = on_screen(&app, Point::new(100.0, 100.0));
+    let frame = |app: &mut DesignApp, events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
+        app.raw_input_hook(&ctx, &mut raw);
+        ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        })
+        .textures_delta
+        .clear();
+    };
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    frame(&mut app, vec![button(true)]);
+    frame(&mut app, vec![button(false), egui::Event::Text(" ".into())]);
+    frame(&mut app, vec![]);
+    assert_eq!(story_text(&mut app, &sid), " \u{3000}");
+}
+
 /// Typing in one story must not re-proof the others; a language or dictionary change must.
 #[test]
 fn dynamic_spelling_reproofs_only_after_a_relevant_change() {

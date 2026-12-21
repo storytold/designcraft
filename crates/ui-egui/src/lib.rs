@@ -296,13 +296,11 @@ pub struct DesignApp {
     /// The batch came from the control channel (private clipboard and provenance).
     injected_private: bool,
     /// The text of injected batches that no UI pass (settled or discarded) has seen yet. It
-    /// outlives its batch: the framework holds what follows a press for the next frame. Each has
-    /// whether the input it joined had a press ahead of it: then it is not in that frame's pass,
-    /// and an equal text there is the user's.
-    injected_text: Vec<(String, bool)>,
-    /// The texts of this pass's input that an injected batch sent, each with the number of equal
-    /// texts of the user's still to come before it: a batch joins the end of the input.
-    injected_text_now: Vec<(String, usize)>,
+    /// outlives its batch: the framework holds what follows a press for the next frame.
+    injected_text: Vec<InjectedText>,
+    /// For each text in this pass's input, whether each of its occurrences, in order, is one an
+    /// injected batch sent.
+    injected_text_now: Vec<(String, std::collections::VecDeque<bool>)>,
     /// What the document, dialog and focus were when that batch was injected.
     injected_generation: InputGeneration,
     /// The batch is in the host's pending raw input and not yet consumed by a settled pass.
@@ -646,4 +644,24 @@ pub(crate) mod test_window {
         h.drop_at(pos);
         h.run_steps(4);
     }
+}
+
+/// A text an injected batch sent, on its way to a UI pass.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct InjectedText {
+    text: String,
+    /// When it comes, relative to the frame's pass it joined the input of.
+    arrival: InjectedArrival,
+}
+
+/// The framework holds what follows a press for the next frame, and held events lead that frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum InjectedArrival {
+    /// No press was ahead of it: it ends the pass of the frame it joined, after the user's own.
+    Last,
+    /// A press was ahead of it, with this many equal texts between them: it is not in the pass
+    /// of the frame it joined.
+    BehindPress(usize),
+    /// It was held with that many equal texts ahead of it, and leads a later frame with them.
+    Held(usize),
 }
