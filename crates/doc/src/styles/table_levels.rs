@@ -102,11 +102,11 @@ pub fn restyle_cell(cell: &mut Cell, old: &CellChain, new: &CellChain, keep: boo
             continue;
         }
         if !overrides.contains(&a) {
-            changed |= from.move_attr(&to, a, cell, &blank);
+            changed |= from.move_attr(&to, a, cell, &blank, true);
         } else if a == CellAttr::ParagraphStyle {
             changed |= move_paragraph_styles(&from, &to, cell, &blank);
         } else if let Some((from, to)) = from.keeping_overrides(&to, a, cell) {
-            changed |= from.move_attr(&to, a, cell, &blank);
+            changed |= from.move_attr(&to, a, cell, &blank, false);
         }
     }
     changed

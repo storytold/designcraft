@@ -116,3 +116,63 @@ fn fill_settings_a_table_style_leaves_open_survive_style_edits() {
     s.execute("style.table.edit", &json!({"name": "Banded", "spaceBefore": 6})).unwrap();
     assert_eq!(count(&s), own, "so does an edit of another option of the table style");
 }
+
+/// Row fills the table turned off itself stay off when its style is applied again or edited:
+/// the parts of the style's pattern the table never overrode do not bring a pattern back.
+#[test]
+fn fills_a_table_turned_off_stay_off_through_style_applies_and_edits() {
+    let (mut s, sid, table) = with_table(4);
+    s.edit(|d, _| {
+        let row_fills = AltFillsAttrs::from_fills(&designcraft_doc::AltFills { first: 2, first_color: CYAN.into(), ..Default::default() });
+        d.styles_mut().table.push(TableStyle { name: "Banded".into(), row_fills, ..Default::default() });
+        Ok(())
+    })
+    .unwrap();
+    s.execute("style.table.apply", &json!({"name": "Banded", "table": table})).unwrap();
+    let fills = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].options.alt_rows.clone();
+    assert!(fills(&s).is_some(), "the style turns row fills on");
+    s.execute("table.options", &json!({"table": table, "altRows": null})).unwrap();
+
+    s.execute("style.table.apply", &json!({"name": "Banded", "table": table})).unwrap();
+    assert_eq!(fills(&s), None, "applying the style again keeps the table's own fills off");
+    s.execute("style.table.edit", &json!({"name": "Banded", "spaceBefore": 6})).unwrap();
+    assert_eq!(fills(&s), None, "so does an edit of another option of the style");
+}
+
+/// A table's own pattern whose first run is empty paints every row in its second run, also under
+/// a style whose pattern is off: applying that style again keeps the painted rows.
+#[test]
+fn a_tables_own_second_run_survives_a_style_whose_fills_are_off() {
+    let (mut s, sid, table) = with_table(4);
+    s.edit(|d, _| {
+        let row_fills = AltFillsAttrs::from_fills(&designcraft_doc::AltFills { first: 0, next: 0, ..Default::default() });
+        d.styles_mut().table.push(TableStyle { name: "Plain".into(), row_fills, ..Default::default() });
+        Ok(())
+    })
+    .unwrap();
+    s.execute("style.table.apply", &json!({"name": "Plain", "table": table})).unwrap();
+    s.execute("table.options", &json!({"table": table, "altRows": {"first": 0, "next": 1, "nextColor": "[Black]"}})).unwrap();
+    let fills = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].options.alt_rows.clone();
+    let own = fills(&s);
+    assert!(own.as_ref().is_some_and(|f| f.fill_for(0, 4).is_some()), "the table's own pattern paints its rows");
+
+    s.execute("style.table.apply", &json!({"name": "Plain", "table": table})).unwrap();
+    assert_eq!(fills(&s), own, "applying the style again keeps the table's own pattern");
+}
+
+/// A cell's own colour on an edge keeps drawing over the table border when a style apply resets
+/// the edge's other fields, also when the colour is the one a new cell has.
+#[test]
+fn an_edge_colour_of_the_cells_own_keeps_its_precedence_through_a_style_apply() {
+    let (mut s, sid, table) = with_table(2);
+    s.execute("style.cell.create", &json!({"name": "Ruled", "stroke": {"weight": 2, "color": "[Paper]"}})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Ruled", "table": table})).unwrap();
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "stroke": {"color": "[Black]", "edges": "top"}})).unwrap();
+    assert!(cell(&s, sid, table, 0, 0).border_overrides[0]);
+
+    s.execute("style.cell.apply", &json!({"name": "[None]", "table": table})).unwrap();
+    let own = cell(&s, sid, table, 0, 0);
+    assert_eq!(own.strokes[0].color, "[Black]", "the colour the cell set stays");
+    assert!(own.border_overrides[0], "and still draws over the table border");
+    assert!(!cell(&s, sid, table, 1, 1).border_overrides[0], "an edge without own values goes back to the table border");
+}

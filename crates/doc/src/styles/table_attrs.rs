@@ -889,7 +889,9 @@ fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
 /// The fill pattern that moves `cur` from `old` to `new`: each attribute either style sets takes
 /// its value under `new` (`new` over `blank`), the others keep `cur`'s. No fills under `new` read
 /// as a zero count, and a zero first count from the styles turns the pattern off; the table's
-/// own zero first count with a second run still paints, so it stays. A table with no fills takes
+/// own zero first count with a second run still paints, so it stays, and so does a zero first
+/// count the table already had in a move that keeps its overrides (not `whole`), where its own
+/// second run paints. A table with no fills takes
 /// the pattern `new` gives, and so does one whose pattern is exactly the one `old` creates over
 /// `blank` when `whole` (`old` holds every part the style sets, none left out as the table's own).
 fn moved_fills(old: &AltFillsAttrs, new: &AltFillsAttrs, blank: &Option<AltFills>, cur: &Option<AltFills>, whole: bool) -> Option<AltFills> {
@@ -907,8 +909,9 @@ fn moved_fills(old: &AltFillsAttrs, new: &AltFillsAttrs, blank: &Option<AltFills
     moved.merge(new);
     let off = AltFills { first: 0, ..AltFills::default() };
     let held = moved.held(want.as_ref().unwrap_or(&off));
+    let had_first = out.first;
     held.set_on(&mut out);
-    (held.first.is_none() || out.first > 0).then_some(out)
+    (held.first.is_none() || out.first > 0 || (!whole && had_first == 0)).then_some(out)
 }
 
 /// [`moved_fills`] for a stroke pattern. Zero counts at the default strokes, where `new` gives no
@@ -996,9 +999,11 @@ impl CellStyle {
 
     /// Moves attribute `a` of `cell` from this style to `new`: the value `new` sets, else
     /// `blank`'s. An edge changes only in the stroke attributes either style sets; it keeps its
-    /// precedence over the table border while `new` sets it or it still differs from `blank`'s.
-    /// True when the cell changed.
-    pub(super) fn move_attr(&self, new: &CellStyle, a: CellAttr, cell: &mut Cell, blank: &Cell) -> bool {
+    /// precedence over the table border while `new` sets it, it still differs from `blank`'s, or
+    /// the cell holds its own values for some of its attributes. `whole`: this style holds every
+    /// part the cell's styles set (not one from [`Self::keeping_overrides`], which leaves out the
+    /// cell's own values). True when the cell changed.
+    pub(super) fn move_attr(&self, new: &CellStyle, a: CellAttr, cell: &mut Cell, blank: &Cell, whole: bool) -> bool {
         match a {
             CellAttr::Fill => set(&mut cell.fill, new.fill.clone().unwrap_or_else(|| blank.fill.clone())),
             CellAttr::FillTint => set(&mut cell.fill_tint, new.fill_tint.unwrap_or(blank.fill_tint)),
@@ -1016,7 +1021,7 @@ impl CellStyle {
                 moved_edge(&self.edge(i), &to, &blank.strokes[i]).apply_to(&mut stroke);
                 let (over, defined) = if !to.is_empty() {
                     (true, true)
-                } else if stroke == blank.strokes[i] {
+                } else if whole && stroke == blank.strokes[i] {
                     (blank.border_overrides[i], blank.stroke_defined[i])
                 } else {
                     (cell.border_overrides[i], cell.stroke_defined[i])
@@ -1067,7 +1072,8 @@ impl TableStyle {
 
     /// [`CellStyle::keeping_overrides`] for table options: for a border side or a fill or stroke
     /// pattern `t` overrides, this style and `new` without the attributes `t` holds its own
-    /// values for. `None` for the space before and after, or when nothing is left to move.
+    /// values for. `None` for the space before and after, for a fill pattern `t` turned off
+    /// itself (no part of a pattern moves into no fills), or when nothing is left to move.
     pub(super) fn keeping_overrides(&self, new: &TableStyle, a: TableAttr, t: &Table) -> Option<(TableStyle, TableStyle)> {
         let o = &t.options;
         let (mut from, mut to) = (self.clone(), new.clone());
@@ -1087,13 +1093,13 @@ impl TableStyle {
                 from.row_fills = self.row_fill_attrs().without(&mask);
                 to.row_fills = new.row_fill_attrs().without(&mask);
                 (from.alt_rows, to.alt_rows) = (None, None);
-                !from.row_fills.is_empty() || !to.row_fills.is_empty()
+                (o.alt_rows.is_some() || mask.is_empty()) && (!from.row_fills.is_empty() || !to.row_fills.is_empty())
             }
             TableAttr::ColumnFills => {
                 let mask = self.column_fills.overridden_in(&o.alt_cols);
                 from.column_fills = self.column_fills.without(&mask);
                 to.column_fills = new.column_fills.without(&mask);
-                !from.column_fills.is_empty() || !to.column_fills.is_empty()
+                (o.alt_cols.is_some() || mask.is_empty()) && (!from.column_fills.is_empty() || !to.column_fills.is_empty())
             }
             TableAttr::RowStrokes => {
                 let mask = self.row_strokes.overridden_in(&o.row_strokes);
