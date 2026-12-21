@@ -335,17 +335,21 @@ fn measure_text(
     };
     // The framework's text field has no way to drop refused text on Enter, only when focus leaves it: Enter over text
     // that is no length (the field holds unparsed text, which only the focused field can) gives the focus up for one
-    // pass, so the field puts its value back, then takes it again.
+    // pass, so the field puts its value back, then takes it again on the next pass. A field not drawn on that pass
+    // (the panel changed) takes nothing back later. Screen readers announce the field again when it takes focus back.
     let refocus = id.with("refocus-after-refused");
-    if let Some(part) = ui.data(|d| d.get_temp::<egui::Id>(refocus)) {
-        ui.data_mut(|d| d.remove::<egui::Id>(refocus));
-        ui.memory_mut(|m| m.request_focus(part));
+    let pass = ui.ctx().cumulative_pass_nr();
+    if let Some((part, given_up)) = ui.data(|d| d.get_temp::<(egui::Id, u64)>(refocus)) {
+        ui.data_mut(|d| d.remove::<(egui::Id, u64)>(refocus));
+        if given_up + 1 == pass {
+            ui.memory_mut(|m| m.request_focus(part));
+        }
     } else if enter
         && out.unparsed
         && let Some(part) = ui.memory(|m| m.focused())
     {
         ui.memory_mut(|m| m.surrender_focus(part));
-        ui.data_mut(|d| d.insert_temp(refocus, part));
+        ui.data_mut(|d| d.insert_temp(refocus, (part, pass)));
         ui.ctx().request_repaint();
     }
     if let Some(by) = stepped {
