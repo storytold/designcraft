@@ -2391,7 +2391,6 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
     {
         // Nested line styles: find where the first lines end in this column, restyle them, and
         // look again (the style changes the widths) until the lines settle.
-        let spacing = spacing_for(pp, base_chars.size, story, cjk);
         let mut lines: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         for _ in 0..3 {
             // The same drop cap, spacing, hyphenation and breaker as the layout below.
@@ -2422,6 +2421,8 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
                 korean,
             );
             suppress_hyphens(&mut hy, &gl, suppressed_hyphens);
+            // Recompute after drop-cap removal and nested-style reshaping so spacing uses the final body size.
+            let spacing = spacing_for(pp, composer_font_size(&gl, base_chars.size), story, cjk);
             let breaks = if pp.composer.single_line() || gl.iter().any(|g| g.ch == '\t') || gl.len() > 4000 {
                 let tab = |j: usize, x: f64, i: usize| {
                     let ind = pp.left_indent + if j == 0 { pp.first_line_indent } else { 0.0 };
@@ -3987,7 +3988,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         hyphenation_points(&story.text, &glyphs, pp, hyph_exceptions, &foreign_ranges(doc, story, prange.clone(), base_chars, plain_english), korean);
     suppress_hyphens(&mut hyph_after, &glyphs, suppressed_hyphens);
     let base_size = base_chars.size;
-    let spacing = spacing_for(pp, base_size, story, cjk);
+    let spacing = spacing_for(pp, composer_font_size(&glyphs, base_size), story, cjk);
     // An empty line takes its height from its paragraph mark's character format, the one character
     // it holds: an empty paragraph's line, the line left once a drop cap that is the whole
     // paragraph is split off, and the line a trailing forced line break leaves.
@@ -5062,6 +5063,20 @@ fn optical_for(pp: &ParaProps, story: &Story) -> (bool, Option<f64>) {
         Some(size) => (true, Some(size)),
         None => (pp.optical_margin, None),
     }
+}
+
+/// Dominant resolved font size of a paragraph's body glyphs for scaling composer raggedness,
+/// falling back to the paragraph base size when no body glyphs are present.
+fn composer_font_size(glyphs: &[Glyph], fallback: f64) -> f64 {
+    let mut counts: std::collections::HashMap<u64, (f64, usize, usize)> = std::collections::HashMap::new();
+    for (idx, g) in glyphs.iter().enumerate() {
+        if g.list_label || g.generated_text.is_some() || !g.size.is_finite() || g.size <= 0.0 {
+            continue;
+        }
+        let key = (g.size * 1e6).round() as u64;
+        counts.entry(key).and_modify(|(_, count, _)| *count += 1).or_insert((g.size, 1, idx));
+    }
+    counts.into_values().max_by_key(|&(_, count, first)| (count, std::cmp::Reverse(first))).map_or(fallback, |(size, _, _)| size)
 }
 
 /// Breaker parameters from the paragraph's settings; `cjk` says the paragraph has CJK text (so

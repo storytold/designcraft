@@ -208,7 +208,7 @@ struct Item {
     /// Penalty value (penalties only).
     p: f64,
     flagged: bool,
-    /// An automatic/discretionary hyphenation point (subject to the hyphenation zone).
+    /// An automatic hyphenation point (subject to the hyphenation zone).
     auto: bool,
     /// Breaks: optical hang of the glyph ending the line. Boxes: hang of the glyph starting one.
     hang: f64,
@@ -495,6 +495,9 @@ fn hyphen_width(g: &Glyph, cache: &mut Vec<(u32, f64)>) -> f64 {
     units * g.sx
 }
 
+/// Penalty for an explicit hyphenation point (`-`, U+2010, or U+00AD discretionary hyphen).
+const EXPLICIT_HYPHEN_PENALTY: f64 = 50.0;
+
 /// Push a break inside a word. Ragged text gets the line-end stretch around it
 /// (`penalty(∞) glue(0, s) penalty glue(0, −s)`), so hyphenated ragged lines are measured like
 /// lines broken at spaces.
@@ -601,9 +604,7 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
         }
         if g.ch == SOFT_HYPHEN {
             let hw = last_plain.map_or(g.size * 0.33, |p| hyphen_width(p, &mut hy_cache));
-            let mut p = Item::penalty(hw, sp.hyphen_penalty, true);
-            p.auto = true;
-            p.zone_from = last_space;
+            let mut p = Item::penalty(hw, EXPLICIT_HYPHEN_PENALTY, true);
             p.hang = hyphen_hang(g, hw, sp);
             push_inword(&mut it, &mut ig, p, i + 1, sp);
             continue;
@@ -620,7 +621,7 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
         if i + 1 < n && !next_is_space && !g.no_break && g.break_after != Some(false) {
             let track = track_hang(last_visible, sp, false);
             if matches!(g.ch, '-' | '\u{2010}') {
-                let mut p = Item::penalty(0.0, 50.0, true);
+                let mut p = Item::penalty(0.0, EXPLICIT_HYPHEN_PENALTY, true);
                 p.hang = right_hang(g, track, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
                 push_inword(&mut it, &mut ig, p, i + 1, sp);
@@ -777,7 +778,12 @@ fn overlong_words(items: &[Item], ig: &[usize], glyphs: &[Glyph], sp: &Spacing, 
 /// The tracking that hangs when a line breaks after the word `a..=b` (glyphs) at item `k`: that of
 /// its last visible glyph, unless the break adds a hyphen, which the tracking would lie before.
 fn hanging_tracking(items: &[Item], ig: &[usize], glyphs: &[Glyph], sp: &Spacing, k: usize, a: usize, b: usize) -> f64 {
-    let hyphen = items.get(k..).unwrap_or_default().iter().take_while(|i| i.kind != Kind::Box).any(|i| i.kind == Kind::Penalty && i.auto);
+    let hyphen = items
+        .get(k..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|i| i.kind != Kind::Box)
+        .any(|i| i.kind == Kind::Penalty && (i.auto || (i.flagged && i.w > 0.0)));
     if hyphen {
         return 0.0;
     }

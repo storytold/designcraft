@@ -2487,6 +2487,62 @@ fn discretionary_hyphen_replaces_automatic_points() {
 }
 
 #[test]
+fn ragged_paragraph_composer_takes_explicit_soft_hyphen_with_default_weight() {
+    let text = "Removing bar\u{AD}riers to progress across every team";
+    let soft_end = text.find('\u{AD}').unwrap() + '\u{AD}'.len_utf8();
+    let para = ParaAttrs { composer: Some(Composer::Paragraph), align: Some(Align::Left), hyphenate: Some(true), ..Default::default() };
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 115.0, 1000.0), para);
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(15.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let first = all_lines(&cs)[0];
+    assert!(first.hyphenated && first.range.end == soft_end, "expected explicit U+00AD break, got {:?}", &text[first.range.clone()]);
+}
+
+#[test]
+fn composer_font_size_selects_dominant_body_size() {
+    assert_eq!(super::composer_font_size(&[], 12.0), 12.0);
+    let base = shape_for_script_test("a")[0].clone();
+    let body = |size: f64| {
+        let mut g = base.clone();
+        g.size = size;
+        g.list_label = false;
+        g.generated_text = None;
+        g
+    };
+    let mut label = body(24.0);
+    label.list_label = true;
+    let mut generated = body(24.0);
+    generated.generated_text = Some("1".into());
+    // Skips list_label and generated_text, falling back when no body glyphs remain.
+    assert_eq!(super::composer_font_size(&[label.clone(), generated.clone()], 12.0), 12.0);
+    // Dominant body size wins over minority sizes and ignored non-body glyphs.
+    assert_eq!(super::composer_font_size(&[label, generated, body(10.0), body(15.0), body(15.0)], 12.0), 15.0);
+    // Ties break by first-seen body glyph size.
+    assert_eq!(super::composer_font_size(&[body(14.0), body(16.0)], 12.0), 14.0);
+}
+
+#[test]
+fn ragged_paragraph_composer_scales_by_resolved_run_size() {
+    let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
+    let para = ParaAttrs { composer: Some(Composer::Paragraph), align: Some(Align::Left), hyphenate: Some(false), ..Default::default() };
+    for width in (140..220).step_by(10) {
+        // Style has unset PointSize (falls back to 12 pt) while run sets 15 pt.
+        let (mut d_run, sid_run, _) = doc_with(text, Rect::new(0.0, 0.0, f64::from(width), 1000.0), para.clone());
+        d_run.story_mut(sid_run).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(15.0));
+
+        // Style itself sets 15 pt with no run override.
+        let (mut d_style, sid_style, _) = doc_with(text, Rect::new(0.0, 0.0, f64::from(width), 1000.0), para.clone());
+        d_style.story_mut(sid_style).unwrap().paras[0].chars.size = Some(15.0);
+
+        let ranges_run: Vec<_> =
+            all_lines(&compose_story(&d_run, sid_run, &ComposeOptions::default())).into_iter().map(|l| l.range.clone()).collect();
+        let ranges_style: Vec<_> =
+            all_lines(&compose_story(&d_style, sid_style, &ComposeOptions::default())).into_iter().map(|l| l.range.clone()).collect();
+        assert_eq!(ranges_run, ranges_style, "width={width}: run size override should match style size");
+    }
+}
+
+#[test]
 fn hyphenation_skips_a_no_break_word_at_the_start() {
     // Used to index before the first glyph and panic.
     let text = "Extraordinarily long words wrap in a narrow column";
@@ -15435,6 +15491,21 @@ fn tracking_hangs_after_every_word_that_ends_a_ragged_line() {
         assert_eq!(lines.len(), 2, "{composer:?}: three words");
         assert_eq!(&"nnnn nnnn nnnn"[lines[0].range.clone()], "nnnn nnnn ", "{composer:?}: the first line holds two words");
     }
+}
+
+#[test]
+fn trailing_tracking_does_not_hang_before_soft_hyphen() {
+    use designcraft_doc::Composer;
+    let para = ParaAttrs { composer: Some(Composer::Paragraph), align: Some(Align::Left), hyphenate: Some(false), ..Default::default() };
+    let ref_line = tracked_with("aa nn-", 1e5, &para).remove(0);
+    // `end_x` includes the trailing tracking after `-`, which hangs at the line end.
+    let hyphen_fit = ref_line.end_x - ref_line.x0 - TRACK_500;
+    // Fits when the measure includes the tracking between `nn` and the inserted hyphen.
+    let fits = tracked_with("aa nn\u{AD}nnnn", hyphen_fit + 0.5, &para);
+    assert!(fits[0].hyphenated, "expected soft-hyphen break when width accommodates tracking + hyphen");
+    // Does not hang the pre-hyphen tracking: 1.5 pt narrower cannot take the soft-hyphen break.
+    let tight = tracked_with("aa nn\u{AD}nnnn", hyphen_fit - 1.5, &para);
+    assert!(!tight[0].hyphenated, "tracking before U+00AD must not hang past the margin");
 }
 
 #[test]
