@@ -321,3 +321,153 @@ fn find_change_clipboard_brings_a_table_into_path_text_as_text() {
     assert!(lines > 0, "the path's text is set");
     s.doc().unwrap().doc.check().unwrap();
 }
+
+/// "Body text here." with one marker of `kind` put in after "Body " (a table: its anchor in a
+/// paragraph of its own there), and the caret at the story's start.
+fn body_with_marker(kind: &str) -> (Session, StoryId) {
+    let (mut s, sid) = session("Body text here.");
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+    match kind {
+        "footnote" => s.execute("footnote.insert", &json!({"text": "A note."})),
+        "endnote" => s.execute("endnote.insert", &json!({"text": "An end."})),
+        "object" => {
+            let f = s.execute("frame.create", &json!({"rect": [10, 10, 60, 40], "content": "text", "text": "zz"})).unwrap()["id"].clone();
+            s.execute("anchored.insert", &json!({"ids": [f], "story": sid.0, "pos": 5}))
+        }
+        "table" => s.execute("table.insert", &json!({"rows": 1, "cols": 2})),
+        "variable" => s.execute("variables.insert", &json!({"name": "File Name"})),
+        _ => s.execute("index.addReference", &json!({"topic": "Text"})),
+    }
+    .unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    (s, sid)
+}
+
+/// How many markers of the kind `marker` matches are in `text`.
+fn markers(text: &str, marker: &dyn Fn(char) -> bool) -> usize {
+    text.chars().filter(|&c| marker(c)).count()
+}
+
+/// What the story's markers carry: notes, endnotes, anchored objects, index references, tables.
+fn payloads(st: &Story) -> serde_json::Value {
+    json!({"notes": st.notes, "endnotes": st.endnotes, "objects": st.objects, "index": st.index_refs, "tables": st.tables})
+}
+
+/// The story `sid` is drawn: it all fits, has lines, every table anchor is alone in its
+/// paragraph, and the document checks out.
+fn drawn(s: &mut Session, sid: StoryId) -> Result<(), String> {
+    let got = s.execute("story.get", &json!({"story": sid.0})).map_err(|e| e.to_string())?;
+    if !got["overset"].is_null() || got["lines"].as_u64().unwrap_or(0) == 0 {
+        return Err(format!("not all set: overset {} lines {}", got["overset"], got["lines"]));
+    }
+    let text = story(s, sid).text;
+    if let Some(p) = text.split('\n').find(|p| p.contains(designcraft_doc::TABLE_ANCHOR) && *p != "\u{E009}") {
+        return Err(format!("text in a table anchor's paragraph: {p:?} in {text:?}"));
+    }
+    s.doc().unwrap().doc.check().map_err(|e| format!("check: {e}"))
+}
+
+/// One row: a Change through `entry` in `scope` with `find`/`change` over a story holding one
+/// marker of `kind` (`pattern` finds it). The story stays drawn, a kept marker keeps what it
+/// carries (one not kept goes with it), and Find and Find Next still work.
+fn marker_row(kind: &str, pattern: &str, find: &str, change: &str, kept: bool, entry: &str, scope: &str) -> Result<(), String> {
+    let (mut s, sid) = body_with_marker(kind);
+    let marker: Box<dyn Fn(char) -> bool> = match kind {
+        "variable" => Box::new(|c| ('\u{E100}'..='\u{E1FF}').contains(&c)),
+        "footnote" => Box::new(|c| c == '\u{E00A}'),
+        "endnote" => Box::new(|c| c == '\u{E00F}'),
+        "object" => Box::new(|c| c == '\u{E00E}'),
+        "table" => Box::new(|c| c == '\u{E009}'),
+        _ => Box::new(|c| c == '\u{E00D}'),
+    };
+    let before = story(&s, sid);
+    let had = markers(&before.text, &marker);
+    let mut run = |cmd: &str, p: &serde_json::Value| s.execute(cmd, p).map_err(|e| format!("{cmd} {p}: {e}"));
+    let p = json!({"find": find, "grep": true, "change": change, "scope": scope});
+    if entry == "changeAll" {
+        let r = run("find.change", &p)?;
+        if r["count"].as_u64().unwrap_or(0) == 0 {
+            return Err(format!("Change All changed nothing: {r}"));
+        }
+    } else {
+        if run("find.next", &p)?.is_null() {
+            return Err("Find Next found nothing".into());
+        }
+        let mut found = p.clone();
+        found["found"] = json!(true);
+        let r = run("find.change", &found)?;
+        if r["count"] != 1 {
+            return Err(format!("Change changed {r}"));
+        }
+        if entry == "changeFind" {
+            run("find.next", &p)?;
+        }
+        if entry == "nextAfterChange" {
+            for _ in 0..8 {
+                if run("find.next", &p)?.is_null() {
+                    break;
+                }
+            }
+        }
+    }
+    let n = run("find.find", &json!({"find": pattern, "grep": true}))?.as_array().map_or(0, Vec::len);
+    run("find.next", &p)?;
+    drawn(&mut s, sid)?;
+    let after = story(&s, sid);
+    let left = markers(&after.text, &marker);
+    let want = if kept { had } else { had - 1 };
+    if left != want || n != want {
+        return Err(format!("{left} markers in the text and {n} found, not {want}: {:?}", after.text));
+    }
+    if kept && payloads(&after) != payloads(&before) {
+        return Err(format!("what the marker carries changed: {} → {}", payloads(&before), payloads(&after)));
+    }
+    if !kept && payloads(&after) == payloads(&before) && kind != "variable" {
+        return Err("a marker that went left what it carries".into());
+    }
+    Ok(())
+}
+
+/// A Change over a marker, through every entry point and scope: the text it puts in is drawn
+/// (none of it in a table anchor's paragraph), a kept marker keeps its object, note, table or
+/// variable, a marker not kept goes with it, and the next Find and Find Next work.
+#[test]
+fn a_change_over_a_marker_keeps_the_text_drawn_its_object_and_the_next_find() {
+    let kinds = [
+        ("footnote", "~F"),
+        ("endnote", r"\x{E00F}"),
+        ("object", "~a"),
+        ("table", r"\x{E009}"),
+        ("variable", r"[\x{E100}-\x{E1FF}]"),
+        ("index", "~I"),
+    ];
+    // (find with M for the marker's pattern, change, whether the marker is kept)
+    let changes = [("M", "$0", true), ("(M)", "<$1>", true), (r"(M[\s\S])", r"\U$1", true), (r"M[\s\S]", "T", false)];
+    let mut failed = Vec::new();
+    for (kind, pattern) in kinds {
+        for (find, change, kept) in changes {
+            let find = find.replace('M', pattern);
+            for entry in ["change", "changeFind", "changeAll", "nextAfterChange"] {
+                for scope in ["story", "document"] {
+                    if let Err(e) = marker_row(kind, pattern, &find, change, kept, entry, scope) {
+                        failed.push(format!("{kind} {find} → {change} {entry} {scope}: {e}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} of 192 rows failed:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// Change All doesn't count or edit the story of an anchored frame that an earlier edit of the
+/// same Change deleted with its object.
+#[test]
+fn change_all_skips_the_story_of_an_anchored_frame_it_deleted() {
+    let (mut s, sid) = session("a b");
+    let f = s.execute("frame.create", &json!({"rect": [10, 10, 60, 40], "content": "text", "text": "zz"})).unwrap()["id"].clone();
+    s.execute("anchored.insert", &json!({"ids": [f], "story": sid.0, "pos": 1})).unwrap();
+    let r = s.execute("find.change", &json!({"find": r"a\x{E00E}|zz", "grep": true, "change": "Q"})).unwrap();
+    assert_eq!(r["count"], 1, "{r}");
+    assert_eq!(story(&s, sid).text, "Q b");
+    assert_eq!(s.execute("anchored.list", &json!({})).unwrap().as_array().map(Vec::len), Some(0));
+}
