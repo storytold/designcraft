@@ -2980,7 +2980,6 @@ dependencies = [
 name = "designcraft-ui-egui"
 version = "0.23.0"
 dependencies = [
- "bytemuck",
  "craft-automation",
  "craft-behavior",
  "craft-color-ui",

@@ -358,8 +358,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let doc = st.doc.clone();
     let mut layout = st.canvas_layout();
     if presenting && let Some(cur) = current_slot(app, &layout) {
-        let shown = layout.slots.get(cur).copied().into_iter().collect();
-        std::sync::Arc::make_mut(&mut layout).slots = shown;
+        layout = std::sync::Arc::new(CanvasLayout { slots: layout.slots.get(cur).copied().into_iter().collect(), pasteboard: layout.pasteboard });
     }
     let painter = ui.painter_at(screen);
     // Preview, Bleed, Slug and Presentation are all preview modes: guides, frame edges and the

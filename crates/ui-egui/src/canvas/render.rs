@@ -380,50 +380,14 @@ fn screen_post(app: &DesignApp, img: &mut designcraft_render::Rendered) {
 
 fn upload(app: &mut DesignApp, ctx: &egui::Context, mut img: designcraft_render::Rendered) {
     screen_post(app, &mut img);
-    // Kept only while text is selected (see `render_texture`).
-    let selecting = app.session.active().is_some_and(|st| st.selection.text.is_some());
-    let ci = if selecting {
-        egui::ColorImage::from_rgba_premultiplied([img.width as usize, img.height as usize], &img.pixels)
-    } else {
-        color_image(&mut img)
-    };
+    let ci = egui::ColorImage::from_rgba_premultiplied([img.width as usize, img.height as usize], &img.pixels);
     let ci = crate::widgets::fit_texture(ci, ctx.input(|i| i.max_texture_side));
     match &mut app.canvas.texture {
         Some(tex) => tex.set(ci, egui::TextureOptions::LINEAR),
         None => app.canvas.texture = Some(ctx.load_texture("canvas", ci, egui::TextureOptions::LINEAR)),
     }
+    // Kept only while text is selected (see `render_texture`).
+    let selecting = app.session.active().is_some_and(|st| st.selection.text.is_some());
     app.canvas.pixels = selecting.then(|| std::sync::Arc::new(img));
     app.canvas.pixels_generation += 1;
-}
-
-/// The render as an egui image, taking its pixel buffer: premultiplied RGBA8 bytes are already
-/// `Color32`s, so a whole-canvas render (tens of MB) is handed over without a per-pixel copy on the
-/// UI thread. Copies only a buffer whose length or capacity is not a whole number of pixels.
-fn color_image(img: &mut designcraft_render::Rendered) -> egui::ColorImage {
-    let size = [img.width as usize, img.height as usize];
-    let bytes = std::mem::take(&mut img.pixels);
-    match bytemuck::allocation::try_cast_vec::<u8, egui::Color32>(bytes) {
-        Ok(pixels) if pixels.len() == size[0] * size[1] => egui::ColorImage::new(size, pixels),
-        Ok(pixels) => egui::ColorImage::from_rgba_premultiplied(size, bytemuck::cast_slice(&pixels)),
-        Err((_, bytes)) => egui::ColorImage::from_rgba_premultiplied(size, &bytes),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// The texture gets the render's premultiplied pixels unchanged, whether its buffer is handed
-    /// over or copied.
-    #[test]
-    fn color_image_keeps_the_rendered_pixels() {
-        let bytes: Vec<u8> = (0..6u8).flat_map(|i| [i * 40, i * 40 + 1, i * 40 + 2, 200 + i]).collect();
-        let expected = egui::ColorImage::from_rgba_premultiplied([3, 2], &bytes);
-        let mut handed = designcraft_render::Rendered { width: 3, height: 2, pixels: bytes.clone() };
-        let image = super::color_image(&mut handed);
-        assert!(image.size == expected.size && image.pixels == expected.pixels);
-        let mut odd = Vec::with_capacity(bytes.len() + 1);
-        odd.extend_from_slice(&bytes);
-        let mut copied = designcraft_render::Rendered { width: 3, height: 2, pixels: odd };
-        let image = super::color_image(&mut copied);
-        assert!(image.size == expected.size && image.pixels == expected.pixels, "a buffer that can't be handed over is copied");
-    }
 }
