@@ -1,6 +1,62 @@
 use super::common::{device, norm, q, tf, to_path};
 use super::*;
 
+/// For a straight-edged path, per-segment `(segment_path, pitch)` adjusted so dots anchor on
+/// endpoints and corners (`pitch = seg_len / max(1, round(seg_len / (3 * weight)))`).
+/// Returns `None` if the path contains curves or has no non-zero segments.
+fn dotted_straight_segments(bp: &BezPath, weight: f64) -> Option<Vec<(Path, f32)>> {
+    if !(weight.is_finite() && weight > 0.0) {
+        return None;
+    }
+    let mut segs = Vec::new();
+    let (mut start, mut cur) = (None, None);
+    let mut push_seg = |a: designcraft_geom::Point, b: designcraft_geom::Point| -> bool {
+        let len = a.distance(b);
+        if len <= 1e-9 {
+            return true;
+        }
+        let n = (len / (3.0 * weight)).round().max(1.0);
+        let pitch = len / n;
+        if !StrokeType::expandable_dashes(&[0.0, pitch], len) {
+            return false;
+        }
+        let mut p = BezPath::new();
+        p.move_to(a);
+        p.line_to(b);
+        let Some(kp) = to_path(&p) else {
+            return false;
+        };
+        segs.push((kp, pitch as f32));
+        true
+    };
+    for el in bp.elements() {
+        match *el {
+            designcraft_geom::PathEl::MoveTo(p) => {
+                start = Some(p);
+                cur = Some(p);
+            }
+            designcraft_geom::PathEl::LineTo(p) => {
+                if let Some(c) = cur
+                    && !push_seg(c, p)
+                {
+                    return None;
+                }
+                cur = Some(p);
+            }
+            designcraft_geom::PathEl::ClosePath => {
+                if let (Some(c), Some(s)) = (cur, start)
+                    && !push_seg(c, s)
+                {
+                    return None;
+                }
+                cur = start;
+            }
+            designcraft_geom::PathEl::QuadTo(..) | designcraft_geom::PathEl::CurveTo(..) => return None,
+        }
+    }
+    (!segs.is_empty()).then_some(segs)
+}
+
 impl Exporter<'_> {
     /// Fill `p` with an item's fill paint, overprinting when the fill does.
     pub(super) fn fill_item_path(&mut self, s: &mut Surface, fill: &designcraft_doc::Fill, paint: krilla::paint::Paint, p: &Path) {
@@ -188,9 +244,9 @@ impl Exporter<'_> {
                 }
                 StrokeDash { array: pat, offset: 0.0 }
             }),
-            StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], length) => {
+            StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 3.0], length) => {
                 cap = krilla::paint::LineCap::Round;
-                Some(StrokeDash { array: vec![0.0, (st.weight * 2.0) as f32], offset: 0.0 })
+                Some(StrokeDash { array: vec![0.0, (st.weight * 3.0) as f32], offset: 0.0 })
             }
             _ => None,
         };
@@ -230,21 +286,40 @@ impl Exporter<'_> {
                 s.pop();
             }
         }
+        let line_join = match st.join {
+            designcraft_doc::Join::Miter => krilla::paint::LineJoin::Miter,
+            designcraft_doc::Join::Round => krilla::paint::LineJoin::Round,
+            designcraft_doc::Join::Bevel => krilla::paint::LineJoin::Bevel,
+        };
         let pushed = self.push_overprint(s, stroke_op, stroke_op);
-        s.set_stroke(Some(Stroke {
-            paint: paint.clone(),
-            width: width as f32,
-            miter_limit: st.miter_limit.max(1.0) as f32,
-            line_cap: cap,
-            line_join: match st.join {
-                designcraft_doc::Join::Miter => krilla::paint::LineJoin::Miter,
-                designcraft_doc::Join::Round => krilla::paint::LineJoin::Round,
-                designcraft_doc::Join::Bevel => krilla::paint::LineJoin::Bevel,
-            },
-            opacity: NormalizedF32::ONE,
-            dash,
-        }));
-        s.draw_path(path);
+        let dotted_segs = (dash.is_some() && matches!(kind, StrokeType::Dotted))
+            .then(|| dotted_straight_segments(arrows.as_ref().map_or(bp, |a| &a.0), st.weight))
+            .flatten();
+        if let Some(segs) = dotted_segs {
+            for (seg_path, pitch) in segs {
+                s.set_stroke(Some(Stroke {
+                    paint: paint.clone(),
+                    width: width as f32,
+                    miter_limit: st.miter_limit.max(1.0) as f32,
+                    line_cap: cap,
+                    line_join,
+                    opacity: NormalizedF32::ONE,
+                    dash: Some(StrokeDash { array: vec![0.0, pitch], offset: 0.0 }),
+                }));
+                s.draw_path(&seg_path);
+            }
+        } else {
+            s.set_stroke(Some(Stroke {
+                paint: paint.clone(),
+                width: width as f32,
+                miter_limit: st.miter_limit.max(1.0) as f32,
+                line_cap: cap,
+                line_join,
+                opacity: NormalizedF32::ONE,
+                dash,
+            }));
+            s.draw_path(path);
+        }
         s.set_stroke(None);
         if pushed {
             s.pop();

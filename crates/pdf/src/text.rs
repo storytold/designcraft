@@ -501,8 +501,8 @@ impl Exporter<'_> {
         });
         let (cap, dash) = match dashed {
             Some((cap, d)) => (cap, Some(d)),
-            None if matches!(kind, designcraft_doc::StrokeType::Dotted) && expandable(&[0.0, st.weight * 2.0]) => {
-                (krilla::paint::LineCap::Round, Some(krilla::paint::StrokeDash { array: vec![0.0, (st.weight * 2.0) as f32], offset: 0.0 }))
+            None if matches!(kind, designcraft_doc::StrokeType::Dotted) && expandable(&[0.0, st.weight * 3.0]) => {
+                (krilla::paint::LineCap::Round, Some(krilla::paint::StrokeDash { array: vec![0.0, (st.weight * 3.0) as f32], offset: 0.0 }))
             }
             None => (krilla::paint::LineCap::Square, None),
         };

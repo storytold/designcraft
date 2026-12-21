@@ -600,7 +600,7 @@ pub enum EdgeLine {
     Solid,
     /// Butt-capped dashes of this pattern.
     Dashed(Vec<f64>),
-    /// Round dots as wide as the edge, one every two weights.
+    /// Round dots as wide as the edge, one every three weights.
     Dotted,
 }
 
@@ -614,7 +614,7 @@ impl EdgeLine {
                 Some(p) => EdgeLine::Dashed(p),
                 None => EdgeLine::Solid,
             },
-            StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, weight * 2.0], length) => EdgeLine::Dotted,
+            StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, weight * 3.0], length) => EdgeLine::Dotted,
             _ => EdgeLine::Solid,
         }
     }

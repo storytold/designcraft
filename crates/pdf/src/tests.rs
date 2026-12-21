@@ -3156,3 +3156,31 @@ fn converting_exports_warn_about_placed_vectors_and_convert_the_media_placeholde
     let s = uncompressed(&d, PdfOptions { output: to_dest, ..Default::default() });
     assert!(!rgb(&s), "no RGB left:\n{}", s.chars().take(2500).collect::<String>());
 }
+
+#[test]
+fn dotted_stroke_uses_three_weight_pitch_and_corner_fit() {
+    use designcraft_doc::{Shape, Stroke, StrokeType};
+    use designcraft_geom::shapes::{ellipse, rectangle};
+
+    // Curved path: uniform 3 * weight pitch (2 pt -> [0 6] 0 d, round cap 1 J).
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut oval = Item::new(ItemId(d.alloc()), lid, Shape::Oval, ellipse(Rect::new(50.0, 50.0, 150.0, 150.0)));
+    oval.stroke = Stroke { weight: 2.0, kind: StrokeType::Dotted, ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), oval, None).unwrap();
+    let s = uncompressed(&d, PdfOptions::default());
+    assert!(s.contains("[0 6]0 d"), "expected 3*weight dotted pitch [0 6]0 d in:\n{s}");
+    assert!(s.contains("1 J"), "expected round cap 1 J in:\n{s}");
+    assert!(!s.contains("[0 4]0 d"), "unexpected 2*weight pitch in:\n{s}");
+
+    // Straight-edged closed rectangle (100 x 40 pt, 3 pt stroke -> base pitch 9 pt):
+    // horizontal edges fit 11 intervals (100/11 ~= 9.0909), vertical edges fit 4 intervals (40/4 = 10).
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut box_item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, rectangle(Rect::new(50.0, 50.0, 150.0, 90.0)));
+    box_item.stroke = Stroke { weight: 3.0, kind: StrokeType::Dotted, ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), box_item, None).unwrap();
+    let s = uncompressed(&d, PdfOptions::default());
+    assert!(s.contains("[0 10]0 d"), "expected corner-fitted vertical pitch [0 10]0 d in:\n{s}");
+    assert!(s.contains("[0 9.0909"), "expected corner-fitted horizontal pitch [0 9.0909...]0 d in:\n{s}");
+}
