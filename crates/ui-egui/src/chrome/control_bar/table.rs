@@ -58,8 +58,8 @@ const INSET_W: f32 = 112.0;
 const LINK_X: f32 = INSET_W + 4.0;
 const LINK_W: f32 = 20.0;
 const INSET_RIGHT_X: f32 = INSETS_W - INSET_W;
-const STROKE_W: f32 = 270.0;
-const PROXY: f32 = 40.0;
+const STROKE_W: f32 = 276.0;
+const PROXY: f32 = HEIGHT;
 const STROKE_X: f32 = PROXY + 8.0;
 const WEIGHT_W: f32 = 102.0;
 const TYPE_X: f32 = STROKE_X + WEIGHT_W + 4.0;
@@ -275,7 +275,8 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, ctx: crate::selection_conte
     let fill_chip_x = fill_x + fill_caption_w + 4.0;
     let stroke_w = STROKE_W.max(fill_chip_x + CHIP_W);
     group(ui, "table_stroke_fill", stroke_w, |ui, rect| {
-        let proxy_at = Rect::from_min_size(rect.min + vec2(0.0, (HEIGHT - PROXY) / 2.0), vec2(PROXY, PROXY));
+        // The proxy fills the bar's two rows.
+        let proxy_at = Rect::from_min_size(rect.min, vec2(PROXY, PROXY));
         let names = cell_stroke::framework::EDGE_LABELS.map(|label| crate::i18n::tr(&lang, label).to_owned());
         let chosen = crate::panels::properties::place(ui, proxy_at, |ui| {
             cell_stroke::framework::EdgeProxy::new(tr("Cell edges"), Bind::given(edges), names)
@@ -598,6 +599,29 @@ mod tests {
         click_at(&mut h, bottom);
         let shared = h.ctx.data(|d| d.get_temp::<Edges>(key));
         assert_eq!(shared, Some([true, true, false, false, false, false]), "the Stroke panel reads the bar's choice");
+    }
+
+    /// The bar's proxy fills its two rows, and a click on each of its lines toggles that line alone, the inner
+    /// horizontal included.
+    #[test]
+    fn proxy_click_on_each_line_toggles_that_line_alone() {
+        let (app, made) = table_app(2, 2);
+        let mut h = harness(app);
+        select(&mut h, &made, [0, 1], [0, 1]);
+        let key = egui::Id::unique("cell_stroke_edges");
+        let proxy = node(&h, "Cell edges", &[Role::Group]).rect();
+        let weight = node(&h, "Weight", FIELDS).rect();
+        assert!(proxy.top() <= weight.top() && proxy.height() > 2.0 * weight.height(), "the proxy spans both rows");
+        let mut expected: Edges = [true; 6];
+        for (line, points) in crate::panels::cell_stroke::line_test_points(proxy) {
+            for p in points {
+                // Half a second after the click before, so this one is not its double-click.
+                idle(&mut h, 30);
+                click_at(&mut h, p);
+                expected[line] = !expected[line];
+                assert_eq!(h.ctx.data(|d| d.get_temp::<Edges>(key)), Some(expected), "a click at {p:?} toggles line {line} alone");
+            }
+        }
     }
 
     /// Text that is no number runs nothing, and Enter puts the field's value back (spec Behaviour 23).
