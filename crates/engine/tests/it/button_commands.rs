@@ -789,3 +789,18 @@ fn the_button_list_holds_buttons_on_parent_pages() {
     s.execute("button.set", &json!({"ids": [on_parent], "action": "nextPage"})).unwrap();
     assert_eq!(kinds(&events(&mut s, on_parent), "releaseOrTap"), ["goToNextPage"]);
 }
+
+/// A document made from a history state counts its own ids: raising its floor leaves the source's alone.
+#[test]
+fn a_document_made_from_history_has_its_own_id_floor() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    frame(&mut s, 72.0);
+    s.execute("edit.history.newDocument", &json!({"index": 1})).unwrap();
+    let docs = s.documents();
+    assert_eq!(docs.len(), 2, "the source and the new document");
+    let (source, made) = (&docs[0].doc, &docs[1].doc);
+    let above = source.id_base() + 1000;
+    made.id_floor.raise(above);
+    assert!(source.id_base() < above, "the new document's floor is not the source's");
+}

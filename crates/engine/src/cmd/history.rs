@@ -207,6 +207,10 @@ fn new_document(s: &mut Session, p: &Value) -> Result<Value> {
     s.untitled += 1;
     let mut inner = (*doc).clone();
     inner.title = format!("Untitled-{}", s.untitled);
+    // Its own floor, from where the source's ids stand: a clone would share the source's.
+    let base = inner.id_base();
+    inner.id_floor = designcraft_doc::IdFloor::default();
+    inner.id_floor.raise(base);
     let mut state = DocState::new(inner, None);
     state.selection = selection;
     state.fonts = fonts;
