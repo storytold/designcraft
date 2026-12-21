@@ -1063,8 +1063,9 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
     // Each element under the root takes the next free slot with its name, in structure order:
     // a story at any depth, or an element at the root. An element at the root takes the stories
     // inside it with it (`parse` reads only the root's children), so a later element never fills
-    // them; it is matched only by an element that holds its stories' tags, or by an empty one
-    // when it has no stories, so flat text still fills a story inside a same-named wrapper.
+    // them. It is matched only by an element holding one of its direct children's tags, or by
+    // an empty element when it has no children, so flat text still fills a story inside a
+    // same-named wrapper. (A story whose paragraphs map to those tags reads as the wrapper.)
     struct Slot {
         tag: String,
         story: Option<StoryId>,
@@ -1076,7 +1077,7 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
     let mut slots = Vec::new();
     for (root, n) in structure.iter().enumerate() {
         if matches!(n.content, XmlContent::None | XmlContent::Unknown) {
-            let inner = leaves(&n.children).into_iter().filter(|l| matches!(l.content, XmlContent::Story { .. })).map(|l| l.tag.clone()).collect();
+            let inner = n.children.iter().filter(|c| !c.derived).map(|c| c.tag.clone()).collect();
             slots.push(Slot { tag: n.tag.clone(), story: None, root, used: false, inner });
         }
         for leaf in leaves(std::slice::from_ref(n)) {

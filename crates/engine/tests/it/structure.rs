@@ -152,3 +152,29 @@ fn a_wrapped_text_frame_made_unassigned_keeps_its_place_and_attributes() {
     let x = export(&mut s);
     assert!(at(&x, "<Article>") < at(&x, "kind=\"lead\"") && at(&x, "kind=\"lead\"") < at(&x, "</Article>"), "{x}");
 }
+
+#[test]
+fn reimporting_an_export_keeps_a_story_two_wrappers_down_in_place() {
+    let mut s = session();
+    let deep = tagged(&mut s, 72.0, "Body", "Deep");
+    tagged(&mut s, 300.0, "Body", "Outer");
+    let article = s.execute("xml.newElement", &json!({"wrap": [{"item": deep}]})).unwrap()["element"].clone();
+    let section = s.execute("xml.newElement", &json!({"tag": "Section", "parent": article})).unwrap()["element"].clone();
+    s.execute("xml.moveElement", &json!({"node": {"item": deep}, "parent": section, "index": 0})).unwrap();
+    let x = export(&mut s).replace("Outer", "Changed");
+    s.execute("file.importXml", &json!({"text": x})).unwrap();
+    let x = export(&mut s);
+    assert!(x.contains("Deep") && x.contains("Changed") && !x.contains("Outer"), "{x}");
+}
+
+#[test]
+fn reimporting_an_export_keeps_the_story_after_a_same_named_wrapper_of_a_figure() {
+    let mut s = session();
+    let shape = frame(&mut s, [72.0, 72.0, 200.0, 120.0], "shape", "");
+    s.execute("xml.tag", &json!({"tag": "Figure", "ids": [shape]})).unwrap();
+    tagged(&mut s, 300.0, "Section", "Kept");
+    s.execute("xml.newElement", &json!({"tag": "Section", "wrap": [{"item": shape}]})).unwrap();
+    let x = export(&mut s);
+    s.execute("file.importXml", &json!({"text": x})).unwrap();
+    assert!(export(&mut s).contains("Kept"), "{x}");
+}
