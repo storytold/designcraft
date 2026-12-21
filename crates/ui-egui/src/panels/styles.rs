@@ -1209,8 +1209,12 @@ mod tests {
             let dialog = h.state().ui.dialog.as_ref().expect("the delete dialog opens");
             assert_eq!((dialog.id.as_str(), dialog.s("name")), (dialog_id, "Unused".to_string()));
             h.state_mut().run("file.activate", json!({"index": 1})).unwrap();
-            assert!(crate::dialogs::confirm(h.state_mut()).is_err());
+            let refused = crate::dialogs::confirm(h.state_mut()).unwrap_err();
             assert!(has_style(&h, "Unused"), "doc 1's style must remain intact");
+            let open = h.state().ui.dialog.as_ref().expect("the refused dialog stays open");
+            assert_eq!(open.s("status"), refused);
+            assert!(open.announce_status, "the refusal is announced");
+            assert_eq!(h.state().ui.status, refused);
 
             // Confirming on doc 0 deletes the unused style and disables the trash button again.
             h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
