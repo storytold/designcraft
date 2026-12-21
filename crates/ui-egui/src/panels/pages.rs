@@ -612,7 +612,10 @@ impl Plan {
         let aspect = (doc.settings.page_width / doc.settings.page_height.max(1.0)) as f32;
         // While parents are edited, the row of the parent the canvas shows is selected.
         let cur_parent = if editing_parents {
-            let layout = app.session.active().map_or_else(|| designcraft_tools::CanvasLayout::new(doc, true), |st| st.canvas_layout_for(true));
+            let layout = app
+                .session
+                .active()
+                .map_or_else(|| std::sync::Arc::new(designcraft_tools::CanvasLayout::new(doc, true)), |st| st.canvas_layout_for(true));
             crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i)).and_then(|s| match s.spread {
                 SpreadRef::Parent(i) => Some(i),
                 SpreadRef::Doc(_) => None,

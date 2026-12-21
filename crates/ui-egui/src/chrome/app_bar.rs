@@ -237,9 +237,9 @@ mod framework {
     /// The menu bar: a title for each menu of the tree (the Windows and Linux in-window bar; macOS uses the native menu).
     fn menu_bar(app: &DesignApp, ui: &mut egui::Ui, asks: Asks<'_>) {
         let lang = app.ui.language.clone();
-        let titles: Vec<MenuTitle<'_>> = menus::menu_tree()
-            .into_iter()
-            .map(|(menu, entries)| {
+        let titles: Vec<MenuTitle<'_>> = menus::shared_menu_tree()
+            .iter()
+            .map(|&(menu, ref entries)| {
                 let label = crate::i18n::tr(&lang, menu).to_owned();
                 MenuTitle::new(label, move |ui: &mut egui::Ui| {
                     let hidden = rows(app, ui, &entries, menu, asks);
