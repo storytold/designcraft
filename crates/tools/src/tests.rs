@@ -3405,6 +3405,11 @@ fn gap_tool_highlights_row_column_and_narrows_with_shift() {
     assert!(!t.pointer(&cxr, &PointerEvent::new(PointerKind::Drag, vr.x, vr.y + 20.0)).is_empty());
     assert!(t.busy());
     assert!(!t.clear_document_gesture());
+    assert!(t.overlays(&cxr).is_empty(), "active gap visuals must hide after document switch");
+    assert_eq!(t.cursor(&cxr, vr, Mods::default()), Cursor::Crosshair, "resize cursor must hide after document switch");
+    let _ = t.pointer(&cxr, &PointerEvent::new(PointerKind::Drag, vr.x, vr.y + 25.0));
+    assert!(t.overlays(&cxr).is_empty(), "detached drag must keep gap visuals hidden");
+    assert_eq!(t.cursor(&cxr, vr, Mods::default()), Cursor::Crosshair, "detached drag must keep resize cursor hidden");
     let up = t.pointer(&cxr, &PointerEvent::new(PointerKind::Up, vr.x, vr.y + 20.0));
     assert!(
         matches!(up.as_slice(), [Action::Preview(cmd, _), Action::Commit] if cmd == "gap.move"),

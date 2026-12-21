@@ -779,8 +779,9 @@ pub struct GapTool {
     snapshot: Option<designcraft_doc::Document>,
     drag_shift: bool,
     active: bool,
-    /// Set when a document switch preserves an active drag so `Up` refreshes the preview even if
-    /// a discarded drag on another document already updated `drag_shift`.
+    /// Set when a document switch preserves an active drag so `overlays`/`cursor` hide the old
+    /// document's visuals and `Up` refreshes the preview even if a discarded drag on another
+    /// document already updated `drag_shift`. Cleared only on `Down`, `Up`, or inactive clear.
     needs_refresh: bool,
     /// Last hovered canvas point and Shift state (for the gap highlight overlay).
     hover: Option<(Point, bool)>,
@@ -933,6 +934,9 @@ impl Tool for GapTool {
     }
 
     fn overlays(&self, cx: &ToolContext) -> Vec<Overlay> {
+        if self.needs_refresh {
+            return vec![];
+        }
         let mut out = Vec::with_capacity(self.guides.len() + 1);
         if let Some((sr, xf, _)) = self.start {
             if let Some(gap) = self.active_gap() {
@@ -953,6 +957,9 @@ impl Tool for GapTool {
     }
 
     fn cursor(&self, cx: &ToolContext, p: Point, mods: Mods) -> Cursor {
+        if self.needs_refresh {
+            return Cursor::Crosshair;
+        }
         if let Some((sr, _, _)) = self.start {
             if let Some(gap) = self.active_gap() {
                 let rot = cx.layout.slot(sr).map_or(0, |s| s.rotation);
@@ -980,8 +987,8 @@ impl Tool for GapTool {
             self.gap_local = None;
             self.snapshot = None;
             self.needs_refresh = false;
-            self.guides.clear();
         }
+        self.guides.clear();
         self.hover = None;
         false
     }

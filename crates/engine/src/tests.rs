@@ -1725,6 +1725,7 @@ fn gap_tool_release_after_document_switch_leaves_other_document_interaction_inta
 
     // Start a full-column GapTool drag in Document A.
     s.set_active(0);
+    let undo_len_before = s.doc().unwrap().history.undo.len();
     s.set_tool("gap");
     let layout_a = s.layout();
     let at_a = |x: f64, y: f64| layout_a.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
@@ -1733,24 +1734,35 @@ fn gap_tool_release_after_document_switch_leaves_other_document_interaction_inta
     s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
     s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
 
-    // Switch to Document B and open a separate interaction with its own preview on B.
+    // Switch to Document B: old gap visuals/cursor must stay hidden (even across a Drag on B).
     s.set_active(1);
+    assert!(s.overlays(v).is_empty(), "Document A gap visuals must hide on Document B");
+    assert_eq!(s.cursor(p1, Mods::default(), v), designcraft_tools::Cursor::Crosshair);
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    assert!(s.overlays(v).is_empty(), "Drag on Document B must keep gap visuals hidden");
+    assert_eq!(s.cursor(p1, Mods::default(), v), designcraft_tools::Cursor::Crosshair);
+
+    // Open a separate interaction with its own preview on Document B.
     s.begin_interaction("Move").unwrap();
     s.preview("transform.move", json!({"ids": [a1], "dx": 5.0, "dy": 0.0})).unwrap();
     let b_before = (bb(&s, a1).x1, bb(&s, b1).x0);
     assert_eq!(b_before, (205.0, 220.0));
 
     // Releasing Document A's drag with Shift toggled while Document B is active must neither
-    // overwrite Document B's preview nor commit Document B's interaction.
+    // overwrite Document B's preview nor commit Document B's interaction, and must cancel
+    // Document A's initiating interaction cleanly without committing a pending preview.
     s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y).with_mods(shift), v).unwrap();
     assert_eq!(s.doc().unwrap().interaction.as_ref().map(|it| it.label.as_str()), Some("Move"));
     assert_eq!((bb(&s, a1).x1, bb(&s, b1).x0), b_before, "Document B preview must stay intact");
     s.cancel_interaction();
 
+    s.set_active(0);
+    assert!(s.doc().unwrap().interaction.is_none(), "Document A interaction must be cancelled on cross-document release");
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0, bb(&s, c0).x1, bb(&s, d0).x0), (200.0, 220.0, 200.0, 220.0));
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_len_before);
+
     // Switching A -> B -> A without releasing on B still lets A's drag refresh Shift and commit,
     // even when a Shift-held Drag arrives while B is active (whose preview Session discards).
-    s.set_active(0);
-    s.cancel_interaction();
     s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
     s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
     s.set_active(1);
@@ -1834,6 +1846,55 @@ fn gap_tool_stops_at_visible_locked_header_without_resizing_header_or_other_grou
         assert_eq!((bb(&s, l_l).y0, bb(&s, l_r).y0), (315.0, 315.0), "lower group moves down (layer_lock={layer_lock})");
         assert_eq!(bb(&s, header), header_before, "locked header never becomes a resize target (layer_lock={layer_lock})");
         assert_eq!((bb(&s, u_l), bb(&s, u_r)), upper_before, "upper group stays unchanged (layer_lock={layer_lock})");
+    }
+}
+
+#[test]
+fn gap_tool_works_over_locked_background() {
+    use designcraft_tools::{Overlay, PointerEvent, PointerKind};
+    let v = ViewInfo { snap: designcraft_tools::SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    for layer_lock in [false, true] {
+        let mut s = session();
+        let default_layer = s.doc().unwrap().doc.default_layer().0;
+        let bg_layer = if layer_lock {
+            let id = s.execute("layer.new", &json!({"name": "Locked BG"})).unwrap()["id"].as_u64().unwrap();
+            s.execute("layer.activate", &json!({"id": id})).unwrap();
+            Some(id)
+        } else {
+            None
+        };
+        let bg = s.execute("frame.create", &json!({"rect": [0, 0, 500, 500]})).unwrap()["id"].as_u64().unwrap();
+        if let Some(lid) = bg_layer {
+            s.execute("layer.set", &json!({"id": lid, "locked": true})).unwrap();
+            s.execute("layer.activate", &json!({"id": default_layer})).unwrap();
+        } else {
+            s.execute("object.lock", &json!({"ids": [bg]})).unwrap();
+        }
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+        let bg_before = bb(&s, bg);
+
+        let layout = s.layout();
+        let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+        let p0 = at(210.0, 150.0);
+        let p1 = at(230.0, 150.0);
+        s.set_tool("gap");
+        s.pointer(&PointerEvent::new(PointerKind::Move, p0.x, p0.y), v).unwrap();
+        assert!(
+            s.overlays(v).iter().any(|o| matches!(o, Overlay::GapArea { vertical: true, .. })),
+            "locked background must not suppress gap highlight (layer_lock={layer_lock})"
+        );
+        s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+        assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (220.0, 240.0), "drag works over locked background (layer_lock={layer_lock})");
+        assert_eq!(bb(&s, bg), bg_before, "locked background stays unchanged (layer_lock={layer_lock})");
+
+        s.execute("gap.move", &json!({"at": [230, 150], "delta": -10})).unwrap();
+        assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (210.0, 230.0), "gap.move works over locked background (layer_lock={layer_lock})");
+        assert_eq!(bb(&s, bg), bg_before);
     }
 }
 

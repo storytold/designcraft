@@ -397,7 +397,9 @@ impl Session {
                 // the active document's interaction.
                 Action::Preview(..) if !self.active_matches_tool_interaction() => {}
                 Action::Commit | Action::Cancel if !self.active_matches_tool_interaction() => {
-                    self.tool_interaction = None;
+                    if let Some((uid, id)) = self.tool_interaction.take() {
+                        self.cancel_tool_interaction(uid, id);
+                    }
                 }
                 Action::Preview(cmd, p) => self.preview(&cmd, p)?,
                 Action::Commit => {
@@ -538,6 +540,19 @@ impl Session {
         if self.active().is_some_and(|st| st.uid == uid) {
             self.cancel_interaction();
         } else if let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid)
+            && let Some(it) = st.interaction.take()
+        {
+            st.doc = it.doc;
+            st.selection = it.selection;
+            st.revision = it.revision;
+        }
+    }
+
+    /// Cancel a specific tool-owned interaction `(uid, id)` without touching any other document's
+    /// or dialog's interaction (nor `self.transforms`, which may belong to the active document).
+    fn cancel_tool_interaction(&mut self, uid: u64, id: u64) {
+        if let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid)
+            && st.interaction.as_ref().is_some_and(|it| it.id == id && it.tool)
             && let Some(it) = st.interaction.take()
         {
             st.doc = it.doc;

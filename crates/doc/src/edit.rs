@@ -767,17 +767,28 @@ impl Document {
         let sp = self.spread(sr)?;
         let page = sp.page_at_x(p.x).and_then(|i| sp.pages.get(i)).map(|pg| pg.bounds());
         let on_page = page.is_some_and(|pg| pg.x0 <= p.x && p.x <= pg.x1 && pg.y0 <= p.y && p.y <= pg.y1);
-        let items: Vec<(ItemId, Rect, bool)> = sp
+        let mut items: Vec<(ItemId, Rect, bool, (usize, usize))> = sp
             .items
             .iter()
-            .filter(|it| !it.hidden && self.layer(it.layer).is_none_or(|l| l.visible))
-            .map(|it| {
+            .enumerate()
+            .filter(|(_, it)| !it.hidden && self.layer(it.layer).is_none_or(|l| l.visible))
+            .map(|(idx, it)| {
                 let editable = !it.locked && self.layer(it.layer).is_none_or(|l| !l.locked);
-                (it.id, it.bounds(), editable)
+                (it.id, it.bounds(), editable, (self.layer_rank(it.layer), idx))
             })
-            .filter(|(_, b, _)| b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite())
+            .filter(|(_, b, _, _)| b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite())
             .collect();
-        if items.iter().any(|(_, b, _)| b.contains(p)) {
+        // Visible locked items containing `p` that enclose an editable item (or sit behind an
+        // overlapping editable item) act as backgrounds rather than solid blockers.
+        if items.iter().any(|(_, b, editable, _)| !*editable && b.contains(p)) {
+            let encloses = |outer: &Rect, inner: &Rect| outer.x0 <= inner.x0 && inner.x1 <= outer.x1 && outer.y0 <= inner.y0 && inner.y1 <= outer.y1;
+            let overlaps = |a: &Rect, b: &Rect| a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+            let editable_boxes: Vec<(Rect, (usize, usize))> = items.iter().filter(|(_, _, ed, _)| *ed).map(|(_, b, _, z)| (*b, *z)).collect();
+            items.retain(|(_, b, editable, z)| {
+                *editable || !b.contains(p) || !editable_boxes.iter().any(|(eb, ez)| encloses(b, eb) || (*z < *ez && overlaps(b, eb)))
+            });
+        }
+        if items.iter().any(|(_, b, _, _)| b.contains(p)) {
             return None;
         }
         const EDGE_TOL: f64 = 0.5;
@@ -795,19 +806,19 @@ impl Document {
             let c_lo = |b: &Rect| if vertical { b.y0 } else { b.x0 };
             let c_hi = |b: &Rect| if vertical { b.y1 } else { b.x1 };
             let across = |b: &Rect| c_lo(b) <= cross && cross <= c_hi(b);
-            let a = items.iter().filter(|(_, b, _)| across(b) && end(b) <= pos).map(|(_, b, _)| end(b)).fold(lo, f64::max);
-            let z = items.iter().filter(|(_, b, _)| across(b) && start(b) >= pos).map(|(_, b, _)| start(b)).fold(hi, f64::min);
+            let a = items.iter().filter(|(_, b, _, _)| across(b) && end(b) <= pos).map(|(_, b, _, _)| end(b)).fold(lo, f64::max);
+            let z = items.iter().filter(|(_, b, _, _)| across(b) && start(b) >= pos).map(|(_, b, _, _)| start(b)).fold(hi, f64::min);
             if !a.is_finite() || !z.is_finite() || z <= a {
                 return None;
             }
             // Keep `before` and `after` disjoint even for hairline gaps narrower than 2 * EDGE_TOL.
             let tol = EDGE_TOL.min((z - a) * 0.25).max(1e-6);
-            if !items.iter().any(|(_, b, editable)| *editable && across(b) && ((end(b) - a).abs() < tol || (start(b) - z).abs() < tol)) {
+            if !items.iter().any(|(_, b, editable, _)| *editable && across(b) && ((end(b) - a).abs() < tol || (start(b) - z).abs() < tol)) {
                 return None;
             }
             let (mut corridor_lo, mut corridor_hi) = (f64::NEG_INFINITY, f64::INFINITY);
             if !adjacent_only {
-                for &(_, b, _) in &items {
+                for &(_, b, _, _) in &items {
                     if start(&b) < z - tol && end(&b) > a + tol {
                         if c_hi(&b) <= cross {
                             corridor_lo = corridor_lo.max(c_hi(&b));
@@ -826,7 +837,7 @@ impl Document {
             let mut before = Vec::new();
             let mut after = Vec::new();
             let (mut cross_lo, mut cross_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-            for &(id, b, editable) in &items {
+            for &(id, b, editable, _) in &items {
                 if !editable || !in_span(&b) {
                     continue;
                 }
@@ -1599,6 +1610,101 @@ mod placed_item_tests {
             let unblocked = d.find_gap(SpreadRef::Doc(0), Point::new(210.0, 350.0)).expect("unblocked vertical gap");
             assert_eq!(unblocked.before, vec![u_l, l_l], "hidden locked item does not block corridor");
             assert_eq!(unblocked.after, vec![u_r, l_r]);
+        }
+    }
+
+    #[test]
+    fn find_gap_ignores_enclosing_locked_background_for_item_and_layer_locks() {
+        for layer_lock in [false, true] {
+            let mut d = Document::new(&Default::default());
+            let base = d.default_layer();
+            let bg_layer = if layer_lock {
+                let mut l = d.layers[0].clone();
+                l.id = LayerId(d.alloc());
+                l.name = "Locked BG".into();
+                l.locked = true;
+                let id = l.id;
+                d.layers.push(l);
+                id
+            } else {
+                base
+            };
+            let rect_on = |d: &mut Document, layer: LayerId, r: Rect, locked: bool| {
+                let id = ItemId(d.alloc());
+                let mut it = Item::new(id, layer, Shape::Rectangle, shapes::rectangle(r));
+                it.locked = locked;
+                d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+                id
+            };
+            let bg = rect_on(&mut d, bg_layer, Rect::new(0.0, 0.0, 500.0, 500.0), !layer_lock);
+            let a = rect_on(&mut d, base, Rect::new(100.0, 100.0, 200.0, 200.0), false);
+            let b = rect_on(&mut d, base, Rect::new(220.0, 100.0, 320.0, 200.0), false);
+            let c = rect_on(&mut d, base, Rect::new(100.0, 220.0, 200.0, 320.0), false);
+            let e = rect_on(&mut d, base, Rect::new(220.0, 220.0, 320.0, 320.0), false);
+
+            let v = d.find_gap(SpreadRef::Doc(0), Point::new(210.0, 150.0)).expect("vertical gap over locked bg");
+            assert!(v.vertical);
+            assert_eq!(v.before, vec![a, c], "layer_lock={layer_lock}");
+            assert_eq!(v.after, vec![b, e], "layer_lock={layer_lock}");
+            assert_eq!(v.rect(), Rect::new(200.0, 100.0, 220.0, 320.0), "layer_lock={layer_lock}");
+            assert!(!v.before.contains(&bg) && !v.after.contains(&bg));
+
+            let h = d.find_gap(SpreadRef::Doc(0), Point::new(150.0, 210.0)).expect("horizontal gap over locked bg");
+            assert!(!h.vertical);
+            assert_eq!(h.before, vec![a, b], "layer_lock={layer_lock}");
+            assert_eq!(h.after, vec![c, e], "layer_lock={layer_lock}");
+            assert_eq!(h.rect(), Rect::new(100.0, 200.0, 320.0, 220.0), "layer_lock={layer_lock}");
+            assert!(!h.before.contains(&bg) && !h.after.contains(&bg));
+
+            // Combined: locked background plus a standalone locked header separating upper and lower groups.
+            let mut combined = Document::new(&Default::default());
+            let base_c = combined.default_layer();
+            let lock_layer = if layer_lock {
+                let mut l = combined.layers[0].clone();
+                l.id = LayerId(combined.alloc());
+                l.name = "Locked".into();
+                l.locked = true;
+                let id = l.id;
+                combined.layers.push(l);
+                id
+            } else {
+                base_c
+            };
+            let bg_c = rect_on(&mut combined, lock_layer, Rect::new(0.0, 0.0, 500.0, 500.0), !layer_lock);
+            let _u_l = rect_on(&mut combined, base_c, Rect::new(100.0, 100.0, 200.0, 200.0), false);
+            let _u_r = rect_on(&mut combined, base_c, Rect::new(220.0, 100.0, 320.0, 200.0), false);
+            let _header = rect_on(&mut combined, lock_layer, Rect::new(100.0, 220.0, 320.0, 280.0), !layer_lock);
+            let l_l = rect_on(&mut combined, base_c, Rect::new(100.0, 300.0, 200.0, 400.0), false);
+            let l_r = rect_on(&mut combined, base_c, Rect::new(220.0, 300.0, 320.0, 400.0), false);
+
+            let lower = combined.find_gap(SpreadRef::Doc(0), Point::new(210.0, 350.0)).expect("lower gap over locked bg");
+            assert_eq!(lower.before, vec![l_l], "layer_lock={layer_lock}");
+            assert_eq!(lower.after, vec![l_r], "layer_lock={layer_lock}");
+            assert_eq!(lower.rect(), Rect::new(200.0, 300.0, 220.0, 400.0), "stops at locked header");
+            assert!(!lower.before.contains(&bg_c) && !lower.after.contains(&bg_c));
+            assert!(combined.find_gap(SpreadRef::Doc(0), Point::new(150.0, 250.0)).is_none(), "standalone locked header still rejects");
+
+            // Bleeding editable frames overlapping a behind locked page background still detect the gap.
+            let mut bleed = Document::new(&Default::default());
+            let base_b = bleed.default_layer();
+            let bg_layer_b = if layer_lock {
+                let mut l = bleed.layers[0].clone();
+                l.id = LayerId(bleed.alloc());
+                l.name = "Locked BG".into();
+                l.locked = true;
+                let id = l.id;
+                bleed.layers.push(l);
+                id
+            } else {
+                base_b
+            };
+            let _bg_b = rect_on(&mut bleed, bg_layer_b, Rect::new(0.0, 0.0, 612.0, 792.0), !layer_lock);
+            let bl = rect_on(&mut bleed, base_b, Rect::new(-9.0, 100.0, 200.0, 200.0), false);
+            let br = rect_on(&mut bleed, base_b, Rect::new(220.0, 100.0, 621.0, 200.0), false);
+            let bg_gap = bleed.find_gap(SpreadRef::Doc(0), Point::new(210.0, 150.0)).expect("bleed gap over locked bg");
+            assert!(bg_gap.vertical);
+            assert_eq!(bg_gap.before, vec![bl], "layer_lock={layer_lock}");
+            assert_eq!(bg_gap.after, vec![br], "layer_lock={layer_lock}");
         }
     }
 }
