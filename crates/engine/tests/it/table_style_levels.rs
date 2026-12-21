@@ -176,3 +176,20 @@ fn an_edge_colour_of_the_cells_own_keeps_its_precedence_through_a_style_apply() 
     assert!(own.border_overrides[0], "and still draws over the table border");
     assert!(!cell(&s, sid, table, 1, 1).border_overrides[0], "an edge without own values goes back to the table border");
 }
+
+/// Counts a table set itself stay through a style edit also when its pattern paints like the
+/// style's (every row one colour, reached with other counts): the new colour reaches the table,
+/// its own counts stay.
+#[test]
+fn a_tables_own_counts_survive_a_style_edit_when_the_patterns_look_the_same() {
+    let (mut s, sid, table) = with_table(6);
+    let pattern = |first: u32, next_color: &str| json!({"first": first, "next": first, "firstColor": "[Black]", "nextColor": next_color, "firstTint": 1, "nextTint": 1});
+    s.execute("style.table.create", &json!({"name": "Banded", "altRows": pattern(1, "[Black]")})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Banded", "table": table})).unwrap();
+    s.execute("table.options", &json!({"table": table, "altRows": pattern(2, "[Black]")})).unwrap();
+
+    s.execute("style.table.edit", &json!({"name": "Banded", "altRows": pattern(1, "[Paper]")})).unwrap();
+    let fills = s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].options.alt_rows.clone().expect("the table keeps row fills");
+    assert_eq!((fills.first, fills.next), (2, 2), "the table's own counts stay");
+    assert_eq!(fills.next_color, "[Paper]", "the style's new colour reaches the table");
+}

@@ -1070,6 +1070,19 @@ impl TableStyle {
         }
     }
 
+    /// Whether `t` holds its own value for attribute `a` of this style: where [`Self::differs`]
+    /// finds it, and on a fill pattern also counts, colours or tints of its own that paint like
+    /// this style's (every row one colour, reached with other counts), so a move keeps them.
+    pub(super) fn holds_own(&self, a: TableAttr, t: &Table) -> bool {
+        let o = &t.options;
+        self.differs_in(a, t)
+            || match a {
+                TableAttr::RowFills => o.alt_rows.is_some() && !self.row_fill_attrs().overridden_in(&o.alt_rows).is_empty(),
+                TableAttr::ColumnFills => o.alt_cols.is_some() && !self.column_fills.overridden_in(&o.alt_cols).is_empty(),
+                _ => false,
+            }
+    }
+
     /// [`CellStyle::keeping_overrides`] for table options: for a border side or a fill or stroke
     /// pattern `t` overrides, this style and `new` without the attributes `t` holds its own
     /// values for. `None` for the space before and after, for a fill pattern `t` turned off
