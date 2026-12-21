@@ -285,6 +285,16 @@ fn a_cell_gradient_goes_to_the_selected_cells_only() {
             assert_eq!(new, old, "a cell outside the selection is unchanged");
         }
     }
+    // The same gradient again, or a colour the cells already have, changes nothing and records no undo step.
+    let undo = |s: &Session| s.doc().unwrap().history.undo.len();
+    let steps = undo(&s);
+    s.execute("object.gradient", &json!({"cells": true, "angle": 90})).unwrap();
+    assert_eq!(undo(&s), steps, "a repeated gradient makes no undo step");
+    s.execute("object.color", &json!({"color": "#ff0000", "cells": true})).unwrap();
+    let steps = undo(&s);
+    assert!(steps > 0, "the first colour is an undo step");
+    s.execute("object.color", &json!({"color": "#ff0000", "cells": true})).unwrap();
+    assert_eq!(undo(&s), steps, "a repeated colour makes no undo step");
     check(&s);
 }
 
