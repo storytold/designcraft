@@ -3165,6 +3165,59 @@ fn a_caret_at_the_end_of_a_caption_that_ends_the_story_moves_with_it() {
 }
 
 #[test]
+fn moving_a_before_caption_of_a_table_that_ends_the_story_keeps_text_ranges_inside_it() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    // Nothing after the table's paragraph, so the table ends the story.
+    let st = story(&s);
+    let a = st.paras.iter().position(|p| p.table == Some(tid)).unwrap();
+    let end = st.para_ranges()[a].end;
+    if end < st.len() {
+        s.execute("text.select", &json!({"story": sid, "anchor": end, "focus": st.len()})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+    }
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "before"}})).unwrap();
+    let at = story(&s).para_ranges()[story(&s).caption_paras(tid)[0]].start;
+    s.execute("text.select", &json!({"story": sid, "anchor": at})).unwrap();
+    s.execute("text.insert", &json!({"text": "Cap"})).unwrap();
+    let st = story(&s);
+    let cap = st.para_ranges()[st.caption_paras(tid)[0]].clone();
+    let anchor = st.para_ranges()[st.paras.iter().position(|p| p.table == Some(tid)).unwrap()].clone();
+    assert_eq!(anchor.end, st.len(), "the table ends the story");
+    // One link on the caption's text, one that ends at the anchor paragraph's start.
+    for (from, to, url) in [(cap.start, cap.end, "https://example.org/cap"), (cap.start + 1, anchor.start, "https://example.org/edge")] {
+        s.execute("text.select", &json!({"story": sid, "anchor": from, "focus": to})).unwrap();
+        s.execute("hyperlink.create", &json!({"url": url})).unwrap();
+    }
+
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "after"}})).unwrap();
+    let st = story(&s);
+    let cap = st.para_ranges()[st.caption_paras(tid)[0]].clone();
+    assert_eq!(&st.text[cap.clone()], "Cap", "the caption's text moves with it");
+    let links: Vec<(usize, usize)> = s
+        .doc()
+        .unwrap()
+        .doc
+        .hyperlinks
+        .iter()
+        .filter_map(|h| match h.source {
+            doc::HyperlinkSource::Text { start, end, .. } => Some((start, end)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links.len(), 2, "both links stay");
+    for &(start, end) in &links {
+        assert!(start <= end && end <= st.len(), "link {start}..{end} lies within the story of {} bytes", st.len());
+    }
+    assert!(
+        links.iter().any(|&(start, end)| start <= cap.start && end >= cap.end),
+        "a link still covers the caption's text: {links:?}, caption {cap:?}"
+    );
+    check(&s);
+}
+
+#[test]
 fn a_moved_caption_keeps_the_ids_of_its_footnotes() {
     let (mut s, sid, _) = session_with_frame();
     let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
