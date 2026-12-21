@@ -90,11 +90,11 @@ impl DesignApp {
         }
     }
 
-    /// Reads the Paragraph panel menu for this frame while the panel shows, so its rows and their states on the board
-    /// agree; while it does not show, nothing is read.
+    /// Reads the Paragraph panel menu for this frame when the dock asked for its rows in the last pass (its group is
+    /// drawn, minimized or not), so the rows the dock lists and their states on the board agree; else nothing is read.
     fn read_paragraph_menu(&mut self) {
-        self.ui.paragraph_menu =
-            crate::panel_docking::showing(self, "paragraph").then(|| crate::panels::properties::paragraph_menu::panel_menu(self));
+        let asked = std::mem::take(&mut self.ui.paragraph_menu_asked);
+        self.ui.paragraph_menu = asked.then(|| crate::panels::properties::paragraph_menu::panel_menu(self));
     }
 
     /// Inject synthetic events (one pointer event per host iteration), retaining control

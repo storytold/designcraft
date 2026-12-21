@@ -178,12 +178,12 @@ pub const MENU_COMMAND: &str = "window.paragraphMenu";
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuEntry {
     /// The English label: the row's `row` parameter.
-    row: &'static str,
+    pub(crate) row: &'static str,
     /// The label in the interface language.
-    title: String,
-    checked: Option<bool>,
-    enabled: bool,
-    shortcut: Option<String>,
+    pub(crate) title: String,
+    pub(crate) checked: Option<bool>,
+    pub(crate) enabled: bool,
+    pub(crate) shortcut: Option<String>,
 }
 
 impl MenuEntry {
@@ -865,7 +865,7 @@ mod framework_tests {
         // Picas: the field reads the app's own spelling.
         type_into(&mut h, "Left Indent", "1p0");
         assert_eq!(text_attrs(&mut h)["para"]["leftIndent"].as_f64(), Some(12.0));
-        crate::menus::run_ui(&mut h.state_mut().app, super::MENU_COMMAND, &json!({"row": "Balance Ragged Lines"})).unwrap().unwrap();
+        crate::menus::run_ui(h.state_mut(), super::MENU_COMMAND, &json!({"row": "Balance Ragged Lines"})).unwrap().unwrap();
         assert_eq!(journal(&h, "type.para").last(), Some(&json!({"attrs": {"balanceRagged": true}})));
     }
 
@@ -874,7 +874,7 @@ mod framework_tests {
         let mut app = document();
         text_frame(&mut app, "Hello");
         let mut h = open(app, crate::panels::properties::paragraph_panel);
-        crate::menus::run_ui(&mut h.state_mut().app, super::MENU_COMMAND, &json!({"row": "Right to Left"})).unwrap().unwrap();
+        crate::menus::run_ui(h.state_mut(), super::MENU_COMMAND, &json!({"row": "Right to Left"})).unwrap().unwrap();
         assert_eq!(journal(&h, "type.para").last(), Some(&json!({"attrs": {"direction": "rightToLeft"}, "mirrorAlign": true})));
     }
 
