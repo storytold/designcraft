@@ -895,8 +895,12 @@ fn add_documents(app: &mut DesignApp, paths: Vec<String>) -> Result<serde_json::
             *natives_before = 0;
         }
     }
-    let book = app.session.book.as_ref().map(|b| b.path.clone());
-    convert_next(app, book, base, converts, 0, skipped)
+    convert_next(app, held_book(app), base, converts, 0, skipped)
+}
+
+/// The open book's file and document sequence: what a converted copy's insertion place was worked out against.
+fn held_book(app: &DesignApp) -> Option<(String, Vec<String>)> {
+    app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.clone()))
 }
 
 /// The file name of `path`, as the status line names a file.
@@ -905,11 +909,12 @@ fn file_name(path: &str) -> String {
 }
 
 /// Asks for the name of the next interchange file's converted copy and adds it at its place;
-/// Cancel skips the file. `added` converted copies are in the book so far. `book` is the book the files
-/// were chosen for: once another is open, the rest of the queue is dropped.
+/// Cancel skips the file. `added` converted copies are in the book so far. `book` is the book the files were chosen
+/// for, with its documents after this chain's last add: once another book is open or the documents changed otherwise,
+/// the insertion place no longer holds and the rest of the queue is dropped.
 fn convert_next(
     app: &mut DesignApp,
-    book: Option<String>,
+    book: Option<(String, Vec<String>)>,
     base: usize,
     mut queue: std::collections::VecDeque<(String, usize)>,
     added: usize,
@@ -922,7 +927,7 @@ fn convert_next(
         }
         return Ok(serde_json::Value::Null);
     };
-    if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+    if held_book(app) != book {
         return book_changed(app, "Add Document…");
     }
     let folder = std::path::Path::new(&path).parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
@@ -933,13 +938,16 @@ fn convert_next(
         folder,
         Bound::App,
         move |app, to| {
-            if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+            if held_book(app) != book {
                 return book_changed(app, "Add Document…");
             }
             // The save dialog has already asked before replacing an existing file.
             let at = base + natives_before + added;
             match app.run("book.add", json!({"path": path, "convertTo": to, "at": at, "overwrite": true})) {
-                Ok(_) => convert_next(app, book, base, queue, added + 1, skipped),
+                Ok(_) => {
+                    let book = held_book(app);
+                    convert_next(app, book, base, queue, added + 1, skipped)
+                }
                 // The rest are still offered; the summary names this file with why it wasn't added.
                 Err(e) => {
                     let mut skipped = skipped;
