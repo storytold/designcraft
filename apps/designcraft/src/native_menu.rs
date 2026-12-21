@@ -106,6 +106,13 @@ impl NativeMenu {
                     }
                     app_menu.append(&sub)
                 }
+                // Window › Appearance on the other platforms; `native_menu_tree` leaves it out of Window.
+                AppMenuItem::Appearance => {
+                    let sub = Submenu::new(menu_title(app, menus::APPEARANCE), true);
+                    let path = format!("DesignCraft/{}", menus::APPEARANCE);
+                    build(app, &sub, &menus::appearance_items(), &mut items, &mut counter, &path, &mut recent);
+                    app_menu.append(&sub)
+                }
                 AppMenuItem::Sep => app_menu.append(&PredefinedMenuItem::separator()),
                 AppMenuItem::Services => app_menu.append(&PredefinedMenuItem::services(None)),
                 AppMenuItem::Hide => app_menu.append(&PredefinedMenuItem::hide(None)),

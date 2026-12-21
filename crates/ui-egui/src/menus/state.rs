@@ -29,6 +29,13 @@ pub fn enabled(app: &DesignApp, id: &str) -> bool {
     if id == "app.exportBookPdf" {
         return app.session.book.is_some();
     }
+    if matches!(id, "links.editOriginal" | "links.reveal") {
+        return app.services.open_path.is_some() && app.session.active().is_some();
+    }
+    // The Control panel is drawn only over a document, and not in Presentation mode.
+    if id == "window.controlBarFocus" {
+        return app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation;
+    }
     if waits_for_ime(app, id) {
         return false;
     }
@@ -62,7 +69,7 @@ pub fn shortcut_of(app: &DesignApp, id: &str) -> Option<String> {
 /// run nowhere (#2710).
 pub fn native_key_equivalent(sc: &str) -> bool {
     let Ok(binding) = craft_keymap::Binding::parse(sc) else { return false };
-    let chord = binding.trigger.chord;
+    let Some(chord) = binding.trigger.chord() else { return false };
     let (mods, key) = (chord.mods, chord.key);
     if mods.cmd || mods.ctrl {
         return true;
@@ -95,6 +102,10 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
     Some(match id {
         "window.workspace" => params.get("name").and_then(Value::as_str) == Some(app.ui.workspace.as_str()),
         "view.rulers" => app.ui.rulers,
+        "window.quickApplyTypes" => {
+            let kind = params.get("type").and_then(Value::as_str).and_then(super::QuickType::parse)?;
+            super::shown_types(&app.ui).contains(&kind)
+        }
         "view.frameEdges" => app.ui.frame_edges,
         "view.overprintPreview" => app.ui.overprint_preview,
         "view.separations" => {
@@ -132,10 +143,22 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             app.session.selection_has_list(if id == "list.bullets" { designcraft_doc::ListType::Bullets } else { designcraft_doc::ListType::Numbers })
         }
         "window.controlBar" => app.ui.control_bar && app.ui.hidden_panels == 0,
+        "window.controlBarMode" => match params.get("mode").and_then(Value::as_str) {
+            Some("character") => !app.ui.control_bar_para_mode,
+            Some("paragraph") => app.ui.control_bar_para_mode,
+            None => app.ui.control_bar_para_mode,
+            Some(_) => return None,
+        },
+        "window.controlBarDock" => match params.get("dock").and_then(Value::as_str) {
+            Some("top") => app.ui.control_bar_dock == crate::ControlBarDock::Top,
+            Some("bottom") => app.ui.control_bar_dock == crate::ControlBarDock::Bottom,
+            None => app.ui.control_bar_dock == crate::ControlBarDock::Bottom,
+            Some(_) => return None,
+        },
         "window.split" => app.split,
         "window.newWindow" => app.second_window,
         "view.proofColors" => app.ui.proof_colors,
-        "view.flattenerPreview" => app.ui.flattener_preview,
+        "view.flattenerPreview" => app.ui.flattener_highlight != crate::state::FlattenerHighlight::None,
         "view.tagMarkers" => app.ui.tag_markers,
         "view.screenMode" => {
             let mode = match params.get("mode").and_then(Value::as_str) {
@@ -166,6 +189,25 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.togglePreview" => app.ui.screen_mode == crate::ScreenMode::Preview,
         "view.togglePresentation" => app.ui.screen_mode == crate::ScreenMode::Presentation,
         "window.brightness" => params.get("brightness").and_then(Value::as_str) == Some(app.ui.brightness.id()),
+        "window.theme" => {
+            let theme = params.get("theme").and_then(Value::as_str);
+            match params.get("slot").and_then(Value::as_str) {
+                // An Appearance row: the theme its mode's slot holds, whichever mode shows.
+                Some(slot @ ("light" | "dark")) => {
+                    // Unchecked until the first sync, so a native menu built before it makes the row checkable.
+                    let Some(selection) = app.appearance.selection() else { return Some(false) };
+                    let pair = &selection.theme;
+                    theme == Some(if slot == "dark" { pair.dark.as_str() } else { pair.light.as_str() })
+                }
+                _ => theme == Some(app.appearance.look().theme.as_str()),
+            }
+        }
+        // The Appearance menu's mode toggle is a plain row.
+        "window.appearanceMode" if params.get("mode").and_then(Value::as_str) == Some("next") => return None,
+        "window.appearanceMode" => {
+            let mode = app.appearance.selection().and_then(|sel| serde_json::to_value(sel.mode).ok());
+            params.get("mode").is_some_and(|m| Some(m) == mode.as_ref())
+        }
         "type.storyDirection" => {
             let st = app.session.active()?;
             let sid = st
@@ -222,6 +264,9 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
         });
     }
     if id.starts_with("fit.") || id == "object.clearFittingOptions" {
+        if app.session.active().is_some_and(|st| st.selection.anchored.is_some()) {
+            return id == "fit.contentProportionally" && enabled(app, "object.fit");
+        }
         let command = if id == "object.clearFittingOptions" { id } else { "object.fit" };
         return enabled(app, command)
             && (id == "fit.frameToContent"

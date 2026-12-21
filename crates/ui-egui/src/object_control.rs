@@ -43,7 +43,7 @@ pub(crate) fn show(app: &mut DesignApp, ui: &mut Ui) {
 pub(crate) mod framework {
     use super::{FIELD_H, ROW_PITCH, group};
     use crate::DesignApp;
-    use crate::framework_transform::{self as kit, Artwork, Length, Number, Quantity};
+    use crate::framework_transform::{self as kit, Length, Number, Quantity};
     use crate::panels::{self, properties};
     use craft_theme::ControlSize;
     use craft_ui_widgets::buttons::IconButton;
@@ -319,12 +319,13 @@ pub(crate) mod framework {
             let shadow = info.as_ref().is_some_and(|i| i.shadow);
             let effects = tr("Effects");
             let ran = cell(ui, rect, 138.0, 1, 20.0, selected, |ui, at| {
-                let opener = IconButton::new(IconSpec::glyph(&Artwork("fx")))
+                let opener = IconButton::new(IconSpec::svg(crate::icons::id("fx")))
                     .id(id("effects"))
                     .label(effects.clone())
                     .tooltip(effects.clone())
                     .selected(shadow)
-                    .show_at(ui, at);
+                    .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
+                    .show_at(ui, crate::icons::small_button_at(ui, at));
                 let drop_shadow = tr("Drop Shadow");
                 let rows = [vec![kit::MenuRow { key: (), label: &drop_shadow, checked: Some(shadow), enabled: true, shortcut: None }]];
                 kit::menu(ui, id("effects_menu"), &effects, &opener, &rows)

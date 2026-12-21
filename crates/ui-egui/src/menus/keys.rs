@@ -20,7 +20,7 @@ pub fn paste_chord_command(app: &DesignApp, modifiers: egui::Modifiers) -> Optio
         .native_shortcuts
         .get(id)
         .and_then(|sc| craft_keymap::Binding::parse(sc).ok())
-        .is_some_and(|b| !b.trigger.is_double() && b.trigger.chord.effective(platform) == pressed);
+        .is_some_and(|b| !b.trigger.is_double() && b.trigger.chord().is_some_and(|c| c.effective(platform) == pressed));
     if app.native_menu && on_bar {
         return None;
     }
@@ -28,7 +28,7 @@ pub fn paste_chord_command(app: &DesignApp, modifiers: egui::Modifiers) -> Optio
         .keymap
         .bindings(&craft_keymap::CommandRef::new(id))
         .iter()
-        .any(|b| !b.trigger.is_double() && b.trigger.chord.effective(platform) == pressed);
+        .any(|b| !b.trigger.is_double() && b.trigger.chord().is_some_and(|c| c.effective(platform) == pressed));
     bound.then_some(id)
 }
 

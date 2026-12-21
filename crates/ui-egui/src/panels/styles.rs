@@ -30,7 +30,6 @@ mod framework {
     /// The look of the row of the current style: a tinted accent fill, which reads as the selected row.
     const CURRENT: Variant = Variant::look(craft_theme::variant::Emphasis::Soft, craft_theme::variant::Tone::Accent);
     use crate::DesignApp;
-    use crate::panels::tabs::TabGlyph;
     use crate::theme::Tokens;
 
     /// What a pass of a panel asks for.
@@ -84,9 +83,11 @@ mod framework {
         enabled: bool,
         menu: bool,
     ) -> craft_ui_widgets::buttons::ButtonOutput {
-        let face = TabGlyph(glyph);
-        let button =
-            IconButton::new(IconSpec::glyph(&face)).id_salt(salt.to_owned()).label(label.to_owned()).tooltip(label.to_owned()).enabled(enabled);
+        let button = IconButton::new(IconSpec::svg(crate::icons::id(glyph)))
+            .id_salt(salt.to_owned())
+            .label(label.to_owned())
+            .tooltip(label.to_owned())
+            .enabled(enabled);
         if menu { button.popup(PopupKind::Menu).show(ui) } else { button.show(ui) }
     }
 
@@ -774,7 +775,7 @@ mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

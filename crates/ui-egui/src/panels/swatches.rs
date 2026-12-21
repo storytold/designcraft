@@ -469,7 +469,6 @@ mod framework {
         paint_color_type, paint_mode, paint_not_editable, picker_fields, ramp_release, row_marks, set_stop, set_stop_color, set_tint, stops_json,
         thumbnail,
     };
-    use crate::framework_transform::Artwork;
     use crate::i18n::tr;
     use crate::theme::Tokens;
     use crate::{DesignApp, icons};
@@ -519,11 +518,11 @@ mod framework {
     }
 
     impl Glyph for FooterAction {
-        fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        fn paint(&self, painter: &egui::Painter, tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
             match self {
                 Self::Group => folder(painter, rect, color),
-                Self::New => icons::paint(painter, rect, "plus", color),
-                Self::Delete => icons::paint(painter, rect, "trash", color),
+                Self::New => icons::paint(painter, tokens, rect, "plus", color),
+                Self::Delete => icons::paint(painter, tokens, rect, "trash", color),
             }
         }
     }
@@ -1122,9 +1121,8 @@ mod framework {
             for (k, (icon, tip)) in
                 [("format-container", "Formatting affects container (J)"), ("format-text", "Formatting affects text (J)")].into_iter().enumerate()
             {
-                let artwork = Artwork(icon);
                 let out = ToggleButton::new(tr(&lang, tip).to_owned(), Bind::given(text == (k == 1)))
-                    .icon(IconSpec::glyph(&artwork))
+                    .icon(IconSpec::svg(crate::icons::id(icon)))
                     .icon_only()
                     .tooltip(tr(&lang, tip).to_owned())
                     .id_salt(("swatches-affects", k))
@@ -1204,7 +1202,7 @@ mod framework {
     /// The panel menu: Swatch Options of the swatch in front, Color Theme, the Ink Manager, New Color Group and the
     /// swatch files.
     fn panel_menu(ui: &mut Ui, session: &mut designcraft_engine::Session, lang: &str, identity: (u64, u64), current: Option<String>) -> Vec<Action> {
-        let opener = IconButton::new(IconSpec::glyph(&Artwork("menu")))
+        let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
             .id_salt(("swatches-menu-opener", identity))
             .label(tr(lang, "Swatches").to_owned())
             .tooltip(tr(lang, "Swatches").to_owned())
@@ -2121,7 +2119,7 @@ mod framework {
                 Row::new().id_salt("gradient-reverse").fill_width().show(ui, |ui, _| {
                     Text::new(tr(&lang, "Reverse").to_owned()).show(ui);
                     let tip = tr(&lang, "Reverse the gradient").to_owned();
-                    if IconButton::new(IconSpec::glyph(&Artwork("swap")))
+                    if IconButton::new(IconSpec::svg(crate::icons::id("swap")))
                         .id_salt("grad_reverse")
                         .label(tip.clone())
                         .tooltip(tip)

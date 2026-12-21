@@ -22,9 +22,6 @@ pub(super) fn flatten(
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let k = ppi / 72.0;
-    // Whether parent items showing on page `pi` of spread `si` (its parent's and that parent's
-    // bases', less hidden and overridden ones) involve transparency.
-    let parent_transparent = |si: usize, pi: usize| d.shown_parent_items(SpreadRef::Doc(si), pi).iter().any(|s| transparent(s.item));
     // An opaque image item showing `img` over `r`.
     let image_item =
         |out: &mut designcraft_doc::Document, r: designcraft_geom::Rect, img: designcraft_render::Rendered, layer: designcraft_doc::LayerId| {
@@ -59,8 +56,8 @@ pub(super) fn flatten(
             it
         };
     for (si, sp) in d.spreads.iter().enumerate() {
-        let whole = (0..sp.pages.len()).any(|pi| parent_transparent(si, pi));
-        if whole {
+        let plan = crate::flattener::plan_spread(d, si, ppi);
+        if plan.whole {
             // Parent items involve transparency: every page of the spread as one image.
             let first = d.first_page_of_spread(si);
             // The page image must survive the PDF layer filter. Layers are listed top first, so
@@ -89,19 +86,9 @@ pub(super) fn flatten(
             continue;
         }
         // Region by region, bottom to top.
-        for (idx, it) in sp.items.iter().enumerate() {
-            if it.hidden || !transparent(it) {
-                continue;
-            }
-            let reach = it.bounds().inflate(
-                designcraft_render::effect_outset(it) + it.stroke.extent() + 1.0,
-                designcraft_render::effect_outset(it) + it.stroke.extent() + 1.0,
-            );
-            // Only the part on the spread's pages and pasteboard that prints.
+        for &(idx, reach) in &plan.regions {
+            let it = &sp.items[idx];
             let (w, h) = ((reach.width() * k).ceil().max(1.0) as u32, (reach.height() * k).ceil().max(1.0) as u32);
-            if w as u64 * h as u64 > 80_000_000 {
-                continue;
-            }
             // The stack up to and including this object.
             let mut below = d.clone();
             std::sync::Arc::make_mut(&mut below.spreads[si]).items.truncate(idx + 1);

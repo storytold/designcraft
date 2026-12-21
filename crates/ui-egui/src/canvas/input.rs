@@ -2,33 +2,34 @@ use super::caret;
 use super::column_guides::{COLUMN_DRAG, ColumnDrag, column_guide_drag};
 use super::guides::guide_drag;
 use super::ime::{finish_pending_ime_delete, ime_event, japanese_input_source, typed_text};
+use super::marks::{MEASURE_BG, MEASURE_TEXT};
 use super::rulers::zero_point_drag;
 use super::scroll::{mods, navigation_space, pan, spring_zoom_input, spring_zoom_mode, wheel_alt};
 use super::view::zoom_at;
 use super::{
-    CanvasLayout, Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, Stroke, StrokeKind, Tokens,
-    ToolKey, Xf, json, pos2, vec2,
+    Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, Stroke, StrokeKind, ToolKey, Xf, json,
+    pos2, vec2,
 };
 
 /// Whether the pointer this canvas's window last saw is in another of the app's windows: a
-/// floating panel's OS window, or the other window of New Window.
+/// dialog's or a floating panel's OS window, or the other window of New Window. Every window the
+/// integration reports counts, and the floating windows the dock drew in the last pass before it
+/// reports them.
 pub(super) fn pointer_elsewhere(app: &DesignApp, ctx: &egui::Context) -> bool {
     let mut others = crate::panel_docking::native_viewports(app, ctx);
-    if app.second_window && !ctx.embed_viewports() {
-        others.extend([egui::ViewportId::ROOT, crate::second_window_viewport()]);
-    }
+    others.extend(ctx.input(|i| i.raw.viewports.keys().copied().collect::<Vec<_>>()));
     crate::cursors::pointer_elsewhere(ctx, &others)
 }
 
 /// The loaded text cursor's badge beside the system cursor: lines of text, a closed chain
 /// (a click threads) or a broken one (a click unthreads). Drawn in code.
-pub(super) fn draw_cursor_badge(painter: &egui::Painter, p: Pos2, c: Cursor, t: &Tokens) {
+pub(super) fn draw_cursor_badge(painter: &egui::Painter, p: Pos2, c: Cursor) {
     if !matches!(c, Cursor::LoadedText | Cursor::ThreadLink | Cursor::Unthread) {
         return;
     }
     let r = Rect::from_min_size(p + vec2(12.0, 12.0), vec2(20.0, 16.0));
-    painter.rect_filled(r, 3.0, t.measure_bg);
-    let ink = Stroke::new(1.5, t.measure_text);
+    painter.rect_filled(r, 3.0, MEASURE_BG);
+    let ink = Stroke::new(1.5, MEASURE_TEXT);
     let c0 = r.center();
     match c {
         Cursor::LoadedText => {
@@ -182,16 +183,18 @@ fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::Con
 /// and that point in its spread.
 fn pick_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
     let st = app.session.active()?;
-    let (sr, sp) = CanvasLayout::new(&st.doc, st.editing_parents).spread_at(p)?;
-    let id = st.doc.pick_stack(sr, sp, 4.0 / zoom.max(1e-6), &st.selection.items).next()?;
+    let tol = 4.0 / zoom.max(1e-6);
+    let (sr, sp) = st.canvas_layout().spread_containing(p, tol)?;
+    let id = st.doc.pick_stack(sr, sp, tol, &st.selection.items).next()?;
     Some((id, sp))
 }
 
 /// [`item_at`] with the point in spread space.
 fn hit_point_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
     let st = app.session.active()?;
-    let (sr, sp) = CanvasLayout::new(&st.doc, st.editing_parents).spread_at(p)?;
-    let id = st.doc.hit_stack(sr, sp, 4.0 / zoom.max(1e-6)).next()?;
+    let tol = 4.0 / zoom.max(1e-6);
+    let (sr, sp) = st.canvas_layout().spread_containing(p, tol)?;
+    let id = st.doc.hit_stack(sr, sp, tol).next()?;
     Some((id, sp))
 }
 
@@ -373,9 +376,12 @@ fn note_release(ui: &egui::Ui, clicks_id: egui::Id, latest: Option<Pos2>, now: f
     }
 }
 
-/// Text typed with no composition: into the story the caret is in now.
+/// Text typed with no composition: into the story the caret is in now. Text an automation step
+/// injected is what the script sent: no key was pressed, so the input method the user has
+/// selected says nothing about it.
 fn insert_typed(app: &mut DesignApp, t: &str, shift: bool) {
-    let japanese = app.input_source.as_deref().is_some_and(japanese_input_source);
+    let injected = app.synthetic_injected && app.injected_events.iter().any(|e| matches!(e, egui::Event::Text(sent) if sent == t));
+    let japanese = !injected && app.input_source.as_deref().is_some_and(japanese_input_source);
     let _ = app.run("text.insert", json!({"text": typed_text(t, japanese, shift)}));
 }
 

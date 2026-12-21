@@ -500,8 +500,8 @@ mod tests {
             let changed = changed_pixels_in_damage(&old, &d);
             assert!(changed.iter().any(|p| !Rect::new(98.0, 98.0, 312.0, 242.0).contains(*p)), "glow {glow}: the effect paints outside the object");
         }
-        // A hardened glow on a scaled object: its growth is stroked through the transform, so it
-        // reaches three times as far on the spread as the glow's size says.
+        // A hardened glow on a scaled object: its growth is a dilation that grows with the item's
+        // transform, so it reaches three times as far on the spread as the glow's size says.
         let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
         let lid = d.default_layer();
         let id = ItemId(d.alloc());

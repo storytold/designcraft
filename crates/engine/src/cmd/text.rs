@@ -12,7 +12,7 @@ use crate::{Result, Session};
 mod asian;
 mod caret;
 mod edit;
-mod format;
+pub(crate) mod format;
 mod opentype;
 mod story;
 

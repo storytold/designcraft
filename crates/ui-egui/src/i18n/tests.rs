@@ -695,6 +695,13 @@ fn interface_strings() -> HashSet<&'static str> {
 }
 
 #[test]
+fn slovak_page_counts() {
+    for (n, expected) in [(0, "0 strán"), (1, "1 strana"), (2, "2 strany"), (4, "4 strany"), (5, "5 strán"), (21, "21 strán")] {
+        assert_eq!(count_label("sk", "pages", n), expected);
+    }
+}
+
+#[test]
 fn czech_counts_use_the_plural_form_for_the_number() {
     for (noun, [one, few, other]) in cs::PLURALS {
         for (n, form) in [(0, other), (1, one), (2, few), (4, few), (5, other), (11, other), (22, other)] {
@@ -713,8 +720,8 @@ fn japanese_names_decimal_inches_as_indesign_does() {
 }
 
 #[test]
-fn slovak_page_counts() {
-    for (n, expected) in [(0, "0 strán"), (1, "1 strana"), (2, "2 strany"), (4, "4 strany"), (5, "5 strán"), (21, "21 strán")] {
-        assert_eq!(count_label("sk", "pages", n), expected);
-    }
+fn japanese_fill_frame_labels_do_not_read_as_a_colour_command() {
+    // 塗りつぶす paints an area with colour; the command scales the content to cover the frame.
+    assert_eq!(tr("ja", "Fill Frame Proportionally"), "フレーム全体を内容で埋める");
+    assert_eq!(tr("ja", "Fill proportionally"), "フレーム全体を内容で埋める");
 }

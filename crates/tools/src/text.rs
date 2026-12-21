@@ -16,7 +16,10 @@ use designcraft_doc::{ItemId, SpreadRef, StoryId, TextSel};
 use designcraft_geom::{Affine, Point, Rect, Vec2};
 use serde_json::json;
 
-use crate::{Action, Cursor, Mods, Overlay, PointerEvent, PointerKind, Tool, ToolContext, ToolKey, frame::snapped_drag_rect, rect_json, spread_json};
+use crate::{
+    Action, Cursor, Mods, Overlay, OverlayRole, PointerEvent, PointerKind, Tool, ToolContext, ToolKey, frame::snapped_drag_rect, rect_json,
+    spread_json,
+};
 
 /// IME marked text shown at the caret through a preview of `text.insert`, not yet typed.
 #[derive(Clone, Debug, PartialEq)]
@@ -732,7 +735,7 @@ impl Tool for TypeTool {
         let (Some(p), Some(ts)) = (&self.preedit, cx.selection.text) else { return vec![] };
         // Marked text: a thin underline, a thick one under the clause being converted.
         let start = marked_start(cx, ts, p);
-        let line = |(a, b): (Point, Point)| Overlay::Line { a, b, color: [0, 0, 0], dashed: false };
+        let line = |(a, b): (Point, Point)| Overlay::Line { a, b, role: OverlayRole::MarkedText, dashed: false };
         let mut o: Vec<Overlay> = underlines(cx, ts, start..start + p.text.len()).into_iter().map(line).collect();
         match &p.active {
             Some(r) if !r.is_empty() => {

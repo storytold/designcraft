@@ -4,6 +4,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 use super::rulers::{RULER_UNITS, ruler_units};
 use super::text_overlay::{ProofScope, dynamic_misspellings, inverse_under};
 use super::*;
+use crate::test_clipboard::{copy_elsewhere, fake_clipboard};
 
 /// H (歯) joins the ruler menus with Show CJK Features only, as in InDesign's Japanese ruler
 /// list; 級 (Q) is a text-size unit and never a ruler unit. #1074's English lists stay.
@@ -208,7 +209,7 @@ fn canvas_frame_shapes(app: &mut DesignApp, ctx: &egui::Context) -> Vec<egui::ep
 /// The spine-coloured vertical hairlines at screen x `x` that run the full height of `page`
 /// (the spine of one spread shares its x with the pages of the spreads above and below it).
 fn vertical_lines_at(shapes: &[egui::epaint::ClippedShape], x: f32, page: Rect) -> usize {
-    let spine = page_decor::PAGE_EDGE;
+    let spine = super::marks::PAGE_EDGE;
     shapes
         .iter()
         .filter(|c| match &c.shape {
@@ -283,7 +284,7 @@ fn the_spine_line_remains_visible_in_preview_modes() {
         app.ui.screen_mode = mode;
         let shapes = canvas_shapes(&mut app);
         let spine_lines =
-            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == page_decor::PAGE_EDGE)).count();
+            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == super::marks::PAGE_EDGE)).count();
         assert_eq!(spine_lines, 1, "mode={mode:?}");
     }
 }
@@ -825,6 +826,7 @@ fn display_option_change_drops_the_render_in_flight() {
         zoom: 1.0,
         size: (10.0, 10.0),
         editing_parents: false,
+        pasteboard_revision: 0,
         images: 0,
         images_pending: false,
         links: 0,
@@ -1141,9 +1143,15 @@ fn canvas_frame(app: &mut DesignApp, ctx: &egui::Context, m: egui::Modifiers, mu
 }
 
 /// The cursor icon the canvas sets for `c` on this platform (bitmap and painted cursors
-/// report their own icon).
+/// report their own icon), in a window with the focus as [`canvas_frame`]'s.
 fn shown(c: Cursor) -> egui::CursorIcon {
-    crate::cursors::show(&crate::test_window::context(), &mut crate::cursors::Images::default(), c, Pos2::ZERO)
+    let ctx = crate::test_window::context();
+    let mut icon = egui::CursorIcon::Default;
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        icon = crate::cursors::show(ui.ctx(), &mut crate::cursors::Images::default(), c, Pos2::ZERO);
+    });
+    output.textures_delta.clear();
+    icon
 }
 
 fn space_key(pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
@@ -1398,10 +1406,13 @@ fn a_vertical_spread_guide_is_found_only_where_it_is_drawn() {
     let (app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100, "spreadGuide": true}));
     let h = harness(app);
     let sp = h.state().session.active().unwrap().doc.spread(SpreadRef::Doc(0)).unwrap().bounds();
+    let slot = h.state().session.layout().slots[0];
+    let pb = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
     let found = |y: f64| !blocks_at(h.state(), Point::new(100.0, y)).is_empty();
-    assert!(found(sp.y1 + 20.0), "drawn just below the spread");
-    assert!(!found(sp.y1 + 60.0), "blank pasteboard beyond the drawn end");
-    assert!(!found(sp.y0 - 60.0));
+    assert!(found(sp.y1 + 20.0), "drawn inside the spread's pasteboard");
+    assert!(found(pb.y1 - 10.0), "drawn to the edge of the spread's pasteboard");
+    assert!(!found(pb.y1 + 20.0), "beyond the spread's pasteboard");
+    assert!(!found(pb.y0 - 20.0), "above the spread's pasteboard");
 }
 
 #[test]
@@ -1495,12 +1506,14 @@ fn pasting_svg_from_another_app_places_editable_paths_in_the_middle_of_the_view(
 
 #[test]
 fn the_paste_in_place_shortcut_pastes_in_place_and_plain_paste_offsets() {
-    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let (_clip, services) = fake_clipboard(Some("older text"), None);
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
     app.run("file.new", json!({})).unwrap();
     let id = app.run("frame.create", json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
     let original = app.session.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
     app.run("edit.copy", json!({})).unwrap();
-    let clip = app.object_clip_text.clone().expect("the copy's placeholder text");
+    // The system clipboard holds the copy: the text a paste event brings is not pasted.
+    let clip = "older text".to_string();
     let mut h = harness(app);
     let paste = |h: &mut Harness<'static, DesignApp>, modifiers: egui::Modifiers| {
         // As egui-winit delivers Ctrl+Alt+Shift+V (Cmd on macOS): the chord's paste and the V release, no V press; here the
@@ -1550,41 +1563,6 @@ fn edit_paste_from_the_menu_pastes_svg_on_the_system_clipboard_as_paths() {
     assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items, "no paths added");
 }
 
-/// A fake system clipboard: its text, a bitmap of a given size and the change count that every
-/// copy raises.
-#[derive(Default)]
-struct FakeClip {
-    text: Option<String>,
-    image: Option<(u32, u32)>,
-    change: i64,
-}
-
-type FakeClipboard = std::rc::Rc<std::cell::RefCell<FakeClip>>;
-
-/// Another application copies `text` and an image of `image` pixels.
-fn copy_elsewhere(clip: &FakeClipboard, text: Option<&str>, image: Option<(u32, u32)>) {
-    let mut c = clip.borrow_mut();
-    (c.text, c.image, c.change) = (text.map(str::to_string), image, c.change + 1);
-}
-
-fn fake_clipboard(text: Option<&str>, image: Option<(u32, u32)>) -> (FakeClipboard, crate::Services) {
-    let clip = FakeClipboard::default();
-    copy_elsewhere(&clip, text, image);
-    let (t, i, c) = (clip.clone(), clip.clone(), clip.clone());
-    let services = crate::Services {
-        clipboard_text: Some(Box::new(move || t.borrow().text.clone())),
-        clipboard_image: Some(Box::new(move || {
-            let (width, height) = i.borrow().image?;
-            // Sizes past the paste limit are refused before their pixels are read.
-            let len = if u64::from(width) * u64::from(height) > designcraft_engine::cmd::MAX_PASTED_PIXELS { 0 } else { width * height * 4 };
-            Some(crate::ClipboardImage::Pixels { width, height, rgba: vec![90; len as usize] })
-        })),
-        clipboard_change: Some(Box::new(move || Some(c.borrow().change))),
-        ..Default::default()
-    };
-    (clip, services)
-}
-
 /// The embedded image the selected frame shows: its pixel size and the asset's name.
 fn pasted_image(app: &DesignApp) -> Option<((u32, u32), String)> {
     let st = app.session.doc().unwrap();
@@ -1626,7 +1604,6 @@ fn edit_paste_from_the_menu_places_the_clipboard_image() {
 
 #[test]
 fn objects_copied_here_still_paste_as_objects_until_another_image_is_copied() {
-    // A native menu: Copy leaves the system clipboard (here an older image) alone.
     let (clip, services) = fake_clipboard(None, Some((40, 30)));
     let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
     app.native_menu = true;
@@ -1634,55 +1611,165 @@ fn objects_copied_here_still_paste_as_objects_until_another_image_is_copied() {
     let id = app.run("frame.create", json!({"rect": [100, 100, 200, 200], "content": "text"})).unwrap()["id"].clone();
     app.run("selection.set", json!({"ids": [id]})).unwrap();
     crate::menus::activate(&mut app, "edit.copy", &Value::Null);
+    // The copy's formats are still being made: it counts as on the clipboard already.
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
     assert_eq!(pasted_image(&app), None, "the copied text frame");
     assert_ne!(app.session.doc().unwrap().selection.items.first().map(|i| i.0), id.as_u64());
-    // The same image copied again in another application is a new copy.
+    app.finish_copy();
+    assert_eq!(clip.borrow().written.len(), 2, "the copy at once, then its rendered formats");
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    assert_eq!(pasted_image(&app), None, "the copied text frame again, not its PDF");
+    // An image copied in another application since then pastes.
     copy_elsewhere(&clip, None, Some((40, 30)));
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
     assert_eq!(pasted_image(&app).map(|(px, _)| px), Some((40, 30)), "an image copied since then");
-    // The same goes for an image whose address was on the clipboard at the copy.
-    let url = "https://example.com/cat.png";
-    copy_elsewhere(&clip, Some(url), Some((5, 5)));
-    app.run("selection.set", json!({"ids": [id]})).unwrap();
-    crate::menus::activate(&mut app, "edit.copy", &Value::Null);
+}
+
+/// The path or graphic the last paste selected: its shape and whether it holds a graphic.
+fn selected_shape(app: &DesignApp) -> (designcraft_doc::Shape, bool) {
+    let st = app.session.doc().unwrap();
+    let item = st.doc.item(*st.selection.items.first().expect("something is selected")).unwrap();
+    (item.shape, matches!(item.content, designcraft_doc::Content::Graphic(_)))
+}
+
+/// A one-page PDF of a `w × h` pt page.
+fn page_pdf(w: u32, h: u32) -> Vec<u8> {
+    let mut s = designcraft_engine::Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("layout.pageSize", &json!({"pages": [1], "width": w, "height": h})).unwrap();
+    designcraft_engine::cmd::base64_decode(s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap())
+}
+
+#[test]
+fn paste_takes_svg_under_its_own_type_before_the_text_and_the_bitmap_beside_it() {
+    let (clip, services) = fake_clipboard(Some("Some words"), Some((40, 30)));
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.native_menu = true;
+    app.run("file.new", json!({})).unwrap();
+    clip.borrow_mut().svg = Some(ART.to_string());
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
-    assert_eq!(pasted_image(&app), None, "the copied text frame again");
-    copy_elsewhere(&clip, Some(url), Some((5, 5)));
+    assert_eq!(selected_shape(&app), (designcraft_doc::Shape::Path, false));
+    assert_eq!(pasted_image(&app), None);
+    // The SVG comes before a PDF on the same clipboard.
+    clip.borrow_mut().graphic = Some(("Pasted graphic.pdf".into(), page_pdf(144, 72)));
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
-    assert_eq!(pasted_image(&app).map(|(px, _)| px), Some((5, 5)), "the image copied again with the same address");
-    // Empty text beside the older image counts as no text at the copy too.
-    copy_elsewhere(&clip, Some(""), Some((7, 7)));
+    assert_eq!(selected_shape(&app), (designcraft_doc::Shape::Path, false));
+    // While text is edited the clipboard's SVG is not pasted: the text is.
+    let story = app.run("frame.create", json!({"rect": [10, 400, 300, 600], "content": "text"})).unwrap()["story"].clone();
+    app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+    let items = app.session.doc().unwrap().doc.spreads[0].items.len();
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items, "no path added while typing");
+}
+
+#[test]
+fn paste_places_a_pdf_on_the_clipboard_unless_text_is_beside_it() {
+    let (clip, services) = fake_clipboard(None, Some((40, 30)));
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.native_menu = true;
+    app.run("file.new", json!({})).unwrap();
+    clip.borrow_mut().graphic = Some(("Pasted graphic.pdf".into(), page_pdf(144, 72)));
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    let st = app.session.doc().unwrap();
+    let b = st.doc.item(*st.selection.items.first().unwrap()).unwrap().bounds();
+    assert!(selected_shape(&app).1 && (b.width() - 144.0).abs() < 1e-6 && (b.height() - 72.0).abs() < 1e-6, "{b:?}");
+    // A bare address beside it counts as no text; words are text, and a word processor's PDF of them is not pasted.
+    for (text, graphic) in [("https://example.com/a.pdf", true), ("Some words", false)] {
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let items = app.session.doc().unwrap().doc.spreads[0].items.len();
+        copy_elsewhere(&clip, Some(text), None);
+        clip.borrow_mut().graphic = Some(("Pasted graphic.pdf".into(), page_pdf(144, 72)));
+        crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+        assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items + 1, "{text}");
+        assert_eq!(selected_shape(&app).1, graphic, "{text}");
+    }
+}
+
+#[test]
+fn objects_copied_here_win_over_the_svg_and_pdf_on_the_clipboard() {
+    // The clipboard held another app's SVG and PDF before the copy.
+    let (clip, services) = fake_clipboard(None, None);
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.native_menu = true;
+    app.run("file.new", json!({})).unwrap();
+    clip.borrow_mut().svg = Some(ART.to_string());
+    clip.borrow_mut().graphic = Some(("Pasted graphic.pdf".into(), page_pdf(144, 72)));
+    let id = app.run("frame.create", json!({"rect": [100, 100, 200, 200], "content": "text"})).unwrap()["id"].clone();
     app.run("selection.set", json!({"ids": [id]})).unwrap();
     crate::menus::activate(&mut app, "edit.copy", &Value::Null);
     let items = app.session.doc().unwrap().doc.spreads[0].items.len();
     crate::menus::activate(&mut app, "edit.paste", &Value::Null);
-    assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items + 1, "the copied text frame is pasted");
-    assert_eq!(pasted_image(&app), None);
+    assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), items + 1, "the copied frame, once");
+    assert_ne!(selected_shape(&app).0, designcraft_doc::Shape::Path, "not the SVG's path");
+    assert!(!selected_shape(&app).1, "not the PDF");
 }
 
 #[test]
-fn a_paste_image_event_after_an_object_copy_does_not_paste_the_older_image() {
-    // A native menu: Copy leaves the older image on the system clipboard.
-    let (clip, services) = fake_clipboard(None, Some((40, 30)));
+fn copying_objects_writes_pdf_and_png_and_the_paste_keys_paste_the_objects_back() {
+    // No native menu: the copy and paste keys arrive as egui events. A copy without text puts no
+    // text on the clipboard, so the paste key brings its picture.
+    let (clip, services) = fake_clipboard(Some("older text"), Some((40, 30)));
     let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
-    app.native_menu = true;
     app.run("file.new", json!({})).unwrap();
-    let id = app.run("frame.create", json!({"rect": [100, 100, 200, 200], "content": "text"})).unwrap()["id"].clone();
+    let id = app.run("frame.create", json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].clone();
+    app.run("object.fill", json!({"ids": [id], "swatch": "[Black]"})).unwrap();
     app.run("selection.set", json!({"ids": [id]})).unwrap();
-    crate::menus::activate(&mut app, "edit.copy", &Value::Null);
-    app.run("selection.set", json!({"ids": []})).unwrap();
     let mut h = harness(app);
+    h.run_steps(2);
+    h.event(egui::Event::Copy);
+    h.run_steps(1);
+    h.state_mut().finish_copy();
+    {
+        let c = clip.borrow();
+        let [at_once, formats] = c.written.as_slice() else { panic!("the copy at once, then its rendered formats: {}", c.written.len()) };
+        assert!(at_once.private.is_some() && at_once.pdf.is_none(), "DesignCraft's own flavour first, unrendered");
+        assert!(formats.pdf.as_ref().is_some_and(|pdf| pdf.starts_with(b"%PDF")), "a PDF");
+        assert!(formats.png.as_ref().is_some_and(|png| png.starts_with(b"\x89PNG")), "a PNG");
+        assert_eq!(formats.text, None, "a rectangle has no text");
+    }
+    h.state_mut().run("selection.set", json!({"ids": []})).unwrap();
     let image = |w, h| egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([w, h], egui::Color32::RED)));
     let items = h.state().session.doc().unwrap().doc.spreads[0].items.len();
-    h.input_mut().events.push(image(40, 30));
+    h.input_mut().events.push(image(417, 417));
     h.run_steps(2);
-    assert_eq!(h.state().session.doc().unwrap().doc.spreads[0].items.len(), items, "the older image is not pasted");
-    // An image copied since then pastes.
+    assert_eq!(h.state().session.doc().unwrap().doc.spreads[0].items.len(), items + 1, "pasted once");
+    assert_eq!(pasted_image(h.state()), None, "the rectangle, not its picture");
+    // An image copied in another app since then pastes as an image.
     copy_elsewhere(&clip, None, Some((20, 10)));
     h.input_mut().events.push(image(20, 10));
     h.run_steps(2);
     assert_eq!(pasted_image(h.state()).map(|(px, _)| px), Some((20, 10)));
+}
+
+#[test]
+fn native_menu_copy_writes_the_formats_and_text_copies_paste_as_text() {
+    let (clip, services) = fake_clipboard(None, None);
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.native_menu = true;
+    app.run("file.new", json!({})).unwrap();
+    let r = app.run("frame.create", json!({"rect": [100, 100, 300, 160], "content": "text", "text": "Hello"})).unwrap();
+    app.run("selection.set", json!({"ids": [r["id"]]})).unwrap();
+    crate::menus::activate(&mut app, "edit.copy", &Value::Null);
+    app.finish_copy();
+    {
+        let c = clip.borrow();
+        let formats = c.written.last().expect("the copy was written");
+        assert!(formats.pdf.is_some() && formats.png.is_some());
+        assert_eq!(formats.text.as_deref(), Some("Hello"), "the frame's story");
+    }
+    // Text selected in a story: a text-only write, and Paste pastes text.
+    app.run("text.select", json!({"story": r["story"], "anchor": 0, "focus": 4})).unwrap();
+    crate::menus::activate(&mut app, "edit.copy", &Value::Null);
+    assert_eq!(
+        clip.borrow().written.last().cloned(),
+        Some(designcraft_engine::cmd::ClipboardFormats { text: Some("Hell".into()), ..Default::default() })
+    );
+    app.run("edit.deselectAll", json!({})).unwrap();
+    crate::menus::activate(&mut app, "edit.paste", &Value::Null);
+    let st = app.session.doc().unwrap();
+    let pasted = st.doc.item(*st.selection.items.first().unwrap()).unwrap();
+    let story = pasted.text_frame().expect("a new text frame").story;
+    assert_eq!(st.doc.story(story).unwrap().text, "Hell");
 }
 
 #[test]
@@ -4215,7 +4302,6 @@ fn hidden_marks_paint_at_any_zoom() {
         designcraft_doc::OBJECT_MARK,
         designcraft_doc::INDEX_MARK,
         designcraft_doc::ANCHOR_MARK,
-        designcraft_doc::NOTE_MARK,
         story::TABLE_ANCHOR,
         story::PAGE_NUMBER,
     ] {
@@ -4255,7 +4341,6 @@ fn hidden_marks_paint_at_any_zoom() {
         MarkKind::Anchored,
         MarkKind::Index,
         MarkKind::Destination,
-        MarkKind::Note,
         MarkKind::TableAnchor,
         MarkKind::LeftToRightMark,
         MarkKind::RightToLeftMark,
@@ -4611,6 +4696,30 @@ fn space_follows_the_selected_input_source() {
     assert_eq!(story_text(&mut app, &sid), "\u{3000}     a\u{3000}");
 }
 
+/// A space an automation step types is the space it sent, whatever input source the Mac it runs
+/// on has selected (#3501): only a key the user presses is the input method's to change.
+#[test]
+fn an_automation_space_is_plain_in_a_japanese_input_mode() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    // As `ui.key` with `text` queues it.
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), ..Default::default() };
+    app.raw_input_hook(&ctx, &mut raw);
+    assert_eq!(raw.events, vec![egui::Event::Text(" ".into())], "the step is in this pass");
+    ctx.run_ui(raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    })
+    .textures_delta
+    .clear();
+    // The user's own Space after it is still the input method's.
+    ime_frame(&mut app, &ctx, vec![egui::Event::Text(" ".into())]);
+    assert_eq!(story_text(&mut app, &sid), " \u{3000}");
+}
+
 /// Typing in one story must not re-proof the others; a language or dictionary change must.
 #[test]
 fn dynamic_spelling_reproofs_only_after_a_relevant_change() {
@@ -4729,7 +4838,8 @@ fn the_text_highlight_follows_the_display_options() {
     }
     assert_eq!(quiet, 10, "the canvas's render settles");
     let cached = |h: &Harness<'_, crate::test_window::Window>| {
-        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).map(|(k, _)| k)
+        let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(cache_id)).map(|(k, _)| k)
     };
     let before = cached(&h).expect("the highlight is drawn");
     h.run_steps(2);
@@ -4745,7 +4855,7 @@ fn plain_highlights(h: &Harness<'_, crate::test_window::Window>) -> Vec<Rect> {
     h.output()
         .shapes
         .iter()
-        .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.fill == super::text_overlay::PLAIN_HIGHLIGHT))
+        .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.fill == super::marks::PLAIN_HIGHLIGHT))
         .map(|c| c.clip_rect)
         .collect()
 }
@@ -4792,11 +4902,13 @@ fn page_left(h: &Harness<'_, crate::test_window::Window>) -> f32 {
 fn a_turned_view_draws_the_plain_highlight_while_zooming() {
     let mut h = crate::test_window::open(text_past_the_page_edge(), vec2(900.0, 600.0));
     let rendered = |h: &Harness<'_, crate::test_window::Window>| {
-        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex"))).is_some()
+        let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+        h.ctx.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(cache_id)).is_some()
     };
     h.state_mut().app.view_mut().unwrap().rotation = 1;
     // What the unturned view drew when the window opened goes; a turned view adds nothing.
-    h.ctx.data_mut(|d| d.remove::<(egui::Id, egui::TextureHandle)>(egui::Id::unique("inverse_sel_tex")));
+    let cache_id = super::text_overlay::inverse_selection_texture_id(&h.state().app);
+    h.ctx.data_mut(|d| d.remove::<(egui::Id, egui::TextureHandle)>(cache_id));
     h.run_steps(6);
     assert!(!rendered(&h), "selected in a turned view: nothing rendered");
     for zoom in [1.0, 1.5, 2.0] {
@@ -4896,7 +5008,7 @@ fn soft_wrapped_line_gets_no_stray_highlight_when_next_line_is_selected() {
     });
     output.textures_delta.clear();
     let plain: Vec<_> =
-        output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == super::text_overlay::PLAIN_HIGHLIGHT)).collect();
+        output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == super::marks::PLAIN_HIGHLIGHT)).collect();
     assert_eq!(plain.len(), 1, "only the selected second line must be highlighted, not the soft-wrapped line above it");
 
     // Path text: short enough that "world" oversets (`last_in_para == false`); selecting only the
@@ -5527,6 +5639,142 @@ fn type_tool_table_edge_hover_and_click_selects_tracks_with_arrow_cursor() {
     assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 0, 2, 2));
 }
 
+/// Each spread draws its own darker pasteboard boundary in Normal mode (hidden in Preview), clips
+/// overflowing frame edges to its own pasteboard, and enlarges after switching views and returning
+/// (#4071).
+#[test]
+fn spreads_draw_pasteboard_borders_clip_edges_and_enlarge_after_view_switch() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 1200], "content": "text"})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    // Normal mode draws one darker pasteboard border rect per visible spread, and clips spread 0's
+    // overflowing frame edges to spread 0's pasteboard.
+    let shapes = canvas_shapes(&mut app);
+    let border = Tokens::get(&crate::test_window::context()).pasteboard_border;
+    let pb_borders =
+        shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.stroke.color == border && r.fill == Color32::TRANSPARENT)).count();
+    assert_eq!(pb_borders, 2, "one pasteboard border per spread in Normal mode");
+
+    let base_y1 = app.session.layout().slots[0].pasteboard.y1;
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = app.session.layout();
+    let canvas_rect = app.canvas_rect.unwrap();
+    let xf = Xf::new(canvas_rect, app.view().unwrap());
+    let divider_y = xf.to_screen(Point::new(0.0, base_y1)).y;
+    let ctx = crate::test_window::context();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_frames(&app, &ui.painter_at(canvas_rect), &xf, &doc, &layout);
+    });
+    out.textures_delta.clear();
+    assert!(!out.shapes.is_empty(), "spread 0 frame edges must still draw inside its pasteboard");
+    assert!(
+        out.shapes.iter().all(|c| c.clip_rect.max.y <= divider_y + 0.5),
+        "spread 0 frame edges must be clipped at spread 0's pasteboard boundary"
+    );
+
+    // Switching to Preview hides pasteboard borders, and coming back to Normal shows spread 0's
+    // enlarged pasteboard covering the overflowing object.
+    app.run("view.screenMode", json!({"mode": "preview"})).unwrap();
+    let preview_shapes = canvas_shapes(&mut app);
+    let preview_borders = preview_shapes
+        .iter()
+        .filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.stroke.color == border && r.fill == Color32::TRANSPARENT))
+        .count();
+    assert_eq!(preview_borders, 0, "Preview mode hides pasteboard borders");
+    app.run("view.screenMode", json!({"mode": "normal"})).unwrap();
+    assert!(
+        app.session.layout().slots[0].pasteboard.y1 > base_y1,
+        "returning to Normal view enlarges spread 0's pasteboard for the overflowing item"
+    );
+}
+
+/// Going back to a document whose pasteboards then enlarge keeps both panes' saved views on the
+/// spreads they showed, as the tab switch (`file.activate`, `window.nextDocument`) refreshes them.
+#[test]
+fn switching_documents_keeps_both_panes_on_the_spread_they_showed() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 1200], "content": "text"})).unwrap();
+    let _ = canvas_shapes(&mut app);
+    show_spread(&mut app, SpreadRef::Doc(1));
+    let uid = app.session.active().unwrap().uid;
+    let other_key = uid ^ (1 << 63);
+    let view = *app.view().unwrap();
+    app.views.insert(other_key, view);
+    app.other_pane = Some((Default::default(), app.canvas_rect));
+    let rel = |app: &DesignApp, key: u64| {
+        let slot1 = app.session.layout().slots[1];
+        app.views[&key].origin - slot1.bounds.origin()
+    };
+    let (before, before_other) = (rel(&app, uid), rel(&app, other_key));
+    let base_y0 = app.session.layout().slots[1].bounds.y0;
+
+    app.run("file.new", json!({})).unwrap();
+    app.run("file.activate", json!({"index": 0})).unwrap();
+    assert!(app.session.layout().slots[1].bounds.y0 > base_y0, "the refresh pushed spread 1 down");
+    assert_eq!(rel(&app, uid), before, "the pane's view stays on spread 1");
+    assert_eq!(rel(&app, other_key), before_other, "the other pane's view stays on spread 1 too");
+
+    // Ending a New Document preview refreshes the returning document's pasteboards and shifts both panes too.
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 1400, 300, 1800], "content": "text"})).unwrap();
+    let mid_y0 = app.session.layout().slots[1].bounds.y0;
+    let (mid_rel, mid_other) = (rel(&app, uid), rel(&app, other_key));
+    app.session.preview_new_document(&json!({})).unwrap();
+    crate::new_document::end_preview(&mut app);
+    assert!(app.session.layout().slots[1].bounds.y0 > mid_y0, "ending preview pushed spread 1 further down");
+    assert_eq!(rel(&app, uid), mid_rel, "the pane's view stays on spread 1 after ending preview");
+    assert_eq!(rel(&app, other_key), mid_other, "the other pane's view stays on spread 1 after ending preview");
+}
+
+/// Liquid vertical spread guides across an enlarged pasteboard at high zoom emit only dashes in
+/// view, and entering/exiting Presentation when an earlier spread enlarges preserves the viewed
+/// spread and saved view position.
+#[test]
+fn enlarged_pasteboard_clips_liquid_guide_dashes_and_preserves_viewed_spread_in_presentation() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 10000], "content": "unassigned"})).unwrap();
+    app.run("guide.add", json!({"spread": 0, "orientation": "vertical", "position": 200.0, "spreadGuide": true})).unwrap();
+    app.run("guide.liquid", json!({"spread": 0, "page": 0, "index": 0, "liquid": true})).unwrap();
+
+    // Navigate to spread 1 before entering Presentation; the refresh enlarges spread 0 and shifts
+    // spread 1 downward, but `current_spread` must stay on spread 1 and exiting Presentation must
+    // restore the spread-1-relative view.
+    let _ = canvas_shapes(&mut app);
+    show_spread(&mut app, SpreadRef::Doc(1));
+    let before_rel = {
+        let v = app.view().unwrap();
+        let slot1 = app.session.layout().slots[1];
+        v.origin - slot1.bounds.origin()
+    };
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    assert_eq!(current_spread(&app), Some(SpreadRef::Doc(1)), "Presentation stays on spread 1 after refresh");
+    app.run("view.screenMode", json!({"mode": "normal"})).unwrap();
+    let after_rel = {
+        let v = app.view().unwrap();
+        let slot1 = app.session.layout().slots[1];
+        v.origin - slot1.bounds.origin()
+    };
+    assert!((after_rel.y - before_rel.y).abs() < 1e-6, "exiting Presentation preserves spread-1-relative view");
+
+    // At 40x zoom over a 400 px viewport, the vertical liquid guide across the enlarged ~10,000 pt
+    // pasteboard must emit only the dashes visible in the viewport (dozens, not tens of thousands).
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = app.session.layout();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0));
+    let xf = Xf { min: Pos2::ZERO, origin: Point::new(195.0, 100.0), zoom: 40.0, rot: 0, pivot: window.center() };
+    let ctx = crate::test_window::context();
+    let t = Tokens::get(&ctx);
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_guides(&app, &ui.painter_at(window), &xf, &doc, &layout, &t, None);
+    });
+    out.textures_delta.clear();
+    assert!(out.shapes.len() < 200, "expected visible-only dashes, got {} shapes", out.shapes.len());
+}
+
 /// A swatch dragged from the Swatches panel onto the canvas, through the installed framework (#3955).
 mod swatch_drop_tests {
     use egui::accesskit::Role;
@@ -6045,4 +6293,43 @@ mod swatch_drop_tests {
         let ran: Vec<&str> = h.state().session.journal[journal..].iter().map(|(c, _)| c.as_str()).collect();
         assert!(!ran.iter().any(|c| c.starts_with("object.")), "no object command ran: {ran:?}");
     }
+}
+
+/// Export PDF and the other dialogs open in OS windows of their own. The main window hears nothing once the pointer
+/// moves into one, so its last pointer position stays; the canvas must take the pointer as gone, or it keeps painting
+/// the tool cursor where the pointer left the window.
+#[test]
+fn the_pointer_moving_into_a_dialogs_own_window_leaves_the_canvas() {
+    let app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let dialog = egui::ViewportId::from_hash_of("a dialog's own window");
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    // The dialog's window hears the pointer move in it on each of its passes.
+    egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
+        let mut raw =
+            egui::RawInput { viewport_id: viewport.ids.this, events: vec![egui::Event::PointerMoved(pos2(40.0, 40.0))], ..Default::default() };
+        raw.viewports.entry(viewport.ids.this).or_default();
+        let mut cb = viewport.viewport_ui_cb;
+        let mut out = ctx.run_ui(raw, |ui| cb(ui));
+        out.textures_delta.clear();
+    });
+    let pass = |events: Vec<egui::Event>, check: &mut dyn FnMut(&egui::Context)| {
+        let mut raw = egui::RawInput { events, ..Default::default() };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        raw.viewports.entry(dialog).or_default();
+        let mut out = ctx.run_ui(raw, |ui| {
+            // The canvas reads the pointer before the dialog's window is drawn, as in the app.
+            check(ui.ctx());
+            ui.ctx().show_viewport_immediate(dialog, egui::ViewportBuilder::default(), |_, _| {});
+        });
+        out.textures_delta.clear();
+    };
+    pass(vec![egui::Event::PointerMoved(pos2(300.0, 200.0))], &mut |ctx| {
+        assert!(!pointer_elsewhere(&app, ctx), "over the main window's canvas");
+    });
+    pass(Vec::new(), &mut |_| {});
+    pass(Vec::new(), &mut |ctx| {
+        assert!(ctx.pointer_hover_pos().is_some(), "the main window still holds the last position it heard");
+        assert!(pointer_elsewhere(&app, ctx), "the pointer is in the dialog's window");
+    });
 }

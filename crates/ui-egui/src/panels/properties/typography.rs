@@ -301,8 +301,8 @@ mod framework {
         paragraph_menu_rows, run_paragraph_action, set_drop_cap, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
     };
     use crate::framework_transform::{
-        Artwork, Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle,
-        letters_button, menu, number_field, swatch_select,
+        Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle, letters_button, menu,
+        number_field, swatch_select,
     };
     use crate::panels::properties::text::framework::{kerning_field, language_select};
     use craft_behavior::EditEvent;
@@ -629,12 +629,13 @@ mod framework {
             x += pitch;
         }
         let id = cid(ui, "paragraph-menu");
-        let opener = IconButton::new(IconSpec::glyph(&Artwork("menu")))
+        let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
             .id(id)
             .label(tr("Paragraph"))
             .tooltip(tr("Paragraph"))
             .popup(craft_ui_widgets::contract::PopupKind::Menu)
-            .show_at(ui, sub(b, fw - 20.0, 0.0, 20.0, 21.0));
+            .glyphs(craft_ui_widgets::style::GlyphRole::Tool)
+            .show_at(ui, crate::icons::small_button_at(ui, sub(b, fw - 20.0, 0.0, 20.0, 21.0)));
         paragraph_menu(app, ui, &opener, &p);
         // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
         // paragraph or one with right-to-left text (the panel menu has it either way).

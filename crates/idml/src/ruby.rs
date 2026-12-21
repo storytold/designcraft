@@ -169,10 +169,10 @@ pub(crate) fn write(el: &mut El, props: &mut Vec<El>, a: &CharAttrs, sw: impl Fn
         }
     }
     if let Some(v) = a.ruby_fill_tint {
-        el.set("RubyTint", num(v.map_or(-1.0, |t| t as f64 * 100.0)));
+        el.set("RubyTint", v.map_or_else(|| "-1".to_string(), crate::export::tint_value));
     }
     if let Some(v) = a.ruby_stroke_tint {
-        el.set("RubyStrokeTint", num(v.map_or(-1.0, |t| t as f64 * 100.0)));
+        el.set("RubyStrokeTint", v.map_or_else(|| "-1".to_string(), crate::export::tint_value));
     }
     if let Some(v) = a.ruby_stroke_weight {
         el.set("RubyWeight", num(v.unwrap_or(-1.0)));

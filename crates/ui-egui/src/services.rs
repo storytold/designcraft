@@ -15,12 +15,15 @@ pub type DownloadFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 
 pub type ClipboardFn = Box<dyn FnMut() -> Option<String>>;
 
+/// Open a file in its default application, or with `reveal`, show it in the file manager.
+pub type OpenPathFn = Box<dyn FnMut(&std::path::Path, bool) -> Result<(), String>>;
 /// An image on the system clipboard.
 pub enum ClipboardImage {
     /// A bitmap (a screenshot, an image copied in a browser): unpremultiplied RGBA, rows top to
     /// bottom.
     Pixels { width: u32, height: u32, rgba: Vec<u8> },
-    /// An image file copied in a file manager: its name and contents.
+    /// An image file copied in a file manager, or a PDF or EPS the clipboard holds under its own
+    /// type: its name and contents.
     File { name: String, bytes: Vec<u8> },
 }
 
@@ -38,13 +41,33 @@ impl ClipboardImage {
     }
 }
 
-/// The system clipboard's image, for Paste chosen from a menu. It returns within a short bound
-/// even when the application that owns the clipboard is slow to answer (`None` then).
-pub type ClipboardImageFn = Box<dyn FnMut() -> Option<ClipboardImage>>;
+/// How long one Paste waits for the system clipboard in all: the reads of one Paste share it.
+pub const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// A number the system raises with every copy to the clipboard (the macOS pasteboard's change
-/// count), read without waiting for the clipboard's owner.
-pub type ClipboardChangeFn = Box<dyn FnMut() -> Option<i64>>;
+/// The system clipboard's SVG markup, under its own type (`image/svg+xml`: VectorCraft, Inkscape). The
+/// argument is what is left of [`CLIPBOARD_WAIT`]; `None` when there is none or it doesn't answer in time.
+pub type ClipboardSvgFn = Box<dyn FnMut(std::time::Duration) -> Option<String>>;
+
+/// The system clipboard's image for Paste chosen from a menu: a PDF, else an EPS, else a bitmap,
+/// else the first image file of a copied file list. The argument is what is left of
+/// [`CLIPBOARD_WAIT`]; `None` when it holds none or does not answer in time.
+pub type ClipboardImageFn = Box<dyn FnMut(std::time::Duration) -> Option<ClipboardImage>>;
+
+/// Replaces the system clipboard's contents with a copy's formats, all in one write, and what
+/// marks the copy as this process's for [`ClipboardOwnFn`] (an object copy's snapshot, a text
+/// copy's slice).
+pub type ClipboardWriteFn = Box<dyn FnMut(designcraft_engine::cmd::ClipboardFormats, Option<designcraft_engine::clipboard::OwnCopy>)>;
+
+/// The [`OwnCopy`](designcraft_engine::clipboard::OwnCopy) [`ClipboardWriteFn`] wrote last while
+/// the system clipboard still holds that write: nothing was copied since, here, in another window
+/// of this process or in another app. A write that failed leaves the clipboard with the write before
+/// it; while it does, its window answers the failed write's copy, the copy made last.
+pub type ClipboardOwnFn = Box<dyn FnMut() -> Option<designcraft_engine::clipboard::OwnCopy>>;
+
+/// The first of the given object flavours the system clipboard holds (DesignCraft's own,
+/// craft-objects), with its MIME type, read within what is left of [`CLIPBOARD_WAIT`] (the
+/// duration); `None` when it holds none or does not answer in time.
+pub type ClipboardObjectsFn = Box<dyn FnMut(&'static [&'static str], std::time::Duration) -> Option<(String, Vec<u8>)>>;
 
 /// Keeps the window's frame as the app needs it; called once per frame, before it is laid out.
 pub type WindowFrameFn = Box<dyn FnMut()>;
@@ -83,13 +106,24 @@ pub struct Services {
     /// The system clipboard's text, for Paste chosen from a menu (egui only delivers it with the
     /// paste keys, which a native menu bar takes first).
     pub clipboard_text: Option<ClipboardFn>,
-    /// The system clipboard's image (a bitmap, else the first image file of a copied file list),
-    /// for Paste chosen from a menu when the clipboard holds no text or only an image's address.
+    /// Open a linked file in its application or show it in the file manager (Edit Original,
+    /// Reveal in Explorer / Finder). Without it (the web build), Edit Original and Reveal are greyed out.
+    pub open_path: Option<OpenPathFn>,
+    /// The system clipboard's SVG under its own type, read before its text: Paste prefers it to
+    /// the text another app puts beside it.
+    pub clipboard_svg: Option<ClipboardSvgFn>,
+    /// The system clipboard's image (a PDF or EPS, else a bitmap, else the first image file of a
+    /// copied file list), for Paste when the clipboard holds no text or only an image's address.
     pub clipboard_image: Option<ClipboardImageFn>,
-    /// The clipboard's change count, so Paste can tell an image copied after an object Copy from
-    /// one that was there before it. Needed where Copy leaves the system clipboard alone (a
-    /// native menu bar); `None` elsewhere.
-    pub clipboard_change: Option<ClipboardChangeFn>,
+    /// Copy and Cut put their formats on the system clipboard through it: text with its slice, or
+    /// the copied objects in every flavour with their snapshot. `None`: Copy leaves the system
+    /// clipboard alone.
+    pub clipboard_write: Option<ClipboardWriteFn>,
+    /// The copy made in this process, while the system clipboard still holds it, so Paste pastes
+    /// it exactly rather than one of its flavours.
+    pub clipboard_own: Option<ClipboardOwnFn>,
+    /// Objects another DesignCraft or another Craft app copied, read before the public formats.
+    pub clipboard_objects: Option<ClipboardObjectsFn>,
     /// Keeps the undecorated window borderless, so the content and the pointer stay aligned
     /// (Windows custom title bar, #1295). `None` when the window is decorated or the platform
     /// needs no fixing.

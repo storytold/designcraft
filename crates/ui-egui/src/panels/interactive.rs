@@ -659,7 +659,6 @@ mod framework_tests_b;
 
 #[cfg(test)]
 mod liquid_panel_tests {
-    use crate::theme::Tokens;
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
 
@@ -677,7 +676,7 @@ mod liquid_panel_tests {
                 let key = egui::Id::unique("test_fonts");
                 if ui.data(|d| d.get_temp::<bool>(key)).is_none() {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ui.data_mut(|d| d.insert_temp(key, true));
                     return;
                 }
@@ -706,7 +705,6 @@ mod liquid_panel_tests {
 #[cfg(test)]
 mod ui223_interactive_actions_tests {
     use super::*;
-    use crate::theme::Tokens;
     use designcraft_doc::{HyperlinkDest, HyperlinkSource, ItemId, StoryId};
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::{Harness, kittest::Queryable};
@@ -787,7 +785,7 @@ mod ui223_interactive_actions_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -1349,7 +1347,6 @@ mod ui223_interactive_actions_tests {
 #[cfg(test)]
 mod ui223_object_states_forms_tests {
     use super::*;
-    use crate::theme::Tokens;
     use craft_ui_widgets::runtime::inspect::{Element, Recorded, record};
     use designcraft_doc::{ButtonAction, FieldKind, FormField, ItemId};
     use egui::{Event, Key, Modifiers, PointerButton};
@@ -1385,7 +1382,7 @@ mod ui223_object_states_forms_tests {
             move |ui, state: &mut Window| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -2106,7 +2103,6 @@ mod ui223_object_states_forms_tests {
 #[cfg(test)]
 mod ui223_liquid_workflow_tests {
     use super::*;
-    use crate::theme::Tokens;
     use craft_ui_widgets::runtime::inspect::{Element, Recorded, record};
     use designcraft_doc::{Fitting, ItemId, LiquidRule, ObjectLiquid};
     use egui::{Event, Key, Modifiers, PointerButton};
@@ -2170,7 +2166,7 @@ mod ui223_liquid_workflow_tests {
             move |ui, state: &mut Window| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -2700,7 +2696,6 @@ mod ui223_liquid_workflow_tests {
 #[cfg(test)]
 mod ui223_track_workflow_tests {
     use super::*;
-    use crate::theme::Tokens;
     use craft_ui_widgets::runtime::inspect::{Element, Recorded, record};
     use designcraft_doc::StoryId;
     use egui::{Event, Key, Modifiers, PointerButton};
@@ -2759,7 +2754,7 @@ mod ui223_track_workflow_tests {
             move |ui, state: &mut Window| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -3185,7 +3180,6 @@ mod ui223_track_workflow_tests {
 #[cfg(test)]
 mod ui223_tags_xml_workflow_tests {
     use super::*;
-    use crate::theme::Tokens;
     use craft_ui_widgets::runtime::inspect::{Element, Recorded, record};
     use designcraft_doc::{ItemId, StoryId};
     use egui::{Event, Key, Modifiers, PointerButton};
@@ -3271,7 +3265,7 @@ mod ui223_tags_xml_workflow_tests {
             move |ui, state: &mut Window| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
