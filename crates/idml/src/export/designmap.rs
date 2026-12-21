@@ -132,10 +132,10 @@ impl<'a> Ex<'a> {
         }
         // Formats before the stories whose sources apply them.
         for (i, f) in d.xref_formats.iter().enumerate() {
-            let (el, nested_cs) = xref_format_el(i, f);
-            if nested_cs {
+            let (el, lossy_cs) = xref_format_el(i, f);
+            if lossy_cs {
                 self.warnings.push(format!(
-                    "cross-reference format {}: IDML building blocks hold one character style; nested <cs> layers keep only the innermost style",
+                    "cross-reference format {}: IDML building blocks hold one character style; nested <cs> layers or reset-and-reapplied styles keep only the innermost style",
                     f.name
                 ));
             }
@@ -218,8 +218,14 @@ impl<'a> Ex<'a> {
 
 pub(super) const CONTAINER: &str = craft_idml::CONTAINER_XML;
 
+/// Whether exporting `f` to IDML drops `<cs>` style layers or a `[None]` reset that suppresses a
+/// format-wide character style before reapplying another style.
+pub(crate) fn xref_format_loses_cs(f: &designcraft_doc::XrefFormat) -> bool {
+    xref_format_el(0, f).1
+}
+
 /// A cross-reference format as InDesign building blocks, carrying format-wide and `<cs>` character styles.
-/// Also returns whether any block had nested `<cs>` layers (IDML building blocks hold one style).
+/// Also returns whether any block loses `<cs>` layers or a format-style reset before reapplying a style.
 fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> (El, bool) {
     enum CsFrame {
         Inherit,
@@ -227,6 +233,7 @@ fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> (El, bool) {
         Style(String),
     }
     let me = xref_format_self(i);
+    let has_format_style = designcraft_doc::xref::normalize_char_style(f.char_style.as_deref()).is_some();
     let style_id = |cs: Option<&str>| match designcraft_doc::xref::normalize_char_style(cs) {
         Some(name) => names::style_self("CharacterStyle", CHAR_BUILTINS, &name),
         None => "n".to_string(),
@@ -236,17 +243,18 @@ fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> (El, bool) {
         CsFrame::Reset => names::style_self("CharacterStyle", CHAR_BUILTINS, designcraft_doc::NO_CHAR_STYLE),
         CsFrame::Style(name) => names::style_self("CharacterStyle", CHAR_BUILTINS, name),
     };
-    let has_nested_cs = |stack: &[CsFrame]| {
-        let start = stack.iter().rposition(|f| !matches!(f, CsFrame::Style(_))).map_or(0, |k| k + 1);
-        stack[start..].len() > 1
+    let has_lossy_cs = |stack: &[CsFrame]| {
+        let last_non_style = stack.iter().rposition(|f| !matches!(f, CsFrame::Style(_))).unwrap_or(0);
+        let active = &stack[last_non_style + 1..];
+        active.len() > 1 || (has_format_style && !active.is_empty() && matches!(stack[last_non_style], CsFrame::Reset))
     };
     let mut root =
         El::new("CrossReferenceFormat").attr("Self", &me).attr("Name", &f.name).attr("AppliedCharacterStyle", style_id(f.char_style.as_deref()));
     let mut index = 0usize;
-    let mut nested_cs = false;
+    let mut lossy_cs = false;
     let mut push_block = |root: &mut El, kind: &str, text: &str, delimiter: &str, include: bool, stack: &[CsFrame]| {
-        if has_nested_cs(stack) {
-            nested_cs = true;
+        if has_lossy_cs(stack) {
+            lossy_cs = true;
         }
         let cs = stack.last().unwrap_or(&CsFrame::Inherit);
         root.push(
@@ -308,7 +316,7 @@ fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> (El, bool) {
     if !rest.is_empty() {
         push_block(&mut root, "CustomStringBuildingBlock", rest, "", false, &style_stack);
     }
-    (root, nested_cs)
+    (root, lossy_cs)
 }
 /// Package metadata: the creation and modification times that date variables show.
 pub(super) fn metadata_xmp(d: &Document) -> String {

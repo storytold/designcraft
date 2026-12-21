@@ -207,10 +207,13 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         tr(app, "Saved as DesignCraft, the document keeps everything."),
         tr(app, "Don't ask again for this document"),
     );
-    let (notes, endnotes, exceptions) = (count("editorialNotes"), count("endnotes"), count("hyphenationExceptions"));
+    let (notes, endnotes, exceptions, xref_layers) =
+        (count("editorialNotes"), count("endnotes"), count("hyphenationExceptions"), count("xrefStyleLayers"));
     let note_line = tr(app, "{} editorial note(s)").replace("{}", &notes.to_string());
     let endnote_line = tr(app, "{} endnote(s): their text stays as plain text in the endnote frame").replace("{}", &endnotes.to_string());
     let exception_line = tr(app, "{} hyphenation exception(s)").replace("{}", &exceptions.to_string());
+    let xref_line = tr(app, "{} cross-reference format(s) with layered character styles: IDML keeps only the innermost style")
+        .replace("{}", &xref_layers.to_string());
     Stack::new().id_salt("simple_idml_loss").fill_width().show(ui, |ui, _| {
         Text::new(lead.clone()).show(ui);
         if notes > 0 {
@@ -221,6 +224,9 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         }
         if exceptions > 0 {
             Text::new(format!("•  {exception_line}")).shade(Shade::Muted).show(ui);
+        }
+        if xref_layers > 0 {
+            Text::new(format!("•  {xref_line}")).shade(Shade::Muted).show(ui);
         }
         Text::new(keeps.clone()).show(ui);
         check(ui, d, "dontAskAgain", again.clone(), true);

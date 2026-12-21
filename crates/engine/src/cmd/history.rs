@@ -71,6 +71,9 @@ pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
         st.history.redo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
         st.doc = doc;
         st.record_removed_pages(&prev_doc);
+        if st.doc.xref_formats != prev_doc.xref_formats || label == "Set Cross-Reference Formats" {
+            st.xref_formats_gen = st.xref_formats_gen.wrapping_add(1);
+        }
         st.selection = e.selection.clone();
         st.bump_revision();
         (st.uid, label, e)
@@ -102,6 +105,9 @@ pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
         st.history.undo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
         st.doc = doc;
         st.record_removed_pages(&prev_doc);
+        if st.doc.xref_formats != prev_doc.xref_formats || label == "Set Cross-Reference Formats" {
+            st.xref_formats_gen = st.xref_formats_gen.wrapping_add(1);
+        }
         st.selection = e.selection.clone();
         st.bump_revision();
         (st.uid, label, e)

@@ -402,7 +402,7 @@ fn set_formats(s: &mut Session, p: &Value) -> Result<Value> {
     if entries.is_empty() {
         return Err(bad("xref.setFormats", "at least one cross-reference format is required"));
     }
-    s.edit(|d, _| {
+    let res = s.edit(|d, _| {
         let old_names: std::collections::HashSet<String> = d.xref_formats.iter().map(|f| f.name.clone()).collect();
         let mut next: Vec<XrefFormat> = Vec::with_capacity(entries.len());
         let mut seen = std::collections::HashSet::with_capacity(entries.len());
@@ -452,7 +452,12 @@ fn set_formats(s: &mut Session, p: &Value) -> Result<Value> {
             }
         });
         Ok(Value::Null)
-    })
+    })?;
+    // Advance even when a format was deleted and recreated with identical fields.
+    if let Ok(st) = s.doc_mut() {
+        st.xref_formats_gen = st.xref_formats_gen.wrapping_add(1);
+    }
+    Ok(res)
 }
 
 fn set_format(s: &mut Session, p: &Value) -> Result<Value> {

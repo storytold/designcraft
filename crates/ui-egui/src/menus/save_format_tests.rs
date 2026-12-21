@@ -274,3 +274,19 @@ fn an_idml_save_that_would_lose_hyphenation_exceptions_asks_first() {
     assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("idmlLoss"));
     assert!(!path.exists());
 }
+
+/// Cross-reference formats with layered `<cs>` styles are enough for the IDML loss question.
+#[test]
+fn an_idml_save_that_would_lose_xref_style_layers_asks_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"title": "Refs"})).unwrap();
+    app.run("style.character.create", json!({"name": "Bold", "chars": {"size": 14}})).unwrap();
+    app.run("style.character.create", json!({"name": "Italic", "chars": {"skew": 12}})).unwrap();
+    app.run("xref.defineFormat", json!({"name": "Layered", "definition": "<cs name=\"Bold\"><cs name=\"Italic\"><pageNum /></cs></cs>"})).unwrap();
+    let path = dir.path().join("Refs.idml");
+    app.run("app.saveDialog", json!({"path": path.to_string_lossy()})).unwrap();
+    let d = app.ui.dialog.as_ref().expect("asked first");
+    assert_eq!((d.id.as_str(), &d.fields["xrefStyleLayers"]), ("idmlLoss", &json!(1)));
+    assert!(!path.exists());
+}

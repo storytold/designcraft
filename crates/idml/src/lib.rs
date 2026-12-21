@@ -81,6 +81,9 @@ pub struct Unwritten {
     /// User hyphenation exceptions: not written at all, so the words they cover can break
     /// differently when the package is opened again.
     pub hyphenation_exceptions: usize,
+    /// Cross-reference formats with layered or reset-and-reapplied `<cs>` styles: IDML building
+    /// blocks hold one character style, so outer layers or format-style resets are lost on save.
+    pub xref_style_layers: usize,
 }
 
 impl Unwritten {
@@ -92,9 +95,10 @@ impl Unwritten {
 
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
 /// stories (not in table cells or footnotes), so the stories are all there is to count;
-/// hyphenation exceptions belong to the document.
+/// hyphenation exceptions and cross-reference formats belong to the document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
-    let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), ..Unwritten::default() };
+    let xref_style_layers = d.xref_formats.iter().filter(|f| export::xref_format_loses_cs(f)).count();
+    let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), xref_style_layers, ..Unwritten::default() };
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),

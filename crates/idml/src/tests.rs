@@ -1757,14 +1757,36 @@ fn cross_reference_format_character_styles_round_trip_through_idml() {
     assert_eq!(ghost.char_style, None, "undefined format character style dropped on import");
     assert_eq!(ghost.definition, "hi", "undefined block character style dropped on import");
 
-    // Nested <cs> layers cannot be represented on a single IDML BuildingBlock; export reports a warning.
+    // Ordinary format-wide + component styles and standalone [None] resets round-trip with no loss.
+    assert_eq!(crate::unwritten(&d).xref_style_layers, 0);
+    let (_, clean_warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(!clean_warnings.iter().any(|w| w.contains("cross-reference format")), "{clean_warnings:?}");
+
+    // Resetting then applying one style when there is no format-wide style also loses nothing.
+    d.xref_formats.push(designcraft_doc::XrefFormat {
+        name: "ResetWithoutFormatStyle".into(),
+        definition: "<cs name=\"[None]\"><cs name=\"Bold\">x</cs></cs>".into(),
+        char_style: None,
+    });
+    assert_eq!(crate::unwritten(&d).xref_style_layers, 0);
+
+    // Nested <cs> layers cannot be represented on a single IDML BuildingBlock; export reports a warning and unwritten count.
     d.xref_formats.push(designcraft_doc::XrefFormat {
         name: "Nested".into(),
         definition: "<cs name=\"Bold\"><cs name=\"Italic\">x</cs>y</cs>".into(),
         char_style: None,
     });
+    // Resetting a format-wide style and reapplying another style cannot be represented on one BuildingBlock either.
+    d.xref_formats.push(designcraft_doc::XrefFormat {
+        name: "ResetThenStyle".into(),
+        definition: "<cs name=\"[None]\"><cs name=\"Bold\">x</cs></cs>".into(),
+        char_style: Some("Italic".into()),
+    });
+    assert_eq!(crate::unwritten(&d).xref_style_layers, 2);
     let (_, warnings) = export_idml_report(&d, &ExportOptions::default());
     assert!(warnings.iter().any(|w| w.contains("Nested") && w.contains("nested <cs>")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("ResetThenStyle")), "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.contains("ResetWithoutFormatStyle")), "{warnings:?}");
 }
 
 /// A cross-reference source sits either inside a character range (holding the text directly) or at

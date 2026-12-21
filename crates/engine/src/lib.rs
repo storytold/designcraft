@@ -146,6 +146,8 @@ pub struct DocState {
     pub page_removed_floor: u64,
     /// Latest `page_removal_seq` at which each `PageId` was removed by undo/redo.
     pub page_removed_at: Arc<std::collections::HashMap<designcraft_doc::PageId, u64>>,
+    /// Monotonic generation counter incremented whenever cross-reference formats change or are replaced.
+    pub xref_formats_gen: u64,
     /// Ephemeral print options travel with a desktop worker's document snapshot.
     #[cfg(windows)]
     staged_print_driver_settings: StagedPrintDriverSettings,
@@ -230,6 +232,7 @@ impl DocState {
             page_removal_seq: 0,
             page_removed_floor: 0,
             page_removed_at: Arc::new(std::collections::HashMap::new()),
+            xref_formats_gen: 0,
             #[cfg(windows)]
             staged_print_driver_settings: Default::default(),
         }
@@ -263,6 +266,7 @@ impl DocState {
             page_removal_seq: self.page_removal_seq,
             page_removed_floor: self.page_removed_floor,
             page_removed_at: Arc::clone(&self.page_removed_at),
+            xref_formats_gen: self.xref_formats_gen,
             #[cfg(windows)]
             staged_print_driver_settings: self.staged_print_driver_settings.clone(),
         }
@@ -1311,6 +1315,9 @@ impl Session {
         // repair copies and removes stories with their endnotes, so the endnotes follow it.
         if doc.anchored_items_changed_since(&st.doc) && doc.fix_anchored_text_frames() > 0 {
             doc.sync_endnote_story();
+        }
+        if doc.xref_formats != st.doc.xref_formats {
+            st.xref_formats_gen = st.xref_formats_gen.wrapping_add(1);
         }
         st.doc = Arc::new(doc);
         st.selection = sel;

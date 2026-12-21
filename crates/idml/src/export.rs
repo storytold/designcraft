@@ -26,6 +26,7 @@ mod text_attrs;
 
 use common::pkg_root;
 pub(crate) use common::uid;
+pub(crate) use designmap::xref_format_loses_cs;
 use designmap::{CONTAINER, metadata_xmp};
 pub(crate) use item::corner_names;
 #[cfg(test)]

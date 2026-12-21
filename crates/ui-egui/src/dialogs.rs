@@ -107,6 +107,10 @@ pub struct Dialog {
     /// The document `(uid, identity_epoch)` the dialog opened on, when confirmation must stay on it.
     #[serde(skip)]
     pub(crate) document: Option<(u64, u64)>,
+    /// The document's `xref_formats_gen` when Cross-Reference Formats opened, so an in-place
+    /// delete-and-recreate replacement with identical values is still detected as an external change.
+    #[serde(skip)]
+    pub(crate) xref_formats_gen: Option<u64>,
     /// Whether `fields["status"]` holds a new refusal to announce once through the polite live region.
     #[serde(skip)]
     pub(crate) announce_status: bool,
@@ -228,6 +232,7 @@ impl Dialog {
             vertical_unit: None,
             contents: None,
             document: None,
+            xref_formats_gen: None,
             announce_status: false,
             move_pages_source: None,
             #[cfg(windows)]
@@ -3909,7 +3914,10 @@ pub(super) enum DialogDocument {
 pub(super) fn dialog_document(app: &DesignApp, d: &Dialog) -> DialogDocument {
     let saved = d.fields.get("document");
     let get = |k: &str| saved.and_then(|s| s.get(k)).and_then(Value::as_u64);
-    let (Some(uid), Some(epoch), Some(contents)) = (get("uid"), get("epoch"), d.contents.as_ref()) else {
+    let Some((uid, epoch)) = d.document.or_else(|| Some((get("uid")?, get("epoch")?))) else {
+        return DialogDocument::Gone;
+    };
+    let Some(contents) = d.contents.as_ref() else {
         return DialogDocument::Gone;
     };
     let Some(i) = app.session.documents().iter().position(|st| st.uid == uid && st.identity_epoch == epoch) else {
@@ -3987,10 +3995,8 @@ pub fn cancel(app: &mut DesignApp) {
         app.status(e);
     }
     if let Some(d) = d {
-        if d.id == "xrefFormats"
-            && let Some(Value::Object(prev)) = d.fields.get("_returnTo")
-        {
-            app.ui.dialog = Some(Dialog::new("insertXref", Value::Object(prev.clone())));
+        if d.id == "xrefFormats" && d.fields.get("_returnTo").is_some_and(Value::is_object) {
+            restore_xref_return_to(app, &d, false);
             return;
         }
         if d.id == "preferences" {
@@ -5305,6 +5311,7 @@ pub(crate) fn xref_formats_dialog(
     }
     let mut d = Dialog::new("xrefFormats", Value::Object(fields));
     d.document = Some((st.uid, st.identity_epoch));
+    d.xref_formats_gen = Some(st.xref_formats_gen);
     d.contents = Some(st.doc.clone());
     d
 }
@@ -5332,17 +5339,20 @@ fn xref_formats_unchanged(d: &Dialog, existing: &[designcraft_doc::XrefFormat]) 
     })
 }
 
-/// Open the Cross-Reference Formats dialog via the control channel (`ui.dialog.open`), binding it
-/// to the active document even when the caller supplies prefilled `formats`.
+/// Open the Cross-Reference Formats dialog via the control channel (`ui.dialog.open`), seeding
+/// `formats` from the active document so edits cannot submit a stale prefilled replacement list.
 pub(crate) fn open_xref_formats_dialog(app: &DesignApp, fields: Value) -> Result<Dialog, String> {
     let st = app.session.active().ok_or("no document open")?;
-    let mut d = xref_formats_dialog(st, None, None, None);
-    if let Value::Object(map) = fields {
-        for (k, v) in map {
-            if k != "document" {
-                d.fields.insert(k, v);
-            }
-        }
+    if fields.get("formats").is_some() {
+        return Err(
+            "Cross-Reference Formats: open the dialog first to seed its formats, then edit via ui.dialog.set or call xref.setFormats".to_owned()
+        );
+    }
+    let selected_name = fields.get("format").and_then(Value::as_str);
+    let mut d = xref_formats_dialog(st, selected_name, None, None);
+    if let Some(idx) = fields.get("selected").and_then(Value::as_u64) {
+        let clamped = (idx as usize).min(st.doc.xref_formats.len().saturating_sub(1));
+        d.fields.insert("selected".into(), json!(clamped));
     }
     Ok(d)
 }
@@ -5362,12 +5372,14 @@ fn confirm_xref_formats(app: &mut DesignApp, d: Dialog) -> Result<Value, String>
         return reject(app, "Cross-Reference Formats: the document the dialog opened on is no longer active".to_owned());
     }
     let opening_formats = d.contents.as_ref().map(|doc| doc.xref_formats.as_slice());
-    let current_formats = app.session.active().map(|st| st.doc.xref_formats.as_slice());
+    let current_state = app.session.active();
+    let current_formats = current_state.map(|st| st.doc.xref_formats.as_slice());
     let draft_matches_opening = opening_formats.is_some_and(|open| xref_formats_unchanged(&d, open));
-    let formats_changed_externally = matches!(state, DialogDocument::Changed) && opening_formats != current_formats;
-    if draft_matches_opening || current_formats.is_some_and(|cur| xref_formats_unchanged(&d, cur)) {
+    let gen_changed = d.xref_formats_gen.is_some_and(|g| current_state.is_some_and(|st| st.xref_formats_gen != g));
+    let formats_changed_externally = gen_changed || (matches!(state, DialogDocument::Changed) && opening_formats != current_formats);
+    if draft_matches_opening || (!formats_changed_externally && current_formats.is_some_and(|cur| xref_formats_unchanged(&d, cur))) {
         // No user changes in the draft (or already matches current): never overwrite external format edits.
-        restore_xref_return_to(app, &d);
+        restore_xref_return_to(app, &d, true);
         return Ok(Value::Null);
     }
     if formats_changed_externally {
@@ -5378,25 +5390,72 @@ fn confirm_xref_formats(app: &mut DesignApp, d: Dialog) -> Result<Value, String>
     if let Err(e) = &r {
         return reject(app, e.clone());
     }
-    restore_xref_return_to(app, &d);
+    restore_xref_return_to(app, &d, true);
     r
 }
 
-fn restore_xref_return_to(app: &mut DesignApp, d: &Dialog) {
+/// True when a saved `insertXref` destination (`target`) still names the same anchor or paragraph
+/// in `cur_doc` as it did in `open_doc`.
+fn xref_target_still_valid(open_doc: &designcraft_doc::Document, cur_doc: &designcraft_doc::Document, link_to: &str, target: &str) -> bool {
+    if target.is_empty() {
+        return true;
+    }
+    let anchors = link_to == "anchor";
+    match target.split_once(':') {
+        Some(("a", id_str)) if anchors => id_str.parse::<u64>().ok().is_some_and(|id| cur_doc.find_anchor(id).is_some()),
+        Some((sid_str, pi_str)) if sid_str != "a" && !anchors => {
+            let (Ok(sid), Ok(pi)) = (sid_str.parse::<u64>(), pi_str.parse::<usize>()) else {
+                return false;
+            };
+            let sid = designcraft_doc::StoryId(sid);
+            let (Some(open_st), Some(cur_st)) = (open_doc.story(sid), cur_doc.story(sid)) else {
+                return false;
+            };
+            let (open_ranges, cur_ranges) = (open_st.para_ranges(), cur_st.para_ranges());
+            let (Some(open_r), Some(cur_r)) = (open_ranges.get(pi), cur_ranges.get(pi)) else {
+                return false;
+            };
+            open_r == cur_r
+                && open_st.text.get(open_r.clone()) == cur_st.text.get(cur_r.clone())
+                && open_st.paras.get(pi).map(|p| p.style.as_str()) == cur_st.paras.get(pi).map(|p| p.style.as_str())
+        }
+        _ => false,
+    }
+}
+
+fn restore_xref_return_to(app: &mut DesignApp, d: &Dialog, apply_selected_format: bool) {
     if let Some(Value::Object(prev)) = d.fields.get("_returnTo") {
         let mut ret = Dialog::new("insertXref", Value::Object(prev.clone()));
-        let selected_idx = d.fields.get("selected").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let chosen = d
-            .fields
-            .get("formats")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.get(selected_idx))
-            .and_then(|f| f.get("name"))
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        if let Some(name) = chosen {
-            ret.fields.insert("format".into(), json!(name));
+        ret.fields.remove("status");
+        ret.document = d.document;
+        ret.contents = d.contents.clone();
+        if apply_selected_format {
+            let selected_idx = d.fields.get("selected").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let chosen = d
+                .fields
+                .get("formats")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.get(selected_idx))
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            if let Some(name) = chosen {
+                ret.fields.insert("format".into(), json!(name));
+            }
+        }
+        let active_matches = d.document.is_none_or(|bound| app.session.active().is_some_and(|st| (st.uid, st.identity_epoch) == bound));
+        if !active_matches {
+            ret.fields.insert("status".into(), json!("New Cross-Reference: the document the dialog opened on is no longer active"));
+            ret.announce_status = true;
+        } else if let (Some(open_doc), Some(st)) = (d.contents.as_ref(), app.session.active())
+            && !ret.s("target").is_empty()
+            && !xref_target_still_valid(open_doc, &st.doc, &ret.s("linkTo"), &ret.s("target"))
+        {
+            ret.fields.insert("target".into(), json!(""));
+            ret.fields.insert("status".into(), json!("The chosen destination changed while editing formats. Choose a destination again."));
+            ret.announce_status = true;
+            ret.contents = Some(st.doc.clone());
         }
         app.ui.dialog = Some(ret);
     }
@@ -5406,6 +5465,30 @@ fn restore_xref_return_to(app: &mut DesignApp, d: &Dialog) {
 fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
         "insertXref" => {
+            if let Some(bound) = d.document {
+                let Some(st) = app.session.active().filter(|st| (st.uid, st.identity_epoch) == bound) else {
+                    let msg = "New Cross-Reference: the document the dialog opened on is no longer active".to_owned();
+                    let mut d = d.clone();
+                    d.fields.insert("status".into(), json!(msg));
+                    d.announce_status = true;
+                    app.ui.dialog = Some(d);
+                    return Err(msg);
+                };
+                let target = d.s("target");
+                if let Some(open_doc) = d.contents.as_ref()
+                    && !target.is_empty()
+                    && !xref_target_still_valid(open_doc, &st.doc, &d.s("linkTo"), &target)
+                {
+                    let msg = "The chosen destination changed. Choose a destination again.".to_owned();
+                    let mut d = d.clone();
+                    d.fields.insert("target".into(), json!(""));
+                    d.fields.insert("status".into(), json!(msg));
+                    d.announce_status = true;
+                    d.contents = Some(st.doc.clone());
+                    app.ui.dialog = Some(d);
+                    return Err(msg);
+                }
+            }
             let format = d.s("format");
             let target = d.s("target");
             // The destination has to be the kind Link To shows: a target kept from the other kind (the user switched Link To

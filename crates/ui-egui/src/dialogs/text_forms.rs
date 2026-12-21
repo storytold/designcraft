@@ -1113,6 +1113,8 @@ fn insert_xref(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
                 let at = anchors.iter().position(|(key, _)| *key == d.s("target"));
                 if let Some(picked) = pick_list_at_least(ui, "xref_anchors", &tr("Text Anchors"), &captions, at, 10, XREF_LIST_LEAST_HEIGHT) {
                     d.fields.insert("target".into(), json!(anchors[picked].0));
+                    d.fields.remove("status");
+                    d.contents = Some(doc.clone());
                 }
             }
         } else {
@@ -1129,6 +1131,8 @@ fn insert_xref(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
                 let at = paragraphs.iter().position(|(key, _)| *key == d.s("target"));
                 if let Some(picked) = pick_list_at_least(ui, "xref_paragraph_list", &tr("Paragraphs"), &captions, at, 10, XREF_LIST_LEAST_HEIGHT) {
                     d.fields.insert("target".into(), json!(paragraphs[picked].0));
+                    d.fields.remove("status");
+                    d.contents = Some(doc.clone());
                 }
             });
         }
@@ -1156,11 +1160,16 @@ fn insert_xref(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
         }
     });
     if open_formats && let Some(st) = app.session.active() {
-        let preview = xref_target_preview(&doc, &app.session.cache, d);
-        let cur_format = d.s("format");
-        let saved = d.fields.clone();
-        *d = super::xref_formats_dialog(st, Some(&cur_format), preview.as_ref(), Some(saved));
-        ui.ctx().request_repaint();
+        if d.document.is_some_and(|bound| bound != (st.uid, st.identity_epoch)) {
+            d.fields.insert("status".into(), json!("New Cross-Reference: the document the dialog opened on is no longer active"));
+            d.announce_status = true;
+        } else {
+            let preview = xref_target_preview(&doc, &app.session.cache, d);
+            let cur_format = d.s("format");
+            let saved = d.fields.clone();
+            *d = super::xref_formats_dialog(st, Some(&cur_format), preview.as_ref(), Some(saved));
+            ui.ctx().request_repaint();
+        }
     }
     None
 }
@@ -1232,6 +1241,7 @@ fn xref_formats(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         if d.contents.is_none() {
             d.fields.entry("document".to_string()).or_insert_with(|| json!({"uid": st.uid, "epoch": st.identity_epoch}));
             d.document.get_or_insert((st.uid, st.identity_epoch));
+            d.xref_formats_gen.get_or_insert(st.xref_formats_gen);
             d.contents = Some(st.doc.clone());
         }
         if !d.fields.get("formats").is_some_and(Value::is_array) {
@@ -1920,15 +1930,84 @@ mod tests {
         assert!(app3.ui.dialog.is_some(), "conflicting draft stays open with status");
         assert!(app3.session.active().unwrap().doc.xref_format("EvenLater").is_some(), "EvenLater was not overwritten");
 
-        // Prefilled ui.dialog.open binds to the active document so confirm succeeds on it and refuses after a switch.
-        let prefilled = crate::dialogs::open_xref_formats_dialog(
-            &app3,
-            json!({"formats": [{"name": "Only", "definition": "<pageNum />", "originalName": null}]}),
-        )
-        .unwrap();
-        app3.ui.dialog = Some(prefilled);
-        assert!(crate::dialogs::confirm(&mut app3).is_ok(), "prefilled xrefFormats saves to its bound document");
+        // External in-place delete-and-recreate with identical values still advances xref_formats_gen
+        // so an open edited draft refuses instead of renaming/deleting the successor format.
+        app3.run("app.xrefFormatsDialog", json!({})).unwrap();
+        let identical_replacement: Vec<Value> = app3
+            .session
+            .active()
+            .unwrap()
+            .doc
+            .xref_formats
+            .iter()
+            .map(|f| json!({"name": f.name, "definition": f.definition, "charStyle": f.char_style, "originalName": null}))
+            .collect();
+        if let Some(arr) = app3.ui.dialog.as_mut().and_then(|d| d.fields.get_mut("formats")).and_then(Value::as_array_mut) {
+            arr[0]["name"] = json!("RenamedInDraft");
+        }
+        app3.run("xref.setFormats", json!({"formats": identical_replacement})).unwrap();
+        assert!(crate::dialogs::confirm(&mut app3).is_err(), "in-place delete-and-recreate rejected via xref_formats_gen");
+        assert!(app3.session.active().unwrap().doc.xref_format("RenamedInDraft").is_none());
+
+        // Control-channel ui.dialog.open rejects unversioned prefilled `formats`, and seeds live
+        // formats when opened cleanly so edits apply to the seeded draft.
+        assert!(
+            crate::dialogs::open_xref_formats_dialog(
+                &app3,
+                json!({"formats": [{"name": "Only", "definition": "<pageNum />", "originalName": null}]}),
+            )
+            .is_err(),
+            "prefilled formats replacement rejected on ui.dialog.open"
+        );
+        let mut seeded = crate::dialogs::open_xref_formats_dialog(&app3, json!({})).unwrap();
+        seeded.set_field("formats", json!([{"name": "Only", "definition": "<pageNum />", "originalName": null}]));
+        app3.ui.dialog = Some(seeded);
+        assert!(crate::dialogs::confirm(&mut app3).is_ok(), "edits on seeded xrefFormats save to bound document");
         assert_eq!(app3.session.active().unwrap().doc.xref_formats.len(), 1);
         assert_eq!(app3.session.active().unwrap().doc.xref_formats[0].name, "Only");
+    }
+
+    #[test]
+    fn insert_xref_handoff_keeps_document_binding_and_revalidates_destination() {
+        // 1. Cancel after switching to another document carries the source document binding into
+        // the restored insertXref dialog and rejects confirmation on the other document.
+        let (mut app, story) = kit::two_paragraphs();
+        app.run("app.insertXrefDialog", json!({})).unwrap();
+        let mut h = kit::harness(app);
+        kit::click_first(&mut h, "Two");
+        kit::click(&mut h, &[Role::Button], "Edit Cross-Reference Formats…", 0);
+        kit::steps(&mut h, 3);
+        assert_eq!(kit::draft(&h).id, "xrefFormats");
+        // Switch to a second document with its own text insertion point.
+        h.state_mut().run("file.new", json!({"pages": 1})).unwrap();
+        let f = h.state_mut().run("frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Other\nSecond"})).unwrap();
+        let other_story =
+            h.state().session.active().unwrap().doc.item(designcraft_doc::ItemId(f["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+        h.state_mut().run("text.select", json!({"story": other_story.0, "anchor": 0, "focus": 0})).unwrap();
+        crate::dialogs::cancel(h.state_mut());
+        assert_eq!(kit::draft(&h).id, "insertXref");
+        assert!(crate::dialogs::confirm(h.state_mut()).is_err(), "restored insertXref refuses OK on another document");
+        assert!(h.state().ui.dialog.is_some(), "insertXref stays open with status on document mismatch");
+        assert!(h.state().session.active().unwrap().doc.story(other_story).unwrap().xrefs.is_empty());
+
+        // 2. If an intervening edit shifts paragraph positions while xrefFormats is open,
+        // returning clears the stale target so OK requires choosing a fresh destination.
+        let (mut app2, story2) = kit::two_paragraphs();
+        app2.run("app.insertXrefDialog", json!({})).unwrap();
+        let mut h2 = kit::harness(app2);
+        kit::click_first(&mut h2, "Two");
+        assert_eq!(kit::draft(&h2).s("target"), format!("{story2}:1"));
+        kit::click(&mut h2, &[Role::Button], "Edit Cross-Reference Formats…", 0);
+        kit::steps(&mut h2, 3);
+        assert_eq!(kit::draft(&h2).id, "xrefFormats");
+        // Insert a new paragraph before "Two", shifting paragraph 1 to a different paragraph.
+        h2.state_mut().run("text.select", json!({"story": story2, "anchor": 0, "focus": 0})).unwrap();
+        h2.state_mut().run("text.insert", json!({"text": "Inserted\n"})).unwrap();
+        crate::dialogs::cancel(h2.state_mut());
+        assert_eq!(kit::draft(&h2).id, "insertXref");
+        assert!(kit::draft(&h2).s("target").is_empty(), "stale shifted paragraph target cleared on return");
+        assert!(!kit::draft(&h2).s("status").is_empty(), "status explains why destination was cleared");
+        assert!(crate::dialogs::confirm(h2.state_mut()).is_err(), "OK requires a fresh destination");
+        let _ = story;
     }
 }
