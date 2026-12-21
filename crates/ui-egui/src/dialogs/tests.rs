@@ -4231,6 +4231,24 @@ fn table_options_ok_replacing_local_strokes_beside_a_border_edit_is_one_undo_ste
     assert!(table(h.state()) == before, "one undo gives back the options and the cell's own edge");
 }
 
+/// The Number field of Insert Rows and Insert Columns takes up to the table's limit on its axis, as the commands do,
+/// and keeps a larger typed value below it.
+#[test]
+fn insert_rows_and_columns_number_fields_go_to_the_table_limits() {
+    use designcraft_doc::{MAX_TABLE_COLS, MAX_TABLE_ROWS};
+    use table_layout_kit as kit;
+    for (rows, limit) in [(true, MAX_TABLE_ROWS), (false, MAX_TABLE_COLS)] {
+        let mut app = kit::app(1, false);
+        table_document_for_diagonals(&mut app);
+        crate::dialogs::open_insert_tracks(&mut app, rows);
+        let mut h = kit::harness(app);
+        kit::type_and_commit(&mut h, "Number:", 0, &limit.to_string());
+        assert_eq!(kit::draft(&h).n("count"), Some(limit as f64), "the limit is accepted (rows: {rows})");
+        kit::type_and_commit(&mut h, "Number:", 0, &(limit + 1).to_string());
+        assert!(kit::draft(&h).n("count").is_some_and(|n| n <= limit as f64), "one more is not kept (rows: {rows})");
+    }
+}
+
 /// The saved table id and rows may name another table once the document has changed, so Insert Rows and Sort refuse a
 /// draft whose document was edited while they were open.
 #[test]
