@@ -592,7 +592,10 @@ pub fn specs() -> Vec<CommandSpec> {
             "{spread?: index (0), text?: clipboard text at a caret}",
             has_doc,
             |s, p| {
-                let text = s.doc()?.selection.text.is_some().then(|| p.get("text")).flatten();
+                let text = p.get("text").filter(|value| !value.is_null());
+                if text.is_some() && s.doc()?.selection.text.is_none() {
+                    return Err(super::bad("edit.pasteInPlace", "clipboard text requires a text insertion point"));
+                }
                 s.execute("edit.paste", &json!({"inPlace": true, "spread": p.get("spread"), "text": text}))
             }
         ),

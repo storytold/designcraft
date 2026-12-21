@@ -69,6 +69,9 @@ impl DesignApp {
         let into = id == "edit.pasteInto";
         let caret_paste = typing && !into;
         let objects_only = into || (id == "edit.pasteInPlace" && !typing);
+        if id == "edit.pasteInPlace" && !typing && params.get("text").is_some_and(|text| !text.is_null()) {
+            return Pasted::Params { params, dropped: Vec::new() };
+        }
         let into_target = || {
             params.get("id").and_then(Value::as_u64).is_some_and(|id| {
                 self.session.active().is_some_and(|state| {
@@ -87,15 +90,16 @@ impl DesignApp {
             _ => return Pasted::Params { params, dropped: Vec::new() },
         };
         let left = || CLIPBOARD_WAIT.saturating_sub(started.elapsed());
+        let own_text = (caret_paste || objects_only) && self.own_text_copy();
         // The copied objects themselves, not their text, PDF or picture.
         let dropped = if self.take_own_copy() {
             Some(Vec::new())
-        } else if !elsewhere || (caret_paste && self.own_text_copy()) {
+        } else if !elsewhere || (caret_paste && own_text) {
             None
         } else if caret_paste {
             self.take_objects_at_caret(left()).then(Vec::new)
         } else {
-            self.take_objects_from_elsewhere(left())
+            self.take_objects_from_elsewhere(left(), own_text)
         };
         if let Some(dropped) = dropped {
             if let Some(o) = params.as_object_mut() {
@@ -104,7 +108,7 @@ impl DesignApp {
             return Pasted::Params { params, dropped };
         }
         if objects_only {
-            if self.clipboard_is_elsewhere() || self.own_text_copy() {
+            if self.clipboard_is_elsewhere() || own_text {
                 return Pasted::Nothing;
             }
             return Pasted::Params { params, dropped: Vec::new() };
@@ -216,7 +220,7 @@ impl DesignApp {
 
     /// Objects another DesignCraft or another Craft app copied become the session's clipboard,
     /// read within `wait`. → what the paste loses, when one was read.
-    fn take_objects_from_elsewhere(&mut self, wait: std::time::Duration) -> Option<Vec<String>> {
+    fn take_objects_from_elsewhere(&mut self, wait: std::time::Duration, keep_text: bool) -> Option<Vec<String>> {
         let (snapshot, dropped) = self.read_objects(wait, |private, bytes| {
             let decoded = if private {
                 designcraft_engine::clipboard::decode_private(bytes).map(|snapshot| (snapshot, Vec::new()))
@@ -228,7 +232,9 @@ impl DesignApp {
                 .ok()
         })?;
         self.session.clipboard = Some(snapshot);
-        self.session.text_clipboard = None;
+        if !keep_text {
+            self.session.text_clipboard = None;
+        }
         Some(dropped)
     }
 
@@ -467,7 +473,7 @@ mod tests {
     use designcraft_doc::ItemId;
     use serde_json::json;
 
-    use super::{DesignApp, Value};
+    use super::{DesignApp, Pasted, Value};
     use crate::test_clipboard::{FakeClipboard, fake_clipboard};
 
     const SVG: &str =
@@ -727,14 +733,18 @@ mod tests {
     #[test]
     fn paste_at_a_caret_of_a_table_copied_here_takes_the_formatted_copy() {
         let (mut app, clip) = app_over(None);
+        let frame = app.session.execute("frame.create", &json!({"rect": [72, 400, 400, 500], "content": "graphic"})).unwrap();
         select_table(&mut app, 3, 72.0);
         app.run("edit.copy", json!({})).unwrap();
         app.finish_copy();
         assert!(clip.borrow().objects.is_some(), "the worker wrote the table for other apps");
         assert!(matches!(app.with_system_clipboard("edit.pasteInto", json!({})), Pasted::Params { .. }));
         assert_eq!(clip.borrow().object_reads, 0);
+        app.run("edit.pasteInto", json!({"id": frame["id"]})).unwrap();
+        let reads_after_paste_into = clip.borrow().object_reads;
+        assert!(reads_after_paste_into > 0);
         assert_eq!(paste_at_caret(&mut app), [3]);
-        assert_eq!(clip.borrow().object_reads, 0, "the copy's own slice, not its craft-objects");
+        assert_eq!(clip.borrow().object_reads, reads_after_paste_into);
     }
 
     #[test]
