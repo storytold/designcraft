@@ -1699,10 +1699,92 @@ fn a_typed_frame_break_in_a_row_starts_that_row_in_the_next_frame() {
     for _ in 0..3 {
         s.execute("text.insert", &json!({"text": "\t"})).unwrap();
     }
-    s.execute("text.insert", &json!({"text": doc::FRAME_BREAK.to_string()})).unwrap();
+    let r = s.execute("text.insert", &json!({"text": doc::FRAME_BREAK.to_string()})).unwrap();
+    assert_eq!(r["start"], "nextFrame", "{r}");
     assert_eq!(s.execute("table.get", &json!({})).unwrap()["cells"][3]["text"], "Four");
     assert!(frame_of(&s, 3) > frame_of(&s, 2));
+    // The undo step is the Start Row change, not typing.
+    assert_eq!(s.doc().unwrap().history.undo.last().map(|e| e.label.as_str()), Some("Keep Options"));
+    // Again: nothing changes, so the result names no Start Row for the window to announce.
+    let steps = s.doc().unwrap().history.undo.len();
+    let r = s.execute("text.insert", &json!({"text": doc::FRAME_BREAK.to_string()})).unwrap();
+    assert!(r["changed"] == 0 && r.get("start").is_none(), "{r}");
+    assert_eq!(s.doc().unwrap().history.undo.len(), steps);
+    // The next typing is a typing step again.
+    s.execute("text.insert", &json!({"text": "!"})).unwrap();
+    assert_eq!(s.doc().unwrap().history.undo.last().map(|e| e.label.as_str()), Some("Type"));
     check(&s);
+}
+
+/// Two threaded frames holding a 2x2 table with a 3x1 table nested in its first cell, the caret
+/// text in each nested row and the caret in its last: (session, story, outer table, nested table).
+fn nested_table_in_threaded_frames() -> (Session, u64, u64, u64) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let f1 = s.execute("frame.create", &json!({"rect": [72, 72, 320, 300], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+    let f2 = s.execute("frame.create", &json!({"rect": [72, 400, 320, 700], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+    let sid = s.execute("text.thread", &json!({"from": f1, "to": f2})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let outer = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 3, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    for (i, text) in ["A", "B", "C"].iter().enumerate() {
+        if i > 0 {
+            s.execute("text.insert", &json!({"text": "\t"})).unwrap();
+        }
+        s.execute("text.insert", &json!({"text": text})).unwrap();
+    }
+    (s, sid, outer, inner)
+}
+
+/// A nested table is set inside its cell and never moves on to another column or frame, so a
+/// break character typed in its cell goes into the text and every row stays placed.
+#[test]
+fn a_break_character_in_a_nested_table_is_typed_and_hides_no_rows() {
+    let breaks = [doc::COLUMN_BREAK, doc::FRAME_BREAK, doc::PAGE_BREAK, doc::ODD_PAGE_BREAK, doc::EVEN_PAGE_BREAK];
+    for c in breaks {
+        let (mut s, sid, _, inner) = nested_table_in_threaded_frames();
+        // Back to the nested table's second row ("B").
+        s.execute("table.prevCell", &json!({})).unwrap();
+        let r = s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+        assert!(r.get("startRow").is_none(), "{c:?}: {r}");
+        let t = nested_table(&s, sid, inner);
+        assert_eq!(t.rows[1].start, doc::StartParagraph::Anywhere, "{c:?}");
+        assert!(t.cells[1].text.text.contains(c), "{c:?}: {:?}", t.cells[1].text.text);
+        let layout = s.execute("table.layout", &json!({"story": sid, "table": inner})).unwrap();
+        assert_eq!(layout["overset"], json!([]), "{c:?}: {layout}");
+        check(&s);
+    }
+}
+
+/// Start Row is refused on a nested table, by both commands that set it, and a value already in
+/// the model (from a file) moves no row.
+#[test]
+fn a_nested_table_takes_no_start_row() {
+    let (mut s, sid, outer, inner) = nested_table_in_threaded_frames();
+    let before = nested_table(&s, sid, inner);
+    for (id, p) in [
+        ("table.setKeepOptions", json!({"story": sid, "table": inner, "row": 1, "start": "nextFrame"})),
+        ("table.setKeepOptions", json!({"story": sid, "table": inner, "row": 2, "start": "nextColumn", "keepWithNext": true})),
+        ("table.setCell", json!({"story": sid, "table": inner, "row": 1, "rowOptions": {"start": "nextPage"}})),
+    ] {
+        assert!(s.execute(id, &p).is_err(), "{id} {p}");
+        assert_eq!(nested_table(&s, sid, inner), before, "{id} {p}");
+    }
+    // Keep with Next is not a Start Row: it still applies.
+    s.execute("table.setKeepOptions", &json!({"story": sid, "table": inner, "row": 0, "keepWithNext": true})).unwrap();
+    // A start option already stored on the nested table's rows does nothing in layout.
+    let st = s.active_mut().unwrap();
+    let mut d = (*st.doc).clone();
+    let t = d.story_mut(doc::StoryId(sid)).unwrap().find_table_mut(inner).unwrap();
+    t.rows[1].start = doc::StartParagraph::NextFrame;
+    t.rows[2].start = doc::StartParagraph::NextColumn;
+    st.doc = std::sync::Arc::new(d);
+    st.bump_revision();
+    let layout = s.execute("table.layout", &json!({"story": sid, "table": inner})).unwrap();
+    assert_eq!(layout["overset"], json!([]), "{layout}");
+    // The table that holds it still takes one.
+    let r = s.execute("table.setKeepOptions", &json!({"story": sid, "table": outer, "row": 1, "start": "nextFrame"})).unwrap();
+    assert_eq!(r["start"], "nextFrame", "{r}");
 }
 
 #[test]
@@ -1723,6 +1805,8 @@ fn a_row_inside_a_row_merge_takes_keep_with_next_but_no_start_row() {
     let r = s.execute("table.setKeepOptions", &json!({"row": 1, "start": "nextPage", "keepWithNext": true})).unwrap();
     assert!(r["changed"].as_u64().unwrap() > 0, "{r}");
     assert!(r.get("start").is_none(), "{r}");
+    // Merged rows are counted apart from the header and footer rows.
+    assert_eq!((&r["skipped"], &r["merged"]), (&json!(0), &json!(1)), "{r}");
     let t = table_for(&s, sid, tid);
     assert!(t.rows[1].keep_with_next);
     assert_eq!(t.rows[1].start, doc::StartParagraph::Anywhere);

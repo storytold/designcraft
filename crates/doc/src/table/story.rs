@@ -335,6 +335,13 @@ impl Story {
         Some(Some(CellAddr { table: tid, row: ci / nc, col: ci % nc }))
     }
 
+    /// Whether table `id` takes Start Row: only a table anchored in this story's own text moves
+    /// rows to another column or frame. A nested table is set inside its cell, and layout
+    /// ignores a start option there.
+    pub fn takes_row_start(&self, id: u64) -> bool {
+        self.table_parent(id) == Some(None)
+    }
+
     /// The table anchored in this story's own text that holds table `id` (`id` itself when it is
     /// anchored there): where a nested table is on the page.
     pub fn outer_table(&self, id: u64) -> Option<u64> {

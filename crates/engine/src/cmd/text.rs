@@ -101,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Type",
             [],
             None,
-            "{text, raw?: bool (no typographer's quotes)} — replaces the selected text; a lone break character in a table body cell sets the row's Start Row instead",
+            "{text, raw?: bool (no typographer's quotes)} — replaces the selected text; a lone break character in a body cell of a table in a story's text sets the row's Start Row instead",
             has_text,
             insert
         ),
