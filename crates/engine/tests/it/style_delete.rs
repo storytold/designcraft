@@ -66,6 +66,17 @@ fn deleting_a_group_replaces_each_style_and_empties_the_group() {
     assert!(styles(&s).names(StyleKind::Paragraph).iter().all(|n| !n.starts_with("G/")));
 }
 
+/// A group that only its subgroup's styles made stays when that subgroup is deleted.
+#[test]
+fn deleting_a_subgroup_keeps_the_group_it_was_in() {
+    let mut s = new_doc();
+    s.execute("style.paragraph.create", &json!({"name": "A/B/Body"})).unwrap();
+    s.execute("style.group.delete", &json!({"kind": "paragraph", "group": "A/B"})).unwrap();
+    let groups = styles(&s).groups_of(StyleKind::Paragraph);
+    assert!(groups.iter().any(|g| g == "A"), "the parent stays: {groups:?}");
+    assert!(!groups.iter().any(|g| g == "A/B"), "the deleted group goes: {groups:?}");
+}
+
 /// With Preserve Formatting the text keeps the deleted style's look as local formatting; without
 /// it the text takes the plain style's. Paragraph and character styles.
 #[test]
