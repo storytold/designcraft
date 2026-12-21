@@ -512,10 +512,14 @@ pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n:
         Some(at) => field.show_at(ui, at),
         None => field.show(ui),
     };
-    if let (Some(by), Some(v)) = (stepped, value) {
+    // A step half pressed in the pass that commits typed text steps from that text.
+    let committed = out.edit.events.committed().copied();
+    if let Some(by) = stepped
+        && let Some(v) = committed.flatten().filter(|v| v.is_finite()).or(value)
+    {
         return Some(Some(clamp(v + by)));
     }
-    match (out.edit.events.committed().copied(), out.preset) {
+    match (committed, out.preset) {
         (_, Some(NumberPick::Choice(IGNORE))) if ignore.is_some() => Some(None),
         (Some(Some(v)), _) if v.is_finite() => Some(Some(v)),
         (Some(None), _) if ignore.is_some() => Some(None),

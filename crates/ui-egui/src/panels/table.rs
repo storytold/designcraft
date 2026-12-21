@@ -648,7 +648,7 @@ mod installed_action_tests {
                 let node = control(&h, label);
                 let text = node.value().unwrap_or_default();
                 let text_w = h.ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE).size().x);
-                assert!(rect(label).width() >= text_w + crate::widgets::FIELD_H, "{width}: {label} is too narrow for {text:?}");
+                assert!(node.rect().width() >= text_w + crate::widgets::FIELD_H, "{width}: {label} is too narrow for {text:?}");
             }
             field_widths.push(first[0].width());
         }
