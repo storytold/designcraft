@@ -4103,7 +4103,7 @@ How to read an entry:
 **Get Table**
 
 ```text
-{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, headerRows, footerRows, bodyRows, headerColumns, headerColumnsSide, cells (text, spans, fill, tables: ids of the tables anchored in the cell), options, caption: {position, paragraphs: [{index, text}]}, parent ({table, row, col} of the cell holding a nested table, else null), oversetCells: [[row, col], …] (owner cells whose contents don't fit, from the composed table). Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, headerRows, footerRows, bodyRows, headerColumns, headerColumnsSide, cells (text, spans, fill, style, unlinked: true when the cell's link to its styles is broken, tables: ids of the tables anchored in the cell), options, caption: {position, paragraphs: [{index, text}]}, parent ({table, row, col} of the cell holding a nested table, else null), oversetCells: [[row, col], …] (owner cells whose contents don't fit, from the composed table). Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.
 ```
 
 ### `table.getCellDiagonal`
