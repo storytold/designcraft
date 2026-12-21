@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use designcraft_doc::{Cell, CellAddr, CellRange, Document, Selection, Story, StoryId, Table, TableSel, TextSel};
+use designcraft_doc::{Cell, CellAddr, CellChain, CellRange, Document, Selection, Story, StoryId, Table, TableSel, TextSel, restyle_cell};
 use serde_json::{Value, json};
 
 use crate::{Result, Session};
@@ -106,18 +106,26 @@ pub(super) fn paste_over(
     cols: usize,
     mut write: impl FnMut(&mut Cell, usize, usize) -> bool,
 ) -> Result<Value> {
-    paste_over_with(s, target, rows, cols, |_| Ok(()), |_: &(), cell, i, j| write(cell, i, j))
+    paste_over_with(s, target, rows, cols, |_| Ok(()), |_: &(), cell, i, j, _: &Landing| write(cell, i, j))
+}
+
+/// Where a pasted cell lands: the document's cell styles and the region style names its table
+/// style gives the cell's place.
+struct Landing<'a> {
+    cells: &'a [designcraft_doc::CellStyle],
+    regions: &'a [String],
 }
 
 /// [`paste_over`] with a first step in the same undo step, after the fit check: `prep` readies the
-/// document (brings in what the pasted cells name) and its result goes to every `write`.
+/// document (brings in what the pasted cells name) and its result goes to every `write`, with
+/// where the cell lands.
 fn paste_over_with<T>(
     s: &mut Session,
     target: &CellTarget,
     rows: usize,
     cols: usize,
     prep: impl FnOnce(&mut Document) -> Result<T>,
-    mut write: impl FnMut(&T, &mut Cell, usize, usize) -> bool,
+    mut write: impl FnMut(&T, &mut Cell, usize, usize, &Landing) -> bool,
 ) -> Result<Value> {
     if rows == 0 || cols == 0 {
         return Err(bad("the clipboard holds no text"));
@@ -126,8 +134,10 @@ fn paste_over_with<T>(
     let CellTarget { story, table, r0, c0 } = *target;
     s.edit(|d, sel| {
         let ready = prep(d)?;
+        let styles = Arc::clone(&d.styles);
         let st = d.story_mut(story).ok_or_else(|| bad("no story"))?;
         let t = st.find_table_mut(table).ok_or_else(|| bad("no table"))?;
+        let ts = styles.table_style_of(t);
         let owners = t.owners();
         let nc = t.ncols();
         let (mut cells, mut skipped) = (0usize, 0usize);
@@ -138,7 +148,9 @@ fn paste_over_with<T>(
                     skipped += 1;
                     continue;
                 }
-                if t.cell_mut(r, c).is_some_and(|cell| write(&ready, cell, i, j)) {
+                let regions = ts.region_styles(t, r, c);
+                let landing = Landing { cells: &styles.cell, regions: &regions };
+                if t.cell_mut(r, c).is_some_and(|cell| write(&ready, cell, i, j, &landing)) {
                     cells += 1;
                 } else {
                     skipped += 1;
@@ -249,6 +261,11 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
         return Err(refuse(TOO_DEEP));
     }
     let (rows, cols) = (copy.nrows(), copy.ncols());
+    // The copied cells' chains where they were copied from: a cut-out range's cells had the
+    // regions of their place in the table it was cut from; a whole table's cells have its own.
+    let own = s.copied_table.as_ref().filter(|c| Arc::ptr_eq(&c.slice, slice) && c.regions.len() == copy.cells.len());
+    let regions = own.map_or_else(|| source.styles.region_names(&copy, copy.track_range(false, 0, rows)), |c| (*c.regions).clone());
+    let chains = source.styles.copied_chains(&regions, &copy.cells);
     let (mut slice, source) = ((**slice).clone(), source.clone());
     let story = target.story;
     paste_over_with(
@@ -271,7 +288,7 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
             d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
             Ok(copy)
         },
-        |pasted: &Arc<Table>, cell, i, j| write_copied(cell, pasted, i, j),
+        |pasted: &Arc<Table>, cell, i, j, landing: &Landing| write_copied(cell, pasted, &chains, i, j, landing),
     )
     .map(Some)
 }
@@ -279,11 +296,19 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
 /// P4-4: copied cell `(i, j)` of `copy` replaces `cell` whole (text, fill, strokes, insets, style,
 /// graphic), keeping `cell`'s spans: merges stay where they are in the target, and none come
 /// across. A copied cell that a merge covers holds nothing of its own to give: it lands as a blank
-/// cell formatted like the merge's owner (no text, no graphic).
-fn write_copied(cell: &mut Cell, copy: &Table, i: usize, j: usize) -> bool {
+/// cell formatted like the merge's owner (no text, no graphic). A linked copied cell moves from its
+/// chain where it was copied from (`chains`, row by row) to the region styles of where it lands,
+/// as a cell moved into another region does: its direct style stays, and without one it takes the
+/// winning region style there.
+fn write_copied(cell: &mut Cell, copy: &Table, chains: &[CellChain], i: usize, j: usize, landing: &Landing) -> bool {
     let owner = copy.owner(i, j);
     let Some(from) = copy.cell(owner.0, owner.1) else { return false };
     let copied = if owner == (i, j) { from.clone() } else { Cell { graphic: None, ..from.blank_like() } };
     *cell = Cell { row_span: cell.row_span, col_span: cell.col_span, ..copied };
+    if let Some(old) = chains.get(owner.0 * copy.ncols() + owner.1).filter(|_| !cell.unlinked) {
+        let new = CellChain::of_names(landing.cells, landing.regions, cell.direct_style());
+        restyle_cell(cell, old, &new, true);
+        new.set_style_of(cell);
+    }
     true
 }

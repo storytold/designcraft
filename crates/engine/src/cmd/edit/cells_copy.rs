@@ -49,7 +49,8 @@ pub(super) fn copy_cells(s: &mut Session) -> Result<Option<(String, TableSel)>> 
     let doc = st.doc.clone();
     let slice = Arc::new(slice);
     // Other apps get the cut-out as objects, through the copied table.
-    s.copied_table = Some(TableCopy { slice: slice.clone(), doc, story: sel.story, table: cut, cut_out: true });
+    let regions = Arc::new(doc.styles.region_names(table, range));
+    s.copied_table = Some(TableCopy { slice: slice.clone(), doc, story: sel.story, table: cut, cut_out: true, regions });
     s.text_clipboard = Some((slice, text.clone(), Arc::new(source)));
     Ok(Some((text, TableSel { range, ..sel })))
 }

@@ -753,6 +753,7 @@ impl TableStyle {
                     // skips it, so `cell.style` never names a missing style.
                     for name in names.iter().filter(|name| cells.iter().any(|s| s.name == **name)) {
                         resolve_cell_style(cells, name).apply_to(cell);
+                        cell.style_direct = false;
                     }
                 }
             }

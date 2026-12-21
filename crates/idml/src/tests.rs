@@ -4031,7 +4031,7 @@ fn a_cell_edge_s_overprint_off_overrides_its_cell_style() {
     let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), d.default_layer(), "", ParaFormat::default()).unwrap();
     let mut t = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 200.0);
     let c = t.cell_mut(0, 0).unwrap();
-    c.style = "Overprinting".into();
+    c.set_style("Overprinting", true);
     c.strokes[0] = CellStroke { weight: 2.0, ..Default::default() };
     c.stroke_defined[0] = true;
     d.story_mut(sid).unwrap().insert_table(0, t);

@@ -253,6 +253,9 @@ impl serde::Serialize for HashCell<'_> {
             stroke_defined,
             stroke_priorities,
             style,
+            // Not part of the fingerprint: files read before the flag existed get it inferred, and
+            // their links must stay as fresh as they were.
+            style_direct: _,
             graphic,
             diagonal,
             unlinked,

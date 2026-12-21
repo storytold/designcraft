@@ -126,6 +126,7 @@ pub fn load(bytes: &[u8]) -> Result<Document, FormatError> {
     doc.mark_differing_margins_local();
     doc.renumber_duplicate_items();
     doc.repair_table_ids();
+    doc.infer_direct_cell_styles();
     doc.drop_dangling_story_frames();
     doc.check().map_err(|error| FormatError::NotOurs(error.to_string()))?;
     normalize_story_revisions_on_load(&mut doc);
