@@ -53,22 +53,25 @@ fn is_bare_address(text: &str) -> bool {
 }
 
 impl DesignApp {
-    /// Paste from the system clipboard. Paste, Paste in Place and Paste Into with no insertion
-    /// point take objects, best first: the copy made in this process while the clipboard still
+    /// Paste from the system clipboard. Paste, Paste in Place and Paste Into take objects,
+    /// best first: the copy made in this process while the clipboard still
     /// holds it, another DesignCraft's copy, another Craft app's (craft-objects). Each becomes the
     /// session's clipboard for the command. Otherwise Paste reads the clipboard's text here when
     /// the paste keys didn't bring it (a menu); with no insertion point, SVG pastes as paths, text
     /// becomes a new text frame centered in the view, and an image (when there is no text, or the
     /// text is only an address) becomes a placed image. At an insertion point, Paste takes the
     /// objects copied here as anchored objects, the text copied here while the clipboard still
-    /// holds it, and formatted text from another Craft app.
+    /// holds it, and formatted text from another Craft app. Paste in Place uses the same text
+    /// routing at a caret. Paste Into always needs objects for its target frame.
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
         let started = web_time::Instant::now();
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
+        let into = id == "edit.pasteInto";
+        let caret_paste = typing && !into;
+        let objects_only = into || (id == "edit.pasteInPlace" && !typing);
         // Whether copies made elsewhere (another DesignCraft, another Craft app) are read too.
         let elsewhere = match id {
-            "edit.paste" => true,
-            "edit.pasteInPlace" | "edit.pasteInto" if !typing => true,
+            "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" => true,
             "edit.pasteWithoutFormatting" if typing => false,
             _ => return Pasted::Params { params, dropped: Vec::new() },
         };
@@ -76,9 +79,9 @@ impl DesignApp {
         // The copied objects themselves, not their text, PDF or picture.
         let dropped = if self.take_own_copy() {
             Some(Vec::new())
-        } else if !elsewhere || (typing && self.own_text_copy()) {
+        } else if !elsewhere || (caret_paste && self.own_text_copy()) {
             None
-        } else if typing {
+        } else if caret_paste {
             self.take_objects_at_caret(left()).then(Vec::new)
         } else {
             self.take_objects_from_elsewhere(left())
@@ -89,8 +92,8 @@ impl DesignApp {
             }
             return Pasted::Params { params, dropped };
         }
-        if elsewhere && id != "edit.paste" {
-            if self.clipboard_is_elsewhere() {
+        if objects_only {
+            if self.clipboard_is_elsewhere() || (into && self.own_text_copy()) {
                 return Pasted::Nothing;
             }
             return Pasted::Params { params, dropped: Vec::new() };
@@ -636,9 +639,25 @@ mod tests {
         let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
         app.session.execute("tool.select", &json!({"tool": "type"})).unwrap();
         app.session.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
-        assert!(app.run("edit.paste", json!({})).is_err());
+        for id in ["edit.paste", "edit.pasteInPlace", "edit.pasteInto"] {
+            assert!(app.run(id, json!({})).is_err(), "{id}");
+        }
         let story = app.session.active().unwrap().doc.story(target).unwrap();
         assert!(story.objects.is_empty() && story.text == "target", "nothing anchored: {:?}", story.text);
+    }
+
+    #[test]
+    fn paste_in_place_at_a_caret_reads_current_system_text() {
+        let (mut app, clip, _, _) = copied();
+        let target = app.session.execute("frame.create", &json!({"rect": [72, 300, 400, 400], "content": "text", "text": "target"})).unwrap();
+        let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
+        app.session.execute("tool.select", &json!({"tool": "type"})).unwrap();
+        app.session.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        crate::test_clipboard::copy_elsewhere(&clip, Some("New "), None);
+        app.run("edit.pasteInPlace", json!({})).unwrap();
+        let story = app.session.active().unwrap().doc.story(target).unwrap();
+        assert_eq!(story.text, "New target");
+        assert!(story.objects.is_empty());
     }
 
     #[test]

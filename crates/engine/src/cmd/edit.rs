@@ -584,8 +584,18 @@ pub fn specs() -> Vec<CommandSpec> {
             has_paste_into_target,
             paste_into
         ),
-        cmd!("edit.pasteInPlace", "Paste in Place", ["Edit"], Some("Cmd+Alt+Shift+V"), "{spread?: index (0)}", has_doc, |s, p| s
-            .execute("edit.paste", &json!({"inPlace": true, "spread": p.get("spread")}))),
+        cmd!(
+            "edit.pasteInPlace",
+            "Paste in Place",
+            ["Edit"],
+            Some("Cmd+Alt+Shift+V"),
+            "{spread?: index (0), text?: clipboard text at a caret}",
+            has_doc,
+            |s, p| {
+                let text = s.doc()?.selection.text.is_some().then(|| p.get("text")).flatten();
+                s.execute("edit.paste", &json!({"inPlace": true, "spread": p.get("spread"), "text": text}))
+            }
+        ),
         cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+Alt+Shift+D"), "{}", has_selection, |s, _| s
             .execute("transform.move", &json!({"dx": 12.0, "dy": 12.0, "copy": true}))),
         // Live previews (a panel slider being dragged): the change shows on the page, and only
