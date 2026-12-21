@@ -9,6 +9,7 @@ mod context;
 mod export;
 mod invoke;
 mod keys;
+mod model;
 mod quick_apply;
 pub(crate) mod run;
 pub(crate) mod spelling;
@@ -31,6 +32,8 @@ pub use invoke::{activate, activate_native, close_document};
 #[cfg(not(target_arch = "wasm32"))]
 pub use keys::paste_chord_command;
 pub use keys::{forwarded_shortcuts, shortcuts, window_escape};
+pub(crate) use model::{MenuModel, with_menu_commands};
+pub use model::{SHOW_ALL_MENU_ITEMS, is_menu_command, item_state, model, run_menu_command};
 #[cfg(test)]
 use quick_apply::palette_entries;
 #[cfg(not(target_arch = "wasm32"))]

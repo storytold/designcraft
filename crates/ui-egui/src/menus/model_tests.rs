@@ -1,0 +1,88 @@
+use super::*;
+use crate::menus::run_ui;
+use craft_ui::runtime::commands::{FirePhase, FireSource, Fired};
+use serde_json::json;
+
+fn app() -> DesignApp {
+    DesignApp::new(designcraft_engine::Session::new(), crate::Services::default())
+}
+
+/// The ids of the items of the model's menu titled `title` (English), submenus included, in order.
+fn item_ids(bar: &MenuBar, title: &str) -> Vec<String> {
+    fn walk(nodes: &[Node], out: &mut Vec<String>) {
+        for node in nodes {
+            match node {
+                Node::Item(item) => out.push(item.command.id.clone()),
+                Node::Submenu { children, .. } => walk(children, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(menu) = bar.menus.iter().find(|m| m.english.as_deref() == Some(title)) {
+        walk(&menu.children, &mut out);
+    }
+    out
+}
+
+/// A menu row's fire reaches the command once: View › Rulers flips once (twice would leave it as it was), and the same
+/// command fired by a key is left to the app's keymap.
+#[test]
+fn a_menu_row_fire_runs_its_command_once() {
+    let mut app = app();
+    app.run("file.newSample", json!({})).unwrap();
+    let rulers = app.ui.rulers;
+    let fire = |source| Fired::new(CommandRef::new("view.rulers"), source, FirePhase::Press, 0.0);
+    app.run_fired(vec![fire(FireSource::Menu)]);
+    assert_ne!(app.ui.rulers, rulers, "the menu row's fire ran View › Rulers once");
+    app.run_fired(vec![fire(FireSource::Key)]);
+    assert_ne!(app.ui.rulers, rulers, "a key's fire is the keymap's to run");
+}
+
+/// Edit › Menus hides Cut: the model leaves it out and ends Edit with Show All Menu Items, whose fired row brings Cut back
+/// and drops itself.
+#[test]
+fn a_hidden_row_is_left_out_until_show_all_menu_items() {
+    let mut app = app();
+    let ctx = egui::Context::default();
+    run_ui(&mut app, "window.hideMenuItem", &json!({"item": menu_key("Edit", "Cut")})).unwrap().unwrap();
+    let edit = item_ids(model(&mut app, &ctx), "Edit");
+    assert!(!edit.iter().any(|id| id == "edit.cut") && edit.iter().any(|id| id == "edit.copy"), "{edit:?}");
+    assert_eq!(edit.last().map(String::as_str), Some(SHOW_ALL_MENU_ITEMS), "Show All Menu Items ends Edit: {edit:?}");
+    assert!(!item_ids(model(&mut app, &ctx), "File").iter().any(|id| id == SHOW_ALL_MENU_ITEMS), "File hides nothing");
+    app.run_fired(vec![Fired::new(CommandRef::new(SHOW_ALL_MENU_ITEMS), FireSource::Menu, FirePhase::Press, 0.0)]);
+    let edit = item_ids(model(&mut app, &ctx), "Edit");
+    assert!(edit.iter().any(|id| id == "edit.cut"), "Cut is back: {edit:?}");
+    assert!(!edit.iter().any(|id| id == SHOW_ALL_MENU_ITEMS), "{edit:?}");
+}
+
+/// The model is kept while nothing it reads changes, and built again in the new language when the language changes.
+#[test]
+fn the_model_is_rebuilt_on_a_language_change_only() {
+    let mut app = app();
+    let ctx = egui::Context::default();
+    let revision = model(&mut app, &ctx).revision();
+    let _ = model(&mut app, &ctx);
+    assert_eq!(app.menu_model.as_ref().map(|m| m.builds), Some(1), "an unchanged frame keeps the model");
+    assert_eq!(model(&mut app, &ctx).revision(), revision);
+    run_ui(&mut app, "app.language", &json!({"lang": "de"})).unwrap().unwrap();
+    let bar = model(&mut app, &ctx);
+    assert_ne!(bar.revision(), revision);
+    let file = bar.menus.iter().find(|m| m.english.as_deref() == Some("File")).map(|m| m.title.clone());
+    assert_eq!(file.as_deref(), Some(crate::i18n::tr("de", "File")));
+    assert_ne!(file.as_deref(), Some("File"), "German has its own File");
+    assert_eq!(app.menu_model.as_ref().map(|m| m.builds), Some(2));
+}
+
+/// A row's state: a toggle's check follows the app, and a command that can't run is greyed.
+#[test]
+fn item_state_follows_the_app() {
+    let mut app = app();
+    app.ui.rulers = true;
+    assert_eq!(item_state(&app, &CommandRef::new("view.rulers")).checked, Some(true));
+    app.ui.rulers = false;
+    assert_eq!(item_state(&app, &CommandRef::new("view.rulers")).checked, Some(false));
+    assert!(!item_state(&app, &CommandRef::new("app.insertEmSpace")).enabled, "no insertion point");
+    assert!(item_state(&app, &CommandRef::new("app.preferences")).enabled);
+    assert_eq!(item_state(&app, &CommandRef::new("app.preferences")).checked, None, "not a toggle");
+}

@@ -304,6 +304,8 @@ pub struct DesignApp {
     injected_settled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The end-of-pass settlement observer is installed on the egui context.
     injected_settle_hook: bool,
+    /// The menus as a `craft_menu` model and the in-window bar laid out from it (`menus::model`), built on first use.
+    menu_model: Option<menus::MenuModel>,
     /// Native dropped files with the input generation they were captured for, buffered from the
     /// raw input before a pass so hidden logic cannot replay a previous drop.
     #[cfg(not(target_arch = "wasm32"))]

@@ -1,7 +1,5 @@
-use std::cell::RefCell;
-
 use super::invoke::activate;
-use super::tree::{menu_items, menu_tree};
+use super::tree::menu_items;
 use super::{DesignApp, Item, Value};
 
 /// A menu button whose popup stays within the viewport and scrolls when needed.
@@ -130,34 +128,27 @@ pub(super) fn in_app_env<R>(ui: &mut egui::Ui, lang: &str, body: impl FnOnce(&mu
     )
 }
 
-/// The menu bar (inside the app bar; macOS uses the native menu instead): the framework's `MenuBar`, one title per menu
-/// of [`menu_tree`], in reading order (a right-to-left interface lays them out from the right).
+/// The menu bar (inside the app bar; macOS uses the native menu instead): the menu model laid out for this platform
+/// ([`super::model::in_window_bar`]), drawn by `craft_menu::MenuBarUi`, in reading order (a right-to-left interface lays
+/// the titles out from the right). A chosen row is a command the framework fires from `FireSource::Menu`; the next
+/// frame runs it (`DesignApp::run_fired`). Help has no search field: the app bar has its own command search.
 ///
 /// The bar leaves F10, Alt and Alt+letter to the app: DesignCraft's keymap has F10 (Stroke panel) and Alt chords of its
 /// own, and its menus never took the keyboard.
 pub fn menu_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
-    use craft_ui::contract::Show as _;
-    use craft_ui::menu::{MenuBar, MenuTitle};
+    use craft_ui::runtime::env::{WordRows, WordsOverride, with_env};
     let lang = app.ui.language.clone();
-    let picked: RefCell<Option<Pick>> = RefCell::new(None);
-    {
-        let shown: &DesignApp = app;
-        let picked = &picked;
-        let titles: Vec<MenuTitle<'_>> = menu_tree()
-            .into_iter()
-            .map(|(menu, entries)| {
-                MenuTitle::new(row_label(crate::i18n::tr(&lang, menu)), move |ui: &mut egui::Ui| {
-                    if let Some(pick) = menu_column(shown, ui, &[(menu, entries.as_slice())]) {
-                        *picked.borrow_mut() = Some(pick);
-                    }
-                })
-            })
-            .collect();
-        let _ = in_app_env(ui, &lang, |ui| MenuBar::new(crate::i18n::tr(&lang, "Menus").to_owned(), titles).keyboard(false).show(ui));
-    }
-    if let Some(pick) = picked.into_inner() {
-        pick.apply(app);
-    }
+    let ctx = ui.ctx().clone();
+    let bar = super::model::in_window_bar(app, &ctx);
+    // The bar's accessible name is the app's "Menus".
+    let name = WordRows::new().row(craft_i18n::Word::keyed("menuBar.label", "Main menu"), crate::i18n::tr(&lang, "Menus"));
+    let _ = in_app_env(ui, &lang, |ui| {
+        with_env(
+            ui,
+            |env| env.words = Some(WordsOverride::Overlay(name)),
+            |ui| craft_menu::MenuBarUi::new(bar).keyboard(false).help_search(false).show(ui),
+        )
+    });
 }
 
 /// One menu's rows, as the menu bar and the canvas context menus show them inside a framework `Menu`: runs of items,

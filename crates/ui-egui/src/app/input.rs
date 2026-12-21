@@ -56,7 +56,7 @@ impl DesignApp {
     /// labels (which the Keyboard Shortcuts dialog shows) and the command catalog. The tools are commands on the board, with
     /// the app keymap's chords shown only, so the Tools rail resolves, fires and shows them while the app's keymap dispatches
     /// their keys; while Quick Apply is open, its commands and the document's styles are too, so its palette resolves and
-    /// picks them.
+    /// picks them. The menu rows' commands are always on it, without chords (`menus::with_menu_commands`).
     pub(crate) fn frame_input(&self) -> craft_ui_widgets::runtime::frame::FrameInput {
         use craft_ui_widgets::runtime::commands::CommandInput;
         use craft_ui_widgets::runtime::frame::FrameInput;
@@ -65,7 +65,7 @@ impl DesignApp {
         let quick_apply = menus::quick_apply_catalog(self);
         #[cfg(target_arch = "wasm32")]
         let quick_apply = None;
-        let catalog = quick_apply.or_else(|| crate::toolbar::tool_catalog(&self.ui.language, &self.keymap));
+        let catalog = menus::with_menu_commands(quick_apply.or_else(|| crate::toolbar::tool_catalog(&self.ui.language, &self.keymap)));
         let commands = match catalog {
             Some(catalog) => CommandInput::new().catalog(catalog),
             // The board refused both catalogs: the frame has no app commands, and the UI's own controls still work.
@@ -75,13 +75,19 @@ impl DesignApp {
         FrameInput::new(self.root_env()).host(crate::framework_host::host(&self.ui.language)).commands(commands)
     }
 
-    /// Runs the commands the framework fired that the app dispatches: those of [`APP_DISPATCHED`], by their UI command.
-    /// Every other fired command is dropped, as before: the app's keymap and the tools' own controls run those.
-    fn run_fired(&mut self, fired: Vec<craft_ui_widgets::runtime::commands::Fired>) {
+    /// Runs the commands the framework fired that the app dispatches: a menu row's command chosen in a menu and routed to
+    /// no component, as the menus run it (`menus::run_menu_command`), and those of [`APP_DISPATCHED`], by their UI command. Every other fired command
+    /// is dropped: the app's keymap and the tools' own controls run those.
+    pub(crate) fn run_fired(&mut self, fired: Vec<craft_ui_widgets::runtime::commands::Fired>) {
         use craft_ui_widgets::runtime::commands::{FirePhase, FireSource};
         for f in fired {
-            if f.phase == FirePhase::Press
-                && f.source != FireSource::Key
+            if f.phase != FirePhase::Press {
+                continue;
+            }
+            // A command routed to a component (Copy in a focused text field) is the component's to run.
+            if f.source == FireSource::Menu && f.target.is_none() && menus::is_menu_command(&f.command.id) {
+                menus::run_menu_command(self, &f.command.id, &f.command.params);
+            } else if f.source != FireSource::Key
                 && APP_DISPATCHED.contains(&f.command.id.as_str())
                 && let Some(Err(e)) = crate::menus::run_ui(self, &f.command.id, &f.command.params)
             {
@@ -98,8 +104,8 @@ impl DesignApp {
         // for the coming pass. Without it `install` still takes the window's keys (docs, "Host the runtime from
         // your own eframe `App`"), but the services have no frame to route them in.
         //
-        // The app keeps every native authority: of the framework's fired commands only those of `APP_DISPATCHED` are
-        // run (by `run_fired`), and neither the close path nor window fitting is taken over.
+        // The app keeps every native authority: of the framework's fired commands only menu rows' and those of
+        // `APP_DISPATCHED` are run (by `run_fired`), and neither the close path nor window fitting is taken over.
         // Only a context the runtime is installed on has the services to route the frame in.
         if crate::panel_docking::runtime_on(ctx) {
             use craft_ui_widgets::runtime::frame::{set_input, take_output};

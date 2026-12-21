@@ -79,9 +79,14 @@ pub fn native_key_equivalent(sc: &str) -> bool {
 
 /// The shortcut a menu row shows: its own binding (a panel's), else its command's.
 pub fn shortcut_label(app: &DesignApp, id: &str, params: &Value) -> Option<String> {
+    crate::keys::shortcut_display(&app.keymap, &shortcut_command(app, id, params))
+}
+
+/// The keymap command whose shortcut a menu row shows: the row's own (a panel's) when the keymap can bind it, else its
+/// command's.
+pub(super) fn shortcut_command(app: &DesignApp, id: &str, params: &Value) -> craft_keymap::CommandRef {
     let cmd = crate::keys::command_ref(id, params);
-    let cmd = if app.keymap.bindable(&cmd).is_some() { cmd } else { craft_keymap::CommandRef::new(id) };
-    crate::keys::shortcut_display(&app.keymap, &cmd)
+    if app.keymap.bindable(&cmd).is_some() { cmd } else { craft_keymap::CommandRef::new(id) }
 }
 
 /// The shortcut of a tool, for its button's tooltip.

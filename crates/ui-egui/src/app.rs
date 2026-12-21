@@ -164,6 +164,7 @@ impl DesignApp {
             injected_pending: Default::default(),
             injected_settled: Default::default(),
             injected_settle_hook: false,
+            menu_model: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending_drops: Vec::new(),
             #[cfg(test)]

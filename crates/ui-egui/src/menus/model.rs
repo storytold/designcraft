@@ -1,0 +1,349 @@
+//! The menus as a `craft_menu` model: [`menu_tree`] with translated labels, the shortcuts in effect, the CJK and Edit ›
+//! Menus filtering, Open Recent's files and the workspace labels, built again only when one of those inputs changes.
+
+use std::collections::HashSet;
+use std::hash::{Hash as _, Hasher as _};
+use std::sync::OnceLock;
+
+use craft_keymap::{Chord, CommandRef, PressKind, Trigger};
+use craft_menu::{ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuRole, Node};
+use craft_ui::contract::Tracked;
+
+use super::bar::Pick;
+use super::state::{checked, menu_enabled, shortcut_command};
+use super::tree::{APPEARANCE, OPEN_RECENT, menu_key, menu_tree, recent_items};
+use super::ui_commands::shown;
+use super::{DesignApp, Item, Value};
+
+/// The command of the Show All Menu Items row: the rows Edit › Menus hid show again. The menus run it themselves; it is
+/// no command of the engine or of [`super::UI_COMMANDS`].
+pub const SHOW_ALL_MENU_ITEMS: &str = "app.showAllMenuItems";
+
+/// The app's name in the rows the layout writes (About, Quit).
+const APP_NAME: &str = "DesignCraft";
+
+/// The menu model and the in-window bar laid out from it, with the fingerprint of the inputs they were built from. Each
+/// is replaced only when a rebuild gives different menus, so its revision (the bar's memo key) stays otherwise.
+pub(crate) struct MenuModel {
+    key: u64,
+    source: Tracked<MenuBar>,
+    in_window: Tracked<MenuBar>,
+    /// How many times the model was built.
+    #[cfg(test)]
+    pub(super) builds: usize,
+}
+
+/// A fingerprint of everything the model reads: the interface language, CJK features, the recent files, the current
+/// workspace, Edit › Menus' hidden rows and Show All, and the shortcuts in effect (the keymap's platform and the user's
+/// overrides).
+fn model_key(app: &DesignApp) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    app.ui.language.hash(&mut h);
+    crate::cjk_features(app).hash(&mut h);
+    app.session.prefs.recent_files.hash(&mut h);
+    app.ui.workspace.hash(&mut h);
+    app.ui.hidden_menu_items.hash(&mut h);
+    app.ui.show_full_menus.hash(&mut h);
+    app.keymap.platform().hash(&mut h);
+    app.keymap.overrides().iter().for_each(|entry| entry.hash(&mut h));
+    h.finish()
+}
+
+/// Builds the model again when its inputs changed since the last build.
+fn refresh(app: &mut DesignApp, ctx: &egui::Context) {
+    let key = model_key(app);
+    if app.menu_model.as_ref().is_some_and(|m| m.key == key) {
+        return;
+    }
+    let source = build(app, ctx);
+    let in_window = lay_out(&source, &app.ui.language);
+    match &mut app.menu_model {
+        Some(held) => {
+            held.key = key;
+            if *held.source != source {
+                *held.source = source;
+            }
+            if *held.in_window != in_window {
+                *held.in_window = in_window;
+            }
+            #[cfg(test)]
+            {
+                held.builds += 1;
+            }
+        }
+        None => {
+            app.menu_model = Some(MenuModel {
+                key,
+                source: Tracked::new(source),
+                in_window: Tracked::new(in_window),
+                #[cfg(test)]
+                builds: 1,
+            });
+        }
+    }
+}
+
+/// The menu model for the app's current state, before any platform layout: tagged, translated, filtered.
+pub fn model<'a>(app: &'a mut DesignApp, ctx: &egui::Context) -> &'a Tracked<MenuBar> {
+    refresh(app, ctx);
+    let Some(held) = app.menu_model.as_ref() else { unreachable!("refresh builds the model") };
+    &held.source
+}
+
+/// The model laid out for the in-window bar of this build: [`craft_menu::desktop_layout`] on the desktop,
+/// [`craft_menu::web_layout`] in a browser.
+pub(super) fn in_window_bar<'a>(app: &'a mut DesignApp, ctx: &egui::Context) -> &'a Tracked<MenuBar> {
+    refresh(app, ctx);
+    let Some(held) = app.menu_model.as_ref() else { unreachable!("refresh builds the model") };
+    &held.in_window
+}
+
+/// `source` laid out for the in-window bar, with the layout's own words (About, Preferences…, Exit or Quit) in `lang`.
+fn lay_out(source: &MenuBar, lang: &str) -> MenuBar {
+    let label = |english: &'static str| -> String {
+        // The catalogs translate the app's own About and Quit rows by their full English text.
+        let key = match english {
+            "About {app}" => "About DesignCraft",
+            "Quit {app}" => "Quit DesignCraft",
+            other => other,
+        };
+        crate::i18n::tr(lang, key).to_owned()
+    };
+    let options = LayoutOptions::new(APP_NAME).label(&label);
+    #[cfg(target_arch = "wasm32")]
+    let laid = craft_menu::web_layout(source, &options);
+    #[cfg(not(target_arch = "wasm32"))]
+    let laid = craft_menu::desktop_layout(source, craft_menu::Target::current(), &options);
+    laid.bar
+}
+
+/// The role of a top-level menu, by its English title.
+fn menu_role(title: &str) -> MenuRole {
+    match title {
+        "File" => MenuRole::File,
+        "Edit" => MenuRole::Edit,
+        "View" => MenuRole::View,
+        "Window" => MenuRole::Window,
+        "Help" => MenuRole::Help,
+        _ => MenuRole::Other,
+    }
+}
+
+/// The whole model: one menu per entry of [`menu_tree`], each ending with Show All Menu Items when Edit › Menus hid a row
+/// of it, with the roles the layouts place About, Preferences, Quit and Appearance by.
+fn build(app: &DesignApp, ctx: &egui::Context) -> MenuBar {
+    let lang = &app.ui.language;
+    let menus = menu_tree()
+        .into_iter()
+        .map(|(title, entries)| {
+            let mut hidden = 0;
+            let mut children = nodes(app, ctx, &entries, title, &mut hidden);
+            if hidden > 0 && !app.ui.show_full_menus {
+                children.push(Node::Separator);
+                children.push(show_all_item(lang).into());
+            }
+            Menu::new(crate::i18n::tr(lang, title), children).english(title).role(menu_role(title))
+        })
+        .collect();
+    let mut bar = MenuBar::new(menus);
+    bar.tag_item(&CommandRef::new("help.about"), ItemRole::About);
+    bar.tag_item(&CommandRef::new("app.preferences"), ItemRole::Settings);
+    bar.tag_item(&CommandRef::new("app.quit"), ItemRole::Quit);
+    bar
+}
+
+/// The nodes of `items`, whose menu path (Edit › Menus' key) is `path`: commands that aren't shown in this interface
+/// (CJK-only ones without CJK features) are left out, and so are the rows Edit › Menus hid unless Show All is on, each
+/// counted in `hidden`. Separators stay as they are; the layouts' `tidy` drops one that has nothing after it. Canvas
+/// context menus build their rows with this too.
+pub(super) fn nodes(app: &DesignApp, ctx: &egui::Context, items: &[Item], path: &str, hidden: &mut usize) -> Vec<Node> {
+    let lang = &app.ui.language;
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        match it {
+            Item::Sep => out.push(Node::Separator),
+            Item::Sub(name, children) => {
+                let sub = format!("{path}/{name}");
+                let mut rows = if sub == OPEN_RECENT { recent_nodes(app, ctx) } else { Vec::new() };
+                rows.extend(nodes(app, ctx, children, &sub, hidden));
+                let mut node = Node::submenu(crate::i18n::tr(lang, name), rows).english(name.clone());
+                if name == APPEARANCE {
+                    node = node.role(ItemRole::Appearance);
+                }
+                out.push(node);
+            }
+            Item::Cmd { id, .. } if !shown(app, id) => {}
+            Item::Cmd { label, .. } if !app.ui.show_full_menus && app.ui.hidden_menu_items.contains(&menu_key(path, label)) => *hidden += 1,
+            Item::Cmd { label, id, params, .. } => out.push(command_item(app, label, id, params).into()),
+        }
+    }
+    out
+}
+
+/// A command's item: its label in the interface language (a workspace as "[Essentials]", Reset with the current
+/// workspace's name) with the English one, its shortcut in effect, and a check or radio mark for a toggle.
+fn command_item(app: &DesignApp, label: &str, id: &str, params: &Value) -> craft_menu::Item {
+    let lang = &app.ui.language;
+    let (shown, english) = match id {
+        "window.workspace" => (format!("[{}]", crate::i18n::workspace_name(lang, label)), format!("[{label}]")),
+        "window.resetWorkspace" => (
+            format!("{} {}", crate::i18n::tr(lang, "Reset"), crate::i18n::workspace_name(lang, &app.ui.workspace)),
+            format!("Reset {}", app.ui.workspace),
+        ),
+        _ => (crate::i18n::tr(lang, label).to_owned(), label.to_owned()),
+    };
+    let mut item = craft_menu::Item::new(command_ref(id, params), shown).english(english);
+    if let Some(chord) = shortcut_chord(app, id, params) {
+        item = item.shortcut(chord);
+    }
+    if let Some(on) = checked(app, id, params) {
+        // The Appearance rows are one choice, shown as radio rows as in the suite's other apps.
+        item = if matches!(id, "window.theme" | "window.appearanceMode") { item.radio(on) } else { item.check(on) };
+    }
+    item
+}
+
+/// The command a row runs: `id` with `params`, none when they are null.
+fn command_ref(id: &str, params: &Value) -> CommandRef {
+    if params.is_null() { CommandRef::new(id) } else { CommandRef::with_params(id, params.clone()) }
+}
+
+/// The chord the row of `id` shows: the binding [`super::shortcut_label`] writes, when it is a single press of a key
+/// chord. A double press, a hold or a click has no chord, so its row shows no shortcut.
+fn shortcut_chord(app: &DesignApp, id: &str, params: &Value) -> Option<Chord> {
+    match crate::keys::shown_binding(&app.keymap, &shortcut_command(app, id, params))?.trigger {
+        Trigger::Keys { chord, press: PressKind::Single } => Some(chord),
+        _ => None,
+    }
+}
+
+/// File › Open Recent's files (`app.openRecent {index}`): the file name, the full path as the tooltip, then a separator.
+fn recent_nodes(app: &DesignApp, ctx: &egui::Context) -> Vec<Node> {
+    recent_items(app)
+        .into_iter()
+        .map(|it| match it {
+            Item::Cmd { label, id, params, .. } => {
+                let path = params["index"].as_u64().and_then(|i| app.session.prefs.recent_files.get(i as usize)).cloned().unwrap_or_default();
+                let missing = !crate::chrome::recent_file_stat(ctx, &path).exists;
+                missing_recent(craft_menu::Item::new(command_ref(&id, &params), label).tooltip(path), missing).into()
+            }
+            Item::Sep | Item::Sub(..) => Node::Separator,
+        })
+        .collect()
+}
+
+/// A recent file's item, marked when the file is gone. `craft_menu::Item` has no detail line at the pinned craft-libs
+/// revision, so the item is returned as it is; choosing it still says the file is missing.
+fn missing_recent(item: craft_menu::Item, _missing: bool) -> craft_menu::Item {
+    item
+}
+
+/// The Show All Menu Items row that ends a menu (or a canvas context menu) with rows Edit › Menus hid.
+pub(super) fn show_all_item(lang: &str) -> craft_menu::Item {
+    craft_menu::Item::new(CommandRef::new(SHOW_ALL_MENU_ITEMS), crate::i18n::tr(lang, "Show All Menu Items"))
+        .english("Show All Menu Items")
+        .role(ItemRole::ShowAllMenuItems)
+}
+
+/// The state DesignCraft gives a menu row's command: greyed when it can't run, checked for a toggle that is on. A recent
+/// file and Show All Menu Items can always be chosen.
+pub fn item_state(app: &DesignApp, command: &CommandRef) -> ItemState {
+    match command.id.as_str() {
+        SHOW_ALL_MENU_ITEMS | "app.openRecent" => ItemState::default(),
+        id => ItemState::default().enabled(menu_enabled(app, id)).checked(checked(app, id, &command.params)),
+    }
+}
+
+/// Every command a menu row can run (the menu bar's, the canvas context menus', a recent file and Show All Menu Items),
+/// each once, with the English label of its first row.
+fn menu_commands() -> &'static [(String, String)] {
+    static COMMANDS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    COMMANDS.get_or_init(|| {
+        fn walk(items: &[Item], seen: &mut HashSet<String>, out: &mut Vec<(String, String)>) {
+            for it in items {
+                match it {
+                    Item::Sub(_, children) => walk(children, seen, out),
+                    Item::Cmd { label, id, .. } if seen.insert(id.clone()) => out.push((id.clone(), label.clone())),
+                    Item::Cmd { .. } | Item::Sep => {}
+                }
+            }
+        }
+        use super::context::{CONTEXT_CANVAS, CONTEXT_FITTING, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse};
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for (_, entries) in menu_tree() {
+            walk(&entries, &mut seen, &mut out);
+        }
+        for table in [CONTEXT_OBJECT, CONTEXT_FITTING, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
+            for (_, items) in context_parse(table) {
+                walk(&items, &mut seen, &mut out);
+            }
+        }
+        for (id, label) in [("app.openRecent", "Open Recent"), (SHOW_ALL_MENU_ITEMS, "Show All Menu Items")] {
+            if seen.insert(id.to_owned()) {
+                out.push((id.to_owned(), label.to_owned()));
+            }
+        }
+        out
+    })
+}
+
+/// Whether a menu row runs `id`: a fired row of it goes to [`run_menu_command`].
+pub fn is_menu_command(id: &str) -> bool {
+    static IDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    IDS.get_or_init(|| menu_commands().iter().map(|(id, _)| id.as_str()).collect()).contains(id)
+}
+
+/// Runs a menu row's command as the menus always have: through [`super::activate`], and Show All Menu Items by showing
+/// every row.
+pub fn run_menu_command(app: &mut DesignApp, id: &str, params: &Value) {
+    let pick = if id == SHOW_ALL_MENU_ITEMS { Pick::ShowAll } else { Pick::Run(id.to_owned(), params.clone()) };
+    pick.apply(app);
+}
+
+/// `base` (the frame's Quick Apply or tools catalog) with every menu command added that neither it nor the framework's
+/// editing set (`EditCommands`) defines, so the board knows every menu row's command: it resolves them without a warning,
+/// and fires them only from their rows. Each says the app runs
+/// its keys itself (`Dispatch::App`) and has no default chord, so DesignCraft's keymap stays the one dispatcher of every
+/// key. One catalog per base catalog generation; a new generation for each one built.
+pub(crate) fn with_menu_commands(base: Option<craft_ui::runtime::commands::AppCatalog>) -> Option<craft_ui::runtime::commands::AppCatalog> {
+    use craft_keymap::{CommandDef, Dispatch, Scope};
+    use craft_ui::runtime::commands::{AppCatalog, CommandSet as _, EditCommands};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, PoisonError};
+    /// The catalogs built, by the generation of the base they were built on; the newest last.
+    static HELD: Mutex<Vec<(Option<u64>, AppCatalog)>> = Mutex::new(Vec::new());
+    /// Generations apart from `tool_catalog`'s (from 1) and `quick_apply_catalog`'s (from 1 << 32).
+    static GENERATION: AtomicU64 = AtomicU64::new(1 << 48);
+    /// Catalogs kept: Quick Apply opening and closing switches between two bases.
+    const KEPT: usize = 4;
+    let base_generation = base.as_ref().map(AppCatalog::generation);
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, catalog)) = held.iter().find(|(generation, _)| *generation == base_generation) {
+        return Some(catalog.clone());
+    }
+    let mut defs: Vec<CommandDef> = base.as_ref().map(|base| base.defs().to_vec()).unwrap_or_default();
+    let taken: HashSet<String> = defs.iter().map(|def| def.command.key_text().into_owned()).collect();
+    for (id, label) in menu_commands() {
+        // The framework's own editing set defines Undo, Redo, Cut, Copy and Paste; the board knows those already.
+        if !taken.contains(id) && EditCommands::from_ref(&CommandRef::new(id.as_str())).is_none() {
+            defs.push(CommandDef::new(CommandRef::new(id.as_str()), label.as_str(), Scope::app()).with_dispatch(Dispatch::App));
+        }
+    }
+    let catalog = match AppCatalog::new(defs, GENERATION.fetch_add(1, Ordering::Relaxed)) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            log::warn!("the menu commands are not on the framework's board: {error}");
+            return base;
+        }
+    };
+    if held.len() == KEPT {
+        held.remove(0);
+    }
+    held.push((base_generation, catalog.clone()));
+    Some(catalog)
+}
+
+#[cfg(test)]
+#[path = "model_tests.rs"]
+mod tests;
