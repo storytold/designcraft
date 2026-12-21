@@ -290,8 +290,8 @@ impl Targets<'_> {
                 vec![action("URI", [("URI", Object::String(PdfString::literal(url.as_bytes())))])]
             }
             A::GoToUrl { .. } => Vec::new(),
-            A::GoToDestination { anchor, document, zoom, .. } if document.is_empty() => {
-                page(self.cache.xref_index(self.doc).page_index(*anchor), zoom)
+            A::GoToDestination { anchor, document, anchor_name, zoom } if document.is_empty() => {
+                page(self.doc.destination_anchor(*anchor, anchor_name).and_then(|a| self.cache.xref_index(self.doc).page_index(a.id)), zoom)
             }
             // A network share or URL could make the reader's viewer contact an attacker, as for Open File.
             A::GoToDestination { document, anchor_name, .. } if designcraft_doc::is_safe_file_path(document) => {

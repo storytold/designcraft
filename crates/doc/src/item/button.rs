@@ -1,7 +1,7 @@
 //! Buttons and Forms: the events of a button or form field, each with an ordered list of actions,
 //! and which of them each export format can carry.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::{Deserialize, Item, ItemId, Serialize};
 use crate::{Document, StoryId};
@@ -441,8 +441,9 @@ pub enum IssueReason {
     Unsupported,
     /// Its target is gone: a page past the last, a Show/Hide object (or no longer a button or form
     /// field), a state object (or no longer multi-state, or the state index past its count), a
-    /// text anchor, or another document named by a path that is not a relative or local one
-    /// ([`crate::is_safe_file_path`]).
+    /// text anchor (or one that no longer has the name the action was made with, see
+    /// [`Document::destination_anchor`]), or another document named by a path that is not a
+    /// relative or local one ([`crate::is_safe_file_path`]).
     Broken,
 }
 
@@ -487,12 +488,10 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
         })
         .collect();
     buttons.sort_by_key(|(page, _)| *page);
-    // Anchors resolve to a page only in top-level stories.
-    let anchors: HashSet<u64> = doc.stories.values().flat_map(|st| st.anchors.iter().map(|a| a.id)).collect();
     let broken = |a: &ButtonAction| match a {
         ButtonAction::GoToDestination { anchor, document, anchor_name, .. } => {
             if document.is_empty() {
-                !anchors.contains(anchor)
+                doc.destination_anchor(*anchor, anchor_name).is_none()
             } else {
                 // A path the export won't write (a network share or URL) is left out of it.
                 anchor_name.is_empty() || !crate::is_safe_file_path(document)
@@ -534,6 +533,13 @@ impl Item {
 }
 
 impl Document {
+    /// The text anchor a Go To Destination in this document goes to: anchor `id`, while it still
+    /// has the name `name` the action was made with. A deleted anchor's id goes to the next anchor
+    /// made in its story, so the id alone could name that other anchor.
+    pub fn destination_anchor(&self, id: u64, name: &str) -> Option<&crate::TextAnchor> {
+        self.anchor(id).filter(|a| a.name == name)
+    }
+
     /// The page item `id` sits on: its own, or for an item anchored in text, the page of its
     /// story's first frame. None on parent pages and the pasteboard.
     pub fn page_of_placed_item(&self, id: ItemId) -> Option<usize> {

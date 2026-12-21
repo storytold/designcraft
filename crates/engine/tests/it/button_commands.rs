@@ -168,6 +168,39 @@ fn a_stored_destination_on_a_network_share_is_broken_and_never_read() {
     assert!(s.execute("anchor.list", &json!({"path": share})).is_err(), "the share's anchors are not read");
 }
 
+/// A deleted anchor's id can go to the next anchor made in its story; the destination named the
+/// deleted one, so it stays broken instead of jumping to the newcomer.
+#[test]
+fn a_destination_stays_broken_after_a_new_anchor_takes_the_deleted_ones_place() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2})).unwrap();
+    let tf = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "Intro and more"})).unwrap();
+    let select = |s: &mut Session, from: usize, to: usize| {
+        s.execute("text.select", &json!({"story": tf["story"].clone(), "anchor": from, "focus": to})).unwrap();
+    };
+    select(&mut s, 0, 0);
+    let intro = s.execute("anchor.create", &json!({"name": "Intro"})).unwrap()["id"].clone();
+    let b = frame(&mut s, 450.0);
+    s.execute("button.addAction", &json!({"ids": [b], "action": "destination", "anchor": intro})).unwrap();
+    let broken = |s: &mut Session| -> bool {
+        let r = s.execute("button.issues", &json!({})).unwrap();
+        r.as_array().unwrap().iter().any(|i| i["id"] == b && i["reason"] == "broken" && i["action"] == "goToDestination")
+    };
+    assert!(!broken(&mut s), "the anchor is there");
+
+    // Delete the anchor's mark, then make another anchor in the same story.
+    select(&mut s, 0, designcraft_doc::ANCHOR_MARK.len_utf8());
+    s.execute("text.delete", &json!({})).unwrap();
+    assert!(broken(&mut s), "the anchor is gone");
+    select(&mut s, 5, 5);
+    let unrelated = s.execute("anchor.create", &json!({"name": "Unrelated"})).unwrap()["id"].clone();
+    assert_eq!(unrelated, intro, "the new anchor takes the deleted one's id (what this test is about)");
+
+    assert!(broken(&mut s), "the action named Intro, so it stays broken");
+    let press = s.execute("button.press", &json!({"id": b})).unwrap().to_string();
+    assert!(press.contains("skipped") && !press.contains("goToPage"), "the preview doesn't jump to the new anchor: {press}");
+}
+
 #[test]
 fn hostile_action_params_are_errors_that_leave_the_document_alone() {
     let mut s = Session::new();

@@ -426,8 +426,12 @@ fn action_caption(app: &DesignApp, v: &ActionsView, a: &ButtonAction) -> String 
         B::GoToPage { page, .. } => format!("{label} {}", page + 1),
         B::GoToUrl { url } if !url.is_empty() => format!("{label} {url}"),
         B::GoToDestination { anchor, document, anchor_name, .. } => {
-            let name =
-                if document.is_empty() { v.anchors.iter().find(|(id, _)| id == anchor).map(|(_, n)| n.clone()) } else { Some(anchor_name.clone()) };
+            // A this-document anchor must keep its id and name, as `Document::destination_anchor` resolves it.
+            let name = if document.is_empty() {
+                v.anchors.iter().find(|(id, n)| id == anchor && n == anchor_name).map(|(_, n)| n.clone())
+            } else {
+                Some(anchor_name.clone())
+            };
             match name.filter(|n| !n.is_empty()) {
                 Some(name) => format!("{label} {name}"),
                 None => label,
@@ -860,7 +864,7 @@ fn draw_action_settings(
                     .show(ui);
             } else {
                 let names: Vec<String> = anchors.iter().map(|(_, n)| n.clone()).collect();
-                let current = anchors.iter().position(|(id, n)| if this { id == anchor } else { n == anchor_name }).unwrap_or(usize::MAX);
+                let current = anchors.iter().position(|(id, n)| n == anchor_name && (!this || id == anchor)).unwrap_or(usize::MAX);
                 let missing = (current == usize::MAX).then(|| tr(app, "(missing target)"));
                 if let Some(pick) = select_at(ui, s.id("anchor"), &tr(app, "Anchor"), current, &names, missing)
                     && let Some((id, name)) = anchors.get(pick)

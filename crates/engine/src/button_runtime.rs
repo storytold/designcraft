@@ -137,9 +137,9 @@ impl ButtonRuntime {
                 ButtonAction::GoToNextPage { zoom, .. } => self.go(page_in(own_page.checked_add(1)), *zoom).ok_or(SkipReason::NoPage),
                 ButtonAction::GoToPreviousPage { zoom, .. } => self.go(page_in(own_page.checked_sub(1)), *zoom).ok_or(SkipReason::NoPage),
                 ButtonAction::GoToUrl { url, .. } => Ok(Some(Effect::OpenUrl { url: url.clone() })),
-                ButtonAction::GoToDestination { anchor, zoom, .. } => {
+                ButtonAction::GoToDestination { anchor, anchor_name, zoom, .. } => {
                     // Other documents are unsupported here (above), so the anchor is this document's.
-                    match cache.xref_index(doc).page_index(*anchor) {
+                    match doc.destination_anchor(*anchor, anchor_name).and_then(|a| cache.xref_index(doc).page_index(a.id)) {
                         Some(p) => self.go(page_in(Some(p)), *zoom).ok_or(SkipReason::NoPage),
                         None => Err(SkipReason::Broken),
                     }
