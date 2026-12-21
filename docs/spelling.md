@@ -1,0 +1,56 @@
+# Spelling
+
+DesignCraft checks spelling with the suite's shared proofing engine,
+[`craft-proof`](https://github.com/storytold/craft-libs/tree/main/crates/proof).
+
+## What is checked
+
+Each run of text is checked in its own language, with that language's dictionary, plus the
+document's user dictionary. **[No Language]** text is not checked. A language with no dictionary
+available is not checked either: its words get no marks, which doesn't mean they are correct.
+
+- **Edit > Spelling > Dynamic Spelling** underlines misspelled words as you type. A story is checked
+  again only when its text or styles change, or after Add to Dictionary or Ignore All.
+- **Right-clicking a misspelled word** while typing (with the caret in it, or with exactly that word
+  selected) opens the menu with up to six suggestions, then **Ignore All** and **Add to Dictionary**.
+  A word with nothing close in the dictionary shows **No Suggestions**. In text whose language has
+  no dictionary, the menu says that spelling there is not checked. This works whether Dynamic
+  Spelling is on or off.
+- **Add to Dictionary** adds the word to the document's user dictionary, which is saved with the
+  document. **Ignore All** ignores the word everywhere until the app closes; it isn't saved.
+
+## Dictionaries
+
+| Language | Source |
+|---|---|
+| English | A Hunspell pair for that English in the `dictionaries` folder (below), else the Language data when a build embeds it (`CRAFT_I18N_DIR`), else an installed system Hunspell dictionary, else the Moby word list built into `craft-proof` |
+| French and others | A Hunspell dictionary (`.aff` and `.dic`), found as below |
+
+Hunspell dictionaries are looked for in this order:
+
+1. The `dictionaries` folder in DesignCraft's settings folder. DesignCraft doesn't create it; add
+   the folder and put the `.aff` and `.dic` files in it (for example `fr_FR.aff` and `fr_FR.dic`).
+   It isn't read when `DESIGNCRAFT_NO_PREFS` is set. A Nightly build uses its own settings folder.
+2. The other places `craft-proof` documents, including the system's Hunspell and LibreOffice
+   dictionaries.
+
+Dictionaries are found when DesignCraft starts: a dictionary added while it runs is read after a
+restart. The web build has no dictionaries folder and reads no system dictionaries: only English is checked
+there. Hyphenation doesn't use these dictionaries; it keeps its own patterns.
+
+## Limits
+
+- Text in tables, footnotes and endnotes is not checked.
+- Generated text (a table of contents, an index, the endnote list) is left out, since a correction
+  there would be lost when it is rebuilt.
+
+## For automation
+
+| Command | Does |
+|---|---|
+| `spelling.check {story?, suggestions?}` | Lists misspelled words with suggestions, their proofing language (`language`: `en`, `fr`) and the run's BCP-47 `tag`, the same `tag` the other two queries give |
+| `spelling.at {story, at}` | The language of the word at a byte offset (else of the character there), whether it is checked, and the misspelling there, if any |
+| `spelling.status {}` | The languages the document's text uses and whether each is checked |
+| `spelling.change {story, start, end, to, word?}` | Replaces a word; a selection on it follows the new text. With `word`, refused when the text there differs |
+| `spelling.addWord {word}` | Adds to the document's user dictionary |
+| `spelling.ignoreWord {word}` | Ignore All, for this app session |

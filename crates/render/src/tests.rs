@@ -31,6 +31,36 @@ fn eps_source_decodes_like_its_preview() {
 }
 
 #[test]
+fn decoded_images_are_premultiplied_for_every_alpha() {
+    // Column x holds colour value x, row y holds alpha y.
+    let img = image::RgbaImage::from_fn(256, 256, |x, y| image::Rgba([x as u8, 255 - x as u8, (x / 2) as u8, y as u8]));
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img.clone()).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let pm = decode_pixmap(&png).unwrap();
+    assert_eq!((pm.width(), pm.height()), (256, 256));
+    for (p, q) in img.pixels().zip(pm.data()) {
+        let m = |c: u8| ((c as u16 * p[3] as u16 + 127) / 255) as u8;
+        assert_eq!([q.r, q.g, q.b, q.a], [m(p[0]), m(p[1]), m(p[2]), p[3]], "{p:?}");
+    }
+}
+
+#[test]
+fn premultiplied_pixels_reuse_the_decoded_buffer() {
+    use vello_cpu::color::PremulRgba8;
+    let expected =
+        [PremulRgba8 { r: 10, g: 20, b: 30, a: 255 }, PremulRgba8 { r: 100, g: 50, b: 25, a: 128 }, PremulRgba8 { r: 0, g: 0, b: 0, a: 0 }];
+    let px = vec![10, 20, 30, 255, 200, 100, 50, 128, 1, 2, 3, 0];
+    let ptr = px.as_ptr() as usize;
+    let out = decode::premultiply(px);
+    assert_eq!(out.as_ptr() as usize, ptr);
+    assert_eq!(out, expected);
+    // A capacity that is not a whole number of pixels is copied.
+    let mut px = Vec::with_capacity(13);
+    px.extend([10, 20, 30, 255, 200, 100, 50, 128, 1, 2, 3, 0]);
+    assert_eq!(decode::premultiply(px), expected);
+}
+
+#[test]
 fn footnote_vector_objects_are_painted() {
     use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, Shape, SpreadRef};
     let mut d = Document::new(&NewDocument::default());
@@ -79,6 +109,105 @@ fn to_png_survives_a_mismatched_buffer() {
     let png = short.to_png();
     assert_eq!(image::load_from_memory(&png).map(|i| (i.width(), i.height())).ok(), Some((4, 4)));
     assert!(Rendered { width: 0, height: 0, pixels: vec![] }.to_png().len() < 1024);
+}
+
+/// Page PNG export must not leave a 1px fringe: `(width×scale).round()` can disagree with
+/// `scale` so the page edge lands between pixels and AA blends into transparent void (a grey line).
+#[test]
+fn page_png_export_has_no_edge_fringe_on_fractional_page_sizes() {
+    let mm = 72.0 / 25.4;
+    // A4 in mm → non-integer points; at scale 2 the rounded pixel size ≠ width*scale.
+    let mut d = Document::new(&NewDocument { width: 210.0 * mm, height: 297.0 * mm, facing_pages: false, ..Default::default() });
+    let page = d.spreads[0].pages[0].bounds();
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let mut box_ = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(page));
+    box_.fill = Fill::swatch("C=0 M=100 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(0), box_, None).unwrap();
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 2.0, false, &RenderOptions::default()).unwrap();
+    let ink = |p: [u8; 4]| p[0] > 180 && p[1] < 80 && p[2] > 100;
+    let center = img.pixel(img.width / 2, img.height / 2);
+    let matches_center = |p: [u8; 4]| p[3] == 255 && p[..3].iter().zip(center[..3].iter()).all(|(a, b)| a.abs_diff(*b) <= 4);
+    // Interior and every border pixel must be solid ink — not a light AA fringe against void.
+    for (x, y) in [
+        (0, 0),
+        (img.width - 1, 0),
+        (0, img.height - 1),
+        (img.width - 1, img.height - 1),
+        (img.width / 2, 0),
+        (img.width / 2, img.height - 1),
+        (0, img.height / 2),
+        (img.width - 1, img.height / 2),
+        (img.width / 2, img.height / 2),
+    ] {
+        let p = img.pixel(x, y);
+        assert!(ink(p) && matches_center(p), "fringe at ({x},{y}): {p:?} size={}×{}", img.width, img.height);
+    }
+}
+
+#[test]
+fn to_png_parity_color_alpha_no_icc_no_phys_and_zero_guard() {
+    let rendered = Rendered {
+        width: 2,
+        height: 2,
+        pixels: vec![
+            128, 64, 0, 128, // premultiplied half-alpha -> straight [255, 128, 0, 128]
+            10, 20, 30, 255, // opaque
+            0, 0, 0, 0, // transparent
+            255, 0, 0, 255, // opaque red
+        ],
+    };
+    let png = rendered.to_png();
+    let decoded = craft_image_codecs::decode(&png).expect("valid PNG");
+    assert_eq!(decoded.dimensions(), (2, 2));
+    assert_eq!(decoded.layout(), craft_image_codecs::ChannelLayout::Rgba);
+    assert_eq!(decoded.sample_type(), craft_image_codecs::SampleType::U8);
+    assert_eq!(decoded.icc, None);
+    assert_eq!(decoded.meta.dpi, None);
+    assert_eq!(designcraft_images::raster_resolution(&png), None);
+    assert_eq!(decoded.data(), &[255, 128, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0, 255, 0, 0, 255]);
+
+    assert!(Rendered { width: 0, height: 0, pixels: vec![] }.to_png().is_empty());
+    assert!(Rendered { width: 0, height: 4, pixels: vec![] }.to_png().is_empty());
+    assert!(Rendered { width: 4, height: 0, pixels: vec![] }.to_png().is_empty());
+}
+
+#[test]
+fn to_jpeg_parity_white_backdrop_quality_no_icc_no_density_and_guards() {
+    let rendered = Rendered {
+        width: 2,
+        height: 2,
+        pixels: vec![
+            128, 0, 0, 128, // premultiplied half-alpha red over white -> ~[255, 127, 127]
+            0, 0, 0, 0, // transparent -> white [255, 255, 255]
+            10, 20, 30, 255, // opaque dark
+            0, 255, 0, 255, // opaque green
+        ],
+    };
+    let jpeg = rendered.to_jpeg(95);
+    let decoded = craft_image_codecs::decode(&jpeg).expect("valid JPEG");
+    assert_eq!(decoded.dimensions(), (2, 2));
+    assert_eq!(decoded.layout(), craft_image_codecs::ChannelLayout::Rgb);
+    assert_eq!(decoded.sample_type(), craft_image_codecs::SampleType::U8);
+    assert_eq!(decoded.icc, None);
+    assert_eq!(decoded.meta.dpi, None);
+    assert_eq!(designcraft_images::raster_resolution(&jpeg), None);
+
+    // Quality clamping (0 -> 1, 200 -> 100) produces valid JPEGs and respects quality ordering.
+    let low = rendered.to_jpeg(0);
+    let high = rendered.to_jpeg(200);
+    assert_eq!(craft_image_codecs::decode(&low).expect("clamped low").dimensions(), (2, 2));
+    assert_eq!(craft_image_codecs::decode(&high).expect("clamped high").dimensions(), (2, 2));
+
+    // Mismatched short buffer survives like to_png, and zero dimensions return empty.
+    let short = Rendered { width: 4, height: 4, pixels: vec![255; 10] }.to_jpeg(90);
+    assert_eq!(craft_image_codecs::decode(&short).expect("short buffer").dimensions(), (4, 4));
+    assert!(Rendered { width: 0, height: 0, pixels: vec![] }.to_jpeg(90).is_empty());
+    assert!(Rendered { width: 0, height: 4, pixels: vec![] }.to_jpeg(90).is_empty());
+    assert!(Rendered { width: 4, height: 0, pixels: vec![] }.to_jpeg(90).is_empty());
 }
 
 #[test]
@@ -376,7 +505,7 @@ fn display_performance_fast_draws_grey_boxes() {
             id: aid,
             name: "red.png".into(),
             mime: "image/png".into(),
-            data: Arc::new(png),
+            data: designcraft_doc::AssetData::embedded(png),
             pixels: Some((4, 4)),
             ..Default::default()
         }),
@@ -422,7 +551,7 @@ fn clipping_path_hides_the_image_outside_it() {
             name: "red.png".into(),
             mime: "image/png".into(),
             link: None,
-            data: Arc::new(png),
+            data: designcraft_doc::AssetData::embedded(png),
             pixels: Some((4, 4)),
             ..Default::default()
         }),
@@ -518,20 +647,69 @@ fn table_edges_paint_gap_colour_between_dashes_and_stripes() {
 }
 
 #[test]
+fn cell_diagonal_lines_draw_in_front_of_or_behind_the_cell_text() {
+    let render = |lines, in_front| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 400.0), lid, "", ParaFormat::default()).unwrap();
+        let mut t = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+        t.rows[0].height = 60.0;
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        let cell = t.cell_mut(0, 0).unwrap();
+        cell.text.insert(0, "WWWWWWWWWWWWWWWWWWWW");
+        cell.text.format_chars(0..20, |f| f.over.size = Some(30.0));
+        let stroke = designcraft_doc::CellStroke { weight: 6.0, color: "C=100 M=0 Y=0 K=0".into(), ..Default::default() };
+        cell.diagonal = designcraft_doc::CellDiagonal { lines, stroke, in_front };
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        let cache = Cache::new();
+        let rect = cache.get(&d, sid, None).frames[0].tables[0].cell(0, 0).unwrap().rect;
+        let mut r = Renderer::new();
+        r.threads = 0;
+        let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+        let cyan = |p: [u8; 4]| p[0] < 80 && p[2] > 150;
+        let inside = |x: f64, y: f64| x > rect.x0 + 4.0 && x < rect.x1 - 4.0 && y > rect.y0 + 4.0 && y < rect.y1 - 4.0;
+        let count = |a: (f64, f64), b: (f64, f64)| {
+            (0..=200)
+                .map(|i| (a.0 + (b.0 - a.0) * i as f64 / 200.0, a.1 + (b.1 - a.1) * i as f64 / 200.0))
+                .filter(|&(x, y)| inside(x, y) && cyan(img.pixel(x as u32, y as u32)))
+                .count()
+        };
+        let down = count((rect.x0, rect.y0), (rect.x1, rect.y1));
+        let up = count((rect.x1, rect.y0), (rect.x0, rect.y1));
+        // Just past the corner, outside the cell.
+        let outside = img.pixel((rect.x1 + 2.0) as u32, (rect.y1 + 2.0) as u32);
+        (down, up, cyan(outside))
+    };
+    use designcraft_doc::DiagonalLines;
+    assert_eq!(render(DiagonalLines::None, true), (0, 0, false));
+    let (down, up, outside) = render(DiagonalLines::Crossed, true);
+    assert!(down > 150 && up > 150 && !outside, "crossed: {down} {up} {outside}");
+    let (down, up, _) = render(DiagonalLines::TopLeft, true);
+    // The other diagonal meets this one only where they cross, near the middle.
+    assert!(down > 150 && up < 40, "top left to bottom right: {down} {up}");
+    let (down, up, _) = render(DiagonalLines::TopRight, true);
+    assert!(down < 40 && up > 150, "top right to bottom left: {down} {up}");
+    // The text covers part of the line drawn behind it.
+    let (behind, _, _) = render(DiagonalLines::TopLeft, false);
+    let (front, _, _) = render(DiagonalLines::TopLeft, true);
+    assert!(behind + 10 < front, "content in front: {behind} vs {front}");
+}
+
+#[test]
 fn degenerate_dash_patterns_draw_solid_and_fill_types_close_table_corners() {
     let fine = designcraft_doc::StrokeType::Dashed { pattern: vec![1e-6, 1e-6] };
     // Expanding these would take ~10^8 dashes per edge.
-    assert!(text::cell_stroke(&fine, 4.0, 200.0).dash_pattern.is_empty());
-    assert!(text::cell_stroke(&designcraft_doc::StrokeType::Dotted, 1e-6, 200.0).dash_pattern.is_empty());
-    assert!(!text::cell_stroke(&designcraft_doc::StrokeType::Dashed { pattern: vec![3.0, 2.0] }, 1.0, 200.0).dash_pattern.is_empty());
+    assert!(crate::EdgeLine::of(&fine, 4.0, 200.0).stroke(4.0).dash_pattern.is_empty());
+    assert!(crate::EdgeLine::of(&designcraft_doc::StrokeType::Dotted, 1e-6, 200.0).stroke(1e-6).dash_pattern.is_empty());
+    assert!(!crate::EdgeLine::of(&designcraft_doc::StrokeType::Dashed { pattern: vec![3.0, 2.0] }, 1.0, 200.0).stroke(1.0).dash_pattern.is_empty());
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 400.0), lid, "", ParaFormat::default()).unwrap();
     d.item_mut(fid).unwrap().stroke = designcraft_doc::Stroke { weight: 2.0, kind: fine.clone(), ..Default::default() };
     let mut t = designcraft_doc::Table::new(1, 2, 2, 0, 0, 200.0);
-    for r in 0..2 {
-        t.rows[r].height = 60.0;
-        t.rows[r].mode = designcraft_doc::RowHeightMode::Exactly;
+    for row in &mut t.rows {
+        row.height = 60.0;
+        row.mode = designcraft_doc::RowHeightMode::Exactly;
     }
     let stroke = |kind| designcraft_doc::CellStroke { weight: 8.0, kind, gap_color: "C=100 M=0 Y=0 K=0".into(), ..Default::default() };
     for cell in &mut t.cells {
@@ -767,9 +945,382 @@ fn dotted_strokes_draw_every_dot() {
         }
     }
     // Table and paragraph rules: one round dot per period.
-    let stroke = text::cell_stroke(&designcraft_doc::StrokeType::Dotted, 4.0, 96.0);
+    let stroke = crate::EdgeLine::of(&designcraft_doc::StrokeType::Dotted, 4.0, 96.0).stroke(4.0);
     let edge = kurbo::Line::new((0.0, 0.0), (96.0, 0.0));
     let outline = kurbo::stroke(kurbo::Shape::path_elements(&edge, 0.01), &stroke, &kurbo::StrokeOpts::default(), 0.01);
     let dots = outline.elements().iter().filter(|e| matches!(e, kurbo::PathEl::MoveTo(_))).count();
     assert_eq!(dots, 13);
+}
+
+/// An IDML `StrokeStyle/$ID/Dashed` names no dash array, and `type: "dashed"` on a cell
+/// stroke sets none either, so the stroke drew **solid** — a dashed rule came back solid from
+/// an IDML round trip (#1467). With no pattern of its own it draws three weights on, two off,
+/// which is what a dashed paragraph border and a cell stroke already resolved to.
+#[test]
+fn a_dashed_stroke_without_a_pattern_draws_dashed() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut line = |y: f64, kind: designcraft_doc::StrokeType| {
+        let id = designcraft_doc::ItemId(d.alloc());
+        let path = designcraft_geom::shapes::line(designcraft_geom::Point::new(100.0, y), designcraft_geom::Point::new(400.0, y));
+        let mut it = Item::new(id, lid, designcraft_doc::Shape::GraphicLine, path);
+        it.stroke = designcraft_doc::Stroke { swatch: designcraft_color::swatch::BLACK.into(), weight: 2.0, kind, ..Default::default() };
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    };
+    // Weight 2, so the dashes are 6 pt on and 4 pt off from x = 100.
+    line(200.0, designcraft_doc::StrokeType::Dashed { pattern: vec![] });
+    line(300.0, designcraft_doc::StrokeType::Dashed { pattern: vec![6.0, 4.0] });
+    line(400.0, designcraft_doc::StrokeType::Solid);
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    let ink = |x: u32, y: u32| img.pixel(x, y)[0] < 64;
+    let paper = |x: u32, y: u32| img.pixel(x, y)[0] > 192;
+    for y in [200, 300] {
+        assert!(ink(102, y), "{y}: the first dash");
+        assert!(paper(108, y), "{y}: the first gap");
+        assert!(ink(112, y), "{y}: the second dash");
+        assert!(paper(118, y), "{y}: the second gap");
+    }
+    // The solid line has no gaps, which is how the dashed ones looked before.
+    assert!(ink(102, 400) && ink(108, 400) && ink(112, 400) && ink(118, 400));
+}
+
+/// The size the image cache budgets for a decode is the size the decode has: a PDF page by the
+/// pixels it is rasterized at, not by its size in points.
+#[test]
+fn decode_size_estimates_match_the_decodes() {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(30, 20, image::Rgba([1, 2, 3, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let pdf = one_page_pdf("0 0 1 rg 0 0 100 100 re f");
+    for bytes in [&png, &pdf] {
+        let pm = decode_pixmap_page(bytes, 0).unwrap();
+        assert_eq!(decode::decoded_bytes(bytes, 0), pm.width() as usize * pm.height() as usize * 16 / 3);
+    }
+    assert_eq!(decode::decoded_bytes(b"not an image", 0), 0);
+    // An EPS drawn from its PostScript is budgeted at no less than it takes.
+    let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 50\n%%EndComments\n0 0 1 setrgbcolor 0 0 100 50 rectfill\n%%EOF\n";
+    let pm = decode_pixmap_page(eps, 0).unwrap();
+    let drawn = pm.width() as usize * pm.height() as usize * 16 / 3;
+    assert!(drawn > 200 * 100 * 16 / 3, "drawn above 2 pixels per point: {}×{}", pm.width(), pm.height());
+    assert!(decode::decoded_bytes(eps, 0) >= drawn);
+    // A wide EPS whose PostScript isn't drawn keeps its placeholder, clamped to 4000 pixels on
+    // each side: it is budgeted at no less than that.
+    let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10000 4000\n%%EndComments\n0 0 moveto 10 10 lineto stroke\n%%EOF\n";
+    let pm = decode_pixmap_page(eps, 0).unwrap();
+    assert_eq!((pm.width(), pm.height()), (4000, 4000));
+    let px = pm.width() as usize * pm.height() as usize;
+    assert!(decode::decoded_bytes(eps, 0) >= px * 16 / 3);
+    assert!(decode::decode_sizes(eps, 0).1 >= px * 8);
+}
+
+#[test]
+fn images_in_view_are_decoded_together_before_drawing() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    // Place a 4×4 PNG of one red value in `r`; returns its encoded bytes.
+    let place = |d: &mut Document, r: Rect, red: u8, hidden: bool| {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([red, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let data = designcraft_doc::AssetData::embedded(png);
+        let aid = designcraft_doc::AssetId(d.alloc());
+        let asset = designcraft_doc::Asset {
+            id: aid,
+            name: "red.png".into(),
+            mime: "image/png".into(),
+            data: data.clone(),
+            pixels: Some((4, 4)),
+            ..Default::default()
+        };
+        d.assets.insert(aid, Arc::new(asset));
+        let mut it = Item::new(designcraft_doc::ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+        it.hidden = hidden;
+        it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            layer_options: None,
+            asset: aid,
+            size: (r.width(), r.height()),
+            xf: Affine::translate((r.x0, r.y0)),
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+        });
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        data
+    };
+    let shown: Vec<_> =
+        (0..3).map(|i| place(&mut d, Rect::new(20.0 + 90.0 * i as f64, 20.0, 100.0 + 90.0 * i as f64, 100.0), 200 + i as u8, false)).collect();
+    let hidden = place(&mut d, Rect::new(20.0, 150.0, 100.0, 230.0), 10, true);
+    let outside = place(&mut d, Rect::new(400.0, 600.0, 500.0, 700.0), 20, false);
+    // Scaled 4 times, a 10 point stroke reaches 40 points out: from 320 to the left of the view's
+    // edge at 300. The render draws this image, so it is decoded ahead too.
+    let stretched = place(&mut d, Rect::new(0.0, 0.0, 20.0, 20.0), 30, false);
+    let sid = d.spread(SpreadRef::Doc(0)).unwrap().items.last().unwrap().id;
+    let it = d.item_mut(sid).unwrap();
+    it.xf = Affine::translate((320.0, 20.0)) * Affine::scale(4.0);
+    it.stroke = designcraft_doc::Stroke { swatch: designcraft_color::swatch::BLACK.into(), weight: 10.0, ..Default::default() };
+    // Decodes logged from here on with these images' keys are theirs.
+    let since = images::DECODED_ON.lock().unwrap().len();
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let placed = [Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+    let img = r.render(&d, &cache, &placed, (300, 300), Affine::IDENTITY, &RenderOptions { background: Some([255; 4]), ..Default::default() });
+    for i in 0..3u8 {
+        assert_eq!(img.pixel(60 + 90 * u32::from(i), 60)[..3], [200 + i, 0, 0], "image {i} drawn");
+    }
+    let me = std::thread::current().id();
+    let decoded_on = |data: &designcraft_doc::AssetData| -> Vec<std::thread::ThreadId> {
+        let id = data.key();
+        images::DECODED_ON.lock().unwrap().iter().skip(since).filter(|(a, _)| *a == id).map(|(_, t)| *t).collect()
+    };
+    for (i, data) in shown.iter().enumerate() {
+        let on = decoded_on(data);
+        assert_eq!(on.len(), 1, "image {i} decoded once");
+        assert_ne!(on[0], me, "image {i} decoded ahead, off the render thread");
+    }
+    let on = decoded_on(&stretched);
+    assert!(on.len() == 1 && on[0] != me, "a scaled image whose stroke reaches the view is decoded ahead: {on:?}");
+    assert!(decoded_on(&hidden).is_empty(), "a hidden image is not decoded");
+    assert!(decoded_on(&outside).is_empty(), "an image out of view is not decoded");
+}
+
+/// Spreads stacked on the canvas: an item reaching above its page must not paint over the
+/// spread above (that spread is drawn first), only over its own pasteboard (#2406).
+#[test]
+fn an_item_above_its_page_stays_off_the_spread_above() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..NewDocument::default() });
+    assert_eq!(d.spreads.len(), 2);
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let mut box_ = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, -150.0, 300.0, 100.0)));
+    box_.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(1), box_, None).unwrap();
+    let gap = 72.0;
+    let placed = [
+        Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY },
+        Placed { spread: SpreadRef::Doc(1), xf: Affine::translate(Vec2::new(0.0, 792.0 + gap)) },
+    ];
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let opts = RenderOptions { background: Some([128, 128, 128, 255]), ..RenderOptions::default() };
+    let img = r.render(&d, &Cache::new(), &placed, (612, 1700), Affine::IDENTITY, &opts);
+    // Spread 0's paper near its bottom edge stays paper.
+    assert_eq!(img.pixel(200, 770), [255, 255, 255, 255]);
+    // Spread 1's own page and the pasteboard just above it still show the box.
+    let on_page = img.pixel(200, 792 + 72 + 50);
+    assert!(on_page[0] < 80 && on_page[2] > 150, "{on_page:?}");
+    let on_pasteboard = img.pixel(200, 792 + 72 - 20);
+    assert!(on_pasteboard[0] < 80 && on_pasteboard[2] > 150, "{on_pasteboard:?}");
+}
+
+/// The same with facing pages: the lone right page and the lone left page that follows it touch
+/// at the spine (x = 0) without overlapping, and the band must still apply (#2406).
+#[test]
+fn an_item_above_its_page_stays_off_a_spread_that_touches_at_the_spine() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: true, ..NewDocument::default() });
+    assert_eq!(d.spreads.len(), 2);
+    // Placed on the spine as the canvas does: spread 0 at canvas x 0..612, spread 1 at -612..0.
+    assert_eq!((d.spreads[0].spine_x(), d.spreads[1].spine_x()), (0.0, 612.0));
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let mut box_ = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, -150.0, 800.0, 100.0)));
+    box_.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(1), box_, None).unwrap();
+    let gap = 72.0;
+    let placed = [
+        Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY },
+        Placed { spread: SpreadRef::Doc(1), xf: Affine::translate(Vec2::new(-612.0, 792.0 + gap)) },
+    ];
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let opts = RenderOptions { background: Some([128, 128, 128, 255]), ..RenderOptions::default() };
+    // The view shifts the canvas so that x -612..612 is on screen.
+    let img = r.render(&d, &Cache::new(), &placed, (1224, 1700), Affine::translate(Vec2::new(612.0, 0.0)), &opts);
+    // Spread 0's paper near its bottom edge stays paper, also across the spine.
+    assert_eq!(img.pixel(612 + 100, 770), [255, 255, 255, 255]);
+    assert_eq!(img.pixel(612 - 100, 770), [128, 128, 128, 255]);
+    // Spread 1's own page and the pasteboard just above it still show the box.
+    let on_page = img.pixel(612 - 100, 792 + 72 + 50);
+    assert!(on_page[0] < 80 && on_page[2] > 150, "{on_page:?}");
+    let on_pasteboard = img.pixel(612 + 100, 792 + 72 - 20);
+    assert!(on_pasteboard[0] < 80 && on_pasteboard[2] > 150, "{on_pasteboard:?}");
+}
+
+/// Per-spread pasteboard clips (`RenderOptions::spread_clips`) keep each spread's items inside
+/// its own pasteboard rectangle (including asymmetric enlarged pasteboards and items more than
+/// 2000 pt past the page) without bleeding onto neighbours (#4071).
+#[test]
+fn spread_clips_isolate_each_spread_and_allow_enlarged_pasteboards() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..NewDocument::default() });
+    let lid = d.default_layer();
+    // Spread 0 has a tall cyan box reaching well past its base bottom pasteboard (792 + 72 = 864).
+    let id0 = designcraft_doc::ItemId(d.alloc());
+    let mut tall =
+        Item::new(id0, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 750.0, 300.0, 1050.0)));
+    tall.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(0), tall, None).unwrap();
+    let placed = [
+        Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY },
+        Placed { spread: SpreadRef::Doc(1), xf: Affine::translate(Vec2::new(0.0, 792.0 + 144.0)) },
+    ];
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let opts = RenderOptions {
+        background: Some([128, 128, 128, 255]),
+        spread_clips: vec![
+            (SpreadRef::Doc(0), Rect::new(-612.0, -72.0, 1224.0, 864.0)),
+            (SpreadRef::Doc(1), Rect::new(-612.0, 864.0, 1224.0, 1800.0)),
+        ],
+        ..RenderOptions::default()
+    };
+    let img = r.render(&d, &Cache::new(), &placed, (612, 1200), Affine::IDENTITY, &opts);
+    // Inside spread 0's bottom pasteboard: cyan box is visible.
+    let inside = img.pixel(200, 840);
+    assert!(inside[0] < 80 && inside[2] > 150, "inside spread 0 pasteboard: {inside:?}");
+    // Below spread 0's pasteboard boundary (y 864) the box is clipped: at y 880 spread 1's own
+    // pasteboard (its page starts at 936) and at y 960 its page look like the pixels beside them,
+    // where the box never reaches.
+    assert_eq!(img.pixel(200, 880), img.pixel(500, 880), "clipped in spread 1 pasteboard");
+    assert_eq!(img.pixel(200, 960), img.pixel(500, 960), "clipped on spread 1 paper");
+
+    // An enlarged pasteboard whose clip ends 2458 pt below the page (792) must not be culled by the old
+    // 2000 pt margin.
+    let id_far = designcraft_doc::ItemId(d.alloc());
+    let mut far =
+        Item::new(id_far, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 3100.0, 300.0, 3200.0)));
+    far.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(0), far, None).unwrap();
+    let opts_far = RenderOptions {
+        background: Some([128, 128, 128, 255]),
+        spread_clips: vec![(SpreadRef::Doc(0), Rect::new(-612.0, -72.0, 1224.0, 3250.0))],
+        ..RenderOptions::default()
+    };
+    let img_far = r.render(&d, &Cache::new(), &placed[..1], (400, 300), Affine::translate(Vec2::new(0.0, -3000.0)), &opts_far);
+    let seen = img_far.pixel(200, 150);
+    assert!(seen[0] < 80 && seen[2] > 150, "item in enlarged pasteboard > 2000 pt away is rendered: {seen:?}");
+}
+
+/// A group paints its members wherever it is drawn: a member whose own layer is hidden still shows, which is why a
+/// swatch dropped on it colours it. The control hides the member itself, which does not paint.
+#[test]
+fn a_group_paints_a_member_whose_own_layer_is_hidden() {
+    let render = |member_hidden: bool| {
+        let mut d = Document::new(&NewDocument::default());
+        let base = d.default_layer();
+        let hidden = designcraft_doc::LayerId(d.alloc());
+        d.layers.push(designcraft_doc::Layer {
+            id: hidden,
+            name: "Hidden".into(),
+            color: [255, 0, 0],
+            visible: false,
+            locked: false,
+            printable: true,
+            show_guides: true,
+            lock_guides: false,
+            suppress_wrap_when_hidden: false,
+        });
+        let path = designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 300.0, 300.0));
+        let mut member = Item::new(designcraft_doc::ItemId(d.alloc()), hidden, designcraft_doc::Shape::Rectangle, path);
+        member.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+        member.hidden = member_hidden;
+        let mut group = Item::new(designcraft_doc::ItemId(d.alloc()), base, designcraft_doc::Shape::Group, designcraft_geom::PathData::default());
+        group.content = designcraft_doc::Content::Group { items: vec![std::sync::Arc::new(member)] };
+        d.insert_item(designcraft_doc::SpreadRef::Doc(0), group, None).unwrap();
+        assert!(d.layer(base).is_some_and(|l| l.visible), "the group's own layer is visible");
+        let cache = Cache::new();
+        let mut r = Renderer::new();
+        r.threads = 0;
+        let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+        let w = img.width as usize;
+        let i = (200 * w + 200) * 4;
+        (img.pixels[i], img.pixels[i + 1], img.pixels[i + 2])
+    };
+    let (r, g, b) = render(false);
+    assert!(b > 180 && r < 60 && g > 100, "the member on a hidden layer paints through its group, in its cyan: {r} {g} {b}");
+    let (r, g, b) = render(true);
+    assert!(r > 230 && g > 230 && b > 230, "the control, a hidden member, paints nothing (paper): {r} {g} {b}");
+    // The layer flag itself is what the group ignores: a top-level item on the same hidden layer is not painted.
+    let mut d = Document::new(&NewDocument::default());
+    let base = d.default_layer();
+    let hidden = designcraft_doc::LayerId(d.alloc());
+    d.layers.push(designcraft_doc::Layer {
+        id: hidden,
+        name: "Hidden".into(),
+        color: [255, 0, 0],
+        visible: false,
+        locked: false,
+        printable: true,
+        show_guides: true,
+        lock_guides: false,
+        suppress_wrap_when_hidden: false,
+    });
+    let mut loose = Item::new(
+        designcraft_doc::ItemId(d.alloc()),
+        hidden,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 300.0, 300.0)),
+    );
+    loose.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(designcraft_doc::SpreadRef::Doc(0), loose, None).unwrap();
+    assert!(d.layer(base).is_some_and(|l| l.visible));
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    let i = (200 * img.width as usize + 200) * 4;
+    let (r, g, b) = (img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]);
+    assert!(r > 230 && g > 230 && b > 230, "a top-level item on a hidden layer paints nothing, so the flag works: {r} {g} {b}");
+}
+
+/// A note anchor in type on a path gets the same orange mark as in a text frame: at its place
+/// along the path and turned with it.
+#[test]
+fn a_note_in_type_on_a_path_shows_its_marker_along_the_path() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    // A path running straight down the page: the type is turned a quarter turn.
+    let (x, y0, y1) = (150.0, 100.0, 500.0);
+    let line = designcraft_geom::PathData::single(designcraft_geom::SubPath::new(
+        vec![
+            designcraft_geom::Anchor::corner(designcraft_geom::Point::new(x, y0)),
+            designcraft_geom::Anchor::corner(designcraft_geom::Point::new(x, y1)),
+        ],
+        false,
+    ));
+    let mut it = designcraft_doc::Item::new(id, lid, designcraft_doc::Shape::GraphicLine, line);
+    let sid = designcraft_doc::StoryId(d.alloc());
+    let mut tf = designcraft_doc::TextFrame { story: sid, options: Default::default() };
+    tf.options.path = Some(designcraft_doc::PathType::default());
+    it.content = designcraft_doc::Content::Text(tf);
+    let mut st = designcraft_doc::Story::with_text(sid, "Along the path", ParaFormat::default());
+    st.insert(5, &designcraft_doc::NOTE_MARK.to_string());
+    st.frames = vec![id];
+    assert_eq!(st.editorial.len(), 1, "the anchor has its note");
+    d.stories.insert(sid, Arc::new(st));
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let opts = RenderOptions { note_indicators: true, ..Default::default() };
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &opts).unwrap();
+    let orange = |p: [u8; 4]| p[0] > 220 && (110..180).contains(&p[1]) && p[2] < 90;
+    let pts: Vec<(u32, u32)> =
+        (0..img.height).flat_map(|py| (0..img.width).map(move |px| (px, py))).filter(|&(px, py)| orange(img.pixel(px, py))).collect();
+    assert!(!pts.is_empty(), "the note anchor shows its marker");
+    let (xs, ys) = (pts.iter().map(|p| p.0 as f64), pts.iter().map(|p| p.1 as f64));
+    let (x_lo, x_hi) = xs.clone().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    let (y_lo, y_hi) = ys.clone().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    assert!(x_lo < x + 1.0 && x_hi > x - 1.0, "the marker crosses the path: x {x_lo}..{x_hi}");
+    assert!(y_lo > y0 && y_hi < (y0 + y1) / 2.0, "near the anchor, early on the path: y {y_lo}..{y_hi}");
+    assert!(x_hi - x_lo > y_hi - y_lo, "turned with the path, across it: {}x{}", x_hi - x_lo, y_hi - y_lo);
+    let plain = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    assert!(!pts.iter().any(|&(px, py)| orange(plain.pixel(px, py))), "no marker with the preference off");
 }

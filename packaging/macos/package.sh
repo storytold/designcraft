@@ -63,11 +63,25 @@ fi
 
 rm -rf "$WORK"
 mkdir -p "$WORK/bin"
+case "$ARCH" in
+  universal) want_archs="arm64 x86_64" ;;
+  aarch64)   want_archs="arm64" ;;
+  x86_64)    want_archs="x86_64" ;;
+esac
 for bin in designcraft designcraft-cli; do
   inputs=()
   for t in "${TARGETS[@]}"; do inputs+=("$CARGO_TARGET_DIR/$t/release/$bin"); done
-  lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
+  if [[ "${#inputs[@]}" -eq 1 ]]; then
+    cp "${inputs[0]}" "$WORK/bin/$bin"
+  else
+    lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
+  fi
   lipo -info "$WORK/bin/$bin"
+  have_archs="$(lipo -archs "$WORK/bin/$bin" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+  if [[ "$have_archs" != "$want_archs" ]]; then
+    echo "error: $bin architectures mismatch (want: $want_archs, has: $have_archs)" >&2
+    exit 1
+  fi
 done
 
 # ---- signing helpers ---------------------------------------------------------------------------
@@ -121,6 +135,8 @@ cp "$WORK/bin/designcraft-cli" "$APP/Contents/MacOS/designcraft-cli"
 cp "$ROOT/assets/app-icon/designcraft.icns" "$APP/Contents/Resources/DesignCraft.icns"
 # Required embedded-font notices are independent of optional font inputs.
 cp "$ROOT/NOTICE" "$APP/Contents/Resources/NOTICE"
+# The MIT and Apache licence texts, as the nightly app and the CLI zip have them.
+cp "$ROOT/LICENSE-MIT" "$ROOT/LICENSE-APACHE" "$APP/Contents/Resources/"
 # Licences of the embedded craft-fonts fonts (only when built with CRAFT_FONTS_DIR).
 copy_font_licences "$APP/Contents/Resources"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
@@ -129,12 +145,26 @@ sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
 plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 
+smoke_version() {
+  local bin="$1" host_arch
+  host_arch="$(uname -m)"
+  if [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && ( "$host_arch" = arm64 || "$(sysctl -in hw.optional.arm64 2>/dev/null || true)" = 1 ) ) || ( "$ARCH" = x86_64 && "$host_arch" = x86_64 ) ]]; then
+    "$bin" --version
+  elif [[ "$ARCH" = x86_64 ]] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+    arch -x86_64 "$bin" --version
+  elif [[ "$ARCH" = x86_64 ]]; then
+    warn "macOS: skipped $(basename "$bin") --version (cannot execute $ARCH binary on $host_arch host without Rosetta)"
+  else
+    warn "macOS: skipped $(basename "$bin") --version (cannot execute $ARCH binary on $host_arch host)"
+  fi
+}
+
 # Sign inside-out: nested code first, then the bundle itself (no --deep on the final signature).
 sign --options runtime "$APP/Contents/MacOS/designcraft-cli"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/DesignCraft"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP"
-"$APP/Contents/MacOS/designcraft-cli" --version
+smoke_version "$APP/Contents/MacOS/designcraft-cli"
 
 if [[ "$NOTARIZE" = 1 ]]; then
   ditto -c -k --keepParent "$APP" "$WORK/DesignCraft-notarize.zip"
@@ -208,6 +238,6 @@ ditto -c -k --keepParent "$CLI_DIR" "$CLI_ZIP"
 # A bare Mach-O can't carry a stapled ticket; Gatekeeper looks the notarization up online.
 if [[ "$NOTARIZE" = 1 ]]; then notarize "$CLI_ZIP"; fi
 
-"$CLI_DIR/designcraft-cli" --version
+smoke_version "$CLI_DIR/designcraft-cli"
 echo "==> done"
 ls -lh "$DMG" "$CLI_ZIP"

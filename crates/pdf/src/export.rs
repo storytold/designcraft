@@ -25,11 +25,13 @@ use krilla::paint::{Fill, FillRule, LinearGradient, RadialGradient, SpreadMethod
 use krilla::surface::Surface;
 use krilla::tagging::{Artifact, ArtifactType, ContentTag, Identifier, Tag, TagGroup, TagTree};
 
+use crate::color_out::ColorOut;
 use crate::{ExportReport, PdfError, PdfOptions, Result, Standard};
 
 mod booklet;
 mod common;
 mod graphics;
+mod grayscale;
 mod images;
 mod metadata;
 mod paint;
@@ -40,11 +42,14 @@ pub use booklet::{BookletKind, BookletOptions, booklet_pairs, export_booklet, me
 use common::TagEntry;
 pub(crate) use common::{norm, q, registration, regular, solid_fill, tf, to_path};
 use graphics::CoverageImage;
+pub use grayscale::{GrayPage, gray_pdf};
 #[cfg(test)]
 use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
-use images::{CmykImage, GreyImage, ImageContentCache, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
+use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
 pub(crate) use metadata::civil;
+#[cfg(test)]
+pub(crate) use pipeline::export_pdf_with_cms;
 pub(crate) use pipeline::{MARK_LEN, Sheet, exported_items, mark_start};
 pub use pipeline::{
     drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, print_color, sheet_spreads, shown_parent_items,
@@ -57,6 +62,10 @@ impl std::hash::Hasher for ConstantImageHasher {
     fn write(&mut self, _: &[u8]) {}
 }
 
+/// An asset's bytes for this export, its name, and whether they are its preview standing in
+/// for an unavailable linked file.
+pub(crate) type Output = (Arc<Vec<u8>>, String, bool);
+
 pub(crate) struct Exporter<'a> {
     pub doc: &'a Document,
     /// The document's inks with its Ink Manager settings.
@@ -66,19 +75,29 @@ pub(crate) struct Exporter<'a> {
     /// change while it runs, and asking the cache checks every frame of the story again.
     composed: HashMap<(designcraft_doc::StoryId, Option<usize>), Arc<designcraft_compose::ComposedStory>>,
     pub opts: &'a PdfOptions,
+    /// The frames that get a form-field widget: their text isn't drawn as well (#2810). Empty for
+    /// an export that adds no fields, such as a booklet.
+    pub(crate) field_items: std::collections::HashSet<designcraft_doc::ItemId>,
     /// Current sheet's visible area (spread space) for culling.
     pub clip: Rect,
     pub warnings: Vec<String>,
     drawing_items: Vec<designcraft_doc::ItemId>,
-    images: HashMap<AssetId, Option<Image>>,
+    images: HashMap<AssetId, Option<OrientedImage>>,
+    /// Each asset's output bytes, read once per export (`None`: nothing to export, warned once).
+    outputs: HashMap<AssetId, Option<Output>>,
+    /// Each raster asset's widest placed width in points (see [`Exporter::placed_widths_on`]).
+    placed_widths: HashMap<AssetId, f64>,
     // Immutable export options (including rgb_only) make bytes the complete conversion key.
     // PDF-page/SVG/media routing precedes this path. Failures remain per AssetId.
     images_by_content: ImageContentCache,
     #[cfg(test)]
     image_conversions: usize,
     /// Placed PDFs (embedded as vector pages) and their page counts.
-    pdfs: HashMap<(AssetId, Vec<hayro_syntax::object::ObjectIdentifier>), Option<(krilla::pdf::PdfDocument, usize)>>,
+    pdfs: HashMap<(AssetId, Vec<craft_pdf::syntax::object::ObjectIdentifier>), Option<(krilla::pdf::PdfDocument, usize)>>,
     variants: HashMap<(AssetId, Option<Vec<String>>), crate::optional_content::Variant>,
+    /// Whether a placed PDF takes the layer choice a placement kept from import, by asset, hidden
+    /// layers and named layers: refusals are remembered too, so they aren't prepared again.
+    kept_layers: HashMap<(AssetId, Vec<String>, Vec<String>), bool>,
     has_optional_content: bool,
     #[cfg(test)]
     pdf_preparations: usize,
@@ -88,22 +107,43 @@ pub(crate) struct Exporter<'a> {
     /// Placed PDFs too new to embed in this version ("name is PDF 2.0"): the export fails.
     too_new: Vec<String>,
     /// Parsed placed SVGs.
-    svgs: HashMap<AssetId, Option<Arc<designcraft_images::usvg::Tree>>>,
-    pub fonts: HashMap<u32, Option<krilla::text::Font>>,
+    svgs: HashMap<AssetId, Option<Arc<craft_pdf::write::svg::Document>>>,
+    pub fonts: HashMap<(u32, bool), Option<krilla::text::Font>>,
     pub reverse_cmaps: HashMap<u32, Arc<HashMap<u32, char>>>,
     /// Convert CMYK to RGB (PDF/A: krilla needs a CMYK output profile we don't ship yet).
     pub rgb_only: bool,
+    /// Output into sRGB: as `rgb_only`, and spot colours (whatever the Ink Manager says) and
+    /// [Registration] are written as process colours, so the file names no ink.
+    pub(crate) srgb: bool,
+    /// Output: colours and images go into this destination CMYK.
+    pub(crate) to_cmyk: Option<Arc<crate::color_out::CmykConverter>>,
+    /// PDF/X-1a: RGB process colours converted here with the colour settings' rendering intent and
+    /// black point compensation.
+    pub(crate) x1a_process: Option<crate::pdfx1a::ProcessConversion>,
     /// Tagged PDF: the structure in reading order (stories gather their frames' content).
     tags: Vec<TagEntry>,
     story_tags: HashMap<designcraft_doc::StoryId, Vec<Identifier>>,
     /// While drawing a story's frame for the structure tree: the story (text runs are tagged
     /// per paragraph, everything else in the frame is an artifact).
     pub(crate) tag_story: Option<designcraft_doc::StoryId>,
+    /// While drawing an object anchored in a story's text (not in a footnote or a cell): that
+    /// story and the byte of the object's mark.
+    tag_anchor: Option<(designcraft_doc::StoryId, usize)>,
+    /// The stories of anchored text frames, by the story they are anchored in, with the byte of
+    /// their anchor: the structure tree reads them there.
+    anchored_tags: std::collections::BTreeMap<designcraft_doc::StoryId, Vec<(usize, designcraft_doc::StoryId)>>,
     /// While drawing a frame's text: the frame's box in text space, which a gradient on the text
     /// spans (as InDesign lays it across the frame).
     pub(crate) text_area: Option<Rect>,
-    /// Marked content of each (story, paragraph index).
-    pub(crate) para_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>,
+    /// Marked content of each (story, paragraph index), with the first byte each one shows.
+    pub(crate) para_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<ParaTag>>,
+}
+
+/// One marked-content run of a paragraph, its first story byte and whether it is a list label.
+pub(crate) struct ParaTag {
+    pub(crate) first: usize,
+    pub(crate) id: Identifier,
+    pub(crate) list_label: bool,
 }
 
 impl CoverageImage {
@@ -114,6 +154,25 @@ impl CoverageImage {
         }
         let grey = rgba.pixels().map(|p| ((u16::from(255 - p[0]) * u16::from(p[3]) + 127) / 255) as u8).collect();
         Some(Self { grey: Arc::new(grey), size })
+    }
+
+    /// The coverage as a grey JPEG at `quality`, for exports that compress images.
+    fn jpeg(&self, quality: u8, interpolate: bool) -> Option<Image> {
+        let img = craft_image_codecs::Image::from_u8(self.size.0, self.size.1, craft_image_codecs::ChannelLayout::Gray, self.grey.to_vec()).ok()?;
+        let options = craft_image_codecs::EncodeOptions { jpeg_quality: quality, ..Default::default() };
+        let buf = craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &options).ok()?;
+        Image::from_jpeg(buf.into(), interpolate).ok()
+    }
+
+    /// The coverage at `plan`'s size, as the image would be resampled; as it is when the plan
+    /// doesn't resample.
+    fn resampled(self, plan: &images::RasterPlan) -> Option<Self> {
+        if plan.size.is_none() {
+            return Some(self);
+        }
+        let grey = image::GrayImage::from_raw(self.size.0, self.size.1, Arc::unwrap_or_clone(self.grey))?;
+        let out = plan.resample(image::DynamicImage::ImageLuma8(grey))?.into_luma8();
+        Some(Self { size: out.dimensions(), grey: Arc::new(out.into_raw()) })
     }
 
     /// Coverage given directly, one byte per pixel; `None` when the size doesn't match.
@@ -192,20 +251,36 @@ impl GreyImage {
         if !is_grey(data) {
             return None;
         }
-        let img = image::load_from_memory(data).ok()?.to_luma_alpha8();
-        let size = img.dimensions();
+        let img = craft_image_codecs::decode(data).ok()?;
+        if !img.layout().is_gray() {
+            return None;
+        }
+        let img = img.convert(craft_image_codecs::ChannelLayout::GrayA, craft_image_codecs::SampleType::U8);
+        let size = (img.width(), img.height());
         let pixels = usize::try_from(size.0).ok()?.checked_mul(usize::try_from(size.1).ok()?)?;
         if pixels == 0 {
             return None;
         }
         let (mut grey, mut alpha) = (Vec::with_capacity(pixels), Vec::with_capacity(pixels));
-        for p in img.pixels() {
-            grey.push(p.0[0]);
-            alpha.push(p.0[1]);
+        for p in img.data().as_chunks::<2>().0 {
+            grey.push(p[0]);
+            alpha.push(p[1]);
         }
         let alpha = alpha.iter().any(|a| *a < 255).then(|| Arc::new(alpha));
         let icc = embedded_icc(data).filter(|p| is_grey_icc(p)).map(Arc::new);
         Some(Self { grey: Arc::new(grey), alpha, size, icc })
+    }
+
+    /// A decoded raster whose every pixel is neutral, as grey (its profile already applied).
+    /// `None` when a pixel has colour or the raster is empty.
+    fn from_neutral(rgba: &image::RgbaImage) -> Option<Self> {
+        let size = rgba.dimensions();
+        if size.0 == 0 || size.1 == 0 || !rgba.pixels().all(|p| p[0] == p[1] && p[1] == p[2]) {
+            return None;
+        }
+        let grey = rgba.pixels().map(|p| p[0]).collect();
+        let alpha = rgba.pixels().any(|p| p[3] < 255).then(|| Arc::new(rgba.pixels().map(|p| p[3]).collect()));
+        Some(Self { grey: Arc::new(grey), alpha, size, icc: None })
     }
 }
 
@@ -244,7 +319,7 @@ impl krilla::image::CustomImage for CmykImage {
         (self.0.width, self.0.height)
     }
     fn icc_profile(&self) -> Option<&[u8]> {
-        None
+        self.1.as_deref().map(Vec::as_slice)
     }
     fn color_space(&self) -> krilla::image::ImageColorspace {
         krilla::image::ImageColorspace::Cmyk
@@ -296,7 +371,7 @@ mod unwind_tests {
             FAIL_NEXT_SURFACE.set(true);
             assert!(matches!(export(), Err(PdfError::Write(message)) if message.contains("synthetic export drawing failure")), "{entry}");
             let fresh = export().unwrap();
-            assert!(!hayro_syntax::Pdf::new(Arc::new(fresh)).unwrap().pages().is_empty(), "fresh {entry} export must still work");
+            assert!(!craft_pdf::syntax::Pdf::new(Arc::new(fresh)).unwrap().pages().is_empty(), "fresh {entry} export must still work");
         }
         println!("all three export entry points recovered");
     }

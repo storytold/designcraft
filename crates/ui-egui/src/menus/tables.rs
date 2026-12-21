@@ -8,6 +8,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             ">Open Recent",
             "cmd:file.clearRecent",
             "<",
+            "ui:app.openPackageFolder",
             "-",
             "cmd:file.close",
             "ui:app.save",
@@ -16,13 +17,16 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "cmd:file.revert",
             "-",
             "ui:app.placeDialog",
+            "ui:app.contactSheetDialog",
             "ui:app.placeWithOptions",
             "-",
             "ui:app.exportPdf",
             "ui:app.exportBatch",
             "ui:app.packageDialog",
+            "cmd:file.print",
             "ui:app.printBooklet",
             "ui:app.exportPng",
+            "ui:app.exportImages",
             "ui:app.exportIdml",
             "ui:app.exportEpub",
             "ui:app.exportFixedEpub",
@@ -36,6 +40,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "<",
             "-",
             "cmd:layout.documentSetup",
+            "cmd:layout.adjust",
             "cmd:file.info",
             "-",
             "ui:app.quit",
@@ -86,6 +91,14 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "<",
             "-",
             "ui:app.palette",
+            ">Quick Apply Options",
+            "ui:window.quickApplyTypes|Paragraph Styles|{\"type\": \"paragraphStyles\"}",
+            "ui:window.quickApplyTypes|Character Styles|{\"type\": \"characterStyles\"}",
+            "ui:window.quickApplyTypes|Object Styles|{\"type\": \"objectStyles\"}",
+            "ui:window.quickApplyTypes|Table Styles|{\"type\": \"tableStyles\"}",
+            "ui:window.quickApplyTypes|Cell Styles|{\"type\": \"cellStyles\"}",
+            "ui:window.quickApplyTypes|Commands|{\"type\": \"commands\"}",
+            "<",
             "ui:app.keyboardShortcuts",
             "ui:app.menus",
             "ui:app.preferences",
@@ -97,6 +110,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             ">Pages",
             "cmd:layout.pages.insert",
             "cmd:layout.pages.move",
+            "cmd:layout.pages.moveToDocument",
             "ui:app.duplicateSpread",
             "ui:app.deletePage",
             "-",
@@ -154,6 +168,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:app.paragraphPanel",
             "ui:app.tabsPanel",
             "ui:app.glyphsPanel",
+            "ui:window.panel|Special Characters|{\"panel\": \"specialCharacters\"}",
+            "ui:window.panel|Story|{\"panel\": \"story\"}",
             "-",
             "ui:app.characterStylesPanel",
             "ui:app.paragraphStylesPanel",
@@ -245,12 +261,14 @@ pub const MENUS: &[(&str, &[&str])] = &[
             ">Other",
             "cmd:text.insert|Tab|{\"text\": \"\\t\", \"raw\": true}",
             "cmd:text.insert|Right Indent Tab|{\"text\": \"\u{e006}\", \"raw\": true}",
-            "cmd:text.insert|Indent to Here|{\"text\": \"\u{e005}\", \"raw\": true}",
+            "ui:app.insertIndentToHere",
+            "cmd:text.insert|Left-to-Right Mark|{\"text\": \"\u{200e}\", \"raw\": true}",
+            "cmd:text.insert|Right-to-Left Mark|{\"text\": \"\u{200f}\", \"raw\": true}",
             "<",
             "<",
             ">Insert White Space",
-            "cmd:text.insert|Em Space|{\"text\": \"\u{2003}\", \"raw\": true}",
-            "cmd:text.insert|En Space|{\"text\": \"\u{2002}\", \"raw\": true}",
+            "ui:app.insertEmSpace",
+            "ui:app.insertEnSpace",
             "cmd:text.insert|Nonbreaking Space|{\"text\": \"\u{a0}\", \"raw\": true}",
             "cmd:text.insert|Hair Space|{\"text\": \"\u{200a}\", \"raw\": true}",
             "cmd:text.insert|Sixth Space|{\"text\": \"\u{2006}\", \"raw\": true}",
@@ -275,9 +293,16 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:view.hiddenCharacters",
             "-",
             "cmd:math.insert",
+            ">Paragraph Direction",
+            "cmd:type.para|Left-to-Right Paragraph Direction|{\"attrs\": {\"direction\": \"leftToRight\"}, \"mirrorAlign\": true}",
+            "cmd:type.para|Right-to-Left Paragraph Direction|{\"attrs\": {\"direction\": \"rightToLeft\"}, \"mirrorAlign\": true}",
+            "<",
             ">Story Direction",
             "cmd:type.storyDirection|Horizontal|{\"vertical\": false}",
             "cmd:type.storyDirection|Vertical|{\"vertical\": true}",
+            "-",
+            "cmd:story.setDirection|Left to Right|{\"direction\": \"leftToRight\"}",
+            "cmd:story.setDirection|Right to Left|{\"direction\": \"rightToLeft\"}",
             "<",
             "-",
             "cmd:type.tateChuYoko",
@@ -331,6 +356,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "cmd:object.hide",
             "cmd:object.showAll",
             "-",
+            "ui:app.objectStylesPanel",
+            "-",
             "ui:app.qrCode",
             "-",
             "cmd:object.textFrameOptions",
@@ -372,6 +399,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "cmd:object.cornerOptions",
             "-",
             "ui:app.layerOptions",
+            "ui:app.pdfPage",
             "cmd:object.exportOptions",
             ">Captions",
             "cmd:object.caption",
@@ -434,8 +462,12 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:app.convertTextToTableDialog",
             "ui:app.convertTableToTextDialog",
             "-",
+            ">Table Options",
+            "ui:app.alternatingFillsDialog",
+            "<",
             ">Cell Options",
             "ui:app.cellOptionsDialog",
+            "ui:app.diagonalLinesDialog",
             "<",
             "-",
             ">Insert",
@@ -469,6 +501,8 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "-",
             "cmd:table.distributeRows",
             "cmd:table.distributeColumns",
+            "-",
+            "cmd:table.goToRow",
         ],
     ),
     (
@@ -530,6 +564,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             ">Extras",
             "ui:view.frameEdges",
             "ui:view.textThreads",
+            "ui:view.linkBadge",
             "<",
             ">Grids & Guides",
             "ui:view.guides",
@@ -549,13 +584,16 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:view.tagMarkers",
             "<",
             ">Story Editor",
+            "ui:view.storyEditorStyleColumn",
             "ui:view.storyEditorDepthRuler",
+            "ui:view.storyEditorParagraphMarks",
             "<",
         ],
     ),
     (
         "Window",
-        // InDesign's order: Arrange, Workspace, then the panels alphabetically with their groups.
+        // InDesign's order: Arrange, Workspace, then the panels alphabetically with their groups. Appearance follows
+        // Workspace, as in the suite's other apps (macOS has it in the app menu instead).
         &[
             ">Arrange",
             "ui:window.newWindow",
@@ -565,6 +603,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.previousDocument",
             "<",
             "ui:window.workspace",
+            "ui:window.theme",
             "-",
             "ui:window.panel|Articles|{\"panel\": \"articles\"}",
             ">Color",
@@ -579,6 +618,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.panel|Track Changes|{\"panel\": \"trackChanges\"}",
             "<",
             "ui:window.panel|Effects|{\"panel\": \"effects\"}",
+            "ui:window.panel|History|{\"panel\": \"history\"}",
             "ui:window.panel|Info|{\"panel\": \"info\"}",
             ">Interactive",
             "ui:window.panel|Bookmarks|{\"panel\": \"bookmarks\"}",
@@ -600,12 +640,14 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.panel|Attributes|{\"panel\": \"attributes\"}",
             "ui:window.panel|Preflight|{\"panel\": \"preflight\"}",
             "ui:window.panel|Separations Preview|{\"panel\": \"separations\"}",
+            "ui:window.panel|Flattener Preview|{\"panel\": \"flattener\"}",
             "<",
             "ui:window.panel|Pages|{\"panel\": \"pages\"}",
             "ui:window.panel|Properties|{\"panel\": \"properties\"}",
             "ui:window.panel|Stroke|{\"panel\": \"stroke\"}",
             ">Styles",
             "ui:window.panel|Character Styles|{\"panel\": \"characterStyles\"}",
+            "ui:window.panel|Object Styles|{\"panel\": \"objectStyles\"}",
             "ui:window.panel|Paragraph Styles|{\"panel\": \"paragraphStyles\"}",
             "<",
             "ui:window.panel|Text Wrap|{\"panel\": \"textWrap\"}",
@@ -614,6 +656,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.panel|Conditional Text|{\"panel\": \"conditions\"}",
             "ui:window.panel|Glyphs|{\"panel\": \"glyphs\"}",
             "ui:window.panel|Paragraph|{\"panel\": \"paragraph\"}",
+            "ui:window.panel|Special Characters|{\"panel\": \"specialCharacters\"}",
             "ui:window.panel|Story|{\"panel\": \"story\"}",
             "ui:window.panel|Table|{\"panel\": \"table\"}",
             "ui:app.tabsPanel",
@@ -630,8 +673,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             "ui:window.hidePanels",
             "ui:window.hidePanelsExceptTools",
             "ui:window.toolsDoubleColumn",
-            "-",
-            "ui:window.brightness",
+            "ui:window.controlBarDock",
         ],
     ),
     (
@@ -656,35 +698,87 @@ pub const MENUS: &[(&str, &[&str])] = &[
 pub const WORKSPACES: &[&str] =
     &["Advanced", "Book", "Digital Publishing", "Essentials", "Essentials Classic", "Interactive for PDF", "Printing and Proofing", "Typography"];
 
-/// The built-in workspaces that open a panel below the Properties · Pages · Layers group.
-pub const WORKSPACE_OPEN_PANELS: &[(&str, &str)] =
-    &[("Printing and Proofing", "swatches"), ("Interactive for PDF", "buttons"), ("Digital Publishing", "liquid")];
+/// Essentials Classic's iconic column: its panels in the reference's order, with Pages, Links and
+/// Layers in one group and Color and Stroke in another.
+pub const CLASSIC_GROUPS: &[&[&str]] = &[&["history"], &["pages", "links", "layers"], &["color", "stroke"], &["swatches"], &["properties"]];
 
-/// The panel the built-in workspace `name` opens below the Properties · Pages · Layers group.
-pub fn workspace_open_panel(name: &str) -> Option<&'static str> {
-    WORKSPACE_OPEN_PANELS.iter().find(|(workspace, _)| *workspace == name).map(|(_, panel)| *panel)
-}
-
-/// Essentials Classic's iconic column: InDesign's iconic panel groups, top to bottom.
-pub const CLASSIC_GROUPS: &[&[&str]] = &[
-    &["pages", "layers", "links"],
-    &["stroke", "color"],
-    &["swatches"],
-    &["effects"],
-    &["paragraph"],
-    &["textWrap"],
-    &["characterStyles", "paragraphStyles"],
-    &["gradient"],
+/// Advanced's iconic column: its panels in the reference list's order, grouped by neighbours (our
+/// own grouping). CC Libraries, Cell Styles, Table Styles and Script Label are not dockable panels
+/// here.
+pub const ADVANCED_GROUPS: &[&[&str]] = &[
+    &["pages", "links", "layers"],
+    &["stroke", "swatches", "gradient"],
+    &["objectStyles", "effects"],
+    &["paragraph", "paragraphStyles"],
+    &["character", "characterStyles"],
+    &["table"],
+    &["story"],
+    &["dataMerge", "scripts"],
 ];
 
-/// The Typography preset's available panels in the order observed in InDesign's workspace.
-/// CC Libraries has no corresponding DesignCraft panel, and where the Story panel sits in it is
-/// not recorded, so these groups leave it out.
+/// Printing and Proofing's iconic column: its panels in the reference's order.
+pub const PRINTING_GROUPS: &[&[&str]] =
+    &[&["history"], &["preflight"], &["links", "pages"], &["info"], &["layers"], &["separations", "flattener", "attributes"], &["effects"]];
+
+/// Interactive for PDF's iconic column: its panels in the reference's order.
+pub const INTERACTIVE_GROUPS: &[&[&str]] = &[
+    &["history"],
+    &["pages", "transitions"],
+    &["links"],
+    &["layers"],
+    &["color", "stroke", "gradient"],
+    &["swatches"],
+    &["hyperlinks", "bookmarks"],
+    &["buttons"],
+    &["media"],
+];
+
+/// Digital Publishing's iconic column: its panels in the reference's order.
+pub const DIGITAL_GROUPS: &[&[&str]] = &[
+    &["states", "buttons"],
+    &["hyperlinks"],
+    &["liquid"],
+    &["pages", "links", "layers"],
+    &["color", "stroke", "gradient"],
+    &["swatches"],
+    &["preflight"],
+];
+
+/// Typography's iconic column, grouped as the reference workspace shows it. CC Libraries, Index
+/// and Cross-References are not dockable panels here.
 pub const TYPOGRAPHY_GROUPS: &[&[&str]] = &[
     &["pages", "layers", "swatches"],
-    &["glyphs", "textWrap"],
-    &["stroke", "gradient"],
-    &["hyperlinks", "effects"],
+    &["glyphs"],
+    &["story", "hyperlinks", "articles"],
+    &["scripts"],
     &["paragraph", "paragraphStyles"],
     &["character", "characterStyles"],
 ];
+
+/// Book's iconic column: the Book panel, then the reference list's panels in its order, grouped by
+/// neighbours (our own grouping). CC Libraries and Index are not dockable panels here.
+pub const BOOK_GROUPS: &[&[&str]] = &[
+    &["book"],
+    &["history"],
+    &["conditions", "hyperlinks", "bookmarks"],
+    &["pages", "layers", "links"],
+    &["paragraphStyles"],
+    &["stroke", "swatches"],
+    &["objectStyles", "textWrap"],
+];
+
+/// The panels of built-in workspace `name` in named iconic groups: every built-in workspace but
+/// Essentials (`None`). The open column beside them takes Properties, Pages, Layers and, where a
+/// group names it, Links (`panel_docking::default_layout`); a group left empty is dropped.
+pub fn workspace_groups(name: &str) -> Option<&'static [&'static [&'static str]]> {
+    match name {
+        "Advanced" => Some(ADVANCED_GROUPS),
+        "Book" => Some(BOOK_GROUPS),
+        "Essentials Classic" => Some(CLASSIC_GROUPS),
+        "Typography" => Some(TYPOGRAPHY_GROUPS),
+        "Printing and Proofing" => Some(PRINTING_GROUPS),
+        "Interactive for PDF" => Some(INTERACTIVE_GROUPS),
+        "Digital Publishing" => Some(DIGITAL_GROUPS),
+        _ => None,
+    }
+}

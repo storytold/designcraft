@@ -1,0 +1,155 @@
+//! Keyboard shortcuts of paragraph and character styles: the chord text a style keeps, and the rule that in one
+//! document a chord belongs to at most one of them.
+//!
+//! A style keeps the keymap's canonical chord text (`Cmd+Alt+1`; `Cmd` is Ctrl off macOS), read by craft-keymap's
+//! `Chord::parse`, so modifier and key aliases (`ctrl+opt+esc`) are stored as the app's keymap writes them and a key
+//! it doesn't know is refused. Cmd and Ctrl count as one modifier when chords are compared: off macOS they are the
+//! same key.
+
+use craft_keymap::{Chord, Key, Mods, Platform, text_editing_chords};
+use designcraft_doc::Styles;
+use serde_json::Value;
+
+use super::{Result, bad};
+
+/// `p.shortcut`: `None` when absent, `Some("")` to clear, else the chord in canonical text.
+pub(super) fn param(cmd: &str, p: &Value) -> Result<Option<String>> {
+    match p.get("shortcut") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(String::new())),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(Some(String::new())),
+        Some(Value::String(s)) => checked(s).map(|c| Some(c.to_string())).map_err(|e| bad(cmd, e)),
+        Some(_) => Err(bad(cmd, "`shortcut` is chord text such as \"Cmd+Alt+1\", or \"\" for none")),
+    }
+}
+
+/// `text` as a chord a style may hold. A style shortcut holds Cmd or Ctrl, or is a function key: the keys typing keeps
+/// (plain and Alt chords type characters) never apply a style.
+fn checked(text: &str) -> std::result::Result<Chord, String> {
+    let chord = Chord::parse(text).map_err(|e| format!("can't read shortcut `{}`: {e}", text.trim()))?;
+    if !(chord.has_command() || chord.is_function_key()) {
+        return Err(format!("shortcut `{chord}` needs Cmd or Ctrl, or a function key, so typing doesn't run it"));
+    }
+    // A document travels between systems: a chord that edits text on any of them (Ctrl+K on macOS, Cmd+Left
+    // elsewhere) would not apply the style there.
+    if [Platform::Mac, Platform::Windows, Platform::Linux].into_iter().any(|p| text_editing_chords(p).contains(&chord.effective(p))) {
+        return Err(format!("shortcut `{chord}` edits text, so it can't apply a style"));
+    }
+    // Windows turns Shift+Delete and Shift+Insert into cut and paste events, with or without Ctrl, and sends no key
+    // press for them, so a style could never fire from them.
+    if chord.mods.shift && matches!(chord.key, Key::Delete | Key::Insert) {
+        return Err(format!("shortcut `{chord}` cuts or pastes text on Windows, so it can't apply a style"));
+    }
+    Ok(chord)
+}
+
+/// `chord` with Ctrl folded into Cmd, for comparing.
+fn fold(c: Chord) -> Chord {
+    Chord::new(Mods { cmd: c.mods.cmd || c.mods.ctrl, ctrl: false, ..c.mods }, c.key)
+}
+
+/// `text`'s chord with Ctrl folded into Cmd, for comparing; `None` for text the keymap can't read.
+fn folded(text: &str) -> Option<Chord> {
+    Chord::parse(text).ok().map(fold)
+}
+
+/// The style other than `own` (paragraph when its flag is true) whose shortcut is `chord`, as `(paragraph, name)`.
+fn holder<'a>(styles: &'a Styles, chord: Chord, own: (bool, &str)) -> Option<(bool, &'a str)> {
+    let paragraphs = styles.paragraph.iter().map(|s| (true, s.name.as_str(), s.shortcut.as_str()));
+    let characters = styles.character.iter().map(|s| (false, s.name.as_str(), s.shortcut.as_str()));
+    paragraphs.chain(characters).find(|&(para, name, sc)| (para, name) != own && folded(sc) == Some(chord)).map(|(para, name, _)| (para, name))
+}
+
+/// Refuses `chord` (canonical text) when another style holds it, naming that style.
+pub(super) fn check_free(cmd: &str, styles: &Styles, chord: &str, own: (bool, &str)) -> Result<()> {
+    let Some(wanted) = folded(chord) else { return Ok(()) };
+    match holder(styles, wanted, own) {
+        Some((para, name)) => {
+            let kind = if para { "paragraph" } else { "character" };
+            Err(bad(cmd, format!("{chord} is already the shortcut of {kind} style `{name}`")))
+        }
+        None => Ok(()),
+    }
+}
+
+/// Clears the shortcut of each style in `loaded` that a style may not hold: one the keymap can't read or that
+/// `checked` refuses, or one another style already holds. Styles the document had keep theirs, and loaded styles
+/// claim chords in load order, the first keeping it. Returns a sentence for each shortcut cleared.
+pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(bool, String)]) -> Vec<String> {
+    let is_loaded = |para: bool, name: &str| loaded.iter().any(|(p, n)| *p == para && n == name);
+    let kind = |para: bool| if para { "paragraph" } else { "character" };
+    let paragraphs = styles.paragraph.iter().map(|s| (true, &s.name, &s.shortcut));
+    let characters = styles.character.iter().map(|s| (false, &s.name, &s.shortcut));
+    let mut held: Vec<(Chord, bool, String)> = paragraphs
+        .chain(characters)
+        .filter(|(para, name, _)| !is_loaded(*para, name))
+        .filter_map(|(para, name, sc)| folded(sc).map(|c| (c, para, name.clone())))
+        .collect();
+    let mut dropped = Vec::new();
+    for (para, name) in loaded {
+        let shortcut = if *para {
+            styles.paragraph.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut)
+        } else {
+            styles.character.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut)
+        };
+        let Some(sc) = shortcut else { continue };
+        if sc.trim().is_empty() {
+            continue;
+        }
+        let chord = match checked(sc) {
+            Ok(c) => fold(c),
+            Err(e) => {
+                dropped.push(format!("{} style `{name}`: {e}; its shortcut was not loaded", kind(*para)));
+                sc.clear();
+                continue;
+            }
+        };
+        if let Some((_, other_para, other)) = held.iter().find(|(c, ..)| *c == chord) {
+            dropped.push(format!(
+                "{} style `{name}`: shortcut `{chord}` is already the shortcut of {} style `{other}`; its shortcut was not loaded",
+                kind(*para),
+                kind(*other_para)
+            ));
+            sc.clear();
+        } else {
+            held.push((chord, *para, name.clone()));
+        }
+    }
+    dropped
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    #[test]
+    fn a_style_shortcut_is_listed_and_a_second_style_cannot_take_it() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Body Text", "shortcut": "alt+ctrl+1"})).unwrap();
+        // Off macOS Ctrl is Cmd: one chord, so a second style can't have it either way.
+        let err = s.execute("style.character.create", &json!({"name": "Lead", "shortcut": "Cmd+Alt+1"})).unwrap_err().to_string();
+        assert!(err.contains("Body Text"), "{err}");
+        s.execute("style.character.create", &json!({"name": "Emphasis"})).unwrap();
+        s.execute("style.character.edit", &json!({"name": "Emphasis", "shortcut": "Cmd+Alt+2"})).unwrap();
+        let list = s.execute("style.list", &json!({})).unwrap();
+        assert_eq!(list["shortcuts"]["paragraph"]["Body Text"], "Ctrl+Alt+1");
+        assert_eq!(list["shortcuts"]["character"]["Emphasis"], "Cmd+Alt+2");
+
+        // Another style asking for a held chord is refused, naming the holder, and keeps what it had.
+        let err = s.execute("style.paragraph.create", &json!({"name": "Caption", "shortcut": "Ctrl+Alt+1"})).unwrap_err().to_string();
+        assert!(err.contains("Body Text"), "{err}");
+        assert!(s.execute("style.list", &json!({})).unwrap()["paragraph"].as_array().unwrap().iter().all(|n| n != "Caption"));
+        let err = s.execute("style.paragraph.edit", &json!({"name": "Body Text", "shortcut": "Cmd+Alt+2"})).unwrap_err().to_string();
+        assert!(err.contains("Emphasis"), "{err}");
+        assert_eq!(s.execute("style.list", &json!({})).unwrap()["shortcuts"]["paragraph"]["Body Text"], "Ctrl+Alt+1");
+
+        // Keys typing keeps and keys the keymap doesn't know are refused; an empty shortcut clears.
+        for refused in ["Shift+K", "Alt+K", "Cmd+Alt+Banana", "Ctrl+K", "Cmd+Left"] {
+            assert!(s.execute("style.character.edit", &json!({"name": "Emphasis", "shortcut": refused})).is_err(), "{refused}");
+        }
+        s.execute("style.character.edit", &json!({"name": "Emphasis", "shortcut": ""})).unwrap();
+        assert!(s.execute("style.list", &json!({})).unwrap()["shortcuts"]["character"].get("Emphasis").is_none());
+    }
+}

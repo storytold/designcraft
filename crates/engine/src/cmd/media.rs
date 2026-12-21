@@ -1,8 +1,6 @@
 //! Window › Interactive › Media: placed video and sound (shown as a poster or a placeholder,
 //! exported as `<video>` / `<audio>` in EPUB).
 
-use std::sync::Arc;
-
 use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, MediaOptions, Shape};
 use designcraft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
@@ -10,8 +8,9 @@ use serde_json::{Value, json};
 use super::{CommandSpec, bad, cmd, has_selection, ok, targets};
 use crate::{Result, Session};
 
-pub(crate) fn place_media(s: &mut Session, p: &Value, name: String, mime: &str, bytes: Vec<u8>, link: Option<String>) -> Result<Value> {
-    let video = mime.starts_with("video/");
+/// Place a video or sound file: `asset` has its name, type and bytes.
+pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Value> {
+    let video = asset.mime.starts_with("video/");
     let (w, h) = (
         p.get("width").and_then(Value::as_f64).unwrap_or(if video { 320.0 } else { 200.0 }),
         p.get("height").and_then(Value::as_f64).unwrap_or(if video { 180.0 } else { 48.0 }),
@@ -26,10 +25,9 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, name: String, mime: &str, 
     let spread = super::spread_param(p, "file.place")?;
     let lid = s.doc()?.active_layer;
     let (px, py) = (p.get("x").and_then(Value::as_f64), p.get("y").and_then(Value::as_f64));
-    let mime = mime.to_string();
     s.edit(|d, sel| {
         let fresh = AssetId(d.alloc());
-        let aid = d.add_asset(Asset { id: fresh, name, mime, link, data: Arc::new(bytes), ..Default::default() });
+        let aid = d.add_asset(Asset { id: fresh, ..asset });
         let id = match target {
             Some(fid) => {
                 let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
@@ -55,6 +53,10 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, name: String, mime: &str, 
                 let id = ItemId(d.alloc());
                 let r = super::finite_rect("file.place", Rect::new(x, y, x + w, y + h))?;
                 let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(r));
+                it.object_style = d.styles.default_graphic_frame.clone();
+                if let Some(os) = d.styles.object_style(&it.object_style) {
+                    os.apply_to(&mut it);
+                }
                 it.content = Content::Graphic(Graphic {
                     layer_options: None,
                     asset: aid,
@@ -74,6 +76,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, name: String, mime: &str, 
         };
         sel.items = vec![id];
         sel.text = None;
+        sel.anchored = None;
         Ok(json!({"id": id.0, "asset": aid.0, "media": true}))
     })
 }
@@ -92,27 +95,31 @@ pub fn specs() -> Vec<CommandSpec> {
                 // A poster image is read before the edit.
                 let poster = match p.get("poster") {
                     Some(Value::Object(_)) => {
-                        let (bytes, name, link) = super::file::read_source(&p["poster"])?;
-                        let px = designcraft_render::image_size(&bytes).ok_or_else(|| bad("media.options", "the poster isn't a readable image"))?;
-                        Some(Some((bytes, name, link, px)))
+                        let source = super::file::read_source(&p["poster"])?;
+                        let px =
+                            designcraft_render::image_size(&source.bytes).ok_or_else(|| bad("media.options", "the poster isn't a readable image"))?;
+                        let mut poster = Asset {
+                            name: source.name.clone(),
+                            mime: designcraft_render::image_mime(&source.bytes).to_string(),
+                            pixels: Some(px),
+                            ..Default::default()
+                        };
+                        let pending = source.give(&mut poster, super::file::document_of(s).as_deref());
+                        Some(Some((poster, pending)))
                     }
                     Some(Value::Null) => Some(None),
                     _ => None,
                 };
-                s.edit(|d, _| {
+                let (poster, pending) = match poster {
+                    Some(Some((poster, pending))) => (Some(Some(poster)), pending),
+                    Some(None) => (Some(None), None),
+                    None => (None, None),
+                };
+                let r = s.edit(|d, _| {
                     let poster_id = match poster {
-                        Some(Some((bytes, name, link, px))) => {
+                        Some(Some(poster)) => {
                             let fresh = AssetId(d.alloc());
-                            let mime = designcraft_render::image_mime(&bytes).to_string();
-                            Some(Some(d.add_asset(Asset {
-                                id: fresh,
-                                name,
-                                mime,
-                                link,
-                                data: Arc::new(bytes),
-                                pixels: Some(px),
-                                ..Default::default()
-                            })))
+                            Some(Some(d.add_asset(Asset { id: fresh, ..poster })))
                         }
                         Some(None) => Some(None),
                         None => None,
@@ -139,7 +146,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         return Err(bad("media.options", "select a video or sound"));
                     }
                     ok()
-                })
+                })?;
+                super::file::prepare_placed(s, pending);
+                Ok(r)
             }
         ),
         cmd!(query "media.get", "Media", [], None, "{id?} → {kind, name, playOnPageLoad, loop, controls, poster}", has_selection, |s, p| {
@@ -234,6 +243,29 @@ mod tests {
         assert!(read("OEBPS/content.opf").contains("video/mp4"), "the video is in the package");
         let x = read("OEBPS/content.xhtml");
         assert!(x.contains("<video src=") && x.contains("loop=") && x.contains("poster="), "{x}");
+    }
+
+    /// A video or sound placed into a new frame takes the default graphic frame style's fill,
+    /// stroke, corners and effects, as a placed image does.
+    #[test]
+    fn a_placed_media_frame_takes_the_whole_default_graphic_frame_style() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute(
+            "style.object.edit",
+            &json!({"name": designcraft_doc::BASIC_GRAPHICS_FRAME, "fill": "[Paper]", "stroke": {"swatch": "[Black]", "weight": 2}, "corners": {"shape": "rounded", "size": 5}, "feather": 3}),
+        )
+        .unwrap();
+        let fake = super::super::file::base64_encode(b"\x00\x00\x00\x18ftypmp42");
+        let r = s.execute("file.place", &json!({"base64": fake, "name": "clip.mp4", "x": 100, "y": 100})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let it = d.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap();
+        assert!(it.media.is_some());
+        assert_eq!(
+            (it.object_style.as_str(), it.fill.swatch.as_str(), it.stroke.swatch.as_str(), it.stroke.weight, it.effects.feather),
+            (designcraft_doc::BASIC_GRAPHICS_FRAME, "[Paper]", "[Black]", 2.0, 3.0)
+        );
+        assert!(!it.corners.is_none(), "the style's corners");
     }
 
     #[test]

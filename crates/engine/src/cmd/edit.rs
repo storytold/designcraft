@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use designcraft_doc::{ItemId, Selection, SpreadRef};
+use designcraft_doc::{CellRange, ItemId, Selection, SpreadRef, TABLE_ANCHOR, TextSel};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bool_or, cmd, has_doc, has_selection, ids_param, ok};
-use crate::{HistoryEntry, Result, Session};
+use crate::{Result, Session};
 
 /// `anchors` of `selection.set`: the points that exist, once each.
 fn anchors_param(doc: &designcraft_doc::Document, p: &Value) -> Vec<(ItemId, usize, usize)> {
@@ -23,23 +23,62 @@ fn anchors_param(doc: &designcraft_doc::Document, p: &Value) -> Vec<(ItemId, usi
     out
 }
 
+/// `wrapAnchors` of `selection.set`: the points of the items' text wrap outlines (the wrap
+/// [`designcraft_doc::Item::wrap_edit_target`] names for `content`) that exist, once each.
+fn wrap_anchors_param(doc: &designcraft_doc::Document, p: &Value, content: bool) -> Vec<(ItemId, usize, usize)> {
+    let points = p.get("wrapAnchors").and_then(Value::as_array).into_iter().flatten().filter_map(|v| {
+        let n = |i: usize| v.get(i).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+        Some((ItemId(v.get(0)?.as_u64()?), n(1)?, n(2)?))
+    });
+    super::wrap_path::live_wrap_anchors(doc, points, content)
+}
+
 fn can_undo(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| !d.history.undo.is_empty()).map(|_| ()).ok_or_else(|| "nothing to undo".into())
 }
 fn can_redo(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| !d.history.redo.is_empty()).map(|_| ()).ok_or_else(|| "nothing to redo".into())
 }
-fn has_clip(s: &Session) -> std::result::Result<(), String> {
-    has_doc(s)?;
-    let text = s.text_clipboard.is_some() && s.active().is_some_and(|d| d.selection.text.is_some());
-    if s.clipboard.is_some() || text { Ok(()) } else { Err("clipboard is empty".into()) }
+/// Paste Into needs one selected graphic or empty frame. The system clipboard may hold objects
+/// from another app or process, which the caller reads only when the command runs, so the
+/// clipboard itself isn't checked (as for Paste).
+fn has_paste_into_target(s: &Session) -> std::result::Result<(), String> {
+    let st = s.active().ok_or_else(|| "no document open".to_string())?;
+    let [id] = st.selection.items.as_slice() else { return Err("select one frame to paste into".into()) };
+    match st.doc.find(*id).and_then(|loc| st.doc.item_at(&loc)) {
+        Some(it) if !it.is_group() && !it.is_text_frame() => Ok(()),
+        _ => Err("paste into a graphic or empty frame (not a group or text frame)".into()),
+    }
 }
 
 fn has_selection_or_text(s: &Session) -> std::result::Result<(), String> {
-    if s.active().and_then(|d| d.selection.text).is_some_and(|t| !t.is_caret()) {
+    if s.active().and_then(clipboard_text).is_some() {
         return Ok(());
     }
     has_selection(s)
+}
+
+/// The text Copy and Cut take: the selected text or, with every cell of a table selected (Table ›
+/// Select › Table), the table's anchor, with the paragraph's separator when the paragraph holds
+/// only the anchor. A selected table is copied and cut as a text selection of its anchor is.
+fn clipboard_text(st: &crate::DocState) -> Option<TextSel> {
+    let sel = &st.selection;
+    if let Some(t) = sel.text.filter(|t| !t.is_caret()) {
+        return Some(t);
+    }
+    let cells = sel.cells?;
+    let story = st.doc.story(cells.story)?;
+    let table = story.tables.get(&cells.table)?;
+    let every_cell = CellRange::new(0, 0, table.nrows().checked_sub(1)?, table.ncols().checked_sub(1)?);
+    if cells.range != every_cell {
+        return None;
+    }
+    let anchor = story.table_anchor(cells.table)?;
+    let mut focus = anchor + TABLE_ANCHOR.len_utf8();
+    if story.lone_table(story.para_at(anchor)).is_some() && story.text[focus..].starts_with('\n') {
+        focus += 1;
+    }
+    Some(TextSel { story: cells.story, anchor, focus, frame: sel.text.and_then(|t| t.frame), cell: None })
 }
 
 /// Plain text of a story slice: markers and anchored objects dropped, footnote text omitted.
@@ -50,14 +89,27 @@ fn plain(st: &designcraft_doc::Story) -> String {
 /// Copy the selected text with its formatting. Returns its plain text (for the system clipboard).
 fn copy_text(s: &mut Session) -> Result<Option<String>> {
     let st = s.doc()?;
-    let Some(t) = st.selection.text.filter(|t| !t.is_caret()) else { return Ok(None) };
+    let Some(t) = clipboard_text(st) else { return Ok(None) };
     let Some(story) = st.doc.text_story(t.story, t.cell) else { return Ok(None) };
     let slice = story.extract(t.range());
-    let text = plain(&slice);
+    // A selection of only markers (a footnote's or endnote's reference, a page number marker) has no plain text. The
+    // system clipboard still needs some, or Paste never comes back to paste this copy: U+FFFC (object replacement
+    // character).
+    let text = Some(plain(&slice)).filter(|t| !t.is_empty() || slice.text.is_empty()).unwrap_or_else(|| '\u{FFFC}'.to_string());
     // Anchored text frames take their stories along, and graphics their files.
     let source = text_source(&st.doc, &slice);
-    s.text_clipboard = Some((Arc::new(slice), text.clone(), Arc::new(source)));
+    let slice = Arc::new(slice);
+    let table = lone_table(&slice).filter(|_| t.cell.is_none());
+    s.copied_table = table.map(|table| crate::clipboard::TableCopy { slice: slice.clone(), doc: st.doc.clone(), story: t.story, table });
+    s.text_clipboard = Some((slice, text.clone(), Arc::new(source)));
     Ok(Some(text))
+}
+
+/// The table a copied slice holds when it is exactly that table: its anchor's paragraph, with or
+/// without the paragraph's separator.
+fn lone_table(slice: &designcraft_doc::Story) -> Option<Arc<designcraft_doc::Table>> {
+    let one_paragraph = slice.text.find('\n').is_none_or(|i| i + 1 == slice.text.len());
+    slice.lone_table(0).filter(|_| one_paragraph).cloned()
 }
 
 /// What pasting `slice` (text copied from `doc`) needs from `doc`, also in another document: the
@@ -65,7 +117,7 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
 /// place. Nothing on spreads.
 fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) -> designcraft_doc::Document {
     let mut d = doc.clone();
-    d.stories = doc.anchored_stories(slice);
+    d.stories = doc.anchored_stories(slice).into_iter().collect();
     let used: std::collections::HashSet<designcraft_doc::AssetId> =
         std::iter::once(slice).chain(d.stories.values().map(|st| &**st)).flat_map(designcraft_doc::story_asset_refs).collect();
     d.assets.retain(|id, _| used.contains(id));
@@ -77,7 +129,8 @@ fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) 
 
 /// Copied text `slice` pasted into `d`: the graphics it places (from `src`, its
 /// [`text_source`]) under `d`'s ids, since `src`'s may name other files in another document;
-/// fresh ids for its anchored items and copies of the stories its anchored text frames show.
+/// fresh ids for its anchored items and copies of the stories its anchored text frames show; the
+/// styles and swatches it names that `d` lacks.
 fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::Story, src: &designcraft_doc::Document) {
     let refs: std::collections::BTreeSet<designcraft_doc::AssetId> = designcraft_doc::story_asset_refs(slice).into_iter().collect();
     let mut map = std::collections::HashMap::new();
@@ -90,48 +143,24 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
     }
     designcraft_doc::remap_story_assets(slice, &map);
     d.adopt_anchored_from(slice, src);
-}
-
-/// Plain text for the system clipboard after copying objects: the copied text frames' stories,
-/// or U+FFFC (object replacement character) when none has text. Paste reads it back as "the
-/// copied objects", not as text.
-pub fn copied_objects_text(s: &Session) -> String {
-    let Some(clip) = &s.clipboard else { return '\u{FFFC}'.to_string() };
-    let mut stories = Vec::new();
-    for it in clip.spreads.first().map(|sp| sp.items.as_slice()).unwrap_or_default() {
-        it.walk(&mut |i| {
-            if let Some(tf) = i.text_frame()
-                && !stories.contains(&tf.story)
-            {
-                stories.push(tf.story);
-            }
-        });
-    }
-    let text = stories.iter().filter_map(|id| clip.story(*id)).map(plain).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
-    if text.is_empty() { '\u{FFFC}'.to_string() } else { text }
-}
-
-/// `text` (the system clipboard's) is what the last copy put there: objects were copied last and
-/// it is their placeholder, so Paste stands for the copied objects.
-fn is_objects_placeholder(s: &Session, text: &str) -> bool {
-    s.text_clipboard.is_none() && s.clipboard.is_some() && text.replace("\r\n", "\n") == copied_objects_text(s).replace("\r\n", "\n")
+    d.adopt_text_styles_and_swatches(src, slice);
 }
 
 /// Paste text at the insertion point: the formatted copy when the system clipboard still holds
 /// what was copied here (or `formatted` is forced), else plain text in the insertion format.
-/// With `formatted`, objects copied last paste as anchored objects when `text` is absent or their
-/// placeholder; other text was copied in another app since. Objects that can't be anchored (text
-/// frames, into a table cell) paste as their placeholder text.
+/// With `formatted`, objects copied last paste as anchored objects when `text` is absent (the
+/// system clipboard still holds their copy); other text was copied in another app since. Objects
+/// pasted into a table cell paste as their stories' text.
 fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<Value> {
     let t = s.doc()?.selection.text.ok_or_else(|| super::bad("edit.paste", "no insertion point"))?;
     let clip = s.text_clipboard.clone();
-    let own = formatted && clip.is_none() && s.clipboard.is_some() && text.as_deref().is_none_or(|x| is_objects_placeholder(s, x));
+    let own = formatted && clip.is_none() && s.clipboard.is_some() && text.is_none();
     if own
         && t.cell.is_none()
-        && let Some(items) = s.clipboard.clone()
+        && let Some(items) = s.clipboard.as_ref().map(|c| c.doc.clone())
     {
         let list: Vec<designcraft_doc::Item> = items.spreads.first().map(|sp| sp.items.iter().map(|i| (**i).clone()).collect()).unwrap_or_default();
-        if !list.is_empty() && list.iter().all(|i| super::anchored::check_item(i).is_ok()) {
+        if !list.is_empty() {
             return s.edit(|d, sel| {
                 let st = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
@@ -140,17 +169,18 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 d.adjust_text_ranges(t.story, del, 0);
                 // Fresh ids, story and asset copies for every paste, as on the page.
                 let mut stories = std::collections::HashMap::new();
-                let fresh: Vec<designcraft_doc::Item> = list
-                    .iter()
-                    .map(|i| {
-                        let mut i = i.clone();
-                        super::object::renumber(d, &items, &mut i, &mut stories);
-                        if d.layer(i.layer).is_none() {
-                            i.layer = d.default_layer();
-                        }
-                        i
-                    })
-                    .collect();
+                let mut fresh = list.clone();
+                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories) {
+                    return Err(designcraft_doc::DocError::Invalid("items nest too deeply to copy".into()).into());
+                }
+                for item in &mut fresh {
+                    if d.layer(item.layer).is_none() {
+                        item.layer = d.default_layer();
+                    }
+                }
+                super::object::retarget_copied_xrefs(d, &items, &stories);
+                // Objects from another document keep their colours here too (#1743).
+                d.adopt_item_styles_and_swatches(&items, &mut fresh);
                 let end = super::anchored::anchor_items(d, t.story, r.start, fresh, &Default::default())?;
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
                 Ok(json!({"pos": end, "anchored": list.len()}))
@@ -163,14 +193,15 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
         let mut slice = if t.cell.is_some() { strip_objects(&slice) } else { (*slice).clone() };
         return s.edit(|d, sel| {
             adopt_text(d, &mut slice, &source);
-            let slice_len = slice.text.len();
-            let (end, r) = {
+            let (end, r, slice_len) = {
                 let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
                 let r = r.start.min(st.len())..r.end.min(st.len());
                 st.delete(r.clone());
+                let caret = st.paras.get(st.para_at(r.start)).cloned().unwrap_or_default();
+                pad_end_tables(&mut slice, &caret);
                 let end = st.insert_story(r.start, &slice);
-                (end, r)
+                (end, r, slice.text.len())
             };
             if t.cell.is_none() {
                 d.adjust_text_ranges(t.story, r, slice_len);
@@ -179,11 +210,36 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
             Ok(json!({"pos": end, "formatted": true}))
         });
     }
-    // U+FFFC stands for objects with no text.
-    let text = if own { Some(copied_objects_text(s)).filter(|m| m != "\u{FFFC}") } else { text };
+    let text = if own { s.clipboard.as_ref().and_then(|c| copy_formats::copied_text(&c.doc)) } else { text };
     let text = text.or_else(|| clip.map(|(_, p, _)| p)).ok_or_else(|| super::bad("edit.paste", "clipboard is empty"))?;
     let text = outside_text(&text)?;
     s.execute("text.insert", &json!({"text": text, "raw": true}))
+}
+
+/// `slice` made ready to paste at a caret in a paragraph formatted `caret`. The paste merges the
+/// slice's first and last paragraphs into the caret's paragraph, and a table paragraph shows only
+/// its table, so a table there gets an empty paragraph before or after it. The one after takes the
+/// caret paragraph's format, which the text after the caret keeps.
+fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::ParaFormat) {
+    // At a table's own paragraph the story's table fix-up already gives each table its paragraph.
+    if caret.table.is_some() {
+        return;
+    }
+    let plain = designcraft_doc::ParaFormat { table: None, ..caret.clone() };
+    if slice.paras.first().is_some_and(|p| p.table.is_some()) {
+        slice.text.insert(0, '\n');
+        slice.paras.insert(0, plain.clone());
+        if let Some(first) = slice.chars.first_mut() {
+            first.len += 1;
+        }
+    }
+    if slice.paras.last().is_some_and(|p| p.table.is_some()) {
+        slice.text.push('\n');
+        slice.paras.push(plain);
+        if let Some(last) = slice.chars.last_mut() {
+            last.len += 1;
+        }
+    }
 }
 
 /// Text from the system clipboard as story text: Unix line ends, and none of the private-use
@@ -273,37 +329,21 @@ fn strip_objects(st: &designcraft_doc::Story) -> designcraft_doc::Story {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, |s, _| {
-            let st = s.doc_mut()?;
-            let e = st.history.undo.pop().ok_or_else(|| super::bad("edit.undo", "nothing to undo"))?;
-            st.history.redo.push(HistoryEntry { label: e.label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
-            let mut doc = e.doc;
-            super::rulers::keep_zero_point(&st.doc, &mut doc);
-            st.doc = doc;
-            st.selection = e.selection;
-            st.bump_revision();
-            // Pending typing overrides belong to the current edit state, not a restored snapshot.
-            s.typing_format = None;
-            Ok(json!({"undone": e.label}))
+            let label = super::history::undo_once(s)?;
+            Ok(json!({"undone": label}))
         }),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Shift+Z"), "{}", can_redo, |s, _| {
-            let st = s.doc_mut()?;
-            let e = st.history.redo.pop().ok_or_else(|| super::bad("edit.redo", "nothing to redo"))?;
-            st.history.undo.push(HistoryEntry { label: e.label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
-            let mut doc = e.doc;
-            super::rulers::keep_zero_point(&st.doc, &mut doc);
-            st.doc = doc;
-            st.selection = e.selection;
-            st.bump_revision();
-            s.typing_format = None;
-            Ok(json!({"redone": e.label}))
+            let label = super::history::redo_once(s)?;
+            Ok(json!({"redone": label}))
         }),
-        cmd!(noundo "selection.set", "Select", [], None, "{ids: [id], add?: bool, content?: bool, anchors?: [[id, subpath, index]] (Direct Selection: the selected anchor points; their paths are selected too)}", has_doc, |s, p| {
+        cmd!(noundo "selection.set", "Select", [], None, "{ids: [id], add?: bool, content?: bool, anchors?: [[id, subpath, index]] (Direct Selection: the selected anchor points; their paths are selected too), wrapAnchors?: [[id, subpath, index]] (Direct Selection: the selected points of the objects' text wrap outlines, as object.textWrapPath lists them; the objects are selected too)}", has_doc, |s, p| {
             let mut ids = ids_param(p, "ids").unwrap_or_default();
             let add = bool_or(p, "add", false);
             let content = bool_or(p, "content", false);
             let st = s.doc_mut()?;
             let anchors = anchors_param(&st.doc, p);
-            for (id, _, _) in &anchors {
+            let wrap_anchors = wrap_anchors_param(&st.doc, p, if add { st.selection.content } else { content });
+            for (id, _, _) in anchors.iter().chain(&wrap_anchors) {
                 if !ids.contains(id) {
                     ids.push(*id);
                 }
@@ -312,8 +352,9 @@ pub fn specs() -> Vec<CommandSpec> {
             if add {
                 // Adding objects (no points) leaves no live points: Delete would otherwise remove
                 // the stale points instead of the objects.
-                if anchors.is_empty() {
+                if anchors.is_empty() && wrap_anchors.is_empty() {
                     st.selection.anchors.clear();
+                    st.selection.wrap_anchors.clear();
                 }
                 for i in ids {
                     if !st.selection.items.contains(&i) {
@@ -325,11 +366,17 @@ pub fn specs() -> Vec<CommandSpec> {
                         st.selection.anchors.push(a);
                     }
                 }
+                for a in wrap_anchors {
+                    if !st.selection.wrap_anchors.contains(&a) {
+                        st.selection.wrap_anchors.push(a);
+                    }
+                }
             } else {
-                st.selection = Selection { items: ids, content, anchors, ..Default::default() };
+                st.selection = Selection { items: ids, content, anchors, wrap_anchors, ..Default::default() };
             }
             st.selection.text = None;
             st.selection.cells = None;
+            st.selection.anchored = None;
             st.bump_revision();
             ok()
         }),
@@ -338,10 +385,12 @@ pub fn specs() -> Vec<CommandSpec> {
             let st = s.doc_mut()?;
             st.selection.text = None;
             st.selection.cells = None;
+            st.selection.anchored = None;
             if let Some(i) = st.selection.items.iter().position(|x| *x == id) {
                 st.selection.items.remove(i);
                 // Its points go with it: arrow keys and Delete act on the selected points.
                 st.selection.anchors.retain(|a| a.0 != id);
+                st.selection.wrap_anchors.retain(|a| a.0 != id);
                 // A key object needs another object to align to it.
                 if st.selection.key == Some(id) || st.selection.items.len() < 2 {
                     st.selection.key = None;
@@ -349,6 +398,7 @@ pub fn specs() -> Vec<CommandSpec> {
             } else {
                 st.selection.items.push(id);
                 st.selection.anchors.clear();
+                st.selection.wrap_anchors.clear();
             }
             st.bump_revision();
             ok()
@@ -407,12 +457,30 @@ pub fn specs() -> Vec<CommandSpec> {
                 if s.doc()?.selection.text.is_some() && p.get("ids").is_none() {
                     return super::text::delete_selection(s);
                 }
+                // A selected anchored object leaves the text.
+                if p.get("ids").is_none()
+                    && let Some(a) = s.doc()?.selection.anchored
+                {
+                    return super::anchored::delete(s, a);
+                }
                 if p.get("ids").is_none() && s.doc()?.selection.items.is_empty() && !s.doc()?.selection.guides.is_empty() {
                     return s.execute("guide.delete", &json!({}));
                 }
                 // Points selected with Direct Selection: they go, not their paths (as InDesign).
                 if p.get("ids").is_none() && !s.doc()?.selection.anchors.is_empty() {
                     return s.execute("path.deletePoints", &json!({}));
+                }
+                // Text wrap outline points still on their outlines; none left (the wrap was turned
+                // off or rebuilt since), the objects go.
+                if p.get("ids").is_none() && !s.doc()?.selection.wrap_anchors.is_empty() {
+                    let st = s.doc()?;
+                    let content = st.selection.content;
+                    let live = super::wrap_path::live_wrap_anchors(&st.doc, st.selection.wrap_anchors.iter().copied(), content);
+                    if !live.is_empty() {
+                        let points: Vec<Value> = live.iter().map(|(i, si, ai)| json!([i.0, si, ai])).collect();
+                        return s.execute("path.deletePoints", &json!({"points": points, "wrap": true, "content": content}));
+                    }
+                    s.doc_mut()?.selection.wrap_anchors.clear();
                 }
                 let ids = super::targets(s, p)?;
                 // With a placed graphic itself selected (Direct Selection), only the graphic goes: its
@@ -439,20 +507,30 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             copy_items(s)?;
             s.text_clipboard = None;
+            s.copied_table = None;
             ok()
         }),
         cmd!("edit.cut", "Cut", ["Edit"], Some("Cmd+X"), "{}", has_selection_or_text, |s, p| {
+            // A selected table is cut as its anchor's text, which leaves the caret where it was.
+            if let Some(t) = s.active().and_then(clipboard_text) {
+                s.doc_mut()?.selection = Selection { text: Some(t), ..Default::default() };
+            }
             if let Some(text) = copy_text(s)? {
                 super::text::delete_selection(s)?;
                 return Ok(json!({"text": text}));
             }
             copy_items(s)?;
             // The whole objects are on the clipboard, so the whole objects go, not just selected points.
-            if p.get("ids").is_none() {
+            let result = if p.get("ids").is_none() {
                 let ids: Vec<u64> = s.doc()?.selection.items.iter().map(|i| i.0).collect();
-                return s.execute("edit.clear", &json!({"ids": ids}));
-            }
-            s.execute("edit.clear", p)
+                s.execute("edit.clear", &json!({"ids": ids}))
+            } else {
+                s.execute("edit.clear", p)
+            }?;
+            // Only a successful object Cut replaces the earlier formatted text copy.
+            s.text_clipboard = None;
+            s.copied_table = None;
+            Ok(result)
         }),
         cmd!(
             "edit.pasteWithoutFormatting",
@@ -468,7 +546,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (pastes it unless it is what was copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}",
+            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
@@ -476,18 +554,17 @@ pub fn specs() -> Vec<CommandSpec> {
                 if s.doc()?.selection.text.is_some() {
                     return paste_text(s, text.map(str::to_string), true);
                 }
-                // The placeholder of an object copy pastes the copied objects.
-                if let Some(text) = text.filter(|t| !is_objects_placeholder(s, t)) {
+                // No text: the system clipboard still holds the object copy (the caller leaves it out then).
+                if let Some(text) = text {
                     // What our own text copy put on the clipboard keeps its formatting.
                     let clip = s.text_clipboard.clone().filter(|(_, plain, _)| text.replace("\r\n", "\n") == *plain);
                     return paste_text_frame(s, p, text, clip.as_ref().map(|(slice, _, source)| (&**slice, &**source)));
                 }
-                let Some(clip) = s.clipboard.clone() else {
+                let Some(crate::clipboard::ClipSnapshot { doc: clip, origin: from }) = s.clipboard.clone() else {
                     return Err(super::bad("edit.paste", "clipboard is empty"));
                 };
                 let off = if bool_or(p, "inPlace", false) { 0.0 } else { 12.0 };
                 let to = super::spread_param(p, "edit.paste")?;
-                let from = s.clipboard_origin;
                 let ids: Vec<ItemId> = clip.spreads.first().map(|sp| sp.items.iter().map(|i| i.id).collect()).unwrap_or_default();
                 s.edit(|d, sel| {
                     // The same place on another spread is the same distance from its spine or left edge.
@@ -504,10 +581,10 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Edit"],
             Some("Cmd+Alt+V"),
             "{id?} — the copied objects become the content of the selected frame (or `id`), clipped by it",
-            has_clip,
+            has_paste_into_target,
             paste_into
         ),
-        cmd!("edit.pasteInPlace", "Paste in Place", ["Edit"], Some("Cmd+Alt+Shift+V"), "{spread?: index (0)}", has_clip, |s, p| s
+        cmd!("edit.pasteInPlace", "Paste in Place", ["Edit"], Some("Cmd+Alt+Shift+V"), "{spread?: index (0)}", has_doc, |s, p| s
             .execute("edit.paste", &json!({"inPlace": true, "spread": p.get("spread")}))),
         cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+Alt+Shift+D"), "{}", has_selection, |s, _| s
             .execute("transform.move", &json!({"dx": 12.0, "dy": 12.0, "copy": true}))),
@@ -538,8 +615,8 @@ fn copy_items(s: &mut Session) -> Result<()> {
     let clip = clip_doc(s)?;
     let st = s.doc()?;
     let spread = st.selection.items.iter().find_map(|id| st.doc.find(*id)).and_then(|loc| st.doc.spread(loc.spread));
-    s.clipboard_origin = spread.map_or(0.0, paste_origin);
-    s.clipboard = Some(Arc::new(clip));
+    let origin = spread.map_or(0.0, paste_origin);
+    s.clipboard = Some(crate::clipboard::ClipSnapshot { doc: Arc::new(clip), origin });
     Ok(())
 }
 
@@ -604,8 +681,15 @@ pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
             }
         });
     }
+    // Spread 0 takes the pages of the spread the selection is on, so the items' spread
+    // coordinates are measured against the pages they sat on (Paste in Place, the craft-objects page).
+    let source = keep.iter().find_map(|id| st.doc.find(*id)).and_then(|loc| st.doc.spread(loc.spread)).map(|sp| sp.pages.clone());
     if let Some(sp) = d.spreads.first_mut() {
-        Arc::make_mut(sp).items = items;
+        let sp = Arc::make_mut(sp);
+        sp.items = items.into();
+        if let Some(pages) = source {
+            sp.pages = pages;
+        }
     }
     // A text frame anchored in a copied frame's text (as IDML import makes them) is in its host's
     // story, not among the items: keep it, and the ones anchored in its text in turn, or the copy
@@ -666,12 +750,18 @@ fn graphic_alone(frame: &designcraft_doc::Item, g: &designcraft_doc::Graphic, pa
     it
 }
 
+mod copy_formats;
+pub(crate) use copy_formats::spread_png;
+pub use copy_formats::{ClipboardFormats, CopiedObjects, CopiedTable, copied_objects, copied_table};
+
+#[cfg(test)]
+mod object_cut_clipboard_tests;
 #[cfg(test)]
 mod text_clipboard_tests;
 
 fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     use super::object::RemoveKeep;
-    let clip = s.clipboard.clone().ok_or_else(|| super::bad("edit.pasteInto", "the clipboard holds no objects"))?;
+    let clip = s.clipboard.as_ref().map(|c| c.doc.clone()).ok_or_else(|| super::bad("edit.pasteInto", "the clipboard holds no objects"))?;
     let target = match super::id_param(p, "id") {
         Some(id) => id,
         None => {
@@ -763,7 +853,7 @@ mod paste_into_tests {
         // Direct Selection on the photo, Copy: the whole photo, where it is, without the frame's stroke.
         s.execute("selection.set", &json!({"ids": [frame], "content": true})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
-        let clip = s.clipboard.clone().unwrap();
+        let clip = s.clipboard.clone().unwrap().doc;
         let it = &clip.spreads[0].items[0];
         assert!(matches!(&it.content, designcraft_doc::Content::Graphic(g) if g.crop == [0.0; 4]));
         assert_eq!(it.bounds(), designcraft_geom::Rect::new(50.0, 100.0, 250.0, 200.0));
@@ -873,7 +963,7 @@ mod paste_tests {
                 let story = d.stories.get(&sid).unwrap().clone();
                 d.remove_item(id).unwrap();
                 d.stories.insert(sid, story);
-                d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+                d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
                 sid
             };
             let inner = anchor_frame(d, host_sid, "Inner");
@@ -959,7 +1049,7 @@ mod paste_tests {
             d.stories.insert(sid, story);
             let mut group = Item::new(ItemId(d.alloc()), layer, Shape::Group, Default::default());
             group.content = Content::Group { items: vec![Arc::new(child)] };
-            d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item: group, position: Default::default() });
+            d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item: group, position: Default::default(), caption_id: None });
             d.check().unwrap();
             Ok(())
         })
@@ -1006,7 +1096,7 @@ mod paste_tests {
         .unwrap();
         s.execute("selection.set", &json!({"ids": [f.0]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
-        let clip = s.clipboard.clone().unwrap();
+        let clip = s.clipboard.clone().unwrap().doc;
         assert_eq!(clip.assets.keys().copied().collect::<Vec<_>>(), [aid]);
     }
 
@@ -1102,5 +1192,321 @@ mod preview_tests {
         s.begin_interaction("Move").unwrap();
         assert!(s.execute("edit.preview", &json!({"label": "Size", "command": "type.char", "params": {"attrs": {"size": 20}}})).is_err());
         assert_eq!(s.doc().unwrap().interaction.as_ref().unwrap().label, "Move");
+    }
+}
+
+#[cfg(test)]
+mod paste_swatch_tests {
+    use designcraft_color::{Color, Swatch, SwatchValue};
+    use designcraft_doc::ItemId;
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn names(s: &Session) -> Vec<String> {
+        s.doc().unwrap().doc.swatches.iter().map(|w| w.name.clone()).collect()
+    }
+
+    /// Objects pasted into another document keep their colours: the swatches they name come
+    /// along, with the base of a tint, and a name the other document has keeps its own colour. Until
+    /// now they came without them, and a frame filled with a swatch pasted blank (#1743).
+    #[test]
+    fn objects_pasted_into_another_document_bring_the_swatches_they_name() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        for (name, color) in [("Brand", "#e05010"), ("Text Green", "#108040"), ("Shared", "#ff0000"), ("Unused", "#123456"), ("Deep Blue", "#102080")]
+        {
+            s.execute("swatch.create", &json!({"name": name, "color": color})).unwrap();
+        }
+        s.edit(|d, _| {
+            d.swatches.push(Swatch {
+                name: "Deep Blue 40%".into(),
+                value: SwatchValue::Tint { base: "Deep Blue".into(), tint: 0.4 },
+                locked: false,
+                named: true,
+                hidden: false,
+            });
+            Ok(())
+        })
+        .unwrap();
+        let rect = s.execute("frame.create", &json!({"rect": [72, 72, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"ids": [rect], "swatch": "Brand"})).unwrap();
+        s.execute("object.stroke", &json!({"ids": [rect], "swatch": "Deep Blue 40%", "weight": 2})).unwrap();
+        let shared = s.execute("frame.create", &json!({"rect": [72, 220, 200, 300]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"ids": [shared], "swatch": "Shared"})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [220, 72, 400, 200], "content": "text", "text": "Hello"})).unwrap();
+        let (text, sid) = (r["id"].as_u64().unwrap(), r["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 5})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"fill": "Text Green"}})).unwrap();
+        s.execute("selection.set", &json!({"ids": [rect, shared, text]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("swatch.create", &json!({"name": "Shared", "color": "#0000ff"})).unwrap();
+        let before = names(&s);
+        let pasted: Vec<u64> = s.execute("edit.paste", &json!({})).unwrap()["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        let d = &s.doc().unwrap().doc;
+        let added: Vec<String> = names(&s).into_iter().filter(|n| !before.contains(n)).collect();
+        assert_eq!(added, ["Brand", "Text Green", "Deep Blue", "Deep Blue 40%"], "the used swatches and the tint's base, in the source's order");
+        let it = d.item(ItemId(pasted[0])).unwrap();
+        assert_eq!((it.fill.swatch.as_str(), it.stroke.swatch.as_str()), ("Brand", "Deep Blue 40%"));
+        assert_eq!(d.resolve_color("Brand", 1.0), Some(Color::rgb(224.0 / 255.0, 80.0 / 255.0, 16.0 / 255.0)), "the source's colour");
+        assert_eq!(d.resolve_color("Shared", 1.0), Some(Color::rgb(0.0, 0.0, 1.0)), "a name this document has keeps its colour");
+        let story = d.item(ItemId(pasted[2])).unwrap().text_frame().unwrap().story;
+        assert!(d.story(story).unwrap().chars.iter().any(|r| r.format.over.fill.as_deref() == Some("Text Green")));
+        // One undo step takes the swatches away with the objects.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(names(&s), before);
+        // Pasting again within the source document adds nothing.
+        s.execute("file.close", &json!({})).unwrap();
+        let before = names(&s);
+        s.execute("edit.paste", &json!({})).unwrap();
+        assert_eq!(names(&s), before);
+    }
+
+    /// The same for copied text: pasted into another document's text, or with nothing selected
+    /// as a new frame, it brings the swatches it names, with the base of a tint, and a name the
+    /// other document has keeps its own colour. Without them the text drew invisible.
+    #[test]
+    fn text_pasted_into_another_document_brings_the_swatches_it_names() {
+        for into_frame in [true, false] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            for (name, color) in [("Leaf", "#2a9d3a"), ("Shared", "#ff0000"), ("Unused", "#123456"), ("Deep Blue", "#102080")] {
+                s.execute("swatch.create", &json!({"name": name, "color": color})).unwrap();
+            }
+            s.edit(|d, _| {
+                d.swatches.push(Swatch {
+                    name: "Deep Blue 40%".into(),
+                    value: SwatchValue::Tint { base: "Deep Blue".into(), tint: 0.4 },
+                    locked: false,
+                    named: true,
+                    hidden: false,
+                });
+                Ok(())
+            })
+            .unwrap();
+            let sid = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "one two three"})).unwrap()["story"]
+                .as_u64()
+                .unwrap();
+            for (range, swatch) in [([0, 3], "Leaf"), ([4, 7], "Deep Blue 40%"), ([8, 13], "Shared")] {
+                s.execute("text.select", &json!({"story": sid, "anchor": range[0], "focus": range[1]})).unwrap();
+                s.execute("type.char", &json!({"attrs": {"fill": swatch}})).unwrap();
+            }
+            s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 13})).unwrap();
+            let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+            s.execute("file.new", &json!({})).unwrap();
+            s.execute("swatch.create", &json!({"name": "Shared", "color": "#0000ff"})).unwrap();
+            let before = names(&s);
+            if into_frame {
+                s.execute("selection.set", &json!({"ids": []})).unwrap();
+                s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+            } else {
+                let to = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": ""})).unwrap()["story"]
+                    .as_u64()
+                    .unwrap();
+                s.execute("text.select", &json!({"story": to, "anchor": 0, "focus": 0})).unwrap();
+                s.execute("edit.paste", &json!({})).unwrap();
+            }
+            let d = &s.doc().unwrap().doc;
+            let added: Vec<String> = names(&s).into_iter().filter(|n| !before.contains(n)).collect();
+            assert_eq!(added, ["Leaf", "Deep Blue", "Deep Blue 40%"], "into a new frame: {into_frame}");
+            assert_eq!(d.resolve_color("Shared", 1.0), Some(Color::rgb(0.0, 0.0, 1.0)), "a name this document has keeps its colour");
+            assert!(d.stories.values().any(|st| st.chars.iter().any(|r| r.format.over.fill.as_deref() == Some("Deep Blue 40%"))));
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert_eq!(names(&s), before, "undo takes them away: into a new frame: {into_frame}");
+        }
+    }
+
+    /// Objects pasted at a text insertion point of another document are anchored there instead
+    /// of placed on the page, and they bring their swatches too.
+    #[test]
+    fn objects_pasted_into_text_of_another_document_bring_their_swatches() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("swatch.create", &json!({"name": "Brand", "color": "#e05010"})).unwrap();
+        let rect = s.execute("frame.create", &json!({"rect": [72, 72, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"ids": [rect], "swatch": "Brand"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [rect]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+
+        s.execute("file.new", &json!({})).unwrap();
+        let sid =
+            s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "ab"})).unwrap()["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 1, "focus": 1})).unwrap();
+        let before = names(&s);
+        let r = s.execute("edit.paste", &json!({})).unwrap();
+        assert_eq!(r["anchored"], 1, "{r}");
+        let added: Vec<String> = names(&s).into_iter().filter(|n| !before.contains(n)).collect();
+        assert_eq!(added, ["Brand"]);
+    }
+
+    /// A gradient swatch brought along whose stop names a swatch this document already has
+    /// shows this document's colour at that stop, as its own uses of that swatch do.
+    #[test]
+    fn an_adopted_gradient_shows_this_documents_colour_for_a_shared_stop_swatch() {
+        use designcraft_color::{Gradient, GradientKind, GradientStop};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("swatch.create", &json!({"name": "Shared", "color": "#ff0000"})).unwrap();
+        s.edit(|d, _| {
+            let shared = GradientStop { swatch: Some("Shared".into()), ..GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)) };
+            let gradient = Gradient { kind: GradientKind::Linear, stops: vec![shared, GradientStop::new(1.0, Color::WHITE)] };
+            d.swatches.push(Swatch { name: "Sunset".into(), value: SwatchValue::Gradient { gradient }, locked: false, named: true, hidden: false });
+            Ok(())
+        })
+        .unwrap();
+        let rect = s.execute("frame.create", &json!({"rect": [72, 72, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.fill", &json!({"ids": [rect], "swatch": "Sunset"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [rect]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("swatch.create", &json!({"name": "Shared", "color": "#0000ff"})).unwrap();
+        s.execute("edit.paste", &json!({})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let Some(SwatchValue::Gradient { gradient }) = d.swatch("Sunset").map(|w| &w.value) else { panic!("Sunset came along") };
+        assert_eq!(gradient.stops[0].swatch.as_deref(), Some("Shared"));
+        assert_eq!(gradient.stops[0].color, Color::rgb(0.0, 0.0, 1.0), "this document's Shared");
+    }
+
+    /// A bevel's highlight and shadow name swatches too: pasted into another document they come
+    /// along, and renaming one renames it there, as for the other effects.
+    #[test]
+    fn a_bevels_highlight_and_shadow_swatches_come_along_and_follow_a_rename() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("swatch.create", &json!({"name": "Glint", "color": "#f0e070"})).unwrap();
+        s.execute("swatch.create", &json!({"name": "Shade", "color": "#302010"})).unwrap();
+        let rect = s.execute("frame.create", &json!({"rect": [72, 72, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let b = &mut d.item_mut(ItemId(rect)).unwrap().effects.bevel;
+            b.highlight = "Glint".into();
+            b.shadow = "Shade".into();
+            Ok(())
+        })
+        .unwrap();
+        s.execute("swatch.options", &json!({"name": "Glint", "to": "Highlight"})).unwrap();
+        let b = &s.doc().unwrap().doc.item(ItemId(rect)).unwrap().effects.bevel;
+        assert_eq!((b.highlight.as_str(), b.shadow.as_str()), ("Highlight", "Shade"), "the rename reaches the bevel");
+        s.execute("selection.set", &json!({"ids": [rect]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+
+        s.execute("file.new", &json!({})).unwrap();
+        let before = names(&s);
+        s.execute("edit.paste", &json!({})).unwrap();
+        let added: Vec<String> = names(&s).into_iter().filter(|n| !before.contains(n)).collect();
+        assert_eq!(added, ["Highlight", "Shade"]);
+    }
+
+    /// Paste brings text swatches along through nested groups and refuses to paste beyond
+    /// the existing nesting guard without changing the destination swatches.
+    #[test]
+    fn nested_frames_bring_their_text_swatches_down_to_the_walks_depth() {
+        for (depth, comes) in [(5usize, true), (70, false)] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            s.execute("swatch.create", &json!({"name": "Text Green", "color": "#108040"})).unwrap();
+            let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+            let (frame, sid) = (r["id"].as_u64().unwrap(), r["story"].as_u64().unwrap());
+            s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 5})).unwrap();
+            s.execute("type.char", &json!({"attrs": {"fill": "Text Green"}})).unwrap();
+            // The frame inside `depth` groups, each the only member of the next.
+            let top = s
+                .edit(|d, _| {
+                    let sp = std::sync::Arc::make_mut(&mut d.spreads[0]);
+                    let at = sp.items.iter().position(|i| i.id == ItemId(frame)).unwrap();
+                    let mut inner = (*sp.items.remove(at)).clone();
+                    for _ in 0..depth {
+                        let mut group = inner.clone();
+                        group.id = ItemId(d.alloc());
+                        group.content = designcraft_doc::Content::Group { items: vec![std::sync::Arc::new(inner)] };
+                        inner = group;
+                    }
+                    let top = inner.id.0;
+                    std::sync::Arc::make_mut(&mut d.spreads[0]).items.push(std::sync::Arc::new(inner));
+                    Ok(top)
+                })
+                .unwrap();
+            s.execute("selection.set", &json!({"ids": [top]})).unwrap();
+            s.execute("edit.copy", &json!({})).unwrap();
+            s.execute("file.new", &json!({})).unwrap();
+            let before = names(&s);
+            let paste = s.execute("edit.paste", &json!({}));
+            if !comes {
+                let err = paste.expect_err("paste must refuse nesting beyond its limit");
+                assert!(err.to_string().contains("too deeply to copy"), "{err}");
+                assert_eq!(names(&s), before, "refused paste must not add swatches");
+                continue;
+            }
+            paste.unwrap();
+            let added: Vec<String> = names(&s).into_iter().filter(|n| !before.contains(n)).collect();
+            assert!(added.iter().any(|name| name == "Text Green"), "{depth} groups deep: {added:?}");
+        }
+    }
+
+    /// A frame duplicated into another document brings the swatches of everything inside its text:
+    /// a table cell's fill and text, a footnote's text, and the text of a text frame anchored in it
+    /// (text frames can come anchored from a file even though `anchored.insert` refuses them). A
+    /// frame pasted through the clipboard brings all of that except the anchored frame's text.
+    #[test]
+    fn the_texts_inside_a_pasted_frames_story_bring_their_swatches() {
+        use designcraft_doc::{AnchorPosition, AnchoredObject, Content, StoryId};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        for (name, color) in [("Cell Fill", "#e0c000"), ("Cell Text", "#c000e0"), ("Note Text", "#00a0e0"), ("Inner Text", "#e05000")] {
+            s.execute("swatch.create", &json!({"name": name, "color": color})).unwrap();
+        }
+        let host = s.execute("frame.create", &json!({"rect": [72, 72, 400, 400], "content": "text", "text": "Host"})).unwrap();
+        let (host_id, host_sid) = (host["id"].as_u64().unwrap(), host["story"].as_u64().unwrap());
+        let inner = s.execute("frame.create", &json!({"rect": [450, 72, 550, 150], "content": "text", "text": "Inner"})).unwrap();
+        let (inner_id, inner_sid) = (inner["id"].as_u64().unwrap(), inner["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": inner_sid, "anchor": 0, "focus": 5})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"fill": "Inner Text"}})).unwrap();
+        s.edit(|d, _| {
+            // The inner frame anchored at the start of the host's text.
+            let sp = std::sync::Arc::make_mut(&mut d.spreads[0]);
+            let at = sp.items.iter().position(|i| i.id == ItemId(inner_id)).unwrap();
+            let item = (*sp.items.remove(at)).clone();
+            assert!(matches!(item.content, Content::Text(_)));
+            let st = d.story_mut(StoryId(host_sid)).unwrap();
+            st.insert_object(0, AnchoredObject::new(item, AnchorPosition::Inline { y_offset: 0.0 }));
+            // A one-cell table: a filled cell with coloured text.
+            let mut t = designcraft_doc::Table::new(9001, 1, 1, 0, 0, 100.0);
+            t.cells[0] = designcraft_doc::Cell::with_text("cell", designcraft_doc::ParaFormat::default());
+            t.cells[0].fill = "Cell Fill".into();
+            let n = t.cells[0].text.len();
+            t.cells[0].text.format_chars(0..n, |f| f.over.fill = Some("Cell Text".into()));
+            let end = st.len();
+            st.insert_table(end, t);
+            // A footnote whose text is coloured.
+            let end = st.len();
+            let id = st.insert_note(end, "note", designcraft_doc::ParaFormat::default()).unwrap();
+            let note = std::sync::Arc::make_mut(st.notes.iter_mut().find(|n| n.id == id).unwrap());
+            let n = note.text.len();
+            note.text.format_chars(0..n, |f| f.over.fill = Some("Note Text".into()));
+            Ok(())
+        })
+        .unwrap();
+        // From the whole document, as placing one of its pages or a snippet copies: the anchored
+        // frame's story is there to be read.
+        let src = s.doc().unwrap().doc.clone();
+        let mut dst = designcraft_doc::Document::new(&designcraft_doc::build::NewDocument::default());
+        let before: Vec<String> = dst.swatches.iter().map(|w| w.name.clone()).collect();
+        super::super::object::duplicate_from(&mut dst, &src, &[ItemId(host_id)], designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Vec2::ZERO)
+            .unwrap();
+        let mut added: Vec<String> = dst.swatches.iter().map(|w| w.name.clone()).filter(|n| !before.contains(n)).collect();
+        added.sort();
+        assert_eq!(added, ["Cell Fill", "Cell Text", "Inner Text", "Note Text"]);
+        // The clipboard also keeps the stories of anchored frames, so all four names must arrive.
+        s.execute("selection.set", &json!({"ids": [host_id]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        s.execute("file.new", &json!({})).unwrap();
+        let before = names(&s);
+        s.execute("edit.paste", &json!({})).unwrap();
+        let mut added: Vec<String> = names(&s).into_iter().filter(|n| !before.contains(n)).collect();
+        added.sort();
+        assert_eq!(added, ["Cell Fill", "Cell Text", "Inner Text", "Note Text"]);
     }
 }

@@ -12,6 +12,7 @@
 pub mod anchored;
 pub mod arabic;
 pub mod arrow;
+pub mod asset_data;
 pub mod assets;
 pub mod attrs;
 pub mod build;
@@ -22,16 +23,21 @@ mod edit;
 pub mod endnotes;
 pub mod file_info;
 pub mod flex;
+pub mod framegrid;
+pub mod generated;
 pub mod ids;
 pub mod index;
 pub mod item;
+pub mod items;
 pub mod mojikumi;
 pub mod notes;
+pub mod numbering;
 pub mod otf;
 pub mod page;
 pub mod ruby;
 pub mod selection;
 mod slice;
+pub mod stories;
 pub mod story;
 pub mod styles;
 mod swatch_refs;
@@ -44,24 +50,31 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub use anchored::{AnchorPosition, AnchoredObject, OBJECT_MARK};
+pub use asset_data::{AssetData, LinkedSource, SourceKey, Unavailable, WeakAssetData};
 pub use assets::{AssetIndex, find_same_asset, insert_asset, remap_story_assets, story_asset_refs};
 pub use attrs::*;
 pub use datamerge::{
-    DataField, DataFieldKind, DataMerge, DataSource, Delimiter, Fingerprint, MergeOptions, Placeholder, PlaceholderAnchor, PlaceholderRole,
-    SourceStatus,
+    DataField, DataFieldKind, DataMerge, DataSource, Delimiter, DelimiterOrigin, Fingerprint, MergeOptions, Placeholder, PlaceholderAnchor,
+    PlaceholderRole, SourceStatus,
 };
 pub use designcraft_color as color;
 pub use designcraft_geom as geom;
-pub use edit::{ItemLoc, ItemPath, SpreadRef, hit_descendant, item_hit as edit_hit};
+pub use edit::{Gap, ItemLoc, ItemPath, SpreadRef, hit_descendant, item_hit as edit_hit, item_pick as edit_pick};
 pub use endnotes::{ENDNOTE_REF, EditorialNote, EndnoteOptions, NOTE_MARK};
 pub use file_info::FileInfo;
 pub use flex::{FlexAlign, FlexDirection, FlexJustify, FlexLayout, FlexSize};
+pub use framegrid::FrameGrid;
 pub use ids::*;
 pub use index::{INDEX_MARK, IndexRef};
 pub use item::*;
-pub use notes::{FOOTNOTE_REF, FOOTNOTE_TABLE, Footnote, FootnoteOptions};
+pub use items::{ItemFlags, ItemList};
+pub use notes::{
+    CustomMarks, FOOTNOTE_REF, FOOTNOTE_TABLE, Footnote, FootnoteOptions, MAX_CUSTOM_MARKS, MAX_MARK_CHARS, MAX_MARK_STYLE_CHARS, MarksAfter,
+    NoteMark,
+};
 pub use page::*;
 pub use selection::*;
+pub use stories::StoryMap;
 pub use story::*;
 pub use styles::*;
 pub use table::*;
@@ -250,6 +263,52 @@ impl Document {
     /// is visible.)
     pub fn conditions_hide(&self, conds: &[String]) -> bool {
         !conds.is_empty() && conds.iter().all(|c| self.conditions.iter().any(|x| x.name == *c && !x.visible))
+    }
+
+    /// Is text with character format `f`, in a paragraph whose base character attributes are
+    /// `base` (`Styles::resolve_para`), left off the page: hidden by its effective conditions
+    /// (the paragraph's and character style's included) or marked deleted? Exports leave it out
+    /// as composition does.
+    pub fn hides_run(&self, base: &CharProps, f: &CharFormat) -> bool {
+        let props = self.styles.resolve_char(base, f);
+        props.change == ChangeMark::Deleted || self.conditions_hide(&props.conditions)
+    }
+
+    /// The byte ranges of `st` that show, in order: the runs [`Self::hides_run`] hides left out.
+    /// Paragraphs and runs are walked together, once; take it once per story.
+    pub fn visible_spans(&self, st: &Story) -> Vec<std::ops::Range<usize>> {
+        let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+        let runs: Vec<(std::ops::Range<usize>, &CharFormat)> = st.runs().collect();
+        let mut k = 0;
+        for (pi, pr) in st.para_ranges().iter().enumerate() {
+            let base = st.paras.get(pi).map(|pf| self.styles.resolve_para(pf).1).unwrap_or_default();
+            while runs.get(k).is_some_and(|(rr, _)| rr.end <= pr.start) {
+                k += 1;
+            }
+            for (rr, f) in runs.iter().skip(k).take_while(|(rr, _)| rr.start < pr.end) {
+                let (a, b) = (rr.start.max(pr.start), rr.end.min(pr.end));
+                if a >= b || self.hides_run(&base, f) {
+                    continue;
+                }
+                match out.last_mut() {
+                    Some(last) if last.end == a => last.end = b,
+                    _ => out.push(a..b),
+                }
+            }
+        }
+        out
+    }
+
+    /// The text of `st` within `range` that lies in `spans` ([`Self::visible_spans`] of `st`).
+    pub fn visible_text(st: &Story, spans: &[std::ops::Range<usize>], range: std::ops::Range<usize>) -> String {
+        let first = spans.partition_point(|s| s.end <= range.start);
+        let mut out = String::new();
+        for s in spans.iter().skip(first).take_while(|s| s.start < range.end) {
+            if let Some(t) = st.text.get(s.start.max(range.start)..s.end.min(range.end)) {
+                out.push_str(t);
+            }
+        }
+        out
     }
 }
 
@@ -454,7 +513,7 @@ fn is_origin(p: &[f64; 2]) -> bool {
     p[0] == 0.0 && p[1] == 0.0
 }
 
-/// The colours of new shapes (see [`DocSettings::new_object`]).
+/// The colours and stroke defaults of new shapes (see [`DocSettings::new_object`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NewObjectColors {
@@ -462,12 +521,126 @@ pub struct NewObjectColors {
     pub fill_tint: f32,
     pub stroke: String,
     pub stroke_tint: f32,
+    #[serde(skip_serializing_if = "is_default_stroke_weight")]
+    pub stroke_weight: f64,
+    #[serde(rename = "strokeType", skip_serializing_if = "is_default_stroke_type")]
+    pub stroke_type: StrokeType,
+    #[serde(skip_serializing_if = "is_default_stroke_align")]
+    pub stroke_align: StrokeAlign,
+    #[serde(skip_serializing_if = "is_default_cap")]
+    pub stroke_cap: Cap,
+    #[serde(skip_serializing_if = "is_default_join")]
+    pub stroke_join: Join,
+    #[serde(skip_serializing_if = "is_default_miter_limit")]
+    pub stroke_miter_limit: f64,
+    #[serde(skip_serializing_if = "is_default_arrowhead")]
+    pub stroke_start: Arrowhead,
+    #[serde(skip_serializing_if = "is_default_arrowhead")]
+    pub stroke_end: Arrowhead,
+    #[serde(skip_serializing_if = "is_default_gap_swatch")]
+    pub gap_swatch: String,
+    #[serde(skip_serializing_if = "is_one_f32")]
+    pub gap_tint: f32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gap_overprint: bool,
+}
+
+fn is_default_stroke_weight(w: &f64) -> bool {
+    *w == 1.0
+}
+
+fn is_default_stroke_type(t: &StrokeType) -> bool {
+    matches!(t, StrokeType::Solid)
+}
+
+fn is_default_stroke_align(a: &StrokeAlign) -> bool {
+    *a == StrokeAlign::Center
+}
+
+fn is_default_cap(c: &Cap) -> bool {
+    *c == Cap::Butt
+}
+
+fn is_default_join(j: &Join) -> bool {
+    *j == Join::Miter
+}
+
+fn is_default_miter_limit(m: &f64) -> bool {
+    *m == 4.0
+}
+
+fn is_default_arrowhead(a: &Arrowhead) -> bool {
+    *a == Arrowhead::None
+}
+
+fn is_default_gap_swatch(s: &str) -> bool {
+    s == designcraft_color::swatch::NONE
+}
+
+fn is_one_f32(v: &f32) -> bool {
+    *v == 1.0
 }
 
 impl Default for NewObjectColors {
-    /// No fill and a black stroke, as new documents have.
+    /// No fill and a 1 pt black stroke, as new documents have.
     fn default() -> Self {
-        NewObjectColors { fill: "[None]".into(), fill_tint: 1.0, stroke: "[Black]".into(), stroke_tint: 1.0 }
+        let s = Stroke::default();
+        NewObjectColors {
+            fill: "[None]".into(),
+            fill_tint: 1.0,
+            stroke: s.swatch,
+            stroke_tint: s.tint,
+            stroke_weight: s.weight,
+            stroke_type: s.kind,
+            stroke_align: s.align,
+            stroke_cap: s.cap,
+            stroke_join: s.join,
+            stroke_miter_limit: s.miter_limit,
+            stroke_start: s.start,
+            stroke_end: s.end,
+            gap_swatch: s.gap_swatch,
+            gap_tint: s.gap_tint,
+            gap_overprint: s.gap_overprint,
+        }
+    }
+}
+
+impl NewObjectColors {
+    /// The default stroke applied to newly drawn shapes and paths.
+    pub fn to_stroke(&self) -> Stroke {
+        Stroke {
+            swatch: self.stroke.clone(),
+            tint: self.stroke_tint,
+            weight: self.stroke_weight,
+            kind: self.stroke_type.clone(),
+            align: self.stroke_align,
+            cap: self.stroke_cap,
+            join: self.stroke_join,
+            miter_limit: self.stroke_miter_limit,
+            start: self.stroke_start,
+            end: self.stroke_end,
+            gap_swatch: self.gap_swatch.clone(),
+            gap_tint: self.gap_tint,
+            gap_overprint: self.gap_overprint,
+            ..Stroke::default()
+        }
+    }
+
+    /// Copy `s` into the stroke defaults for new shapes.
+    pub fn set_stroke(&mut self, s: &Stroke) {
+        self.stroke = s.swatch.clone();
+        self.stroke_tint = s.tint;
+        self.stroke_weight = s.weight;
+        self.stroke_type = s.kind.clone();
+        self.stroke_align = s.align;
+        self.stroke_cap = s.cap;
+        self.stroke_join = s.join;
+        self.stroke_miter_limit = s.miter_limit;
+        self.stroke_start = s.start;
+        self.stroke_end = s.end;
+        self.gap_swatch = s.gap_swatch.clone();
+        self.gap_tint = s.gap_tint;
+        self.gap_overprint = s.gap_overprint;
     }
 }
 
@@ -529,8 +702,20 @@ pub struct Layer {
     pub printable: bool,
     #[serde(default = "yes")]
     pub show_guides: bool,
+    /// Lock Guides: the layer's ruler guides can't be moved or deleted.
+    #[serde(default)]
+    pub lock_guides: bool,
     #[serde(default)]
     pub suppress_wrap_when_hidden: bool,
+}
+
+impl Layer {
+    /// Do the objects on this layer wrap text? Those on a hidden layer too, unless the layer
+    /// suppresses their wrap (Layer Options › Suppress Text Wrap When Layer Is Hidden), as in
+    /// InDesign.
+    pub fn wraps_text(&self) -> bool {
+        self.visible || !self.suppress_wrap_when_hidden
+    }
 }
 
 fn yes() -> bool {
@@ -574,8 +759,20 @@ pub struct Asset {
     /// clears them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_fingerprint: Option<Fingerprint>,
+    /// `link` relative to the document's folder, for finding the file after both moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_relative: Option<String>,
+    /// The linked file's content hash (`sha256:` and hex digits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_hash: Option<String>,
+    /// Whether a save writes the bytes into the document or only the link to them.
+    #[serde(default, skip_serializing_if = "Storage::is_embedded")]
+    pub storage: Storage,
+    /// A small preview drawn while the full file can't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
     #[serde(skip)]
-    pub data: Arc<Vec<u8>>,
+    pub data: AssetData,
     /// Pixel size for raster images.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixels: Option<(u32, u32)>,
@@ -591,9 +788,53 @@ pub struct Asset {
     /// measured yet (`designcraft_render::shown_box` measures it when the graphic is drawn).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_box: Option<[f64; 4]>,
+    /// A Bounding Box crop's box as recorded when the PDF was placed: x0, y0, x1, y1 in the page's
+    /// user space (points, y up), which IDML writes as the graphic's `GraphicBounds` Left, Top,
+    /// Right and Bottom. A package read in gives the box its document recorded; placing or
+    /// relinking a file records the box measured on it, and updating a changed file keeps the box
+    /// while the new drawing fits in it. The placement's size and position were set against it, so
+    /// drawing takes it for the crop when it lies on the page and holds all the page draws
+    /// (`designcraft_render::shown_box`); a file that changed since is measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_recorded_box: Option<[f64; 4]>,
+}
+
+/// An asset's bytes for output ([`Asset::output_bytes`]) and what to tell the user about them.
+pub struct OutputBytes {
+    pub bytes: std::sync::Arc<Vec<u8>>,
+    /// A warning to report: the file on disk replaced a changed original, or the proxy stands in
+    /// for a missing one.
+    pub warning: Option<String>,
+    /// The bytes are the asset's preview, not the original (a missing or unreadable link).
+    pub proxied: bool,
 }
 
 impl Asset {
+    /// The bytes an export uses: the original (a changed linked file's current bytes, with a
+    /// warning), or for a missing or unreadable one its proxy, with a warning. `Err` when
+    /// there is neither.
+    pub fn output_bytes(&self) -> std::result::Result<OutputBytes, Unavailable> {
+        match self.data.load_for_output() {
+            Ok((bytes, false)) => Ok(OutputBytes { bytes, warning: None, proxied: false }),
+            Ok((bytes, true)) => Ok(OutputBytes {
+                bytes,
+                warning: Some(format!("the linked file `{}` has changed; the file on disk is used", self.name)),
+                proxied: false,
+            }),
+            Err(e) => {
+                let proxy = self.proxy.as_ref().and_then(|p| p.data.load().ok());
+                match proxy {
+                    Some(bytes) => Ok(OutputBytes {
+                        bytes,
+                        warning: Some(format!("the linked file `{}` is unavailable ({e}); its preview is used", self.name)),
+                        proxied: true,
+                    }),
+                    None => Err(e),
+                }
+            }
+        }
+    }
+
     /// The part of the page a placed PDF shows, when [`Asset::pdf_box`] holds a usable box.
     pub fn shown_box(&self) -> Option<[f64; 4]> {
         self.shown(self.pdf_box?)
@@ -611,6 +852,40 @@ impl Asset {
     /// stored yet: finding it needs the page's drawing interpreted.
     pub fn content_box_pending(&self) -> bool {
         self.pdf_box.is_none() && matches!(self.pdf_crop, PdfCrop::ContentVisible | PdfCrop::ContentAll) && self.mime == "application/pdf"
+    }
+}
+
+/// Where a save keeps an asset's bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Storage {
+    /// In the document.
+    #[default]
+    Embedded,
+    /// In the linked file only.
+    Linked,
+}
+
+impl Storage {
+    fn is_embedded(&self) -> bool {
+        *self == Storage::Embedded
+    }
+}
+
+/// A linked asset's preview image. Its bytes are stored next to the JSON, like asset bytes.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Proxy {
+    pub mime: String,
+    pub pixels: (u32, u32),
+    /// The preview's encoded bytes, under a key of their own (decoded images are cached by it).
+    #[serde(skip)]
+    pub data: AssetData,
+}
+
+impl std::fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Proxy").field("mime", &self.mime).field("pixels", &self.pixels).field("len", &self.data.len()).finish()
     }
 }
 
@@ -657,6 +932,119 @@ impl PdfCrop {
     }
 }
 
+/// What an [`AlphaOutline`] follows.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OutlineKind {
+    /// The pixels more opaque than the threshold (Alpha Channel).
+    Alpha,
+    /// The pixels darker than 255 minus the threshold over white (Detect Edges).
+    Edges,
+    /// A path saved in the image (Image Path), by name: empty for the image's clipping path, or
+    /// its first path when it has none.
+    Path(String),
+}
+
+/// Image Path: why a contour follows the frame instead of a path saved in the image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathFallback {
+    /// The image's paths can't be read; the reason, in English.
+    Unreadable(String),
+    /// The image is a linked file whose bytes aren't in memory (missing, or too large to keep),
+    /// so its paths haven't been read.
+    NotLoaded,
+    /// The image has no saved paths.
+    NoPaths,
+    /// No saved path has this name.
+    NoPathNamed(String),
+    /// The path of this name has no closed shape to wrap around.
+    NotClosed(String),
+    /// The path of this name has more elements than a contour can follow.
+    TooComplex(String),
+}
+
+impl PathFallback {
+    /// What the user is told, in English: the key the interface translates. `{name}` stands for
+    /// the path's name and `{reason}` for why the paths can't be read ([`PathFallback::fill`]).
+    pub fn message(&self) -> &'static str {
+        match self {
+            PathFallback::Unreadable(_) => "The image's paths can't be read ({reason}). Text wraps around the frame.",
+            PathFallback::NotLoaded => "The linked image isn't loaded, so its paths can't be read. Text wraps around the frame.",
+            PathFallback::NoPaths => "The image has no saved paths. Text wraps around the frame.",
+            PathFallback::NoPathNamed(_) => "The image has no path named “{name}”. Text wraps around the frame.",
+            PathFallback::NotClosed(_) => "The path “{name}” has no closed shape. Text wraps around the frame.",
+            PathFallback::TooComplex(_) => "The path “{name}” is too complex to follow. Text wraps around the frame.",
+        }
+    }
+
+    /// `text`, [`PathFallback::message`] or its translation, with its placeholders filled in.
+    pub fn fill(&self, text: &str) -> String {
+        match self {
+            PathFallback::Unreadable(reason) => text.replace("{reason}", reason),
+            PathFallback::NotLoaded | PathFallback::NoPaths => text.to_owned(),
+            PathFallback::NoPathNamed(name) | PathFallback::NotClosed(name) | PathFallback::TooComplex(name) => text.replace("{name}", name),
+        }
+    }
+}
+
+/// The outline a contour text wrap follows around a raster image, in the image's pixel space
+/// (0..width, 0..height): the outline of its visible pixels (Text Wrap › Contour › Alpha
+/// Channel), of its detected edges (Detect Edges), or a path saved in it (Image Path). Derived
+/// from the image, so not saved: the engine traces it again when a document opens.
+#[derive(Clone, Debug)]
+pub struct AlphaOutline {
+    pub asset: AssetId,
+    pub kind: OutlineKind,
+    /// The threshold it was traced at; 0 for an Image Path outline.
+    pub threshold: u8,
+    pub width: u32,
+    pub height: u32,
+    /// The outer boundaries of the visible areas.
+    pub outer: designcraft_geom::PathData,
+    /// The boundaries of transparent holes those areas enclose (wound the other way).
+    pub holes: designcraft_geom::PathData,
+    /// The image data it was traced from: a relink or link update replaces the asset's data
+    /// under the same id, and the outline is traced again.
+    pub source: SourceKey,
+    /// Detect Edges: the colour settings generation (`designcraft_color::cms::generation`) it was
+    /// traced under, since a CMYK image's colours over white depend on them; 0 for Alpha Channel.
+    pub colour: u64,
+    /// Image Path: the names of the paths saved in the image, in file order (empty for the
+    /// other kinds).
+    pub paths: Vec<String>,
+    /// Image Path: the index in `paths` of the image's clipping path.
+    pub clipping: Option<usize>,
+    /// Image Path: why the outline is empty and the contour follows the frame.
+    pub fallback: Option<PathFallback>,
+    /// A number no other outline traced in this process has ([`AlphaOutline::next_serial`]):
+    /// composition caches compare it to tell a new outline from the one they used.
+    pub serial: u64,
+}
+
+impl AlphaOutline {
+    /// A serial number for a new outline, unique within the process.
+    pub fn next_serial() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Traced from `data`, the asset's current image data.
+    pub fn traced_from(&self, data: &AssetData) -> bool {
+        self.source == data.key()
+    }
+}
+
+impl PartialEq for AlphaOutline {
+    fn eq(&self, other: &Self) -> bool {
+        (self.asset, &self.kind, self.threshold, self.width, self.height) == (other.asset, &other.kind, other.threshold, other.width, other.height)
+            && self.outer == other.outer
+            && self.holes == other.holes
+            && self.source == other.source
+            && self.paths == other.paths
+            && self.clipping == other.clipping
+            && self.fallback == other.fallback
+    }
+}
+
 impl Asset {
     /// A raster image (PNG, JPEG, GIF, WebP, TIFF, BMP, PSD), as opposed to a PDF, EPS or SVG.
     pub fn is_raster(&self) -> bool {
@@ -683,7 +1071,7 @@ pub struct Document {
     pub parents: Vec<Arc<Spread>>,
     /// Top of the list = frontmost layer (Layers panel order).
     pub layers: Vec<Layer>,
-    pub stories: BTreeMap<StoryId, Arc<Story>>,
+    pub stories: StoryMap,
     pub styles: Arc<Styles>,
     pub swatches: Vec<Swatch>,
     /// Swatches panel colour groups (folders), in panel order; swatches not in a group sit at
@@ -713,6 +1101,10 @@ pub struct Document {
     pub sections: Vec<Section>,
     #[serde(default)]
     pub assets: BTreeMap<AssetId, Arc<Asset>>,
+    /// Contour outlines of placed images (see [`AlphaOutline`]), sorted by asset, kind and
+    /// threshold, at most one for each. Not saved.
+    #[serde(skip)]
+    pub alpha_outlines: Vec<Arc<AlphaOutline>>,
     /// Hyperlinks (Window → Interactive → Hyperlinks).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hyperlinks: Vec<Hyperlink>,
@@ -729,9 +1121,13 @@ pub struct Document {
     /// no `~` that never hyphenates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hyphenation_exceptions: Vec<String>,
-    /// The generated table of contents (Layout → Table of Contents), kept for Update.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub toc: Option<Toc>,
+    /// The generated tables of contents (Layout → Table of Contents), kept for Update. Files
+    /// written before a document could hold several have one `toc` object.
+    #[serde(default, alias = "toc", deserialize_with = "one_or_many_tocs", skip_serializing_if = "Vec::is_empty")]
+    pub tocs: Vec<Toc>,
+    /// Saved TOC styles: named table of contents settings to generate from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toc_styles: Vec<TocStyle>,
     /// Text variable definitions (instances in stories are `vars::var_char(index)`).
     #[serde(default = "vars::defaults")]
     pub text_variables: Vec<vars::TextVariable>,
@@ -779,6 +1175,15 @@ pub enum HyperlinkDest {
     Anchor(u64),
 }
 
+/// Whether a URL may be used as an external link. Only web and mail schemes are allowed: a
+/// `file:`, `javascript:` or UNC link can make a recipient's PDF viewer contact an attacker.
+pub fn is_safe_link_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else { return false };
+    !rest.is_empty()
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+        && matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "mailto")
+}
+
 impl HyperlinkDest {
     /// The name a hyperlink is given when none is supplied.
     pub fn label(&self) -> String {
@@ -797,6 +1202,15 @@ pub struct Hyperlink {
     pub name: String,
     pub source: HyperlinkSource,
     pub dest: HyperlinkDest,
+    /// IDML `Visible`: InDesign draws a box round the link. Kept for IDML only.
+    #[serde(default = "visible_when_unsaved")]
+    pub visible: bool,
+}
+
+/// A file saved before `visible` existed does not say what an imported link looked like, and
+/// IDML export wrote every link of it as visible, so it still does.
+fn visible_when_unsaved() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -856,10 +1270,91 @@ fn one() -> u8 {
     1
 }
 
+/// `tocs` as a list, or as the single object (or null) of older files.
+fn one_or_many_tocs<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Toc>, D::Error> {
+    struct Tocs;
+    impl<'de> serde::de::Visitor<'de> for Tocs {
+        type Value = Vec<Toc>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a table of contents, a list of them, or null")
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Vec<Toc>, E> {
+            Ok(Vec::new())
+        }
+        fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Vec<Toc>, E> {
+            Ok(Vec::new())
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> std::result::Result<Vec<Toc>, A::Error> {
+            Ok(vec![Toc::deserialize(serde::de::value::MapAccessDeserializer::new(map))?])
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> std::result::Result<Vec<Toc>, A::Error> {
+            Vec::<Toc>::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+        }
+    }
+    d.deserialize_any(Tocs)
+}
+
+/// At most this many saved TOC styles, and entries in a TOC or TOC style.
+pub const MAX_TOC_STYLES: usize = 64;
+pub const MAX_TOC_ENTRIES: usize = 64;
+
+/// Names a saved TOC style can't have: the default TOC style's, as interchange files write it.
+pub fn reserved_toc_style_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("[Default]") || name.eq_ignore_ascii_case("$ID/DefaultTOCStyleName")
+}
+
+/// A saved TOC style: the settings a table of contents is generated from, under a name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TocStyle {
+    pub name: String,
+    pub title: String,
+    /// Paragraph style of the title; `None` is the generated "TOC Title" style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_style: Option<String>,
+    pub entries: Vec<TocEntry>,
+    #[serde(default)]
+    pub page_numbers: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create_bookmarks: bool,
+    /// The scope of the tables made from it.
+    #[serde(default, skip_serializing_if = "TocScope::is_current_document")]
+    pub scope: TocScope,
+    /// Imported IDML `IncludeBookDocuments` preference, as on [`Toc`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idml_include_book_documents: Option<bool>,
+}
+
+/// Sources included when regenerating a table of contents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TocScope {
+    #[default]
+    CurrentDocument,
+    EntireBook,
+}
+
+impl TocScope {
+    pub fn is_current_document(&self) -> bool {
+        *self == TocScope::CurrentDocument
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Toc {
+    #[serde(default)]
+    pub scope: TocScope,
+    /// Imported IDML `IncludeBookDocuments` preference, independent of execution scope.
+    /// Entire Book execution exports true; otherwise this value is retained (absent defaults
+    /// to false). This interchange preference alone does not require a newer native reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idml_include_book_documents: Option<bool>,
     pub story: StoryId,
+    /// The saved TOC style it was made from; `None` when it was made from the dialog's or
+    /// command's own settings, or its style was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     pub title: String,
     pub entries: Vec<TocEntry>,
     #[serde(default)]
@@ -880,7 +1375,7 @@ pub struct Bookmark {
     pub page: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Bookmark>,
-    /// Owned by the document's generated TOC, so updating it preserves manual bookmarks.
+    /// Owned by the generated TOCs, so updating them preserves manual bookmarks.
     ///
     /// Stored only in native files. Bookmarks (and so this flag) are not written to or read
     /// from IDML yet, so after an IDML round trip the next TOC update builds the outline fresh.
@@ -893,6 +1388,20 @@ pub struct Bookmark {
 }
 
 impl Document {
+    /// The table of contents whose text is `story`.
+    pub fn toc_of_story(&self, story: StoryId) -> Option<&Toc> {
+        self.tocs.iter().find(|t| t.story == story)
+    }
+
+    /// The index in `tocs` of the table of contents the selection is in: text in its story, or
+    /// one of its frames. Tables whose story was deleted are never found.
+    pub fn toc_at(&self, sel: &Selection) -> Option<usize> {
+        let frames = sel.items.iter().filter_map(|id| self.item(*id).and_then(|i| i.text_frame()).map(|t| t.story));
+        let anchored = sel.anchored.and_then(|a| self.story(a.story)?.objects.get(a.index)).and_then(|o| o.item.text_frame()).map(|t| t.story);
+        let mut stories = sel.text.as_ref().map(|t| t.story).into_iter().chain(frames).chain(anchored);
+        stories.find_map(|sid| self.tocs.iter().position(|t| t.story == sid && self.story(sid).is_some()))
+    }
+
     /// Allocate a fresh id.
     pub fn alloc(&mut self) -> u64 {
         self.next_id += 1;
@@ -983,6 +1492,34 @@ impl Document {
         }
     }
 
+    /// [`Self::page_number`] of pages `0..count` in one pass (a document of continuing sections
+    /// would otherwise walk back through every earlier section for every page).
+    pub fn page_numbers(&self, count: usize) -> Vec<u32> {
+        let mut secs: Vec<&Section> = self.sections.iter().collect();
+        secs.sort_by_key(|s| s.start); // stable: of equal starts the last wins, as in `section_of`
+        let (mut nums, mut next): (Vec<u32>, usize) = (Vec::with_capacity(count.min(1 << 20)), 0);
+        for abs in 0..count {
+            while secs.get(next).is_some_and(|s| s.start <= abs) {
+                next += 1;
+            }
+            let n = match next.checked_sub(1).and_then(|i| secs.get(i)) {
+                None => u32::try_from(abs).unwrap_or(u32::MAX).saturating_add(1),
+                Some(sec) => {
+                    let into = u32::try_from(abs - sec.start).unwrap_or(u32::MAX);
+                    match sec.start_number {
+                        Some(n) => n.saturating_add(into),
+                        None => match sec.start.checked_sub(1).and_then(|p| nums.get(p)) {
+                            Some(prev) => prev.saturating_add(into).saturating_add(1),
+                            None => into.saturating_add(1),
+                        },
+                    }
+                }
+            };
+            nums.push(n);
+        }
+        nums
+    }
+
     /// The displayed page name ("1", "iv", "A-3"…) for an absolute page index, per sections.
     /// The chapter number in its style (`3`, `III`, `c`, `03`).
     pub fn chapter_label(&self) -> String {
@@ -993,6 +1530,36 @@ impl Document {
         let Some(sec) = self.section_of(abs) else { return (abs + 1).to_string() };
         let num = sec.style.format(self.page_number(abs));
         if sec.include_prefix { format!("{}{}", sec.prefix, num) } else { num }
+    }
+
+    /// The outline of `asset` of `kind` traced at `threshold`, once the engine has traced it.
+    pub fn alpha_outline(&self, asset: AssetId, kind: &OutlineKind, threshold: u8) -> Option<&AlphaOutline> {
+        let i = self.alpha_outlines.binary_search_by(|o| (o.asset, &o.kind, o.threshold).cmp(&(asset, kind, threshold))).ok()?;
+        self.alpha_outlines.get(i).map(|o| &**o)
+    }
+
+    /// The outline a contour `wrap` around a placed `asset` follows (Alpha Channel, Detect
+    /// Edges, Image Path), once the engine has traced it.
+    pub fn wrap_outline(&self, asset: AssetId, wrap: &TextWrap) -> Option<&AlphaOutline> {
+        wrap.traced().and_then(|(kind, threshold)| self.alpha_outline(asset, &kind, threshold))
+    }
+
+    /// An Image Path contour `wrap` around a placed `asset`: why it follows the frame instead of
+    /// a path saved in the image, when it does. None for other wraps and for a wrap with a custom
+    /// boundary (it follows that). A linked raster image whose bytes aren't in memory is
+    /// [`PathFallback::NotLoaded`]: its paths are read once the bytes are loaded.
+    pub fn image_path_fallback(&self, asset: AssetId, wrap: &TextWrap) -> Option<PathFallback> {
+        if wrap.path.is_some() || !matches!(wrap.traced(), Some((OutlineKind::Path(_), _))) {
+            return None;
+        }
+        match self.wrap_outline(asset, wrap) {
+            Some(o) => o.fallback.clone(),
+            None => match self.assets.get(&asset) {
+                // Only raster images are read for paths.
+                Some(a) if a.is_raster() => (a.data.is_linked() && a.data.resident().is_none()).then_some(PathFallback::NotLoaded),
+                _ => Some(PathFallback::NoPaths),
+            },
+        }
     }
 
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
@@ -1034,6 +1601,42 @@ impl Document {
 
     pub fn resolve_color(&self, swatch: &str, tint: f32) -> Option<designcraft_color::Color> {
         designcraft_color::swatch::resolve(&self.swatches, swatch, tint)
+    }
+
+    /// Drop from each story's thread the frames that aren't a text frame of that story: a frame
+    /// deleted while its story kept its id, or one another story owns. A file holding such a
+    /// thread opens again (#2364). The story keeps its text; with no frame left it is unplaced,
+    /// as Preflight reports it, rather than lost.
+    pub fn drop_dangling_story_frames(&mut self) {
+        // Every item's text-frame story by id, built once so each threaded frame is a lookup, not
+        // a search of the document (a hostile file can thread very many ids): spread and parent
+        // items first, then anchored ones for ids not found there, the first of an id winning.
+        let mut frame_story: std::collections::HashMap<ItemId, Option<StoryId>> = std::collections::HashMap::new();
+        for sp in self.spreads.iter().chain(self.parents.iter()) {
+            for it in &sp.items {
+                it.walk(&mut |i| {
+                    frame_story.entry(i.id).or_insert_with(|| i.text_frame().map(|t| t.story));
+                });
+            }
+        }
+        let mut anchored: std::collections::HashMap<ItemId, Option<StoryId>> = std::collections::HashMap::new();
+        for (_, item) in self.anchored_items() {
+            anchored.entry(item.id).or_insert_with(|| item.text_frame().map(|t| t.story));
+        }
+        let owned_by = |frame: ItemId, story: StoryId| frame_story.get(&frame).or_else(|| anchored.get(&frame)).is_some_and(|s| *s == Some(story));
+        let kept: Vec<(StoryId, Vec<ItemId>)> = self
+            .stories
+            .iter()
+            .filter_map(|(sid, st)| {
+                let kept: Vec<ItemId> = st.frames.iter().copied().filter(|f| owned_by(*f, *sid)).collect();
+                (kept.len() < st.frames.len()).then_some((*sid, kept))
+            })
+            .collect();
+        for (sid, frames) in kept {
+            if let Some(st) = self.story_mut(sid) {
+                st.frames = frames;
+            }
+        }
     }
 
     /// Give items that reuse an earlier item's id (spreads, then parents, then items anchored in
@@ -1136,6 +1739,11 @@ impl Document {
             }
         }
         let mut ids = std::collections::HashSet::new();
+        // Every item's story (text frames), by id, and every (story, frame) of the threads: built
+        // once, so checking each reference both ways is a lookup, not a search of the document.
+        let mut frame_story: std::collections::HashMap<ItemId, Option<StoryId>> = std::collections::HashMap::new();
+        let threads: std::collections::HashSet<(StoryId, ItemId)> =
+            self.stories.iter().flat_map(|(sid, st)| st.frames.iter().map(move |f| (*sid, *f))).collect();
         for sp in self.spreads.iter().chain(self.parents.iter()) {
             for it in &sp.items {
                 let mut dup = None;
@@ -1143,20 +1751,64 @@ impl Document {
                     if !ids.insert(i.id.0) {
                         dup = Some(i.id);
                     }
+                    frame_story.insert(i.id, i.text_frame().map(|t| t.story));
                 });
                 if let Some(d) = dup {
                     return Err(DocError::Invalid(format!("duplicate item id {d}")));
                 }
             }
         }
+        let embedded = self.anchored_items();
+        // An anchored item's story, by id (the first of an id, as a search would find it).
+        let mut anchored: std::collections::HashMap<ItemId, Option<StoryId>> = std::collections::HashMap::new();
+        for (_, item) in &embedded {
+            anchored.entry(item.id).or_insert_with(|| item.text_frame().map(|t| t.story));
+        }
         for (sid, st) in &self.stories {
             st.check().map_err(DocError::Invalid)?;
             if st.id != *sid {
                 return Err(DocError::Invalid(format!("story key {sid} != id {}", st.id)));
             }
+            // Caption references must be local, one-to-one, and target anchored text,
+            // including table cells, footnotes, and endnotes.
+            /// Validate one-to-one caption links within one text scope and its nested scopes.
+            fn check_captions(st: &Story, sid: StoryId) -> Result<()> {
+                let mut claimed_captions = std::collections::HashSet::new();
+                for obj in &st.objects {
+                    if let Some(caption) = obj.caption_id {
+                        if caption == obj.item.id || !matches!(obj.item.content, crate::Content::Graphic(_)) {
+                            return Err(DocError::Invalid(format!("invalid caption source {}", obj.item.id)));
+                        }
+                        let target = st
+                            .objects
+                            .iter()
+                            .find(|candidate| candidate.item.id == caption)
+                            .ok_or_else(|| DocError::Invalid(format!("caption {caption} not in story {sid}")))?;
+                        if !matches!(target.item.content, crate::Content::Text(_)) {
+                            return Err(DocError::Invalid(format!("caption {caption} is not anchored text")));
+                        }
+                        if !claimed_captions.insert(caption) {
+                            return Err(DocError::Invalid(format!("caption {caption} is claimed by more than one object")));
+                        }
+                    }
+                }
+                for table in st.tables.values() {
+                    for cell in &table.cells {
+                        check_captions(&cell.text, sid)?;
+                    }
+                }
+                for note in st.notes.iter().chain(st.endnotes.iter()) {
+                    check_captions(&note.text, sid)?;
+                }
+                Ok(())
+            }
+            check_captions(st, *sid)?;
             for f in &st.frames {
-                let item = self.item(*f).or_else(|| self.anchored_item(*f)).ok_or(DocError::NoItem(*f))?;
-                match item.text_frame().map(|t| t.story) {
+                let story = match frame_story.get(f) {
+                    Some(story) => *story,
+                    None => anchored.get(f).copied().ok_or(DocError::NoItem(*f))?,
+                };
+                match story {
                     Some(s) if s == *sid => {}
                     other => return Err(DocError::Invalid(format!("frame {f} in story {sid} points at {other:?}"))),
                 }
@@ -1168,7 +1820,7 @@ impl Document {
                 let mut bad = None;
                 it.walk(&mut |i| {
                     if let Some(t) = i.text_frame()
-                        && !self.stories.get(&t.story).is_some_and(|s| s.frames.contains(&i.id))
+                        && !threads.contains(&(t.story, i.id))
                     {
                         bad = Some(i.id);
                     }
@@ -1178,14 +1830,13 @@ impl Document {
                 }
             }
         }
-        let embedded = self.anchored_items();
         let mut edges: std::collections::HashMap<StoryId, Vec<StoryId>> = std::collections::HashMap::new();
         for (owner, item) in embedded {
             if !ids.insert(item.id.0) {
                 return Err(DocError::Invalid(format!("duplicate item id {}", item.id)));
             }
             if let Some(tf) = item.text_frame() {
-                if !self.stories.get(&tf.story).is_some_and(|s| s.frames.contains(&item.id)) {
+                if !threads.contains(&(tf.story, item.id)) {
                     return Err(DocError::Invalid(format!("embedded text frame {} not in its story's thread", item.id)));
                 }
                 edges.entry(owner).or_default().push(tf.story);

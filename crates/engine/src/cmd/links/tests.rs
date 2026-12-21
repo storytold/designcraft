@@ -33,6 +33,7 @@ fn unchanged_linked_images_are_not_read_again() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
     let status = |s: &mut Session| {
         let l = s.execute("links.list", &json!({})).unwrap();
         l.as_array().unwrap().iter().find(|r| r.get("asset").is_some()).unwrap()["status"].as_str().unwrap().to_string()
@@ -101,7 +102,7 @@ fn a_linked_image_at_its_loaded_size_and_time_is_not_read() {
         id: AssetId(1),
         link: Some(path.to_string_lossy().into_owned()),
         link_fingerprint,
-        data: Arc::new(b"data".to_vec()),
+        data: designcraft_doc::AssetData::embedded(b"data".to_vec()),
         ..Default::default()
     };
     let status = |a: &designcraft_doc::Asset| status_cached(a, None, &mut ImageChecks::default());
@@ -111,7 +112,7 @@ fn a_linked_image_at_its_loaded_size_and_time_is_not_read() {
     assert_eq!(status(&asset(None)), "modified");
     assert_eq!(status(&asset(Some(Fingerprint { mtime: loaded.mtime - 60, ..loaded }))), "modified", "a new time alone is compared");
     // Bytes replaced without their fingerprint: it is of another size, so it isn't theirs.
-    let swapped = designcraft_doc::Asset { data: Arc::new(b"other bytes".to_vec()), ..asset(Some(loaded)) };
+    let swapped = designcraft_doc::Asset { data: designcraft_doc::AssetData::embedded(b"other bytes".to_vec()), ..asset(Some(loaded)) };
     assert_eq!(status(&swapped), "modified");
     // A time too recent to trust: another write in the same second would keep it.
     set_age(&path, 0);
@@ -140,6 +141,7 @@ fn a_graphic_rewritten_with_the_same_bytes_stays_ok() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let aid = AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap()["asset"].as_u64().unwrap());
+    crate::cmd::native_links::wait(&mut s);
     rewrite(&image, 60);
     let a = s.doc().unwrap().doc.assets[&aid].clone();
     assert!(a.link_fingerprint.is_some());
@@ -181,14 +183,18 @@ fn preview_rows_look_at_no_file() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let place = |s: &mut Session, path: &Path, x: u32| {
-        AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy(), "x": x, "y": 72})).unwrap()["asset"].as_u64().unwrap())
+        let id = AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy(), "x": x, "y": 72})).unwrap()["asset"].as_u64().unwrap());
+        crate::cmd::native_links::wait(s);
+        id
     };
     let ids = [place(&mut s, &linked, 72), place(&mut s, &embedded, 144), place(&mut s, &gone, 216)];
     s.execute("links.embed", &json!({"asset": ids[1].0})).unwrap();
     std::fs::remove_file(&gone).unwrap();
     let st = s.doc().unwrap();
     assert!(st.doc.assets[&ids[0]].link_fingerprint.is_some(), "a placed file is remembered by its size and time");
-    assert!(st.doc.assets[&ids[1]].link_fingerprint.is_none(), "embed forgets the file");
+    let copy = &st.doc.assets[&ids[1]];
+    assert_eq!(copy.storage, designcraft_doc::Storage::Embedded);
+    assert!(copy.link.is_some() && copy.link_hash.is_some(), "embed keeps the link record for Unembed");
     let statuses = |rows: &[Value]| -> Vec<String> {
         ids.iter().map(|id| rows.iter().find(|r| r["asset"] == id.0).unwrap()["status"].as_str().unwrap().to_string()).collect()
     };
@@ -243,7 +249,9 @@ fn a_file_written_just_now_is_not_vouched_for_by_its_time() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let aid = AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap()["asset"].as_u64().unwrap());
-    assert_eq!(s.doc().unwrap().doc.assets[&aid].link_fingerprint, None);
+    crate::cmd::native_links::wait(&mut s);
+    let kept = s.doc().unwrap().doc.assets[&aid].link_fingerprint.unwrap();
+    assert_eq!((kept.size, kept.mtime), (image.len() as u64, UNVERIFIED_MTIME), "the time can't vouch for the bytes");
     let mut other = image.clone();
     if let Some(last) = other.last_mut() {
         *last ^= 0xff;
@@ -268,6 +276,7 @@ fn a_stopped_check_looks_at_no_further_file() {
         let path = dir.join(name);
         std::fs::write(&path, png(x, 10)).unwrap();
         s.execute("file.place", &json!({"path": path.to_string_lossy(), "x": x, "y": 72})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
     }
     let st = s.doc().unwrap();
     let mut checks = LinkListChecks::default();
@@ -297,6 +306,7 @@ fn a_file_found_unchanged_by_its_bytes_is_remembered_with_the_document() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let aid = AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap()["asset"].as_u64().unwrap());
+    crate::cmd::native_links::wait(&mut s);
     s.execute("file.saveAs", &json!({"path": dir.join("doc.designcraft").to_string_lossy()})).unwrap();
     assert!(!s.doc().unwrap().is_dirty());
     set_age(&path, 60);
@@ -358,7 +368,19 @@ fn a_linked_file_over_the_cap_is_refused_instead_of_read() {
     let msg = err.to_string();
     assert!(msg.contains("big.png") && msg.contains("larger than"), "the error names the file and the limit: {msg}");
 
-    // The real cap is the one packaging uses, so an ordinary graphic still loads.
+    // Size check catches oversized files from metadata before reading the payload.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_err() {
+            let err = reload_capped(&path, (bytes.len() - 1) as u64).expect_err("metadata check refuses oversized file without reading it");
+            assert!(err.to_string().contains("larger than"), "{err}");
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    // The real cap is the one Storage::Linked uses, so an ordinary graphic still loads.
     assert!(reload(&path).is_ok(), "a normal linked graphic is unaffected");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -398,6 +420,63 @@ fn anchored_image_lists_its_page_and_resolution() {
     assert_eq!(uses[0]["ppi"], 20.0);
 }
 
+/// `links.list` finds each placement's page and size in one walk over the spreads: a later page
+/// of a later spread, a placement whose group moves it onto another page and scales it, and a
+/// parent-spread placement, which is on no page.
+#[test]
+fn placements_list_their_page_through_spreads_and_groups() {
+    use designcraft_doc::{Content, Item, Shape, SpreadRef};
+    use designcraft_geom::{Affine, PathData};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+    let placed = s
+        .execute("file.place", &json!({"base64": super::super::file::base64_encode(&png(10, 10)), "name": "dot.png", "x": 72, "y": 72, "width": 36}))
+        .unwrap();
+    let id = ItemId(placed["id"].as_u64().unwrap());
+    let ids = s
+        .edit(|d, _| {
+            let loc = d.find(id).unwrap();
+            let img = d.spread_mut(loc.spread).unwrap().items.remove(loc.path[0]);
+            let sp = &d.spreads[1];
+            assert_eq!(sp.pages.len(), 2, "the test needs a two-page spread");
+            let (left, right) = (sp.pages[0].clone(), sp.pages[1].clone());
+            // A copy of the image with its centre at spread x `x`.
+            let at = |x: f64, d: &mut designcraft_doc::Document| {
+                let mut it = (*img).clone();
+                it.id = ItemId(d.alloc());
+                let c = it.bounds().center();
+                it.xf = Affine::translate((x - c.x, 0.0)) * it.xf;
+                it
+            };
+            // On the right page of the second spread.
+            let right_page = at(right.x + right.width / 2.0, d);
+            // Its own bounds are on the left page; its group moves it onto the right page and
+            // doubles its size.
+            let inner = at(left.x + left.width / 4.0, d);
+            let mut group = Item::new(ItemId(d.alloc()), inner.layer, Shape::Group, PathData::default());
+            let c = inner.bounds().center();
+            group.xf = Affine::translate((right.x + right.width / 2.0, c.y)) * Affine::scale(2.0) * Affine::translate((-c.x, -c.y));
+            let inner_id = inner.id;
+            group.content = Content::Group { items: vec![Arc::new(inner)] };
+            let on_parent = at(left.x + left.width / 2.0, d);
+            let ids = (right_page.id, inner_id, on_parent.id);
+            d.spread_mut(SpreadRef::Doc(1)).unwrap().items.push(Arc::new(right_page));
+            d.spread_mut(SpreadRef::Doc(1)).unwrap().items.push(Arc::new(group));
+            d.spread_mut(SpreadRef::Parent(0)).unwrap().items.push(Arc::new(on_parent));
+            Ok(ids)
+        })
+        .unwrap();
+    let list = s.execute("links.list", &json!({})).unwrap();
+    let uses = list[0]["uses"].as_array().unwrap();
+    let find = |id: ItemId| uses.iter().find(|u| u["id"] == id.0).unwrap_or_else(|| panic!("{} not listed: {list}", id.0));
+    let (right_page, grouped, on_parent) = (find(ids.0), find(ids.1), find(ids.2));
+    let page_of = |u: &Value| u["page"].as_str().unwrap().parse::<usize>().unwrap();
+    assert!(page_of(right_page) > 2, "a later page of a later spread: {right_page}");
+    assert_eq!(page_of(grouped), page_of(right_page), "the group moves it onto that page: {grouped}");
+    assert!(grouped["ppi"].as_f64().unwrap() < right_page["ppi"].as_f64().unwrap(), "shown larger, so fewer ppi: {list}");
+    assert!(on_parent["page"].is_null(), "a parent spread has no page: {on_parent}");
+}
+
 #[test]
 fn eps_web_exports_convert_tiff_and_skip_bad_used_assets() {
     use std::io::Read;
@@ -424,7 +503,7 @@ fn eps_web_exports_convert_tiff_and_skip_bad_used_assets() {
     assert!(!opf.contains("image/tiff"));
     assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
     s.edit(|d, _| {
-        Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = Arc::new(b"%!PS-Adobe-3.0 EPSF-3.0\n%%EOF\n".to_vec());
+        Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(b"%!PS-Adobe-3.0 EPSF-3.0\n%%EOF\n".to_vec());
         Ok(())
     })
     .unwrap();
@@ -458,13 +537,14 @@ fn eps_status_tracks_source_bytes_across_save_update_relink_and_embed() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let aid = AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap()["asset"].as_u64().unwrap());
+    crate::cmd::native_links::wait(&mut s);
     assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "ok");
     let before = s.doc().unwrap().doc.clone();
     assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 0);
     assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &before), "unchanged EPS must not create an edit");
     let saved = designcraft_format::save(&before).unwrap();
     let reopened = designcraft_format::load(&saved).unwrap();
-    assert_eq!(reopened.assets[&aid].data.as_slice(), first);
+    assert_eq!(reopened.assets[&aid].data.load().unwrap().as_slice(), first);
     let mut s = Session::new();
     s.add_document(crate::DocState::new(reopened, None));
     assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "ok");
@@ -472,7 +552,7 @@ fn eps_status_tracks_source_bytes_across_save_update_relink_and_embed() {
     assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "modified");
     assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
     assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "ok");
-    assert_eq!(s.doc().unwrap().doc.assets[&aid].data.as_slice(), changed);
+    assert_eq!(s.doc().unwrap().doc.assets[&aid].data.load().unwrap().as_slice(), changed);
     std::fs::remove_file(&path).unwrap();
     assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "missing");
     let replacement = dir.join("replacement.eps");
@@ -489,11 +569,691 @@ fn eps_status_tracks_source_bytes_across_save_update_relink_and_embed() {
     let embedded = designcraft_format::load(&designcraft_format::save(&s.doc().unwrap().doc).unwrap()).unwrap();
     // The asset is embedded, so no link is followed and the document is irrelevant.
     assert_eq!(status_cached(&embedded.assets[&aid], None, &mut Default::default()), "embedded");
-    assert_eq!(embedded.assets[&aid].data.as_slice(), changed);
-    assert!(designcraft_render::decode_pixmap(&embedded.assets[&aid].data).is_some());
+    assert_eq!(embedded.assets[&aid].data.load().unwrap().as_slice(), changed);
+    assert!(designcraft_render::decode_pixmap(&embedded.assets[&aid].data.load().unwrap()).is_some());
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn eps_legacy_preview_document_is_upgraded_by_update() {
+    let dir = std::env::temp_dir().join(format!("dc-eps-legacy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("logo.eps");
+    let source = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 20 10\n%%EOF\n";
+    std::fs::write(&path, source).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let aid = AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap()["asset"].as_u64().unwrap());
+    crate::cmd::native_links::wait(&mut s);
+    let proxy = designcraft_images::eps_proxy(source).unwrap().0;
+    // A document saved before linked storage: the preview embedded, a link without a hash.
+    s.edit(|d, _| {
+        let a = Arc::make_mut(d.assets.get_mut(&aid).unwrap());
+        a.data = designcraft_doc::AssetData::embedded(proxy);
+        a.mime = "image/png".into();
+        a.storage = designcraft_doc::Storage::Embedded;
+        a.link_hash = None;
+        a.proxy = None;
+        Ok(())
+    })
+    .unwrap();
+    let old = designcraft_format::load(&designcraft_format::save(&s.doc().unwrap().doc).unwrap()).unwrap();
+    let mut s = Session::new();
+    s.add_document(crate::DocState::new(old, None));
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "ok");
+    assert_eq!(s.doc().unwrap().doc.assets[&aid].data.load().unwrap().as_slice(), source);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(designcraft_render::decode_pixmap(&s.doc().unwrap().doc.assets[&aid].data.load().unwrap()).is_some(), "old preview remains renderable");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "ok");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn eps_source_exports_preview_to_pdf_html_and_epub_without_editing_document() {
+    use hayro_syntax::object::Name;
+    use std::io::Read;
+
+    let source = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 20 10\n%%EOF\n";
+    let proxy = designcraft_images::eps_proxy(source).unwrap().0;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let aid = AssetId(
+        s.execute("file.place", &json!({"base64": super::super::file::base64_encode(source), "name": "logo.eps"})).unwrap()["asset"]
+            .as_u64()
+            .unwrap(),
+    );
+    // A document retaining the original EPS rather than the legacy preview-only asset.
+    s.edit(|d, _| {
+        let a = Arc::make_mut(d.assets.get_mut(&aid).unwrap());
+        a.data = designcraft_doc::AssetData::embedded(source.to_vec());
+        a.mime = "application/postscript".into();
+        Ok(())
+    })
+    .unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let result = s.execute("file.exportPdf", &json!({})).unwrap();
+    assert!(result["warnings"].as_array().unwrap().is_empty(), "{:?}", result["warnings"]);
+    let pdf = hayro_syntax::Pdf::new(super::super::file::base64_decode(result["base64"].as_str().unwrap())).unwrap();
+    assert_eq!(
+        pdf.objects()
+            .into_iter()
+            .filter_map(|o| o.into_stream())
+            .filter(|st| st.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
+            .count(),
+        1
+    );
+    let result = s.execute("file.exportHtml", &json!({})).unwrap();
+    let encoded = result["text"].as_str().unwrap().split("data:image/png;base64,").nth(1).unwrap().split('"').next().unwrap();
+    assert_eq!(super::super::file::base64_decode(encoded), proxy);
+    let result = s.execute("file.exportEpub", &json!({})).unwrap();
+    let bytes = super::super::file::base64_decode(result["base64"].as_str().unwrap());
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut image = Vec::new();
+    archive.by_name(&format!("OEBPS/images/logo-{}.png", aid.0)).unwrap().read_to_end(&mut image).unwrap();
+    assert_eq!(image, proxy);
+    let mut opf = String::new();
+    archive.by_name("OEBPS/content.opf").unwrap().read_to_string(&mut opf).unwrap();
+    assert!(opf.contains("media-type=\"image/png\""));
+    assert!(!opf.contains("application/postscript"));
+    assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &before), "exports must leave the source document intact");
+    assert_eq!(before.assets[&aid].data.load().unwrap().as_slice(), source);
+}
+
+#[test]
+fn eps_relink_update_and_folder_relink_retain_source() {
+    let dir = std::env::temp_dir().join(format!("dc-links-eps-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("new")).unwrap();
+    let eps = |w: u32| format!("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 {w} 10\n%%EOF\n");
+    let original = dir.join("original.eps");
+    let replacement = dir.join("replacement.eps");
+    std::fs::write(&original, eps(10)).unwrap();
+    std::fs::write(&replacement, eps(30)).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.place", &json!({"path": original.to_string_lossy()})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
+    let aid = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
+    std::fs::write(&original, eps(20)).unwrap();
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    assert_eq!(s.doc().unwrap().doc.assets[&aid].pixels, Some((40, 20)));
+    s.execute("links.relink", &json!({"asset": aid.0, "path": replacement.to_string_lossy()})).unwrap();
+    let a = &s.doc().unwrap().doc.assets[&aid];
+    assert_eq!(a.pixels, Some((60, 20)));
+    assert_eq!(a.mime, "application/postscript");
+    assert_eq!(a.data.load().unwrap().as_slice(), eps(30).as_bytes());
+    let moved = dir.join("new").join("replacement.eps");
+    std::fs::rename(&replacement, &moved).unwrap();
+    assert_eq!(s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy()})).unwrap()["relinked"], 1);
+    assert_eq!(s.doc().unwrap().doc.assets[&aid].link.as_deref(), moved.to_str());
+    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "ok");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn pdf_relink_and_update_preserve_selected_page_size() {
+    let dir = std::env::temp_dir().join(format!("dc-links-pdf-size-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = dir.join("original.pdf");
+    let replacement = dir.join("replacement.pdf");
+    std::fs::write(&original, pdf(&[(10, 10), (20, 30)])).unwrap();
+    std::fs::write(&replacement, pdf(&[(40, 40), (50, 60)])).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.place", &json!({"path": original.to_string_lossy(), "pdfPage": 2})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
+    let aid = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
+    s.execute("links.relink", &json!({"asset": aid.0, "path": replacement.to_string_lossy()})).unwrap();
+    let a = &s.doc().unwrap().doc.assets[&aid];
+    assert_eq!(a.page, 1);
+    assert_eq!(a.pixels, Some((50, 60)));
+    assert!(designcraft_render::render_pdf_page(&a.data.load().unwrap(), a.page as usize, 64).is_some());
+    std::fs::write(&replacement, pdf(&[(70, 70), (80, 90)])).unwrap();
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    assert_eq!(s.doc().unwrap().doc.assets[&aid].pixels, Some((80, 90)));
+    let raster = dir.join("replacement.png");
+    std::fs::write(&raster, png(4, 5)).unwrap();
+    s.execute("links.relink", &json!({"asset": aid.0, "path": raster.to_string_lossy()})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.assets[&aid].page, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn pdf_reload_rejects_missing_page_without_edit() {
+    let full = pdf(&[(10, 10), (20, 30)]);
+    let short = pdf(&[(10, 10)]);
+    let dir = std::env::temp_dir().join(format!("dc-links-pdf-page-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("new")).unwrap();
+    let original = dir.join("book.pdf");
+    let replacement = dir.join("new/book.pdf");
+    std::fs::write(&replacement, short.clone()).unwrap();
+    for command in ["links.relink", "links.relinkFolder", "links.update"] {
+        std::fs::write(&original, &full).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"path": original.to_string_lossy(), "pdfPage": 2})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let aid = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
+        if command == "links.update" {
+            std::fs::write(&original, &short).unwrap();
+        }
+        let st = s.doc().unwrap();
+        let before = st.doc.clone();
+        let revision = st.revision;
+        let undo = st.history.undo.len();
+        let journal = s.journal.len();
+        let params = match command {
+            "links.relinkFolder" => json!({"dir": dir.join("new").to_string_lossy(), "missingOnly": false}),
+            "links.update" => json!({"asset": aid.0}),
+            _ => json!({"asset": aid.0, "path": replacement.to_string_lossy()}),
+        };
+        if command == "links.relinkFolder" {
+            // A folder relink skips the file it can't load and reports it.
+            let r = s.execute(command, &params).unwrap();
+            assert_eq!(r["relinked"], 0, "{r}");
+            assert!(r["failed"][0]["error"].as_str().is_some_and(|e| e.contains("PDF page 2")), "{r}");
+        } else {
+            let err = s.execute(command, &params).unwrap_err();
+            assert!(err.to_string().contains("PDF page 2"), "{command}: {err}");
+            assert_eq!(s.journal.len(), journal);
+        }
+        let st = s.doc().unwrap();
+        assert!(Arc::ptr_eq(&st.doc, &before), "{command}");
+        assert_eq!(st.revision, revision);
+        assert_eq!(st.history.undo.len(), undo);
+        assert!(designcraft_render::render_pdf_page(&st.doc.assets[&aid].data.load().unwrap(), 1, 64).is_some());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn link_status_relink_update_embed() {
+    let dir = std::env::temp_dir().join(format!("dc-links-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.png");
+    let b = dir.join("b.png");
+    std::fs::write(&a, png(10, 10)).unwrap();
+    std::fs::write(&b, png(20, 10)).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.place", &json!({"path": a.to_string_lossy(), "x": 72, "y": 72, "width": 72})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
+    let l = s.execute("links.list", &json!({})).unwrap();
+    assert_eq!(l[0]["status"], "ok");
+    assert_eq!(l[0]["uses"][0]["ppi"], 10.0, "10 px over 1 inch");
+    let aid = l[0]["asset"].as_u64().unwrap();
+    // The file changes on disk.
+    std::fs::write(&a, png(30, 10)).unwrap();
+    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "modified");
+    s.execute("links.update", &json!({})).unwrap();
+    let l = s.execute("links.list", &json!({})).unwrap();
+    assert_eq!(l[0]["status"], "ok");
+    assert_eq!(l[0]["pixels"], json!([30, 10]));
+    // Missing, then relinked.
+    std::fs::remove_file(&a).unwrap();
+    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "missing");
+    s.execute("links.relink", &json!({"asset": aid, "path": b.to_string_lossy()})).unwrap();
+    let l = s.execute("links.list", &json!({})).unwrap();
+    assert_eq!((l[0]["status"].as_str(), l[0]["name"].as_str()), (Some("ok"), Some("b.png")));
+    // Go to selects the frame; embed forgets the file.
+    let r = s.execute("links.goTo", &json!({"asset": aid})).unwrap();
+    assert_eq!(r["ids"].as_array().unwrap().len(), 1);
+    s.execute("links.embed", &json!({"asset": aid})).unwrap();
+    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "embedded");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A temporary folder, removed when dropped.
+#[cfg(not(target_arch = "wasm32"))]
+struct TempDir(std::path::PathBuf);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("dc-links-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Two valid PNGs of one byte length with other pixels (a uniform fill compresses to the same size).
+fn same_size_pngs() -> (Vec<u8>, Vec<u8>) {
+    let a = designcraft_render::Rendered { width: 30, height: 20, pixels: vec![200u8; 30 * 20 * 4] }.to_png();
+    let b = designcraft_render::Rendered { width: 30, height: 20, pixels: vec![100u8; 30 * 20 * 4] }.to_png();
+    assert_eq!(a.len(), b.len());
+    (a, b)
+}
+
+/// Place a file and let the background job link it ([`crate::cmd::native_links::prepare`]).
+fn placed(s: &mut Session, params: Value) -> AssetId {
+    let id = AssetId(s.execute("file.place", &params).unwrap()["asset"].as_u64().unwrap());
+    crate::cmd::native_links::wait(s);
+    id
+}
+
+fn asset_of(s: &Session, id: AssetId) -> Arc<designcraft_doc::Asset> {
+    Arc::clone(&s.doc().unwrap().doc.assets[&id])
+}
+
+fn row(s: &mut Session, id: AssetId) -> Value {
+    s.execute("links.list", &json!({})).unwrap().as_array().unwrap().iter().find(|r| r["asset"] == id.0).unwrap().clone()
+}
+
+/// The format version a saved bundle declares.
+#[cfg(not(target_arch = "wasm32"))]
+fn bundle_version(bytes: &[u8]) -> (u64, Vec<String>) {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+    let mut version = 0;
+    for name in names.iter().filter(|n| n.ends_with(".json")) {
+        let mut text = String::new();
+        zip.by_name(name).unwrap().read_to_string(&mut text).unwrap();
+        if let Ok(v) = serde_json::from_str::<Value>(&text)
+            && v.get("format").is_some()
+        {
+            version = v["version"].as_u64().unwrap();
+        }
+    }
+    (version, names.into_iter().filter(|n| n.starts_with("assets/")).collect())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_placed_from_a_path_links_to_it_and_embed_true_embeds_it() {
+    use designcraft_doc::Storage;
+    let dir = TempDir::new("place");
+    let path = dir.0.join("art.png");
+    let (bytes, _) = same_size_pngs();
+    std::fs::write(&path, &bytes).unwrap();
+    set_age(&path, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+
+    let id = placed(&mut s, json!({"path": path.to_string_lossy()}));
+    let a = asset_of(&s, id);
+    assert_eq!(a.storage, Storage::Linked);
+    assert!(a.data.is_linked() && a.data.embedded_bytes().is_none(), "no embedded copy");
+    assert_eq!(a.link.as_deref(), path.to_str());
+    assert_eq!(a.link_hash.as_deref(), Some(crate::asset_io::content_hash(&bytes).as_str()));
+    assert!(a.proxy.as_ref().is_some_and(|p| p.pixels == (30, 20)));
+    assert_eq!(a.data.resident().as_deref(), Some(&bytes), "the bytes read for placing are kept for the first draw");
+    let r = row(&mut s, id);
+    assert_eq!((r["storage"].as_str(), r["status"].as_str()), (Some("linked"), Some("ok")));
+    let (version, stored) = bundle_version(&designcraft_format::save(&s.doc().unwrap().doc).unwrap());
+    assert_eq!((version, stored), (5, vec![]), "linked: format 5 and no copy of the file");
+
+    let e = placed(&mut s, json!({"path": path.to_string_lossy(), "embed": true, "x": 200}));
+    let a = asset_of(&s, e);
+    assert_eq!(a.storage, Storage::Embedded);
+    assert_eq!(a.data.embedded_bytes().map(|b| b.as_slice()), Some(bytes.as_slice()));
+    assert!(a.link.is_some() && a.link_hash.is_some(), "the link record stays for Unembed");
+    let r = row(&mut s, e);
+    assert_eq!((r["storage"].as_str(), r["status"].as_str()), (Some("embedded"), Some("embedded")));
+}
+
+/// Placing a large image links it at once and returns before its proxy and hash are made. A save
+/// in between writes the link without a hash, with a proxy made for it then; the copy reopens as
+/// that link, and its open hashes the file. The background job adds the hash and proxy to the
+/// live document under the key its bytes were drawn with.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn placing_leaves_the_proxy_and_hash_to_the_background() {
+    use designcraft_doc::Storage;
+    let dir = TempDir::new("deferred");
+    let path = dir.0.join("big.png");
+    let bytes = png(1600, 1200);
+    std::fs::write(&path, &bytes).unwrap();
+    set_age(&path, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap()["asset"].as_u64().unwrap());
+    let a = asset_of(&s, id);
+    assert!(a.proxy.is_none() && a.link_hash.is_none(), "no proxy or hash is made while placing");
+    assert_eq!((a.storage, a.link.as_deref()), (Storage::Linked, path.to_str()));
+    assert_eq!(a.data.resident().as_deref(), Some(&bytes), "the bytes read for placing are kept for drawing");
+    assert!(s.doc().unwrap().links.checking(), "the background job is running");
+    let key = a.data.key();
+
+    let early = dir.0.join("early.designcraft");
+    s.execute("file.saveACopy", &json!({"path": early.to_string_lossy()})).unwrap();
+    let mut t = Session::new();
+    t.execute("file.open", &json!({"path": early.to_string_lossy()})).unwrap();
+    crate::cmd::native_links::wait(&mut t);
+    let c = t.doc().unwrap().doc.assets.values().next().cloned().unwrap();
+    assert_eq!(c.storage, Storage::Linked);
+    assert!(c.proxy.is_some(), "the save made the proxy");
+    assert_eq!(c.data.load().unwrap().as_slice(), bytes.as_slice());
+    let hash = crate::asset_io::content_hash(&bytes);
+    assert_eq!(c.link_hash.as_deref(), Some(hash.as_str()), "the open hashed the file that matched by size and time");
+
+    crate::cmd::native_links::wait(&mut s);
+    let a = asset_of(&s, id);
+    assert_eq!((a.storage, a.link_hash.as_deref()), (Storage::Linked, Some(hash.as_str())));
+    assert_eq!(a.data.key(), key, "still under the key its decodes are cached by");
+    assert!(a.proxy.as_ref().is_some_and(|p| p.pixels == (1024, 768)), "the proxy is made in the background");
+    assert!(!s.doc().unwrap().links.checking());
+}
+
+/// A link whose modification time cannot identify its bytes must still reopen from
+/// the original after an immediate save, rather than appear modified and show a proxy.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn immediate_save_preserves_a_link_without_a_trustworthy_timestamp() {
+    let dir = TempDir::new("save-unverified");
+    let path = dir.0.join("art.png");
+    let (placed_bytes, later_bytes) = same_size_pngs();
+    let write_art = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        // A timestamp of zero never vouches for bytes, even on a slow test runner.
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    };
+    write_art(&placed_bytes);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap()["asset"].as_u64().unwrap());
+    let doc = dir.0.join("doc.designcraft");
+    s.execute("file.save", &json!({"path": doc.to_string_lossy()})).unwrap();
+
+    let reopen = |path: &Path| {
+        let mut t = Session::new();
+        t.execute("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
+        crate::cmd::native_links::wait(&mut t);
+        t
+    };
+    let mut t = reopen(&doc);
+    assert_eq!(row(&mut t, id)["status"], "ok", "unchanged artwork must not look modified");
+    let a = asset_of(&t, id);
+    assert!(a.data.is_linked(), "the original must not be embedded just to save it");
+    assert_eq!(a.data.load().unwrap().as_slice(), placed_bytes.as_slice());
+
+    // Saving a copy after the disk file changes must not adopt its replacement as the original.
+    write_art(&later_bytes);
+    let copy = dir.0.join("copy.designcraft");
+    s.execute("file.saveACopy", &json!({"path": copy.to_string_lossy()})).unwrap();
+    assert_eq!(row(&mut reopen(&copy), id)["status"], "modified", "same size and timestamp do not prove identity");
+    write_art(&placed_bytes);
+    assert_eq!(row(&mut reopen(&copy), id)["status"], "ok", "the copy must still refer to the placed bytes");
+}
+
+/// Cmd-S right after placing a large photo writes a link and a proxy, not the photo.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_save_right_after_placing_writes_no_copy_of_the_file() {
+    let dir = TempDir::new("save-at-once");
+    let path = dir.0.join("photo.png");
+    // Opaque noise doesn't compress: the PNG is about as large as its pixels.
+    let mut seed = 0x2545_f491_u32;
+    let pixels = (0..800 * 600 * 4)
+        .map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            if i % 4 == 3 { 255 } else { (seed >> 24) as u8 }
+        })
+        .collect();
+    let bytes = designcraft_render::Rendered { width: 800, height: 600, pixels }.to_png();
+    std::fs::write(&path, &bytes).unwrap();
+    set_age(&path, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap();
+    let doc = dir.0.join("doc.designcraft");
+    s.execute("file.save", &json!({"path": doc.to_string_lossy()})).unwrap();
+    let saved = std::fs::metadata(&doc).unwrap().len();
+    assert!(saved < bytes.len() as u64, "saved {saved} bytes for a {} byte photo", bytes.len());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_modified_link_is_updated_undoably() {
+    let dir = TempDir::new("update");
+    let path = dir.0.join("art.png");
+    let (first, second) = same_size_pngs();
+    std::fs::write(&path, &first).unwrap();
+    set_age(&path, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = placed(&mut s, json!({"path": path.to_string_lossy()}));
+    let key = asset_of(&s, id).data.key();
+
+    std::fs::write(&path, &second).unwrap();
+    set_age(&path, 30);
+    assert_eq!(row(&mut s, id)["status"], "modified");
+    assert_eq!(asset_of(&s, id).data.load().unwrap().as_slice(), first, "changed bytes are never adopted");
+    assert_eq!(s.execute("links.update", &json!({"asset": id.0})).unwrap()["updated"], 1);
+    let a = asset_of(&s, id);
+    assert_eq!(row(&mut s, id)["status"], "ok");
+    assert_ne!(a.data.key(), key);
+    assert_eq!(a.link_hash.as_deref(), Some(crate::asset_io::content_hash(&second).as_str()));
+    assert_eq!(a.data.load().unwrap().as_slice(), second);
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    let a = asset_of(&s, id);
+    assert_eq!((a.data.key(), a.link_hash.clone()), (key, Some(crate::asset_io::content_hash(&first))));
+    assert_eq!(row(&mut s, id)["status"], "modified");
+}
+
+/// A linked text file's use carries its page's number too, so the Links panel can order text and graphics by page.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_linked_text_use_carries_its_page_index() {
+    let dir = TempDir::new("text-page-index");
+    let path = dir.0.join("note.txt");
+    std::fs::write(&path, "One").unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 300, 200]})).unwrap();
+    let rows = s.execute("links.list", &json!({})).unwrap();
+    let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64()).unwrap();
+    assert_eq!(text["uses"][0]["pageIndex"], 0);
+}
+
+/// A linked text frame anchored into another story keeps its use's page: the one its host frame is on.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_anchored_linked_text_frame_lists_its_hosts_page() {
+    let dir = TempDir::new("text-anchored-page");
+    let path = dir.0.join("note.txt");
+    std::fs::write(&path, "One").unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    // Placed first: with an insertion point in a story the file would go there instead.
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 200, 200]})).unwrap();
+    let host = s
+        .execute("frame.create", &json!({"spread": 1, "rect": [72, 72, 400, 400], "content": "text", "text": "Before after and more words."}))
+        .unwrap();
+    let host_id = ItemId(host["id"].as_u64().unwrap());
+    let sid = s.doc().unwrap().doc.item(host_id).unwrap().text_frame().unwrap().story;
+    let linked = s.doc().unwrap().doc.stories.values().find(|st| st.file_link.is_some()).unwrap().frames[0].0;
+    s.execute("anchored.insert", &json!({"ids": [linked], "story": sid.0, "pos": 7})).unwrap();
+    let rows = s.execute("links.list", &json!({})).unwrap();
+    let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64() && r["path"].as_str().is_some_and(|p| p.ends_with("note.txt"))).unwrap();
+    let host_page = s.doc().unwrap().doc.page_of_item(host_id).unwrap();
+    assert_eq!(text["uses"][0]["id"], linked);
+    assert_eq!(text["uses"][0]["pageIndex"], host_page);
+}
+
+/// A linked text frame anchored in a frame that is itself anchored lists the page of the outer
+/// host, the one on a spread.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_linked_text_frame_anchored_through_two_hosts_lists_the_outer_hosts_page() {
+    let dir = TempDir::new("text-anchored-nested-page");
+    let path = dir.0.join("note.txt");
+    std::fs::write(&path, "One").unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 200, 200]})).unwrap();
+    let story_of = |s: &Session, id: ItemId| s.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
+    let frame = |s: &mut Session, spread: u64, rect: [f64; 4]| {
+        let r =
+            s.execute("frame.create", &json!({"spread": spread, "rect": rect, "content": "text", "text": "Before after and more words."})).unwrap();
+        ItemId(r["id"].as_u64().unwrap())
+    };
+    let inner = frame(&mut s, 0, [0.0, 0.0, 300.0, 300.0]);
+    let outer = frame(&mut s, 1, [0.0, 0.0, 500.0, 700.0]);
+    let linked = s.doc().unwrap().doc.stories.values().find(|st| st.file_link.is_some()).unwrap().frames[0].0;
+    let inner_story = story_of(&s, inner);
+    let outer_story = story_of(&s, outer);
+    s.execute("anchored.insert", &json!({"ids": [linked], "story": inner_story.0, "pos": 7})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [inner.0], "story": outer_story.0, "pos": 7})).unwrap();
+    let rows = s.execute("links.list", &json!({})).unwrap();
+    let text = rows.as_array().unwrap().iter().find(|r| r["story"].is_u64() && r["path"].as_str().is_some_and(|p| p.ends_with("note.txt"))).unwrap();
+    let outer_page = s.doc().unwrap().doc.page_of_item(outer).unwrap();
+    assert_eq!(text["uses"][0]["id"], linked);
+    assert_eq!(text["uses"][0]["pageIndex"], outer_page);
+}
+
+/// Update with no target reloads every modified link and leaves the others, in one undo step.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn updating_all_links_is_one_undo_step() {
+    let dir = TempDir::new("update-all");
+    let png = |v: u8| designcraft_render::Rendered { width: 30, height: 20, pixels: vec![v; 30 * 20 * 4] }.to_png();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let mut ids = Vec::new();
+    // Different bytes each, as equal files would share one asset.
+    for (i, name) in ["a.png", "b.png", "c.png"].into_iter().enumerate() {
+        let path = dir.0.join(name);
+        std::fs::write(&path, png(200 + i as u8)).unwrap();
+        set_age(&path, 60);
+        // Each file goes into a frame of its own, not into the one the last placement selected.
+        s.doc_mut().unwrap().selection = Default::default();
+        ids.push(placed(&mut s, json!({"path": path.to_string_lossy()})));
+    }
+    // Two files change; the third doesn't.
+    for (i, name) in ["a.png", "b.png"].into_iter().enumerate() {
+        let path = dir.0.join(name);
+        std::fs::write(&path, png(100 + i as u8)).unwrap();
+        set_age(&path, 30);
+    }
+    assert_eq!(row(&mut s, ids[0])["uses"][0]["pageIndex"], 0, "a use carries its page's number, for ordering by page");
+    let keys: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    let steps = s.doc().unwrap().history.undo.len();
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 2);
+    assert_eq!(s.doc().unwrap().history.undo.len(), steps + 1);
+    let now: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    assert_ne!(now[0], keys[0]);
+    assert_ne!(now[1], keys[1]);
+    assert_eq!(now[2], keys[2], "an unchanged link is left alone");
+    assert!(ids.iter().all(|id| row(&mut s, *id)["status"] == "ok"));
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    let back: Vec<_> = ids.iter().map(|id| asset_of(&s, *id).data.key()).collect();
+    assert_eq!(back, keys, "one undo restores both");
+    assert_eq!(row(&mut s, ids[0])["status"], "modified");
+    assert_eq!(row(&mut s, ids[1])["status"], "modified");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn embed_refuses_a_missing_link_and_unembed_links_to_the_original_or_into_a_folder() {
+    use designcraft_doc::Storage;
+    let dir = TempDir::new("embed");
+    let path = dir.0.join("art.png");
+    let (first, second) = same_size_pngs();
+    std::fs::write(&path, &first).unwrap();
+    set_age(&path, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = placed(&mut s, json!({"path": path.to_string_lossy()}));
+
+    std::fs::remove_file(&path).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let err = s.execute("links.embed", &json!({"asset": id.0})).unwrap_err().to_string();
+    assert!(err.contains("missing"), "{err}");
+    assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &before));
+
+    std::fs::write(&path, &first).unwrap();
+    s.execute("links.embed", &json!({"asset": id.0})).unwrap();
+    let a = asset_of(&s, id);
+    assert_eq!((a.storage, a.data.embedded_bytes().map(|b| b.to_vec())), (Storage::Embedded, Some(first.clone())));
+    assert_eq!(row(&mut s, id)["status"], "embedded");
+
+    // The original still holds the bytes: linked to it again.
+    let r = s.execute("links.unembed", &json!({"asset": id.0})).unwrap();
+    assert_eq!(r["path"].as_str(), path.to_str());
+    assert_eq!(asset_of(&s, id).storage, Storage::Linked);
+    assert_eq!(row(&mut s, id)["status"], "ok");
+
+    // Changed since: no original, so the bytes are written into `dir` (and found there next time).
+    s.execute("links.embed", &json!({"asset": id.0})).unwrap();
+    std::fs::write(&path, &second).unwrap();
+    assert!(s.execute("links.unembed", &json!({"asset": id.0})).is_err(), "no original and no folder");
+    let out = dir.0.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let r = s.execute("links.unembed", &json!({"asset": id.0, "dir": out.to_string_lossy()})).unwrap();
+    let written = out.join("art.png");
+    assert_eq!(r["path"].as_str(), written.to_str());
+    assert_eq!(std::fs::read(&written).unwrap(), first);
+    let r = row(&mut s, id);
+    assert_eq!((r["storage"].as_str(), r["status"].as_str()), (Some("linked"), Some("ok")));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(asset_of(&s, id).storage, Storage::Embedded);
+    s.execute("links.unembed", &json!({"asset": id.0, "dir": out.to_string_lossy()})).unwrap();
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "the file with the same bytes is reused");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn every_image_the_place_cursor_loads_is_linked() {
+    let dir = TempDir::new("cursor");
+    let files: Vec<_> = (0..3u32)
+        .map(|i| {
+            let path = dir.0.join(format!("{i}.png"));
+            std::fs::write(&path, png(10 + i, 10)).unwrap();
+            json!({"path": path.to_string_lossy()})
+        })
+        .collect();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("place.load", &json!({"files": files})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
+    s.execute("place.contactSheet", &json!({})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let used = d.used_assets();
+    assert_eq!(used.len(), 3);
+    assert!(used.iter().all(|id| d.assets[id].storage == designcraft_doc::Storage::Linked && d.assets[id].data.is_linked()));
+}
+
+/// Update right after a document opens, before its background check of the linked files is in:
+/// a file found changed is read again, not skipped as still being checked (#4104).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn update_right_after_opening_reads_a_changed_file() {
+    let dir = TempDir::new("update-while-checking");
+    let path = dir.0.join("art.png");
+    let (placed_bytes, later_bytes) = (png(10, 10), png(20, 10));
+    std::fs::write(&path, &placed_bytes).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = placed(&mut s, json!({"path": path.to_string_lossy()}));
+    let doc = dir.0.join("doc.designcraft");
+    s.execute("file.save", &json!({"path": doc.to_string_lossy()})).unwrap();
+    std::fs::write(&path, &later_bytes).unwrap();
+
+    let mut t = Session::new();
+    t.execute("file.open", &json!({"path": doc.to_string_lossy()})).unwrap();
+    assert!(t.doc().unwrap().links.checking(), "the open's check of the linked file is not in yet");
+    let r = t.execute("links.update", &json!({"asset": id.0})).unwrap();
+    assert_eq!(r["updated"], 1, "{r}");
+    let a = asset_of(&t, id);
+    assert_ne!(a.pixels, Some((10, 10)), "the graphic takes the changed file");
+    assert!(a.data.load().is_ok_and(|b| *b == later_bytes));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn relink_one_placement_is_atomic_reuses_assets_and_cleans_orphans() {
     let dir = std::env::temp_dir().join(format!("dc-links-placement-relink-{}", std::process::id()));
@@ -508,9 +1268,11 @@ fn relink_one_placement_is_atomic_reuses_assets_and_cleans_orphans() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let first = s.execute("file.place", &json!({"path": a.to_string_lossy(), "x": 72, "y": 72, "width": 72})).unwrap();
-    let second = s.execute("file.place", &json!({"path": a.to_string_lossy(), "x": 180, "y": 72, "width": 72})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
+    s.execute("selection.set", &json!({"ids": [first["id"]]})).unwrap();
+    let second = s.execute("edit.duplicate", &json!({})).unwrap();
     let first_id = ItemId(first["id"].as_u64().unwrap());
-    let second_id = ItemId(second["id"].as_u64().unwrap());
+    let second_id = ItemId(second["ids"][0].as_u64().unwrap());
 
     let shared = s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset;
     assert_eq!(s.doc().unwrap().doc.item(second_id).and_then(Item::graphic).unwrap().asset, shared);
@@ -556,7 +1318,9 @@ fn relink_one_placement_is_atomic_reuses_assets_and_cleans_orphans() {
     assert_eq!(s.doc().unwrap().doc.assets.len(), 1, "undo removes the split asset");
 
     // If the target file already exists as another asset, placement relink reuses that asset id.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
     let third = s.execute("file.place", &json!({"path": b.to_string_lossy(), "x": 280, "y": 72, "width": 72})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
     let third_id = ItemId(third["id"].as_u64().unwrap());
     let existing_b = s.doc().unwrap().doc.item(third_id).and_then(Item::graphic).unwrap().asset;
     let reused = s.execute("links.relink", &json!({"item": second_id.0, "path": b.to_string_lossy()})).unwrap();
@@ -566,6 +1330,7 @@ fn relink_one_placement_is_atomic_reuses_assets_and_cleans_orphans() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn relink_single_placement_keeps_its_asset_id() {
     let dir = std::env::temp_dir().join(format!("dc-links-single-relink-{}", std::process::id()));
@@ -578,6 +1343,7 @@ fn relink_single_placement_keeps_its_asset_id() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let placed = s.execute("file.place", &json!({"path": a.to_string_lossy()})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
     let item = ItemId(placed["id"].as_u64().unwrap());
     let aid = s.doc().unwrap().doc.item(item).and_then(Item::graphic).unwrap().asset;
     let r = s.execute("links.relink", &json!({"item": item.0, "path": b.to_string_lossy()})).unwrap();
@@ -587,6 +1353,7 @@ fn relink_single_placement_keeps_its_asset_id() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn relink_single_placement_to_existing_asset_removes_orphan_source() {
     let dir = std::env::temp_dir().join(format!("dc-links-orphan-relink-{}", std::process::id()));
@@ -599,7 +1366,9 @@ fn relink_single_placement_to_existing_asset_removes_orphan_source() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let first = s.execute("file.place", &json!({"path": a.to_string_lossy(), "x": 72, "y": 72})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
     let second = s.execute("file.place", &json!({"path": b.to_string_lossy(), "x": 180, "y": 72})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
     let first_id = ItemId(first["id"].as_u64().unwrap());
     let second_id = ItemId(second["id"].as_u64().unwrap());
     let a_asset = s.doc().unwrap().doc.item(first_id).and_then(Item::graphic).unwrap().asset;
@@ -619,6 +1388,7 @@ fn relink_single_placement_to_existing_asset_removes_orphan_source() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn link_commands_reject_conflicting_and_invalid_item_targets() {
     let dir = std::env::temp_dir().join(format!("dc-links-invalid-target-{}", std::process::id()));
@@ -629,7 +1399,9 @@ fn link_commands_reject_conflicting_and_invalid_item_targets() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let frame = ItemId(s.execute("frame.create", &json!({"rect": [72, 72, 144, 144]})).unwrap()["id"].as_u64().unwrap());
+    s.execute("edit.deselectAll", &json!({})).unwrap();
     let placed = s.execute("file.place", &json!({"path": path.to_string_lossy(), "x": 180, "y": 72})).unwrap();
+    crate::cmd::native_links::wait(&mut s);
     let graphic = ItemId(placed["id"].as_u64().unwrap());
     let aid = s.doc().unwrap().doc.item(graphic).and_then(Item::graphic).unwrap().asset;
 
@@ -655,218 +1427,4 @@ fn link_commands_reject_conflicting_and_invalid_item_targets() {
     let e = s.execute("links.relink", &json!({"item": graphic.0, "path": path.to_string_lossy()})).unwrap_err().to_string();
     assert!(e.contains("missing asset"), "{e}");
     let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn eps_legacy_preview_document_is_upgraded_by_update() {
-    let dir = std::env::temp_dir().join(format!("dc-eps-legacy-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("logo.eps");
-    let source = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 20 10\n%%EOF\n";
-    std::fs::write(&path, source).unwrap();
-    let mut s = Session::new();
-    s.execute("file.new", &json!({})).unwrap();
-    let aid = AssetId(s.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap()["asset"].as_u64().unwrap());
-    let proxy = designcraft_images::eps_proxy(source).unwrap().0;
-    s.edit(|d, _| {
-        let a = Arc::make_mut(d.assets.get_mut(&aid).unwrap());
-        a.data = Arc::new(proxy);
-        a.mime = "image/png".into();
-        Ok(())
-    })
-    .unwrap();
-    let old = designcraft_format::load(&designcraft_format::save(&s.doc().unwrap().doc).unwrap()).unwrap();
-    let mut s = Session::new();
-    s.add_document(crate::DocState::new(old, None));
-    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
-    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "ok");
-    assert_eq!(s.doc().unwrap().doc.assets[&aid].data.as_slice(), source);
-    s.execute("edit.undo", &json!({})).unwrap();
-    assert!(designcraft_render::decode_pixmap(&s.doc().unwrap().doc.assets[&aid].data).is_some(), "old preview remains renderable");
-    s.execute("edit.redo", &json!({})).unwrap();
-    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "ok");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn eps_source_exports_preview_to_pdf_html_and_epub_without_editing_document() {
-    use hayro_syntax::object::Name;
-    use std::io::Read;
-
-    let source = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 20 10\n%%EOF\n";
-    let proxy = designcraft_images::eps_proxy(source).unwrap().0;
-    let mut s = Session::new();
-    s.execute("file.new", &json!({})).unwrap();
-    let aid = AssetId(
-        s.execute("file.place", &json!({"base64": super::super::file::base64_encode(source), "name": "logo.eps"})).unwrap()["asset"]
-            .as_u64()
-            .unwrap(),
-    );
-    // A document retaining the original EPS rather than the legacy preview-only asset.
-    s.edit(|d, _| {
-        let a = Arc::make_mut(d.assets.get_mut(&aid).unwrap());
-        a.data = Arc::new(source.to_vec());
-        a.mime = "application/postscript".into();
-        Ok(())
-    })
-    .unwrap();
-    let before = s.doc().unwrap().doc.clone();
-    let result = s.execute("file.exportPdf", &json!({})).unwrap();
-    assert!(result["warnings"].as_array().unwrap().is_empty(), "{:?}", result["warnings"]);
-    let pdf = hayro_syntax::Pdf::new(super::super::file::base64_decode(result["base64"].as_str().unwrap())).unwrap();
-    assert_eq!(
-        pdf.objects()
-            .into_iter()
-            .filter_map(|o| o.into_stream())
-            .filter(|st| st.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
-            .count(),
-        1
-    );
-    let result = s.execute("file.exportHtml", &json!({})).unwrap();
-    let encoded = result["text"].as_str().unwrap().split("data:image/png;base64,").nth(1).unwrap().split('"').next().unwrap();
-    assert_eq!(super::super::file::base64_decode(encoded), proxy);
-    let result = s.execute("file.exportEpub", &json!({})).unwrap();
-    let bytes = super::super::file::base64_decode(result["base64"].as_str().unwrap());
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut image = Vec::new();
-    archive.by_name(&format!("OEBPS/images/logo-{}.png", aid.0)).unwrap().read_to_end(&mut image).unwrap();
-    assert_eq!(image, proxy);
-    let mut opf = String::new();
-    archive.by_name("OEBPS/content.opf").unwrap().read_to_string(&mut opf).unwrap();
-    assert!(opf.contains("media-type=\"image/png\""));
-    assert!(!opf.contains("application/postscript"));
-    assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &before), "exports must leave the source document intact");
-    assert_eq!(before.assets[&aid].data.as_slice(), source);
-}
-
-#[test]
-fn eps_relink_update_and_folder_relink_retain_source() {
-    let dir = std::env::temp_dir().join(format!("dc-links-eps-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("new")).unwrap();
-    let eps = |w: u32| format!("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 {w} 10\n%%EOF\n");
-    let original = dir.join("original.eps");
-    let replacement = dir.join("replacement.eps");
-    std::fs::write(&original, eps(10)).unwrap();
-    std::fs::write(&replacement, eps(30)).unwrap();
-    let mut s = Session::new();
-    s.execute("file.new", &json!({})).unwrap();
-    s.execute("file.place", &json!({"path": original.to_string_lossy()})).unwrap();
-    let aid = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
-    std::fs::write(&original, eps(20)).unwrap();
-    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
-    assert_eq!(s.doc().unwrap().doc.assets[&aid].pixels, Some((40, 20)));
-    s.execute("links.relink", &json!({"asset": aid.0, "path": replacement.to_string_lossy()})).unwrap();
-    let a = &s.doc().unwrap().doc.assets[&aid];
-    assert_eq!(a.pixels, Some((60, 20)));
-    assert_eq!(a.mime, "application/postscript");
-    assert_eq!(a.data.as_slice(), eps(30).as_bytes());
-    let moved = dir.join("new").join("replacement.eps");
-    std::fs::rename(&replacement, &moved).unwrap();
-    assert_eq!(s.execute("links.relinkFolder", &json!({"dir": dir.join("new").to_string_lossy()})).unwrap()["relinked"], 1);
-    assert_eq!(s.doc().unwrap().doc.assets[&aid].link.as_deref(), moved.to_str());
-    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "ok");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn pdf_relink_and_update_preserve_selected_page_size() {
-    let dir = std::env::temp_dir().join(format!("dc-links-pdf-size-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let original = dir.join("original.pdf");
-    let replacement = dir.join("replacement.pdf");
-    std::fs::write(&original, pdf(&[(10, 10), (20, 30)])).unwrap();
-    std::fs::write(&replacement, pdf(&[(40, 40), (50, 60)])).unwrap();
-    let mut s = Session::new();
-    s.execute("file.new", &json!({})).unwrap();
-    s.execute("file.place", &json!({"path": original.to_string_lossy(), "pdfPage": 2})).unwrap();
-    let aid = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
-    s.execute("links.relink", &json!({"asset": aid.0, "path": replacement.to_string_lossy()})).unwrap();
-    let a = &s.doc().unwrap().doc.assets[&aid];
-    assert_eq!(a.page, 1);
-    assert_eq!(a.pixels, Some((50, 60)));
-    assert!(designcraft_render::render_pdf_page(&a.data, a.page as usize, 64).is_some());
-    std::fs::write(&replacement, pdf(&[(70, 70), (80, 90)])).unwrap();
-    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
-    assert_eq!(s.doc().unwrap().doc.assets[&aid].pixels, Some((80, 90)));
-    let raster = dir.join("replacement.png");
-    std::fs::write(&raster, png(4, 5)).unwrap();
-    s.execute("links.relink", &json!({"asset": aid.0, "path": raster.to_string_lossy()})).unwrap();
-    assert_eq!(s.doc().unwrap().doc.assets[&aid].page, 0);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn pdf_reload_rejects_missing_page_without_edit() {
-    let full = pdf(&[(10, 10), (20, 30)]);
-    let short = pdf(&[(10, 10)]);
-    let dir = std::env::temp_dir().join(format!("dc-links-pdf-page-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("new")).unwrap();
-    let original = dir.join("book.pdf");
-    let replacement = dir.join("new/book.pdf");
-    std::fs::write(&replacement, short.clone()).unwrap();
-    for command in ["links.relink", "links.relinkFolder", "links.update"] {
-        std::fs::write(&original, &full).unwrap();
-        let mut s = Session::new();
-        s.execute("file.new", &json!({})).unwrap();
-        s.execute("file.place", &json!({"path": original.to_string_lossy(), "pdfPage": 2})).unwrap();
-        let aid = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
-        if command == "links.update" {
-            std::fs::write(&original, &short).unwrap();
-        }
-        let st = s.doc().unwrap();
-        let before = st.doc.clone();
-        let revision = st.revision;
-        let undo = st.history.undo.len();
-        let journal = s.journal.len();
-        let params = match command {
-            "links.relinkFolder" => json!({"dir": dir.join("new").to_string_lossy(), "missingOnly": false}),
-            "links.update" => json!({"asset": aid.0}),
-            _ => json!({"asset": aid.0, "path": replacement.to_string_lossy()}),
-        };
-        let err = s.execute(command, &params).unwrap_err();
-        assert!(err.to_string().contains("PDF page 2"), "{command}: {err}");
-        let st = s.doc().unwrap();
-        assert!(Arc::ptr_eq(&st.doc, &before), "{command}");
-        assert_eq!(st.revision, revision);
-        assert_eq!(st.history.undo.len(), undo);
-        assert_eq!(s.journal.len(), journal);
-        assert!(designcraft_render::render_pdf_page(&st.doc.assets[&aid].data, 1, 64).is_some());
-    }
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn link_status_relink_update_embed() {
-    let dir = std::env::temp_dir().join(format!("dc-links-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let a = dir.join("a.png");
-    let b = dir.join("b.png");
-    std::fs::write(&a, png(10, 10)).unwrap();
-    std::fs::write(&b, png(20, 10)).unwrap();
-    let mut s = Session::new();
-    s.execute("file.new", &json!({})).unwrap();
-    s.execute("file.place", &json!({"path": a.to_string_lossy(), "x": 72, "y": 72, "width": 72})).unwrap();
-    let l = s.execute("links.list", &json!({})).unwrap();
-    assert_eq!(l[0]["status"], "ok");
-    assert_eq!(l[0]["uses"][0]["ppi"], 10.0, "10 px over 1 inch");
-    let aid = l[0]["asset"].as_u64().unwrap();
-    // The file changes on disk.
-    std::fs::write(&a, png(30, 10)).unwrap();
-    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "modified");
-    s.execute("links.update", &json!({})).unwrap();
-    let l = s.execute("links.list", &json!({})).unwrap();
-    assert_eq!(l[0]["status"], "ok");
-    assert_eq!(l[0]["pixels"], json!([30, 10]));
-    // Missing, then relinked.
-    std::fs::remove_file(&a).unwrap();
-    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "missing");
-    s.execute("links.relink", &json!({"asset": aid, "path": b.to_string_lossy()})).unwrap();
-    let l = s.execute("links.list", &json!({})).unwrap();
-    assert_eq!((l[0]["status"].as_str(), l[0]["name"].as_str()), (Some("ok"), Some("b.png")));
-    // Go to selects the frame; embed forgets the file.
-    let r = s.execute("links.goTo", &json!({"asset": aid})).unwrap();
-    assert_eq!(r["ids"].as_array().unwrap().len(), 1);
-    s.execute("links.embed", &json!({"asset": aid})).unwrap();
-    assert_eq!(s.execute("links.list", &json!({})).unwrap()[0]["status"], "embedded");
-    let _ = std::fs::remove_dir_all(&dir);
 }
