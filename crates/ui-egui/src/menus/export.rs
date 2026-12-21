@@ -21,22 +21,25 @@ pub(super) fn export_book_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, S
 /// Save in a browser: download the document in the Save documents as format, asking first when
 /// that is IDML and IDML can't keep all of it; then run `after`.
 pub(super) fn download_document(app: &mut DesignApp, after: super::run::After) -> Result<Value, String> {
-    use super::run::LossyAnswer;
-    let format = app.session.prefs.save_format;
+    download_document_as(app, app.session.prefs.save_format, after)
+}
+
+fn download_document_as(app: &mut DesignApp, format: designcraft_engine::SaveFormat, after: super::run::After) -> Result<Value, String> {
+    use super::run::{LossyAnswer, SaveOutcome};
     let is_idml = format == designcraft_engine::SaveFormat::Idml;
     super::run::guard_idml_loss(app, is_idml, move |app, answer, consent| match answer {
         LossyAnswer::SaveAnyway => {
             if is_idml && !consent.allows(app) && super::run::has_idml_losses(app)? {
-                return download_document(app, after);
+                return download_document_as(app, format, after);
             }
             download_as(app, format)?;
-            after(app)
+            after(app, SaveOutcome::Saved)
         }
         LossyAnswer::SaveAsDesigncraft => {
             download_as(app, designcraft_engine::SaveFormat::Designcraft)?;
-            after(app)
+            after(app, SaveOutcome::Saved)
         }
-        LossyAnswer::Cancel => after(app),
+        LossyAnswer::Cancel => after(app, SaveOutcome::Cancelled),
     })
 }
 

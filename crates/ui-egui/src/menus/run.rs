@@ -81,8 +81,15 @@ fn rerun_with_path(app: &mut DesignApp, purpose: &str, id: &str, p: &Value, key:
     app.ask_open(purpose, Bound::Document, move |app, path| run_ui(app, &id, &with_path(&p, key, path)).unwrap_or(Ok(Value::Null)))
 }
 
-/// What runs once a save has happened (or was cancelled: it checks the document's state).
-pub(crate) type After = Box<dyn FnOnce(&mut DesignApp) -> Result<Value, String>>;
+/// Whether a save initiated by Close or Quit wrote the document or was cancelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveOutcome {
+    Saved,
+    Cancelled,
+}
+
+/// What runs once a save finishes (written or cancelled).
+pub(crate) type After = Box<dyn FnOnce(&mut DesignApp, SaveOutcome) -> Result<Value, String>>;
 
 /// The answer to "IDML can't keep all of this document".
 pub(crate) enum LossyAnswer {
@@ -141,14 +148,18 @@ pub(super) fn guard_idml_loss(
             lost["uid"] = json!(uid);
             lost["dontAskAgain"] = json!(false);
             app.ui.dialog = Some(crate::dialogs::Dialog::new("idmlLoss", lost));
+            let roots = designcraft_engine::file_access::current();
             app.lossy_save = Some(Box::new(move |app, answer| {
-                if !matches!(&answer, LossyAnswer::Cancel) {
-                    let index =
-                        app.session.documents().iter().position(|document| Some(document.uid) == uid).ok_or("The document to save is closed")?;
-                    app.run("file.activate", json!({"index": index}))?;
-                }
-                let consent = IdmlConsent { snapshot: matches!(answer, LossyAnswer::SaveAnyway).then_some(active).flatten() };
-                then(app, answer, consent)
+                // Keep the initiating caller's folder authority through loss prompts and retries.
+                designcraft_engine::file_access::confine(roots.as_ref(), || {
+                    if !matches!(&answer, LossyAnswer::Cancel) {
+                        let index =
+                            app.session.documents().iter().position(|document| Some(document.uid) == uid).ok_or("The document to save is closed")?;
+                        app.run("file.activate", json!({"index": index}))?;
+                    }
+                    let consent = IdmlConsent { snapshot: matches!(answer, LossyAnswer::SaveAnyway).then_some(active).flatten() };
+                    then(app, answer, consent)
+                })
             }));
             return Ok(Value::Null);
         }
@@ -194,10 +205,10 @@ fn save_as_checked(app: &mut DesignApp, path: String, after: After) -> Result<Va
                 return save_as_checked(app, path, after);
             }
             run_native_save(app, "file.saveAs", json!({"path": path, "allowLoss": allow_loss}))?;
-            after(app)
+            after(app, SaveOutcome::Saved)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
-        LossyAnswer::Cancel => after(app),
+        LossyAnswer::Cancel => after(app, SaveOutcome::Cancelled),
     })
 }
 
@@ -213,10 +224,10 @@ fn save_to_own_file(app: &mut DesignApp, after: After) -> Result<Value, String> 
                 return save_to_own_file(app, after);
             }
             run_native_save(app, "file.save", json!({"allowLoss": allow_loss}))?;
-            after(app)
+            after(app, SaveOutcome::Saved)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
-        LossyAnswer::Cancel => after(app),
+        LossyAnswer::Cancel => after(app, SaveOutcome::Cancelled),
     })
 }
 
@@ -264,9 +275,12 @@ pub(crate) fn save_when_checked(app: &mut DesignApp, save: impl FnOnce(&mut Desi
 }
 
 /// Save the active document (a download in a browser; Save As for one never saved), then run
-/// `after` once it is written. A save dialog answers on a later frame; Cancel runs nothing.
+/// `after` with whether it finished writing or was cancelled. A file dialog cancel runs nothing.
 #[track_caller]
-pub(crate) fn save_then(app: &mut DesignApp, after: impl FnOnce(&mut DesignApp) -> Result<Value, String> + 'static) -> Result<Value, String> {
+pub(crate) fn save_then(
+    app: &mut DesignApp,
+    after: impl FnOnce(&mut DesignApp, SaveOutcome) -> Result<Value, String> + 'static,
+) -> Result<Value, String> {
     if app.services.download.is_some() {
         return download_document(app, Box::new(after));
     }
@@ -425,18 +439,18 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             ));
             Ok(Value::Null)
         }
-        "app.save" | "app.saveDialog" if app.services.download.is_some() => download_document(app, Box::new(|_| Ok(Value::Null))),
+        "app.save" | "app.saveDialog" if app.services.download.is_some() => download_document(app, Box::new(|_, _| Ok(Value::Null))),
         "app.save" => {
             if app.session.active().is_some_and(|d| d.path.is_some()) {
-                return Some(save_to_own_file(app, Box::new(|_| Ok(Value::Null))));
+                return Some(save_to_own_file(app, Box::new(|_, _| Ok(Value::Null))));
             }
             return run_ui(app, "app.saveDialog", p);
         }
         "app.saveDialog" => match p.get("path").and_then(Value::as_str) {
-            Some(path) => save_as_checked(app, path.to_string(), Box::new(|_| Ok(Value::Null))),
+            Some(path) => save_as_checked(app, path.to_string(), Box::new(|_, _| Ok(Value::Null))),
             None => {
                 let ext = app.session.prefs.save_format.extension();
-                save_as_dialog(app, ext, Box::new(|_| Ok(Value::Null)))
+                save_as_dialog(app, ext, Box::new(|_, _| Ok(Value::Null)))
             }
         },
         "app.quit" => {

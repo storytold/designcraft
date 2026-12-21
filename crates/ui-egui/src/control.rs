@@ -418,6 +418,8 @@ fn dialog_open(app: &mut DesignApp, p: &Value) -> Outcome {
             if let Some(st) = app.session.active() {
                 d.document = Some((st.uid, st.identity_epoch));
                 d.contents = Some(st.doc.clone());
+            } else if !d.s("target").is_empty() {
+                return err("insertXref: a seeded `target` needs an open document");
             }
             d
         }

@@ -5164,14 +5164,18 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let index = move |app: &DesignApp| app.session.documents().iter().position(|doc| Some(doc.uid) == uid);
             let Some(i) = index(app) else { return Ok(Value::Null) };
             let discard = d.b("discard");
-            // Closes the document once it is saved (or at once, for Don't Save). Still unsaved, the
-            // save failed: the document stays open.
-            let close = move |app: &mut DesignApp| match index(app) {
-                Some(i) if discard || app.session.documents().get(i).is_some_and(|doc| !doc.is_dirty()) => app.run("file.close", json!({"index": i})),
+            // Closes the document once it is saved (or at once, for Don't Save). A cancelled or
+            // failed save leaves the document open.
+            let close = move |app: &mut DesignApp, outcome: crate::menus::SaveOutcome| match index(app) {
+                Some(i)
+                    if discard || (outcome == crate::menus::SaveOutcome::Saved && app.session.documents().get(i).is_some_and(|doc| !doc.is_dirty())) =>
+                {
+                    app.run("file.close", json!({"index": i}))
+                }
                 _ => Ok(Value::Null),
             };
             if discard {
-                return close(app);
+                return close(app, crate::menus::SaveOutcome::Saved);
             }
             app.run("file.activate", json!({"index": i}))?;
             crate::menus::save_then(app, close)

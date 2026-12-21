@@ -55,9 +55,9 @@ impl DesignApp {
         }
         let Some(q) = self.quitting.as_ref() else { return };
         if q.saving.is_some() {
-            // Waiting for the save dialog (or the IDML loss question); cancelled, it answers
-            // without saving and Quit stops.
-            if !self.file_dialogs_pending() && self.lossy_save.is_none() {
+            // Waiting for the save dialog, the IDML loss question, or linked-file checks; cancelled,
+            // it answers without saving and Quit stops.
+            if !self.file_dialogs_pending() && self.lossy_save.is_none() && self.waiting_save.is_none() {
                 self.cancel_quit();
             }
             return;
@@ -129,7 +129,9 @@ impl DesignApp {
                 q.pending = None;
                 q.saving = Some(uid);
             }
-            let saved = self.run("file.activate", json!({"index": i})).and_then(|_| menus::save_then(self, move |app| app.quit_document_saved(uid)));
+            let saved = self
+                .run("file.activate", json!({"index": i}))
+                .and_then(|_| menus::save_then(self, move |app, outcome| app.quit_document_saved(uid, outcome)));
             if let Err(e) = saved {
                 self.cancel_quit();
                 return Err(e);
@@ -145,10 +147,14 @@ impl DesignApp {
         Ok(Value::Null)
     }
 
-    /// The Save chosen during Quit has written `uid` (at once, or once its save dialog answered):
-    /// approve its current revision. Still unsaved, Quit stops.
-    fn quit_document_saved(&mut self, uid: u64) -> Result<Value, String> {
+    /// The Save chosen during Quit finished (written or cancelled). Only a completed save of a
+    /// clean document approves its current revision; otherwise Quit stops.
+    fn quit_document_saved(&mut self, uid: u64, outcome: menus::SaveOutcome) -> Result<Value, String> {
         if self.quitting.as_ref().and_then(|q| q.saving) != Some(uid) {
+            return Ok(Value::Null);
+        }
+        if outcome != menus::SaveOutcome::Saved {
+            self.cancel_quit();
             return Ok(Value::Null);
         }
         let revision = self.session.documents().iter().find(|d| d.uid == uid).filter(|d| !d.is_dirty()).map(|d| d.revision);

@@ -373,3 +373,176 @@ fn explicit_idml_loss_consent_is_revalidated_after_edit() {
     crate::dialogs::confirm(&mut app).unwrap();
     assert!(path.exists(), "fresh consent writes IDML");
 }
+
+/// A deferred desktop IDML save started under automation roots must keep those roots across
+/// `idmlLoss` prompts, stale-consent retries, and `dontAskAgain` confirmations answered unconfined.
+#[test]
+fn deferred_idml_loss_prompt_preserves_automation_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let allowed = dir.path().join("allowed");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let image = allowed.join("art.png");
+    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    let native = allowed.join("Scoped.designcraft");
+    let mut first = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    first.run("file.new", json!({"title": "Scoped"})).unwrap();
+    first.run("file.place", json!({"path": image.to_string_lossy()})).unwrap();
+    first.run("file.saveAs", json!({"path": native.to_string_lossy()})).unwrap();
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.open", json!({"path": native.to_string_lossy()})).unwrap();
+    assert!(app.session.active().unwrap().links.checking());
+
+    let roots = designcraft_engine::file_access::AutomationRoots::new(&[allowed.as_path()], &[allowed.as_path()]).unwrap().unwrap();
+    let blocked = outside.join("Blocked.idml");
+    let started =
+        designcraft_engine::file_access::confine(Some(&roots), || app.run("app.saveDialog", json!({"path": blocked.to_string_lossy()}))).unwrap();
+    assert_eq!(started["waiting"], true);
+    assert!(app.ui.dialog.is_none());
+
+    app.run("style.character.create", json!({"name": "Bold", "chars": {"size": 14}})).unwrap();
+    app.run("style.character.create", json!({"name": "Italic", "chars": {"skew": 12}})).unwrap();
+    app.run("xref.defineFormat", json!({"name": "Layered", "definition": "<cs name=\"Bold\"><cs name=\"Italic\"><pageNum /></cs></cs>"})).unwrap();
+
+    // Wait for link checks to finish unconfined; waiting_save restores `roots` and opens `idmlLoss`.
+    let ctx = crate::test_window::context();
+    for _ in 0..1000 {
+        if app.waiting_save.is_none() && !app.session.active().unwrap().links.checking() {
+            break;
+        }
+        app.poll_link_checks(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(app.waiting_save.is_none());
+    assert!(!app.session.active().unwrap().links.checking());
+    let d = app.ui.dialog.as_ref().expect("deferred zero-loss save opened idmlLoss");
+    assert_eq!((d.id.as_str(), &d.fields["xrefStyleLayers"]), ("idmlLoss", &json!(1)));
+    assert!(!blocked.exists());
+
+    // Edit again so the first unconfined confirmation retries `idmlLoss` with stale consent.
+    app.run("hyphenation.addException", json!({"word": "Zu~ckerkuchen"})).unwrap();
+    crate::dialogs::confirm(&mut app).unwrap();
+    let d2 = app.ui.dialog.as_ref().expect("stale consent re-prompted idmlLoss");
+    assert_eq!((d2.id.as_str(), &d2.fields["hyphenationExceptions"], &d2.fields["xrefStyleLayers"]), ("idmlLoss", &json!(1), &json!(1)));
+    assert!(!blocked.exists());
+
+    // Even with Don't ask again ticked and an unconfined responder, the initiating write root holds.
+    app.ui.dialog.as_mut().unwrap().fields.insert("dontAskAgain".into(), json!(true));
+    let err = crate::dialogs::confirm(&mut app).unwrap_err();
+    assert!(err.contains("outside the write root"), "{err}");
+    assert!(!blocked.exists(), "blocked file must not be written outside initiating automation roots");
+}
+
+/// Browser Save must keep the output format chosen at initiation when renewing stale IDML consent,
+/// even if `prefs.saveFormat` changes before the retry.
+#[test]
+fn browser_download_keeps_initial_format_on_idml_consent_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let title = dir.path().join("DownloadRetry").to_string_lossy().to_string();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let got: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+    let sink = got.clone();
+    app.services.download = Some(Box::new(move |name: &str, bytes: &[u8]| {
+        sink.lock().unwrap().push((name.to_string(), bytes.to_vec()));
+        Ok(())
+    }));
+    app.run("prefs.set", json!({"saveFormat": "idml"})).unwrap();
+    document_with_a_note(&mut app, &title);
+    app.run("app.save", json!({})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("idmlLoss"));
+    assert!(got.lock().unwrap().is_empty());
+
+    // Make the pending IDML consent stale and switch the save-format preference to DesignCraft.
+    app.run("style.character.create", json!({"name": "Bold", "chars": {"size": 14}})).unwrap();
+    app.run("style.character.create", json!({"name": "Italic", "chars": {"skew": 12}})).unwrap();
+    app.run("xref.defineFormat", json!({"name": "Layered", "definition": "<cs name=\"Bold\"><cs name=\"Italic\"><pageNum /></cs></cs>"})).unwrap();
+    app.run("prefs.set", json!({"saveFormat": "designcraft"})).unwrap();
+
+    crate::dialogs::confirm(&mut app).unwrap();
+    assert!(got.lock().unwrap().is_empty(), "stale consent must not download yet");
+    let d2 = app.ui.dialog.as_ref().expect("re-prompted with refreshed IDML losses");
+    assert_eq!((d2.id.as_str(), &d2.fields["editorialNotes"], &d2.fields["xrefStyleLayers"]), ("idmlLoss", &json!(1), &json!(1)));
+
+    crate::dialogs::confirm(&mut app).unwrap();
+    let got = got.lock().unwrap();
+    let [(name, bytes)] = got.as_slice() else { panic!("expected one download, got {}", got.len()) };
+    assert!(name.ends_with("DownloadRetry.idml"), "{name}");
+    assert!(designcraft_idml::is_idml(bytes), "retry must stay IDML");
+}
+
+/// Cancelling an `idmlLoss` prompt that opened after a link-check wait must not complete Close or
+/// Quit, even if the document was reverted to clean before Cancel was pressed.
+#[test]
+fn deferred_idml_loss_cancel_does_not_complete_close_or_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("art.png");
+    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    let native = dir.path().join("CloseQuit.designcraft");
+    let idml = dir.path().join("CloseQuit.idml");
+    let mut first = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    first.run("file.new", json!({"title": "CloseQuit"})).unwrap();
+    first.run("file.place", json!({"path": image.to_string_lossy()})).unwrap();
+    first.run("file.saveAs", json!({"path": native.to_string_lossy()})).unwrap();
+
+    let add_layered_xref = |app: &mut DesignApp| -> usize {
+        app.run("style.character.create", json!({"name": "Bold", "chars": {"size": 14}})).unwrap();
+        app.run("style.character.create", json!({"name": "Italic", "chars": {"skew": 12}})).unwrap();
+        app.run("xref.defineFormat", json!({"name": "Layered", "definition": "<cs name=\"Bold\"><cs name=\"Italic\"><pageNum /></cs></cs>"}))
+            .unwrap();
+        3
+    };
+    let undo_to_clean = |app: &mut DesignApp, steps: usize| {
+        for _ in 0..steps {
+            app.run("edit.undo", json!({})).unwrap();
+        }
+        assert!(!app.session.active().unwrap().is_dirty(), "document reverted to clean before cancel");
+    };
+
+    // 1. Close path.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.open", json!({"path": native.to_string_lossy()})).unwrap();
+    assert!(app.session.active().unwrap().links.checking());
+    app.session.active_mut().unwrap().path = Some(idml.to_string_lossy().to_string());
+    app.run("frame.create", json!({"rect": [10, 10, 100, 100]})).unwrap();
+    crate::menus::close_document(&mut app, Some(0));
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("closeDocument"));
+    crate::dialogs::confirm(&mut app).unwrap();
+    assert!(app.waiting_save.is_some());
+    let steps = 1 + add_layered_xref(&mut app);
+    app.run_waiting_save(true);
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("idmlLoss"));
+    undo_to_clean(&mut app, steps);
+    crate::dialogs::cancel(&mut app);
+    assert_eq!(app.session.documents().len(), 1, "cancelled idmlLoss must not close the document");
+
+    // 2. Quit path.
+    let ctx = crate::test_window::context();
+    let quit_frame = |app: &mut DesignApp, close: bool| {
+        let mut raw = egui::RawInput::default();
+        if close {
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        }
+        let mut out = ctx.run_ui(raw, |ui| app.handle_quit(ui.ctx()));
+        out.textures_delta.clear();
+    };
+    let mut app2 = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app2.run("file.open", json!({"path": native.to_string_lossy()})).unwrap();
+    assert!(app2.session.active().unwrap().links.checking());
+    app2.session.active_mut().unwrap().path = Some(idml.to_string_lossy().to_string());
+    app2.run("frame.create", json!({"rect": [10, 10, 100, 100]})).unwrap();
+    quit_frame(&mut app2, true);
+    assert_eq!(app2.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("closeDocument"));
+    crate::dialogs::confirm(&mut app2).unwrap();
+    assert!(app2.waiting_save.is_some());
+    quit_frame(&mut app2, false);
+    assert!(app2.quitting.is_some(), "Quit must keep waiting while link-check save is pending");
+    let steps2 = 1 + add_layered_xref(&mut app2);
+    app2.run_waiting_save(true);
+    assert_eq!(app2.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("idmlLoss"));
+    undo_to_clean(&mut app2, steps2);
+    crate::dialogs::cancel(&mut app2);
+    assert!(app2.quitting.is_none(), "cancelled idmlLoss must stop Quit");
+    assert_eq!(app2.session.documents().len(), 1, "cancelled idmlLoss must keep the document open");
+}

@@ -39,7 +39,7 @@ pub use quick_apply::{QuickItem, QuickType, command_search, palette, quick_apply
 #[cfg(test)]
 use quick_apply::{picked_run, quick_commands, style_command};
 pub use run::run_ui;
-pub(crate) use run::{LossyAnswer, LossySave, answer_idml_loss, save_then};
+pub(crate) use run::{LossyAnswer, LossySave, SaveOutcome, answer_idml_loss, save_then};
 pub use spelling::SpellingContext;
 pub(crate) use spelling::prepare_context as prepare_spelling_context;
 pub use state::{

@@ -2145,4 +2145,36 @@ mod tests {
         assert_eq!(d.s("target"), doc_a_target, "target not overwritten on wrong document");
         assert!(std::sync::Arc::ptr_eq(d.contents.as_ref().unwrap(), &snap_before), "snapshot not overwritten on wrong document");
     }
+
+    #[test]
+    fn insert_xref_open_rejects_seeded_target_without_document() {
+        let ctl = |app: &mut DesignApp, method: &str, params: Value| {
+            let (req, _reply) = crate::control::ControlRequest::new(method, params);
+            match crate::control::handle(app, &egui::Context::default(), &req) {
+                crate::control::Outcome::Done(v) => v,
+                crate::control::Outcome::Screenshot { .. } => Value::Null,
+            }
+        };
+
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert!(app.session.active().is_none());
+        let rejected = ctl(&mut app, "ui.dialog.open", json!({"id": "insertXref", "fields": {"target": "1:0"}}));
+        assert_eq!(rejected["ok"], false, "seeded target without open document must fail: {rejected}");
+        assert!(app.ui.dialog.is_none());
+
+        let opened = ctl(&mut app, "ui.dialog.open", json!({"id": "insertXref"}));
+        assert_eq!(opened["ok"], true, "{opened}");
+        let story = app.run("file.new", json!({"pages": 1})).unwrap().is_object();
+        assert!(story);
+        let frame = app.run("frame.create", json!({"rect": [36, 36, 200, 200], "content": "text", "text": "One\nTwo"})).unwrap();
+        let sid = frame["story"].as_u64().unwrap();
+        app.run("text.select", json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+        let set = ctl(&mut app, "ui.dialog.set", json!({"field": "target", "value": format!("{sid}:1")}));
+        assert_eq!(set["ok"], true, "{set}");
+        let fmt = ctl(&mut app, "ui.dialog.set", json!({"field": "format", "value": "Full Paragraph"}));
+        assert_eq!(fmt["ok"], true, "{fmt}");
+        assert!(app.ui.dialog.as_ref().unwrap().document.is_some());
+        let confirmed = crate::dialogs::confirm(&mut app);
+        assert!(confirmed.is_ok(), "{confirmed:?}");
+    }
 }
