@@ -284,8 +284,11 @@ impl Story {
         // Objects in the moved tables' cells: the paste below drops their links to captions outside
         // the moved text. Their item ids stay (the delete freed them).
         let cell_links = crate::anchored::captions_in_tables(&piece);
-        self.delete(a..b);
-        let at = floor_char_boundary(&self.text, if to > b { to - (b - a) } else { to });
+        let returns = self.delete_with_returns(a..b);
+        // The character at `to` moves back by the deleted length and on past each return the
+        // table fix-up inserted at or before it.
+        let to = if to > b { to - (b - a) } else { to };
+        let at = floor_char_boundary(&self.text, to + returns.partition_point(|&r| r <= to));
         let old_tables: std::collections::HashSet<u64> = self.tables.keys().copied().collect();
         let end = self.insert_story(at, &piece);
         if !cell_links.is_empty() {

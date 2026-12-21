@@ -275,6 +275,28 @@ mod editing {
         let image = st.tables.values().flat_map(|t| &t.cells).flat_map(|c| &c.text.objects).find(|o| o.item.id == ItemId(102));
         assert_eq!(image.and_then(|o| o.caption_id), Some(ItemId(101)), "the cell's image keeps its caption");
     }
+
+    /// Moving text whose removal merges two table paragraphs: the fix-up splits them again, and
+    /// the text still lands before the character it was dropped on.
+    #[test]
+    fn a_move_lands_before_its_character_when_table_paragraphs_merge() {
+        let mut st = Story::new(StoryId(5));
+        st.insert_table(0, crate::Table::new(7, 1, 1, 0, 0, 10.0));
+        let after_first = st.text.find('\n').unwrap();
+        st.insert(after_first, "Y");
+        let end = st.len();
+        st.insert_table(end, crate::Table::new(8, 1, 1, 0, 0, 10.0));
+        let second_end = st.text.rfind('\n').unwrap();
+        st.insert(second_end, "W");
+        st.check().unwrap();
+        let y = st.text.find('Y').unwrap();
+        let w = st.text.find('W').unwrap();
+        let new = st.move_text(y..y + 2, w);
+        st.check().unwrap();
+        assert_eq!(&st.text[new.clone()], "Y\n");
+        assert!(st.text[new.end..].starts_with('W'), "the moved text sits right before W: {:?}", st.text);
+        assert_eq!(st.tables.len(), 2, "both tables kept");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
