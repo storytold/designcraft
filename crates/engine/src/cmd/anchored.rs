@@ -425,9 +425,28 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
     check_unlocked(s, sid, k, "anchored.resize")?;
     let from = super::rect_param(p, "from").ok_or_else(|| bad("anchored.resize", "missing from"))?;
     let to = super::rect_param(p, "to").ok_or_else(|| bad("anchored.resize", "missing to"))?;
+    let (m, stroke_scale) = resize_transform(from, to).ok_or_else(|| bad("anchored.resize", "degenerate or non-finite rect"))?;
+    let content = p.get("content").and_then(Value::as_bool).unwrap_or(false);
+    let strokes = s.prefs.scale_strokes;
+    s.edit(|d, _| {
+        let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+        let o = st.objects.get_mut(k).ok_or_else(|| bad("anchored.resize", "no such anchored object"))?;
+        let o = Arc::make_mut(o);
+        let it = &mut o.item;
+        resize_item(it, m, stroke_scale, content, strokes);
+        // Composition places the object by its top-left: keep that at the origin.
+        let b = it.bounds();
+        it.xf = Affine::translate((-b.x0, -b.y0)) * it.xf;
+        let size = o.size();
+        st.rev = st.rev.wrapping_add(1);
+        Ok(json!({"size": [size.0, size.1]}))
+    })
+}
+
+fn resize_transform(from: designcraft_geom::Rect, to: designcraft_geom::Rect) -> Option<(Affine, f64)> {
     let finite = |r: designcraft_geom::Rect| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite());
     if !finite(from) || !finite(to) || from.width().abs() < 1e-9 || from.height().abs() < 1e-9 {
-        return Err(bad("anchored.resize", "degenerate or non-finite rect"));
+        return None;
     }
     // At least a point each way, at most the largest page InDesign allows.
     const MIN: f64 = 1.0;
@@ -437,35 +456,44 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
     // The dragged edges move and the content stays where it was on the page (InDesign crops a
     // picture from the side whose handle moved). Then the text places the object again by its
     // top-left, so after a left or top handle the frame and picture shift together.
-    let m = Affine::translate((to.x0.min(to.x1), to.y0.min(to.y1))) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-from.x0, -from.y0));
-    let content = p.get("content").and_then(Value::as_bool).unwrap_or(false);
-    let strokes = s.prefs.scale_strokes;
-    s.edit(|d, _| {
-        let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-        let o = st.objects.get_mut(k).ok_or_else(|| bad("anchored.resize", "no such anchored object"))?;
-        let o = Arc::make_mut(o);
-        let it = &mut o.item;
-        if content {
-            super::object::scale_item(it, m, (sx * sy).sqrt(), strokes);
-        } else if matches!(it.content, Content::Group { .. }) {
-            it.xf = m * it.xf;
-        } else {
-            let inner = it.xf.inverse() * m * it.xf;
-            super::object::bake(it, inner);
-            let r = it.inner_bounds();
-            if let Content::Graphic(g) = &mut it.content
-                && let Some(xf) = g.fitted(r, g.auto_fit)
-            {
-                g.xf = xf;
-            }
+    let transform =
+        Affine::translate((to.x0.min(to.x1), to.y0.min(to.y1))) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-from.x0, -from.y0));
+    Some((transform, (sx * sy).sqrt()))
+}
+
+fn resize_item(it: &mut Item, m: Affine, stroke_scale: f64, content: bool, strokes: bool) {
+    if content {
+        super::object::scale_item(it, m, stroke_scale, strokes);
+    } else if matches!(it.content, Content::Group { .. }) {
+        it.xf = m * it.xf;
+    } else {
+        let inner = it.xf.inverse() * m * it.xf;
+        super::object::bake(it, inner);
+        let r = it.inner_bounds();
+        if let Content::Graphic(g) = &mut it.content
+            && let Some(xf) = g.fitted(r, g.auto_fit)
+        {
+            g.xf = xf;
         }
-        // Composition places the object by its top-left: keep that at the origin.
-        let b = it.bounds();
-        it.xf = Affine::translate((-b.x0, -b.y0)) * it.xf;
-        let size = o.size();
-        st.rev = st.rev.wrapping_add(1);
-        Ok(json!({"size": [size.0, size.1]}))
-    })
+    }
+}
+
+impl Session {
+    /// Build the dragged graphic in its current text placement, without editing the story.
+    pub fn anchored_resize_preview(
+        &self,
+        anchor: AnchoredSel,
+        from: designcraft_geom::Rect,
+        to: designcraft_geom::Rect,
+        content: bool,
+    ) -> Option<Item> {
+        let item = &self.active()?.doc.story(anchor.story)?.objects.get(anchor.index)?.item;
+        item.graphic()?;
+        let (m, stroke_scale) = resize_transform(from, to)?;
+        let mut item = item.clone();
+        resize_item(&mut item, m, stroke_scale, content, self.prefs.scale_strokes);
+        Some(item)
+    }
 }
 
 /// Delete a selected anchored object: its mark leaves the text, and the object with it.

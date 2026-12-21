@@ -32,6 +32,8 @@ pub struct RenderOptions {
     pub printing_only: bool,
     /// Items not to draw (live drag previews).
     pub hidden: Vec<designcraft_doc::ItemId>,
+    /// A temporary replacement for the anchored item with this ID, drawn in its existing placement.
+    pub anchored_preview: Option<std::sync::Arc<Item>>,
     /// Draw text smaller than this many pixels as grey bars ("greeking"); 0 = never.
     pub greek_below_px: f64,
     /// Drop shadow on pages (screen view).

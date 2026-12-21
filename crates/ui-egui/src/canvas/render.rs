@@ -372,7 +372,7 @@ fn render_worker_spawn(ctx: &egui::Context) -> Option<crate::render_worker::Work
 
 /// What the canvas does to a render before showing it: Proof Colors. The texture and the
 /// eyedropper's sample both go through it.
-fn screen_post(app: &DesignApp, img: &mut designcraft_render::Rendered) {
+pub(super) fn screen_post(app: &DesignApp, img: &mut designcraft_render::Rendered) {
     if app.ui.proof_colors {
         designcraft_render::proof_view(img, &app.ui.proof_setup);
     }
