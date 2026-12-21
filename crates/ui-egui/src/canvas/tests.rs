@@ -4844,6 +4844,32 @@ fn a_space_held_from_an_earlier_frame_is_not_taken_for_the_automation_space() {
     assert_eq!(story_text(&mut app, &sid), "\u{3000} ");
 }
 
+/// The user's Space and automation spaces in one pass: a batch joins the end of the input, so the
+/// user's comes first and follows the input source, and the batch's stay plain.
+#[test]
+fn the_users_space_in_the_pass_of_automation_spaces_follows_the_input_source() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    let space = egui::Event::Text(" ".into());
+    app.synthetic.extend([space.clone(), space.clone()]);
+    let mut raw =
+        egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events: vec![space.clone()], ..Default::default() };
+    app.raw_input_hook(&ctx, &mut raw);
+    assert_eq!(raw.events.len(), 3, "the batch joined the user's Space");
+    ctx.run_ui(raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    })
+    .textures_delta
+    .clear();
+    assert_eq!(story_text(&mut app, &sid), "\u{3000}  ");
+    // Nothing is left waiting: the user's next Space is the input method's.
+    ime_frame(&mut app, &ctx, vec![space]);
+    assert_eq!(story_text(&mut app, &sid), "\u{3000}  \u{3000}");
+}
+
 /// Typing in one story must not re-proof the others; a language or dictionary change must.
 #[test]
 fn dynamic_spelling_reproofs_only_after_a_relevant_change() {

@@ -300,8 +300,9 @@ pub struct DesignApp {
     /// whether the input it joined had a press ahead of it: then it is not in that frame's pass,
     /// and an equal text there is the user's.
     injected_text: Vec<(String, bool)>,
-    /// The texts of this pass's input that an injected batch sent.
-    injected_text_now: Vec<String>,
+    /// The texts of this pass's input that an injected batch sent, each with the number of equal
+    /// texts of the user's still to come before it: a batch joins the end of the input.
+    injected_text_now: Vec<(String, usize)>,
     /// What the document, dialog and focus were when that batch was injected.
     injected_generation: InputGeneration,
     /// The batch is in the host's pending raw input and not yet consumed by a settled pass.

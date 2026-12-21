@@ -324,21 +324,29 @@ impl DesignApp {
         }
     }
 
-    /// Is `text`, typed in this pass, what an injected batch sent?
-    pub(crate) fn is_injected_text(&self, text: &str) -> bool {
-        self.injected_text_now.iter().any(|sent| sent == text)
+    /// Is `text`, typed now, what an injected batch sent? Asked once for each text the pass
+    /// types, in order: the user's equal texts come first.
+    pub(crate) fn take_injected_text(&mut self, text: &str) -> bool {
+        let Some(at) = self.injected_text_now.iter().position(|(sent, _)| sent == text) else { return false };
+        if self.injected_text_now[at].1 > 0 {
+            self.injected_text_now[at].1 -= 1;
+            return false;
+        }
+        self.injected_text_now.remove(at);
+        true
     }
 
     /// The injected texts among a pass's `events`, and the injected text still on its way after
     /// them. A text behind a press in the input it joined is not in this pass, the first after it
-    /// joined: an equal text here is the user's. It may come in any later pass.
-    pub(crate) fn injected_text_in(&self, events: &[egui::Event]) -> (Vec<String>, Vec<(String, bool)>) {
+    /// joined: an equal text here is the user's. It may come in any later pass. A batch joins the
+    /// end of an input, so of equal texts in one pass the last are the batch's: each injected
+    /// text comes with the number of the user's ahead of it.
+    pub(crate) fn injected_text_in(&self, events: &[egui::Event]) -> (Vec<(String, usize)>, Vec<(String, bool)>) {
         let mut waiting = self.injected_text.clone();
-        let mut sent = Vec::new();
-        for event in events {
-            if let egui::Event::Text(text) = event
-                && let Some(at) = waiting.iter().position(|(injected, behind_press)| injected == text && !behind_press)
-            {
+        let mut sent: Vec<String> = Vec::new();
+        let texts = || events.iter().filter_map(|event| if let egui::Event::Text(text) = event { Some(text) } else { None });
+        for text in texts() {
+            if let Some(at) = waiting.iter().position(|(injected, behind_press)| injected == text && !behind_press) {
                 waiting.remove(at);
                 sent.push(text.clone());
             }
@@ -346,7 +354,14 @@ impl DesignApp {
         for (_, behind_press) in &mut waiting {
             *behind_press = false;
         }
-        (sent, waiting)
+        let mut ahead: Vec<(String, usize)> = Vec::new();
+        for (at, text) in sent.iter().enumerate() {
+            // The user's: every equal text of the pass that no batch sent, all ahead of the first sent.
+            let users = texts().filter(|other| *other == text).count() - sent.iter().filter(|other| *other == text).count();
+            let first = !sent[..at].contains(text);
+            ahead.push((text.clone(), if first { users } else { 0 }));
+        }
+        (ahead, waiting)
     }
 
     /// The text in `events` is no longer on its way: its batch was taken back.
