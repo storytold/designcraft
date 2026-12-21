@@ -23,6 +23,7 @@ const DOC_KEYS: &[&str] = &[
     "overprintBlack",
     "glyphFallback",
     "rulerOrigin",
+    "composeUsing",
 ];
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -67,10 +68,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "Document Preferences",
             [],
             None,
-            "{horizontalUnits?, verticalUnits?: points|picas|inches|millimeters|…, keyboardIncrement? (pt), kerningIncrement? (1/1000 em: Alt+Left/Right in text), baselineGrid?: {start, increment, relativeTo, color, viewThreshold}, grid?: {horizontal, vertical, subdivisions, color, inBack}, pasteboard?: [h, v], marginColor?, columnColor?, bleedColor?, slugColor?: [r, g, b], advancedType?: {superscriptSize, superscriptPosition, subscriptSize, subscriptPosition} (%), overprintBlack?, glyphFallback? (draw characters the font lacks from fallback fonts; off: as the font's missing-glyph box), rulerOrigin?: spread|page|spine (what rulers and X/Y measure from, with the zero point)} → those settings",
+            "{horizontalUnits?, verticalUnits?: points|picas|inches|millimeters|…, keyboardIncrement? (pt), kerningIncrement? (1/1000 em: Alt+Left/Right in text), baselineGrid?: {start, increment, relativeTo, color, viewThreshold}, grid?: {horizontal, vertical, subdivisions, color, inBack}, pasteboard?: [h, v], marginColor?, columnColor?, bleedColor?, slugColor?: [r, g, b], advancedType?: {superscriptSize, superscriptPosition, subscriptSize, subscriptPosition} (%), overprintBlack?, glyphFallback? (draw characters the font lacks from fallback fonts; off: as the font's missing-glyph box), rulerOrigin?: spread|page|spine (what rulers and X/Y measure from, with the zero point), composeUsing?: userDictionary|document|both (the hyphenation exceptions that compose the document: the user dictionaries', the document's, or both with the document's entry first)} → those settings",
             has_doc,
             |s, p| {
-                let cur = serde_json::to_value(&s.doc()?.doc.settings).map_err(|e| bad("document.preferences", e.to_string()))?;
+                let settings = &s.doc()?.doc.settings;
+                let mut cur = serde_json::to_value(settings).map_err(|e| bad("document.preferences", e.to_string()))?;
+                // The save leaves out the default, `both`; the command always names it.
+                if let Some(o) = cur.as_object_mut() {
+                    o.insert("composeUsing".into(), serde_json::to_value(settings.compose_using).unwrap_or_default());
+                }
                 let new = merge("document.preferences", cur, p, Some(DOC_KEYS))?;
                 let settings = serde_json::from_value(new.clone()).map_err(|e| bad("document.preferences", e.to_string()))?;
                 if p.as_object().is_some_and(|o| !o.is_empty()) {

@@ -123,9 +123,15 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     let dir = temp_dir("lossy");
     let mut s = Session::new();
     document_with(&mut s, "Has a note");
-    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 0, "endnotes": 0, "hyphenationExceptions": 0}));
+    assert_eq!(
+        s.execute("file.idmlLosses", &json!({})).unwrap(),
+        json!({"editorialNotes": 0, "endnotes": 0, "hyphenationExceptions": 0, "removedWords": 0, "composeUsing": false})
+    );
     s.execute("note.new", &json!({"text": "Check this"})).unwrap();
-    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0}));
+    assert_eq!(
+        s.execute("file.idmlLosses", &json!({})).unwrap(),
+        json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0, "removedWords": 0, "composeUsing": false})
+    );
 
     let path = dir.join("Notes.idml");
     let copy = dir.join("Copy.idml");
@@ -143,7 +149,10 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     s.execute("file.saveAs", &json!({"path": path.to_string_lossy(), "allowLoss": true})).unwrap();
     assert!(designcraft_idml::is_idml(&std::fs::read(&path).unwrap()));
     s.execute("endnote.insert", &json!({"text": "An endnote."})).unwrap();
-    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0}));
+    assert_eq!(
+        s.execute("file.idmlLosses", &json!({})).unwrap(),
+        json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0, "removedWords": 0, "composeUsing": false})
+    );
     assert!(s.execute("file.save", &json!({})).is_err());
     assert!(s.doc().unwrap().is_dirty());
     s.execute("file.save", &json!({"allowLoss": true})).unwrap();

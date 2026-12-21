@@ -16,6 +16,12 @@ pub fn shown(app: &DesignApp, id: &str) -> bool {
 
 /// UI commands: (id, label, shortcut, params).
 pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
+    (
+        "app.dictionaryPreferences",
+        "Dictionary Preferences…",
+        None,
+        "{} — opens Preferences at Dictionary: user dictionaries, installed dictionaries, Compose Using",
+    ),
     ("app.exportBookPdf", "Export Book to PDF…", None, "{path?} — choose a destination, export the open Book, and show any failure in an alert"),
     ("app.newDocumentDialog", "New Document…", Some("Cmd+N"), "{}"),
     ("app.openDialog", "Open…", Some("Cmd+O"), "{path?} — without a path, choose the file in a dialog"),

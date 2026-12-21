@@ -13,6 +13,7 @@ pub mod atomic;
 pub mod autosize;
 pub mod clipboard;
 pub mod cmd;
+pub mod dictionaries;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk_version;
 pub mod dtd;
@@ -211,6 +212,9 @@ impl Drop for FontScope {
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// The next [`designcraft_doc::UserDictionaries::generation`]: unique across sessions, so a
+/// composition cached for one set of user dictionaries is never taken for another.
+static NEXT_DICTIONARY_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -795,6 +799,13 @@ pub struct Session {
     outline_images: u64,
     /// A refresh skipped a document with an open interaction; the next call retries.
     outlines_deferred: bool,
+    /// The user dictionaries and ignored words every open document uses
+    /// ([`Document::dictionaries`]); see [`Session::set_user_dictionaries`].
+    user_dictionaries: Arc<designcraft_doc::UserDictionaries>,
+    /// The user dictionary files this session's user dictionaries come from
+    /// ([`dictionaries::DictionaryStore`]); none without a settings folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    dictionary_store: Option<dictionaries::SharedStore>,
 }
 
 impl Default for Session {
@@ -854,6 +865,79 @@ impl Session {
             pending_book_toc: None,
             untitled: 0,
             new_document_preview: None,
+            // The settings folder's store (`use_settings_dictionaries`), so Book workers and
+            // other helper sessions compose with the same user dictionaries.
+            user_dictionaries: dictionaries::default_snapshot(),
+            #[cfg(not(target_arch = "wasm32"))]
+            dictionary_store: dictionaries::default_store(),
+        }
+    }
+
+    /// The user dictionaries and ignored words every open document uses.
+    pub fn user_dictionaries(&self) -> &Arc<designcraft_doc::UserDictionaries> {
+        &self.user_dictionaries
+    }
+
+    /// Replace the user dictionaries and ignored words the session composes and checks with.
+    /// Every open document gets them at once, outside its undo history, and so does every
+    /// document opened or created later; text they hyphenate recomposes.
+    pub fn set_user_dictionaries(&mut self, mut dictionaries: designcraft_doc::UserDictionaries) {
+        dictionaries.generation = NEXT_DICTIONARY_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.user_dictionaries = Arc::new(dictionaries);
+        self.sync_user_dictionaries();
+    }
+
+    /// Give every open document that lacks them the session's user dictionaries. Not an edit: a
+    /// document that was saved stays saved.
+    pub(crate) fn sync_user_dictionaries(&mut self) {
+        let user = &self.user_dictionaries;
+        for st in self.docs.iter_mut() {
+            // Identities are taken before anything is replaced: the template, the interaction's
+            // snapshot and the saved document may be one document, and stay one.
+            let saved_doc = Arc::as_ptr(&st.saved_doc);
+            // A data-merge preview's unfilled template gets them too, since ending the preview
+            // puts it back. A template that is the saved document stays the saved document.
+            let mut new_stash = None;
+            if let Some(stash) = st.preview_stash.as_mut().filter(|d| d.dictionaries.generation != user.generation) {
+                let old = Arc::as_ptr(stash);
+                Arc::make_mut(stash).dictionaries = user.clone();
+                if old == saved_doc {
+                    st.saved_doc = stash.clone();
+                    st.saved_revision = next_revision();
+                }
+                new_stash = Some((old, stash.clone()));
+            }
+            if st.doc.dictionaries.generation == user.generation {
+                continue;
+            }
+            let saved = !st.is_dirty();
+            // An open interaction's snapshot gets them too, else a preview or cancel brings the
+            // old ones back. A snapshot of the saved document stays the saved document, and one
+            // with no preview over it stays the current document.
+            if let Some(it) = st.interaction.as_mut() {
+                let snapshot = Arc::as_ptr(&it.doc);
+                let (snapshot_saved, current) = (snapshot == saved_doc, Arc::ptr_eq(&it.doc, &st.doc));
+                match &new_stash {
+                    Some((old, stash)) if *old == snapshot => it.doc = stash.clone(),
+                    _ => Arc::make_mut(&mut it.doc).dictionaries = user.clone(),
+                }
+                it.revision = next_revision();
+                if snapshot_saved {
+                    st.saved_doc = it.doc.clone();
+                    st.saved_revision = it.revision;
+                }
+                if current {
+                    st.doc = it.doc.clone();
+                    st.revision = it.revision;
+                    continue;
+                }
+            }
+            Arc::make_mut(&mut st.doc).dictionaries = user.clone();
+            st.bump_revision();
+            if saved {
+                st.saved_doc = st.doc.clone();
+                st.saved_revision = st.revision;
+            }
         }
     }
 
@@ -969,6 +1053,7 @@ impl Session {
         self.docs.push(d);
         self.active = Some(self.docs.len() - 1);
         self.sync_tool_doc();
+        self.sync_user_dictionaries();
         self.docs.len() - 1
     }
     /// Put the unfilled template back. Preview is session state and must not be saved.
@@ -1018,6 +1103,17 @@ impl Session {
     /// Run command `id`. A panic inside it becomes [`EngineError::Internal`] and leaves the
     /// document as it was (see [`guard`]).
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        // Merge User Dictionary into Document runs before Save and Package.
+        let merged = self.dictionaries_before(id);
+        let r = self.execute_command(id, params);
+        self.dictionaries_after(id, merged, r.is_ok());
+        // A document the command opened, built or brought back (Revert, Undo) uses the session's
+        // user dictionaries too.
+        self.sync_user_dictionaries();
+        r
+    }
+
+    fn execute_command(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id);
         if let Some(spec) = spec
             && let cmd::SuccessPasses::IfDocumentChanged(unchanged) = spec.success_passes

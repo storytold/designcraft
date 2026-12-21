@@ -130,6 +130,68 @@ fn german_2006_language(language: &str) -> bool {
     matches!(words.as_slice(), ["german", "2006", "reform"] | ["german", "swiss", "2006", "reform"] | ["de"] | ["de", _] | ["de", _, "2006"])
 }
 
+/// Installed hyphenation: a `hyph_<locale>.dic` file in the dictionaries folder, else a Language
+/// pack's patterns, read by craft-proof. It comes before the bundled patterns for every language
+/// but English, which keeps its bundled dictionary, and also serves languages with no bundled
+/// patterns.
+static INSTALLED_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Composition looks up installed hyphenation again and composes every story again. Called after
+/// the installed hyphenation files, the dictionaries folder or the Language packs change.
+pub fn installed_hyphenation_changed() {
+    INSTALLED_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Changes with each [`installed_hyphenation_changed`].
+pub fn installed_hyphenation_generation() -> u64 {
+    INSTALLED_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The proofing language whose installed hyphenation text in `language` (a language name or
+/// locale code) may use: None for English and for text in no language.
+pub fn installed_language(language: &str) -> Option<craft_proof::ProofLang> {
+    if Lang::for_language(language) == Some(Lang::English) {
+        return None;
+    }
+    let lang = craft_proof::ProofLang::from_tag(Some(designcraft_doc::language_tag(language)?));
+    (lang != craft_proof::ProofLang::Other && !lang.is_english()).then_some(lang)
+}
+
+/// Whether an installed hyphenation dictionary can serve `lang` (one may still fail to read; then
+/// [`installed_breaks`] gives None and the bundled hyphenation is used). Looks in the folders.
+pub fn has_installed(lang: craft_proof::ProofLang) -> bool {
+    use craft_proof::{DictionaryKind, DictionarySource};
+    craft_proof::dictionary_candidates(lang)
+        .iter()
+        .any(|c| c.kind == DictionaryKind::Hyphenation && matches!(c.source, DictionarySource::Folder | DictionarySource::Pack))
+}
+
+/// Unrestricted break points of `word` from `lang`'s installed hyphenation (char indices; a hyphen
+/// goes before that char), each letter run looked up on its own. None when the installed
+/// hyphenation takes none of its letter runs.
+pub fn installed_breaks(word: &str, lang: craft_proof::ProofLang) -> Option<Vec<usize>> {
+    use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+    let in_run = |c: char| c.is_alphabetic() || c.general_category_group() == GeneralCategoryGroup::Mark;
+    let chars: Vec<char> = word.chars().collect();
+    let mut out: Option<Vec<usize>> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && in_run(chars[i]) {
+            i += 1;
+        }
+        let run: String = chars[start..i].iter().collect();
+        if let Some(points) = craft_proof::hyphen::installed_run_breaks(&run, lang) {
+            out.get_or_insert_with(Vec::new).extend(points.into_iter().map(|p| start + p));
+        }
+    }
+    out
+}
+
 /// Where a word's break points came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -187,6 +249,32 @@ pub fn word_end(i: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) ->
         j = j.saturating_add(1);
     }
     Some(j)
+}
+
+/// Where the letters from the word that ends at item `j` end when one or more `~` join them to
+/// the words after it (`alpha~bet`, `alpha~~bet`), for the hyphenation exceptions that name such a
+/// word. It stops at `limit`, the longest such word, so a long `a~a~a…` costs nothing past it,
+/// and a joined run longer than that is no candidate. `None` when no `~` with a letter after it
+/// follows.
+pub fn tilde_joined_end(j: usize, limit: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> Option<usize> {
+    let tilde = |k: usize| item(k).is_some_and(|(c, continues, no_break)| c == '~' && !continues && !no_break);
+    let mut end = j;
+    while end < limit && tilde(end) {
+        let mut after = end;
+        while tilde(after) {
+            after = after.saturating_add(1);
+        }
+        let Some(next) = word_end(after, &item) else { break };
+        if next > limit {
+            // Longer than any exception word: no exception names it, and a prefix isn't the word.
+            return None;
+        }
+        end = next;
+    }
+    if end >= limit && tilde(end) {
+        return None;
+    }
+    (end > j).then_some(end)
 }
 
 /// Whether the word `i..j` has a discretionary hyphen in it or right before it, which replaces
@@ -446,16 +534,25 @@ pub fn hyphen_points(word: &str, lim: &Limits) -> Vec<usize> {
 
 /// [`hyphen_points`] for a language.
 pub fn hyphen_points_in(word: &str, lim: &Limits, lang: Lang) -> Vec<usize> {
-    let chars: Vec<char> = word.chars().collect();
     let (pts, _) = word_breaks_in(word, lang);
     if pts.is_empty() {
         return pts;
     }
+    let chars: Vec<char> = word.chars().collect();
+    let allowed = within_limits(&chars, lim, lang);
+    pts.into_iter().filter(|&p| allowed(p)).collect()
+}
+
+/// The paragraph limits as a test of one hyphenation point of the word `chars` (a char index;
+/// the hyphen goes before that char), applied to the point's letter run: the run's minimum
+/// length, the letters before and after the point, and Hyphenate Capitalized Words. A point
+/// outside the word is not allowed.
+pub(crate) fn within_limits<'a>(chars: &'a [char], lim: &'a Limits, lang: Lang) -> impl Fn(usize) -> bool + 'a {
     let min_before = lim.after_first.max(1);
     let min_after = lim.before_last.max(1);
     let elides = matches!(lang, Lang::Patterns(hypher::Lang::French | hypher::Lang::Italian));
     // Run bounds of each point's letter run (trimmed of apostrophes).
-    let run_of = |p: usize| {
+    let run_of = move |p: usize| {
         let mut a = p;
         while a > 0 && is_word_char(chars[a - 1]) {
             a -= 1;
@@ -476,24 +573,28 @@ pub fn hyphen_points_in(word: &str, lim: &Limits, lang: Lang) -> Vec<usize> {
         }
         (a, b)
     };
-    pts.into_iter()
-        .filter(|&p| {
-            let (a, b) = run_of(p);
-            let run = &chars[a..b];
-            let letters = run.iter().filter(|c| c.is_alphabetic()).count();
-            if letters < lim.min_word.max(2) {
-                return false;
-            }
-            // Words in capitals (FERRUM COMMODI) hyphenate like capitalized words, as InDesign's: Hyphenate
-            // Capitalized Words off keeps both, acronyms included, whole.
-            if !lim.capitalized && run[0].is_uppercase() {
-                return false;
-            }
-            let before = chars[a..p].iter().filter(|c| c.is_alphabetic()).count();
-            let after = chars[p..b].iter().filter(|c| c.is_alphabetic()).count();
-            before >= min_before && after >= min_after
-        })
-        .collect()
+    move |p| {
+        if p > chars.len() {
+            return false;
+        }
+        let (a, b) = run_of(p);
+        if a > p || p > b {
+            return false;
+        }
+        let run = &chars[a..b];
+        let letters = run.iter().filter(|c| c.is_alphabetic()).count();
+        if letters < lim.min_word.max(2) {
+            return false;
+        }
+        // Words in capitals (FERRUM COMMODI) hyphenate like capitalized words, as InDesign's: Hyphenate
+        // Capitalized Words off keeps both, acronyms included, whole.
+        if !lim.capitalized && run[0].is_uppercase() {
+            return false;
+        }
+        let before = chars[a..p].iter().filter(|c| c.is_alphabetic()).count();
+        let after = chars[p..b].iter().filter(|c| c.is_alphabetic()).count();
+        before >= min_before && after >= min_after
+    }
 }
 
 /// `word` with `-` at every hyphenation point (tests and diagnostics).

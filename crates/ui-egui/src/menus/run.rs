@@ -97,7 +97,7 @@ pub(crate) enum LossyAnswer {
 pub(crate) type LossySave = Box<dyn FnOnce(&mut DesignApp, LossyAnswer) -> Result<Value, String>>;
 
 /// A save as IDML (`idml`) that would lose part of the active document (editorial notes,
-/// endnotes, hyphenation exceptions: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
+/// endnotes, hyphenation exceptions, removed words, Compose Using: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
 /// Otherwise `then` runs now, as Save Anyway: there is nothing to lose, or the losses were
 /// accepted for this document with Don't ask again (this session only). The engine refuses such
 /// a save without `allowLoss`, so nothing is lost without this question (CodeRabbit on #1105).
@@ -110,7 +110,8 @@ pub(super) fn guard_idml_loss(
     if idml && !uid.is_some_and(|uid| app.idml_loss_accepted.contains(&uid)) {
         let mut lost = app.run("file.idmlLosses", json!({}))?;
         let count = |k: &str| lost.get(k).and_then(Value::as_u64).unwrap_or(0);
-        if count("editorialNotes") > 0 || count("endnotes") > 0 || count("hyphenationExceptions") > 0 {
+        let compose_using = lost.get("composeUsing").and_then(Value::as_bool).unwrap_or(false);
+        if count("editorialNotes") > 0 || count("endnotes") > 0 || count("hyphenationExceptions") > 0 || count("removedWords") > 0 || compose_using {
             lost["uid"] = json!(uid);
             lost["dontAskAgain"] = json!(false);
             app.ui.dialog = Some(crate::dialogs::Dialog::new("idmlLoss", lost));
@@ -795,6 +796,8 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 f["rulerOrigin"] = doc["rulerOrigin"].clone();
                 f["overprintBlack"] = doc["overprintBlack"].clone();
                 f["glyphFallback"] = doc["glyphFallback"].clone();
+                f["composeUsing"] = doc["composeUsing"].clone();
+                f["composeUsing.initial"] = doc["composeUsing"].clone();
                 for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
                     f[format!("adv.{k}")] = json!(format!("{}", doc["advancedType"][k].as_f64().unwrap_or(0.0)));
                 }
@@ -864,12 +867,22 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             let rtl = crate::rtl_features(app);
             f["rtlFeatures"] = json!(rtl);
             f["rtlFeatures.initial"] = json!(rtl);
+            crate::dialogs::dictionary_fields(app, &mut f);
             f["section"] = json!("general");
             // The language previews as it changes; Cancel goes back to this one.
             f["openedLanguage"] = json!(app.ui.language);
             // A Preferences dialog this replaces is neither cancelled nor accepted: its unsaved theme pick goes.
             app.appearance.drop_draft();
             app.ui.dialog = Some(crate::dialogs::Dialog::new("preferences", f));
+            Ok(Value::Null)
+        }
+        "app.dictionaryPreferences" => {
+            if let Some(Err(e)) = run_ui(app, "app.preferences", &json!({})) {
+                return Some(Err(e));
+            }
+            if let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == "preferences") {
+                d.fields.insert("section".into(), json!("dictionary"));
+            }
             Ok(Value::Null)
         }
         _ => return None,

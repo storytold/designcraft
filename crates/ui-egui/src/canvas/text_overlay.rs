@@ -435,20 +435,21 @@ fn hidden_characters_frame(doc: &Document, frame: designcraft_doc::ItemId) -> Op
 struct DynamicSpelling {
     story: std::sync::Weak<designcraft_doc::Story>,
     styles: std::sync::Weak<designcraft_doc::styles::Styles>,
-    /// [`ProofScope::user_words`] when the marks were computed.
-    user_words: u64,
+    /// [`ProofScope::word_lists`] when the marks were computed.
+    word_lists: u64,
     /// `craft_proof::dictionary_generation`: Ignore All, the dictionaries folder or a new dictionary.
     generation: u64,
     bad: std::sync::Arc<Vec<std::ops::Range<usize>>>,
 }
 
 /// What dynamic spelling's cache is keyed and checked by, besides the story: the document it is in
-/// (story ids repeat across open documents) and a digest of its user dictionary, taken once per
-/// frame rather than compared word by word for every story.
+/// (story ids repeat across open documents) and a digest of its word lists (added and removed
+/// words, and the hyphenation exceptions, which count as added), taken once per frame rather than
+/// compared word by word for every story.
 #[derive(Clone, Copy)]
 pub(super) struct ProofScope {
     document: u64,
-    user_words: u64,
+    word_lists: u64,
 }
 
 impl ProofScope {
@@ -456,13 +457,13 @@ impl ProofScope {
     pub(super) fn new(document: u64, doc: &Document) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        doc.user_words.hash(&mut hasher);
-        ProofScope { document, user_words: hasher.finish() }
+        (&doc.user_words, &doc.removed_words, &doc.hyphenation_exceptions, doc.dictionaries.generation).hash(&mut hasher);
+        ProofScope { document, word_lists: hasher.finish() }
     }
 }
 
 /// A story's marks, proofed again only when its text and formatting, the styles that give it a
-/// language, the user dictionary or the proofing dictionaries change: typing in one story leaves
+/// language, the word lists or the proofing dictionaries change: typing in one story leaves
 /// the rest of a book alone.
 pub(super) fn dynamic_misspellings(
     ctx: &egui::Context,
@@ -477,16 +478,17 @@ pub(super) fn dynamic_misspellings(
     if let Some(c) = cached
         && c.story.as_ptr() == std::sync::Arc::as_ptr(story)
         && c.styles.as_ptr() == std::sync::Arc::as_ptr(&doc.styles)
-        && c.user_words == scope.user_words
+        && c.word_lists == scope.word_lists
         && c.generation == generation
     {
         return c.bad.clone();
     }
-    let bad = std::sync::Arc::new(designcraft_engine::cmd::spelling::misspellings(doc, story, &doc.user_words));
+    let lists = designcraft_engine::cmd::spelling::WordLists::for_document(doc);
+    let bad = std::sync::Arc::new(designcraft_engine::cmd::spelling::misspellings(doc, story, &lists));
     let entry = std::sync::Arc::new(DynamicSpelling {
         story: std::sync::Arc::downgrade(story),
         styles: std::sync::Arc::downgrade(&doc.styles),
-        user_words: scope.user_words,
+        word_lists: scope.word_lists,
         generation,
         bad: bad.clone(),
     });

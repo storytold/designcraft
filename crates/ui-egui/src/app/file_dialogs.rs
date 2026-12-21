@@ -586,6 +586,8 @@ const GRAPHICS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", 
 fn open_filters(purpose: &str) -> &'static [OpenFilter] {
     match purpose {
         "swatches" => &[OpenFilter { name: "Swatch Exchange (ASE)", extensions: &["ase"] }],
+        "dictionary" => &[OpenFilter { name: "User dictionary (text)", extensions: &["txt"] }],
+        "dictionaryInstall" => &[OpenFilter { name: "Dictionary (Hunspell, hyphenation, archive)", extensions: &["aff", "dic", "oxt", "zip"] }],
         "script" => &[OpenFilter { name: "Script", extensions: &["dcscript", "txt", "json"] }],
         "shortcuts" => &[OpenFilter { name: "Shortcut set (JSON, InDesign text)", extensions: &["json", "txt"] }],
         "icc" => &[OpenFilter { name: "ICC profile", extensions: &["icc", "icm"] }],

@@ -880,15 +880,24 @@ fn user_dictionary(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     let words = app.session.execute("hyphenation.list", &json!({})).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
-    let (mut add, mut remove) = (false, None);
+    let (mut add, mut hyphenate, mut remove) = (false, false, None);
     Stack::new().id_salt("user_dictionary").fill_width().show(ui, |ui, _| {
         heading(ui, &tr("Hyphenation Exceptions"));
         line(ui, &tr("Type a word with ~ at each allowed break (ex~am~ple); without ~ the word is never hyphenated."));
+        line(
+            ui,
+            &tr("~~ marks a second-choice break and ~~~ a poor but acceptable one. A ~ before the word means never hyphenate it. Type \\~ for a tilde that is part of the word."),
+        );
         Row::new().id_salt("user_dictionary_add").fill_width().show(ui, |ui, _| {
             text(ui, d, "word", &tr("Word"), true);
+            hyphenate |= Button::new(tr("Hyphenate")).id_salt("user_dictionary_hyphenate_button").show(ui).clicked();
             add |=
                 Button::new(crate::i18n::tr_context(&lang, "Add", "dictionary").to_owned()).id_salt("user_dictionary_add_button").show(ui).clicked();
         });
+        let status = d.s("status");
+        if !status.is_empty() {
+            line(ui, &status);
+        }
         Stack::new().id_salt("user_dictionary_words").fill_width().scroll(Scroll::vertical()).room_height(180.0).show(ui, |ui, _| {
             for (at, word) in words.iter().enumerate() {
                 let word = word.as_str().unwrap_or("").to_owned();
@@ -907,6 +916,26 @@ fn user_dictionary(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
             match app.run("hyphenation.addException", json!({"word": word.trim()})) {
                 Ok(_) => {
                     d.fields.insert("word".into(), json!(""));
+                    d.fields.remove("status");
+                }
+                Err(e) => app.status_error("User Dictionary", e),
+            }
+        }
+    }
+    if hyphenate {
+        let word = d.s("word");
+        if !word.trim().is_empty() {
+            match app.run("dictionary.hyphenate", json!({"word": word.trim()})) {
+                Ok(found) => {
+                    let marked = found["word"].as_str().unwrap_or(word.trim()).to_owned();
+                    let status = crate::i18n::tr(
+                        &lang,
+                        if found["source"] == "none" { "This word has no hyphenation points." } else { "Word shows the hyphenation points." },
+                    );
+                    d.fields.insert("word".into(), json!(marked));
+                    // The field changes while the button has the focus: say so.
+                    d.fields.insert("status".into(), json!(status));
+                    d.announce_status = true;
                 }
                 Err(e) => app.status_error("User Dictionary", e),
             }

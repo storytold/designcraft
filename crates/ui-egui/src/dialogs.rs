@@ -45,6 +45,7 @@ pub(crate) mod table_layout_kit;
 pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
+pub(crate) use preferences::{dictionary_fields, note_window_focus, notice_missing_dictionaries, offer_word_list_choice};
 pub(crate) use table_forms::open_alternating_fills;
 
 #[derive(Clone, Debug)]
@@ -3691,6 +3692,8 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "fittingOptions" => crate::i18n::tr(&app.ui.language, "Frame Fitting Options"),
         "qrCode" => crate::i18n::tr(&app.ui.language, "Generate QR Code"),
         "preferences" => crate::i18n::tr(&app.ui.language, "Preferences"),
+        "wordListChoice" => crate::i18n::tr(&app.ui.language, "Word List"),
+        "missingDictionaries" => crate::i18n::tr(&app.ui.language, "User Dictionaries"),
         "print" => crate::i18n::tr(&app.ui.language, "Print"),
         "contactSheet" => crate::i18n::tr(&app.ui.language, "Place Contact Sheet"),
         "pdfImport" => crate::i18n::tr(
@@ -3737,10 +3740,12 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         crate::export_batch_dialog::ID => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Export…")),
         crate::package_dialog::ID => crate::i18n::tr(&app.ui.language, "Package…").to_string(),
         crate::package_dialog::INSTRUCTIONS => crate::i18n::tr(&app.ui.language, "Continue").to_string(),
+        "wordListChoice" => crate::i18n::tr(&app.ui.language, "Keep Both (Document First)").to_string(),
+        "missingDictionaries" => crate::i18n::tr(&app.ui.language, "Open Dictionary Preferences").to_string(),
         _ => crate::i18n::tr(&app.ui.language, "  OK  ").to_string(),
     };
     let cancel_label = match d.id.as_str() {
-        "newDocument" => "Close",
+        "newDocument" | "missingDictionaries" => "Close",
         "findFont" => "Done",
         _ => "Cancel",
     };
@@ -4884,6 +4889,8 @@ fn load_color_profile(app: &mut DesignApp, path: String) -> Result<Value, String
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
+        "wordListChoice" => preferences::confirm_word_list_choice(app, &d),
+        "missingDictionaries" => app.run("app.dictionaryPreferences", json!({})),
         "preferences" => {
             // Quick Apply lists at least one kind: OK with every kind off is refused before anything applies.
             let quick_apply: Vec<&str> =
@@ -4893,6 +4900,30 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                 d.fields.insert("status".into(), json!(refusal));
                 app.ui.dialog = Some(d);
                 return Err(refusal.to_owned());
+            }
+            // A new user word that isn't one is refused here too, before any preference applies.
+            // Lines already in the stored list pass: older documents can hold entries such as `new york`.
+            let stored: Vec<String> = app
+                .session
+                .execute("spelling.words", &json!({}))
+                .ok()
+                .and_then(|words| words.as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()))
+                .unwrap_or_default();
+            if d.fields.contains_key("userWords")
+                && let Some(bad) = d.s("userWords").lines().find(|line| {
+                    let w = line.trim();
+                    !w.is_empty()
+                        && !stored.iter().any(|s| s.as_str() == *line || s.as_str() == w)
+                        && !designcraft_engine::cmd::spelling::is_list_word(w)
+                })
+            {
+                let refusal = crate::i18n::tr(&app.ui.language, "A user dictionary word is a single word of at most 64 letters:").to_string()
+                    + " "
+                    + bad.trim();
+                d.fields.insert("status".into(), json!(refusal));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+                return Err(refusal);
             }
             let mut prefs = json!({"scaleStrokes": d.b("scaleStrokes"), "dimensionsIncludeStroke": d.b("dimensionsIncludeStroke"), "transformationsAreTotals": d.b("transformationsAreTotals"), "absolutePageNumbers": d.b("absolutePageNumbers"), "highlightHj": d.b("highlightHj"), "highlightKeeps": d.b("highlightKeeps"), "highlightCustomTracking": d.b("highlightCustomTracking"), "highlightSubstitutedFonts": d.b("highlightSubstitutedFonts"), "richBlackOutput": d.b("richBlackOutput"), "typographersQuotes": d.b("typographersQuotes"), "showFontNamesInEnglish": d.b("showFontNamesInEnglish"), "smartTextReflow": d.b("smartTextReflow"),
                     "autocorrect": d.b("autocorrect"), "showAddedText": d.b("showAddedText"), "showNoteAnchors": d.b("showNoteAnchors"),
@@ -4931,6 +4962,12 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
                 return Err(e);
             }
             app.ui.dynamic_spelling = d.b("dynamicSpelling");
+            // Merge User Dictionary into Document is an application setting of the user dictionaries.
+            if let Some(merge) = d.fields.get("mergeIntoDocument").and_then(Value::as_bool)
+                && merge != d.b("mergeIntoDocument.initial")
+            {
+                app.run("dictionary.settings", json!({ "mergeIntoDocument": merge }))?;
+            }
             if d.fields.contains_key("userWords") {
                 let words: Vec<String> = d.s("userWords").lines().map(str::to_string).collect();
                 app.run("spelling.setWords", json!({"words": words}))?;
@@ -5026,18 +5063,27 @@ fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
             if let Some(v) = d.n("kerningIncrement").filter(|v| v.is_finite()) {
                 doc["kerningIncrement"] = json!(v.clamp(1.0, 1000.0));
             }
-            let mut adv = json!({});
-            for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
-                if let Some(v) = d.n(&format!("adv.{k}")) {
-                    adv[k] = json!(if k.ends_with("Size") { v.clamp(1.0, 200.0) } else { v.clamp(-500.0, 500.0) });
-                }
-            }
-            doc["advancedType"] = adv;
-            doc["overprintBlack"] = json!(d.b("overprintBlack"));
-            doc["glyphFallback"] = json!(d.b("glyphFallback"));
+            type_and_word_list_preferences(&d, &mut doc);
             app.run("document.preferences", doc)
         }
         _ => confirm_part5(app, d),
+    }
+}
+
+/// Preferences' Advanced Type, Appearance of Black, glyph fallback and Compose Using, into the
+/// `document.preferences` parameters.
+fn type_and_word_list_preferences(d: &Dialog, doc: &mut Value) {
+    let mut adv = json!({});
+    for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
+        if let Some(v) = d.n(&format!("adv.{k}")) {
+            adv[k] = json!(if k.ends_with("Size") { v.clamp(1.0, 200.0) } else { v.clamp(-500.0, 500.0) });
+        }
+    }
+    doc["advancedType"] = adv;
+    doc["overprintBlack"] = json!(d.b("overprintBlack"));
+    doc["glyphFallback"] = json!(d.b("glyphFallback"));
+    if let Some(using) = d.fields.get("composeUsing").filter(|v| v.is_string()) {
+        doc["composeUsing"] = using.clone();
     }
 }
 

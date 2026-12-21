@@ -65,6 +65,7 @@ mod prepress;
 mod print;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print::job_options as print_job_options;
+pub mod dictionary_install;
 mod qr;
 pub mod reference;
 mod rulers;
@@ -278,6 +279,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(links::specs());
         v.extend(fonts::specs());
         v.extend(spelling::specs());
+        v.extend(dictionary_install::specs());
         v.extend(datamerge::specs());
         v.extend(interactive::specs());
         v.extend(preflight::specs());

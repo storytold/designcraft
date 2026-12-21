@@ -48,7 +48,7 @@ bound.
 
 Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print).
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 1 no (window 1, os 0, engine-gap 0), 0 partial, 277 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 1 no (window 1, os 0, engine-gap 0), 2 partial, 275 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
 
 ## Rows
 
@@ -208,7 +208,7 @@ Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print)
 | Type & text frames | Find/Change | P0 | D |
 | Type & text frames | Find Font | P0 | D |
 | Type & text frames | Spell checking | P1 | D |
-| Type & text frames | Hyphenation dictionaries | P0 | D |
+| Type & text frames | Hyphenation dictionaries | P0 | D | partial (window) |
 | Type & text frames | Glyphs panel | P1 | D |
 | Type & text frames | Insert special chars / white space / breaks | P0 | D |
 | Type & text frames | Text variables | P1 | D |
@@ -250,7 +250,7 @@ Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print)
 | Typography | Auto leading | P0 | D |
 | Typography | Text wrap | P0 | D |
 | Typography | Anchored objects | P1 | D |
-| Typography | Hyphenation exceptions | P1 | D |
+| Typography | Hyphenation exceptions | P1 | D | partial (window) |
 | Typography | Language support | P1 | D |
 | Styles | Paragraph styles | P0 | D |
 | Styles | Character styles | P0 | D |

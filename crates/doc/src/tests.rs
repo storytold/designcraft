@@ -727,17 +727,25 @@ fn note_ids_survive_a_maximal_existing_id() {
     assert_ne!(st.endnotes[0].id, st.endnotes[1].id);
 }
 
-/// Exceptions are read in one pass: breaks are char positions of the lowercased word, a break
-/// at the start, at the end or twice in a row counts once or not at all, and a long exception
-/// full of breaks takes no longer than its length.
+/// Exceptions are read in one pass: breaks are char positions of the lowercased word, ranked by
+/// how many tildes mark them; `\~` is part of the word; a tilde before the first letter means
+/// never hyphenate and tildes after the last are ignored; a long exception full of breaks takes no
+/// longer than its length.
 #[test]
 fn hyphenation_exceptions_are_read_in_one_pass() {
     let mut d = Document::new(&NewDocument::default());
-    d.hyphenation_exceptions = vec!["~Ty~~po~graph~y~".into(), "İs~tanbul".into()];
+    d.hyphenation_exceptions = vec!["Ty~~po~graph~y~".into(), "İs~tanbul".into(), "~ne~ver".into(), "a\\~b~c".into()];
     let map = d.hyphenation_exception_map();
-    assert_eq!(map["typography"], [2, 4, 9]);
+    let t = &map["typography"];
+    assert_eq!(t.iter().map(|b| b.0).collect::<Vec<_>>(), [2, 4, 9]);
+    assert!(t[0].1 > t[1].1, "`~~` ranks below `~`: {t:?}");
     // `İ` lowercases to two chars: positions count the lowercased word.
-    assert_eq!(map["i\u{307}stanbul"], [3]);
+    assert_eq!(map["i\u{307}stanbul"].iter().map(|b| b.0).collect::<Vec<_>>(), [3]);
+    assert!(map["never"].is_empty(), "a leading tilde: never hyphenate");
+    assert_eq!(map["a~bc"].iter().map(|b| b.0).collect::<Vec<_>>(), [3], "`\\~` is a letter, not a break");
+    // No tilde: never hyphenate in the document's list, a plain word in a user dictionary.
+    assert_eq!(parse_hyphenation_exception("plain", true).1, Some(vec![]));
+    assert_eq!(parse_hyphenation_exception("plain", false).1, None);
     d.hyphenation_exceptions = vec!["a~".repeat(200_000)];
     let t = std::time::Instant::now();
     let map = d.hyphenation_exception_map();

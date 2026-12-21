@@ -17,6 +17,7 @@ unicode-properties = { workspace = true }
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
 designcraft-doc = { workspace = true }
+craft-proof = { workspace = true }
 designcraft-fonts = { workspace = true }
 log = { workspace = true }
 regex = { workspace = true }

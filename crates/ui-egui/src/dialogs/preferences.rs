@@ -22,6 +22,13 @@ use super::Dialog;
 use super::framework::Form;
 use crate::DesignApp;
 
+mod dictionary;
+
+pub(crate) use dictionary::{
+    MISSING_DICTIONARIES, WORD_LIST_CHOICE, confirm_word_list_choice, dictionary_fields, note_window_focus, notice_missing_dictionaries,
+    offer_word_list_choice,
+};
+
 /// Edit › Preferences. It opens as wide as the native window was, so the options pane has room beside the list.
 pub(crate) const FORM: Form = Form::new(show).width(650.0).opens_at_width();
 
@@ -49,7 +56,8 @@ const DOCUMENT_SECTIONS: &[(&str, &str)] = &[
     ("files", "File Handling"),
 ];
 
-/// The sections with no document open: application options, and Units & Increments for new documents.
+/// The sections with no document open: application options, Units & Increments for new documents, and the user and
+/// installed dictionaries.
 const APP_SECTIONS: &[(&str, &str)] = &[
     ("general", "General"),
     ("interface", "Interface"),
@@ -58,6 +66,7 @@ const APP_SECTIONS: &[(&str, &str)] = &[
     ("type", "Type"),
     ("composition", "Composition"),
     ("units", "Units & Increments"),
+    ("dictionary", "Dictionary"),
     ("spelling", "Spelling"),
     ("autocorrect", "Autocorrect"),
     ("notes", "Notes"),
@@ -193,7 +202,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             .gap(Gap::Section)
             .show(ui, |ui, _| {
                 match current {
-                    "dictionary" => dictionary(ui, d, &lang),
+                    "dictionary" => dictionary::page(app, ui, d, &lang),
                     "spelling" => group(ui, &tr("Dynamic Spelling"), |ui| {
                         check(ui, d, "dynamicSpelling", &tr("Enable Dynamic Spelling (underline misspelled words)"));
                     }),
@@ -494,12 +503,29 @@ fn appearance(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     }
 }
 
-fn dictionary(ui: &mut Ui, d: &mut Dialog, lang: &str) {
+/// Compose Using: which hyphenation exception lists compose the document, applied on OK through
+/// `document.preferences`. The draft holds the document's choice; with no document open there is
+/// nothing to choose for.
+///
+/// Without user dictionaries (the web build), User Dictionary alone would compose with no
+/// exceptions: it is offered there only to a document that already uses it, so OK keeps its value.
+fn compose_using(ui: &mut Ui, d: &mut Dialog, lang: &str) {
+    const CHOICES: &[(&str, &str)] = &[("document", "Document"), ("both", "User Dictionary and Document")];
+    const WITH_USER: &[(&str, &str)] = &[("userDictionary", "User Dictionary"), ("document", "Document"), ("both", "User Dictionary and Document")];
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
-    group(ui, &tr("User Dictionary (this document)"), |ui| {
-        Text::new(tr("Words, one per line:")).show(ui);
-        multiline(ui, d, "userWords", &tr("Words, one per line:"), 8);
+    let label = tr("Compose Using:");
+    if d.fields.contains_key("composeUsing") {
+        let held = d.s("composeUsing");
+        let choices =
+            if dictionary::available(d) || held == "userDictionary" || d.s("composeUsing.initial") == "userDictionary" { WITH_USER } else { CHOICES };
+        choose_text(ui, d, "composeUsing", &label, &held, choices, lang);
+        return;
+    }
+    let entries: Vec<Entry<&'static str>> = CHOICES.iter().map(|&(v, l)| Entry::new(v, tr(l))).collect();
+    Field::new(label.clone()).id_salt("preferences_compose_using_field").show(ui, |ui, _| {
+        Select::new(label.clone(), Bind::given("both"), &entries).id_salt("preferences_compose_using").enabled(false).show(ui);
     });
+    Text::new(tr("Open a document to choose its word list")).shade(Shade::Muted).show(ui);
 }
 
 fn autocorrect(ui: &mut Ui, d: &mut Dialog, lang: &str) {
@@ -667,7 +693,10 @@ fn units(ui: &mut Ui, d: &mut Dialog, lang: &str) {
 mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT as _, Queryable},
+    };
 
     type Window = Harness<'static, DesignApp>;
 
@@ -977,5 +1006,89 @@ mod tests {
         let before = dialog(&h).b("showNoteAnchors");
         key(&mut h, Key::Space);
         assert_eq!(dialog(&h).b("showNoteAnchors"), !before, "Space toggles it in the draft");
+    }
+
+    /// Presses `key` with `modifiers` and returns the live-region announcements of every frame until it settles.
+    fn press_announcing(h: &mut Window, key: Key, modifiers: Modifiers) -> Vec<String> {
+        let mut said = Vec::new();
+        event(h, Event::ModifiersChanged(modifiers));
+        for pressed in [true, false] {
+            event(h, Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+            said.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        event(h, Event::ModifiersChanged(Modifiers::NONE));
+        for _ in 0..4 {
+            steps(h, 1);
+            said.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        said
+    }
+
+    /// Alt+Up moves the selected user dictionary up its language's list at once (the store's order follows), and the
+    /// live region says where it went.
+    #[test]
+    fn alt_up_moves_a_user_dictionary_and_says_where_it_went() {
+        let settings = tempfile::tempdir().unwrap();
+        let mut app = with_preferences("dictionary");
+        // A store of this session's own: the process-wide default store stays as other tests expect it.
+        let store = designcraft_engine::dictionaries::DictionaryStore::open(settings.path());
+        app.session.set_dictionary_store(Some(std::sync::Arc::new(std::sync::Mutex::new(store))));
+        for name in ["Shared", "Clients"] {
+            let path = settings.path().join(format!("{name}.txt"));
+            app.run("dictionary.new", json!({"language": "fr", "path": path})).unwrap();
+        }
+        let order = |app: &mut DesignApp| -> Vec<String> {
+            let list = app.session.execute("dictionary.list", &json!({"language": "fr"})).unwrap();
+            list["dictionaries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e["path"].as_str())
+                .filter_map(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .collect()
+        };
+        let listed = app.session.execute("dictionary.list", &json!({"language": "fr"})).unwrap();
+        let d = app.ui.dialog.as_mut().expect("Preferences");
+        d.fields.insert("dict.language".into(), json!("fr"));
+        d.fields.insert("dict.list".into(), listed);
+        let before = order(&mut app);
+        let mut h = open(app);
+        let clients = h
+            .query_all_by_role(Role::ListItem)
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Clients")))
+            .expect("Clients is listed")
+            .rect()
+            .center();
+        click_at(&mut h, clients);
+        let said = press_announcing(&mut h, Key::ArrowUp, Modifiers::ALT);
+        let after = order(h.state_mut());
+        let at = |list: &[String]| list.iter().position(|n| n == "Clients");
+        assert!(at(&after) < at(&before), "Clients moves up: {before:?} → {after:?}");
+        assert!(said.iter().any(|a| a.starts_with("Clients moved to position")), "the move is announced: {said:?}");
+    }
+
+    /// The word-list question after an open starts on Keep Both (Document First): Enter and Escape keep the document
+    /// composing with both lists, while Document Word List changes it.
+    #[test]
+    fn the_word_list_question_keeps_both_lists_unless_another_is_picked() {
+        let ask = || {
+            let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+            app.ui.language = String::new();
+            app.run("file.new", json!({})).unwrap();
+            let doc = app.session.active().unwrap().uid;
+            app.ui.dialog = Some(Dialog::new("wordListChoice", json!({"conflicts": 2, "doc": doc})));
+            open(app)
+        };
+        let using = |h: &mut Window| h.state_mut().session.execute("document.preferences", &json!({})).unwrap()["composeUsing"].clone();
+        for answer in [Key::Enter, Key::Escape] {
+            let mut h = ask();
+            assert!(h.get_by_role_and_label(Role::Button, "Keep Both (Document First)").is_focused(), "focus starts on the default button");
+            key(&mut h, answer);
+            assert!(h.state().ui.dialog.is_none(), "{answer:?} closes it");
+            assert_eq!(using(&mut h), json!("both"), "{answer:?} keeps both lists");
+        }
+        let mut h = ask();
+        click(&mut h, Role::Button, "Document Word List");
+        assert_eq!(using(&mut h), json!("document"));
     }
 }

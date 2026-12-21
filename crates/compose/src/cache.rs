@@ -201,6 +201,10 @@ fn doc_signature(doc: &Document) -> u64 {
     let g = &doc.settings.baseline_grid;
     (doc.font_scope, g.relative_to == designcraft_doc::GridRelative::TopMargin, g.start.to_bits(), g.increment.to_bits()).hash(&mut h);
     outlines_hash(doc).hash(&mut h);
+    // Hyphenation moves text between lines and pages: the document's exceptions and the lists
+    // Compose Using adds.
+    doc.hyphenation_exceptions.hash(&mut h);
+    hyphenation_word_lists(doc).hash(&mut h);
     h.finish()
 }
 
@@ -224,6 +228,33 @@ struct StartsEntry {
     spreads: Vec<Arc<designcraft_doc::Spread>>,
     styles: Arc<Styles>,
     starts: Arc<NumberStarts>,
+}
+
+/// The compose-signature input for the word lists hyphenation reads besides the document's own
+/// exceptions: which lists compose (Compose Using) and, when the user dictionaries take part,
+/// their exception entries (not their added, removed or ignored words, which hyphenation ignores).
+/// Changing either recomposes the story.
+fn hyphenation_word_lists(doc: &Document) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let using = doc.settings.compose_using;
+    using.hash(&mut h);
+    if using != designcraft_doc::ComposeUsing::Document {
+        for d in &doc.dictionaries.dictionaries {
+            if !d.exceptions.is_empty() {
+                d.language.hash(&mut h);
+                d.exceptions.hash(&mut h);
+            }
+        }
+    }
+    h.finish() as usize
+}
+
+/// The compose-signature input for the hyphenation dictionaries outside the document: installed
+/// `hyph_*.dic` files and Language packs. Installing or removing one, or reloading them, changes it
+/// and recomposes every story.
+fn hyphenation_dictionaries() -> usize {
+    crate::hyphen::installed_hyphenation_generation() as usize
 }
 
 /// Where each list that continues across stories and that `sid` numbers starts in it, hashed.
@@ -794,6 +825,8 @@ fn composition_signature(
         doc.hyphenation_exceptions.hash(&mut h);
         sig.push(h.finish() as usize);
     }
+    sig.push(hyphenation_word_lists(doc));
+    sig.push(hyphenation_dictionaries());
     // Hidden conditions take their text out of the layout.
     for (i, c) in doc.conditions.iter().enumerate() {
         if !c.visible {

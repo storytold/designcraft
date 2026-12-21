@@ -215,6 +215,167 @@ pub struct LayoutRange {
     pub end: usize,
 }
 
+/// Reads one hyphenation exception entry: the lowercase word and its breaks, each a char
+/// position in that word with a rank from 1 (best) to 3 (poorest).
+///
+/// A run of k tildes inside the word is a break of rank `min(k, 3)`; `\~` is a tilde that belongs
+/// to the word. A tilde before the first letter means never hyphenate (`Some(vec![])`), and
+/// tildes after the last letter are ignored. An entry with no tilde at all means never hyphenate
+/// when `no_tilde_never` is set (the document's exception list), else `None`: a plain word that
+/// hyphenates by the usual rules (a user dictionary's added words).
+///
+/// One pass over the entry, so a long entry full of breaks reads in time linear in its length.
+pub fn parse_hyphenation_exception(entry: &str, no_tilde_never: bool) -> (String, Option<Vec<(usize, u8)>>) {
+    let mut word = String::new();
+    // The word's length in chars, kept as it grows.
+    let mut len = 0;
+    let mut breaks = Vec::new();
+    let mut tildes = 0u8;
+    let (mut any_tilde, mut never) = (false, false);
+    let mut chars = entry.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '~' {
+            tildes = tildes.saturating_add(1);
+            any_tilde = true;
+            continue;
+        }
+        let c = if c == '\\' && chars.peek() == Some(&'~') {
+            chars.next();
+            '~'
+        } else {
+            c
+        };
+        if tildes > 0 {
+            if len == 0 {
+                never = true;
+            } else {
+                breaks.push((len, tildes.min(3)));
+            }
+            tildes = 0;
+        }
+        for l in c.to_lowercase() {
+            word.push(l);
+            len += 1;
+        }
+    }
+    let breaks = if never || (!any_tilde && no_tilde_never) {
+        Some(Vec::new())
+    } else if any_tilde {
+        Some(breaks)
+    } else {
+        None
+    };
+    (word, breaks)
+}
+
+/// A hyphenation exception map: each lowercase word with its breaks (see
+/// [`parse_hyphenation_exception`]). An empty list means never hyphenate.
+pub type ExceptionMap = std::collections::HashMap<String, Vec<(usize, u8)>>;
+
+/// The key of a per-language word list for a run's language (a document language name, a BCP-47
+/// tag, or `*`): the lower-case tag that `spelling.status` reports, `en-us` for English with no
+/// tag, `*` for All Languages. None for No Language and languages without a tag.
+pub fn language_key(language: &str) -> Option<String> {
+    let name = language.trim();
+    if name == "*" {
+        return Some("*".to_owned());
+    }
+    match language_tag(name) {
+        Some(tag) => Some(tag.to_lowercase()),
+        None if name.starts_with("English") => Some("en-us".to_owned()),
+        None => None,
+    }
+}
+
+/// The keys whose lists apply to a run with language key `key`, most specific first: `fr-ca`,
+/// then its primary subtag `fr`, then `*`.
+pub fn key_chain(key: &str) -> Vec<String> {
+    let mut chain = vec![key.to_owned()];
+    if let Some((primary, _)) = key.split_once('-') {
+        chain.push(primary.to_owned());
+    }
+    if key != "*" {
+        chain.push("*".to_owned());
+    }
+    chain
+}
+
+/// Which hyphenation exception lists compose a document (Preferences › Dictionary › Compose
+/// Using). See [`Document::hyphenation_exceptions_for`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ComposeUsing {
+    /// The user dictionaries' exceptions only.
+    UserDictionary,
+    /// The document's exceptions only.
+    Document,
+    /// The document's entry for a word, else the user dictionaries'.
+    #[default]
+    Both,
+}
+
+impl ComposeUsing {
+    pub fn is_both(&self) -> bool {
+        *self == ComposeUsing::Both
+    }
+}
+
+/// One user dictionary's words, as the session read them from its file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DictionaryWords {
+    /// The language key the dictionary applies to ([`language_key`]); `*` for every language.
+    pub language: String,
+    /// Added words, as written.
+    pub added: Vec<String>,
+    /// Removed words: misspelled even when a language's dictionary knows them.
+    pub removed: Vec<String>,
+    /// Hyphenation exceptions: added entries with tildes (`ex~am~ple`). Their words also count as
+    /// added words. An entry without a tilde is a plain word that hyphenates by the usual rules.
+    pub exceptions: Vec<String>,
+}
+
+/// The user dictionaries every open document uses beside its own word lists, and the session's
+/// ignored words. The engine gives every open document the session's value
+/// ([`Document::dictionaries`]); it is never saved with a document.
+#[derive(Clone, Debug, Default)]
+pub struct UserDictionaries {
+    /// In check order: within a language key, the order of the user's list.
+    pub dictionaries: Vec<DictionaryWords>,
+    /// Ignored words per language key, for this session only.
+    pub ignored: BTreeMap<String, Vec<String>>,
+    /// Changes whenever anything above changes; 0 for none. Composition caches and equality
+    /// compare it instead of the lists.
+    pub generation: u64,
+}
+
+impl PartialEq for UserDictionaries {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation
+    }
+}
+
+impl UserDictionaries {
+    /// Whether any user dictionary holds a hyphenation exception.
+    pub fn has_exceptions(&self) -> bool {
+        self.dictionaries.iter().any(|d| !d.exceptions.is_empty())
+    }
+
+    /// The user dictionaries' exceptions for text with language key `key`: the dictionaries of
+    /// each key of its [`key_chain`] in turn, each key's in list order. The first that has a word
+    /// decides its breaks.
+    pub fn exceptions_for(&self, key: &str) -> ExceptionMap {
+        let mut map = ExceptionMap::new();
+        for k in key_chain(key) {
+            for entry in self.dictionaries.iter().filter(|d| d.language == k).flat_map(|d| &d.exceptions) {
+                if let (word, Some(breaks)) = parse_hyphenation_exception(entry, false) {
+                    map.entry(word).or_insert(breaks);
+                }
+            }
+        }
+        map
+    }
+}
+
 impl Document {
     /// A stroke type with named styles resolved (unknown names draw solid).
     pub fn stroke_kind(&self, t: &StrokeType) -> StrokeType {
@@ -230,33 +391,32 @@ impl Document {
         }
     }
 
-    /// Hyphenation exceptions by lowercase word: the break positions (char indices; empty = never
-    /// hyphenate).
-    pub fn hyphenation_exception_map(&self) -> std::collections::HashMap<String, Vec<usize>> {
+    /// Hyphenation exceptions by lowercase word: each break position (a char index) with its rank,
+    /// 1 best to 3 poorest. Empty = never hyphenate. See [`parse_hyphenation_exception`].
+    pub fn hyphenation_exception_map(&self) -> ExceptionMap {
         self.hyphenation_exceptions
             .iter()
-            .map(|e| {
-                let mut word = String::new();
-                // The word's length in chars, kept as it grows (counting it again at every `~`
-                // was quadratic in the exception's length).
-                let mut len = 0;
-                let mut breaks = Vec::new();
-                for c in e.trim().chars() {
-                    if c == '~' {
-                        if breaks.last() != Some(&len) && len > 0 {
-                            breaks.push(len);
-                        }
-                    } else {
-                        for l in c.to_lowercase() {
-                            word.push(l);
-                            len += 1;
-                        }
-                    }
-                }
-                breaks.retain(|b| *b < len);
-                (word, breaks)
+            .filter_map(|e| {
+                let (word, breaks) = parse_hyphenation_exception(e, true);
+                breaks.map(|b| (word, b))
             })
             .collect()
+    }
+
+    /// The hyphenation exceptions that compose text with language key `key` ([`language_key`];
+    /// `*` for a language without one), by [`DocSettings::compose_using`]: the document's list,
+    /// the user dictionaries' for the key's chain ([`UserDictionaries::exceptions_for`]), or both,
+    /// where the document's entry for a word wins, so the file breaks the same wherever it opens.
+    pub fn hyphenation_exceptions_for(&self, key: &str) -> ExceptionMap {
+        match self.settings.compose_using {
+            ComposeUsing::Document => self.hyphenation_exception_map(),
+            ComposeUsing::UserDictionary => self.dictionaries.exceptions_for(key),
+            ComposeUsing::Both => {
+                let mut map = self.dictionaries.exceptions_for(key);
+                map.extend(self.hyphenation_exception_map());
+                map
+            }
+        }
     }
 
     /// Is text with these conditions hidden? (Conditioned text shows while any of its conditions
@@ -503,6 +663,10 @@ pub struct DocSettings {
     /// EPUB Export Options › Split Document.
     #[serde(skip_serializing_if = "EpubSplit::is_off")]
     pub epub_split: EpubSplit,
+    /// Preferences › Dictionary › Compose Using: which hyphenation exception lists compose the
+    /// document.
+    #[serde(skip_serializing_if = "ComposeUsing::is_both")]
+    pub compose_using: ComposeUsing,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -683,6 +847,7 @@ impl Default for DocSettings {
             column_guides_locked: true,
             new_object: NewObjectColors::default(),
             epub_split: EpubSplit::Off,
+            compose_using: ComposeUsing::Both,
         }
     }
 }
@@ -1117,10 +1282,21 @@ pub struct Document {
     /// Words added to the document's user dictionary (spelling).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user_words: Vec<String>,
-    /// User dictionary hyphenation exceptions: `ex~am~ple` (breaks only at `~`), or a word with
-    /// no `~` that never hyphenates.
+    /// Words removed from the document's dictionary: flagged as misspelled even when a language's
+    /// dictionary knows them, and never suggested. Lower-case; a word is never in both this list
+    /// and `user_words`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_words: Vec<String>,
+    /// Hyphenation exceptions: `ex~am~ple` breaks only at its tildes, `~` best, `~~` second
+    /// choice, `~~~` poor but acceptable. A leading `~` or no `~` at all means never hyphenate.
+    /// `\~` is a literal tilde in the word. See [`parse_hyphenation_exception`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hyphenation_exceptions: Vec<String>,
+    /// The session's user dictionaries and ignored words (spelling and, by
+    /// [`DocSettings::compose_using`], hyphenation). Not saved: the engine sets it on every open
+    /// document, outside the undo history.
+    #[serde(skip)]
+    pub dictionaries: Arc<UserDictionaries>,
     /// The generated tables of contents (Layout → Table of Contents), kept for Update. Files
     /// written before a document could hold several have one `toc` object.
     #[serde(default, alias = "toc", deserialize_with = "one_or_many_tocs", skip_serializing_if = "Vec::is_empty")]

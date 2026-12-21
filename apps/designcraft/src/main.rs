@@ -587,7 +587,8 @@ fn main() -> std::process::ExitCode {
             Err(e) => log::warn!("no log file: {e}"),
         }
     }
-    designcraft_engine::cmd::spelling::use_settings_dictionaries(profile::config_dir());
+    // Held while the window runs: dropping it removes this session's user dictionary locks.
+    let dictionary_locks = designcraft_engine::cmd::spelling::use_settings_dictionaries(profile::config_dir());
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(designcraft_ui_egui::channel::name())
@@ -804,6 +805,8 @@ fn main() -> std::process::ExitCode {
         )
     }))
     .map_err(|payload| designcraft_engine::guard::panic_message(payload.as_ref()));
+    // Before a start again on another graphics processor, which would find them locked.
+    drop(dictionary_locks);
     // The window's end, or a graphics failure that starts the app again. A failure is logged:
     // standard error and the log file, since a Windows start has no console to show it.
     // Documents that arrived after the last frame, for a start again to open too.

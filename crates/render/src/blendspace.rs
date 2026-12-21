@@ -115,7 +115,9 @@ fn same_document(old: &Document, new: &Document) -> bool {
         data_merge,
         bookmarks,
         user_words,
+        removed_words,
         hyphenation_exceptions,
+        dictionaries,
         tocs,
         toc_styles,
         text_variables,
@@ -158,7 +160,9 @@ fn same_document(old: &Document, new: &Document) -> bool {
         && old.data_merge == *data_merge
         && old.bookmarks == *bookmarks
         && old.user_words == *user_words
+        && old.removed_words == *removed_words
         && old.hyphenation_exceptions == *hyphenation_exceptions
+        && old.dictionaries == *dictionaries
         && old.tocs == *tocs
         && old.toc_styles == *toc_styles
         && old.text_variables == *text_variables
