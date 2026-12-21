@@ -745,15 +745,17 @@ fn character_size_field_reads_the_unit_typed() {
     for (typed, pt) in [("13Q", 13.0 * designcraft_geom::units::PT_PER_Q), ("5mm", 5.0 * designcraft_geom::units::PT_PER_MM), ("14", 14.0)] {
         // The Size field by its name (its caption carries the name too); the framework paints the unit beside the
         // number instead of writing it into the value.
-        let field = field_rect(&h, "Size");
+        let field = field_rect(&h, "Font Size");
         type_in_field(&mut h, field, typed);
         let got = size(h.state_mut());
         assert!((got - pt).abs() < 1e-6, "{typed}: {got} pt, want {pt}");
     }
 }
 
+/// The Character panel's scale and skew fields: each shows the selected text's value and edits only its own
+/// attribute, as one undo step.
 #[test]
-fn character_panel_edits_each_scale_as_a_percentage() {
+fn character_panel_edits_each_scale_as_a_percentage_and_the_skew() {
     let mut app = text_app();
     app.run("type.char", json!({"attrs": {"hScale": 0.86}})).unwrap();
     let mut h = panel_harness(app, character_panel);
@@ -762,21 +764,45 @@ fn character_panel_edits_each_scale_as_a_percentage() {
     assert_eq!(displayed.trim_end_matches('%').trim().parse::<f64>(), Ok(86.0), "{displayed}");
     let horizontal = field_rect(&h, "Horizontal Scale");
     let vertical = field_rect(&h, "Vertical Scale");
-    assert!(horizontal.bottom() <= vertical.top(), "narrow panel: {horizontal:?}, {vertical:?}");
+    let skew = field_rect(&h, "Skew (False Italic)");
 
-    let scales = |app: &mut DesignApp| {
+    let shape = |app: &mut DesignApp| {
         let chars = text_attrs(app).unwrap()["chars"].clone();
-        (chars["hScale"].as_f64().unwrap(), chars["vScale"].as_f64().unwrap())
+        (chars["hScale"].as_f64().unwrap(), chars["vScale"].as_f64().unwrap(), chars["skew"].as_f64().unwrap_or(0.0))
     };
-    let before = scales(h.state_mut());
+    let before = shape(h.state_mut());
     type_in_field(&mut h, horizontal, "75%");
-    assert_eq!(scales(h.state_mut()), (0.75, before.1));
+    assert_eq!(shape(h.state_mut()), (0.75, before.1, before.2));
     type_in_field(&mut h, vertical, "125%");
-    assert_eq!(scales(h.state_mut()), (0.75, 1.25));
+    assert_eq!(shape(h.state_mut()), (0.75, 1.25, before.2));
+    type_in_field(&mut h, skew, "12");
+    let after = shape(h.state_mut());
+    assert_eq!((after.0, after.1), (0.75, 1.25));
+    assert!(after.2 > before.2, "the skew field slants the text: {before:?} -> {after:?}");
     h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(scales(h.state_mut()), (0.75, before.1));
+    assert_eq!(shape(h.state_mut()), (0.75, 1.25, before.2));
     h.state_mut().run("edit.redo", json!({})).unwrap();
-    assert_eq!(scales(h.state_mut()), (0.75, 1.25));
+    assert_eq!(shape(h.state_mut()), after);
+}
+
+/// Two fields to a row when the panel has the room, with vertical scale before horizontal; one to a row when not.
+#[test]
+fn character_scale_fields_share_a_row_only_when_the_panel_has_room() {
+    for (width, beside) in [(320.0, true), (200.0, false)] {
+        let mut h = panel_harness_at_width(text_app(), character_panel, width);
+        h.run_steps(3);
+        let vertical = field_rect(&h, "Vertical Scale");
+        let horizontal = field_rect(&h, "Horizontal Scale");
+        if beside {
+            assert!(vertical.right() <= horizontal.left() && vertical.bottom() > horizontal.top(), "{width}: {vertical:?}, {horizontal:?}");
+        } else {
+            assert!(vertical.bottom() <= horizontal.top(), "{width}: {vertical:?}, {horizontal:?}");
+        }
+        // Every field stays inside the panel.
+        for label in ["Font Size", "Leading", "Kerning", "Tracking", "Vertical Scale", "Horizontal Scale", "Baseline Shift", "Skew (False Italic)"] {
+            assert!(field_rect(&h, label).right() <= width, "{width}: {label} runs past the panel");
+        }
+    }
 }
 
 #[test]
@@ -788,9 +814,6 @@ fn character_scale_fields_follow_the_current_text_selection() {
     app.run("edit.selectAll", json!({})).unwrap();
     let mut h = panel_harness_at_width(app, character_panel, 560.0);
     h.run_steps(3);
-    let horizontal = field_rect(&h, "Horizontal Scale");
-    let vertical = field_rect(&h, "Vertical Scale");
-    assert!(horizontal.right() <= vertical.left() && horizontal.bottom() > vertical.top(), "wide panel: {horizontal:?}, {vertical:?}");
     // The selection's character attributes come from the first selected character.
     let displayed = named_field(&h, "Horizontal Scale").value().unwrap();
     assert_eq!(displayed.trim_end_matches('%').trim().parse::<f64>(), Ok(86.0), "{displayed}");
@@ -798,8 +821,43 @@ fn character_scale_fields_follow_the_current_text_selection() {
     h.state_mut().run("selection.set", json!({"ids": []})).unwrap();
     h.run_steps(3);
     assert!(h.query_by_label("Select text or a text frame.").is_some());
-    for label in ["Horizontal Scale", "Vertical Scale"] {
+    for label in ["Horizontal Scale", "Vertical Scale", "Skew (False Italic)"] {
         assert!(h.query_by_label(label).is_none(), "{label} has no text target");
+    }
+}
+
+/// An unfinished edit in a Character panel field belongs to the text it was started for: selecting other text with the
+/// same value drops it, and Enter then changes neither text.
+#[test]
+fn a_character_field_draft_does_not_move_to_other_selected_text() {
+    let mut app = text_app();
+    let story = app.session.active().unwrap().selection.text.unwrap().story;
+    let select = |app: &mut DesignApp, from: usize| {
+        app.run("text.select", json!({"story": story.0, "anchor": from, "focus": from + 1})).unwrap();
+    };
+    let chars_at = |app: &mut DesignApp, from: usize| {
+        select(app, from);
+        let chars = text_attrs(app).unwrap()["chars"].clone();
+        (chars["hScale"].as_f64(), chars["size"].as_f64())
+    };
+    let initial = [chars_at(&mut app, 0), chars_at(&mut app, 3)];
+    assert_eq!(initial[0], initial[1], "both characters show the same values");
+    select(&mut app, 0);
+    let mut h = panel_harness(app, character_panel);
+    h.run_steps(3);
+    let undo = undo_steps(h.state());
+    for label in ["Horizontal Scale", "Font Size"] {
+        let at = field_rect(&h, label);
+        type_field_draft(&mut h, at, "50");
+        h.run_steps(2);
+        select(h.state_mut(), 3);
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!([chars_at(h.state_mut(), 0), chars_at(h.state_mut(), 3)], initial, "{label}: neither character changed");
+        assert_eq!(undo_steps(h.state()), undo, "{label}: the dropped draft made no change");
+        select(h.state_mut(), 0);
+        h.run_steps(2);
     }
 }
 

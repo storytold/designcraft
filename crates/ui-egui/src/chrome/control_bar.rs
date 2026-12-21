@@ -453,7 +453,7 @@ mod framework {
             cell(ui, rect, 0.0, 0, 114.0, true, |ui, at| {
                 kit::icon(ui, Rect::from_min_size(at.min + vec2(0.0, 1.5), vec2(18.0, 18.0)), "kerning", Some(kerning.as_str()), true);
                 let field = Rect::from_min_size(at.min + vec2(22.0, 0.0), vec2(92.0, at.height()));
-                panels::properties::kerning_field(app, ui, Some(field), id("kerning"), &chars["kerning"]);
+                panels::properties::kerning_field(app, ui, Some(field), id("kerning"), &chars["kerning"], None);
             });
             let tracking_label = tr("Tracking");
             let tracking = Number::new(&tracking_label, chars["tracking"].as_f64(), Quantity::Plain { decimals: 0 })
