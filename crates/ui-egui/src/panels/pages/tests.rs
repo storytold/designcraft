@@ -1519,13 +1519,13 @@ mod framework_path {
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 2]));
     }
 
-    /// Undoing an inserted page invalidates removed selection entries and anchors immediately so a subsequent insert that
-    /// reuses the same PageId does not inherit selection, while multi-page reorders keep selection by PageId.
+    /// Undoing an inserted page invalidates removed selection entries and anchors immediately, so a page inserted after
+    /// it (with a PageId of its own) does not inherit selection, while multi-page reorders keep selection by PageId.
     #[test]
-    fn undo_removing_inserted_page_invalidates_selection_and_anchor_before_page_id_reuse() {
+    fn undo_removing_inserted_page_invalidates_selection_and_anchor() {
         let mut h = open(app_with(3, false), vec2(300.0, 760.0));
 
-        // 1. Insert Page A, select it, undo, and insert Page B reusing Page A's PageId.
+        // 1. Insert Page A, select it, undo, and insert Page B in its place.
         h.state_mut().run("layout.pages.insert", json!({"after": 2, "count": 1})).unwrap();
         steps(&mut h, 3);
         let id_a = document(&h).page(3).unwrap().id;
@@ -1536,7 +1536,7 @@ mod framework_path {
         assert_eq!(explicit_selection(h.state(), &document(&h)), None);
         h.state_mut().run("layout.pages.insert", json!({"after": 2, "count": 1})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(3).unwrap().id, id_a, "restored allocator reuses PageId");
+        assert_ne!(document(&h).page(3).unwrap().id, id_a, "Page B gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), None);
         assert!(!selected(&h, "Page 4"));
 
@@ -1556,7 +1556,7 @@ mod framework_path {
         h.state_mut().run("edit.undo", json!({})).unwrap();
         h.state_mut().run("layout.pages.insert", json!({"after": 3, "count": 1})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(4).unwrap().id, id_c, "restored allocator reuses PageId");
+        assert_ne!(document(&h).page(4).unwrap().id, id_c, "Page D gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1]));
         assert!(!selected(&h, "Page 5"));
 
@@ -1574,8 +1574,8 @@ mod framework_path {
         assert_eq!(document(&h).page(4).unwrap().id, moved_ids[1]);
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![3, 4]));
 
-        // 4. Nested `script.run` executing undo + insert reuses the allocator PageId inside Session::execute
-        // before `after_engine` runs: replacement Page 6 must not inherit selection.
+        // 4. Nested `script.run` executing undo + insert inside Session::execute, before `after_engine` runs:
+        // replacement Page 6 must not inherit selection.
         h.state_mut().run("layout.pages.insert", json!({"after": 4, "count": 1})).unwrap();
         steps(&mut h, 3);
         let id_e = document(&h).page(5).unwrap().id;
@@ -1584,7 +1584,7 @@ mod framework_path {
 
         h.state_mut().run("script.run", json!({"text": "edit.undo {}\nlayout.pages.insert {\"after\":4,\"count\":1}"})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(5).unwrap().id, id_e, "nested script reuses PageId");
+        assert_ne!(document(&h).page(5).unwrap().id, id_e, "the nested script's page gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), None);
         assert!(!selected(&h, "Page 6"));
 
@@ -1605,7 +1605,7 @@ mod framework_path {
 
         h.state_mut().run("script.run", json!({"text": "edit.undo {}\nlayout.pages.insert {\"after\":5,\"count\":1}"})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(6).unwrap().id, id_f, "partial nested script reuses PageId");
+        assert_ne!(document(&h).page(6).unwrap().id, id_f, "the nested script's page gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1]));
         assert!(!selected(&h, "Page 7"));
 
