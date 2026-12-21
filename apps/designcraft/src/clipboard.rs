@@ -166,18 +166,22 @@ fn read_image(clipboard: &mut Clipboard) -> Option<ClipboardImage> {
             break unreadable;
         }
     };
+    let mut rejected_bitmap = None;
     if let Some(flavor) = flavor {
         match &*flavor.mime {
             PDF => return Some(ClipboardImage::File { name: "Pasted graphic.pdf".into(), bytes: flavor.data }),
             EPS => return Some(ClipboardImage::File { name: "Pasted graphic.eps".into(), bytes: flavor.data }),
             _ => {
                 if let Some(image) = flavor.rgba8_image().filter(craft_platform::clipboard::ClipboardImage::is_whole) {
-                    return Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: image.rgba });
+                    if designcraft_engine::cmd::check_pasted_size(image.width, image.height).is_ok() {
+                        return Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: image.rgba });
+                    }
+                    rejected_bitmap = Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: Vec::new() });
                 }
             }
         }
     }
-    first_image_file(&clipboard.read_files().ok().flatten()?)
+    clipboard.read_files().ok().flatten().and_then(|paths| first_image_file(&paths)).or(rejected_bitmap)
 }
 
 /// The first of `mimes` the clipboard holds, read on a thread of its own within `wait`.
