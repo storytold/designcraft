@@ -807,9 +807,17 @@ pub(crate) fn book_mark(app: &DesignApp) -> Option<(String, Vec<u8>)> {
 
 /// The book changed while a file dialog was open, so its answer is not used; `action` is the button to choose again.
 fn book_changed(app: &mut DesignApp, action: &str) -> Result<serde_json::Value, String> {
+    book_changed_skipping(app, action, &[])
+}
+
+/// `book_changed`, also naming the files the stopped Add Document… had already left out, with why.
+fn book_changed_skipping(app: &mut DesignApp, action: &str, skipped: &[String]) -> Result<serde_json::Value, String> {
     let lang = app.ui.language.clone();
-    let why = crate::i18n::tr(&lang, "The book changed while the file dialog was open. Choose {action} again.")
+    let mut why = crate::i18n::tr(&lang, "The book changed while the file dialog was open. Choose {action} again.")
         .replace("{action}", crate::i18n::tr(&lang, action));
+    if !skipped.is_empty() {
+        why = format!("{why} {}", crate::i18n::tr(&lang, "Not added: {files}").replace("{files}", &skipped.join(", ")));
+    }
     report_err(app, "Book", why)
 }
 
@@ -928,7 +936,7 @@ fn convert_next(
         return Ok(serde_json::Value::Null);
     };
     if held_book(app) != book {
-        return book_changed(app, "Add Document…");
+        return book_changed_skipping(app, "Add Document…", &skipped);
     }
     let folder = std::path::Path::new(&path).parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
     let name = format!("{}.designcraft", book_stem(&path));
@@ -939,7 +947,7 @@ fn convert_next(
         Bound::App,
         move |app, to| {
             if held_book(app) != book {
-                return book_changed(app, "Add Document…");
+                return book_changed_skipping(app, "Add Document…", &skipped);
             }
             // The save dialog has already asked before replacing an existing file.
             let at = base + natives_before + added;
