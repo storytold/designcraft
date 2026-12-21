@@ -386,7 +386,14 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
         let saved = designcraft_engine::presets::saved::<ExportJob>(&app.session).iter().any(|(name, _)| *name == preset);
         if saved && controls.button(ui, &tr("Delete Preset"), true).clicked {
             match app.run("file.deleteExportPreset", json!({"name": preset})) {
-                Ok(_) => preset.clear(),
+                Ok(r) => {
+                    preset.clear();
+                    // Deleted, but a default or old name naming it could not be cleared.
+                    if let Some(warning) = r["warning"].as_str() {
+                        d.fields.insert("status".into(), json!(warning));
+                        app.status(warning.to_owned());
+                    }
+                }
                 Err(e) => {
                     d.fields.insert("status".into(), json!(e));
                 }

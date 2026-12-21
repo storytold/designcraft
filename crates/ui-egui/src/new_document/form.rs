@@ -307,10 +307,16 @@ fn presets(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> bool {
             delete = chosen.and_then(|card| card.saved.clone());
         }
     }
-    if let Some(name) = delete
-        && let Err(e) = app.run("file.deletePreset", json!({"name": name}))
-    {
-        app.status(e);
+    if let Some(name) = delete {
+        match app.run("file.deletePreset", json!({"name": name})) {
+            // Deleted, but a default or old name naming it could not be cleared.
+            Ok(r) => {
+                if let Some(warning) = r["warning"].as_str() {
+                    app.status(warning.to_owned());
+                }
+            }
+            Err(e) => app.status(e),
+        }
     }
     create
 }
