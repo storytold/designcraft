@@ -461,6 +461,61 @@ fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest)
     ok(Value::Null)
 }
 
+/// A string param: `None` when absent or null, an error when present with another type, so a mistyped value is
+/// refused instead of being taken for a missing one.
+fn string_param<'a>(p: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(v)) => Ok(Some(v)),
+        Some(_) => Err(format!("`{key}` must be a string")),
+    }
+}
+
+/// The event `ui.paste` queues. A param of the wrong type is an error before anything is queued or set.
+fn paste_event(app: &mut DesignApp, p: &Value) -> Result<egui::Event, String> {
+    let (text, html, image) = (string_param(p, "text")?, string_param(p, "html")?, string_param(p, "image")?);
+    Ok(match (text, html, image) {
+        (Some(text), None, None) => egui::Event::Paste(text.to_string()),
+        (Some(text), Some(html), None) => {
+            app.control_clipboard.set_from_elsewhere(text.to_string(), Some(html.to_string()));
+            egui::Event::Paste(text.to_string())
+        }
+        (None, Some(_), None) => return Err("`html` comes with the `text` the other application puts beside it".into()),
+        (None, None, Some(image)) => {
+            designcraft_engine::cmd::check_pasted_base64(image).map_err(|e| format!("`image`: {e}"))?;
+            let bytes = designcraft_engine::cmd::base64_decode(image);
+            let Some((w, h, rgba)) = designcraft_engine::cmd::pasted_pixels(&bytes) else {
+                return Err("`image` is not an image file that can be pasted".into());
+            };
+            let size = [w, h].map(|n| usize::try_from(n).unwrap_or(0));
+            egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::from_rgba_unmultiplied(size, &rgba)))
+        }
+        (None, None, None) => return Err("missing `text`, `html` or `image`".into()),
+        _ => return Err("give `image` alone, or `text` with `html`".into()),
+    })
+}
+
+fn ui_paste(app: &mut DesignApp, ctx: &egui::Context, p: &Value) -> Outcome {
+    match paste_event(app, p) {
+        Ok(event) => {
+            app.control_synthetic.push(event);
+            ctx.request_repaint();
+            ok(Value::Null)
+        }
+        Err(e) => err(e),
+    }
+}
+
+/// `ui.clipboard.set`: another application's copy.
+fn clipboard_set(app: &mut DesignApp, p: &Value) -> Result<(), String> {
+    let (text, html) = (string_param(p, "text")?, string_param(p, "html")?);
+    let Some(text) = text else {
+        return Err(if html.is_some() { "`html` comes with the `text` the other application puts beside it" } else { "missing `text`" }.into());
+    };
+    app.control_clipboard.set_from_elsewhere(text.to_string(), html.map(str::to_string));
+    Ok(())
+}
+
 fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
@@ -513,41 +568,10 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
         // (`image`: an image file as base64, pasted as a placed image), or another application's
         // HTML beside its text (`html` with `text`: the copy lands on the control clipboard and
         // the paste reads it as a system paste would, so a table pastes as a table).
-        "ui.paste" => {
-            let event = match (s("text"), s("html"), s("image")) {
-                (Some(text), None, None) => egui::Event::Paste(text.to_string()),
-                (Some(text), Some(html), None) => {
-                    app.control_clipboard.set_from_elsewhere(text.to_string(), Some(html.to_string()));
-                    egui::Event::Paste(text.to_string())
-                }
-                (None, Some(_), None) => return err("`html` comes with the `text` the other application puts beside it"),
-                (None, None, Some(image)) => {
-                    if let Err(e) = designcraft_engine::cmd::check_pasted_base64(image) {
-                        return err(format!("`image`: {e}"));
-                    }
-                    let bytes = designcraft_engine::cmd::base64_decode(image);
-                    let Some((w, h, rgba)) = designcraft_engine::cmd::pasted_pixels(&bytes) else {
-                        return err("`image` is not an image file that can be pasted");
-                    };
-                    let size = [w, h].map(|n| usize::try_from(n).unwrap_or(0));
-                    egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::from_rgba_unmultiplied(size, &rgba)))
-                }
-                (None, None, None) => return err("missing `text`, `html` or `image`"),
-                _ => return err("give `image` alone, or `text` with `html`"),
-            };
-            app.control_synthetic.push(event);
-            ctx.request_repaint();
-            ok(Value::Null)
-        }
+        "ui.paste" => ui_paste(app, ctx, p),
         // Another application's copy: Paste commands run afterwards by control read it, until a
         // Copy or Cut under control replaces it. The system clipboard is never touched.
-        "ui.clipboard.set" => {
-            let Some(text) = s("text") else {
-                return err(if s("html").is_some() { "`html` comes with the `text` the other application puts beside it" } else { "missing `text`" });
-            };
-            app.control_clipboard.set_from_elsewhere(text.to_string(), s("html").map(str::to_string));
-            ok(Value::Null)
-        }
+        "ui.clipboard.set" => clipboard_set(app, p).map_or_else(err, |()| ok(Value::Null)),
         // What the control clipboard holds: the text of the last Copy or Cut under control, or of
         // `ui.clipboard.set`, and its HTML flavour when another application's copy has one.
         "ui.clipboard.get" => ok(json!({"text": app.control_clipboard.text(), "html": app.control_clipboard.html()})),
@@ -1358,6 +1382,36 @@ mod tests {
         let story = h.state().session.active().unwrap().doc.story(sid).unwrap().clone();
         assert_eq!(story.tables.len(), 1, "the HTML's table, not its tab-separated text: {:?}", story.text);
         assert_eq!(call(&mut h, "ui.clipboard.get", json!({}))["result"]["html"], html);
+    }
+
+    #[test]
+    fn control_paste_and_clipboard_set_refuse_a_non_string_param() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let ctx = crate::test_window::context();
+        let send = |app: &mut DesignApp, method: &str, params: Value| {
+            let (req, _) = ControlRequest::new(method, params);
+            let Outcome::Done(v) = handle(app, &ctx, &req) else { panic!("unexpected screenshot") };
+            v
+        };
+        assert_eq!(send(&mut app, "ui.clipboard.set", json!({"text": "held"}))["ok"], true);
+        for bad in [json!(123), json!({}), json!(true)] {
+            for (method, params) in [
+                ("ui.paste", json!({"text": "t", "html": bad})),
+                ("ui.clipboard.set", json!({"text": "t", "html": bad})),
+                ("ui.paste", json!({"text": bad})),
+                ("ui.clipboard.set", json!({"text": bad})),
+                ("ui.paste", json!({"image": bad})),
+            ] {
+                let r = send(&mut app, method, params.clone());
+                assert_eq!(r["ok"], false, "{method} {params}: {r}");
+                assert!(r["error"].as_str().is_some_and(|e| e.contains("must be a string")), "{method} {params}: {r}");
+            }
+        }
+        assert!(app.control_synthetic.is_empty(), "nothing is queued for the paste");
+        assert_eq!(app.control_clipboard.text().as_deref(), Some("held"));
+        assert_eq!(app.control_clipboard.html(), None);
+        // A null is absent.
+        assert_eq!(send(&mut app, "ui.paste", json!({"text": "t", "html": null}))["ok"], true);
     }
 
     #[test]
