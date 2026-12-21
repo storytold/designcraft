@@ -100,8 +100,8 @@ pub(super) fn keys_taken(app: &DesignApp, ctx: &egui::Context) -> bool {
 /// The key presses [`take_keys`] took from an input, run by [`run_keys`] once the input is
 /// released: commands may read the context.
 struct Keys {
-    /// Presentation keys in order: `None` leaves Presentation, `Some(step)` moves through the spreads.
-    presentation: Vec<Option<isize>>,
+    /// Presentation keys in order.
+    presentation: Vec<PresentationKey>,
     hits: Vec<craft_keymap::Hit>,
     /// The text styles whose shortcuts were pressed.
     styles: Vec<StylePress>,
@@ -180,12 +180,15 @@ struct StylePress {
 
 /// Runs what [`take_keys`] took, then Esc's return to the Selection tool.
 fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) {
-    for step in keys.presentation {
-        match step {
-            None => {
+    for key in keys.presentation {
+        match key {
+            PresentationKey::Leave => {
                 let _ = app.run("view.togglePresentation", json!({}));
             }
-            Some(step) => crate::canvas::step_spread(app, step),
+            PresentationKey::Step(step) => crate::canvas::step_spread(app, step),
+            PresentationKey::Background(bg) => {
+                let _ = app.run("view.presentationBackground", json!({"color": bg.name()}));
+            }
         }
     }
     for hit in keys.hits {
@@ -227,31 +230,42 @@ fn run_keys(app: &mut DesignApp, ctx: &egui::Context, keys: Keys, typing: bool) 
     }
 }
 
+/// A key press Presentation takes.
+enum PresentationKey {
+    /// Leave Presentation for the mode it was entered from.
+    Leave,
+    /// Move through the spreads: ±1, or `isize::MIN` / `isize::MAX` for the first and last.
+    Step(isize),
+    Background(crate::PresentationBackground),
+}
+
 /// Takes the Presentation keys out of `input`. Presentation hides every control, so Esc always
 /// leaves it, and only that: the canvas must not also see the press and switch tools or deselect.
-/// The arrow keys, Page Up/Down, Home and End go through the spreads.
-fn presentation_keys(input: &mut egui::InputState) -> Vec<Option<isize>> {
-    let mut steps = Vec::new();
+/// The arrow keys, Page Up/Down, Home and End go through the spreads, and B, W and G set the
+/// background: no tool or command (W's Preview toggle) sees those presses.
+fn presentation_keys(input: &mut egui::InputState) -> Vec<PresentationKey> {
+    use crate::PresentationBackground as Bg;
+    let mut keys = Vec::new();
     for e in input.events.clone() {
         let egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } = e else { continue };
-        if key == egui::Key::Escape {
+        let taken = match key {
+            egui::Key::Escape => Some(PresentationKey::Leave),
+            _ if modifiers.command || modifiers.ctrl || modifiers.alt => None,
+            egui::Key::ArrowRight | egui::Key::ArrowDown | egui::Key::PageDown => Some(PresentationKey::Step(1)),
+            egui::Key::ArrowLeft | egui::Key::ArrowUp | egui::Key::PageUp => Some(PresentationKey::Step(-1)),
+            egui::Key::Home => Some(PresentationKey::Step(isize::MIN)),
+            egui::Key::End => Some(PresentationKey::Step(isize::MAX)),
+            // Shift+W stays Toggle Presentation's.
+            _ if modifiers.shift => None,
+            egui::Key::B => Some(PresentationKey::Background(Bg::Black)),
+            egui::Key::W => Some(PresentationKey::Background(Bg::White)),
+            egui::Key::G => Some(PresentationKey::Background(Bg::Gray)),
+            _ => None,
+        };
+        if let Some(taken) = taken {
             input.consume_key(modifiers, key);
-            steps.push(None);
-            continue;
-        }
-        if !modifiers.command && !modifiers.alt {
-            let step = match key {
-                egui::Key::ArrowRight | egui::Key::ArrowDown | egui::Key::PageDown => Some(1),
-                egui::Key::ArrowLeft | egui::Key::ArrowUp | egui::Key::PageUp => Some(-1),
-                egui::Key::Home => Some(isize::MIN),
-                egui::Key::End => Some(isize::MAX),
-                _ => None,
-            };
-            if let Some(step) = step {
-                input.consume_key(modifiers, key);
-                steps.push(Some(step));
-            }
+            keys.push(taken);
         }
     }
-    steps
+    keys
 }

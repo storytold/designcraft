@@ -215,9 +215,12 @@ fn paint_render(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Documen
     }
 }
 
-/// Presentation: a click shows the next spread, Shift-click the previous one.
+/// Presentation: a click shows the next spread, Shift-click or right-click the previous one.
 fn present_click(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, rect: Rect) {
-    if resp.clicked() {
+    if resp.secondary_clicked() {
+        step_spread(app, -1);
+        present_fit(app, rect);
+    } else if resp.clicked() {
         // The release that made the click says whether Shift was down.
         let shift = ui.input(|i| {
             i.modifiers.shift || i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, modifiers, .. } if modifiers.shift))
@@ -328,7 +331,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     }
     if presenting {
         // One spread at a time, as large as the screen allows; a click shows the next one,
-        // Shift-click the previous one. Tools and selection don't see the input.
+        // Shift-click or right-click the previous one. Tools and selection don't see the input.
         present_fit(app, rect);
         present_click(app, ui, &resp, rect);
     } else {
@@ -355,7 +358,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     // other non-printing marks go, and only the shown area of each page keeps its content. They
     // differ in how much of the page shows, which `shown_area` gives.
     let preview = app.ui.screen_mode != ScreenMode::Normal;
-    let bg = if app.ui.screen_mode == ScreenMode::Presentation { Color32::BLACK } else { t.pasteboard };
+    let bg = if presenting { app.ui.presentation_background.color() } else { t.pasteboard };
     painter.rect_filled(screen, 0.0, bg);
     // The spreads whose pages, shadow or edge reach into the view: the others paint none of them.
     let clip = painter.clip_rect();

@@ -949,6 +949,16 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             set_screen_mode(app, mode);
             Ok(Value::Null)
         }
+        "view.presentationBackground" => {
+            if let Some(color) = p.get("color") {
+                let pick = color.as_str().and_then(|c| crate::PresentationBackground::ALL.into_iter().find(|b| b.name() == c));
+                let Some(pick) = pick else {
+                    return Some(Err(format!("view.presentationBackground: color must be black, white or gray, not {color}")));
+                };
+                app.ui.presentation_background = pick;
+            }
+            Ok(json!(app.ui.presentation_background.name()))
+        }
         "color.defaultFillStroke" => crate::toolbar::default_fill_stroke(app),
         "color.swapFillStroke" => crate::toolbar::swap_fill_stroke(app),
         "color.toggleFillStroke" => crate::toolbar::toggle_fill_stroke(app),

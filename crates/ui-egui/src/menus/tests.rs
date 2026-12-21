@@ -1879,8 +1879,9 @@ fn the_canvas_takes_egui_focus_when_nothing_else_has_it() {
 }
 
 #[test]
-fn escape_and_shift_w_leave_presentation_for_the_previous_mode() {
-    // Presentation hides every control, so the keyboard must get out of it (#493).
+fn screen_mode_and_presentation_keys() {
+    // Presentation hides every control, so the keyboard must get out of it (#493). Its own keys
+    // (B, W, G) must not reach the shortcuts outside it, such as W's Preview toggle (#2455).
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", &json!({})).unwrap();
     app.session.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "graphic"})).unwrap();
@@ -1922,9 +1923,28 @@ fn escape_and_shift_w_leave_presentation_for_the_previous_mode() {
     frame(&mut app, key(egui::Key::W, egui::Modifiers::SHIFT));
     assert_eq!(app.ui.screen_mode, ScreenMode::Preview, "Shift+W leaves Presentation for the previous mode");
 
-    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    // In Presentation, B, W and G set the background, and nothing else sees the press.
+    use crate::PresentationBackground as Bg;
+    frame(&mut app, key(egui::Key::W, egui::Modifiers::SHIFT));
+    for (k, bg) in [(egui::Key::W, Bg::White), (egui::Key::G, Bg::Gray), (egui::Key::B, Bg::Black)] {
+        frame(&mut app, key(k, egui::Modifiers::NONE));
+        assert_eq!(app.ui.presentation_background, bg, "{k:?} in Presentation");
+        assert_eq!(app.ui.screen_mode, ScreenMode::Presentation, "{k:?} stays in Presentation");
+        assert_eq!(app.session.tool_id(), "rectangleFrame", "{k:?} is not a tool shortcut in Presentation");
+    }
+    assert_eq!(app.run("view.presentationBackground", json!({"color": "gray"})), Ok(json!("gray")));
+    assert!(app.run("view.presentationBackground", json!({"color": "red"})).is_err());
+    assert_eq!(app.ui.presentation_background, Bg::Gray, "a colour it doesn't know changes nothing");
+    frame(&mut app, key(egui::Key::Escape, egui::Modifiers::NONE));
+    assert_eq!(app.ui.screen_mode, ScreenMode::Preview, "Esc returns to the mode Presentation was entered from");
+
+    // Outside Presentation, W switches between Normal and Preview.
     frame(&mut app, key(egui::Key::W, egui::Modifiers::NONE));
-    assert_eq!(app.ui.screen_mode, ScreenMode::Normal, "W from any mode but Normal goes to Normal");
+    assert_eq!(app.ui.screen_mode, ScreenMode::Normal, "W leaves Preview for Normal");
+    frame(&mut app, key(egui::Key::W, egui::Modifiers::NONE));
+    assert_eq!(app.ui.screen_mode, ScreenMode::Preview, "W goes from Normal to Preview");
+    assert_eq!(app.ui.presentation_background, Bg::Gray, "W outside Presentation leaves its background");
+    frame(&mut app, key(egui::Key::W, egui::Modifiers::NONE));
 
     // Outside Presentation, Esc keeps its usual meaning.
     frame(&mut app, key(egui::Key::Escape, egui::Modifiers::NONE));
