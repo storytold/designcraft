@@ -361,6 +361,9 @@ pub struct Prefs {
     /// File › New › Document › Save Document Preset: saved document presets, by name (`title`).
     pub document_presets: Vec<designcraft_doc::build::NewDocument>,
     /// File › Export Layouts and Versions › Save Preset: saved export jobs, by name.
+    /// Saved as `exportPresets` (PDF/PNG/JPEG presets that older builds read) and
+    /// `exportPresetsExtended` (presets that include JPEG XL, which older builds ignore).
+    #[serde(flatten, with = "saved_export_presets")]
     pub export_presets: Vec<cmd::export_batch::ExportPreset>,
     /// Preferences › File Handling › Create Links When Placing Text Files: placed text files are
     /// linked (Links panel) unless `file.place` says otherwise.
@@ -533,6 +536,48 @@ impl Default for Prefs {
             save_format: SaveFormat::Designcraft,
             default_units: DefaultUnits::default(),
         }
+    }
+}
+
+/// `Prefs::export_presets` in `prefs.json` / browser storage. Presets whose versions only use
+/// legacy formats (`pdf`, `png`, `jpeg`) go in `exportPresets` so earlier builds load `prefs.json`
+/// without discarding unrelated settings or presets. Presets with a JPEG XL version go in
+/// `exportPresetsExtended`, which earlier builds ignore.
+mod saved_export_presets {
+    use serde::ser::SerializeMap;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::cmd::export_batch::{ExportFormat, ExportPreset};
+
+    fn is_extended(preset: &ExportPreset) -> bool {
+        preset.job.versions.iter().any(|v| v.format == ExportFormat::Jxl)
+    }
+
+    pub fn serialize<S: Serializer>(presets: &[ExportPreset], serializer: S) -> Result<S::Ok, S::Error> {
+        let (extended, legacy): (Vec<&ExportPreset>, Vec<&ExportPreset>) = presets.iter().partition(|p| is_extended(p));
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("exportPresets", &legacy)?;
+        if !extended.is_empty() {
+            map.serialize_entry("exportPresetsExtended", &extended)?;
+        }
+        map.end()
+    }
+
+    #[derive(Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    struct Saved {
+        export_presets: Vec<ExportPreset>,
+        export_presets_extended: Vec<ExportPreset>,
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ExportPreset>, D::Error> {
+        let Saved { mut export_presets, export_presets_extended } = Saved::deserialize(deserializer)?;
+        for preset in export_presets_extended {
+            if !export_presets.iter().any(|existing| existing.name.eq_ignore_ascii_case(&preset.name)) {
+                export_presets.push(preset);
+            }
+        }
+        Ok(export_presets)
     }
 }
 

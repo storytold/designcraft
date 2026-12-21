@@ -117,7 +117,7 @@ fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Docu
         let bytes = got.bytes;
         let eps = designcraft_images::is_eps(&bytes);
         let effective_mime = if got.proxied { a.proxy.as_ref().map_or(a.mime.as_str(), |p| p.mime.as_str()) } else { a.mime.as_str() };
-        let jxl = !eps && !bytes.is_empty() && (designcraft_images::is_jxl(&bytes) || effective_mime == "image/jxl");
+        let jxl = !eps && (designcraft_images::is_jxl(&bytes) || effective_mime == "image/jxl");
         // Embedded bytes the writers read as they are; a linked asset's bytes are read here
         // (the writers only see embedded data), and EPS / JPEG XL are converted to PNG.
         if !eps && !jxl && !linked {
@@ -848,54 +848,64 @@ mod pptx_tests {
         assert!(html_text.contains("data:image/png;base64,"), "expected PNG data URI in HTML");
         assert!(!html_text.contains("image/jxl"), "HTML must not embed raw image/jxl");
 
-        // An unreadable asset tagged as image/jxl is omitted with a warning rather than emitted raw.
-        let mut s3 = Session::new();
-        s3.execute("file.new", &json!({"pages": 1, "width": 200, "height": 200})).unwrap();
-        {
-            let d = std::sync::Arc::make_mut(&mut s3.doc_mut().unwrap().doc);
-            let aid = designcraft_doc::AssetId(d.alloc());
-            d.assets.insert(
-                aid,
-                std::sync::Arc::new(designcraft_doc::Asset {
-                    id: aid,
-                    name: "broken.jxl".into(),
-                    mime: "image/jxl".into(),
-                    data: designcraft_doc::AssetData::embedded(vec![0xFF, 0x0A, 0x00]),
-                    ..Default::default()
-                }),
+        // Both truncated and empty embedded assets tagged as image/jxl are omitted with a warning
+        // rather than emitted raw or silently skipped without warning.
+        for (name, payload) in [("broken.jxl", vec![0xFF, 0x0A, 0x00]), ("empty.jxl", Vec::new())] {
+            let mut s3 = Session::new();
+            s3.execute("file.new", &json!({"pages": 1, "width": 200, "height": 200})).unwrap();
+            {
+                let d = std::sync::Arc::make_mut(&mut s3.doc_mut().unwrap().doc);
+                let aid = designcraft_doc::AssetId(d.alloc());
+                d.assets.insert(
+                    aid,
+                    std::sync::Arc::new(designcraft_doc::Asset {
+                        id: aid,
+                        name: name.into(),
+                        mime: "image/jxl".into(),
+                        data: designcraft_doc::AssetData::embedded(payload),
+                        ..Default::default()
+                    }),
+                );
+                let id = designcraft_doc::ItemId(d.alloc());
+                let mut item = designcraft_doc::Item::new(
+                    id,
+                    d.default_layer(),
+                    designcraft_doc::Shape::Rectangle,
+                    designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(10.0, 10.0, 60.0, 50.0)),
+                );
+                item.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+                    asset: aid,
+                    size: (50.0, 40.0),
+                    xf: designcraft_geom::Affine::IDENTITY,
+                    clip: None,
+                    auto_fit: Default::default(),
+                    fit_align: 4,
+                    crop: [0.0; 4],
+                    wrap: Default::default(),
+                    fill: Default::default(),
+                    layer_options: None,
+                });
+                d.insert_item(designcraft_doc::SpreadRef::Doc(0), item, None).unwrap();
+            }
+            let broken_epub = s3.execute("file.exportEpub", &json!({})).unwrap();
+            let warns = broken_epub["warnings"].as_array().unwrap();
+            assert!(
+                warns.iter().any(|w| w.as_str().is_some_and(|s| s.contains(name) && s.contains("JPEG XL"))),
+                "expected warning for unusable JXL `{name}` in {warns:?}"
             );
-            let id = designcraft_doc::ItemId(d.alloc());
-            let mut item = designcraft_doc::Item::new(
-                id,
-                d.default_layer(),
-                designcraft_doc::Shape::Rectangle,
-                designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(10.0, 10.0, 60.0, 50.0)),
+            let broken_bytes = crate::cmd::file::base64_decode(broken_epub["base64"].as_str().unwrap());
+            let mut broken_zip = zip::ZipArchive::new(std::io::Cursor::new(broken_bytes)).unwrap();
+            let mut broken_opf = String::new();
+            std::io::Read::read_to_string(&mut broken_zip.by_name("OEBPS/content.opf").unwrap(), &mut broken_opf).unwrap();
+            assert!(!broken_opf.contains("image/jxl"), "unusable JXL `{name}` must not leak into EPUB manifest: {broken_opf}");
+            let broken_html = s3.execute("file.exportHtml", &json!({})).unwrap();
+            let html_warns = broken_html["warnings"].as_array().unwrap();
+            assert!(
+                html_warns.iter().any(|w| w.as_str().is_some_and(|s| s.contains(name) && s.contains("JPEG XL"))),
+                "expected HTML warning for unusable JXL `{name}` in {html_warns:?}"
             );
-            item.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
-                asset: aid,
-                size: (50.0, 40.0),
-                xf: designcraft_geom::Affine::IDENTITY,
-                clip: None,
-                auto_fit: Default::default(),
-                fit_align: 4,
-                crop: [0.0; 4],
-                wrap: Default::default(),
-                fill: Default::default(),
-                layer_options: None,
-            });
-            d.insert_item(designcraft_doc::SpreadRef::Doc(0), item, None).unwrap();
+            assert!(!broken_html["text"].as_str().unwrap().contains("image/jxl"), "unusable JXL `{name}` must not leak into HTML");
         }
-        let broken_epub = s3.execute("file.exportEpub", &json!({})).unwrap();
-        let warns = broken_epub["warnings"].as_array().unwrap();
-        assert!(
-            warns.iter().any(|w| w.as_str().is_some_and(|s| s.contains("broken.jxl") && s.contains("JPEG XL"))),
-            "expected warning for unusable JXL in {warns:?}"
-        );
-        let broken_bytes = crate::cmd::file::base64_decode(broken_epub["base64"].as_str().unwrap());
-        let mut broken_zip = zip::ZipArchive::new(std::io::Cursor::new(broken_bytes)).unwrap();
-        let mut broken_opf = String::new();
-        std::io::Read::read_to_string(&mut broken_zip.by_name("OEBPS/content.opf").unwrap(), &mut broken_opf).unwrap();
-        assert!(!broken_opf.contains("image/jxl"), "corrupt JXL must not leak into EPUB manifest: {broken_opf}");
     }
 }
 

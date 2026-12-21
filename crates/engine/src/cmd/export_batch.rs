@@ -68,7 +68,7 @@ pub struct ExportVersion {
     pub marks: VersionMarks,
     /// PDF: none | x4 | a2b.
     pub standard: String,
-    /// PDF / PNG / JPEG / JPEG XL: spreads rather than pages.
+    /// PDF / JPEG XL: spreads rather than pages.
     pub spreads: bool,
     /// PDF: downsample and compress images.
     pub compress_images: bool,
@@ -172,7 +172,7 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.exportBatch", "Export Layouts and Versions…", ["File"], None,
-            "{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: \"{document} - {layout}\" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg|jxl, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads? (PDF and image versions: spreads rather than pages), compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`), dir?: folder to write into, dryRun?: bool (list the files only), date?: \"YYYY-MM-DD\" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}",
+            "{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: \"{document} - {layout}\" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg|jxl, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads? (PDF and JPEG XL: spreads rather than pages), compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`), dir?: folder to write into, dryRun?: bool (list the files only), date?: \"YYYY-MM-DD\" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}",
             has_doc, export_batch),
         cmd!(query "file.exportPresets", "Export Presets", [], None,
             "{} → {presets: [{name, job, builtIn}], versions: [the ready-made versions]}", super::always, |s, _| {
@@ -272,16 +272,28 @@ pub fn safe_name(s: &str) -> String {
     }
 }
 
-/// `name.ext`, or `name 2.ext`, `name 3.ext`… when `taken` has it (case-insensitively).
-fn unique(taken: &mut Vec<String>, name: &str, ext: &str) -> String {
-    let mut k = 1usize;
-    loop {
-        let candidate = if k == 1 { format!("{name}.{ext}") } else { format!("{name} {k}.{ext}") };
-        if !taken.iter().any(|t| t.eq_ignore_ascii_case(&candidate)) {
-            taken.push(candidate.clone());
-            return candidate;
+/// Tracks allocated file or folder names (case-insensitively) and each `(stem, ext)` pair's
+/// next suffix so colliding or truncated names stay O(1) amortized instead of rescanning.
+#[derive(Default)]
+struct UniqueNames {
+    used: std::collections::HashSet<String>,
+    next: std::collections::HashMap<(String, String), usize>,
+}
+
+impl UniqueNames {
+    /// `name.ext`, or `name 2.ext`, `name 3.ext`… when already taken (case-insensitively).
+    fn allocate(&mut self, name: &str, ext: &str) -> String {
+        let key = (name.to_ascii_lowercase(), ext.to_ascii_lowercase());
+        let mut k = self.next.get(&key).copied().unwrap_or(1);
+        loop {
+            let candidate = if k == 1 { format!("{name}.{ext}") } else { format!("{name} {k}.{ext}") };
+            let lower = candidate.to_ascii_lowercase();
+            k = k.saturating_add(1);
+            if self.used.insert(lower) {
+                self.next.insert(key, k);
+                return candidate;
+            }
         }
-        k = k.saturating_add(1);
     }
 }
 
@@ -307,7 +319,7 @@ struct Planned {
 }
 
 /// The files `job` writes, in order: for each version, a PDF per layout (or one for all), or an
-/// image per page or spread.
+/// image per page (or spread for JPEG XL).
 fn plan(s: &Session, job: &ExportJob, date: &str) -> Result<Vec<Planned>> {
     let d = &s.doc()?.doc;
     let groups = layout_pages(ID, d, &job.layouts)?;
@@ -316,17 +328,18 @@ fn plan(s: &Session, job: &ExportJob, date: &str) -> Result<Vec<Planned>> {
     }
     let document = if d.title.trim().is_empty() { "Untitled" } else { d.title.as_str() };
     let mut out = Vec::new();
-    let mut folders: Vec<String> = Vec::new();
+    let mut folders = UniqueNames::default();
+    let mut taken_by_folder: std::collections::HashMap<String, UniqueNames> = std::collections::HashMap::new();
     for (vi, v) in job.versions.iter().enumerate() {
         let folder = if job.folders {
             let f = safe_name(&v.name);
             // Two versions with one name share no folder.
-            let f = unique(&mut folders, &f, "").trim_end_matches('.').to_string();
+            let f = folders.allocate(&f, "").trim_end_matches('.').to_string();
             format!("{f}/")
         } else {
             String::new()
         };
-        let mut taken: Vec<String> = out.iter().filter_map(|p: &Planned| p.path.strip_prefix(folder.as_str()).map(str::to_string)).collect();
+        let taken = taken_by_folder.entry(folder.clone()).or_default();
         let name = |layout: &str| {
             safe_name(
                 &job.file_name.replace("{document}", document).replace("{layout}", layout).replace("{version}", &v.name).replace("{date}", date),
@@ -335,39 +348,50 @@ fn plan(s: &Session, job: &ExportJob, date: &str) -> Result<Vec<Planned>> {
         match v.format {
             ExportFormat::Pdf if job.combine => {
                 let pages: Vec<usize> = groups.iter().flat_map(|(_, p)| p.iter().copied()).collect();
-                let file = unique(&mut taken, &name("All Layouts"), "pdf");
+                let file = taken.allocate(&name("All Layouts"), "pdf");
                 out.push(Planned { path: format!("{folder}{file}"), version: vi, layout: "All Layouts".into(), pages });
             }
             ExportFormat::Pdf => {
                 for (layout, pages) in groups.iter().filter(|(_, p)| !p.is_empty()) {
-                    let file = unique(&mut taken, &name(layout), "pdf");
+                    let file = taken.allocate(&name(layout), "pdf");
                     out.push(Planned { path: format!("{folder}{file}"), version: vi, layout: layout.clone(), pages: pages.clone() });
                 }
             }
             ExportFormat::Png | ExportFormat::Jpeg | ExportFormat::Jxl => {
                 for (layout, pages) in &groups {
                     let base = name(layout);
-                    if v.spreads {
-                        let mut seen_spreads = Vec::new();
+                    if v.format == ExportFormat::Jxl && v.spreads {
+                        let mut seen_spreads = std::collections::HashSet::new();
                         for &abs in pages {
                             let Some((si, _)) = d.page_loc(abs) else { continue };
-                            if seen_spreads.contains(&si) {
+                            if !seen_spreads.insert(si) {
                                 continue;
                             }
-                            seen_spreads.push(si);
                             let first = d.first_page_of_spread(si);
                             let count = d.spreads.get(si).map_or(0, |sp| sp.pages.len());
+                            if count == 0 {
+                                continue;
+                            }
                             let spread_pages: Vec<usize> = (first..first.saturating_add(count)).collect();
+                            if !spread_pages.iter().all(|p| pages.binary_search(p).is_ok()) {
+                                return Err(bad(
+                                    ID,
+                                    format!(
+                                        "spread {} spans multiple layouts; separate its pages or export pages instead of spreads",
+                                        si.saturating_add(1)
+                                    ),
+                                ));
+                            }
                             let label =
-                                if count <= 1 { s.page_label(first) } else { format!("{}-{}", s.page_label(first), s.page_label(first + count - 1)) };
+                                if count == 1 { s.page_label(first) } else { format!("{}-{}", s.page_label(first), s.page_label(first + count - 1)) };
                             let stem = safe_name(&format!("{base} - {label}"));
-                            let file = unique(&mut taken, &stem, v.format.ext());
+                            let file = taken.allocate(&stem, v.format.ext());
                             out.push(Planned { path: format!("{folder}{file}"), version: vi, layout: layout.clone(), pages: spread_pages });
                         }
                     } else {
                         for &abs in pages {
                             let stem = safe_name(&format!("{base} - {}", s.page_label(abs)));
-                            let file = unique(&mut taken, &stem, v.format.ext());
+                            let file = taken.allocate(&stem, v.format.ext());
                             out.push(Planned { path: format!("{folder}{file}"), version: vi, layout: layout.clone(), pages: vec![abs] });
                         }
                     }
@@ -408,7 +432,7 @@ fn render(s: &Session, v: &ExportVersion, f: &Planned) -> Result<(Vec<u8>, Vec<S
             let scale = v.ppi / 72.0;
             let mut r = designcraft_render::Renderer::new();
             let opts = designcraft_render::RenderOptions { printing_only: true, rich_black: s.prefs.rich_black_output, ..Default::default() };
-            let img = if v.spreads {
+            let img = if v.format == ExportFormat::Jxl && v.spreads {
                 let (si, _) = d.page_loc(abs).ok_or_else(|| bad(ID, format!("no page {}", abs.saturating_add(1))))?;
                 let sp = d.spreads.get(si).ok_or_else(|| bad(ID, format!("no spread {si}")))?;
                 let b = sp.bounds();
@@ -658,5 +682,143 @@ mod tests {
         assert!(s.execute("file.deleteExportPreset", &json!({"name": "Print + Screen"})).is_err());
         s.execute("file.deleteExportPreset", &json!({"name": "Client"})).unwrap();
         assert!(s.execute(ID, &json!({"preset": "Client", "dryRun": true})).is_err());
+    }
+
+    #[test]
+    fn spread_crossing_layout_boundary_is_rejected_for_spread_batch_export() {
+        let mut s = two_layouts();
+        // Move page 3 (first page of Tablet H) onto spread 1 (page 2 of Print).
+        s.execute("layout.pages.toSpread", &json!({"page": 3, "spread": 1})).unwrap();
+        let spread_version = json!({"name": "JXL Spreads", "format": "jxl", "spreads": true});
+        for layouts in [json!([]), json!(["Print"]), json!(["Tablet H"])] {
+            let err = s
+                .execute(ID, &json!({"job": {"layouts": layouts, "versions": [spread_version]}, "dryRun": true}))
+                .expect_err("spread spanning two layouts must be rejected");
+            assert!(err.to_string().contains("spans multiple layouts"), "{err}");
+        }
+        // Per-page export still preserves each layout's own pages.
+        let r = s.execute(ID, &json!({"job": {"versions": [{"name": "JXL Pages", "format": "jxl", "spreads": false}]}, "dryRun": true})).unwrap();
+        assert_eq!(r["files"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn png_and_jpeg_presets_with_spreads_flag_keep_per_page_export() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 100, "height": 80})).unwrap();
+        let r = s
+            .execute(
+                ID,
+                &json!({
+                    "job": {
+                        "versions": [
+                            {"name": "PNG", "format": "png", "ppi": 72.0, "spreads": true},
+                            {"name": "JPEG", "format": "jpeg", "ppi": 72.0, "spreads": true},
+                            {"name": "JXL", "format": "jxl", "ppi": 72.0, "spreads": true},
+                        ]
+                    },
+                    "dryRun": true
+                }),
+            )
+            .unwrap();
+        let files = r["files"].as_array().unwrap();
+        let count_for = |ver: &str| files.iter().filter(|f| f["version"] == ver).count();
+        assert_eq!(count_for("PNG"), 3, "PNG ignores spreads flag to preserve existing presets");
+        assert_eq!(count_for("JPEG"), 3, "JPEG ignores spreads flag to preserve existing presets");
+        assert_eq!(count_for("JXL"), 2, "JXL exports facing pages 2-3 as one spread");
+    }
+
+    #[test]
+    fn unique_names_preserve_suffixes_and_scale_with_truncated_stems() {
+        let mut names = UniqueNames::default();
+        assert_eq!(names.allocate("Page 2", "jxl"), "Page 2.jxl");
+        assert_eq!(names.allocate("page", "jxl"), "page.jxl");
+        assert_eq!(names.allocate("Page", "jxl"), "Page 3.jxl");
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 500, "facingPages": false, "width": 100, "height": 80})).unwrap();
+        let long_stem = "a".repeat(MAX_NAME);
+        let r = s
+            .execute(
+                ID,
+                &json!({
+                    "job": {
+                        "fileName": long_stem,
+                        "versions": [{"name": "JXL", "format": "jxl", "spreads": true}]
+                    },
+                    "dryRun": true
+                }),
+            )
+            .unwrap();
+        let p = paths(&r);
+        assert_eq!(p.len(), 500);
+        assert_eq!(p[0], format!("JXL/{long_stem}.jxl"));
+        assert_eq!(p[1], format!("JXL/{long_stem} 2.jxl"));
+        assert_eq!(p[499], format!("JXL/{long_stem} 500.jxl"));
+    }
+
+    #[test]
+    fn jxl_export_presets_serialize_compatibly_for_older_prefs_readers() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum LegacyExportFormat {
+            Pdf,
+            Png,
+            Jpeg,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        struct LegacyVersion {
+            format: LegacyExportFormat,
+        }
+        impl Default for LegacyVersion {
+            fn default() -> Self {
+                LegacyVersion { format: LegacyExportFormat::Pdf }
+            }
+        }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        struct LegacyJob {
+            versions: Vec<LegacyVersion>,
+        }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        struct LegacyPreset {
+            name: String,
+            job: LegacyJob,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        struct LegacyPrefs {
+            save_format: crate::SaveFormat,
+            export_presets: Vec<LegacyPreset>,
+        }
+        impl Default for LegacyPrefs {
+            fn default() -> Self {
+                LegacyPrefs { save_format: crate::SaveFormat::Designcraft, export_presets: Vec::new() }
+            }
+        }
+
+        let mut s = two_layouts();
+        s.execute("file.saveExportPreset", &json!({"name": "Legacy", "job": job(&["PNG"])})).unwrap();
+        s.execute("file.saveExportPreset", &json!({"name": "Archive", "job": job(&["JPEG XL"])})).unwrap();
+        s.execute("prefs.set", &json!({"saveFormat": "idml"})).unwrap();
+        assert_eq!(s.prefs.export_presets.len(), 2, "prefs.set must preserve JXL presets");
+
+        let json_str = serde_json::to_string(&s.prefs).unwrap();
+        let reloaded: crate::Prefs = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(reloaded.save_format, crate::SaveFormat::Idml);
+        assert_eq!(reloaded.export_presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Legacy", "Archive"]);
+
+        // An older build that only knows pdf/png/jpeg still loads the preference store cleanly.
+        let legacy: LegacyPrefs = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(legacy.save_format, crate::SaveFormat::Idml);
+        assert_eq!(legacy.export_presets.len(), 1);
+        assert_eq!(legacy.export_presets[0].name, "Legacy");
+        assert!(matches!(legacy.export_presets[0].job.versions[0].format, LegacyExportFormat::Png));
+
+        // Without JXL presets, the extended field is omitted.
+        s.execute("file.deleteExportPreset", &json!({"name": "Archive"})).unwrap();
+        let legacy_only = serde_json::to_value(&s.prefs).unwrap();
+        assert!(legacy_only.get("exportPresetsExtended").is_none());
     }
 }

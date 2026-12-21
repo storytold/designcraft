@@ -441,7 +441,7 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
                         }
                     }
                     ExportFormat::Png | ExportFormat::Jpeg | ExportFormat::Jxl => {
-                        // The resolution (and a JPEG's quality) fill the one cell the PDF settings fill.
+                        // The resolution (and a JPEG's quality or JPEG XL's spreads) fill the one cell the PDF settings fill.
                         controls.row(ui, "export_version_raster", false, |ui| {
                             controls.number(ui, &tr("Resolution"), &mut v.ppi, 36.0..=1200.0, false);
                             if v.format == ExportFormat::Jpeg {
@@ -451,7 +451,9 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
                                     v.quality = u8::try_from(q.clamp(1, 100)).unwrap_or(85);
                                 }
                             }
-                            controls.check(ui, &tr("Spreads"), &mut v.spreads);
+                            if v.format == ExportFormat::Jxl {
+                                controls.check(ui, &tr("Spreads"), &mut v.spreads);
+                            }
                         });
                     }
                 }
