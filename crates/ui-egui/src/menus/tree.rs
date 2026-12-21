@@ -1,5 +1,3 @@
-use super::bar::{Pick, row_label};
-use super::state::{checked, menu_enabled, shortcut_label};
 use super::tables::{MENUS, WORKSPACES};
 use super::ui_commands::shown;
 use super::{DesignApp, Item, Value, cmd_item, json};
@@ -38,7 +36,7 @@ pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
                 .collect();
             out.push(Item::Sub("Panels".into(), items));
         } else if e == "ui:window.workspace" {
-            // Shown as InDesign's "[Essentials]"; Reset names the current workspace (see `menu_items`).
+            // Shown as InDesign's "[Essentials]"; Reset names the current workspace (see `model::command_item`).
             let mut items: Vec<Item> = WORKSPACES
                 .iter()
                 .map(|w| Item::Cmd { label: w.to_string(), id: "window.workspace".into(), params: json!({"name": w}), shortcut: None })
@@ -232,65 +230,6 @@ pub fn has_shown_item(app: &DesignApp, rest: &[Item]) -> bool {
     })
 }
 
-/// Shows a menu's items as framework rows: commands as `MenuItem`s with their shortcut text, check mark and enabled
-/// state, submenus as submenu rows, separators as dividers. The row that ran goes in `pick`; returns how many items
-/// Edit › Menus hid.
-pub(super) fn menu_items(app: &DesignApp, ui: &mut egui::Ui, items: &[Item], path: &str, pick: &mut Option<Pick>) -> usize {
-    use craft_ui::contract::Show as _;
-    use craft_ui::display::Divider;
-    use craft_ui::menu::Menu;
-    let mut hidden = 0;
-    for (i, it) in items.iter().enumerate() {
-        match it {
-            Item::Sep => {
-                if has_shown_item(app, &items[i + 1..]) {
-                    Divider::horizontal().show(ui);
-                }
-            }
-            Item::Sub(name, children) => {
-                let sub = format!("{path}/{name}");
-                let label = row_label(crate::i18n::tr(&app.ui.language, name));
-                let _ = Menu::submenu_row_enabled(ui, label, true, |ui, _| {
-                    if sub == OPEN_RECENT {
-                        recent_menu_items(app, ui, pick);
-                    }
-                    hidden += menu_items(app, ui, children, &sub, pick);
-                });
-            }
-            Item::Cmd { id, .. } if !shown(app, id) => {}
-            Item::Cmd { label, .. } if !app.ui.show_full_menus && app.ui.hidden_menu_items.contains(&menu_key(path, label)) => hidden += 1,
-            Item::Cmd { label, id, params, shortcut: _ } => {
-                if command_row(app, ui, label, id, params) {
-                    *pick = Some(Pick::Run(id.clone(), params.clone()));
-                }
-            }
-        }
-    }
-    hidden
-}
-
-/// A command's row: its label in the interface language, its shortcut in effect, its check mark, greyed when it can't
-/// run. Whether it ran this pass.
-fn command_row(app: &DesignApp, ui: &mut egui::Ui, label: &str, id: &str, params: &Value) -> bool {
-    use craft_ui::contract::{Props as _, Show as _};
-    use craft_ui::menu::MenuItem;
-    let lang = &app.ui.language;
-    let label = match id {
-        "window.workspace" => format!("[{}]", crate::i18n::workspace_name(lang, label)),
-        "window.resetWorkspace" => format!("{} {}", crate::i18n::tr(lang, "Reset"), crate::i18n::workspace_name(lang, &app.ui.workspace)),
-        _ => crate::i18n::tr(lang, label).to_owned(),
-    };
-    let mut row = MenuItem::new(row_label(&label)).enabled(menu_enabled(app, id));
-    if let Some(on) = checked(app, id, params) {
-        // The Appearance rows are one choice, shown as radio rows as in the suite's other apps.
-        row = if matches!(id, "window.theme" | "window.appearanceMode") { row.radio_mark(on) } else { row.check(on) };
-    }
-    if let Some(sc) = shortcut_label(app, id, params) {
-        row = row.shortcut(sc);
-    }
-    row.show(ui).ran
-}
-
 /// The File › Open Recent submenu, whose files come before its fixed items.
 pub const OPEN_RECENT: &str = "File/Open Recent";
 
@@ -313,33 +252,6 @@ pub fn recent_items(app: &DesignApp) -> Vec<Item> {
         out.push(Item::Sep);
     }
     out
-}
-
-/// The recent files at the top of File › Open Recent: file names (not translated), the full path as tooltip. A file that
-/// is gone says so in a muted line under its name (a framework row has no dimmed label of its own), and choosing it
-/// says so too.
-fn recent_menu_items(app: &DesignApp, ui: &mut egui::Ui, pick: &mut Option<Pick>) {
-    use craft_ui::contract::{Props as _, Show as _};
-    use craft_ui::display::Divider;
-    use craft_ui::menu::MenuItem;
-    for it in recent_items(app) {
-        match it {
-            Item::Cmd { label, id, params, .. } => {
-                let path = params["index"].as_u64().and_then(|i| app.session.prefs.recent_files.get(i as usize)).cloned().unwrap_or_default();
-                let mut row = MenuItem::new(row_label(&label));
-                if !crate::chrome::recent_file_stat(ui.ctx(), &path).exists {
-                    row = row.detail(crate::i18n::tr(&app.ui.language, "Missing").to_owned());
-                }
-                if row.tooltip(path).show(ui).ran {
-                    *pick = Some(Pick::Run(id, params));
-                }
-            }
-            Item::Sep => {
-                Divider::horizontal().show(ui);
-            }
-            Item::Sub(..) => {}
-        }
-    }
 }
 
 /// Every menu item as (menu path, label), for Edit › Menus. Rows with the same path and label (a theme in Appearance's

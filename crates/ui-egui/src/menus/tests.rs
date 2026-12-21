@@ -236,7 +236,8 @@ fn click<S>(h: &mut egui_kittest::Harness<'_, S>, pos: egui::Pos2) {
     h.run_steps(4);
 }
 
-/// The menu bar alone in a window of `size`, as the app bar shows it.
+/// The menu bar alone in a window of `size`, as the app bar shows it, with the app running the commands its rows fire as
+/// the shipping window does.
 fn bar_harness(app: DesignApp, size: egui::Vec2) -> egui_kittest::Harness<'static, DesignApp> {
     // The window's UI fonts, as `DesignApp::ui` installs them before it draws anything: a Mac's shortcut glyphs (⇧) are in them,
     // not in egui's own fonts.
@@ -244,7 +245,11 @@ fn bar_harness(app: DesignApp, size: egui::Vec2) -> egui_kittest::Harness<'stati
     crate::theme::install_fonts(&ctx, &app.ui.language);
     let mut h = egui_kittest::HarnessBuilder::<DesignApp>::default().with_context(ctx).with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut DesignApp| {
+            let ctx = ui.ctx().clone();
+            crate::test_window::run_fired(&ctx, app);
+            refresh_model(app, &ctx);
             ui.horizontal(|ui| menu_bar(app, ui));
+            crate::test_window::leave_input(&ctx, app);
         },
         app,
     );
@@ -252,8 +257,9 @@ fn bar_harness(app: DesignApp, size: egui::Vec2) -> egui_kittest::Harness<'stati
     h
 }
 
-/// A framework menu that stays open near the top left of a window of `size`, showing `runs` as the menu bar and the
-/// canvas context menus show them; the row that runs is applied to `app`.
+/// A framework menu that stays open near the top left of a window of `size`, showing `runs` as the canvas context menus
+/// show them (`model::context_nodes`); the command of the row that runs is run on `app` with the next frame, as the shipping
+/// window runs it.
 fn open_menu<'a>(app: &'a mut DesignApp, runs: Vec<(&'static str, Vec<Item>)>, size: egui::Vec2) -> egui_kittest::Harness<'a> {
     use craft_ui::contract::overlay::Anchor;
     use craft_ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
@@ -263,20 +269,18 @@ fn open_menu<'a>(app: &'a mut DesignApp, runs: Vec<(&'static str, Vec<Item>)>, s
     crate::theme::install_fonts(&ctx, &app.ui.language);
     let builder = egui_kittest::HarnessBuilder::<()>::default().with_context(ctx);
     let mut h = builder.with_size(size).with_step_dt(1.0 / 60.0).build_ui(move |ui| {
+        let ctx = ui.ctx().clone();
+        crate::test_window::run_fired(&ctx, app);
         let opener = ui.allocate_response(egui::vec2(8.0, 8.0), egui::Sense::hover());
         let mut open = true;
-        let shown: &DesignApp = app;
-        let picked = craft_ui::menu::Menu::new("Test")
+        let nodes = super::model::context_nodes(app, &ctx, &runs);
+        let _ = craft_ui::menu::Menu::new("Test")
             .id(egui::Id::unique("menus-test-menu"))
             .opened_by(&opener, Trigger::Manual)
             .anchor(Anchor::Point(egui::pos2(20.0, 20.0)))
             .open(Bind::bound(&mut open))
-            .show(ui, |ui, _| menu_column(shown, ui, &runs))
-            .inner
-            .flatten();
-        if let Some(pick) = picked {
-            pick.apply(app);
-        }
+            .show(ui, |ui, _| craft_menu::context::rows(ui, &nodes));
+        crate::test_window::leave_input(&ctx, app);
     });
     h.run_steps(3);
     h
@@ -339,6 +343,59 @@ fn hidden_menu_rows_come_back_with_show_all_menu_items() {
     let rows = shown_rows(&h);
     assert!(rows.iter().any(|r| r == "Cut"), "Cut is back: {rows:?}");
     assert!(!rows.iter().any(|r| r == "Show All Menu Items"), "{rows:?}");
+}
+
+/// Whether the shown menu row named `name` is greyed; none when no such row shows.
+fn shown_row_disabled<S>(h: &egui_kittest::Harness<'_, S>, name: &str) -> Option<bool> {
+    h.query_all_by_label(name).find_map(|node| {
+        if !matches!(node.accesskit_node().role(), Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio) {
+            return None;
+        }
+        let disabled = node.accesskit_node().is_disabled();
+        let mut at = Some(node);
+        while let Some(node) = at {
+            if node.accesskit_node().is_hidden() {
+                return None;
+            }
+            at = node.parent();
+        }
+        Some(disabled)
+    })
+}
+
+/// Undo and Copy are commands of the framework's own editing set, which the board resolves itself: in the drawn bar their
+/// rows are greyed while the app can't run them, and a chosen one runs once.
+#[test]
+fn edit_rows_are_greyed_by_the_app_and_run_once() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("file.new", json!({})).unwrap();
+    // Tall enough for the whole Edit menu.
+    let mut h = bar_harness(app, egui::vec2(900.0, 1600.0));
+    let edit = shown_rect(&h, Role::MenuItem, "Edit").expect("the Edit title");
+    click(&mut h, edit.center());
+    assert_eq!(shown_row_disabled(&h, "Undo"), Some(true), "nothing to undo: {:?}", shown_rows(&h));
+    assert_eq!(shown_row_disabled(&h, "Copy"), Some(true), "nothing selected");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    let ids: Vec<u64> = ["frame.create"; 2]
+        .iter()
+        .enumerate()
+        .map(|(i, cmd)| {
+            let x = 36 + 200 * i as i64;
+            h.state_mut().run(cmd, json!({"rect": [x, 36, x + 150, 150]})).unwrap()["id"].as_u64().unwrap()
+        })
+        .collect();
+    assert!(menu_enabled(h.state(), "edit.undo") && menu_enabled(h.state(), "edit.copy"), "the second frame is selected");
+    h.run_steps(2);
+    click(&mut h, edit.center());
+    assert_eq!(shown_row_disabled(&h, "Undo"), Some(false));
+    assert_eq!(shown_row_disabled(&h, "Copy"), Some(false));
+    let undo = shown_rect(&h, Role::MenuItem, "Undo").expect("the Undo row");
+    click(&mut h, undo.center());
+    let doc = &h.state().session.active().unwrap().doc;
+    assert!(doc.item(designcraft_doc::ItemId(ids[1])).is_none(), "Undo took the second frame away");
+    assert!(doc.item(designcraft_doc::ItemId(ids[0])).is_some(), "and ran once: the first frame is still there");
 }
 
 #[test]
@@ -3834,7 +3891,7 @@ fn tiny_menu_viewport_does_not_force_the_default_scroll_height() {
 #[test]
 fn clipped_submenu_does_not_open_when_hovering_outside_menu() {
     // `menu_button`'s submenus inside an egui menu (the panels' menus that are still egui): the menu bar's own submenus
-    // are framework rows now, so the egui submenu row is `menu_button` itself, as `menu_items` drew it.
+    // are framework rows now, so the egui submenu row is `menu_button` itself.
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0));
     let mut tick = 0;

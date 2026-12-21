@@ -71,22 +71,24 @@ impl DesignApp {
             // The board refused both catalogs: the frame has no app commands, and the UI's own controls still work.
             None => CommandInput::new(),
         };
-        let commands = with_framework_command_states(&self.ui, |states| commands.states(states));
+        let commands = with_framework_command_states(self, |states| commands.states(states));
         FrameInput::new(self.root_env()).host(crate::framework_host::host(&self.ui.language)).commands(commands)
     }
 
     /// Runs the commands the framework fired that the app dispatches: a menu row's command chosen in a menu and routed to
     /// no component, as the menus run it (`menus::run_menu_command`), and those of [`APP_DISPATCHED`], by their UI command. Every other fired command
-    /// is dropped: the app's keymap and the tools' own controls run those.
+    /// is dropped: the app's keymap and the tools' own controls run those. The fires are the last pass's, so a row a canvas
+    /// context menu ran in that pass (`context_menu_ran`) is among them.
     pub(crate) fn run_fired(&mut self, fired: Vec<craft_ui_widgets::runtime::commands::Fired>) {
         use craft_ui_widgets::runtime::commands::{FirePhase, FireSource};
+        let from_context = std::mem::take(&mut self.context_menu_ran);
         for f in fired {
             if f.phase != FirePhase::Press {
                 continue;
             }
             // A command routed to a component (Copy in a focused text field) is the component's to run.
             if f.source == FireSource::Menu && f.target.is_none() && menus::is_menu_command(&f.command.id) {
-                menus::run_menu_command(self, &f.command.id, &f.command.params);
+                menus::run_menu_command(self, &f.command.id, &f.command.params, from_context);
             } else if f.source != FireSource::Key
                 && APP_DISPATCHED.contains(&f.command.id.as_str())
                 && let Some(Err(e)) = crate::menus::run_ui(self, &f.command.id, &f.command.params)
@@ -375,28 +377,36 @@ fn screen_to_window(at: egui::Pos2, zoom: f32, inner: egui::Rect) -> Option<egui
 /// The commands on the framework's board that the app runs when a menu row or button fires them, by their UI command.
 const APP_DISPATCHED: &[&str] = &[crate::panels::special_characters::VIEW_COMMAND];
 
-/// Runs `with` on the state of the board's commands for this frame: the Special Characters view that is on is checked.
-/// The same `Tracked` every frame while the view holds, so the framework reads the states again only when the view changes.
+/// Runs `with` on the state of the board's commands for this frame: the Special Characters view that is on is checked,
+/// and each editing command a menu row runs (`menus::edit_menu_commands`) is enabled when the menus would run it. The
+/// same `Tracked` every frame while those hold, so the framework reads the states again only when one changes.
 fn with_framework_command_states<R>(
-    ui: &crate::state::UiState,
+    app: &DesignApp,
     with: impl FnOnce(&craft_ui_widgets::contract::Tracked<craft_ui_widgets::runtime::commands::CommandStates>) -> R,
 ) -> R {
     use craft_keymap::CommandRef;
     use craft_ui_widgets::contract::Tracked;
     use craft_ui_widgets::runtime::commands::{CommandState, CommandStates};
     use std::sync::{Mutex, PoisonError};
-    static HELD: Mutex<Option<(bool, Tracked<CommandStates>)>> = Mutex::new(None);
+    type Key = (bool, Vec<bool>);
+    static HELD: Mutex<Option<(Key, Tracked<CommandStates>)>> = Mutex::new(None);
+    let grid = app.ui.special_characters_grid;
+    let edits = menus::edit_menu_commands();
+    let key: Key = (grid, edits.iter().map(|command| menus::menu_enabled(app, &command.id)).collect());
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((grid, states)) = held.as_ref()
-        && *grid == ui.special_characters_grid
+    if let Some((held_key, states)) = held.as_ref()
+        && *held_key == key
     {
         return with(states);
     }
     let mut states = CommandStates::new();
-    for (view, grid) in [("list", false), ("grid", true)] {
+    for (view, on) in [("list", false), ("grid", true)] {
         let command = CommandRef::with_params(crate::panels::special_characters::VIEW_COMMAND, serde_json::json!({ "view": view }));
-        states.set(command, CommandState::new().checked(ui.special_characters_grid == grid));
+        states.set(command, CommandState::new().checked(grid == on));
     }
-    let (_, states) = held.insert((ui.special_characters_grid, Tracked::new(states)));
+    for (command, enabled) in edits.iter().zip(&key.1) {
+        states.set(command.clone(), CommandState::new().enabled(*enabled));
+    }
+    let (_, states) = held.insert((key, Tracked::new(states)));
     with(states)
 }

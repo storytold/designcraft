@@ -64,12 +64,12 @@ pub(crate) fn resize_borders(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// and Share buttons, with the same commands.
 mod framework {
     use super::{DesignApp, SearchState, json, search_id};
-    use crate::menus::{self, Item};
+    use crate::menus;
     use craft_ui_shell::shell::{Title, TitleBar};
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
     use craft_ui_widgets::display::{Divider, Picture};
-    use craft_ui_widgets::menu::{Menu, MenuBar, MenuItem, MenuTitle};
+    use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::popover::Popover;
     use craft_ui_widgets::primitives::IconSpec;
     use craft_ui_widgets::runtime::focus::{self, Initial};
@@ -160,100 +160,9 @@ mod framework {
         Command(String, serde_json::Value),
         Home,
         Share,
-        ShowAllMenuItems,
     }
 
     type Asks<'a> = &'a RefCell<Vec<Ask>>;
-
-    /// One menu's rows. Returns how many items were hidden (Edit › Menus).
-    fn rows(app: &DesignApp, ui: &mut egui::Ui, items: &[Item], path: &str, asks: Asks<'_>) -> usize {
-        let lang = &app.ui.language;
-        let mut hidden = 0;
-        for (i, it) in items.iter().enumerate() {
-            match it {
-                Item::Sep => {
-                    if menus::has_shown_item(app, &items[i + 1..]) {
-                        Divider::horizontal().show(ui);
-                    }
-                }
-                Item::Sub(name, children) => {
-                    let sub = format!("{path}/{name}");
-                    let shown = crate::i18n::tr(lang, name).to_owned();
-                    let _ = Menu::submenu_row(ui, shown, |ui, _| {
-                        if sub == menus::OPEN_RECENT {
-                            for recent in menus::recent_items(app) {
-                                match recent {
-                                    Item::Cmd { label, id, params, .. } => {
-                                        let file = params["index"]
-                                            .as_u64()
-                                            .and_then(|n| app.session.prefs.recent_files.get(n as usize))
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        let gone = !crate::chrome::recent_file_stat(ui.ctx(), &file).exists;
-                                        let row = MenuItem::new(label.clone()).id_salt(("recent", file.clone())).tooltip(file).enabled(true);
-                                        // A file that is gone is dimmed (choosing it says so).
-                                        let row = if gone { row.detail(crate::i18n::tr(lang, "Not found").to_owned()) } else { row };
-                                        if row.show(ui).ran {
-                                            asks.borrow_mut().push(Ask::Command(id.clone(), params.clone()));
-                                        }
-                                    }
-                                    Item::Sep => {
-                                        Divider::horizontal().show(ui);
-                                    }
-                                    Item::Sub(..) => {}
-                                }
-                            }
-                        }
-                        rows(app, ui, children, &sub, asks);
-                    });
-                }
-                Item::Cmd { id, .. } if !menus::shown(app, id) => {}
-                Item::Cmd { label, .. } if !app.ui.show_full_menus && app.ui.hidden_menu_items.contains(&menus::menu_key(path, label)) => hidden += 1,
-                Item::Cmd { label, id, params, .. } => {
-                    let text = match id.as_str() {
-                        "window.workspace" => format!("[{}]", crate::i18n::workspace_name(lang, label)),
-                        "window.resetWorkspace" => {
-                            format!("{} {}", crate::i18n::tr(lang, "Reset"), crate::i18n::workspace_name(lang, &app.ui.workspace))
-                        }
-                        _ => crate::i18n::tr(lang, label).to_owned(),
-                    };
-                    let mut row = MenuItem::new(text).id_salt(("cmd", path.to_owned(), i)).enabled(menus::menu_enabled(app, id));
-                    // A command that is not a toggle has no mark.
-                    if let Some(on) = menus::checked(app, id, params) {
-                        row = row.check(on);
-                    }
-                    if let Some(sc) = menus::shortcut_label(app, id, params) {
-                        row = row.shortcut(sc);
-                    }
-                    if row.show(ui).ran {
-                        asks.borrow_mut().push(Ask::Command(id.clone(), params.clone()));
-                    }
-                }
-            }
-        }
-        hidden
-    }
-
-    /// The menu bar: a title for each menu of the tree (the Windows and Linux in-window bar; macOS uses the native menu).
-    fn menu_bar(app: &DesignApp, ui: &mut egui::Ui, asks: Asks<'_>) {
-        let lang = app.ui.language.clone();
-        let titles: Vec<MenuTitle<'_>> = menus::menu_tree()
-            .into_iter()
-            .map(|(menu, entries)| {
-                let label = crate::i18n::tr(&lang, menu).to_owned();
-                MenuTitle::new(label, move |ui: &mut egui::Ui| {
-                    let hidden = rows(app, ui, &entries, menu, asks);
-                    if hidden > 0 && !app.ui.show_full_menus {
-                        Divider::horizontal().show(ui);
-                        if MenuItem::new(crate::i18n::tr(&app.ui.language, "Show All Menu Items").to_owned()).id_salt("show_all").show(ui).ran {
-                            asks.borrow_mut().push(Ask::ShowAllMenuItems);
-                        }
-                    }
-                })
-            })
-            .collect();
-        MenuBar::new(crate::i18n::tr(&lang, "Menu").to_owned(), titles).show(ui);
-    }
 
     /// The command search: finds menu commands by their labels. ↑/↓ move through the matches; Return or a click runs one as its
     /// menu item would; running one or Escape clears the field. While it has the keyboard, no key reaches the shortcuts or the document.
@@ -411,6 +320,9 @@ mod framework {
         };
         let title = if title.1 { Title::unsaved(title.0) } else { Title::new(title.0) };
         let native_menu = app.native_menu;
+        if !native_menu {
+            menus::refresh_model(app, ui.ctx());
+        }
         let no_doc = app.session.active().is_none();
         let asks: RefCell<Vec<Ask>> = RefCell::new(Vec::new());
         let app_ref: &DesignApp = app;
@@ -433,7 +345,7 @@ mod framework {
                         asks.borrow_mut().push(Ask::Home);
                     }
                     if !native_menu {
-                        menu_bar(app_ref, ui, &asks);
+                        menus::menu_bar(app_ref, ui);
                     }
                 },
                 |ui, _| {
@@ -469,7 +381,6 @@ mod framework {
                 Ask::Command(id, params) => menus::activate(app, &id, &params),
                 Ask::Home => app.session_home(),
                 Ask::Share => app.status(crate::i18n::tr(&lang, "Export a PDF, IDML or package to share — no cloud account needed.")),
-                Ask::ShowAllMenuItems => app.ui.show_full_menus = true,
             }
         }
         // Close never closes the window by itself: the app runs its unsaved-documents path.

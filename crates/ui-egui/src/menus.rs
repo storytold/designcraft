@@ -19,11 +19,11 @@ mod tree;
 mod ui_commands;
 pub(crate) mod window_fields;
 
+#[cfg(test)]
+use bar::menu_bar_submenu;
 /// A label as a framework menu row takes it: `&` doubled, since a single one marks the row's mnemonic.
 pub(crate) use bar::row_label;
 pub use bar::{menu_bar, menu_button};
-#[cfg(test)]
-use bar::{menu_bar_submenu, menu_column};
 #[cfg(test)]
 use context::{CONTEXT_CANVAS, CONTEXT_FITTING, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse};
 pub use context::{ContextMenu, ContextPlace, context_menu};
@@ -32,8 +32,8 @@ pub use invoke::{activate, activate_native, close_document};
 #[cfg(not(target_arch = "wasm32"))]
 pub use keys::paste_chord_command;
 pub use keys::{forwarded_shortcuts, shortcuts, window_escape};
-pub(crate) use model::{MenuModel, with_menu_commands};
-pub use model::{SHOW_ALL_MENU_ITEMS, is_menu_command, item_state, model, run_menu_command};
+pub(crate) use model::{MenuModel, edit_menu_commands, with_menu_commands};
+pub use model::{SHOW_ALL_MENU_ITEMS, is_menu_command, item_state, model, refresh_model, run_menu_command};
 #[cfg(test)]
 use quick_apply::palette_entries;
 #[cfg(not(target_arch = "wasm32"))]

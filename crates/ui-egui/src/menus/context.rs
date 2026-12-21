@@ -1,4 +1,4 @@
-use super::bar::{in_app_env, menu_bar_submenu, menu_column, row_label};
+use super::bar::{in_app_env, menu_bar_submenu, row_label};
 use super::tree::{menu_tree, parse_entries};
 use super::{DesignApp, Item};
 
@@ -149,12 +149,15 @@ pub struct ContextPlace<'a> {
 }
 
 /// A canvas context menu of `kind` while `open` holds: the framework's `Menu` at the right-click, with the menu bar's
-/// rows (labels, shortcuts, check marks, greyed when they can't run), scrolling when taller than the window. Escape, a
-/// press outside or a row that runs closes it through `open`; the row runs before this returns.
+/// rows (labels, shortcuts, check marks, greyed when they can't run; `model::context_nodes`) drawn by
+/// `craft_menu::context::rows`, scrolling when taller than the window. Escape, a press outside or a row that runs closes
+/// it through `open`. A row of the menu's own fires its command, which the next frame runs (`DesignApp::run_fired`); a
+/// row of the spelling section runs before this returns.
 pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, place: &ContextPlace<'_>, open: &mut bool) {
     use craft_ui::contract::overlay::Anchor;
     use craft_ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
     use craft_ui::menu::Menu;
+    use craft_ui::runtime::overlay::CloseReason;
     let runs = context_parse(&context_entries(app, kind));
     let lang = app.ui.language.clone();
     // The menu is named for what it acts on, with a menu bar title the interface already translates.
@@ -168,8 +171,8 @@ pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, p
     );
     // A text menu on a misspelled word opens with its suggestions (`spelling::context_section`).
     let spelling = if kind == ContextMenu::Text { super::spelling::current(app) } else { None };
-    let shown: &DesignApp = app;
-    let picked = in_app_env(ui, &lang, |ui| {
+    let nodes = super::model::context_nodes(app, ui.ctx(), &runs);
+    let out = in_app_env(ui, &lang, |ui| {
         Menu::new(row_label(label))
             .id(place.id)
             .opened_by(place.opener, Trigger::Manual)
@@ -177,16 +180,20 @@ pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, p
             .open(Bind::bound(open))
             .show(ui, |ui, _| {
                 let spelled = spelling.as_ref().and_then(|(context, active)| super::spelling::context_section(ui, context, *active, &lang));
-                menu_column(shown, ui, &runs).or(spelled)
+                craft_menu::context::rows(ui, &nodes);
+                spelled
             })
-            .inner
-            .flatten()
     });
-    if let Some(pick) = picked {
-        // A command changed the word or made it known; Show All Menu Items only shows more rows.
-        if matches!(pick, super::bar::Pick::Run(..)) {
+    let spelled = out.inner.flatten();
+    match spelled {
+        // A suggestion, Ignore All or Add to Dictionary changed the word or made it known.
+        Some((id, params)) => {
             app.spelling_context = None;
+            super::activate(app, &id, &params);
         }
-        pick.apply(app);
+        // A row of the menu's own ran: its fire reaches `run_fired` with the next frame, which drops the spelling section
+        // unless the row was Show All Menu Items.
+        None if matches!(out.output.closed, Some(CloseReason::Activated | CloseReason::Enter)) => app.context_menu_ran = true,
+        None => {}
     }
 }

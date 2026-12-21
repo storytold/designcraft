@@ -306,6 +306,9 @@ pub struct DesignApp {
     injected_settle_hook: bool,
     /// The menus as a `craft_menu` model and the in-window bar laid out from it (`menus::model`), built on first use.
     menu_model: Option<menus::MenuModel>,
+    /// A row of a canvas context menu ran in this pass: the command it fired, run with the next frame
+    /// (`DesignApp::run_fired`), also drops the text menu's spelling section.
+    context_menu_ran: bool,
     /// Native dropped files with the input generation they were captured for, buffered from the
     /// raw input before a pass so hidden logic cannot replay a previous drop.
     #[cfg(not(target_arch = "wasm32"))]
@@ -518,8 +521,15 @@ pub(crate) mod test_window {
         ctx
     }
 
-    /// What the window's last frame left for the next frame's input hook.
-    type FrameSlot = std::sync::Arc<std::sync::Mutex<Option<craft_ui_widgets::runtime::frame::FrameInput>>>;
+    /// What the window's last frame left for the next frame's input hook, and the commands the framework fired that the
+    /// next pass runs.
+    #[derive(Default)]
+    struct Slot {
+        input: Option<craft_ui_widgets::runtime::frame::FrameInput>,
+        fired: Vec<craft_ui_widgets::runtime::commands::Fired>,
+    }
+
+    type FrameSlot = std::sync::Arc<std::sync::Mutex<Slot>>;
 
     fn frame_slot_id() -> egui::Id {
         egui::Id::unique("test_window_frame_input")
@@ -534,11 +544,33 @@ pub(crate) mod test_window {
         }
 
         fn input_hook(&mut self, ctx: &egui::Context, _: &mut egui::RawInput) {
-            let input = self.0.lock().ok().and_then(|slot| slot.clone());
-            if let Some(input) = input {
-                let _fired = craft_ui_widgets::runtime::frame::take_output(ctx);
+            let Ok(mut slot) = self.0.lock() else { return };
+            if let Some(input) = slot.input.clone() {
+                let output = craft_ui_widgets::runtime::frame::take_output(ctx);
+                slot.fired.extend(output.fired);
                 craft_ui_widgets::runtime::frame::set_input(ctx, input);
             }
+        }
+    }
+
+    fn slot(ctx: &egui::Context) -> Option<FrameSlot> {
+        ctx.data(|data| data.get_temp::<FrameSlot>(frame_slot_id()))
+    }
+
+    /// Runs the commands the framework fired in the last pass (a menu row's), as `DesignApp::raw_input_hook` runs them
+    /// before each pass in the shipping window. A harness on a [`context`] calls it at the start of its frame and
+    /// [`leave_input`] at the end.
+    pub fn run_fired(ctx: &egui::Context, app: &mut crate::DesignApp) {
+        let fired = slot(ctx).and_then(|slot| slot.lock().ok().map(|mut slot| std::mem::take(&mut slot.fired))).unwrap_or_default();
+        app.run_fired(fired);
+    }
+
+    /// Leaves the app's frame input (its command catalog, states, host and root values) for the next pass's input hook.
+    pub fn leave_input(ctx: &egui::Context, app: &crate::DesignApp) {
+        if let Some(slot) = slot(ctx)
+            && let Ok(mut slot) = slot.lock()
+        {
+            slot.input = Some(app.frame_input());
         }
     }
 
@@ -580,14 +612,11 @@ pub(crate) mod test_window {
                     return;
                 }
                 let ctx = ui.ctx().clone();
+                run_fired(&ctx, &mut w.app);
                 w.app.logic(&ctx);
                 w.app.ui(ui);
                 // The next frame's input, for a context with the runtime (the plugin of `context`).
-                if let Some(slot) = ctx.data(|data| data.get_temp::<FrameSlot>(frame_slot_id()))
-                    && let Ok(mut slot) = slot.lock()
-                {
-                    *slot = Some(w.app.frame_input());
-                }
+                leave_input(&ctx, &w.app);
             },
             Window { app, ready: false },
         );

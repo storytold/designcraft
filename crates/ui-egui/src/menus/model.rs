@@ -9,7 +9,6 @@ use craft_keymap::{Chord, CommandRef, PressKind, Trigger};
 use craft_menu::{ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuRole, Node};
 use craft_ui::contract::Tracked;
 
-use super::bar::Pick;
 use super::state::{checked, menu_enabled, shortcut_command};
 use super::tree::{APPEARANCE, OPEN_RECENT, menu_key, menu_tree, recent_items};
 use super::ui_commands::shown;
@@ -90,12 +89,15 @@ pub fn model<'a>(app: &'a mut DesignApp, ctx: &egui::Context) -> &'a Tracked<Men
     &held.source
 }
 
-/// The model laid out for the in-window bar of this build: [`craft_menu::desktop_layout`] on the desktop,
-/// [`craft_menu::web_layout`] in a browser.
-pub(super) fn in_window_bar<'a>(app: &'a mut DesignApp, ctx: &egui::Context) -> &'a Tracked<MenuBar> {
+/// Builds the menu model again when its inputs changed: run it each frame before [`super::menu_bar`] draws the bar.
+pub fn refresh_model(app: &mut DesignApp, ctx: &egui::Context) {
     refresh(app, ctx);
-    let Some(held) = app.menu_model.as_ref() else { unreachable!("refresh builds the model") };
-    &held.in_window
+}
+
+/// The model laid out for the in-window bar of this build ([`craft_menu::desktop_layout`] on the desktop,
+/// [`craft_menu::web_layout`] in a browser), as [`refresh_model`] last built it; none before its first build.
+pub(super) fn in_window_bar(app: &DesignApp) -> Option<&Tracked<MenuBar>> {
+    app.menu_model.as_ref().map(|held| &held.in_window)
 }
 
 /// `source` laid out for the in-window bar, with the layout's own words (About, Preferences…, Exit or Quit) in `lang`.
@@ -232,8 +234,8 @@ fn recent_nodes(app: &DesignApp, ctx: &egui::Context) -> Vec<Node> {
         .collect()
 }
 
-/// A recent file's item, marked when the file is gone. `craft_menu::Item` has no detail line at the pinned craft-libs
-/// revision, so the item is returned as it is; choosing it still says the file is missing.
+/// A recent file's item, marked "Not found" when the file is gone. `craft_menu::Item` has no detail line at the pinned
+/// craft-libs revision, so the item is returned as it is; choosing it still says the file is not found.
 fn missing_recent(item: craft_menu::Item, _missing: bool) -> craft_menu::Item {
     item
 }
@@ -288,6 +290,17 @@ fn menu_commands() -> &'static [(String, String)] {
     })
 }
 
+/// The menu rows' commands that the framework's editing set (`EditCommands`) defines: Undo, Redo, Cut, Copy, Paste and
+/// the like. The board resolves those itself, so a row of one is greyed only by the state the app gives the board for it
+/// (`CommandInput::states`); a focused text field answers for its own.
+pub(crate) fn edit_menu_commands() -> &'static [CommandRef] {
+    use craft_ui::runtime::commands::{CommandSet as _, EditCommands};
+    static COMMANDS: OnceLock<Vec<CommandRef>> = OnceLock::new();
+    COMMANDS.get_or_init(|| {
+        menu_commands().iter().map(|(id, _)| CommandRef::new(id.as_str())).filter(|command| EditCommands::from_ref(command).is_some()).collect()
+    })
+}
+
 /// Whether a menu row runs `id`: a fired row of it goes to [`run_menu_command`].
 pub fn is_menu_command(id: &str) -> bool {
     static IDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
@@ -295,10 +308,48 @@ pub fn is_menu_command(id: &str) -> bool {
 }
 
 /// Runs a menu row's command as the menus always have: through [`super::activate`], and Show All Menu Items by showing
-/// every row.
-pub fn run_menu_command(app: &mut DesignApp, id: &str, params: &Value) {
-    let pick = if id == SHOW_ALL_MENU_ITEMS { Pick::ShowAll } else { Pick::Run(id.to_owned(), params.clone()) };
-    pick.apply(app);
+/// every row. A command from a canvas context menu (`from_context`) also drops the text menu's spelling section: the
+/// command may have changed the word or made it known. Show All Menu Items only shows more rows, so it keeps the section.
+pub fn run_menu_command(app: &mut DesignApp, id: &str, params: &Value, from_context: bool) {
+    if id == SHOW_ALL_MENU_ITEMS {
+        app.ui.show_full_menus = true;
+        return;
+    }
+    if from_context {
+        app.spelling_context = None;
+    }
+    super::activate(app, id, params);
+}
+
+/// A canvas context menu's nodes: each run of `runs` built as the menu bar's rows ([`nodes`]) with the menu path Edit ›
+/// Menus hides its rows by, then Show All Menu Items when a row is hidden. Separators left at an end or doubled by a
+/// left-out row are dropped, and so is a submenu with no row left. The menu is built for each pass it is open, so each
+/// row's greying and check mark are the app's state now.
+pub(super) fn context_nodes<P: AsRef<str>, I: AsRef<[Item]>>(app: &DesignApp, ctx: &egui::Context, runs: &[(P, I)]) -> Vec<Node> {
+    let mut hidden = 0;
+    let mut out: Vec<Node> = Vec::new();
+    for (path, items) in runs {
+        out.extend(nodes(app, ctx, items.as_ref(), path.as_ref(), &mut hidden));
+    }
+    if hidden > 0 && !app.ui.show_full_menus {
+        out.push(Node::Separator);
+        out.push(show_all_item(&app.ui.language).into());
+    }
+    craft_menu::tidy(&mut out);
+    with_state(app, &mut out);
+    out
+}
+
+/// `nodes` with each item greyed when its command can't run now ([`item_state`]), submenus included. Their check marks
+/// are the app's already: [`nodes`] reads them as it builds.
+fn with_state(app: &DesignApp, nodes: &mut [Node]) {
+    for node in nodes {
+        match node {
+            Node::Item(item) => item.enabled = item_state(app, &item.command).enabled,
+            Node::Submenu { children, .. } => with_state(app, children),
+            _ => {}
+        }
+    }
 }
 
 /// `base` (the frame's Quick Apply or tools catalog) with every menu command added that neither it nor the framework's

@@ -1,6 +1,4 @@
-use super::invoke::activate;
-use super::tree::menu_items;
-use super::{DesignApp, Item, Value};
+use super::{DesignApp, Item};
 
 /// A menu button whose popup stays within the viewport and scrolls when needed.
 /// All menu buttons share this wrapper, including workspace, zoom and panel menus.
@@ -82,26 +80,6 @@ fn clipped_submenu<'a, R>(
     (response, inner)
 }
 
-/// What a row of the menu bar or of a canvas context menu asked for. The rows read the app; the caller applies the pick
-/// once the menus are drawn.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Pick {
-    /// Run a menu command.
-    Run(String, Value),
-    /// Show All Menu Items: the rows Edit › Menus hid show again.
-    ShowAll,
-}
-
-impl Pick {
-    /// Does what the row asked: the command through the menus' own dispatch.
-    pub(super) fn apply(self, app: &mut DesignApp) {
-        match self {
-            Pick::Run(id, params) => activate(app, &id, &params),
-            Pick::ShowAll => app.ui.show_full_menus = true,
-        }
-    }
-}
-
 /// A label as a framework menu row or title takes it: the framework reads `&` as the mnemonic marker and `&&` as one
 /// `&`, so "Grids & Guides" keeps its ampersand.
 pub(crate) fn row_label(label: &str) -> String {
@@ -128,50 +106,21 @@ pub(super) fn in_app_env<R>(ui: &mut egui::Ui, lang: &str, body: impl FnOnce(&mu
     )
 }
 
-/// The menu bar (inside the app bar; macOS uses the native menu instead): the menu model laid out for this platform
-/// ([`super::model::in_window_bar`]), drawn by `craft_menu::MenuBarUi`, in reading order (a right-to-left interface lays
-/// the titles out from the right). A chosen row is a command the framework fires from `FireSource::Menu`; the next
-/// frame runs it (`DesignApp::run_fired`). Help has no search field: the app bar has its own command search.
-///
-/// The bar leaves F10, Alt and Alt+letter to the app: DesignCraft's keymap has F10 (Stroke panel) and Alt chords of its
-/// own, and its menus never took the keyboard.
-pub fn menu_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
+/// The menu bar (inside the app bar; macOS uses the native menu instead): the menu model laid out for this platform as
+/// [`super::refresh_model`] last built it, drawn by `craft_menu::MenuBarUi` in the interface language's words and
+/// reading order (a right-to-left interface lays the titles out from the right). A chosen row is a command the framework
+/// fires from `FireSource::Menu`; the next frame runs it (`DesignApp::run_fired`). Help has no search field: the app bar
+/// has its own command search. The bar takes F10 and a lone Alt to its titles, and Alt with a title's letter opens that
+/// menu.
+pub fn menu_bar(app: &DesignApp, ui: &mut egui::Ui) {
     use craft_ui::runtime::env::{WordRows, WordsOverride, with_env};
-    let lang = app.ui.language.clone();
-    let ctx = ui.ctx().clone();
-    let bar = super::model::in_window_bar(app, &ctx);
-    // The bar's accessible name is the app's "Menus".
-    let name = WordRows::new().row(craft_i18n::Word::keyed("menuBar.label", "Main menu"), crate::i18n::tr(&lang, "Menus"));
-    let _ = in_app_env(ui, &lang, |ui| {
-        with_env(
-            ui,
-            |env| env.words = Some(WordsOverride::Overlay(name)),
-            |ui| craft_menu::MenuBarUi::new(bar).keyboard(false).help_search(false).show(ui),
-        )
+    let Some(bar) = super::model::in_window_bar(app) else { return };
+    let lang = &app.ui.language;
+    // The bar's accessible name is the app's "Menu".
+    let name = WordRows::new().row(craft_i18n::Word::keyed("menuBar.label", "Main menu"), crate::i18n::tr(lang, "Menu"));
+    let _ = in_app_env(ui, lang, |ui| {
+        with_env(ui, |env| env.words = Some(WordsOverride::Overlay(name)), |ui| craft_menu::MenuBarUi::new(bar).help_search(false).show(ui))
     });
-}
-
-/// One menu's rows, as the menu bar and the canvas context menus show them inside a framework `Menu`: runs of items,
-/// each with the menu path its rows are hidden by (Edit › Menus), then Show All Menu Items when a row is hidden. The
-/// row that ran this pass, if any.
-pub(super) fn menu_column<P: AsRef<str>, I: AsRef<[Item]>>(app: &DesignApp, ui: &mut egui::Ui, runs: &[(P, I)]) -> Option<Pick> {
-    use craft_ui::contract::Show as _;
-    use craft_ui::display::Divider;
-    use craft_ui::menu::MenuItem;
-    let mut pick = None;
-    let mut hidden = 0;
-    for (path, items) in runs {
-        hidden += menu_items(app, ui, items.as_ref(), path.as_ref(), &mut pick);
-    }
-    if hidden > 0 && !app.ui.show_full_menus {
-        Divider::horizontal().show(ui);
-        // The menu stays open and shows every row, as InDesign's does.
-        let label = row_label(crate::i18n::tr(&app.ui.language, "Show All Menu Items"));
-        if MenuItem::new(label).keep_open(true).show(ui).ran {
-            pick = Some(Pick::ShowAll);
-        }
-    }
-    pick
 }
 
 /// The menu bar's submenu at `Menu/Submenu`.
