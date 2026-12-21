@@ -1781,6 +1781,34 @@ impl SelectionTool {
             Drag::None => vec![],
         }
     }
+    fn start_anchored_content_drag(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Option<Action> {
+        let p = ev.pos;
+        // Alt edits image content from its body; Cmd+Alt scales it. Native handles
+        // always keep their frame resize, including Alt from the centre.
+        if !self.direct
+            && !self.free
+            && matches!(ev.kind, PointerKind::Down)
+            && ev.click_count() < 2
+            && ev.mods.alt
+            && self.loaded.is_none()
+            && let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)
+            && let Some(object) = cx.doc.story(pl.sel.story).and_then(|story| story.objects.get(pl.sel.index))
+            && matches!(object.item.content, Content::Graphic(_))
+            && pl.canvas_rect.contains(p)
+            && anchored_handle_at(cx, p).is_none()
+            && anchored_content_is_frontmost(cx, &pl, p)
+            && let Some(loc) = cx.doc.find(pl.frame)
+            && let Some(frame) = cx.doc.item(pl.frame)
+        {
+            let xf = cx.layout.xf(pl.spread) * cx.doc.parent_xf(&loc) * cx.doc.text_xf(frame);
+            if xf.determinant().abs() > 1e-12 {
+                let scale_frame = ev.mods.cmd.then_some(pl.canvas_rect);
+                self.drag = Drag::AnchoredContent { sel: pl.sel, start: p, canvas_to_frame: xf.inverse(), scale_frame, translation: None };
+                return Some(if scale_frame.is_some() { Action::Begin("Transform Anchored Image Content".into()) } else { Action::Handled });
+            }
+        }
+        None
+    }
 }
 
 impl Tool for SelectionTool {
@@ -1808,29 +1836,8 @@ impl Tool for SelectionTool {
         {
             return actions;
         }
-        // Alt edits image content from its body; Cmd+Alt scales it. Native handles
-        // always keep their frame resize, including Alt from the centre.
-        if !self.direct
-            && !self.free
-            && matches!(ev.kind, PointerKind::Down)
-            && ev.click_count() < 2
-            && ev.mods.alt
-            && self.loaded.is_none()
-            && let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)
-            && let Some(object) = cx.doc.story(pl.sel.story).and_then(|story| story.objects.get(pl.sel.index))
-            && matches!(object.item.content, Content::Graphic(_))
-            && pl.canvas_rect.contains(p)
-            && anchored_handle_at(cx, p).is_none()
-            && anchored_content_is_frontmost(cx, &pl, p)
-            && let Some(loc) = cx.doc.find(pl.frame)
-            && let Some(frame) = cx.doc.item(pl.frame)
-        {
-            let xf = cx.layout.xf(pl.spread) * cx.doc.parent_xf(&loc) * cx.doc.text_xf(frame);
-            if xf.determinant().abs() > 1e-12 {
-                let scale_frame = ev.mods.cmd.then_some(pl.canvas_rect);
-                self.drag = Drag::AnchoredContent { sel: pl.sel, start: p, canvas_to_frame: xf.inverse(), scale_frame, translation: None };
-                return vec![if scale_frame.is_some() { Action::Begin("Transform Anchored Image Content".into()) } else { Action::Handled }];
-            }
+        if let Some(action) = self.start_anchored_content_drag(cx, ev) {
+            return vec![action];
         }
         // Anchored objects (inline graphics and the like): a press on a selected one's handle
         // resizes it, a press on one selects it. Dragging one to move it isn't implemented yet (the
