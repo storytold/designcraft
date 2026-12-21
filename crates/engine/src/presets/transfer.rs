@@ -2,6 +2,7 @@
 //! document carries (with the name conflict rules), and keep presets of travelling kinds in the
 //! active document.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use craft_settings::presets::{MAX_FILE_BYTES, PresetFolderError};
@@ -167,8 +168,14 @@ fn plan<T: PresetKind>(
     reserved: &dyn Fn(&str) -> bool,
 ) -> Vec<(String, T)> {
     let mut writes: Vec<(String, T)> = Vec::new();
+    // `writes` by name ignoring case, as `same_name` compares them: an import may list many thousands of entries.
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let push = |writes: &mut Vec<(String, T)>, index: &mut HashMap<String, usize>, name: String, value: T| {
+        index.insert(name.to_lowercase(), writes.len());
+        writes.push((name, value));
+    };
     for (name, value) in entries {
-        let planned = writes.iter().position(|(n, _)| same_name(n, &name));
+        let planned = index.get(&name.to_lowercase()).copied();
         let existing = match planned {
             _ if reserved(&name) => Some(None),
             Some(i) => writes.get(i).map(|(_, v)| Some(v.clone())),
@@ -176,7 +183,7 @@ fn plan<T: PresetKind>(
         };
         let Some(existing) = existing else {
             report.added.push(name.clone());
-            writes.push((name, value));
+            push(&mut writes, &mut index, name, value);
             continue;
         };
         match (existing, on_conflict) {
@@ -184,17 +191,18 @@ fn plan<T: PresetKind>(
             (Some(_), OnConflict::Skip) => report.skipped.push(name),
             (Some(_), OnConflict::Replace) => {
                 report.replaced.push(name.clone());
+                // A replaced slot keeps its key: the new name differs from the old one in case at most.
                 match planned.and_then(|i| writes.get_mut(i)) {
                     Some(slot) => *slot = (name, value),
-                    None => writes.push((name, value)),
+                    None => push(&mut writes, &mut index, name, value),
                 }
             }
             _ => {
-                let taken = |n: &str| reserved(n) || writes.iter().any(|(w, _)| same_name(w, n)) || current(n).is_some();
+                let taken = |n: &str| reserved(n) || index.contains_key(&n.to_lowercase()) || current(n).is_some();
                 match free_name(&name, "", taken) {
                     Some(to) => {
                         report.renamed.push(Renamed { from: name, to: to.clone() });
-                        writes.push((to, value));
+                        push(&mut writes, &mut index, to, value);
                     }
                     None => report.errors.push(EntryError { message: format!("no free name for `{name}`"), name }),
                 }
@@ -247,7 +255,12 @@ fn import_into_document<T: PresetKind>(
     mut report: Imported,
 ) -> Result<Imported> {
     let list = doc_entries(s, T::ID).to_vec();
-    let current = |n: &str| list.iter().find(|e| same_name(&e.name, n)).map(|e| super::decode::<T>(&e.settings));
+    // The first entry of each name ignoring case, as `same_name` compares them.
+    let mut by_name: HashMap<String, &PresetEntry> = HashMap::new();
+    for e in &list {
+        by_name.entry(e.name.to_lowercase()).or_insert(e);
+    }
+    let current = |n: &str| by_name.get(&n.to_lowercase()).map(|e| super::decode::<T>(&e.settings));
     let writes = plan::<T>(entries, on_conflict, &mut report, &current, &|_: &str| false);
     if writes.is_empty() {
         return Ok(report);
