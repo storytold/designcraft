@@ -466,6 +466,8 @@ const NOT_SEARCHED: &[&str] = &[
     "window.specialCharactersView",
     // A Story Editor table block's view, which its header row and context menu set.
     "app.storyEditorTable",
+    // The Presentation background, which B, W and G set while presenting.
+    "view.presentationBackground",
     // The workspace to switch to or delete.
     "window.workspace",
     "window.deleteWorkspace",

@@ -1302,6 +1302,26 @@ fn pointerless_drop(path: &std::path::Path, inner: egui::Rect) -> egui::RawInput
     raw
 }
 
+/// Presentation is for viewing: a file dropped on it changes nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_dropped_in_presentation_changes_nothing() {
+    let (mut app, frame, inside, _) = app_with_drop_frame();
+    app.services.pointer = Some(Box::new(move || Some(inside)));
+    app.run("view.screenMode", serde_json::json!({"mode": "presentation"})).unwrap();
+    let path = dropped_png("drop-presentation");
+    let ctx = crate::test_window::context();
+    let mut raw = pointerless_drop(&path, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+    app.raw_input_hook(&ctx, &mut raw);
+    ctx.run_ui(raw, |_| app.take_pending_drops()).textures_delta.clear();
+    let _ = std::fs::remove_file(&path);
+    assert!(app.pending_drops.is_empty(), "the drop is let go, not kept for later");
+    assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
+    let d = &app.session.doc().unwrap().doc;
+    assert_eq!(d.spreads[0].items.len(), 1, "no new object");
+    assert!(!matches!(d.item(designcraft_doc::ItemId(frame)).unwrap().content, designcraft_doc::Content::Graphic(_)), "the frame stays empty");
+}
+
 /// A file dragged in from the Finder brings no pointer events (winit sends none during a drag on
 /// macOS): the drop asks the system where the pointer is, so one dropped on a frame fills it.
 #[cfg(not(target_arch = "wasm32"))]
