@@ -197,10 +197,12 @@ impl State {
         match ink.kind.as_str() {
             "process" => (tr("Process"), false),
             "spot" => {
-                // As the plates print: the end of the alias chain, then the draft's conversion of the spot there.
+                // As the plates print: the end of the alias chain, then the draft's conversion of the spot there. An
+                // end with no spot row is a process ink, whose plate it prints on even with every spot converted.
                 let end = ink.alias_end.as_deref().unwrap_or(&ink.name);
+                let converted = |r: usize| self.all || self.edits.get(r).is_some_and(|e| e.to_process);
                 let row = self.inks.iter().position(|o| o.name == end && o.spot());
-                if self.all || row.and_then(|r| self.edits.get(r)).is_some_and(|e| e.to_process) {
+                if row.is_some_and(converted) {
                     (tr("Prints as process"), true)
                 } else if ink.alias_end.is_none() {
                     (tr("Spot"), false)
@@ -580,16 +582,22 @@ mod tests {
             })
             .unwrap();
         open(&mut app).unwrap();
-        let state = State::of(app.ui.dialog.as_ref().unwrap()).unwrap();
-        let text = |name: &str| state.type_text("en", state.inks.iter().position(|i| i.name == name).unwrap());
-        let note_on = |name: &str, target: &str| {
-            let (text, note) = text(name);
+        let mut state = State::of(app.ui.dialog.as_ref().unwrap()).unwrap();
+        let text = |state: &State, name: &str| state.type_text("en", state.inks.iter().position(|i| i.name == name).unwrap());
+        let note_on = |state: &State, name: &str, target: &str| {
+            let (text, note) = text(state, name);
             assert!(note && text.contains(target), "{name}: {text}");
         };
-        assert!(!text("Gold").1 && !text("Beta").1, "{:?} {:?}", text("Gold"), text("Beta"));
-        note_on("Navy", "Gold");
-        note_on("Teal", "Cyan");
-        note_on("Alpha", "Beta");
+        assert!(!text(&state, "Gold").1 && !text(&state, "Beta").1, "{:?} {:?}", text(&state, "Gold"), text(&state, "Beta"));
+        note_on(&state, "Navy", "Gold");
+        note_on(&state, "Teal", "Cyan");
+        note_on(&state, "Alpha", "Beta");
+
+        // All spots to process: a spot aliased to a process ink still prints on that ink's plate.
+        state.all = true;
+        note_on(&state, "Teal", "Cyan");
+        assert!(text(&state, "Gold").1, "{:?}", text(&state, "Gold"));
+        assert_eq!(text(&state, "Navy"), text(&state, "Gold"), "a chain ending on a spot prints as process");
     }
 
     /// OK applies the draft only to the inks it was made from: a spot deleted and made again under its name since
