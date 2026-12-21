@@ -1012,7 +1012,9 @@ pub(crate) fn place_table(
                 break;
             }
         } else {
-            let at_col_top = cur.last_baseline.is_none() && (top - col.y0).abs() < 1e-6;
+            // Below a spanning paragraph the column starts under it (`col.y0`), with that
+            // paragraph's baseline still the last one, so only the position tells a column top.
+            let at_col_top = (top - col.y0).abs() < 1e-6;
             // A row its start option has just moved needs no further move.
             let met = started == Some(r) || (r == header && first_row_met == Some((cur.fi, cur.col)));
             forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| !met));
