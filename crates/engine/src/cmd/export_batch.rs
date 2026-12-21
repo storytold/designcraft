@@ -209,7 +209,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"presets": presets, "versions": version_templates()}))
         }),
         cmd!(noundo "file.saveExportPreset", "Save Export Preset", [], None,
-            "{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused; characters a file name can't hold become `-` and square brackets around the name go, and the old spelling still finds it (also `preset.*` with kind `exportJob`)", super::always, save_preset),
+            "{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused; characters a file name can't hold become `-` and square brackets around the name go (numbered when another preset has that spelling), and the old name still finds it (also `preset.*` with kind `exportJob`)", super::always, save_preset),
         cmd!(noundo "file.deleteExportPreset", "Delete Export Preset", [], None, "{name} — a saved export preset (also `preset.*` with kind `exportJob`)", super::always, |s, p| {
             let name = str_param(p, "name").unwrap_or_default().to_string();
             crate::presets::delete_legacy::<ExportJob>(s, "file.deleteExportPreset", &name)?;
@@ -222,7 +222,7 @@ fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.saveExportPreset";
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(CMD, "missing `name`"))?.to_string();
     let job = job_param(CMD, p.get("job").ok_or_else(|| bad(CMD, "missing `job`"))?)?;
-    let name = crate::presets::save(s, &crate::presets::legacy_save_name(&name), job, true).map_err(|e| bad(CMD, e))?;
+    let name = crate::presets::save_legacy(s, &name, job).map_err(|e| bad(CMD, e))?;
     Ok(json!({"name": name}))
 }
 

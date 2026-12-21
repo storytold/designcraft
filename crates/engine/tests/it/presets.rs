@@ -37,6 +37,8 @@ fn legacy_presets_move_into_the_store_once_and_stay_for_older_builds() {
             {"title": "Flyer", "width": 400, "height": 600, "pages": 3, "facingPages": false},
             {"title": "[Poster]", "width": 400, "height": 600, "pages": 1, "facingPages": false},
             {"title": "NUL.old", "width": 500, "height": 300, "pages": 1, "facingPages": false},
+            {"title": "Q1/Q2", "width": 310, "height": 410, "pages": 1, "facingPages": false},
+            {"title": "Q1:Q2", "width": 320, "height": 420, "pages": 1, "facingPages": false},
         ],
         "exportPresets": [{"name": "Client", "job": {"versions": [{"name": "Web", "format": "png"}]}}],
     });
@@ -68,16 +70,45 @@ fn legacy_presets_move_into_the_store_once_and_stay_for_older_builds() {
     run(&mut s, "file.new", json!({"preset": "Q4: Report"}));
     assert_eq!(page(&s), (report["width"].as_f64().unwrap(), report["height"].as_f64().unwrap()));
 
+    // Old names that differ only in characters a file name can't hold each find and delete their own preset, and an
+    // old name never replaces a preset saved under the spelling the store would give it.
+    let sizes: Vec<(f64, f64)> = s.prefs.document_presets[3..5].iter().map(|p| (p.width, p.height)).collect();
+    for (old, size) in ["Q1/Q2", "Q1:Q2"].into_iter().zip(&sizes) {
+        run(&mut s, "file.new", json!({"preset": old}));
+        assert_eq!(page(&s), *size, "{old}");
+    }
+    let mine = json!({"name": "Q3-Q4", "width": 200, "height": 210});
+    run(&mut s, "file.savePreset", mine.clone());
+    let before = user_presets(&s);
+    for _ in 0..2 {
+        run(&mut s, "file.savePreset", json!({"name": "Q3:Q4", "width": 250, "height": 260}));
+    }
+    assert_eq!(user_presets(&s), before + 1, "saving under the old name again replaces its own preset");
+    run(&mut s, "file.new", json!({"preset": "Q3-Q4"}));
+    assert_eq!(page(&s), (mine["width"].as_f64().unwrap(), mine["height"].as_f64().unwrap()), "kept");
+    run(&mut s, "file.new", json!({"preset": "Q3:Q4"}));
+    assert_eq!(page(&s), (250.0, 260.0));
+    let left = user_presets(&s) - 1;
+    run(&mut s, "file.deletePreset", json!({"name": "Q1:Q2"}));
+    assert_eq!(user_presets(&s), left, "one preset deleted");
+    assert!(s.execute("file.new", &json!({"preset": "Q1:Q2"})).is_err());
+    run(&mut s, "file.new", json!({"preset": "Q1/Q2"}));
+    assert_eq!(page(&s), sizes[0], "the other old name's preset stays");
+
     // `file.new` without a preset makes the default preset's document; a later start still has it.
     let factory = NewDocument::default();
     run(&mut s, "file.new", json!({}));
     assert_eq!(page(&s), (factory.width, factory.height));
+    // A second window on the same presets keeps the default the first one set when it sets another kind's.
+    let mut other = start(&store, &serde_json::to_value(&s.prefs).unwrap());
     run(&mut s, "preset.setDefault", json!({"kind": "document", "name": "flyer"}));
+    run(&mut other, "preset.setDefault", json!({"kind": "exportJob", "name": "client"}));
     run(&mut s, "file.new", json!({}));
     assert_ne!(page(&s), (factory.width, factory.height), "the default preset's page size");
     assert_eq!(page(&s), (flyer.width, flyer.height));
     let again = start(&store, &serde_json::to_value(&s.prefs).unwrap());
     assert_eq!(presets::default::<NewDocument>(&again).map(|(name, _)| name), Some("Flyer".to_owned()));
+    assert_eq!(presets::default::<ExportJob>(&again).map(|(name, _)| name), Some("Client".to_owned()));
 
     let read = serde_json::to_value(serde_json::from_value::<Prefs>(legacy.clone()).unwrap()).unwrap();
     let written = serde_json::to_value(&s.prefs).unwrap();

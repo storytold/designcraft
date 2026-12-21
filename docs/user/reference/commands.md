@@ -1485,7 +1485,7 @@ How to read an entry:
 **Save Export Preset**
 
 ```text
-{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused; characters a file name can't hold become `-` and square brackets around the name go, and the old spelling still finds it (also `preset.*` with kind `exportJob`)
+{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused; characters a file name can't hold become `-` and square brackets around the name go (numbered when another preset has that spelling), and the old name still finds it (also `preset.*` with kind `exportJob`)
 ```
 
 ### `file.savePreset`
@@ -1493,7 +1493,7 @@ How to read an entry:
 **Save Document Preset**
 
 ```text
-{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused. Characters a file name can't hold become `-` and square brackets around the name go; `{name}` is the name kept, and the old spelling still finds it (also `preset.*` with kind `document`)
+{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused. Characters a file name can't hold become `-` and square brackets around the name go (numbered when another preset has that spelling); `{name}` is the name kept, and the old name still finds it (also `preset.*` with kind `document`)
 ```
 
 ### `file.serialize`

@@ -222,7 +222,7 @@ pub(super) fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let mut nd = NewDocument::default();
     apply_settings(&mut nd, p);
     check_size(CMD, &nd)?;
-    let name = crate::presets::save(s, &crate::presets::legacy_save_name(&name), nd, true).map_err(|e| bad(CMD, e))?;
+    let name = crate::presets::save_legacy(s, &name, nd).map_err(|e| bad(CMD, e))?;
     Ok(json!({"name": name}))
 }
 

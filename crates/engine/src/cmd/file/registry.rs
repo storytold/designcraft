@@ -21,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(Value::Array(presets))
         }),
         cmd!(noundo "file.savePreset", "Save Document Preset", [], None,
-            "{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused. Characters a file name can't hold become `-` and square brackets around the name go; `{name}` is the name kept, and the old spelling still finds it (also `preset.*` with kind `document`)",
+            "{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused. Characters a file name can't hold become `-` and square brackets around the name go (numbered when another preset has that spelling); `{name}` is the name kept, and the old name still finds it (also `preset.*` with kind `document`)",
             always, save_preset),
         cmd!(noundo "file.deletePreset", "Delete Document Preset", [], None, "{name} — a saved document preset (also `preset.*` with kind `document`)", always, |s, p| {
             let name = str_param(p, "name").unwrap_or_default().to_string();
