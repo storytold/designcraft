@@ -420,7 +420,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(_) => {
                 app.ui.image_export_draft = None;
                 app.select_tool("exportArea");
-                app.status(crate::i18n::tr(&app.ui.language, "Drag on a page to select the area to export (Esc to cancel)").to_string());
+                app.status(crate::i18n::tr(&app.ui.language, crate::dialogs::EXPORT_AREA_HINT).to_string());
                 Ok(Value::Null)
             }
             Err(e) => Err(e.to_string()),

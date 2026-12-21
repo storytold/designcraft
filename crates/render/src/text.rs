@@ -249,6 +249,52 @@ fn build(cs: &ComposedStory, ft: &FrameText) -> FrameGlyphs {
     FrameGlyphs { lines, elements }
 }
 
+/// Spread-space ink bounds of a composed text frame: glyph outlines, underlines, strikethroughs,
+/// paragraph decorations, tables, and footnotes. Anchored objects are measured separately by
+/// `item_visual_bounds` so their strokes and effects are included.
+pub(crate) fn frame_ink_bounds(cs: &ComposedStory, ft: &FrameText, xf: Affine, printing_only: bool) -> Option<Rect> {
+    let db = FontDb::global();
+    let mut acc: Option<Rect> = None;
+    for l in &ft.lines {
+        if let Some(b) = build_line(db, cs, l, ft.vertical).bounds {
+            acc = union(acc, xf.transform_rect_bbox(b));
+        }
+    }
+    for d in &ft.decos {
+        if d.nonprinting && printing_only {
+            continue;
+        }
+        let b = match &d.path {
+            Some(p) if !p.elements().is_empty() => {
+                let mut tp = p.clone();
+                tp.apply_affine(xf);
+                tp.bounding_box()
+            }
+            _ => xf.transform_rect_bbox(d.rect),
+        };
+        acc = union(acc, b);
+    }
+    for t in &ft.tables {
+        let sw = t.strokes.iter().map(|s| s.stroke.weight * 0.5).fold(0.0_f64, f64::max);
+        acc = union(acc, xf.transform_rect_bbox(t.rect.inflate(sw, sw)));
+        for c in &t.cells {
+            if let Some(cft) = c.text.frames.first()
+                && let Some(cb) = frame_ink_bounds(&c.text, cft, xf * Affine::translate(c.origin.to_vec2()), printing_only)
+            {
+                acc = union(acc, cb);
+            }
+        }
+    }
+    for n in &ft.notes {
+        if let Some(nft) = n.text.frames.first()
+            && let Some(nb) = frame_ink_bounds(&n.text, nft, xf * Affine::translate(n.origin.to_vec2()), printing_only)
+        {
+            acc = union(acc, nb);
+        }
+    }
+    acc
+}
+
 /// Conservative frame-space box of a line from its metrics (no outlines needed).
 fn line_box(l: &Line) -> Option<Rect> {
     let first = l.glyphs.first()?;

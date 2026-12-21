@@ -2373,9 +2373,62 @@ fn export_images_dialog_supports_selection_custom_area_and_custom_dimensions() {
     // 60 x 40 pt area scaled proportionally to width 120 px -> 120 x 80 px.
     assert_eq!(designcraft_render::image_size(&std::fs::read(&area_out).unwrap()), Some((120, 80)));
 
-    // File › Export Area as Image… switches directly to exportArea.
+    // File › Export Area as Image… switches directly to exportArea; Esc cancels without reopening
+    // the dialog and clears the status hint.
     app.run("app.exportArea", json!({})).unwrap();
     assert_eq!(app.session.tool_id(), "exportArea");
+    assert_eq!(app.ui.status, EXPORT_AREA_HINT);
+    app.session.tool_key(designcraft_tools::ToolKey::Escape, designcraft_tools::Mods::default(), view).unwrap();
+    app.after_engine();
+    assert_eq!(app.session.tool_id(), "selection");
+    assert!(app.ui.dialog.is_none(), "Esc after app.exportArea does not open Export Images");
+    assert!(app.ui.status.is_empty(), "status hint cleared after Esc: {:?}", app.ui.status);
+
+    // Draw Area from inside Export Images followed by Esc restores the stashed dialog settings and
+    // clears the status hint.
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("format".into(), json!("png"));
+    d.fields.insert("width".into(), json!("240"));
+    let snapshot = d.clone();
+    begin_export_area_from_dialog(&mut app, &snapshot);
+    app.ui.dialog = None;
+    assert_eq!(app.ui.status, EXPORT_AREA_HINT);
+    app.session.tool_key(designcraft_tools::ToolKey::Escape, designcraft_tools::Mods::default(), view).unwrap();
+    app.after_engine();
+    assert_eq!(app.session.tool_id(), "selection");
+    assert!(app.ui.status.is_empty(), "status hint cleared after Esc");
+    assert!(app.ui.image_export_draft.is_none(), "draft consumed on Esc restore");
+    let restored = app.ui.dialog.as_ref().expect("Esc restores stashed Export Images dialog");
+    assert_eq!((restored.s("format").as_str(), restored.s("width").as_str()), ("png", "240"));
+
+    // Manually typed Custom Area on page 2 targets spread 1 rather than spread 0.
+    let mut app2 = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app2.session.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 200, "height": 100})).unwrap();
+    let p2_box = app2.session.execute("frame.create", &json!({"spread": 1, "rect": [10, 10, 50, 50]})).unwrap()["id"].clone();
+    app2.session.execute("object.fill", &json!({"ids": [p2_box], "swatch": "[Black]"})).unwrap();
+    app2.session.execute("selection.set", &json!({"ids": [p2_box]})).unwrap();
+    app2.run("app.exportImages", json!({})).unwrap();
+    {
+        let d = app2.ui.dialog.as_mut().unwrap();
+        d.fields.insert("scope".into(), json!("area"));
+        d.fields.insert("areaX".into(), json!("10 pt"));
+        d.fields.insert("areaY".into(), json!("10 pt"));
+        d.fields.insert("areaW".into(), json!("40 pt"));
+        d.fields.insert("areaH".into(), json!("40 pt"));
+    }
+    let d = app2.ui.dialog.as_ref().unwrap();
+    let params = image_export_params(&app2, d).unwrap();
+    assert_eq!(params["spread"], json!(1), "typed custom area targets the active spread: {params}");
+    assert!(image_export_spread_caption(&app2, d).is_some_and(|c| c.contains('2')));
+
+    // Anchored object selection enables Selection export.
+    let tf = app2.session.execute("frame.create", &json!({"spread": 0, "rect": [10, 10, 90, 60], "content": "text", "text": "a"})).unwrap();
+    let story = tf["story"].clone();
+    let badge = app2.session.execute("frame.create", &json!({"spread": 0, "rect": [0, 0, 16, 16]})).unwrap()["id"].clone();
+    app2.session.execute("anchored.insert", &json!({"ids": [badge], "story": story, "pos": 0})).unwrap();
+    app2.session.execute("anchored.select", &json!({"story": story, "index": 0})).unwrap();
+    assert!(has_image_export_selection(&app2), "anchored selection enables Export Images › Selection");
 }
 
 fn make_checker_png_b64(side: u32) -> String {

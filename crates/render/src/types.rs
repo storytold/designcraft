@@ -35,6 +35,9 @@ pub struct RenderOptions {
     /// When `Some`, draw only these items (and their descendants) on the spread; parent items and
     /// unselected items are skipped.
     pub only: Option<Vec<designcraft_doc::ItemId>>,
+    /// When `Some`, draw only this anchored object (when it composes in a visible, printable text
+    /// frame on the spread), preserving its ancestor clips.
+    pub only_anchored: Option<designcraft_doc::AnchoredSel>,
     /// Draw text smaller than this many pixels as grey bars ("greeking"); 0 = never.
     pub greek_below_px: f64,
     /// Drop shadow on pages (screen view).

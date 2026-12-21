@@ -130,7 +130,14 @@ impl DesignApp {
                     let d = dialogs::frame_size_dialog(self, params);
                     dialogs::replace_dialog(self, d);
                 }
-                UiRequest::Dialog { id, params } if id == "exportImages" => dialogs::open_image_export_with(self, params),
+                UiRequest::Dialog { id, params } if id == "exportImages" => {
+                    dialogs::clear_export_area_hint(self);
+                    if params.get("cancelled").and_then(Value::as_bool) == Some(true) {
+                        dialogs::reopen_image_export_from_draft(self);
+                    } else {
+                        dialogs::open_image_export_with(self, params);
+                    }
+                }
                 UiRequest::Dialog { id, params } => dialogs::replace_dialog(self, dialogs::Dialog::new(&id, params)),
                 UiRequest::View { params } => canvas::apply_view_request(self, &params),
                 UiRequest::Pick { purpose, params } => {
@@ -142,6 +149,10 @@ impl DesignApp {
             if was_find && self.ui.dialog.as_ref().is_none_or(|d| d.id != "findChange") {
                 self.session.reset_find_scope();
             }
+        }
+        if self.session.tool_id() != "exportArea" {
+            self.ui.image_export_draft = None;
+            dialogs::clear_export_area_hint(self);
         }
         // New documents get a fitted view.
         if let Some(st) = self.session.active() {

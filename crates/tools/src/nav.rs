@@ -967,7 +967,7 @@ impl Tool for ExportAreaTool {
     fn key(&mut self, _cx: &ToolContext, key: crate::ToolKey, _mods: Mods) -> Vec<Action> {
         if key == crate::ToolKey::Escape {
             self.start = None;
-            return vec![Action::SwitchTool("selection".into())];
+            return vec![Action::SwitchTool("selection".into()), Action::Dialog("exportImages".into(), json!({"cancelled": true}))];
         }
         vec![]
     }

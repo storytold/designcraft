@@ -2079,10 +2079,91 @@ pub fn open_epub_export(app: &mut DesignApp) {
     app.ui.dialog = Some(Dialog::new("epubExport", fields));
 }
 
-/// Whether the active document has an object selection (or text caret in a frame) that Export
+/// Status-bar hint shown while the `exportArea` drag tool is active.
+pub(crate) const EXPORT_AREA_HINT: &str = "Drag on a page to select the area to export (Esc to cancel)";
+
+/// Clears the `exportArea` status-bar hint if it is still the active status message.
+pub(crate) fn clear_export_area_hint(app: &mut DesignApp) {
+    let hint = crate::i18n::tr(&app.ui.language, EXPORT_AREA_HINT);
+    if app.ui.status == hint {
+        app.ui.status.clear();
+    }
+}
+
+/// Whether the active document has an object, text, or anchored selection that Export
 /// Images › Selection can export.
 pub(crate) fn has_image_export_selection(app: &DesignApp) -> bool {
-    app.session.active().is_some_and(|st| !st.selection.items.is_empty() || st.selection.text.is_some())
+    app.session.active().is_some_and(|st| !st.selection.items.is_empty() || st.selection.text.is_some() || st.selection.anchored.is_some())
+}
+
+fn spread_ref_json(sr: designcraft_doc::SpreadRef) -> Value {
+    match sr {
+        designcraft_doc::SpreadRef::Doc(i) => json!(i),
+        designcraft_doc::SpreadRef::Parent(i) => json!({"kind": "parent", "index": i}),
+    }
+}
+
+fn parse_spread_ref(v: &Value) -> Option<designcraft_doc::SpreadRef> {
+    if let Some(i) = v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+        return Some(designcraft_doc::SpreadRef::Doc(i));
+    }
+    let o = v.as_object()?;
+    let i = o.get("index")?.as_u64().and_then(|n| usize::try_from(n).ok())?;
+    match o.get("kind")?.as_str()? {
+        "doc" => Some(designcraft_doc::SpreadRef::Doc(i)),
+        "parent" => Some(designcraft_doc::SpreadRef::Parent(i)),
+        _ => None,
+    }
+}
+
+/// Spread targeted by a manually typed Custom Area before Draw Area… supplies an explicit spread.
+fn default_image_export_spread(app: &DesignApp) -> Option<designcraft_doc::SpreadRef> {
+    let st = app.session.active()?;
+    if !st.editing_parents
+        && let Some(first) = crate::panels::pages::explicit_selection(app, &st.doc).and_then(|v| v.into_iter().next())
+        && let Some((si, _)) = st.doc.page_loc(first)
+    {
+        return Some(designcraft_doc::SpreadRef::Doc(si));
+    }
+    if let Some((sr, _)) = crate::canvas::page_target(app) {
+        return Some(sr);
+    }
+    if let Some(sr) = crate::canvas::current_spread(app) {
+        return Some(sr);
+    }
+    if let Some(loc) = st.selection.items.first().and_then(|&id| st.doc.find(id)) {
+        return Some(loc.spread);
+    }
+    if st.editing_parents && !st.doc.parents.is_empty() {
+        Some(designcraft_doc::SpreadRef::Parent(0))
+    } else if !st.doc.spreads.is_empty() {
+        Some(designcraft_doc::SpreadRef::Doc(0))
+    } else {
+        None
+    }
+}
+
+/// Caption identifying which spread Custom Area coordinates refer to.
+pub(crate) fn image_export_spread_caption(app: &DesignApp, d: &Dialog) -> Option<String> {
+    let st = app.session.active()?;
+    let sr = d.fields.get("spread").and_then(parse_spread_ref).or_else(|| default_image_export_spread(app))?;
+    let target = match sr {
+        designcraft_doc::SpreadRef::Doc(si) => {
+            let sp = st.doc.spreads.get(si)?;
+            let first = st.doc.first_page_of_spread(si);
+            let label = crate::panels::pages::spread_label(app, &st.doc, first, sp.pages.len());
+            if sp.pages.len() > 1 {
+                crate::i18n::tr(&app.ui.language, "Pages {pages}").replace("{pages}", &label)
+            } else {
+                crate::i18n::tr(&app.ui.language, "Page {page}").replace("{page}", &label)
+            }
+        }
+        designcraft_doc::SpreadRef::Parent(pi) => {
+            let sp = st.doc.parents.get(pi)?;
+            sp.parent.as_ref().map(|p| p.label()).unwrap_or_else(|| format!("Parent {}", pi + 1))
+        }
+    };
+    Some(crate::i18n::tr(&app.ui.language, "Coordinates on {target}").replace("{target}", &target))
 }
 
 /// File › Export Images…: the dialog, with the pages selected in the Pages panel as the page range
@@ -2124,6 +2205,11 @@ pub fn open_image_export_with(app: &mut DesignApp, params: Value) {
             d.set_measure_in("areaH", (y1 - y0).max(0.0), vu);
         }
     }
+    if !d.fields.contains_key("spread")
+        && let Some(sr) = default_image_export_spread(app)
+    {
+        d.fields.insert("spread".into(), spread_ref_json(sr));
+    }
     if d.s("scope") == "pages"
         && let Some(st) = app.session.active()
     {
@@ -2135,6 +2221,16 @@ pub fn open_image_export_with(app: &mut DesignApp, params: Value) {
     replace_dialog(app, d);
 }
 
+/// Restores the Export Images dialog stashed by Draw Area when the user presses Esc to cancel.
+pub fn reopen_image_export_from_draft(app: &mut DesignApp) {
+    let Some(stashed) = app.ui.image_export_draft.take() else { return };
+    let mut d = Dialog::new("exportImages", Value::Object(stashed));
+    if let Some(st) = app.session.active() {
+        d.unit = st.doc.settings.horizontal_units;
+    }
+    replace_dialog(app, d);
+}
+
 /// Stashes the current Export Images fields and switches to the `exportArea` tool so the user can
 /// drag a rectangle on the page and return directly to the dialog.
 pub(crate) fn begin_export_area_from_dialog(app: &mut DesignApp, d: &Dialog) {
@@ -2142,7 +2238,7 @@ pub(crate) fn begin_export_area_from_dialog(app: &mut DesignApp, d: &Dialog) {
     draft.remove("status");
     app.ui.image_export_draft = Some(draft);
     app.select_tool("exportArea");
-    app.status(crate::i18n::tr(&app.ui.language, "Drag on a page to select the area to export (Esc to cancel)").to_string());
+    app.status(crate::i18n::tr(&app.ui.language, EXPORT_AREA_HINT).to_string());
 }
 
 /// The options of an Export Images dialog as `file.exportPng` / `file.exportJpeg` parameters (plus `format`).
@@ -2199,6 +2295,8 @@ fn image_export_params(app: &DesignApp, d: &Dialog) -> Result<Value, String> {
             params["area"] = json!([x, y, x + w, y + h]);
             if let Some(spread) = d.fields.get("spread").filter(|v| !v.is_null()) {
                 params["spread"] = spread.clone();
+            } else if let Some(sr) = default_image_export_spread(app) {
+                params["spread"] = spread_ref_json(sr);
             }
         }
         _ => {

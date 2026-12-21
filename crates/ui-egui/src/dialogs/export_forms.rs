@@ -371,6 +371,9 @@ fn image_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
             let is_pages = scope == "pages";
             let is_area = scope == "area";
             if is_area {
+                if let Some(caption) = super::image_export_spread_caption(app, d) {
+                    note(ui, &caption);
+                }
                 Row::new().id_salt("image_export_area_pos").show(ui, |ui, _| {
                     FieldGroup::new(tr("Custom Area")).id_salt("image_export_area_x_group").show(ui, |ui, _| {
                         field(ui, &tr("Left:"), "area_x", |ui| {

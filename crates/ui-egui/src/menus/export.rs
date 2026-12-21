@@ -173,17 +173,19 @@ fn write_images(app: &mut DesignApp, cmd: &str, params: Value, path: &str) -> Re
     let numbered = images.len() > 1;
     let mut files = Vec::new();
     for (i, image) in images.iter().enumerate() {
-        let pages: Vec<u64> = image["pages"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
-        let label = match (pages.first(), pages.last()) {
-            (Some(a), Some(b)) if a != b => format!("{a}-{b}"),
-            (Some(a), _) => a.to_string(),
-            _ => (i + 1).to_string(),
-        };
+        let label = image["label"].as_str().map(str::to_owned).unwrap_or_else(|| {
+            let pages: Vec<u64> = image["pages"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+            match (pages.first(), pages.last()) {
+                (Some(a), Some(b)) if a != b => format!("{a}-{b}"),
+                (Some(a), _) => a.to_string(),
+                _ => (i + 1).to_string(),
+            }
+        });
         let name = designcraft_engine::cmd::image_file_name(path, &label, numbered);
         let bytes = designcraft_engine::cmd::base64_decode(image["base64"].as_str().unwrap_or_default());
         let w = app.services.write.as_mut().ok_or("no writer")?;
         w(&name, &bytes)?;
-        files.push(json!({"path": name, "page": image["page"], "pages": image["pages"], "bytes": bytes.len()}));
+        files.push(json!({"path": name, "page": image["page"], "pages": image["pages"], "label": label, "bytes": bytes.len()}));
     }
     Ok(json!({"files": files, "pages": r["pages"], "warnings": r["warnings"]}))
 }

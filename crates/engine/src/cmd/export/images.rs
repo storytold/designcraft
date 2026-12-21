@@ -34,8 +34,12 @@ struct Target {
     rect: Rect,
     /// Validated output pixel dimensions `(width, height)`.
     pixels: (u32, u32),
+    /// Print resolution `(x, y)` in ppi matching `pixels` over `rect`.
+    dpi: (f64, f64),
     /// When `Some`, draw only these items (and their descendants).
     only: Option<Vec<ItemId>>,
+    /// When `Some`, draw only this anchored object.
+    only_anchored: Option<designcraft_doc::AnchoredSel>,
     /// Whether to draw the page paper fill.
     paper: bool,
     /// The document pages it shows (0-based, document order; empty on a parent spread).
@@ -110,6 +114,23 @@ fn target_pixels(r: Rect, ppi: f64, width: Option<u32>, height: Option<u32>) -> 
         return None;
     }
     Some((w, h))
+}
+
+/// Print resolution `(x, y)` in ppi that matches `pixels` across `r` (points). When neither
+/// `width` nor `height` was requested, preserves the exact requested `ppi`.
+fn target_dpi(r: Rect, pixels: (u32, u32), ppi: f64, width: Option<u32>, height: Option<u32>) -> (f64, f64) {
+    if width.is_some() || height.is_some() { (f64::from(pixels.0) * 72.0 / r.width(), f64::from(pixels.1) * 72.0 / r.height()) } else { (ppi, ppi) }
+}
+
+/// Human-readable size refusal naming whichever sizing control (`width`/`height` or `ppi`) drove
+/// the raster dimensions.
+fn size_error(subject: &str, ppi: f64, width: Option<u32>, height: Option<u32>) -> String {
+    match (width, height) {
+        (Some(w), Some(h)) => format!("{subject} is too large to render at {w}\u{00d7}{h} pixels"),
+        (Some(w), None) => format!("{subject} is too large to render at {w} pixels wide"),
+        (None, Some(h)) => format!("{subject} is too large to render at {h} pixels tall"),
+        (None, None) => format!("{subject} is too large to render at {ppi} ppi"),
+    }
 }
 
 /// `so_far` plus the base64 that `bytes` encode to, or an error when the images come to more than
@@ -201,11 +222,11 @@ fn color_param(id: &str, p: &Value, kind: Kind) -> Result<ImageColor> {
 /// What an image export asks for, checked: the images it makes and the options of each.
 struct Plan {
     targets: Vec<Target>,
-    ppi: f64,
     quality: u8,
     color: ImageColor,
     transparent: bool,
     path: Option<String>,
+    warnings: Vec<String>,
 }
 
 fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
@@ -273,6 +294,7 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
         return Err(bad(id, "spread applies only with area"));
     }
 
+    let mut plan_warnings = Vec::new();
     let targets: Vec<Target> = if selection {
         let mut ids = st.selection.items.clone();
         if ids.is_empty()
@@ -281,40 +303,54 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
         {
             ids.push(frame);
         }
-        if ids.is_empty() {
-            return Err(bad(id, "nothing is selected"));
-        }
-        let mut by_spread: Vec<(SpreadRef, Vec<ItemId>)> = Vec::new();
-        for item_id in ids {
-            let Some(loc) = st.doc.find(item_id) else { continue };
-            if let Some((_, list)) = by_spread.iter_mut().find(|(sr, _)| *sr == loc.spread) {
-                if !list.contains(&item_id) {
-                    list.push(item_id);
-                }
-            } else {
-                by_spread.push((loc.spread, vec![item_id]));
-            }
-        }
-        by_spread.sort_by_key(|(sr, _)| match *sr {
-            SpreadRef::Doc(i) => (0u8, i),
-            SpreadRef::Parent(i) => (1u8, i),
-        });
         let bounds_opts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
-        let mut out = Vec::new();
-        for (sr, spread_ids) in by_spread {
-            let Some(rect) = designcraft_render::items_visual_bounds(&st.doc, sr, &spread_ids, &bounds_opts) else {
-                continue;
+        if ids.is_empty() {
+            let Some(anchored) = st.selection.anchored else {
+                return Err(bad(id, "nothing is selected"));
+            };
+            let Some((sr, rect)) = designcraft_render::anchored_visual_bounds(&st.doc, &s.cache, anchored, &bounds_opts) else {
+                return Err(bad(id, "the selected objects have nothing printable to export"));
             };
             let pages = spread_pages(&st.doc, sr);
             let label = target_label(sr, &pages, "selection");
-            let pixels = target_pixels(rect, ppi, width, height)
-                .ok_or_else(|| bad(id, format!("selection on {label} is too large to render at {ppi} ppi")))?;
-            out.push(Target { spread: sr, rect, pixels, only: Some(spread_ids), paper: false, pages, label });
+            let subject = format!("selection on {label}");
+            let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
+            let dpi = target_dpi(rect, pixels, ppi, width, height);
+            vec![Target { spread: sr, rect, pixels, dpi, only: None, only_anchored: Some(anchored), paper: false, pages, label }]
+        } else {
+            let mut by_spread: Vec<(SpreadRef, Vec<ItemId>)> = Vec::new();
+            for item_id in ids {
+                let Some(loc) = st.doc.find(item_id) else { continue };
+                if let Some((_, list)) = by_spread.iter_mut().find(|(sr, _)| *sr == loc.spread) {
+                    if !list.contains(&item_id) {
+                        list.push(item_id);
+                    }
+                } else {
+                    by_spread.push((loc.spread, vec![item_id]));
+                }
+            }
+            by_spread.sort_by_key(|(sr, _)| match *sr {
+                SpreadRef::Doc(i) => (0u8, i),
+                SpreadRef::Parent(i) => (1u8, i),
+            });
+            let mut out = Vec::new();
+            for (sr, spread_ids) in by_spread {
+                let pages = spread_pages(&st.doc, sr);
+                let label = target_label(sr, &pages, "selection");
+                let Some(rect) = designcraft_render::items_visual_bounds(&st.doc, &s.cache, sr, &spread_ids, &bounds_opts) else {
+                    plan_warnings.push(format!("Selection on {label} has nothing printable and was skipped."));
+                    continue;
+                };
+                let subject = format!("selection on {label}");
+                let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
+                let dpi = target_dpi(rect, pixels, ppi, width, height);
+                out.push(Target { spread: sr, rect, pixels, dpi, only: Some(spread_ids), only_anchored: None, paper: false, pages, label });
+            }
+            if out.is_empty() {
+                return Err(bad(id, "the selected objects have nothing printable to export"));
+            }
+            out
         }
-        if out.is_empty() {
-            return Err(bad(id, "the selected objects have nothing printable to export"));
-        }
-        out
     } else if let Some(area) = area {
         let (sr, rect, pages) = if has_spread {
             let sr = crate::cmd::spread_param(p, id)?;
@@ -339,8 +375,9 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
             (sr, area, spread_pages(&st.doc, sr))
         };
         let label = target_label(sr, &pages, "area");
-        let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, format!("area is too large to render at {ppi} ppi")))?;
-        vec![Target { spread: sr, rect, pixels, only: None, paper: !transparent, pages, label }]
+        let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, size_error("area", ppi, width, height)))?;
+        let dpi = target_dpi(rect, pixels, ppi, width, height);
+        vec![Target { spread: sr, rect, pixels, dpi, only: None, only_anchored: None, paper: !transparent, pages, label }]
     } else {
         let pages = pages_param(id, p, count)?.unwrap_or_else(|| (0..count).collect());
         if pages.is_empty() {
@@ -363,11 +400,11 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
             let mut out = Vec::new();
             for (si, shown) in by_spread {
                 let label = page_range_label(&shown).unwrap_or_else(|| "1".to_string());
-                let (sr, rect) = Renderer::spread_export_rect(&st.doc, si, bleed)
-                    .ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
-                let pixels =
-                    target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
-                out.push(Target { spread: sr, rect, pixels, only: None, paper: !transparent, pages: shown, label });
+                let subject = format!("page {label}");
+                let (sr, rect) = Renderer::spread_export_rect(&st.doc, si, bleed).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
+                let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
+                let dpi = target_dpi(rect, pixels, ppi, width, height);
+                out.push(Target { spread: sr, rect, pixels, dpi, only: None, only_anchored: None, paper: !transparent, pages: shown, label });
             }
             out
         } else {
@@ -375,16 +412,16 @@ fn plan(s: &Session, p: &Value, id: &str, kind: Kind) -> Result<Plan> {
             for &abs in &pages {
                 let shown = vec![abs];
                 let label = (abs + 1).to_string();
-                let (sr, rect) = Renderer::page_export_rect(&st.doc, abs, bleed)
-                    .ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
-                let pixels =
-                    target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
-                out.push(Target { spread: sr, rect, pixels, only: None, paper: !transparent, pages: shown, label });
+                let subject = format!("page {label}");
+                let (sr, rect) = Renderer::page_export_rect(&st.doc, abs, bleed).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
+                let pixels = target_pixels(rect, ppi, width, height).ok_or_else(|| bad(id, size_error(&subject, ppi, width, height)))?;
+                let dpi = target_dpi(rect, pixels, ppi, width, height);
+                out.push(Target { spread: sr, rect, pixels, dpi, only: None, only_anchored: None, paper: !transparent, pages: shown, label });
             }
             out
         }
     };
-    Ok(Plan { targets, ppi, quality, color, transparent, path })
+    Ok(Plan { targets, quality, color, transparent, path, warnings: plan_warnings })
 }
 
 /// The labels (`3`, `2-3`) the images of an export of `p` are numbered by, once its options are
@@ -398,11 +435,12 @@ pub fn image_labels(s: &Session, png: bool, p: &Value) -> Result<Vec<String>> {
 
 fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Value> {
     let st = s.doc()?;
-    let Plan { targets, ppi, quality, color, transparent, path } = plan(s, p, id, kind)?;
+    let Plan { targets, quality, color, transparent, path, warnings: plan_warnings } = plan(s, p, id, kind)?;
 
     let shown: Vec<usize> = targets.iter().flat_map(|t| t.pages.iter().copied()).collect();
-    let mut warnings = if shown.is_empty() { Vec::new() } else { crate::cmd::preflight::overset_warnings(s, Some(&shown)) };
+    let mut warnings = plan_warnings;
     if !shown.is_empty() {
+        warnings.extend(crate::cmd::preflight::overset_warnings(s, Some(&shown)));
         warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, Some(&shown)));
     }
 
@@ -421,6 +459,7 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
                 paper: t.paper,
                 background: (!transparent).then_some([255, 255, 255, 255]),
                 only: t.only.clone(),
+                only_anchored: t.only_anchored,
                 ..Default::default()
             };
             // The rendered pixels are let go once encoded, before the file is written or turned
@@ -428,10 +467,10 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
             let (width, height, bytes) = {
                 let img = renderer
                     .render_spread_rect_size(&st.doc, &s.cache, t.spread, t.rect, t.pixels, &opts)
-                    .ok_or_else(|| bad(id, format!("page {label} is too large to render at {ppi} ppi")))?;
+                    .ok_or_else(|| bad(id, format!("page {label} is too large to render at {}\u{00d7}{} pixels", t.pixels.0, t.pixels.1)))?;
                 let bytes = match kind {
-                    Kind::Png => img.to_png_as(color, Some(ppi)),
-                    Kind::Jpeg => img.to_jpeg_as(quality, color, Some(ppi)),
+                    Kind::Png => img.to_png_with_dpi(color, Some(t.dpi)),
+                    Kind::Jpeg => img.to_jpeg_with_dpi(quality, color, Some(t.dpi)),
                 }
                 .map_err(|e| bad(id, format!("page {label}: {e}")))?;
                 (img.width, img.height, bytes)
@@ -443,13 +482,13 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
                     let file = file_name(path, label, numbered);
                     // Through the helper, which says there is no file system on the web.
                     write_file(&file, &bytes)?;
-                    Ok(json!({"path": file, "page": page, "pages": pages, "bytes": bytes.len(), "width": width, "height": height}))
+                    Ok(json!({"path": file, "page": page, "pages": pages, "label": label, "bytes": bytes.len(), "width": width, "height": height}))
                 }
                 None => {
                     // Before keeping it: an export with no path holds every image's base64 at once.
                     inline = inline_total(id, inline, bytes.len(), MAX_INLINE_BYTES)?;
                     Ok(json!({
-                        "page": page, "pages": pages, "base64": crate::cmd::file::base64_encode(&bytes),
+                        "page": page, "pages": pages, "label": label, "base64": crate::cmd::file::base64_encode(&bytes),
                         "bytes": bytes.len(), "width": width, "height": height
                     }))
                 }
@@ -931,5 +970,124 @@ mod tests {
         refused(&mut s, "file.exportJpeg", json!({"width": 0}), "width must be");
         refused(&mut s, "file.exportJpeg", json!({"height": 70000}), "height must be");
         refused(&mut s, "file.exportJpeg", json!({"width": 10.5}), "width must be");
+        // Pixel-dimension size errors do not blame ppi.
+        let err = s.execute("file.exportPng", &json!({"width": 30000, "height": 30000})).unwrap_err().to_string();
+        assert!(err.contains("pixels") && !err.contains("ppi"), "{err}");
+    }
+
+    /// Custom width/height exports record the effective print resolution that matches their pixels
+    /// over the exported rectangle, rather than the default 300 ppi.
+    #[test]
+    fn custom_dimensions_record_matching_print_resolution() {
+        let mut s = pages_with_a_box(1); // 100 x 50 pt
+        let r = s.execute("file.exportPng", &json!({"width": 1200})).unwrap();
+        let png = base64_decode(r["images"][0]["base64"].as_str().unwrap());
+        let (x, y) = designcraft_images::raster_resolution(&png).expect("PNG records resolution");
+        let expected = 1200.0 * 72.0 / 100.0; // 864 ppi
+        assert!((x - expected).abs() < 2.0 && (y - expected).abs() < 2.0, "got {x}x{y}, expected ~{expected}");
+
+        let r = s.execute("file.exportJpeg", &json!({"area": [10, 10, 90, 40], "width": 200, "height": 120})).unwrap();
+        let jpg = base64_decode(r["images"][0]["base64"].as_str().unwrap());
+        let (x, y) = designcraft_images::raster_resolution(&jpg).expect("JPEG records resolution");
+        assert!((x - 180.0).abs() < 2.0 && (y - 288.0).abs() < 2.0, "got {x}x{y}, expected ~180x288");
+    }
+
+    /// Selection bounds include miter tips on rotated shapes, glyphs of type on a path, and
+    /// centered strokes on open paths even when align is Inside.
+    #[test]
+    fn selection_bounds_include_miter_tips_path_text_and_open_inside_strokes() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 200, "height": 200})).unwrap();
+
+        // 40x40 square rotated 45 deg with a 10 pt centered mitered stroke: diagonal tips reach
+        // ~7.07 pt beyond the path vertices, exceeding the naive 5 pt stroke_outset.
+        let sq = s.execute("frame.create", &json!({"rect": [60, 60, 100, 100]})).unwrap()["id"].clone();
+        s.execute("object.stroke", &json!({"ids": [sq], "swatch": "[Black]", "weight": 10, "align": "center", "join": "miter"})).unwrap();
+        s.execute("transform.rotate", &json!({"ids": [sq], "angle": 45})).unwrap();
+        s.execute("selection.set", &json!({"ids": [sq]})).unwrap();
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72, "transparent": true})).unwrap();
+        let w = r["images"][0]["width"].as_u64().unwrap();
+        let h = r["images"][0]["height"].as_u64().unwrap();
+        let naive = (40.0 * std::f64::consts::SQRT_2 + 10.0).round() as u64;
+        assert!(w > naive && h > naive, "miter tips widen exported bounds beyond naive outset: {w}x{h} vs {naive}");
+
+        // Type on a horizontal unstroked path: glyphs sit above the zero-height path and must export.
+        let line = s.execute("line.create", &json!({"a": [20, 150], "b": [160, 150]})).unwrap()["id"].clone();
+        s.execute("object.stroke", &json!({"ids": [line], "swatch": "[None]", "weight": 0})).unwrap();
+        s.execute("type.onPath", &json!({"id": line, "text": "Hello"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [line]})).unwrap();
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72, "transparent": true})).unwrap();
+        let img = designcraft_images::decode_rgba(&base64_decode(r["images"][0]["base64"].as_str().unwrap())).unwrap();
+        assert!(img.height() > 5, "path text has glyph height: {}x{}", img.width(), img.height());
+        assert!(img.pixels().any(|p| p.0[3] > 200), "path text glyphs are drawn");
+
+        // Horizontal open line with Inside-aligned stroke renders centered and must export.
+        let open = s.execute("line.create", &json!({"a": [20, 180], "b": [120, 180]})).unwrap()["id"].clone();
+        s.execute("object.stroke", &json!({"ids": [open], "swatch": "[Black]", "weight": 6, "align": "inside"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [open]})).unwrap();
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72, "transparent": true})).unwrap();
+        assert!(r["images"][0]["height"].as_u64().unwrap() >= 6, "{r}");
+    }
+
+    /// Direct-selecting an item inside a Paste Into frame exports it clipped to the frame.
+    #[test]
+    fn selection_export_clips_direct_selected_paste_into_child() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 200, "height": 200})).unwrap();
+        let host = s.execute("frame.create", &json!({"rect": [50, 50, 90, 90]})).unwrap()["id"].clone();
+        let big = s.execute("frame.create", &json!({"rect": [10, 10, 150, 150]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [big], "swatch": "[Black]"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [big]})).unwrap();
+        s.execute("edit.cut", &json!({})).unwrap();
+        s.execute("selection.set", &json!({"ids": [host]})).unwrap();
+        s.execute("edit.pasteInto", &json!({})).unwrap();
+
+        let host_id = designcraft_doc::ItemId(host.as_u64().unwrap());
+        let child_id = s.doc().unwrap().doc.item(host_id).unwrap().children()[0].id;
+        s.execute("selection.set", &json!({"ids": [child_id.0]})).unwrap();
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72, "transparent": true})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(40), Some(40)));
+    }
+
+    /// Distant pasteboard items beyond the canvas-culling margin still render in selection and area
+    /// exports, and selected anchored objects export cleanly.
+    #[test]
+    fn distant_pasteboard_anchored_selection_and_skipped_spread_warnings() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 100, "height": 100})).unwrap();
+
+        // Item placed far on the pasteboard (> 2000 pt from page).
+        let far = s.execute("frame.create", &json!({"rect": [3000, 10, 3040, 50]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [far], "swatch": "[Black]"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [far]})).unwrap();
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72, "transparent": true})).unwrap();
+        let img = designcraft_images::decode_rgba(&base64_decode(r["images"][0]["base64"].as_str().unwrap())).unwrap();
+        assert!(img.get_pixel(20, 20).0[3] == 255 && img.get_pixel(20, 20).0[0] < 40, "distant selection renders");
+        assert_eq!(r["images"][0]["label"], json!("1"));
+
+        let r = s.execute("file.exportPng", &json!({"area": [3000, 10, 3040, 50], "ppi": 72, "transparent": true})).unwrap();
+        let img = designcraft_images::decode_rgba(&base64_decode(r["images"][0]["base64"].as_str().unwrap())).unwrap();
+        assert!(img.get_pixel(20, 20).0[3] == 255 && img.get_pixel(20, 20).0[0] < 40, "distant area renders");
+
+        // Skipping a spread whose selection has nothing printable emits a warning.
+        let nonprint = s.execute("frame.create", &json!({"spread": 1, "rect": [10, 10, 40, 40]})).unwrap()["id"].clone();
+        s.execute("object.attributes", &json!({"ids": [nonprint], "nonprinting": true})).unwrap();
+        s.execute("selection.set", &json!({"ids": [far, nonprint]})).unwrap();
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72})).unwrap();
+        assert_eq!(r["images"].as_array().unwrap().len(), 1);
+        let warnings = r["warnings"].as_array().unwrap();
+        assert!(warnings.iter().any(|w| w.as_str().is_some_and(|s| s.contains("skipped"))), "expected skipped warning: {warnings:?}");
+
+        // Selected anchored object exports cleanly.
+        let tf = s.execute("frame.create", &json!({"rect": [10, 10, 90, 90], "content": "text", "text": "ab"})).unwrap();
+        let story = tf["story"].clone();
+        let badge = s.execute("frame.create", &json!({"rect": [0, 0, 20, 16]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [badge], "swatch": "[Black]"})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [badge], "story": story, "pos": 1})).unwrap();
+        s.execute("anchored.select", &json!({"story": story, "index": 0})).unwrap();
+        let r = s.execute("file.exportPng", &json!({"selection": true, "ppi": 72, "transparent": true})).unwrap();
+        assert_eq!((r["images"][0]["width"].as_u64(), r["images"][0]["height"].as_u64()), (Some(20), Some(16)));
+        let img = designcraft_images::decode_rgba(&base64_decode(r["images"][0]["base64"].as_str().unwrap())).unwrap();
+        assert!(img.get_pixel(10, 8).0[3] == 255 && img.get_pixel(10, 8).0[0] < 40, "anchored object renders");
     }
 }

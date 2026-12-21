@@ -54,8 +54,13 @@ impl Renderer {
 
     /// Render the given spreads into a `width`×`height` image with `view` (canvas → pixels).
     pub fn render(&mut self, doc: &Document, cache: &Cache, spreads: &[Placed], size: (u32, u32), view: Affine, opts: &RenderOptions) -> Rendered {
+        self.render_with(doc, cache, spreads, RenderView { size, view, cull_spreads: true }, opts)
+    }
+
+    fn render_with(&mut self, doc: &Document, cache: &Cache, spreads: &[Placed], target: RenderView, opts: &RenderOptions) -> Rendered {
         let start = now();
-        let (width, height) = size;
+        let (width, height) = target.size;
+        let view = target.view;
         // Capture before drawing: publication during a render must not tag earlier fallback
         // pixels as catalog-complete when the viewport is inserted below.
         let inputs = blendspace::ViewInputs { threads: self.threads, font_cataloged: designcraft_fonts::FontDb::global().system_fonts_cataloged() };
@@ -66,7 +71,9 @@ impl Renderer {
         self.bare = false;
         // A kept view had every image drawn.
         self.images_pending = false;
-        if let Some(hit) = self.cmyk_view.as_ref().filter(|entry| entry.matches(doc, spreads, width, height, view, opts, inputs)) {
+        if target.cull_spreads
+            && let Some(hit) = self.cmyk_view.as_ref().filter(|entry| entry.matches(doc, spreads, width, height, view, opts, inputs))
+        {
             let image = hit.image();
             self.stats = hit.stats();
             self.stats.micros = now().saturating_sub(start);
@@ -76,29 +83,21 @@ impl Renderer {
         self.cmyk_view = None;
         self.cmyk_ran = false;
         images::take_deferred();
-        let image = self.render_uncached(doc, cache, spreads, size, view, opts);
+        let image = self.render_uncached(doc, cache, spreads, target, opts);
         // Kept only when the ink passes ran: other views render at their usual cost anyway. Not
         // with images still decoding: the next render must show them.
         let deferred = images::take_deferred();
         self.images_pending = deferred;
-        if self.cmyk_ran && !deferred && image.pixels.len() <= blendspace::CachedView::MAX_BYTES {
+        if target.cull_spreads && self.cmyk_ran && !deferred && image.pixels.len() <= blendspace::CachedView::MAX_BYTES {
             self.cmyk_view = Some(blendspace::CachedView::new(doc, spreads, view, opts, &image, self.stats, inputs));
         }
         self.stats.micros = now().saturating_sub(start);
         image
     }
 
-    fn render_uncached(
-        &mut self,
-        doc: &Document,
-        cache: &Cache,
-        spreads: &[Placed],
-        size: (u32, u32),
-        view: Affine,
-        opts: &RenderOptions,
-    ) -> Rendered {
+    fn render_uncached(&mut self, doc: &Document, cache: &Cache, spreads: &[Placed], target: RenderView, opts: &RenderOptions) -> Rendered {
         let start = now();
-        let (width, height) = size;
+        let RenderView { size: (width, height), view, cull_spreads } = target;
         let w = width.clamp(1, MAX_SIDE) as u16;
         let h = height.clamp(1, MAX_SIDE) as u16;
         let mut ctx = match self.ctx.take() {
@@ -131,7 +130,8 @@ impl Renderer {
                 let sp = doc.spread(pl.spread)?;
                 let visible = pl.xf.inverse().transform_rect_bbox(canvas_visible);
                 // Cull spreads far outside the viewport (pasteboard items may extend; allow a margin).
-                rect_overlaps(sp.bounds().inflate(2000.0, 2000.0), visible).then_some((
+                // Explicit export rectangles disable this cull so distant pasteboard items still render.
+                (!cull_spreads || rect_overlaps(sp.bounds().inflate(2000.0, 2000.0), visible)).then_some((
                     Frame { doc, cache, view: view * pl.xf, visible, px, opts, mt },
                     pl.spread,
                     spread_band(&placed_bounds, i, canvas_visible),
@@ -297,8 +297,22 @@ impl Renderer {
         let sx = w as f64 / r.width().max(1e-12);
         let sy = h as f64 / r.height().max(1e-12);
         let view = Affine::scale_non_uniform(sx, sy) * Affine::translate(-r.origin().to_vec2());
-        Some(self.render(doc, cache, &[Placed { spread: sr, xf: Affine::translate(Vec2::ZERO) }], (w, h), view, opts))
+        Some(self.render_with(
+            doc,
+            cache,
+            &[Placed { spread: sr, xf: Affine::translate(Vec2::ZERO) }],
+            RenderView { size: (w, h), view, cull_spreads: false },
+            opts,
+        ))
     }
+}
+
+/// Target size, transform, and spread-culling policy for one render pass.
+#[derive(Clone, Copy)]
+struct RenderView {
+    size: (u32, u32),
+    view: Affine,
+    cull_spreads: bool,
 }
 
 /// The canvas band spread `i` may paint in: up to halfway to the spreads stacked above and below

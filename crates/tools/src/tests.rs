@@ -3683,8 +3683,25 @@ fn export_area_tool_drags_a_marquee_and_opens_export_images_dialog() {
     assert_eq!(params["scope"], "area");
     assert_eq!(params["area"], serde_json::json!([20.0, 30.0, 140.0, 110.0]));
 
-    // A tiny click does not open the dialog; Escape cancels back to Selection.
+    // Holding Shift constrains the marquee preview and exported area to a square.
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y)).is_empty());
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p1.x, p1.y).with_mods(Mods { shift: true, ..Mods::default() })).is_empty());
+    let sq = t.overlays(&cx).into_iter().find_map(|o| match o {
+        Overlay::Marquee(r) => Some(r),
+        _ => None,
+    });
+    let sq = sq.expect("Shift drag shows a square marquee");
+    assert!((sq.width() - sq.height()).abs() < 1e-6, "Shift marquee is square: {sq:?}");
+    let out = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p1.x, p1.y).with_mods(Mods { shift: true, ..Mods::default() }));
+    let Action::Dialog(_, params) = &out[1] else { panic!("expected dialog action: {out:?}") };
+    let area = params["area"].as_array().unwrap();
+    assert!(((area[2].as_f64().unwrap() - area[0].as_f64().unwrap()) - (area[3].as_f64().unwrap() - area[1].as_f64().unwrap())).abs() < 1e-6);
+
+    // A tiny click does not open the dialog; Escape cancels back to Selection and notifies the dialog.
     assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y)).is_empty());
     assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p0.x + 1.0, p0.y + 1.0)).is_empty());
-    assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::SwitchTool("selection".into())]);
+    assert_eq!(
+        t.key(&cx, ToolKey::Escape, Mods::default()),
+        vec![Action::SwitchTool("selection".into()), Action::Dialog("exportImages".into(), serde_json::json!({"cancelled": true}))]
+    );
 }

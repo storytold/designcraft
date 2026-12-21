@@ -41,15 +41,21 @@ impl Rendered {
         )
     }
 
-    fn encoded(&self, mut img: Image, ppi: Option<f64>, format: Format, options: &EncodeOptions) -> Result<Vec<u8>, String> {
-        if let Some(ppi) = ppi.filter(|p| p.is_finite() && *p > 0.0) {
-            img.meta.dpi = Some((ppi as f32, ppi as f32));
+    fn encoded(&self, mut img: Image, dpi: Option<(f64, f64)>, format: Format, options: &EncodeOptions) -> Result<Vec<u8>, String> {
+        if let Some((x, y)) = dpi.filter(|(x, y)| x.is_finite() && *x > 0.0 && y.is_finite() && *y > 0.0) {
+            img.meta.dpi = Some((x as f32, y as f32));
         }
         craft_image_codecs::encode(&img, format, options).map_err(|e| e.to_string())
     }
 
     /// A PNG in `color` (RGB or grey; alpha is kept) that records `ppi` as its print resolution.
     pub fn to_png_as(&self, color: ImageColor, ppi: Option<f64>) -> Result<Vec<u8>, String> {
+        self.to_png_with_dpi(color, ppi.map(|p| (p, p)))
+    }
+
+    /// A PNG in `color` (RGB or grey; alpha is kept) that records `(x, y)` ppi as its print
+    /// resolution.
+    pub fn to_png_with_dpi(&self, color: ImageColor, dpi: Option<(f64, f64)>) -> Result<Vec<u8>, String> {
         let rgba = self.straight_rgba_padded("PNG encode").ok_or("the image is empty or too large")?;
         let (layout, data) = match color {
             ImageColor::Rgb => (ChannelLayout::Rgba, rgba),
@@ -57,12 +63,18 @@ impl Rendered {
             ImageColor::Cmyk => return Err("PNG has no CMYK; use JPEG for CMYK images".into()),
         };
         let img = Image::from_u8(self.width, self.height, layout, data).map_err(|e| e.to_string())?;
-        self.encoded(img, ppi, Format::Png, &EncodeOptions::default())
+        self.encoded(img, dpi, Format::Png, &EncodeOptions::default())
     }
 
     /// A JPEG of `quality` (1–100) in `color`, laid over white, that records `ppi` as its print
     /// resolution. CMYK carries the working CMYK profile.
     pub fn to_jpeg_as(&self, quality: u8, color: ImageColor, ppi: Option<f64>) -> Result<Vec<u8>, String> {
+        self.to_jpeg_with_dpi(quality, color, ppi.map(|p| (p, p)))
+    }
+
+    /// A JPEG of `quality` (1–100) in `color`, laid over white, that records `(x, y)` ppi as its
+    /// print resolution. CMYK carries the working CMYK profile.
+    pub fn to_jpeg_with_dpi(&self, quality: u8, color: ImageColor, dpi: Option<(f64, f64)>) -> Result<Vec<u8>, String> {
         let rgb = self.rgb_on_white("JPEG encode").ok_or("the image is empty or too large")?;
         // The RGB copy is let go as soon as the converted one exists: a page holds at most the
         // rendered pixels, one copy and the encoder's buffers.
@@ -82,6 +94,6 @@ impl Rendered {
         };
         let mut img = Image::from_u8(self.width, self.height, layout, data).map_err(|e| e.to_string())?;
         img.icc = icc;
-        self.encoded(img, ppi, Format::Jpeg, &EncodeOptions { jpeg_quality: quality.clamp(1, 100), ..Default::default() })
+        self.encoded(img, dpi, Format::Jpeg, &EncodeOptions { jpeg_quality: quality.clamp(1, 100), ..Default::default() })
     }
 }
