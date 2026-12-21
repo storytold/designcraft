@@ -15070,6 +15070,65 @@ fn a_kept_paragraph_that_started_in_an_earlier_column_stays_when_its_table_moves
     assert!(in_third >= 1 && in_third < total, "only the last lines move, not the whole paragraph");
 }
 
+#[test]
+fn kept_table_moves_whole_when_footnotes_shrink_its_column() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    // Tall enough for the intro line and the 96 pt table without footnotes, too short once the footnote area is reserved.
+    let (first, sid) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 400.0, 125.0), lid, "Intro line with a note.", ParaFormat::default()).unwrap();
+    let (second, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 170.0, 400.0, 470.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(first, second).unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.insert_note(10, "A footnote that reserves space at the foot of the first column.", ParaFormat::default());
+    let end = st.len();
+    let mut table = designcraft_doc::Table::new(77, 4, 2, 0, 0, 200.0);
+    for row in &mut table.rows {
+        row.height = 24.0;
+    }
+    st.insert_table(end, table);
+    let i = st.paras.iter().position(|p| p.table.is_some()).unwrap();
+    st.paras[i].para.keep_all_lines = Some(true);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!(cs.frame(first).unwrap().notes.len(), 1);
+    let fragments: Vec<_> = cs.frames.iter().flat_map(|f| &f.tables).collect();
+    assert_eq!(fragments.len(), 1, "the kept table must not split across columns");
+    assert!(fragments[0].first && fragments[0].last);
+    assert_eq!(frames_of_table(&cs), vec![second], "the table moves whole to the next frame when the footnote reserve leaves no room");
+}
+
+#[test]
+fn kept_table_skips_target_column_whose_footnote_area_leaves_no_room() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    // 120 pt tall holds the 96 pt table at column top without footnotes, but a spanning footnote in column 0
+    // reserves space at the bottom of column 1 too, leaving less than 96 pt in column 1.
+    let (first, sid) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 420.0, 120.0), lid, "Filler 0\nFiller 1\nFiller 2", ParaFormat::default()).unwrap();
+    d.item_mut(first).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.footnote_options.span_columns = true;
+    let (second, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 160.0, 220.0, 400.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(first, second).unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.insert_note(6, "A spanning footnote that runs across both columns at the foot of the first frame.", ParaFormat::default());
+    let end = st.len();
+    let mut table = designcraft_doc::Table::new(77, 4, 2, 0, 0, 160.0);
+    for row in &mut table.rows {
+        row.height = 24.0;
+    }
+    st.insert_table(end, table);
+    let i = st.paras.iter().position(|p| p.table.is_some()).unwrap();
+    st.paras[i].para.keep_all_lines = Some(true);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!(cs.frame(first).unwrap().notes.len(), 1);
+    let fragments: Vec<_> = cs.frames.iter().flat_map(|f| &f.tables).collect();
+    assert_eq!(fragments.len(), 1, "the kept table must not land in a column whose footnote reserve forces a split");
+    assert!(fragments[0].first && fragments[0].last);
+    assert_eq!(frames_of_table(&cs), vec![second], "the table skips column 1 of the first frame and lands whole in the second frame");
+}
+
 /// Custom footnote marks: the reference and the footnote text show the user's mark, each mark in
 /// its own character style on top of the reference's (a font that has the glyph), and the
 /// numbering rules (restart, start at) apply as to numbers.

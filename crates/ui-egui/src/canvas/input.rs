@@ -376,9 +376,12 @@ fn note_release(ui: &egui::Ui, clicks_id: egui::Id, latest: Option<Pos2>, now: f
     }
 }
 
-/// Text typed with no composition: into the story the caret is in now.
+/// Text typed with no composition: into the story the caret is in now. Text an automation step
+/// injected is what the script sent: no key was pressed, so the input method the user has
+/// selected says nothing about it.
 fn insert_typed(app: &mut DesignApp, t: &str, shift: bool) {
-    let japanese = app.input_source.as_deref().is_some_and(japanese_input_source);
+    let injected = app.synthetic_injected && app.injected_events.iter().any(|e| matches!(e, egui::Event::Text(sent) if sent == t));
+    let japanese = !injected && app.input_source.as_deref().is_some_and(japanese_input_source);
     let _ = app.run("text.insert", json!({"text": typed_text(t, japanese, shift)}));
 }
 
@@ -655,7 +658,13 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
 /// `modifiers` are those held in that window; egui-winit sends ⌘C, ⌘X and ⌘V as `Copy`, `Cut`
 /// and `Paste` without their key press.
 pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
-    if !keyboard_pane(app) || modal_open(app) || app.session.wants_text() || app.session.tool_composing() {
+    // Presentation is for viewing: the canvas takes no keys there.
+    if !keyboard_pane(app)
+        || modal_open(app)
+        || app.session.wants_text()
+        || app.session.tool_composing()
+        || app.ui.screen_mode == ScreenMode::Presentation
+    {
         return;
     }
     let vi = app.view_info();

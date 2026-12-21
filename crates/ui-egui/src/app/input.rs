@@ -112,8 +112,11 @@ impl DesignApp {
         if crate::panel_docking::runtime_on(ctx) {
             use craft_ui_widgets::runtime::frame::{set_input, take_output};
             let mut output = take_output(ctx);
-            // `.crafttheme` files dropped on a window install into the suite's library.
-            self.appearance.take_dropped(&mut output);
+            // `.crafttheme` files dropped on a window install into the suite's library; one dropped on a presentation is
+            // let go, as other files are.
+            if self.ui.screen_mode != crate::ScreenMode::Presentation {
+                self.appearance.take_dropped(&mut output);
+            }
             self.run_fired(output.fired);
             self.read_paragraph_menu();
             let mut input = self.frame_input();
@@ -274,9 +277,14 @@ impl DesignApp {
 
     /// Open or place the files dropped since the last UI pass, at the pointer. Files dropped
     /// without pointer events (dragged in from another application) are placed where the system
-    /// said the pointer was when they arrived, so one dropped on a frame still fills it.
+    /// said the pointer was when they arrived, so one dropped on a frame still fills it. Presentation is for viewing: files
+    /// dropped there are let go.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take_pending_drops(&mut self) {
+        if self.ui.screen_mode == crate::ScreenMode::Presentation {
+            self.pending_drops.clear();
+            return;
+        }
         // Sample the generation once for the whole batch: placing the first valid file must not
         // suppress later files that belong to the same captured batch.
         let current = self.input_generation();
