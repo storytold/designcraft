@@ -685,6 +685,60 @@ mod tests {
     }
 
     #[test]
+    fn fit_uses_the_visible_rotated_image_and_keeps_its_custom_placement() {
+        use designcraft_doc::anchored::AnchorRelative;
+        use designcraft_geom::{Point, Rect, shapes};
+
+        let (mut s, sid) = inline_box();
+        s.edit(|d, _| {
+            let object = Arc::make_mut(&mut d.story_mut(sid).unwrap().objects[0]);
+            object.position = AnchorPosition::Custom {
+                x_relative: AnchorRelative::TextFrame,
+                y_relative: AnchorRelative::TextFrame,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                object_point: 0,
+                ref_point: 0,
+                keep_within_column: false,
+                spine_relative: false,
+            };
+            let item = &mut object.item;
+            item.path = shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0));
+            item.xf = Affine::IDENTITY;
+            item.content = Content::Graphic(designcraft_doc::Graphic {
+                asset: designcraft_doc::AssetId(1),
+                size: (100.0, 100.0),
+                xf: Affine::new([1.0, 1.0, -1.0, 1.0, 100.0, 80.0]),
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+                layer_options: None,
+            });
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let image_to_text = |s: &Session| {
+            let doc = &s.doc().unwrap().doc;
+            let composed = s.cache.get(doc, sid, None);
+            let placed = composed.frames.iter().flat_map(|f| &f.objects).find(|o| o.index == 0).unwrap();
+            let item = &placed.object.item;
+            Affine::translate(placed.origin.to_vec2()) * item.xf * item.graphic().unwrap().xf
+        };
+        let before = image_to_text(&s);
+        s.execute("anchored.select", &json!({"story":sid.0,"index":0})).unwrap();
+        s.execute("object.fit", &json!({"mode":"fitFrameToContent"})).unwrap();
+        let item = &s.doc().unwrap().doc.story(sid).unwrap().objects[0].item;
+        assert!((item.inner_bounds().width() - 20.0).abs() < 0.02);
+        assert!((item.inner_bounds().height() - 20.0).abs() < 0.02);
+        assert!((item.bounds().origin() - Point::ORIGIN).hypot() < 0.02);
+        let after = image_to_text(&s);
+        assert!((before * Point::new(23.0, 45.0) - after * Point::new(23.0, 45.0)).hypot() < 0.02);
+    }
+
+    #[test]
     fn content_transform_preserves_native_anchored_selection_frame_and_undo() {
         let (mut s, sid) = inline_box();
         s.edit(|d, _| {
