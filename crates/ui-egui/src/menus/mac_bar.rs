@@ -4,8 +4,8 @@
 //! craft_menu owns the layout, the clash rules (⌘H stays the system's Hide while nothing in DesignCraft holds it), the key
 //! equivalents and the driver. A key equivalent comes back to egui as the key press it was, so DesignCraft's keymap runs
 //! it as it runs every key. A click goes to the app's native action queue and runs like an in-window row
-//! ([`super::activate_native`]). The menus show the model's state, set when a menu opens and when the model is built
-//! again.
+//! ([`super::activate_native`]). The menus show the model's checked state, set when a menu opens and when the model is built
+//! again; their rows stay enabled whatever the state of their command ([`native_item_state`]).
 
 use craft_menu::mac::MacOptions;
 use craft_menu::{Chord, CommandRef, Gate, ItemRole, ItemState, Layout, LayoutOptions, MenuBar, MenuRole, ModalRules, NativeMenu, Node, mac_layout};
@@ -17,10 +17,6 @@ use super::model::{APP_NAME, apply_model_state, keymap_key, layout_label, refres
 
 /// The commands the app menu lists just after About, in this order. The model has them in Help.
 const AFTER_ABOUT: [&str; 2] = ["help.checkForUpdates", "help.discord"];
-
-/// The editing commands a focused text field answers for: their items stay enabled while one has the keys, whatever the
-/// document allows. Clicked then, each comes back as the field's own key press (craft_menu's text-editing gate).
-const TEXT_FIELD_COMMANDS: [&str; 6] = ["edit.selectAll", "edit.copy", "edit.cut", "edit.paste", "edit.undo", "edit.redo"];
 
 /// What still runs from the menus while a dialog is open: Quit, which runs as the window's close button does: with unsaved documents and a dialog open it keeps the dialog and
 /// does nothing.
@@ -69,11 +65,21 @@ fn after_about(bar: &mut MenuBar) {
     app_menu.children.splice(at..at, moved);
 }
 
-/// The state of a Mac menu item: the in-window row's ([`super::item_state`]), with the editing items a text field
-/// answers for enabled while one has the keys (`typing`).
-pub(super) fn native_item_state(app: &DesignApp, typing: bool, command: &CommandRef) -> ItemState {
-    let state = super::item_state(app, command);
-    if typing && command.params.is_null() && TEXT_FIELD_COMMANDS.contains(&command.id.as_str()) { state.enabled(true) } else { state }
+/// The state a Mac menu item shows: the in-window row's ([`super::item_state`]) with `enabled` always true.
+///
+/// The native menu takes a state change only after the menu closes and keeps it until the next opening, and AppKit
+/// never passes a disabled item's key equivalent on. An item greyed at the last opening would swallow its shortcut
+/// after the document changed. With every item enabled the key reaches egui, where DesignCraft's keymap checks the
+/// real state, and a click is checked by [`super::activate_native`]. A craft-libs repin that sets
+/// `MacOptions::update_while_open` brings the greying back, with the state applied while a menu is open. The gate's
+/// greying (dialogs, shortcut recording, text editing) is set separately by [`MacMenu::sync`].
+pub(super) fn native_item_state(app: &DesignApp, command: &CommandRef) -> ItemState {
+    super::item_state(app, command).enabled(true)
+}
+
+/// Gives the model the state the Mac menu shows ([`native_item_state`]).
+pub(super) fn apply_native_state(app: &mut DesignApp) {
+    apply_model_state(app, native_item_state);
 }
 
 /// Whether a text field has the keys, in the window that has them.
@@ -86,8 +92,7 @@ impl MacMenu {
     /// refused the menus (the in-window bar stays then). The app's in-window bar is hidden while it is installed.
     pub fn install(app: &mut DesignApp, ctx: &egui::Context) -> Option<MacMenu> {
         refresh_model(app, ctx);
-        let typing = typing(ctx);
-        apply_model_state(app, |app, command| native_item_state(app, typing, command));
+        apply_native_state(app);
         let stated = source(app).map(|source| source.revision());
         let layout = laid_out(app);
         // After the craft-libs repin: `.update_while_open(true)`, so the frame a menu opens on runs while it is open
@@ -125,7 +130,7 @@ impl MacMenu {
         refresh_model(app, ctx);
         let opened = self.native.take_opened();
         if opened || source(app).map(|source| source.revision()) != self.stated {
-            apply_model_state(app, |app, command| native_item_state(app, typing, command));
+            apply_native_state(app);
             self.stated = source(app).map(|source| source.revision());
         }
         let key = (self.stated, keymap_key(app), app.ui.language.clone());

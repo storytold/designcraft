@@ -135,3 +135,19 @@ fn quit_key_passes_a_dialog_only_when_the_dialog_alone_has_the_keys() {
     assert_eq!(events.len(), 1, "only the Quit press is taken");
     assert!(!take_quit_press(&app, &mut events));
 }
+
+/// The Mac menu shows every row enabled, whatever the app's state: AppKit drops the key equivalent of a disabled item,
+/// and the native menu keeps a greyed state until its next opening. A toggle's check mark still follows the app.
+#[test]
+fn the_mac_menu_keeps_rows_enabled_and_checks_follow_the_app() {
+    let mut app = mac_app();
+    assert!(!super::super::menu_enabled(&app, "object.group"), "nothing selected: Group cannot run");
+    app.ui.rulers = true;
+    apply_native_state(&mut app);
+    let bar = laid_out(&app).bar;
+    assert!(item(&bar, "object.group").is_some_and(|it| it.enabled), "Group stays enabled");
+    assert_eq!(item(&bar, "view.rulers").map(|it| it.kind.clone()), Some(ItemKind::Check(true)));
+    app.ui.rulers = false;
+    apply_native_state(&mut app);
+    assert_eq!(item(&laid_out(&app).bar, "view.rulers").map(|it| it.kind.clone()), Some(ItemKind::Check(false)));
+}

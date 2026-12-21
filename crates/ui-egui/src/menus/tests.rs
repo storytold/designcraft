@@ -2493,26 +2493,6 @@ fn native_copy_and_paste_use_the_system_clipboard_for_canvas_text() {
     assert_eq!(app.session.active().unwrap().doc.story(story).unwrap().text, "world");
 }
 
-/// The Mac menu bar keeps the editing items of a focused field enabled; a click on one comes back as the field's key.
-#[test]
-fn mac_editing_items_are_enabled_for_a_focused_field() {
-    let ctx = crate::test_window::context();
-    let mut app = app_with_focused_field(&ctx, "frame");
-    let state = |app: &crate::DesignApp, ctx: &egui::Context, id: &str| {
-        super::mac_bar::native_item_state(app, super::mac_bar::typing(ctx), &craft_keymap::CommandRef::new(id)).enabled
-    };
-    // Nothing is selected in the document, so its Copy and Cut are off; the field's are on.
-    assert!(!menu_enabled(&app, "edit.copy") && !menu_enabled(&app, "edit.cut"));
-    for id in ["edit.selectAll", "edit.copy", "edit.cut", "edit.paste", "edit.undo", "edit.redo"] {
-        assert!(state(&app, &ctx, id), "{id}");
-    }
-    assert!(!state(&app, &ctx, "edit.duplicate"), "other items follow the document");
-    app.ui.palette = None;
-    native_frame(&mut app, &ctx, vec![], None);
-    native_frame(&mut app, &ctx, vec![], None);
-    assert!(!state(&app, &ctx, "edit.copy"), "without a focused field, as the document says");
-}
-
 #[test]
 fn native_select_all_without_a_focused_field_selects_the_documents_items() {
     let ctx = crate::test_window::context();
