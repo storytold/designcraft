@@ -212,7 +212,13 @@ impl DesignApp {
         self.injected_generation = self.input_generation();
         self.injected_private = private;
         self.injected_events = batch.clone();
-        self.injected_text.extend(batch.iter().filter_map(|event| if let egui::Event::Text(text) = event { Some(text.clone()) } else { None }));
+        for event in &batch {
+            if let egui::Event::Text(text) = event {
+                // Equal text already in this input is ahead of the batch's, and is not the batch's.
+                let ahead = raw.events.iter().filter(|other| matches!(other, egui::Event::Text(other) if other == text)).count();
+                self.injected_text.push((text.clone(), ahead));
+            }
+        }
         self.injected_pending.store(true, std::sync::atomic::Ordering::Relaxed);
         raw.events.extend(batch);
         // Held until a settled UI pass runs with the fonts installed; a hidden logic tick, a
@@ -320,16 +326,35 @@ impl DesignApp {
         }
     }
 
-    /// Is `text` what an injected batch sent and no UI pass has seen yet?
+    /// Is `text`, typed in this pass, what an injected batch sent?
     pub(crate) fn is_injected_text(&self, text: &str) -> bool {
-        self.injected_text.iter().any(|sent| sent == text)
+        self.injected_text_now.iter().any(|sent| sent == text)
     }
 
-    /// The text in `events` is no longer on its way: a pass saw it, or its batch was taken back.
-    pub(crate) fn forget_injected_text(&mut self, events: &[egui::Event]) {
+    /// The injected texts among a pass's `events`, and the injected text still on its way after
+    /// them. Each text in `events` is matched with the oldest equal injected text: it is one that
+    /// was ahead of the batch's own (and that one comes later), else it is the batch's.
+    pub(crate) fn injected_text_in(&self, events: &[egui::Event]) -> (Vec<String>, Vec<(String, usize)>) {
+        let mut waiting = self.injected_text.clone();
+        let mut sent = Vec::new();
+        for event in events {
+            let egui::Event::Text(text) = event else { continue };
+            let Some(at) = waiting.iter().position(|(injected, _)| injected == text) else { continue };
+            if waiting[at].1 > 0 {
+                waiting[at].1 -= 1;
+            } else {
+                waiting.remove(at);
+                sent.push(text.clone());
+            }
+        }
+        (sent, waiting)
+    }
+
+    /// The text in `events` is no longer on its way: its batch was taken back.
+    fn forget_injected_text(&mut self, events: &[egui::Event]) {
         for event in events {
             if let egui::Event::Text(text) = event
-                && let Some(at) = self.injected_text.iter().position(|sent| sent == text)
+                && let Some(at) = self.injected_text.iter().position(|(sent, _)| sent == text)
             {
                 self.injected_text.remove(at);
             }
