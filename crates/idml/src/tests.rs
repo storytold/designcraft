@@ -4968,6 +4968,102 @@ fn drop_shadow_without_blend_mode_keeps_normal_for_legacy_exports_and_multiply_f
 }
 
 #[test]
+fn drop_shadow_noise_knocked_out_global_light_and_honor_other_effects_round_trip() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="8.0">
+        <idPkg:Styles src="Resources/Styles.xml"/>
+        <idPkg:Spread src="Spreads/Spread_s.xml"/>
+    </Document>"#;
+    let styles = r#"<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+        <RootObjectStyleGroup Self="root">
+          <ObjectStyle Self="ObjectStyle/StyledShadow" Name="StyledShadow">
+            <TransparencySetting>
+              <DropShadowSetting Mode="Drop" Size="8" Noise="25" KnockedOut="false" UseGlobalLight="true" HonorOtherEffects="true"/>
+            </TransparencySetting>
+            <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+          </ObjectStyle>
+        </RootObjectStyleGroup>
+    </idPkg:Styles>"#;
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+        <Spread Self="s">
+          <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+          <Rectangle Self="r_custom" AppliedObjectStyle="ObjectStyle/$ID/[None]" ItemTransform="1 0 0 1 0 0">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+              <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+              <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+            <TransparencySetting>
+              <DropShadowSetting Mode="Drop" BlendMode="Multiply" Opacity="75" XOffset="12" YOffset="12" Size="10" EffectColor="Color/Black" Spread="0" Noise="12.5" KnockedOut="false" UseGlobalLight="true" HonorOtherEffects="true"/>
+            </TransparencySetting>
+          </Rectangle>
+          <Rectangle Self="r_issue" AppliedObjectStyle="ObjectStyle/$ID/[None]" ItemTransform="1 0 0 1 60 0">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+              <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+              <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+            <TransparencySetting>
+              <DropShadowSetting Mode="Drop" BlendMode="Multiply" Opacity="75" XOffset="12" YOffset="12" Size="10" EffectColor="Color/Black" Spread="0" Noise="0" KnockedOut="true" UseGlobalLight="false" HonorOtherEffects="false"/>
+            </TransparencySetting>
+          </Rectangle>
+        </Spread>
+    </idPkg:Spread>"#;
+    let zip = zip_files(&[("designmap.xml", designmap), ("Resources/Styles.xml", styles), ("Spreads/Spread_s.xml", spread)]);
+    let doc = import_idml(&zip).unwrap();
+
+    let custom = &doc.spreads[0].items[0].effects.drop_shadow;
+    assert_eq!(custom.noise, 12.5);
+    assert!(!custom.knocked_out);
+    assert!(custom.global_light);
+    assert!(custom.honor_other_effects);
+
+    let issue = &doc.spreads[0].items[1].effects.drop_shadow;
+    assert_eq!(issue.noise, 0.0);
+    assert!(issue.knocked_out);
+    assert!(!issue.global_light);
+    assert!(!issue.honor_other_effects);
+
+    let style = &doc.styles.object.iter().find(|s| s.name == "StyledShadow").unwrap().effects.as_ref().unwrap().drop_shadow;
+    assert_eq!(style.noise, 25.0);
+    assert!(!style.knocked_out);
+    assert!(style.global_light);
+    assert!(style.honor_other_effects);
+
+    let exported = export_idml(&doc);
+    let spread_xml = zip_text(&exported, "Spreads/");
+    let styles_xml = zip_text(&exported, "Resources/Styles.xml");
+    assert!(
+        spread_xml.contains(r#"Noise="12.5""#)
+            && spread_xml.contains(r#"KnockedOut="false""#)
+            && spread_xml.contains(r#"UseGlobalLight="true""#)
+            && spread_xml.contains(r#"HonorOtherEffects="true""#),
+        "{spread_xml}"
+    );
+    assert!(
+        spread_xml.contains(r#"Noise="0""#)
+            && spread_xml.contains(r#"KnockedOut="true""#)
+            && spread_xml.contains(r#"UseGlobalLight="false""#)
+            && spread_xml.contains(r#"HonorOtherEffects="false""#),
+        "{spread_xml}"
+    );
+    assert!(
+        styles_xml.contains(r#"Noise="25""#)
+            && styles_xml.contains(r#"KnockedOut="false""#)
+            && styles_xml.contains(r#"UseGlobalLight="true""#)
+            && styles_xml.contains(r#"HonorOtherEffects="true""#),
+        "{styles_xml}"
+    );
+
+    let reopened = import_idml(&exported).unwrap();
+    let custom2 = &reopened.spreads[0].items[0].effects.drop_shadow;
+    assert_eq!((custom2.noise, custom2.knocked_out, custom2.global_light, custom2.honor_other_effects), (12.5, false, true, true));
+    let issue2 = &reopened.spreads[0].items[1].effects.drop_shadow;
+    assert_eq!((issue2.noise, issue2.knocked_out, issue2.global_light, issue2.honor_other_effects), (0.0, true, false, false));
+    let style2 = &reopened.styles.object.iter().find(|s| s.name == "StyledShadow").unwrap().effects.as_ref().unwrap().drop_shadow;
+    assert_eq!((style2.noise, style2.knocked_out, style2.global_light, style2.honor_other_effects), (25.0, false, true, true));
+}
+
+#[test]
 fn imports_shadows_glows_bevel_and_satin_with_indesign_defaults() {
     // Each setting as InDesign writes it: only the values that differ from its defaults.
     let d = feather_fixture(

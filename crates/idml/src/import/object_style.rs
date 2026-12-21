@@ -72,6 +72,7 @@ impl<'r> Importer<'r> {
             let x = ds.x_offset.unwrap_or(4.95);
             let y = ds.y_offset.unwrap_or(4.95);
             let def = DropShadow::default();
+            let ds_el = raw.find("DropShadowSetting");
             fx.drop_shadow = DropShadow {
                 on: true,
                 color: ds.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color, |c| self.swatch_ref(c)),
@@ -80,13 +81,16 @@ impl<'r> Importer<'r> {
                 distance: x.hypot(y),
                 size: ds.size.unwrap_or(def.size),
                 spread: ds.spread.unwrap_or(def.spread),
-                global_light: false,
+                global_light: ds_el.and_then(|e| e.boolean("UseGlobalLight")).unwrap_or(def.global_light),
                 // InDesign leaves out its default, Multiply; earlier DesignCraft exports omit the
                 // attribute (and write no xmp:CreatorTool) for shadows that rendered as Normal.
                 mode: ds
                     .blend_mode
                     .as_deref()
                     .map_or(if self.indesign_creator { def.mode } else { designcraft_color::BlendMode::Normal }, names::blend_in),
+                noise: ds_el.and_then(|e| e.num("Noise")).map_or(def.noise, |n| n.clamp(0.0, 100.0)),
+                knocked_out: ds_el.and_then(|e| e.boolean("KnockedOut")).unwrap_or(def.knocked_out),
+                honor_other_effects: ds_el.and_then(|e| e.boolean("HonorOtherEffects")).unwrap_or(def.honor_other_effects),
             };
         }
         if let Some(f) = settings.feather.as_ref().filter(|f| f.mode.as_deref().is_some_and(|m| m != "None")) {
