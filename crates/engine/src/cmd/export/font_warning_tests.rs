@@ -528,3 +528,26 @@ fn pdf_font_warnings_clip_stroked_ink_and_keep_the_doubled_behind_fill_extent() 
         }
     }
 }
+
+#[test]
+fn pdf_font_warnings_keep_linked_frames_separate_when_reusing_the_style_table() {
+    use designcraft_doc::{ParaFormat, SpreadRef, story::FRAME_BREAK};
+    use designcraft_geom::Rect;
+
+    let mut s = document("Missing Cover Face", "Regular");
+    let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let sid = *d.stories.keys().next().unwrap();
+    let cover = d.story(sid).unwrap().frames[0];
+    let layer = d.layers[0].id;
+    let (next, _) = d.add_text_frame(SpreadRef::Doc(1), Rect::new(20.0, 20.0, 180.0, 180.0), layer, "", ParaFormat::default()).unwrap();
+    d.thread(cover, next).unwrap();
+    let story = d.story_mut(sid).unwrap();
+    story.insert(4, &format!("{FRAME_BREAK}Tail"));
+    let end = story.text.len();
+    story.format_chars(end - 4..end, |f| f.over.font_family = Some("Missing Tail Face".into()));
+
+    let all = warnings(&mut s, json!({}));
+    assert!(all.iter().any(|w| w.contains("Missing Cover Face")) && all.iter().any(|w| w.contains("Missing Tail Face")), "{all:?}");
+    let cover = warnings(&mut s, json!({"pages":[1]}));
+    assert!(cover.iter().any(|w| w.contains("Missing Cover Face")) && !cover.iter().any(|w| w.contains("Missing Tail Face")), "{cover:?}");
+}

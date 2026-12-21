@@ -1,6 +1,7 @@
 //! Font substitutions in the text drawn by a PDF export, rather than unused document fonts.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Weak};
 
 use designcraft_compose::{Cache, ComposedStory, FrameText};
 use designcraft_doc::{Content, Document, Item, Story};
@@ -11,9 +12,10 @@ use crate::cmd::fonts::{FontTally, describe_fonts};
 
 pub(super) fn warnings(d: &Document, cache: &Cache, opts: &PdfOptions) -> Vec<String> {
     let mut used = FontTally::new();
+    let mut styles = HashMap::new();
     for (si, area) in sheet_clips(d, opts) {
         let sp = &d.spreads[si];
-        let mut scan = Scan { d, cache, page: None, area, seen: HashSet::new(), used: &mut used };
+        let mut scan = Scan { d, cache, page: None, area, seen: HashSet::new(), used: &mut used, styles: &mut styles };
         for it in sp.items.iter().filter(|it| d.layer(it.layer).is_some_and(layer_exported)) {
             scan.item(it, Affine::IDENTITY, 0);
         }
@@ -42,6 +44,14 @@ pub(super) fn warnings(d: &Document, cache: &Cache, opts: &PdfOptions) -> Vec<St
         .collect()
 }
 
+// A story can span many sheets. Notes, cells and parent-page instances can share a story id
+// but have different style tables, so use the composition itself as the key. Keep a weak
+// reference to prevent address reuse after cache eviction without retaining the laid-out text.
+struct WarningStyles {
+    _owner: Weak<ComposedStory>,
+    missing: Vec<bool>,
+}
+
 struct Scan<'a> {
     d: &'a Document,
     cache: &'a Cache,
@@ -49,12 +59,13 @@ struct Scan<'a> {
     area: Rect,
     seen: HashSet<designcraft_doc::ItemId>,
     used: &'a mut FontTally,
+    styles: &'a mut HashMap<*const ComposedStory, WarningStyles>,
 }
 
 impl Scan<'_> {
-    fn overlaps(&self, bounds: Rect) -> bool {
+    fn overlaps(area: Rect, bounds: Rect) -> bool {
         // An uncertain envelope is retained; exclusion requires finite, disjoint bounds.
-        ![bounds.x0, bounds.y0, bounds.x1, bounds.y1].into_iter().all(f64::is_finite) || bounds.intersect(self.area).area() > 0.0
+        ![bounds.x0, bounds.y0, bounds.x1, bounds.y1].into_iter().all(f64::is_finite) || bounds.intersect(area).area() > 0.0
     }
 
     fn item(&mut self, it: &Item, parent: Affine, depth: usize) {
@@ -66,7 +77,7 @@ impl Scan<'_> {
         let shadow = &it.effects.drop_shadow;
         let grow = it.stroke.extent() + 2.0 + if shadow.on { shadow.distance.abs() + shadow.size.abs() } else { 0.0 };
         let bounds = parent.transform_rect_bbox(it.bounds()).inflate(grow, grow);
-        if !self.overlaps(bounds) {
+        if !Self::overlaps(self.area, bounds) {
             return;
         }
         let xf = parent * it.xf;
@@ -84,7 +95,7 @@ impl Scan<'_> {
                     let path = if it.corners.is_none() { it.path.to_bezpath() } else { corners::apply(&it.path, &it.corners) };
                     let styles: HashSet<u32> = designcraft_compose::path_glyphs(&cs, frame, &path, path_type)
                         .into_iter()
-                        .filter(|(_, ink)| !ink.elements().is_empty() && self.overlaps(xf.transform_rect_bbox(ink.bounding_box())))
+                        .filter(|(_, ink)| !ink.elements().is_empty() && Self::overlaps(self.area, xf.transform_rect_bbox(ink.bounding_box())))
                         .map(|(style, _)| style)
                         .collect();
                     self.text(story, &cs, frame, xf, depth + 1, Some(&styles));
@@ -95,7 +106,15 @@ impl Scan<'_> {
         }
     }
 
-    fn text(&mut self, story: &Story, composed: &ComposedStory, frame: &FrameText, xf: Affine, depth: usize, path_styles: Option<&HashSet<u32>>) {
+    fn text(
+        &mut self,
+        story: &Story,
+        composed: &Arc<ComposedStory>,
+        frame: &FrameText,
+        xf: Affine,
+        depth: usize,
+        path_styles: Option<&HashSet<u32>>,
+    ) {
         if depth >= 64 {
             return;
         }
@@ -103,23 +122,26 @@ impl Scan<'_> {
         // Its visible glyphs retain the requested font separately from the actual fallback face.
         // Available exact faces never yield a substitution warning: do not outline their glyphs
         // just for diagnostics. This is the same scoped availability test as describe_fonts.
-        let db = designcraft_fonts::FontDb::global().scoped(self.d.font_scope);
-        let warning_styles: HashSet<u32> = composed
-            .styles
-            .iter()
-            .enumerate()
-            .filter(|(_, style)| !db.has_family(&style.requested_family) || !db.has_style(&style.requested_family, &style.requested_style))
-            .map(|(index, _)| index as u32)
-            .collect();
+        let warning_styles = self.styles.entry(Arc::as_ptr(composed)).or_insert_with(|| {
+            let db = designcraft_fonts::FontDb::global().scoped(self.d.font_scope);
+            WarningStyles {
+                _owner: Arc::downgrade(composed),
+                missing: composed.styles.iter().map(|style| !db.has_style(&style.requested_family, &style.requested_style)).collect(),
+            }
+        });
         let mut clusters = HashSet::new();
         for (line, glyph) in frame.lines.iter().flat_map(|line| line.glyphs.iter().map(move |g| (line, g))) {
-            if !glyph.visible || !warning_styles.contains(&glyph.style) || (path_styles.is_none() && (glyph.sx <= 0.0 || glyph.sy <= 0.0)) {
+            if !glyph.visible
+                || warning_styles.missing.get(glyph.style as usize) != Some(&true)
+                || (path_styles.is_none() && (glyph.sx <= 0.0 || glyph.sy <= 0.0))
+            {
                 continue;
             }
             let Some(style) = composed.styles.get(glyph.style as usize) else { continue };
             let shown = match path_styles {
                 Some(styles) => styles.contains(&glyph.style),
-                None => glyph_ink_bounds(glyph, style, line.baseline, frame.vertical).is_some_and(|b| self.overlaps(xf.transform_rect_bbox(b))),
+                None => glyph_ink_bounds(glyph, style, line.baseline, frame.vertical)
+                    .is_some_and(|b| Self::overlaps(self.area, xf.transform_rect_bbox(b))),
             };
             if !shown {
                 continue;
