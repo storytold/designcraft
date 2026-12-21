@@ -64,9 +64,11 @@ impl DesignApp {
     /// text is only an address) becomes a placed image. At an insertion point, Paste, Paste in
     /// Place and Paste Into take the objects copied here as anchored objects, the text copied here
     /// while the clipboard still holds it, and formatted text from another Craft app. With
-    /// Clipboard Handling set to text only, another Craft app's formatted text is not read. With
-    /// cells selected, Paste takes the clipboard's text, which fills them, and no objects: the
-    /// objects copied here stay the session's copy for a later paste. At a caret outside table
+    /// Clipboard Handling set to text only, another Craft app's formatted text is not read. At a
+    /// caret in a table cell, tab-separated text fills the cells from that cell, so another Craft
+    /// app's copy is not read beside it. With cells selected, Paste reads no objects from the
+    /// clipboard, only its text, which fills them; with no text there, the objects copied here are
+    /// anchored at the cell selection's insertion point, as at a caret. At a caret outside table
     /// cells, Paste of tab-separated text also takes the HTML beside it: another application's
     /// table, which the engine pastes as a table.
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
@@ -80,6 +82,11 @@ impl DesignApp {
         }
         let cells = self.session.active().is_some_and(|d| d.selection.cells.is_some());
         let in_cell = self.session.active().is_some_and(|d| d.selection.text.is_some_and(|t| t.cell.is_some()));
+        // An insertion point in a table cell (footnote text is addressed as a cell too).
+        let cell_caret = self
+            .session
+            .active()
+            .is_some_and(|d| d.selection.text.is_some_and(|t| t.is_caret() && t.cell.is_some_and(|c| c.footnote_id().is_none())));
         let text_only = self.session.prefs.paste_from_other_apps == designcraft_engine::PasteFrom::TextOnly;
         // Whether copies made elsewhere (another DesignCraft, another Craft app) are read too.
         let elsewhere = match id {
@@ -97,7 +104,17 @@ impl DesignApp {
             // With cells selected the clipboard's text fills them.
             None
         } else if typing {
-            self.take_objects_at_caret(text_only, left()).then(Vec::new)
+            // At a caret in a cell, tab-separated text fills the cells (the engine's rule), ahead of
+            // another Craft app's copy; another DesignCraft's copy is still read.
+            if cell_caret
+                && params.get("text").is_none()
+                && let Some(text) = self.services.clipboard_text.as_mut().and_then(|f| f()).filter(|t| !t.is_empty())
+                && let Some(o) = params.as_object_mut()
+            {
+                o.insert("text".into(), Value::String(text));
+            }
+            let tabbed = cell_caret && params.get("text").and_then(Value::as_str).is_some_and(|t| t.contains('\t'));
+            self.take_objects_at_caret(text_only || tabbed, left()).then(Vec::new)
         } else {
             self.take_objects_from_elsewhere(left())
         };
@@ -282,13 +299,13 @@ impl DesignApp {
     /// What another process copied, read within `wait`, for a paste at the insertion point: the
     /// objects another DesignCraft copied become the session's clipboard (they paste as anchored
     /// objects, as the objects copied here do), else another Craft app's formatted text becomes the
-    /// session's text clipboard, unless `text_only` (Clipboard Handling) leaves it unread.
-    fn take_objects_at_caret(&mut self, text_only: bool, wait: std::time::Duration) -> bool {
+    /// session's text clipboard, unless `own_only` leaves it unread.
+    fn take_objects_at_caret(&mut self, own_only: bool, wait: std::time::Duration) -> bool {
         enum AtCaret {
             Objects(ClipSnapshot),
             Text(designcraft_engine::clipboard::TextClip),
         }
-        let flavours = if text_only { &OBJECT_FLAVOURS[..1] } else { OBJECT_FLAVOURS };
+        let flavours = if own_only { &OBJECT_FLAVOURS[..1] } else { OBJECT_FLAVOURS };
         let taken = self.read_objects(flavours, wait, |private, bytes| {
             if private {
                 designcraft_engine::clipboard::decode_private(bytes)
@@ -887,6 +904,47 @@ mod tests {
             (c.text, c.objects) = (text, objects);
         }
         assert_eq!(paste_at_caret(&mut app), [3], "the other process's table");
+    }
+
+    /// At a caret in a table cell, another app's table copy fills the cells from that cell with its
+    /// tab-separated text, as any tab-separated text does there, instead of nesting the table.
+    #[test]
+    fn paste_at_a_cell_caret_of_another_process_s_table_fills_the_cells() {
+        let (mut app, clip) = app_over(None);
+        let story = designcraft_doc::StoryId(select_table(&mut app, 2, 72.0));
+        app.session
+            .edit(|d, _| {
+                let t = d.story_mut(story).and_then(|st| st.tables.values_mut().next()).map(std::sync::Arc::make_mut).unwrap();
+                for (r, c, text) in [(0, 0, "a"), (0, 1, "b"), (1, 0, "c"), (1, 1, "d")] {
+                    t.cell_mut(r, c).unwrap().text.insert(0, text);
+                }
+                Ok(())
+            })
+            .unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        let (text, objects) = (clip.borrow().text.clone(), clip.borrow().objects.clone());
+        assert!(objects.is_some() && text.as_deref().is_some_and(|t| t.contains('\t')), "{text:?}");
+        // This process copies another table; then another process's table copy replaces it.
+        select_table(&mut app, 2, 300.0);
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        as_if_from_another_process(&mut app, &clip);
+        {
+            let mut c = clip.borrow_mut();
+            (c.text, c.objects) = (text, objects);
+        }
+        let target = app.session.execute("frame.create", &json!({"rect": [72, 560, 400, 760], "content": "text", "text": "Target"})).unwrap();
+        let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
+        app.session.execute("tool.select", &json!({"tool": "type"})).unwrap();
+        app.session.execute("text.select", &json!({"story": target.0, "anchor": 6, "focus": 6})).unwrap();
+        let table = app.session.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+        assert!(app.session.active().unwrap().selection.text.is_some_and(|t| t.is_caret() && t.cell.is_some()), "a caret in the first cell");
+        app.run("edit.paste", json!({})).unwrap();
+        let t = app.session.active().unwrap().doc.story(target).unwrap().tables[&table].clone();
+        let cell = |r: usize, c: usize| t.cell(r, c).unwrap().text.text.clone();
+        assert_eq!([cell(0, 0), cell(0, 1), cell(1, 0), cell(1, 1)], ["a", "b", "c", "d"], "the copied cells' text fills the cells");
+        assert_eq!(cell(2, 2), "", "outside the copied cells");
     }
 
     fn objects_bundle() -> Vec<u8> {

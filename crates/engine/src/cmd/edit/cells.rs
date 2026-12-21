@@ -177,7 +177,7 @@ fn write_text(cell: &mut Cell, field: &str) -> bool {
 /// `edit.paste` over table cells. `None`: not a cell paste, so the paste goes on as at any caret.
 ///
 /// - P2: with cells selected, the clipboard's text (`text`, else the text copied here) fills
-///   them from the top-left selected cell.
+///   them from the top-left selected cell. Text whose fields are all empty is refused.
 /// - P3: with an insertion point in a cell and no cells selected, text holding a TAB does the
 ///   same from that cell; other text inserts at the caret.
 /// - P1: with cells selected, cells or a whole table copied here replace the cells from the
@@ -215,6 +215,10 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
     if rows > free_rows || cols > free_cols {
         let shown = |n: usize, room: usize| if n > room + 1 { format!("more than {}", room + 1) } else { n.to_string() };
         return Err(fit_refusal(&shown(rows, free_rows), &shown(cols, free_cols), free_rows, free_cols));
+    }
+    // The grid fits, so it was read whole: line ends and TABs alone hold no text to paste.
+    if grid.iter().flatten().all(String::is_empty) {
+        return Err(bad("the clipboard holds no text"));
     }
     if rows == 1 && cols == 1 && anchor_graphic {
         return Err(bad(super::super::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
@@ -265,15 +269,19 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
             d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
             Ok(copy)
         },
-        |pasted: &Arc<Table>, cell, i, j| write_copied(cell, pasted.cell(i, j)),
+        |pasted: &Arc<Table>, cell, i, j| write_copied(cell, pasted, i, j),
     )
     .map(Some)
 }
 
-/// P4-4: the copied cell replaces `cell` whole (text, fill, strokes, insets, style, graphic),
-/// keeping `cell`'s spans: merges stay where they are in the target, and none come across.
-fn write_copied(cell: &mut Cell, copied: Option<&Cell>) -> bool {
-    let Some(copied) = copied else { return false };
-    *cell = Cell { row_span: cell.row_span, col_span: cell.col_span, ..copied.clone() };
+/// P4-4: copied cell `(i, j)` of `copy` replaces `cell` whole (text, fill, strokes, insets, style,
+/// graphic), keeping `cell`'s spans: merges stay where they are in the target, and none come
+/// across. A copied cell that a merge covers holds nothing of its own to give: it lands as a blank
+/// cell formatted like the merge's owner (no text, no graphic).
+fn write_copied(cell: &mut Cell, copy: &Table, i: usize, j: usize) -> bool {
+    let owner = copy.owner(i, j);
+    let Some(from) = copy.cell(owner.0, owner.1) else { return false };
+    let copied = if owner == (i, j) { from.clone() } else { Cell { graphic: None, ..from.blank_like() } };
+    *cell = Cell { row_span: cell.row_span, col_span: cell.col_span, ..copied };
     true
 }

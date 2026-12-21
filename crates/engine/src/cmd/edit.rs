@@ -615,10 +615,12 @@ fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::P
     pad_last
 }
 
-/// Text from the system clipboard as story text: Unix line ends, and none of the private-use
-/// characters (U+E000–U+E1FF) that stories use as markers for breaks, footnotes, tables and
-/// variables, since a stray one would be read as a marker without its payload.
+/// Text from the system clipboard as story text: no leading byte-order mark (some applications
+/// put one first), Unix line ends, and none of the private-use characters (U+E000–U+E1FF) that
+/// stories use as markers for breaks, footnotes, tables and variables, since a stray one would be
+/// read as a marker without its payload.
 fn outside_text(text: &str) -> Result<String> {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let text: String = text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
     if text.is_empty() { Err(super::bad("edit.paste", "the clipboard holds no text")) } else { Ok(text) }
 }
@@ -936,31 +938,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "{} → {text} when text or cells are selected; cut cells are emptied, their rows and columns stay",
             has_selection_or_text,
             |s, p| {
-                if let Some(text) = cells_copy::cut_cells(s)? {
-                    s.copied_tracks = None;
-                    return Ok(json!({"text": text}));
+                // Each kind of Cut copies, then removes: one that fails leaves the clipboard as it was.
+                let before = (s.clipboard.clone(), s.text_clipboard.clone(), s.copied_table.clone(), s.copied_tracks.clone());
+                let result = cut(s, p);
+                if result.is_err() {
+                    (s.clipboard, s.text_clipboard, s.copied_table, s.copied_tracks) = before;
                 }
-                // A selected table is cut as its anchor's text, which leaves the caret where it was.
-                if let Some(t) = s.active().and_then(clipboard_text) {
-                    s.doc_mut()?.selection = Selection { text: Some(t), ..Default::default() };
-                }
-                if let Some(text) = copy_text(s)? {
-                    super::text::delete_selection(s)?;
-                    return Ok(json!({"text": text}));
-                }
-                copy_items(s)?;
-                // The whole objects are on the clipboard, so the whole objects go, not just selected points.
-                let result = if p.get("ids").is_none() {
-                    let ids: Vec<u64> = s.doc()?.selection.items.iter().map(|i| i.0).collect();
-                    s.execute("edit.clear", &json!({"ids": ids}))
-                } else {
-                    s.execute("edit.clear", p)
-                }?;
-                // Only a successful object Cut replaces the earlier formatted text copy.
-                s.text_clipboard = None;
-                s.copied_table = None;
-                s.copied_tracks = None;
-                Ok(result)
+                result
             }
         ),
         cmd!(
@@ -977,7 +961,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coords: the new text frame's centre)} — with cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table is nested in that cell (tables nest at most 8 deep) and copied cells are refused. Result for a cell paste: {cells, rows, cols, skipped, warnings?}",
+            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes, with a warning when the markup's tables hold more than 250,000 cells together; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coords: the new text frame's centre)} — with cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table or copied cells are nested in that cell as a table (tables nest at most 8 deep). Result for a cell paste: {cells, rows, cols, skipped, warnings?}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
@@ -1056,6 +1040,35 @@ pub fn specs() -> Vec<CommandSpec> {
             ok()
         }),
     ]
+}
+
+/// `edit.cut`: the selected cells, text or objects, copied and then removed.
+fn cut(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(text) = cells_copy::cut_cells(s)? {
+        s.copied_tracks = None;
+        return Ok(json!({"text": text}));
+    }
+    // A selected table is cut as its anchor's text, which leaves the caret where it was.
+    if let Some(t) = s.active().and_then(clipboard_text) {
+        s.doc_mut()?.selection = Selection { text: Some(t), ..Default::default() };
+    }
+    if let Some(text) = copy_text(s)? {
+        super::text::delete_selection(s)?;
+        return Ok(json!({"text": text}));
+    }
+    copy_items(s)?;
+    // The whole objects are on the clipboard, so the whole objects go, not just selected points.
+    let result = if p.get("ids").is_none() {
+        let ids: Vec<u64> = s.doc()?.selection.items.iter().map(|i| i.0).collect();
+        s.execute("edit.clear", &json!({"ids": ids}))
+    } else {
+        s.execute("edit.clear", p)
+    }?;
+    // Only a successful object Cut replaces the earlier formatted text copy.
+    s.text_clipboard = None;
+    s.copied_table = None;
+    s.copied_tracks = None;
+    Ok(result)
 }
 
 /// Put the selected items on the clipboard, with the x Paste measures them from on their spread.
