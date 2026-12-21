@@ -1770,15 +1770,15 @@ mod tests {
             id
         }
 
-        /// After Undo takes the dialog's frame away, a new frame takes its id: OK and Preview leave
-        /// the new frame alone and the status line says why.
+        /// After Undo takes the dialog's frame away, a new frame gets an id of its own: OK and
+        /// Preview leave the new frame alone and the status line says why.
         #[test]
-        fn after_undo_a_new_frame_with_the_dialogs_id_is_left_alone() {
+        fn after_undo_a_new_frame_is_left_alone() {
             let (mut w, _) = window();
             let id = dialog_on_a_new_frame(&mut w);
             w.app.run("edit.undo", json!({})).unwrap();
-            let reused = w.app.run("frame.create", json!({"rect": [20, 20, 60, 60]})).unwrap()["id"].as_u64().unwrap();
-            assert_eq!(reused, id, "the new frame takes the undone frame's id");
+            let new = w.app.run("frame.create", json!({"rect": [20, 20, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+            assert_ne!(new, id, "the new frame doesn't take the undone frame's id");
             let doc = w.app.session.active().unwrap().doc.clone();
             set_preview(&mut w, true);
             w.idle();
@@ -1820,8 +1820,8 @@ mod tests {
             assert!(effects(&w.app, id).drop_shadow.on);
         }
 
-        /// File › Revert keeps the document's uid but replaces it: a frame made after Revert can take
-        /// the dialog's id, and OK leaves it alone.
+        /// File › Revert keeps the document's uid but replaces it: a frame made after Revert gets an
+        /// id of its own, and OK leaves the reverted document alone.
         #[cfg(not(target_arch = "wasm32"))]
         #[test]
         fn after_revert_ok_leaves_the_reverted_document_alone() {
@@ -1832,8 +1832,8 @@ mod tests {
             let id = dialog_on_a_new_frame(&mut w);
             w.app.run("file.revert", json!({})).unwrap();
             assert_eq!(w.app.session.active().unwrap().uid, uid, "Revert keeps the uid");
-            let reused = w.app.run("frame.create", json!({"rect": [20, 20, 60, 60]})).unwrap()["id"].as_u64().unwrap();
-            assert_eq!(reused, id, "the new frame takes the dialog's id");
+            let new = w.app.run("frame.create", json!({"rect": [20, 20, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+            assert_ne!(new, id, "the new frame doesn't take the dialog's id");
             let doc = w.app.session.active().unwrap().doc.clone();
             w.idle();
             assert_eq!(status(&w), Some(json!(DOCUMENT_CHANGED)));

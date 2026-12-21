@@ -1151,7 +1151,8 @@ fn text_frame_options_from_the_type_tool_stay_with_their_document() {
 }
 
 /// Revert replaces the document while Text Frame Options taken while typing stay open: OK is
-/// refused, since the saved frame ids can name another frame in the reverted document.
+/// refused, since the reverted document is another document. A frame made after the Revert gets
+/// an id of its own.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn text_frame_options_from_the_type_tool_are_refused_after_revert() {
@@ -1166,7 +1167,7 @@ fn text_frame_options_from_the_type_tool_are_refused_after_revert() {
     d.fields.insert("columns".into(), json!(3));
     app.run("file.revert", json!({})).unwrap();
     let b = app.run("frame.create", json!({"rect": [36, 200, 300, 300], "content": "text", "text": "After"})).unwrap();
-    assert_eq!(a["id"], b["id"], "the reverted document gives a new frame the same id");
+    assert_ne!(a["id"], b["id"], "the reverted document doesn't give a new frame the unsaved frame's id");
     app.ui.dialog = Some(d);
     let err = confirm(&mut app).unwrap_err().to_string();
     assert!(err.contains("no longer the active one"), "{err}");

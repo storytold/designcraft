@@ -929,10 +929,10 @@ mod color_theme_tests {
         assert_eq!(first(&app), (1, false), "Cancel: the first document is as it was");
     }
 
-    /// Undo puts back the document's id counter, so a frame made after Undo can take the id of a
-    /// frame the dialog stored; OK is refused instead of changing the new frame.
+    /// A frame the dialog stored that Undo removes: OK is refused instead of changing the frame
+    /// made after the Undo, which gets an id of its own.
     #[test]
-    fn text_frame_options_from_the_type_tool_are_refused_after_undo_reuses_the_frame_id() {
+    fn text_frame_options_from_the_type_tool_are_refused_after_undo_removes_the_frame() {
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({})).unwrap();
         let a = app.run("frame.create", json!({"rect": [36, 36, 300, 120], "content": "text", "text": "First"})).unwrap();
@@ -942,7 +942,7 @@ mod color_theme_tests {
         d.fields.insert("columns".into(), json!("3"));
         app.run("edit.undo", json!({})).unwrap();
         let b = app.run("frame.create", json!({"rect": [36, 200, 300, 300], "content": "text", "text": "Second"})).unwrap();
-        assert_eq!(a["id"], b["id"], "the new frame takes the undone frame's id");
+        assert_ne!(a["id"], b["id"], "the new frame doesn't take the undone frame's id");
         app.run("text.select", json!({"story": b["story"], "anchor": 1})).unwrap();
         app.ui.dialog = Some(d);
         let err = confirm(&mut app).unwrap_err().to_string();
