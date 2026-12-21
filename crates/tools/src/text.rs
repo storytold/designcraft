@@ -1027,7 +1027,7 @@ impl Tool for TypeTool {
         if let Some(c) = self.edge.as_ref().map(|e| e.cursor).or_else(|| if self.start.is_none() { edge_at(cx, p).map(|e| e.cursor) } else { None }) {
             return c;
         }
-        if self.start.is_none() && over_selected_tracks(cx, p) {
+        if self.start.is_none() && !m.shift && over_selected_tracks(cx, p) {
             return Cursor::Move;
         }
         Cursor::Text
