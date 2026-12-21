@@ -270,8 +270,9 @@ pub(crate) fn reimport(
     let once = spreadsheet && !on_path && options.table == designcraft_doc::SheetTable::FormattedOnce;
     // A story without the linked table to refresh is rebuilt.
     let linked = d.story(sid).filter(|_| once).and_then(|story| refresh::linked_table(story, link.table));
+    let styles = std::sync::Arc::clone(&d.styles);
     let refreshed = match (d.story_mut(sid), linked) {
-        (Some(story), Some(id)) => refresh::refresh(story, id, &imp.story),
+        (Some(story), Some(id)) => refresh::refresh(&styles, story, id, &imp.story),
         _ => None,
     };
     let replaced = refreshed.as_ref().is_none_or(|(_, changed)| *changed);

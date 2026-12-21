@@ -469,9 +469,10 @@ pub(super) fn edit_table_inserting<T>(
     f: impl FnOnce(&mut Table) -> Result<T>,
 ) -> Result<T> {
     s.edit(|d, sel| {
+        let styles = std::sync::Arc::clone(&d.styles);
         let st = d.story_mut(g.story).ok_or_else(|| bad(cmd, "no story"))?;
         let t = st.find_table_mut(g.table).ok_or_else(|| bad(cmd, "no table"))?;
-        let r = f(t)?;
+        let r = styles.keep_region_styles(t, f)?;
         shift_selection(sel, g.table, at, n, rows);
         clamp_selection(d, sel);
         Ok(r)

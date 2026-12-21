@@ -369,7 +369,10 @@ fn selected_merged_owners_receive_cell_options_and_unique_style_counts() {
             assert_eq!(after.cell(r, c).unwrap().insets, [9.0; 4]);
         }
         assert_eq!(after.cell(neighbor.0, neighbor.1), before.cell(neighbor.0, neighbor.1));
-        assert_eq!(after.cell(covered.0, covered.1), before.cell(covered.0, covered.1));
+        // The cell a merge covers takes the style with its owner, so an unmerge shows the same look.
+        let covered_after = after.cell(covered.0, covered.1).unwrap();
+        assert_eq!((covered_after.style.as_str(), covered_after.insets), ("Selected cell owners", [9.0; 4]));
+        assert_eq!(covered_after.text, before.cell(covered.0, covered.1).unwrap().text, "its text stays");
         assert_eq!(after.rows, before.rows);
         assert_eq!(after.columns, before.columns);
         assert_eq!(s.doc().unwrap().selection.cells.unwrap().range, range);

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use designcraft_doc::{Story, Table};
 
 use super::cell::{StrokeEdit, first_baseline_params};
-use super::target::{edit_table, target};
+use super::target::{edit_table_styles, target};
 use super::{CellStroke, Document, Result, Session, Value, bad, json, ok, str_param};
 
 // ---------- cell and table styles ----------
@@ -270,9 +270,10 @@ fn apply_flag(p: &Value, key: &str, cmd: &str) -> Result<bool> {
     }
 }
 
-/// `style.cell.apply {name, clearOverrides?}`: each target owner cell moves from its chain to the
-/// region styles plus `name` ([None]: the region styles alone). The previous direct style's
-/// attributes stop applying; the cell's overrides stay unless `clearOverrides`.
+/// `style.cell.apply {name, clearOverrides?}`: each target owner cell, and the cells it covers,
+/// moves from its chain to the region styles plus `name` ([None]: the region styles alone). The
+/// previous direct style's attributes stop applying; the cell's overrides stay unless
+/// `clearOverrides`. An apply that changes nothing makes no undo step.
 pub(super) fn cell_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.cell.apply";
     let name = str_param(p, "name").ok_or_else(|| bad(ID, "missing name"))?.to_string();
@@ -283,22 +284,27 @@ pub(super) fn cell_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let direct = if name == designcraft_doc::NO_CELL_STYLE { "" } else { name.as_str() };
     let g = target(s, p, ID)?;
-    edit_table(s, &g, ID, |t| {
-        let ts = styles.table_style_of(t);
-        let mut n = 0;
-        for (r, c) in t.selected_owners(g.range) {
-            let old = designcraft_doc::CellChain::of_cell(&styles, t, r, c);
-            let new = designcraft_doc::CellChain::build(&styles.cell, &ts, t, r, c, direct, false);
-            let style = if direct.is_empty() { new.region().unwrap_or_default().to_string() } else { direct.to_string() };
-            if let Some(cell) = t.cell_mut(r, c) {
-                designcraft_doc::restyle_cell(cell, &old, &new, keep);
-                cell.style = style;
-                cell.unlinked = false;
-                n += 1;
-            }
+    let before = s.doc()?.doc.story(g.story).and_then(|st| st.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let mut t = before.clone();
+    let ts = styles.table_style_of(&t);
+    let areas = t.selected_areas(g.range);
+    for &(r, c) in areas.iter().flatten() {
+        let old = designcraft_doc::CellChain::of_cell(&styles, &t, r, c);
+        let new = designcraft_doc::CellChain::build(&styles.cell, &ts, &t, r, c, direct, false);
+        let style = if direct.is_empty() { new.region().unwrap_or_default().to_string() } else { direct.to_string() };
+        if let Some(cell) = t.cell_mut(r, c) {
+            designcraft_doc::restyle_cell(cell, &old, &new, keep);
+            cell.style = style;
+            cell.unlinked = false;
         }
-        Ok(json!({"cells": n}))
-    })
+    }
+    if t != *before {
+        edit_table_styles(s, &g, ID, |slot| {
+            *slot = t;
+            Ok(())
+        })?;
+    }
+    Ok(json!({"cells": areas.len()}))
 }
 
 /// Whether a table of `story`, or of a story nested in its table cells, footnotes or endnotes at
@@ -908,7 +914,8 @@ pub(super) fn table_style_create(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `style.table.apply {name, clearOverrides?, clearCellStyles?}`: the target table and its cells
 /// move from the old table style to `name`. Table and cell overrides stay unless `clearOverrides`;
-/// directly applied cell styles stay unless `clearCellStyles`.
+/// directly applied cell styles stay unless `clearCellStyles`. An apply that changes nothing makes
+/// no undo step.
 pub(super) fn table_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.table.apply";
     let name = str_param(p, "name").ok_or_else(|| bad(ID, "missing name"))?.to_string();
@@ -921,13 +928,20 @@ pub(super) fn table_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let new = styles.resolve_table_style(&name);
     let g = target(s, p, ID)?;
-    edit_table(s, &g, ID, |t| {
-        let old = styles.table_style_of(t);
-        designcraft_doc::restyle_table(t, &old, &new, keep);
-        designcraft_doc::restyle_table_cells(t, &styles.cell, &old, &styles.cell, &new, keep, clear_cell_styles);
-        t.style = if name == designcraft_doc::BASIC_TABLE { String::new() } else { name.clone() };
-        ok()
-    })
+    let before = s.doc()?.doc.story(g.story).and_then(|st| st.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let mut t = before.clone();
+    let old = styles.table_style_of(&t);
+    designcraft_doc::restyle_table(&mut t, &old, &new, keep);
+    designcraft_doc::restyle_table_cells(&mut t, &styles.cell, &old, &styles.cell, &new, keep, clear_cell_styles);
+    t.style = if name == designcraft_doc::BASIC_TABLE { String::new() } else { name.clone() };
+    // A repeat that changes nothing makes no undo step.
+    if t != *before {
+        edit_table_styles(s, &g, ID, |slot| {
+            *slot = t;
+            Ok(())
+        })?;
+    }
+    ok()
 }
 
 /// `style.table.edit`: change a table style's attributes, based-on or name; a rename follows

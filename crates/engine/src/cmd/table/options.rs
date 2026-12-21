@@ -415,7 +415,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     // A call that changes nothing (a repeat) leaves the table, and the undo history, alone.
     let mut table = current.clone();
     let mut moves = Moves::default();
-    let mut out = apply(&mut table, &mut moves)?;
+    let mut out = doc.styles.keep_region_styles(&mut table, |t| apply(t, &mut moves))?;
     if table != *current {
         replace_table_following(s, &g, table, &moves)?;
     }
@@ -565,6 +565,9 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
                     "tables": tables});
                 if let Some(a) = cell.gradient_angle {
                     v["gradientAngle"] = json!(a);
+                }
+                if cell.unlinked {
+                    v["unlinked"] = json!(true);
                 }
                 Some(v)
             })

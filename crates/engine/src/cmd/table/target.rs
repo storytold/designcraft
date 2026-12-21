@@ -120,12 +120,25 @@ pub(super) fn target(s: &Session, p: &Value, cmd: &str) -> Result<Tgt> {
 }
 
 /// Edit the target table; afterwards selections pointing into it are clamped to its new shape.
+/// Cells keep the region styles of where they end ([`designcraft_doc::Styles::keep_region_styles`]),
+/// so `f` must not read or set cell styles: commands that do use [`edit_table_styles`].
 pub(super) fn edit_table<T>(s: &mut Session, g: &Tgt, cmd: &str, f: impl FnOnce(&mut Table) -> Result<T>) -> Result<T> {
+    edit_table_with(s, g, cmd, true, f)
+}
+
+/// [`edit_table`] for a command that sets cell or table styles itself, and so moves cells between
+/// styles on its own.
+pub(super) fn edit_table_styles<T>(s: &mut Session, g: &Tgt, cmd: &str, f: impl FnOnce(&mut Table) -> Result<T>) -> Result<T> {
+    edit_table_with(s, g, cmd, false, f)
+}
+
+fn edit_table_with<T>(s: &mut Session, g: &Tgt, cmd: &str, regions: bool, f: impl FnOnce(&mut Table) -> Result<T>) -> Result<T> {
     let cmd = cmd.to_string();
     s.edit(|d, sel| {
+        let styles = std::sync::Arc::clone(&d.styles);
         let st = d.story_mut(g.story).ok_or_else(|| bad(&cmd, "no story"))?;
         let t = st.find_table_mut(g.table).ok_or_else(|| bad(&cmd, "no table"))?;
-        let r = f(t)?;
+        let r = if regions { styles.keep_region_styles(t, f)? } else { f(t)? };
         clamp_selection(d, sel);
         Ok(r)
     })
