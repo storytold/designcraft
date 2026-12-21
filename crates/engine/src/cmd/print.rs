@@ -156,7 +156,13 @@ impl PageOrder {
 
 /// The job `p` asks for, as `id` (`file.print` or `file.printBooklet`) was asked.
 pub(super) fn build_job(id: &str, p: &Value, title: String, backend: Option<craft_print::Backend>) -> Result<craft_print::Job> {
-    let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1).clamp(1, 999) as u32;
+    let copies = match p.get("copies") {
+        None | Some(Value::Null) => 1,
+        Some(v) => {
+            v.as_u64().filter(|n| (1..=999).contains(n)).ok_or_else(|| bad(id, format!("`copies` must be a whole number from 1 to 999, not {v}")))?
+                as u32
+        }
+    };
     let collate = bool_opt(id, p, "collate", true)?;
     // The booklet's `duplex` takes `auto` too; it has been made a concrete value by now, so only the list says so.
     let duplex_values = if id == "file.printBooklet" { "default, auto, off, longEdge, shortEdge" } else { "default, off, longEdge, shortEdge" };
@@ -542,6 +548,21 @@ mod tests {
                 panic!("invalid params must not spool: {bad_params}")
             });
             assert!(res.is_err(), "expected error for {bad_params}");
+        }
+        for copies in [json!("x"), json!(2.5), json!(-1), json!(0), json!(5000)] {
+            let params = json!({"copies": copies, "dryRun": true});
+            let res = print_with_backend(&mut s, &params, Some(craft_print::Backend::Cups), |_, _| {
+                panic!("an invalid copies count must not spool: {params}")
+            });
+            let err = res.unwrap_err().to_string();
+            assert!(err.contains("copies") && err.contains("1 to 999"), "expected copies range refusal, got: {err}");
+        }
+        for copies in [1, 999] {
+            let r = print_with_backend(&mut s, &json!({"copies": copies, "dryRun": true}), Some(craft_print::Backend::Cups), |_, _| {
+                panic!("dry runs must not spool")
+            })
+            .unwrap();
+            assert_eq!(r["copies"], copies);
         }
         assert!(s.execute("file.printerOptions", &json!({})).is_err());
         assert!(s.execute("file.printerOptions", &json!({"printer": "  "})).is_err());
