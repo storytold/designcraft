@@ -14,6 +14,9 @@
 //! installed face has) is looked up in the faces not read yet, whose character maps are read once
 //! without loading the families, and the face that has it is read: so nothing that drew before
 //! draws as a box now, and a character no face has (a newer emoji) reads nothing.
+//!
+//! A character left undrawn while an installed file can't be read isn't settled for good: the
+//! files are tried again [`RETRY_AFTER`] seconds later, on the next pass that paints it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,7 +37,12 @@ pub(crate) trait Candidate {
     /// Whether the face, read or not, draws `c`. A face not read yet is looked up in its character
     /// map, read once without keeping the file.
     fn might_cover(&self, c: char) -> bool;
+    /// Whether an installed file of the face couldn't be read, so what it draws isn't known.
+    fn unresolved(&self) -> bool;
 }
+
+/// How long, in seconds of egui's time, before a font file that couldn't be read is tried again.
+const RETRY_AFTER: f64 = 10.0;
 
 /// How the fonts a pass was laid out with draw a character.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,6 +91,12 @@ fn plan(c: char, drawn: Drawn, fallbacks: &[&dyn Candidate]) -> bool {
         }
     }
     read_any
+}
+
+/// Whether `c`, after [`plan`], is left undrawn while a fallback can't be read: a later try may
+/// draw it.
+fn unresolved(c: char, drawn: Drawn, fallbacks: &[&dyn Candidate]) -> bool {
+    !drawn.any && fallbacks.iter().any(|f| f.unresolved()) && !fallbacks.iter().any(|f| f.covers(c))
 }
 
 /// How `fonts` draws `c` in `family`, `has_glyph` being egui's answer. `late` names the faces that
@@ -186,6 +200,8 @@ pub(crate) struct Watch {
     /// The faces read when painted text needs them, in fallback order, for the language named.
     fallbacks: (String, Vec<crate::theme::LazyFallback>),
     settled: Settled,
+    /// When (egui's time) to look at every character again, after a file couldn't be read.
+    retry_at: Option<f64>,
     /// When the last read started, to log how long the redone pass took.
     #[cfg(not(target_arch = "wasm32"))]
     started: Option<std::time::Instant>,
@@ -197,10 +213,25 @@ impl Watch {
             lang: lang.to_owned(),
             fallbacks: (lang.to_owned(), crate::theme::lazy_fallbacks(lang)),
             settled: Settled::default(),
+            retry_at: None,
             #[cfg(not(target_arch = "wasm32"))]
             started: None,
         }
     }
+
+    /// Forget what was looked at, and which files couldn't be read.
+    fn start_over(&mut self) {
+        self.fallbacks = (self.lang.clone(), crate::theme::lazy_fallbacks(&self.lang));
+        self.settled = Settled::default();
+        self.retry_at = None;
+    }
+}
+
+/// Whether a face read so far (another egui context may have read it) isn't in the fonts this
+/// context's pass was laid out with.
+fn not_installed(ctx: &egui::Context, fallbacks: &[crate::theme::LazyFallback]) -> bool {
+    let names: Vec<String> = fallbacks.iter().filter_map(crate::theme::LazyFallback::font_name).collect();
+    ctx.fonts_mut(|f| names.iter().any(|name| !f.definitions().font_data.contains_key(name)))
 }
 
 impl egui::Plugin for Watch {
@@ -226,20 +257,16 @@ impl egui::Plugin for Watch {
         if !crate::theme::system_fonts_ready() {
             return;
         }
-        if self.fallbacks.0 != self.lang {
-            // another interface language: other faces, in another order
-            self.fallbacks = (self.lang.clone(), crate::theme::lazy_fallbacks(&self.lang));
-            self.settled = Settled::default();
+        let now = ctx.input(|i| i.time);
+        // another interface language has other faces, in another order
+        if self.fallbacks.0 != self.lang || self.retry_at.is_some_and(|at| now >= at) {
+            self.start_over();
         }
         let fallbacks = &self.fallbacks.1;
-        if fallbacks.iter().all(|f| f.is_read()) {
+        if fallbacks.iter().all(|f| f.is_read()) && !not_installed(ctx, fallbacks) {
             return;
         }
         let (chars, more) = new_characters(&output.shapes, &self.settled);
-        if more {
-            // the characters left over are looked at in the next pass, whether or not this one reads
-            ctx.request_repaint();
-        }
         if chars.is_empty() {
             return;
         }
@@ -259,24 +286,31 @@ impl egui::Plugin for Watch {
                 classify(f.definitions(), &family, c, has_glyph, &late)
             });
             read |= plan(c, drawn, &candidates);
+            if unresolved(c, drawn, &candidates) {
+                self.retry_at.get_or_insert(now + RETRY_AFTER);
+            }
+            // (settled even when unresolved: `start_over` looks again, not every pass)
             self.settled.insert(family, c);
         }
-        if !read {
+        let install = read || not_installed(ctx, fallbacks);
+        if !install && !more {
             return;
         }
-        crate::theme::set_fonts(ctx, &self.lang);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let names: Vec<&str> = fallbacks.iter().filter(|f| f.is_read()).map(|f| f.script()).collect();
-            log::info!("fonts: read installed fallback faces for {names:?} in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
-            self.started = Some(started);
+        if install {
+            crate::theme::set_fonts(ctx, &self.lang);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let names: Vec<&str> = fallbacks.iter().filter(|f| f.is_read()).map(|f| f.script()).collect();
+                log::info!("fonts: read installed fallback faces for {names:?} in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
+                self.started = Some(started);
+            }
         }
-        // Redo the pass with the new face before anything is shown. egui allows a limited number of
-        // passes per frame, and takes that number before the frame's first pass (the frame that
-        // adds this plugin still has the old one): when the pass can't be redone, the next frame
-        // shows the glyphs, so always ask for one.
+        // Redo the pass, with the new face or for the characters left over, before anything is
+        // shown. egui allows a limited number of passes per frame, and takes that number before the
+        // frame's first pass (the frame that adds this plugin still has the old one): when the pass
+        // can't be redone, the next frame shows the glyphs, so always ask for one.
         if output.platform_output.num_completed_passes < ctx.options(|o| o.max_passes.get()) {
-            output.platform_output.request_discard_reasons.push(egui::RepaintCause::new_reason("read an installed fallback face"));
+            output.platform_output.request_discard_reasons.push(egui::RepaintCause::new_reason("installed fallback faces for the text painted"));
         }
         ctx.request_repaint();
     }
@@ -294,13 +328,14 @@ mod tests {
         script: RangeInclusive<char>,
         covers: &'static str,
         installed: bool,
+        unreadable: bool,
         read: Cell<bool>,
         reads: Cell<u32>,
     }
 
     impl Fake {
         fn new(script: RangeInclusive<char>, covers: &'static str) -> Self {
-            Self { script, covers, installed: true, read: Cell::new(false), reads: Cell::new(0) }
+            Self { script, covers, installed: true, unreadable: false, read: Cell::new(false), reads: Cell::new(0) }
         }
         fn read_already(self) -> Self {
             self.read.set(true);
@@ -330,6 +365,9 @@ mod tests {
         }
         fn might_cover(&self, c: char) -> bool {
             self.installed && self.covers.contains(c)
+        }
+        fn unresolved(&self) -> bool {
+            self.unreadable
         }
     }
 
@@ -475,11 +513,45 @@ mod tests {
             fn might_cover(&self, c: char) -> bool {
                 self.0.might_cover(c)
             }
+            fn unresolved(&self) -> bool {
+                self.0.unresolved()
+            }
         }
         let wrong = Wrong(Fake::new(HANGUL, "⇢"));
         let right = Fake::new(TAMIL, "⇢");
         assert!(plan('⇢', NONE, &[&wrong, &right]));
         assert_eq!((wrong.0.reads.get(), right.reads.get()), (1, 1));
+    }
+
+    #[test]
+    fn a_character_is_left_open_only_while_it_is_undrawn_and_a_face_cant_be_read() {
+        let mut broken = Fake::new(HANGUL, "한⇢");
+        broken.installed = false;
+        broken.unreadable = true;
+        let other = Fake::new(TAMIL, "⇢");
+        assert!(!plan('★', NONE, &[&broken, &other]));
+        assert!(unresolved('★', NONE, &[&broken, &other]), "the unread file may have it");
+        assert!(!unresolved('★', LATE, &[&broken, &other]), "drawn");
+        assert!(plan('⇢', NONE, &[&broken, &other]));
+        assert!(!unresolved('⇢', NONE, &[&broken, &other]), "a face read draws it");
+        assert!(!unresolved('★', NONE, &[&other]), "every file read: no face has it");
+    }
+
+    /// Characters past the cap are looked at before the frame is shown, so text after them has its
+    /// glyphs on the first frame too.
+    #[test]
+    fn a_pass_with_characters_left_over_is_redone() {
+        // (the watch waits for the font scan: listing the families makes it)
+        let _ = designcraft_fonts::FontDb::global().families();
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx, "en");
+        // (private use: no face is read for most of them)
+        let text: String = ('\u{100000}'..).take(4200).collect();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.label(&text);
+        });
+        out.textures_delta.clear();
+        assert!(out.platform_output.num_completed_passes > 1);
     }
 
     #[test]

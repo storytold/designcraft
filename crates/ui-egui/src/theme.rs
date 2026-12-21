@@ -388,19 +388,31 @@ fn system_ui_fonts(craft: &[designcraft_fonts::CraftFont], lang: &str) -> Option
         return None;
     }
     // The interface language's CJK face draws its Han characters ahead of the built-in faces.
-    if let Some(i) = SYSTEM_UI_FONTS.iter().position(|(script, ..)| *script == cjk_script(lang)) {
-        read_system_font(db, craft, i);
+    if let Some(i) = SYSTEM_UI_FONTS.iter().position(|(script, ..)| *script == cjk_script(lang))
+        && read_system_font(db, craft, i).is_err()
+    {
+        log::warn!("fonts: the installed face for the interface language can't be read; trying again when the fonts are next installed");
     }
     Some(read_system_fonts())
 }
+
+/// An installed family couldn't be read, and no other one served: a later try may do better.
+#[derive(Debug)]
+struct Unreadable;
 
 /// The installed face for each script of [`SYSTEM_UI_FONTS`], once read (`None`: none installed,
 /// or the craft-fonts cover the script).
 static SYSTEM_FONTS: [std::sync::OnceLock<Option<SystemFont>>; SYSTEM_UI_FONTS.len()] = [const { std::sync::OnceLock::new() }; SYSTEM_UI_FONTS.len()];
 
 /// Read the installed face for script `i` of [`SYSTEM_UI_FONTS`] (once); whether there is one.
-fn read_system_font(db: &designcraft_fonts::FontDb, craft: &[designcraft_fonts::CraftFont], i: usize) -> bool {
-    SYSTEM_FONTS.get(i).is_some_and(|slot| slot.get_or_init(|| installed_ui_font(db, craft, i)).is_some())
+/// [`Unreadable`] is not remembered: the next call reads again.
+fn read_system_font(db: &designcraft_fonts::FontDb, craft: &[designcraft_fonts::CraftFont], i: usize) -> Result<bool, Unreadable> {
+    let Some(slot) = SYSTEM_FONTS.get(i) else { return Ok(false) };
+    if let Some(done) = slot.get() {
+        return Ok(done.is_some());
+    }
+    let face = installed_ui_font(db, craft, i)?;
+    Ok(slot.get_or_init(|| face).is_some())
 }
 
 /// The faces read so far, in [`SYSTEM_UI_FONTS`] order; a family that serves several scripts is
@@ -420,7 +432,7 @@ fn read_system_fonts() -> Vec<SystemFont> {
 #[cfg(test)]
 fn installed_ui_fonts(db: &designcraft_fonts::FontDb, craft: &[designcraft_fonts::CraftFont]) -> Vec<SystemFont> {
     let mut faces: Vec<SystemFont> = Vec::new();
-    for face in (0..SYSTEM_UI_FONTS.len()).filter_map(|i| installed_ui_font(db, craft, i)) {
+    for face in (0..SYSTEM_UI_FONTS.len()).filter_map(|i| installed_ui_font(db, craft, i).ok().flatten()) {
         if !faces.iter().any(|f| f.family.eq_ignore_ascii_case(&face.family)) {
             faces.push(face);
         }
@@ -429,22 +441,45 @@ fn installed_ui_fonts(db: &designcraft_fonts::FontDb, craft: &[designcraft_fonts
 }
 
 /// The face of `db` for script `i` of [`SYSTEM_UI_FONTS`]: the first listed family that is
-/// installed and covers the script's character. `None` when the craft-fonts cover the script or
-/// nothing installed does.
-fn installed_ui_font(db: &designcraft_fonts::FontDb, craft: &[designcraft_fonts::CraftFont], i: usize) -> Option<SystemFont> {
-    let (script, sample, families) = SYSTEM_UI_FONTS.get(i)?;
+/// installed, can be read and covers the script's character. `Ok(None)` when the craft-fonts cover
+/// the script or nothing installed does; [`Unreadable`] when none serves but one couldn't be read.
+fn installed_ui_font(db: &designcraft_fonts::FontDb, craft: &[designcraft_fonts::CraftFont], i: usize) -> Result<Option<SystemFont>, Unreadable> {
+    let Some((script, sample, families)) = SYSTEM_UI_FONTS.get(i) else { return Ok(None) };
     if craft.iter().any(|f| f.scripts.contains(script)) {
-        return None;
+        return Ok(None);
     }
-    families.iter().find_map(|family| {
+    let mut unreadable = false;
+    for family in *families {
         if !db.has_family(family) {
-            return None;
+            continue;
         }
         let face = db.face(family, "Regular");
         // `face` falls back to another family when this one can't be read: keep only the real one.
-        (face.family.eq_ignore_ascii_case(family) && !face.data().is_empty() && face.covers(*sample))
-            .then(|| SystemFont::installed(script, (*family).to_string(), &face))
-    })
+        if !face.family.eq_ignore_ascii_case(family) || face.data().is_empty() {
+            unreadable = true;
+        } else if face.covers(*sample) {
+            return Ok(Some(SystemFont::installed(script, (*family).to_string(), &face)));
+        }
+    }
+    if unreadable { Err(Unreadable) } else { Ok(None) }
+}
+
+/// The code points of the first of `families` that is installed, can be read and has `sample`
+/// (empty: none), and whether one tried before it couldn't be read.
+fn family_ranges(db: &designcraft_fonts::FontDb, families: &[&str], sample: char) -> (Vec<(u32, u32)>, bool) {
+    let scoped = db.scoped(0);
+    let cp = u32::from(sample);
+    let mut unreadable = false;
+    for family in families {
+        match scoped.family_coverage(family) {
+            Some(map) if map.iter().any(|&(a, b)| (a..=b).contains(&cp)) => return (map, unreadable),
+            Some(_) => {}
+            // not installed under this name: `read` passes over it as well
+            None if scoped.styles(family).is_empty() => {}
+            None => unreadable = true,
+        }
+    }
+    (Vec::new(), unreadable)
 }
 
 /// The code points of each script of [`SYSTEM_UI_FONTS`]: the text its face is read for (Han,
@@ -544,17 +579,29 @@ fn script_ranges(script: &str) -> &'static [(char, char)] {
 }
 
 /// An installed fallback face [`crate::fallback_fonts::Watch`] reads when painted text needs it:
-/// the face of one script of [`SYSTEM_UI_FONTS`], by its index there.
-pub(crate) struct LazyFallback(usize);
+/// the face of one script of [`SYSTEM_UI_FONTS`]. It remembers that a file couldn't be read, so it
+/// tries it once; a new `LazyFallback` tries again.
+pub(crate) struct LazyFallback {
+    /// The script's index in [`SYSTEM_UI_FONTS`].
+    index: usize,
+    /// The coverage as far as it can be told while a family's file can't be read.
+    partial: std::sync::OnceLock<Vec<(u32, u32)>>,
+    /// Reading the face failed on a file that can't be read.
+    failed: std::sync::atomic::AtomicBool,
+}
 
 impl LazyFallback {
+    fn new(index: usize) -> Self {
+        Self { index, partial: Default::default(), failed: Default::default() }
+    }
+
     /// The script's ISO 15924 code.
     pub(crate) fn script(&self) -> &'static str {
-        SYSTEM_UI_FONTS.get(self.0).map_or("", |(script, ..)| script)
+        SYSTEM_UI_FONTS.get(self.index).map_or("", |(script, ..)| script)
     }
 
     fn face(&self) -> Option<&'static SystemFont> {
-        SYSTEM_FONTS.get(self.0)?.get()?.as_ref()
+        SYSTEM_FONTS.get(self.index)?.get()?.as_ref()
     }
 
     /// The egui font name of the face once read.
@@ -562,38 +609,22 @@ impl LazyFallback {
         self.face().map(|f| format!("system-{}", f.family))
     }
 
-    /// The code points of the face this fallback would read, without reading it: of the first
-    /// listed family that is installed and covers the script's sample character, as
-    /// [`installed_ui_font`] picks it. Looked up once; a family whose file couldn't be read now is
-    /// looked at again next time rather than remembered as empty.
-    fn coverage(&self) -> &'static [(u32, u32)] {
+    /// The code points of the face this fallback would read, without reading it: of the family
+    /// [`installed_ui_font`] would pick (see [`family_ranges`]). Looked up once for good, unless a
+    /// family's file couldn't be read: then once by this fallback, and not remembered beyond it.
+    fn coverage(&self) -> &[(u32, u32)] {
         static COVERAGE: [std::sync::OnceLock<Vec<(u32, u32)>>; SYSTEM_UI_FONTS.len()] =
             [const { std::sync::OnceLock::new() }; SYSTEM_UI_FONTS.len()];
         let db = designcraft_fonts::FontDb::global();
-        let Some((slot, (_, sample, families))) = COVERAGE.get(self.0).zip(SYSTEM_UI_FONTS.get(self.0)) else { return &[] };
-        if let Some(done) = slot.get() {
+        let Some((slot, (_, sample, families))) = COVERAGE.get(self.index).zip(SYSTEM_UI_FONTS.get(self.index)) else { return &[] };
+        if let Some(done) = slot.get().or_else(|| self.partial.get()) {
             return done;
         }
         if !db.system_fonts_cataloged() {
             return &[];
         }
-        let scoped = db.scoped(0);
-        let cp = u32::from(*sample);
-        let mut found = Vec::new();
-        for family in *families {
-            match scoped.family_coverage(family) {
-                Some(map) if map.iter().any(|&(a, b)| (a..=b).contains(&cp)) => {
-                    found = map;
-                    break;
-                }
-                Some(_) => {}
-                // not installed under this name: `read` passes over it as well
-                None if scoped.styles(family).is_empty() => {}
-                // installed, but the file can't be read now: don't remember an empty map
-                None => return &[],
-            }
-        }
-        slot.get_or_init(|| found)
+        let (found, unreadable) = family_ranges(db, families, *sample);
+        if unreadable { self.partial.get_or_init(|| found) } else { slot.get_or_init(|| found) }
     }
 }
 
@@ -608,8 +639,9 @@ impl crate::fallback_fonts::Candidate for LazyFallback {
         self.face().is_some_and(|f| designcraft_fonts::maps_char(&f.data.font, f.data.index, c))
     }
     fn read(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
         let db = designcraft_fonts::FontDb::global();
-        if !db.system_fonts_cataloged() {
+        if !db.system_fonts_cataloged() || self.failed.load(Relaxed) {
             return false;
         }
         // The families already read for other scripts: one that serves this script too (Nirmala UI)
@@ -617,12 +649,20 @@ impl crate::fallback_fonts::Candidate for LazyFallback {
         let before: Vec<&str> = SYSTEM_FONTS
             .iter()
             .enumerate()
-            .filter(|(i, _)| *i != self.0)
+            .filter(|(i, _)| *i != self.index)
             .filter_map(|(_, slot)| slot.get()?.as_ref())
             .map(|f| f.family.as_str())
             .collect();
-        read_system_font(db, designcraft_fonts::CRAFT_FONTS, self.0)
-            && self.face().is_some_and(|f| !before.iter().any(|b| b.eq_ignore_ascii_case(&f.family)))
+        match read_system_font(db, designcraft_fonts::CRAFT_FONTS, self.index) {
+            Ok(found) => found && self.face().is_some_and(|f| !before.iter().any(|b| b.eq_ignore_ascii_case(&f.family))),
+            Err(Unreadable) => {
+                self.failed.store(true, Relaxed);
+                false
+            }
+        }
+    }
+    fn unresolved(&self) -> bool {
+        !self.is_read() && (self.partial.get().is_some() || self.failed.load(std::sync::atomic::Ordering::Relaxed))
     }
     fn might_cover(&self, c: char) -> bool {
         if self.is_read() {
@@ -653,7 +693,7 @@ pub(crate) fn lazy_fallbacks(lang: &str) -> Vec<LazyFallback> {
     let index = |script: &str| SYSTEM_UI_FONTS.iter().position(|(s, ..)| *s == script);
     let cjk = CJK.iter().filter(|s| wanted(s)).filter_map(|s| index(s));
     let rest = SYSTEM_UI_FONTS.iter().enumerate().filter(|(_, (s, ..))| !CJK.contains(s) && wanted(s)).map(|(i, _)| i);
-    cjk.chain(rest).map(LazyFallback).collect()
+    cjk.chain(rest).map(LazyFallback::new).collect()
 }
 
 /// The UI face every family starts with (Source Sans 3; the semibold shares its line metrics).
@@ -1021,6 +1061,62 @@ mod japanese_font_tests {
         }
     }
 
+    /// A family whose file can't be read is passed over for a later one, and is not taken for one
+    /// that isn't installed.
+    #[test]
+    fn an_unreadable_family_is_passed_over_and_not_taken_for_absent() {
+        let dir = std::env::temp_dir().join(format!("dc-ui-unreadable-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let families = ["Tamil Sangam MN", "Latha"];
+        let files = families.map(|family| {
+            let path = dir.join(format!("{family}.ttf"));
+            std::fs::write(&path, designcraft_fonts::testing::font_with(family, &['த']).unwrap()).unwrap();
+            path
+        });
+        // Both cataloged, then their files go.
+        let scanned = || {
+            let db = designcraft_fonts::FontDb::with_font_dirs(vec![dir.clone()]);
+            let _ = db.families(); // makes the scan
+            db
+        };
+        let (one_left, none_left) = (scanned(), scanned());
+        let Some(taml) = super::SYSTEM_UI_FONTS.iter().position(|(s, ..)| *s == "Taml") else { panic!("Taml") };
+        std::fs::remove_file(&files[0]).unwrap();
+        let (ranges, unreadable) = super::family_ranges(&one_left, &families, 'த');
+        assert!(unreadable && !ranges.is_empty(), "the later family's coverage, not for good");
+        assert!(matches!(super::installed_ui_font(&one_left, &[], taml), Ok(Some(f)) if f.family == "Latha"));
+        std::fs::remove_file(&files[1]).unwrap();
+        assert!(super::installed_ui_font(&none_left, &[], taml).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A face one egui context read is added to another's fonts when that one paints its script.
+    #[test]
+    fn a_face_read_by_another_context_is_installed_too() {
+        // (the watch waits for the font scan: listing the families makes it)
+        let _ = designcraft_fonts::FontDb::global().families();
+        let (first, second) = (egui::Context::default(), egui::Context::default());
+        // both installed before either reads a face
+        super::install_fonts(&first, "en");
+        super::install_fonts(&second, "en");
+        for ctx in [&first, &second] {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.label("ກຂຄ မြန်မာ ᚠ አማርኛ");
+            })
+            .textures_delta
+            .clear();
+        }
+        let system = |ctx: &egui::Context| {
+            ctx.fonts_mut(|f| f.definitions().font_data.keys().filter(|n| n.starts_with("system-")).cloned().collect::<Vec<_>>())
+        };
+        // (the second pass of a context applies the fonts when the first couldn't be redone)
+        for ctx in [&first, &second] {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        }
+        let read = system(&first);
+        assert!(read.iter().all(|name| system(&second).contains(name)), "{read:?} {:?}", system(&second));
+    }
+
     /// Text in a script whose installed face hasn't been read draws real glyphs on the first frame
     /// that paints it: the face is read during that frame and the pass redone with it.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1031,7 +1127,7 @@ mod japanese_font_tests {
         for (script, text) in [("Taml", "தமிழ் ஆவணம்"), ("Kore", "한국어 문서"), ("Hebr", "מסמך עברי")] {
             let Some(i) = super::SYSTEM_UI_FONTS.iter().position(|(s, ..)| *s == script) else { panic!("{script}") };
             let craft = designcraft_fonts::CRAFT_FONTS.iter().any(|f| f.scripts.contains(&script));
-            if !craft && super::installed_ui_font(db, designcraft_fonts::CRAFT_FONTS, i).is_none() {
+            if !craft && !matches!(super::installed_ui_font(db, designcraft_fonts::CRAFT_FONTS, i), Ok(Some(_))) {
                 eprintln!("SKIPPED: no installed {script} face");
                 continue;
             }
