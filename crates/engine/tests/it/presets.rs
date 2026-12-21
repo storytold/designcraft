@@ -280,9 +280,13 @@ fn defaults_follow_what_other_windows_wrote() {
     // The defaults file can't be read or replaced.
     std::fs::remove_file(&defaults).unwrap();
     std::fs::create_dir(&defaults).unwrap();
-    assert!(s.execute("preset.rename", &json!({"kind": "document", "name": "One", "newName": "Uno"})).is_err());
+    // The change is made, so it is reported as done, with what failed after it.
+    let renamed = s.execute("preset.rename", &json!({"kind": "document", "name": "One", "newName": "Uno"})).expect("renamed");
+    assert_eq!(renamed["name"], "Uno");
+    assert!(renamed["warning"].as_str().is_some_and(|w| w.contains("default")), "{renamed}");
     assert!(presets::get::<NewDocument>(&s, "Uno").is_some() && presets::get::<NewDocument>(&s, "One").is_none(), "renamed");
-    assert!(s.execute("preset.delete", &json!({"kind": "exportJob", "names": ["Client"]})).is_err());
+    let deleted = s.execute("file.deleteExportPreset", &json!({"name": "Client"})).expect("deleted");
+    assert!(deleted["warning"].as_str().is_some_and(|w| w.contains("default")), "{deleted}");
     assert!(presets::get::<ExportJob>(&s, "Client").is_none(), "deleted");
 }
 

@@ -23,10 +23,10 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.savePreset", "Save Document Preset", [], None,
             "{name, …the settings as file.new} — sizes in points, `units` sets ruler units; kept with the user's presets; `file.new {preset: name}` uses it. A saved preset of that name is replaced; built-in names are refused. Characters a file name can't hold become `-` and square brackets around the name go (numbered when another preset has that spelling); `{name}` is the name kept, and the old name still finds it (also `preset.*` with kind `document`)",
             always, save_preset),
-        cmd!(noundo "file.deletePreset", "Delete Document Preset", [], None, "{name} — a saved document preset (also `preset.*` with kind `document`)", always, |s, p| {
+        cmd!(noundo "file.deletePreset", "Delete Document Preset", [], None, "{name} → {warning?} — a saved document preset; `warning` says when a default or old name naming it could not be cleared, after it is deleted (also `preset.*` with kind `document`)", always, |s, p| {
             let name = str_param(p, "name").unwrap_or_default().to_string();
-            crate::presets::delete_legacy::<NewDocument>(s, "file.deletePreset", &name)?;
-            ok()
+            let warning = crate::presets::delete_legacy::<NewDocument>(s, "file.deletePreset", &name)?;
+            Ok(crate::cmd::presets::with_warning(json!({}), warning))
         }),
         cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"),
             "{path, askProfiles?: bool (apply no colour-management policy to a model whose case has its Ask toggle on, and list it under profileQuestions), profiles?: {rgb?, cmyk?: keep|convert|discard} (overrides the policies and Ask)} — a DesignCraft or IDML file (recognised by its content, so the extension may be missing), or an InDesign .indd/.indt (recognised by its signature or extension, converted to IDML; its conversion warnings join `warnings`); the fonts in a `Document Fonts` folder beside it load first → {index, documentFonts: faces loaded, warnings: font files skipped, GREP styles whose pattern can't compile, Based on Parent links cleared and, for IDML and InDesign files, package parts missing; warningItems (IDML and InDesign files): per warning, the id of the frame it is about, or null; colorProfiles: {rgb, cmyk: {document, working, action: none|kept|dropped|converted|missing}}, profileQuestions?: [{model: rgb|cmyk, kind: mismatch|missing, document, working}], wordListConflicts: words the document's hyphenation exceptions and the user dictionaries' (for a language its text uses, or All Languages) break differently, counted while Compose Using is `both`}",

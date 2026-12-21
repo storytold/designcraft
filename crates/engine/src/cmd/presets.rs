@@ -56,14 +56,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "Rename Preset",
             [],
             None,
-            "{kind, name, newName, source?: user|document = user} → {name}: renames a user preset or one kept in the active document (an undo step); a default naming it follows (an error after the rename says when it could not)",
+            "{kind, name, newName, source?: user|document = user} → {name, warning?}: renames a user preset or one kept in the active document (an undo step); a default and old names naming it follow; `warning` says what could not, after the rename is done",
             always,
             |s, p| {
                 const CMD: &str = "preset.rename";
                 let k = kind_param(p, CMD)?;
                 let source = source_param(p, CMD, "source")?.unwrap_or(Source::User);
-                let name = k.rename(s, CMD, name_param(p, CMD, "name")?, name_param(p, CMD, "newName")?, source)?;
-                Ok(json!({"name": name}))
+                let (name, warning) = k.rename(s, CMD, name_param(p, CMD, "name")?, name_param(p, CMD, "newName")?, source)?;
+                Ok(with_warning(json!({"name": name}), warning))
             }
         ),
         cmd!(
@@ -71,15 +71,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Presets",
             [],
             None,
-            "{kind, names: [string], source?: user|document = user} → {deleted}: deletes user presets or ones kept in the active document (an undo step); nothing is deleted when a name is missing or built-in; a default naming one is cleared (an error naming the deleted presets says when it could not be)",
+            "{kind, names: [string], source?: user|document = user} → {deleted, warning?}: deletes user presets or ones kept in the active document (an undo step); nothing is deleted when a name is missing or built-in; a default or old name naming one is cleared; `warning` says when one could not be, after the presets are deleted. An error after some were deleted names them",
             always,
             |s, p| {
                 const CMD: &str = "preset.delete";
                 let k = kind_param(p, CMD)?;
                 let source = source_param(p, CMD, "source")?.unwrap_or(Source::User);
                 let names = names_param(p, CMD)?;
-                let deleted = k.delete(s, CMD, &names, source)?;
-                Ok(json!({"deleted": deleted}))
+                let (deleted, warning) = k.delete(s, CMD, &names, source)?;
+                Ok(with_warning(json!({"deleted": deleted}), warning))
             }
         ),
         cmd!(noundo "preset.setDefault", "Set Default Preset", [], None,
@@ -273,4 +273,12 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         None => file_kind(CMD, &file_name, &bytes)?,
     };
     to_json(CMD, &k.import(s, CMD, Incoming::File { name: &file_name, bytes: &bytes }, on_conflict, into)?)
+}
+
+/// `result` with `warning`, when there is one, under the key `warning`.
+pub(crate) fn with_warning(mut result: Value, warning: Option<String>) -> Value {
+    if let (Some(w), Some(map)) = (warning, result.as_object_mut()) {
+        map.insert("warning".into(), Value::String(w));
+    }
+    result
 }
