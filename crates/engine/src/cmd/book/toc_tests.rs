@@ -859,3 +859,25 @@ fn a_copied_book_keeps_its_freshness_checkpoint() -> TestResult {
     assert!(fresh(&mut f)?, "{}", f.s.execute("book.tocFreshness", &json!({}))?);
     Ok(())
 }
+
+#[test]
+fn save_as_does_not_turn_a_stale_checkpoint_fresh() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut f = BookFixture::new(root.path(), "stale", vec![("toc", toc_document(160.0, 140.0, true, "\t")), ("head", chapter("Head", 2, 1)?)])?;
+    close(&mut f)?;
+    f.s.execute("book.refreshToc", &json!({}))?;
+    assert!(fresh(&mut f)?);
+    // The chapter is now an identical copy in a subfolder, so the checkpoint's `head.designcraft` names a file the
+    // book no longer lists.
+    let sub = f.dir.join("sub");
+    std::fs::create_dir_all(&sub)?;
+    std::fs::copy(f.dir.join("head.designcraft"), sub.join("head.designcraft"))?;
+    let book = f.s.book.as_mut().ok_or("no book")?;
+    let at = book.documents.iter().position(|d| d.ends_with("head.designcraft")).ok_or("no head chapter")?;
+    book.documents[at] = "sub/head.designcraft".into();
+    assert!(!fresh(&mut f)?);
+    // In `sub` the copy is stored as `head.designcraft`, the name the stale checkpoint holds.
+    f.s.execute("book.saveAs", &json!({"path": sub.join("test.dcbook")}))?;
+    assert!(!fresh(&mut f)?, "{}", f.s.execute("book.tocFreshness", &json!({}))?);
+    Ok(())
+}

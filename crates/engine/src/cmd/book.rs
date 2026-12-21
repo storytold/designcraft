@@ -1103,9 +1103,21 @@ fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
     // The TOC checkpoint names chapters by their stored names, so it follows them to keep naming the same files.
     let renamed: HashMap<&str, &str> =
         old.documents.iter().zip(&b.documents).filter(|(was, now)| was != now).map(|(was, now)| (was.as_str(), now.as_str())).collect();
-    if let Some(state) = b.toc_state.as_mut().filter(|_| !renamed.is_empty()) {
-        for (list, key) in [("chapters", "name"), ("headings", "document")] {
-            for item in state.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+    if !renamed.is_empty() {
+        const NAMES: [(&str, &str); 2] = [("chapters", "name"), ("headings", "document")];
+        // A checkpoint naming a file the book no longer lists is stale already. Renaming the rest could give a new
+        // member the name it holds and make it read as fresh, so it is dropped.
+        let stale = b.toc_state.as_ref().is_some_and(|state| {
+            NAMES.iter().any(|(list, key)| {
+                let mut names = state.get(*list).and_then(Value::as_array).into_iter().flatten().filter_map(|item| item.get(*key)?.as_str());
+                names.any(|name| !old.documents.iter().any(|d| d == name))
+            })
+        });
+        if stale {
+            b.toc_state = None;
+        }
+        for (list, key) in NAMES {
+            for item in b.toc_state.as_mut().and_then(|state| state.get_mut(list)).and_then(Value::as_array_mut).into_iter().flatten() {
                 if let Some(name) = item.get_mut(key)
                     && let Some(now) = name.as_str().and_then(|n| renamed.get(n))
                 {
