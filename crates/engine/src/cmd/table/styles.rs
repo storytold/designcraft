@@ -1591,7 +1591,7 @@ mod style_tests {
     }
 
     #[test]
-    fn deleting_a_style_leaves_cells_on_styles_beyond_the_resolver_depth_as_they_were() {
+    fn deleting_a_style_leaves_a_cell_on_a_deep_chain_below_it_as_it_was() {
         let (mut s, sid) = with_table();
         // Root (fill [Black]) <- Gone <- M1..M20 <- Keep <- T1..T20: after Gone is deleted and Keep
         // takes its parent, T20 resolves through Root, which was beyond the resolver's 32 levels before.

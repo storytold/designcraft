@@ -477,6 +477,50 @@ fn deleting_a_cell_style_keeps_a_child_cell_paragraph_style() {
 }
 
 #[test]
+fn deleting_a_cell_style_gives_its_cells_the_replacement_over_a_child_below_it() {
+    let (mut s, sid, table) = table_session();
+    s.execute("style.paragraph.create", &json!({"name": "Body"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Parent", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Child", "basedOn": "Parent", "tint": 0.5})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "R", "paragraphStyle": "Head"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Grid", "body": "Child", "leftColumn": "Parent"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Grid", "table": table})).unwrap();
+    // (1, 0): Parent as the left-column region over Child as the body region. (1, 1): Parent
+    // applied directly over the body region.
+    s.execute("style.cell.apply", &json!({"name": "Parent", "table": table, "row": 1, "col": 1})).unwrap();
+    for col in [0, 1] {
+        s.execute("table.select", &json!({"story": sid, "table": table, "row": 1, "col": col})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Body"})).unwrap();
+    }
+    let paragraphs = |s: &Session, col| {
+        let t = &s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table];
+        t.cell(1, col).unwrap().text.paras.iter().map(|p| p.style.clone()).collect::<Vec<_>>()
+    };
+    assert!([0, 1].iter().all(|&c| paragraphs(&s, c).iter().all(|p| p == "Body")));
+
+    s.execute("style.cell.delete", &json!({"name": "Parent", "replaceWith": "R"})).unwrap();
+    for col in [0, 1] {
+        let after = paragraphs(&s, col);
+        assert!(after.iter().all(|p| p == "Head"), "cell (1, {col}) takes the replacement's paragraph style: {after:?}");
+    }
+}
+
+#[test]
+fn deleting_a_table_style_leaves_the_options_of_a_table_on_its_child() {
+    let (mut s, sid, table) = table_session();
+    s.execute("style.table.create", &json!({"name": "Parent", "spaceBefore": 6})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Child", "basedOn": "Parent", "spaceAfter": 4})).unwrap();
+    let r = json!({"name": "R", "border": {"weight": 0.5}, "rowStrokes": {"first": 1, "next": 1, "firstStroke": {"weight": 2}, "nextStroke": {"weight": 0.25}}});
+    s.execute("style.table.create", &r).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Child", "table": table})).unwrap();
+    let options = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].options.clone();
+    let before = options(&s);
+    s.execute("style.table.delete", &json!({"name": "Parent", "replaceWith": "R"})).unwrap();
+    assert_eq!(options(&s), before, "the replacement's border and row strokes don't reach a table on the child");
+}
+
+#[test]
 fn delete_without_preserve_formatting_gives_a_stripped_edge_a_new_cells_priority() {
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
