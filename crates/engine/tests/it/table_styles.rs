@@ -514,6 +514,9 @@ fn deleting_a_table_style_leaves_the_options_of_a_table_on_its_child() {
     let r = json!({"name": "R", "border": {"weight": 0.5}, "rowStrokes": {"first": 1, "next": 1, "firstStroke": {"weight": 2}, "nextStroke": {"weight": 0.25}}});
     s.execute("style.table.create", &r).unwrap();
     s.execute("style.table.apply", &json!({"name": "Child", "table": table})).unwrap();
+    let own =
+        json!({"table": table, "border": {"weight": 3, "color": "[Paper]"}, "rowStrokes": {"first": 2, "next": 2, "firstStroke": {"weight": 1.5}}});
+    s.execute("table.options", &own).unwrap();
     let options = |s: &Session| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].options.clone();
     let before = options(&s);
     s.execute("style.table.delete", &json!({"name": "Parent", "replaceWith": "R"})).unwrap();

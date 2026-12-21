@@ -368,8 +368,9 @@ pub(crate) struct Follow<'a> {
     /// look. Only its `style` follows.
     pub keep_cell_look: bool,
     /// The catalogs with the definitions a delete pinned ([`with_pinned`]): the old look of a
-    /// table, and of each layer of a cell's chain at or above the deleted cell style's layer,
-    /// comes from them. Layers below it keep their definitions before the change.
+    /// table comes from them, and so does every layer of a cell's chain when the deleted cell
+    /// style isn't in it. When it is, the layers at or above its top layer come from them and the
+    /// layers below keep their definitions before the change.
     pub pinned: Option<&'a designcraft_doc::Styles>,
 }
 
@@ -1085,10 +1086,10 @@ fn pin_table_style(before: &designcraft_doc::Styles, styles: &mut designcraft_do
 }
 
 /// The catalogs `before` with the cell styles `cells` and table styles `tables` as `after` pins
-/// them, for [`Follow::pinned`]. A pinned style then resolves the same before and after, so its
-/// cells and tables stay as they are: a new cell's values that pinning gives the attributes only
-/// the new parent sets must not replace a cell's own values, its paragraph styles or a table
-/// border.
+/// them, for [`Follow::pinned`]. Where a pinned style gives a table or a cell layer its old look,
+/// it resolves the same before and after, so those cells and tables stay as they are: a new
+/// cell's values that pinning gives the attributes only the new parent sets must not replace a
+/// cell's own values, its paragraph styles or a table border.
 fn with_pinned(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles, cells: &[String], tables: &[String]) -> designcraft_doc::Styles {
     let mut from = before.clone();
     for c in from.cell.iter_mut().filter(|c| cells.contains(&c.name)) {
@@ -1610,7 +1611,7 @@ mod style_tests {
     }
 
     #[test]
-    fn deleting_a_style_leaves_a_cell_on_a_deep_chain_below_it_as_it_was() {
+    fn deleting_a_style_leaves_a_cell_on_a_deep_descendant_as_it_was() {
         let (mut s, sid) = with_table();
         // Root (fill [Black]) <- Gone <- M1..M20 <- Keep <- T1..T20: after Gone is deleted and Keep
         // takes its parent, T20 resolves through Root, which was beyond the resolver's 32 levels before.
