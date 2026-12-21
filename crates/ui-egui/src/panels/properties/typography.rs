@@ -454,8 +454,9 @@ mod framework {
         let c = &a["chars"];
         let row = FIELD_H + 5.0;
         let col = (full_width(ui) - 10.0) / 2.0;
-        // Two to a row while a field keeps 80 pt, where its longest values ("(14.4 pt)", "Optical", "1000%",
-        // "-1234.5 pt") still show whole beside its step arrows and list button; the default dock column gives about 86.
+        // Two to a row while a field keeps 80 pt. The default dock column gives about 86, where the usual long values
+        // ("(14.75 pt)", "Optical", "1000%", "-1234.5 pt") show whole beside the step arrows and list button; a
+        // narrower field, or a longer value, cuts off the end of the value.
         let two = col - ICON_W >= 80.0;
         let rows = if two { 4.0 } else { 8.0 };
         let b = block(ui, rows * row + GROUP_GAP);
