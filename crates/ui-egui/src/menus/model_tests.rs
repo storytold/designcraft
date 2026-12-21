@@ -86,3 +86,24 @@ fn item_state_follows_the_app() {
     assert!(item_state(&app, &CommandRef::new("app.preferences")).enabled);
     assert_eq!(item_state(&app, &CommandRef::new("app.preferences")).checked, None, "not a toggle");
 }
+
+/// Every command in the model (the Language rows only the Mac layout shows included) is one a fired menu row runs: a
+/// command `is_menu_command` doesn't know has its fire dropped.
+#[test]
+fn every_command_in_the_model_is_a_menu_command() {
+    let mut app = app();
+    refresh_model(&mut app, &egui::Context::default());
+    let source = source(&app).expect("the model is built");
+    let missing: Vec<_> = source.items().into_iter().map(|it| it.command.id.clone()).filter(|id| !is_menu_command(id)).collect();
+    assert!(missing.is_empty(), "model commands a menu fire would drop: {missing:?}");
+}
+
+/// A Language row of the Mac app menu fires `app.language {lang}`, which changes the interface language.
+#[test]
+fn a_language_row_fire_changes_the_language() {
+    let mut app = app();
+    assert_ne!(app.ui.language, "de");
+    let command = CommandRef::with_params("app.language", json!({"lang": "de"}));
+    app.run_fired(vec![Fired::new(command, FireSource::Menu, FirePhase::Press, 0.0)]);
+    assert_eq!(app.ui.language, "de");
+}

@@ -300,7 +300,7 @@ pub fn item_state(app: &DesignApp, command: &CommandRef) -> ItemState {
     }
 }
 
-/// Every command a menu row can run (the menu bar's, the canvas context menus', a recent file and Show All Menu Items),
+/// Every command a menu row can run (the menu bar's, the canvas context menus', a recent file, a language and Show All Menu Items),
 /// each once, with the English label of its first row.
 fn menu_commands() -> &'static [(String, String)] {
     static COMMANDS: OnceLock<Vec<(String, String)>> = OnceLock::new();
@@ -325,7 +325,7 @@ fn menu_commands() -> &'static [(String, String)] {
                 walk(&items, &mut seen, &mut out);
             }
         }
-        for (id, label) in [("app.openRecent", "Open Recent"), (SHOW_ALL_MENU_ITEMS, "Show All Menu Items")] {
+        for (id, label) in [("app.openRecent", "Open Recent"), ("app.language", "Language"), (SHOW_ALL_MENU_ITEMS, "Show All Menu Items")] {
             if seen.insert(id.to_owned()) {
                 out.push((id.to_owned(), label.to_owned()));
             }

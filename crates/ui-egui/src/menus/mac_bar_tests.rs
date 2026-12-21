@@ -109,3 +109,12 @@ fn frame_edges_is_ctrl_cmd_h_on_the_mac_and_ctrl_h_elsewhere() {
     let rebound = crate::keys::keymap_for(Platform::Mac, mac.overrides().clone());
     assert_eq!(rebound.bindings(&frame_edges), vec![own], "the user's chord stays");
 }
+
+/// A dialog greys the app's menu commands but not Quit, which asks about unsaved documents.
+#[test]
+fn quit_runs_while_a_dialog_is_open() {
+    let gate = Gate::default().modal(true);
+    let rules = modal_rules();
+    assert!(gate.allows_under(&rules, &CommandRef::new("app.quit")));
+    assert!(!gate.allows_under(&rules, &CommandRef::new("file.save")));
+}

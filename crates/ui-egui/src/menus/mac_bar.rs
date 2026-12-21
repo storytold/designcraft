@@ -8,7 +8,7 @@
 //! again.
 
 use craft_menu::mac::MacOptions;
-use craft_menu::{Chord, CommandRef, Gate, ItemRole, ItemState, Layout, LayoutOptions, MenuBar, MenuRole, NativeMenu, Node, mac_layout};
+use craft_menu::{Chord, CommandRef, Gate, ItemRole, ItemState, Layout, LayoutOptions, MenuBar, MenuRole, ModalRules, NativeMenu, Node, mac_layout};
 use craft_ui::contract::Revision;
 use craft_ui::runtime::windows::WindowHost;
 
@@ -21,6 +21,11 @@ const AFTER_ABOUT: [&str; 2] = ["help.checkForUpdates", "help.discord"];
 /// The editing commands a focused text field answers for: their items stay enabled while one has the keys, whatever the
 /// document allows. Clicked then, each comes back as the field's own key press (craft_menu's text-editing gate).
 const TEXT_FIELD_COMMANDS: [&str; 6] = ["edit.selectAll", "edit.copy", "edit.cut", "edit.paste", "edit.undo", "edit.redo"];
+
+/// What still runs from the menus while a dialog is open: Quit, which asks about unsaved documents.
+pub(crate) fn modal_rules() -> ModalRules {
+    ModalRules::default().in_dialogs(["app.quit"])
+}
 
 /// The installed macOS menu bar and the model revision its state was last applied to.
 pub struct MacMenu {
@@ -88,6 +93,7 @@ impl MacMenu {
         // and the state it applies shows in that menu.
         let options = MacOptions::default();
         let mut native = craft_menu::mac::install_with(ctx, &layout.bar, options)?;
+        native.set_modal_rules(modal_rules());
         // A click arrives between frames: note it, so the host keeps its order with synthetic input, and wake egui. The
         // click itself comes back from `take_clicks`.
         let notify = app.native_action_notifier(ctx.clone());

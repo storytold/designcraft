@@ -191,12 +191,13 @@ pub(super) fn guide_spread(app: &DesignApp) -> Option<Value> {
 
 /// A macOS menu bar item was clicked: it runs as an in-window row does ([`super::run_menu_command`]) when its command can
 /// run now. The menu shows the state it was last given, which can be older than the app's, so a command that can't run
-/// does nothing. A key equivalent never comes here: the menu hands it back to egui as the key press it was, for the
-/// keymap. A click on Undo, Copy, Paste or another item whose key a text field handles itself also comes back as that
-/// key press while a field has the keys.
+/// does nothing. A key equivalent comes here only while a text field has the keys (craft_menu turns it into a click
+/// then); otherwise the menu hands it back to egui as the key press it was, for the keymap. A click on Undo, Copy, Paste
+/// or another item whose key a text field handles itself also comes back as that key press while a field has the keys.
 pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, params: &Value) {
     // The menu's gate drops a click while a dialog, About or Quick Apply is open; one queued before it opened goes too.
-    if crate::panel_docking::modal_open(app) || !super::item_state(app, &crate::keys::command_ref(id, params)).enabled {
+    // Quit is the exception: it runs then, through the unsaved-changes prompt (`mac_bar::modal_rules`).
+    if (id != "app.quit" && crate::panel_docking::modal_open(app)) || !super::item_state(app, &crate::keys::command_ref(id, params)).enabled {
         return;
     }
     // A key equivalent while a text field has the keys arrives as a click: with a field focused (Story Editor,
