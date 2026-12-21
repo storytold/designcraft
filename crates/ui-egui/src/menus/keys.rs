@@ -250,20 +250,21 @@ fn presentation_keys(input: &mut egui::InputState) -> Vec<PresentationKey> {
         let egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } = e else { continue };
         let taken = match key {
             egui::Key::Escape => Some(PresentationKey::Leave),
-            _ if modifiers.command || modifiers.ctrl || modifiers.alt => None,
+            _ if modifiers.command || modifiers.alt => None,
             egui::Key::ArrowRight | egui::Key::ArrowDown | egui::Key::PageDown => Some(PresentationKey::Step(1)),
             egui::Key::ArrowLeft | egui::Key::ArrowUp | egui::Key::PageUp => Some(PresentationKey::Step(-1)),
             egui::Key::Home => Some(PresentationKey::Step(isize::MIN)),
             egui::Key::End => Some(PresentationKey::Step(isize::MAX)),
-            // Shift+W stays Toggle Presentation's.
-            _ if modifiers.shift => None,
+            // Shift+W stays Toggle Presentation's, and a Control chord its command's (macOS).
+            _ if modifiers.shift || modifiers.ctrl => None,
             egui::Key::B => Some(PresentationKey::Background(Bg::Black)),
             egui::Key::W => Some(PresentationKey::Background(Bg::White)),
             egui::Key::G => Some(PresentationKey::Background(Bg::Gray)),
             _ => None,
         };
         if let Some(taken) = taken {
-            input.consume_key(modifiers, key);
+            // Only this press: `consume_key` also takes a Shift+W or Alt+W pressed in the same pass.
+            input.events.retain(|other| *other != e);
             keys.push(taken);
         }
     }

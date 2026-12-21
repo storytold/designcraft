@@ -216,16 +216,20 @@ fn paint_render(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Documen
 }
 
 /// Presentation: a click shows the next spread, Shift-click or right-click the previous one.
+/// On macOS a Control-click is the right-click.
 fn present_click(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, rect: Rect) {
     if resp.secondary_clicked() {
         step_spread(app, -1);
         present_fit(app, rect);
     } else if resp.clicked() {
-        // The release that made the click says whether Shift was down.
-        let shift = ui.input(|i| {
-            i.modifiers.shift || i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, modifiers, .. } if modifiers.shift))
+        // The release that made the click says which modifiers were down.
+        let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
+        let back = |m: &egui::Modifiers| m.shift || (mac && m.ctrl && !m.command);
+        let back = ui.input(|i| {
+            back(&i.modifiers)
+                || i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, modifiers, .. } if back(modifiers)))
         });
-        step_spread(app, if shift { -1 } else { 1 });
+        step_spread(app, if back { -1 } else { 1 });
         present_fit(app, rect);
     }
 }

@@ -1944,6 +1944,7 @@ fn screen_mode_and_presentation_keys() {
     frame(&mut app, key(egui::Key::W, egui::Modifiers::NONE));
     assert_eq!(app.ui.screen_mode, ScreenMode::Preview, "W goes from Normal to Preview");
     assert_eq!(app.ui.presentation_background, Bg::Gray, "W outside Presentation leaves its background");
+    // Back to Normal, where Esc's usual meaning is checked.
     frame(&mut app, key(egui::Key::W, egui::Modifiers::NONE));
 
     // Outside Presentation, Esc keeps its usual meaning.

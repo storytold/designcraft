@@ -950,7 +950,7 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "view.presentationBackground" => {
-            if let Some(color) = p.get("color") {
+            if let Some(color) = p.get("color").filter(|c| !c.is_null()) {
                 let pick = color.as_str().and_then(|c| crate::PresentationBackground::ALL.into_iter().find(|b| b.name() == c));
                 let Some(pick) = pick else {
                     return Some(Err(format!("view.presentationBackground: color must be black, white or gray, not {color}")));
