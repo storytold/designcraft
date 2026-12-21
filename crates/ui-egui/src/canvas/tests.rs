@@ -4696,6 +4696,30 @@ fn space_follows_the_selected_input_source() {
     assert_eq!(story_text(&mut app, &sid), "\u{3000}     a\u{3000}");
 }
 
+/// A space an automation step types is the space it sent, whatever input source the Mac it runs
+/// on has selected (#3501): only a key the user presses is the input method's to change.
+#[test]
+fn an_automation_space_is_plain_in_a_japanese_input_mode() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    // As `ui.key` with `text` queues it.
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), ..Default::default() };
+    app.raw_input_hook(&ctx, &mut raw);
+    assert_eq!(raw.events, vec![egui::Event::Text(" ".into())], "the step is in this pass");
+    ctx.run_ui(raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    })
+    .textures_delta
+    .clear();
+    // The user's own Space after it is still the input method's.
+    ime_frame(&mut app, &ctx, vec![egui::Event::Text(" ".into())]);
+    assert_eq!(story_text(&mut app, &sid), " \u{3000}");
+}
+
 /// Typing in one story must not re-proof the others; a language or dictionary change must.
 #[test]
 fn dynamic_spelling_reproofs_only_after_a_relevant_change() {
