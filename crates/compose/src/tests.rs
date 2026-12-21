@@ -8833,3 +8833,59 @@ fn a_spanning_table_right_below_another_keeps_its_space_before() {
     let (a, b) = (&ft.tables[0], &ft.tables[1]);
     assert!((b.rect.y0 - a.rect.y1 - 8.0).abs() < 1e-6, "{} below {}", b.rect.y0, a.rect.y1);
 }
+
+#[test]
+fn a_spanning_table_clears_a_table_in_a_column_above() {
+    // A line in the first column, and in the second a table ending between that line's baseline
+    // and the bottom of its descenders. The spanning table below them must not overlap it.
+    let (mut d, sid, fid) = doc_with("Intro", Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let intro = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].clone();
+    let st = d.story_mut(sid).unwrap();
+    for (id, width) in [(77, 150.0), (78, 380.0)] {
+        let mut t = filled(1, 1, 0, width);
+        t.id = id;
+        t.options.space_before = 0.0;
+        t.options.space_after = 0.0;
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        t.rows[0].height = intro.baseline + intro.descent / 2.0;
+        let end = st.len();
+        st.insert_table(end, t);
+    }
+    let tables: Vec<usize> = (0..st.paras.len()).filter(|&i| st.para_table(i).is_some()).collect();
+    st.paras[tables[0]].para.start_paragraph = Some(designcraft_doc::StartParagraph::NextColumn);
+    st.paras[tables[1]].para.span_columns = Some(SpanColumns::Span(0));
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    let (above, spanning) = (&ft.tables[0], &ft.tables[1]);
+    assert_eq!(above.column, 1);
+    assert!(spanning.rect.y0 >= above.rect.y1 - 1e-6, "{} overlaps a table ending at {}", spanning.rect.y0, above.rect.y1);
+}
+
+#[test]
+fn a_table_after_split_columns_starts_below_every_baseline() {
+    // A large line in the first sub-column, two small ones in the second. At some leadings the
+    // last small line's baseline is the lower one while the large line's descenders reach lower.
+    for leading in 10..=30 {
+        let (mut d, sid, _) = doc_with("Big\na\nb", Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(0..3, |f| f.over.size = Some(30.0));
+        st.format_chars(6..7, |f| f.over.leading = Some(designcraft_doc::Leading::Points(f64::from(leading))));
+        for p in &mut st.paras {
+            p.para.span_columns = Some(SpanColumns::Split(2));
+        }
+        st.paras[1].para.start_paragraph = Some(designcraft_doc::StartParagraph::NextColumn);
+        let end = st.len();
+        st.insert_table(end, filled(1, 1, 0, 300.0));
+        let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+        st.paras[tp].para.span_columns = None;
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        let top = ft.tables[0].rect.y0;
+        for l in ft.lines.iter().filter(|l| l.para < tp) {
+            assert!(top >= l.baseline - 1e-6, "leading {leading}: the table at {top} overlaps para {} at {}", l.para, l.baseline);
+        }
+    }
+}

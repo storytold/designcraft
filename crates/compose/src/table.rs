@@ -312,8 +312,12 @@ pub(crate) fn place_table(
     let o = &table.options;
     let mut y = match cur.last_baseline {
         // As in InDesign, the table starts at the line above's baseline (its descenders hang
-        // into the space before the table), not below them.
-        Some(b) => b + cur.pending + o.space_before,
+        // into the space before the table), not below them. Sub-columns above it may end on
+        // different baselines: it starts at the lowest.
+        Some(b) => {
+            let above = out.frames[cur.fi].lines.get(cur.band.line0..).unwrap_or_default();
+            above.iter().filter(|l| l.column as usize == cur.col).map(|l| l.baseline).fold(b, f64::max) + cur.pending + o.space_before
+        }
         None => col.y0,
     };
     let mut frag_rows: Vec<(usize, f64, bool)> = Vec::new(); // (row, y, repeated)
@@ -396,17 +400,12 @@ pub(crate) fn place_table(
 
 /// A spanning table goes below the deepest of the columns above it, in the first column.
 fn go_below_band(cur: &mut Cursor, out: &ComposedStory, pp: &ParaProps) {
-    // The deepest line is the one reaching lowest with its descenders; the table starts at its
-    // baseline, as any table after text does.
-    let deepest = out.frames[cur.fi]
-        .lines
-        .get(cur.band.line0..)
-        .unwrap_or_default()
-        .iter()
-        .map(|l| (l.baseline, l.descent))
-        .max_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
-    match deepest {
-        Some((baseline, _)) => {
+    // The table starts at the lowest baseline in the columns, as any table after text does. A
+    // table's line has its baseline at its bottom, so this clears a table above too, even where
+    // text in another column reaches lower with its descenders.
+    let lowest = out.frames[cur.fi].lines.get(cur.band.line0..).unwrap_or_default().iter().map(|l| l.baseline).reduce(f64::max);
+    match lowest {
+        Some(baseline) => {
             cur.col = 0;
             cur.last_baseline = Some(baseline);
             cur.last_descent = 0.0;
