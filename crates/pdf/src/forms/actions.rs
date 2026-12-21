@@ -47,14 +47,25 @@ fn is_button(it: &Item) -> bool {
     it.button.is_some() && it.form_field.is_none()
 }
 
-/// The actions of `button` an interactive PDF can carry, with their events: enabled, and
-/// supported in PDF for both the event and the kind.
-fn exported_actions(button: &Button) -> impl Iterator<Item = (ButtonEvent, &ButtonAction)> {
-    button
-        .events
-        .iter()
-        .filter(|e| e.event.supported(ExportTarget::Pdf))
-        .flat_map(|e| e.actions.iter().filter(|a| a.enabled && a.action.supported(ExportTarget::Pdf)).map(move |a| (e.event, &a.action)))
+/// The actions [`designcraft_doc::button_issues`] lists for PDF, by button, event and index.
+type Reported = HashSet<(ItemId, ButtonEvent, usize)>;
+
+fn reported(doc: &Document) -> Reported {
+    designcraft_doc::button_issues(doc, ExportTarget::Pdf).into_iter().map(|i| (i.id, i.event, i.index)).collect()
+}
+
+/// The actions of `button` (item `id`) an interactive PDF writes, with their events: enabled,
+/// supported in PDF for both the event and the kind, and not listed in `reported`, so the file
+/// leaves out exactly what the export reports (a Show/Hide with one target gone is skipped whole,
+/// as the preview skips it).
+fn exported_actions<'b>(id: ItemId, button: &'b Button, reported: &'b Reported) -> impl Iterator<Item = (ButtonEvent, &'b ButtonAction)> {
+    button.events.iter().filter(|e| e.event.supported(ExportTarget::Pdf)).flat_map(move |e| {
+        e.actions
+            .iter()
+            .enumerate()
+            .filter(move |(i, a)| a.enabled && a.action.supported(ExportTarget::Pdf) && !reported.contains(&(id, e.event, *i)))
+            .map(move |(_, a)| (e.event, &a.action))
+    })
 }
 
 /// The action a non-interactive PDF keeps as a link annotation for `button` drawn on sheet
@@ -84,8 +95,7 @@ pub(crate) fn link_action<'b>(doc: &Document, sheets: &[Sheet], sheet: usize, bu
 /// [`designcraft_doc::button_issues`] lists for PDF (unsupported or broken) are not counted: the
 /// export reports each of them on its own.
 pub(crate) fn left_out(doc: &Document, sheets: &[Sheet]) -> usize {
-    let issues: HashSet<(ItemId, ButtonEvent, usize)> =
-        designcraft_doc::button_issues(doc, ExportTarget::Pdf).into_iter().map(|i| (i.id, i.event, i.index)).collect();
+    let issues = reported(doc);
     let mut seen = HashSet::new();
     let mut n = 0usize;
     visit(doc, sheets, |sheet, _, it| {
@@ -127,13 +137,14 @@ pub(crate) fn show_groups(doc: &Document, sheets: &[Sheet]) -> Vec<(ItemId, bool
     let mut present = HashSet::new();
     let mut hidden = HashSet::new();
     let mut targets = HashSet::new();
+    let reported = reported(doc);
     visit(doc, sheets, |_, _, it| {
         present.insert(it.id);
         if it.hidden_until_triggered && (it.button.is_some() || it.form_field.is_some() || !it.states.is_empty()) {
             hidden.insert(it.id);
         }
         if let Some(b) = &it.button {
-            for (_, a) in exported_actions(b) {
+            for (_, a) in exported_actions(it.id, b, &reported) {
                 if let ButtonAction::ShowHide { targets: t } = a {
                     targets.extend(t.iter().filter(|t| t.id != it.id).map(|t| t.id));
                 }
@@ -152,12 +163,13 @@ pub(crate) fn never_shown<'d>(doc: &'d Document, sheets: &[Sheet]) -> Vec<&'d It
     let mut hidden: Vec<&Item> = Vec::new();
     let mut seen = HashSet::new();
     let mut shown = HashSet::new();
+    let reported = reported(doc);
     visit(doc, sheets, |_, _, it| {
         if it.hidden_until_triggered && (it.button.is_some() || it.form_field.is_some() || !it.states.is_empty()) && seen.insert(it.id) {
             hidden.push(it);
         }
         if let Some(b) = &it.button {
-            for (_, a) in exported_actions(b) {
+            for (_, a) in exported_actions(it.id, b, &reported) {
                 if let ButtonAction::ShowHide { targets } = a {
                     shown.extend(targets.iter().filter(|t| t.show && t.id != it.id).map(|t| t.id));
                 }
@@ -250,6 +262,8 @@ struct Targets<'a> {
     names: HashMap<ItemId, String>,
     /// The optional content groups in the file, by name.
     groups: HashMap<String, ObjRef>,
+    /// The actions the export reports instead of writing.
+    reported: Reported,
 }
 
 impl Targets<'_> {
@@ -356,7 +370,7 @@ impl Targets<'_> {
         for (key, events) in EVENT_KEYS {
             let mut chain: Vec<Dict> = Vec::new();
             for event in events {
-                for (_, a) in exported_actions(button).filter(|(e, _)| e == event) {
+                for (_, a) in exported_actions(own, button, &self.reported).filter(|(e, _)| e == event) {
                     chain.extend(self.actions(a, own, sheet));
                 }
             }
@@ -450,7 +464,7 @@ pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], f
         }
     }
 
-    let targets = Targets { doc, cache, sheets, pages, names, groups };
+    let targets = Targets { doc, cache, sheets, pages, names, groups, reported: reported(doc) };
 
     // One empty appearance: the page content krilla drew stays what the reader sees.
     let mut ap = Dict::new();

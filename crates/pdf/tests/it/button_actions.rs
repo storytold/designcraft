@@ -66,3 +66,56 @@ fn button_actions_are_event_actions_in_interactive_pdf_and_a_link_in_pdfx() {
     assert!(x4_text.contains("/Link") && !x4_text.contains("/AA"), "PDF/X-4 keeps a link, no event actions");
     assert!(x4.warnings.iter().any(|w| w.contains("button actions")), "the left-out actions are reported: {:?}", x4.warnings);
 }
+
+/// A Show/Hide with one target gone is skipped whole, as the preview skips it and as the export
+/// warning says.
+#[test]
+fn a_show_hide_with_a_gone_target_is_not_written() {
+    use designcraft_doc::{ExportTarget, IssueReason, button_issues};
+    let with_targets = |gone: bool| {
+        let mut d = document(None);
+        let note = d.spreads[0].items.iter().find(|i| i.name == "Note").unwrap().id;
+        let go = d.spreads[0].items.iter().find(|i| i.name == "Go").unwrap().id;
+        let mut targets = vec![VisibilityTarget { id: note, show: true }];
+        if gone {
+            targets.push(VisibilityTarget { id: ItemId(d.alloc()), show: true });
+        }
+        let actions = vec![ActionEntry::new(ButtonAction::ShowHide { targets })];
+        d.update_placed_items(
+            |it| it.id == go,
+            |it| it.button = Some(Button { events: vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions: actions.clone() }] }),
+        );
+        (d, go)
+    };
+    let interactive = || PdfOptions { media: true, ..PdfOptions::default() };
+    let (whole, _) = with_targets(false);
+    let (part, go) = with_targets(true);
+    let (_, written) = export(&whole, interactive());
+    let (report, skipped) = export(&part, interactive());
+    assert!(written.contains("/SetOCGState"), "with its target there the Show/Hide is written");
+    assert!(!skipped.contains("/SetOCGState"), "with one target gone the Show/Hide is skipped whole, as in the preview");
+    assert!(report.warnings.iter().any(|w| w.contains("\"Note\"")), "Note is then never shown, and the export says so: {:?}", report.warnings);
+    assert!(button_issues(&part, ExportTarget::Pdf).iter().any(|i| i.id == go && i.kind == "showHide" && i.reason == IssueReason::Broken));
+}
+
+/// Next and Previous Page from the last and the first page have no page to go to; the PDF writes
+/// nothing for them, and its issues say so.
+#[test]
+fn a_page_step_past_either_end_is_reported() {
+    use designcraft_doc::{ExportTarget, IssueReason, button_issues};
+    let mut d = document(None);
+    let go = d.spreads[0].items.iter().find(|i| i.name == "Go").unwrap().id;
+    let actions = vec![
+        ActionEntry::new(ButtonAction::GoToPreviousPage { zoom: Zoom::Inherit }),
+        ActionEntry::new(ButtonAction::GoToNextPage { zoom: Zoom::Inherit }),
+    ];
+    d.update_placed_items(
+        |it| it.id == go,
+        |it| it.button = Some(Button { events: vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions: actions.clone() }] }),
+    );
+    assert_eq!(d.page_of_item(go), Some(0), "Go is on the first of two pages");
+    let broken = |d: &Document| -> Vec<&'static str> {
+        button_issues(d, ExportTarget::Pdf).into_iter().filter(|i| i.id == go && i.reason == IssueReason::Broken).map(|i| i.kind).collect()
+    };
+    assert_eq!(broken(&d), ["goToPreviousPage"], "Previous Page on the first page goes nowhere; Next Page goes to page 2");
+}

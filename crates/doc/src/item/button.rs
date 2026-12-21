@@ -439,7 +439,8 @@ pub enum ExportTarget {
 pub enum IssueReason {
     /// Its event or kind is not carried by the target.
     Unsupported,
-    /// Its target is gone: a page past the last, a Show/Hide object (or no longer a button or form
+    /// Its target is gone: a page past the last (also the page after the last or before the first
+    /// for Next and Previous Page on a button on that page), a Show/Hide object (or no longer a button or form
     /// field), a state object (or no longer multi-state, or the state index past its count), a
     /// text anchor (or one that no longer has the name the action was made with, see
     /// [`Document::destination_anchor`]), or another document named by a path that is not a
@@ -488,7 +489,8 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
         })
         .collect();
     buttons.sort_by_key(|(page, _)| *page);
-    let broken = |a: &ButtonAction| match a {
+    // `page`: the button's own page (`usize::MAX` for none), which Next and Previous Page count from.
+    let broken = |page: usize, a: &ButtonAction| match a {
         ButtonAction::GoToDestination { anchor, document, anchor_name, .. } => {
             if document.is_empty() {
                 doc.destination_anchor(*anchor, anchor_name).is_none()
@@ -500,6 +502,8 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
         // A target that stopped being a button or form field is gone for every target, as for authoring.
         ButtonAction::ShowHide { targets } => targets.iter().any(|t| !by_id.get(&t.id).is_some_and(|it| it.is_visibility_target())),
         ButtonAction::GoToPage { page, .. } => *page >= doc.page_count(),
+        ButtonAction::GoToNextPage { .. } => page != usize::MAX && page.saturating_add(1) >= doc.page_count(),
+        ButtonAction::GoToPreviousPage { .. } => page == 0,
         ButtonAction::GoToState { object, state } => by_id.get(object).is_none_or(|o| *state >= o.states.len()),
         ButtonAction::GoToNextState { object, .. } | ButtonAction::GoToPreviousState { object, .. } => {
             by_id.get(object).is_none_or(|o| o.states.is_empty())
@@ -507,11 +511,11 @@ pub fn button_issues(doc: &Document, target: ExportTarget) -> Vec<ButtonIssue> {
         _ => false,
     };
     let mut out = Vec::new();
-    for (_, it) in buttons {
+    for (page, it) in buttons {
         let Some(b) = &it.button else { continue };
         for e in &b.events {
             for (index, a) in e.actions.iter().enumerate().filter(|(_, a)| a.enabled) {
-                let reason = if broken(&a.action) {
+                let reason = if broken(page, &a.action) {
                     IssueReason::Broken
                 } else if !e.event.supported(target) || !a.action.supported(target) {
                     IssueReason::Unsupported
