@@ -69,7 +69,7 @@ mod framework {
     use crate::framework_transform::{Number, Quantity, icon_number, icon_tip, icon_toggle, number_field};
     use crate::panels::properties::{block, place, sub};
     use crate::panels::table_counts::{Axis, set_track_count};
-    use crate::widgets::FIELD_H;
+    use crate::widgets::{FIELD_H, full_width};
     use craft_ui_widgets::buttons::Button;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
     use craft_ui_widgets::controls::disclosure::Disclosure;
@@ -83,20 +83,24 @@ mod framework {
 
     type Identity = (Option<u64>, Option<u64>, Option<u64>, Option<u64>);
 
-    /// The layout grid: a field's icon, then the field; counts side by side; the toggles in one row; the insets in two
-    /// columns with the link between them. Everything fits the panel's default width.
-    const ICON_W: f32 = 20.0;
-    const COUNT_W: f32 = 70.0;
-    const COUNT_STEP: f32 = 112.0;
-    const RULE_W: f32 = 86.0;
-    const VALUE_X: f32 = ICON_W + RULE_W + 6.0;
-    const VALUE_W: f32 = 76.0;
-    const ROW_GAP: f32 = 5.0;
+    /// The field grid, as the Character panel lays out its fields: two columns, each an icon slot then a field, split
+    /// evenly across the panel; one column, in the same order, when a field would get narrower than [`FIELD_MIN`].
+    /// The width an icon and its gap take before the field it names.
+    const ICON_W: f32 = 24.0;
+    /// The side of a field's icon.
+    const ICON: f32 = 19.0;
+    /// The room between the two columns.
+    const COL_GAP: f32 = 10.0;
+    /// From the top of one line of fields to the next.
+    const ROW: f32 = FIELD_H + 5.0;
+    /// The room between two groups of controls.
+    const GROUP_GAP: f32 = craft_theme::scale::Space::S6.px();
+    /// The least field width at which the longest values ("15p0", "At Least", "0.1389 in", a four-digit count) still
+    /// show whole beside the step arrows or the list button.
+    const FIELD_MIN: f32 = 80.0;
     const TOGGLE_W: f32 = 23.0;
     const TOGGLE_H: f32 = 21.0;
     const TOGGLE_STEP: f32 = 25.0;
-    const ROTATION_X: f32 = 4.0 * TOGGLE_STEP + 10.0;
-    const INSET_W: f32 = 70.0;
     const LINK_W: f32 = 22.0;
 
     /// The vertical justification toggles: value, icon and name.
@@ -115,17 +119,50 @@ mod framework {
         (270.0, "text-rotate-270", "Rotate Text 270°"),
     ];
 
-    /// The inset fields: index in `[top, left, bottom, right]`, side, icon, name and place in the block.
-    const INSET_FIELDS: [(usize, &str, &str, &str, f32, f32); 4] = [
-        (0, "top", "margin-top", "Top Inset", 0.0, 0.0),
-        (2, "bottom", "margin-bottom", "Bottom Inset", 0.0, FIELD_H + ROW_GAP),
-        (1, "left", "margin-inside", "Left Inset", ICON_W + INSET_W + LINK_W + 8.0, 0.0),
-        (3, "right", "margin-outside", "Right Inset", ICON_W + INSET_W + LINK_W + 8.0, FIELD_H + ROW_GAP),
+    /// The inset fields in Tab order: index in `[top, left, bottom, right]`, side, icon, name, and their cell in the
+    /// two-column grid (top and bottom in the first column, left and right in the second).
+    const INSET_FIELDS: [(usize, &str, &str, &str, usize); 4] = [
+        (0, "top", "margin-top", "Top Inset", 0),
+        (2, "bottom", "margin-bottom", "Bottom Inset", 2),
+        (1, "left", "margin-inside", "Left Inset", 1),
+        (3, "right", "margin-outside", "Right Inset", 3),
     ];
 
-    /// Where a field's icon goes in the row block `b`, the field starting [`ICON_W`] after `x`.
-    fn icon_rect(b: egui::Rect, x: f32, y: f32) -> egui::Rect {
-        sub(b, x, y + 2.0, 17.0, 17.0)
+    /// Where the panel's fields go at the width of the `Ui` it is drawn in.
+    #[derive(Clone, Copy)]
+    struct Grid {
+        /// The width of a column: its icon slot and field.
+        col: f32,
+        /// Whether the fields go two to a line.
+        two: bool,
+        field_w: f32,
+    }
+
+    impl Grid {
+        fn of(ui: &Ui) -> Self {
+            let col = (full_width(ui) - COL_GAP) / 2.0;
+            let two = col - ICON_W >= FIELD_MIN;
+            let field_w = if two { col - ICON_W } else { (ui.available_width() - ICON_W).clamp(40.0, 160.0) };
+            Grid { col, two, field_w }
+        }
+
+        /// The left edge of the second column; the first's when the fields go one to a line.
+        fn second(self) -> f32 {
+            if self.two { self.col + COL_GAP } else { 0.0 }
+        }
+
+        /// The lines `n` cells take.
+        fn lines(self, n: usize) -> f32 {
+            (if self.two { n.div_ceil(2) } else { n }) as f32
+        }
+
+        /// The `k`th cell in reading order, in the block `b`: its icon's rect and its field's rect.
+        fn cell(self, b: egui::Rect, k: usize) -> (egui::Rect, egui::Rect) {
+            let (line, right) = if self.two { (k / 2, k % 2 == 1) } else { (k, false) };
+            let x = if right { self.second() } else { 0.0 };
+            let y = line as f32 * ROW;
+            (sub(b, x, y + 1.0, ICON, ICON), sub(b, x + ICON_W, y, self.field_w, FIELD_H))
+        }
     }
 
     /// A command to run after the pass, and whether a refusal shows in the status line as the Table panel's.
@@ -155,17 +192,10 @@ mod framework {
     pub(super) fn show(app: &mut DesignApp, ui: &mut Ui) {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
-        let Ok(info) = app.session.execute("table.get", &json!({})) else {
-            let identity = identity(app, &Value::Null);
-            let mut create = false;
-            Stack::new().id_salt(("table-panel", identity)).fill_width().show(ui, |ui, _| {
-                Text::new(tr("Place the insertion point in a table, or create one.")).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
-                create = button(ui, identity, "create", tr("Create Table…"), (true, false), None);
-            });
-            if create {
-                let _ = app.run("app.insertTableDialog", json!({}));
-            }
-            return;
+        // With no table at the insertion point, the panel keeps its layout with every control disabled and blank.
+        let (target, info) = match app.session.execute("table.get", &json!({})) {
+            Ok(info) => (true, info),
+            Err(_) => (false, Value::Null),
         };
         let identity = identity(app, &info);
         let unit = app.session.active().map(|d| d.doc.settings.horizontal_units).unwrap_or(Unit::Picas);
@@ -185,143 +215,167 @@ mod framework {
         let mut commands = Commands::new();
         // A committed Rows or Columns field: the axis, the current count and the wanted one.
         let mut counts: Vec<(Axis, usize, usize)> = Vec::new();
+        let mut create = false;
         let mut run = |id: &str, params: Value, report: bool| commands.push((id.to_owned(), params, report));
         let row = rows.get(r0).cloned().unwrap_or(Value::Null);
         let exactly = row["mode"] == "exactly";
         let fid = |key: &str| egui::Id::unique(("table-panel-field", identity, key));
         Stack::new().id_salt(("table-panel", identity)).fill_width().show(ui, |ui, _| {
-            // Rows and columns: typing a count adds tracks after the last or deletes them from the end.
-            let b = block(ui, FIELD_H);
-            let rows_label = tr("Rows");
-            let columns = crate::i18n::tr_context(&lang, "Columns", "table").to_owned();
-            for (k, (label, icon, n, key, axis)) in
-                [(&rows_label, "table-rows", rows.len(), "rows", Axis::Rows), (&columns, "table-columns", cols.len(), "columns", Axis::Columns)]
-                    .into_iter()
-                    .enumerate()
-            {
-                let x = k as f32 * COUNT_STEP;
-                let field = Number::new(label, Some(n as f64), Quantity::Plain { decimals: 0 }).revert_refused();
-                let Some(Some(v)) = icon_number(ui, icon_rect(b, x, 0.0), sub(b, x + ICON_W, 0.0, COUNT_W, FIELD_H), fid(key), icon, field) else {
-                    continue;
+            if !target {
+                Text::new(tr("Place the insertion point in a table, or create one.")).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+                create = button(ui, identity, "create", tr("Create Table…"), (true, false), None);
+                ui.add_space(GROUP_GAP);
+            }
+            Stack::new().id_salt(("table-panel-controls", identity)).enabled(target).fill_width().show(ui, |ui, _| {
+                let grid = Grid::of(ui);
+                // Rows and columns, then the row height's rule and value, then the column width: cells 0 to 4 of the grid.
+                // Typing a count adds tracks after the last or deletes them from the end.
+                let b = block(ui, grid.lines(5) * ROW);
+                let rows_label = tr("Rows");
+                let columns = crate::i18n::tr_context(&lang, "Columns", "table").to_owned();
+                for (k, (label, icon, n, key, axis)) in
+                    [(&rows_label, "table-rows", rows.len(), "rows", Axis::Rows), (&columns, "table-columns", cols.len(), "columns", Axis::Columns)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let (icon_at, field_at) = grid.cell(b, k);
+                    let field = Number::new(label, target.then_some(n as f64), Quantity::Plain { decimals: 0 }).revert_refused();
+                    let Some(Some(v)) = icon_number(ui, icon_at, field_at, fid(key), icon, field) else {
+                        continue;
+                    };
+                    counts.push((axis, n, v.round().max(1.0) as usize));
+                }
+                // Row height: the rule with the row height's icon, then the value in the next cell's field place.
+                let row_label = tr("Row Height");
+                let (icon_at, rule_at) = grid.cell(b, 2);
+                icon_tip(ui, icon_at, "row-height", &row_label, target);
+                let modes: Vec<_> =
+                    [("At Least", "atLeast"), ("Exactly", "exactly")].into_iter().map(|(label, mode)| (mode.to_owned(), tr(label))).collect();
+                let rule_label = tr("Row Height Rule");
+                let choice = TableChoice {
+                    key: "row-height-mode",
+                    label: &rule_label,
+                    choices: &modes,
+                    current: match (target, exactly) {
+                        (false, _) => "",
+                        (true, true) => "exactly",
+                        (true, false) => "atLeast",
+                    },
+                    width: grid.field_w,
+                    tooltip: Some(&rule_label),
                 };
-                counts.push((axis, n, v.round().max(1.0) as usize));
-            }
-            ui.add_space(ROW_GAP);
-            // Row height: its rule, then the value.
-            let b = block(ui, FIELD_H);
-            let row_label = tr("Row Height");
-            icon_tip(ui, icon_rect(b, 0.0, 0.0), "row-height", &row_label, true);
-            let modes: Vec<_> =
-                [("At Least", "atLeast"), ("Exactly", "exactly")].into_iter().map(|(label, mode)| (mode.to_owned(), tr(label))).collect();
-            let rule_label = tr("Row Height Rule");
-            let choice = TableChoice {
-                key: "row-height-mode",
-                label: &rule_label,
-                choices: &modes,
-                current: if exactly { "exactly" } else { "atLeast" },
-                width: RULE_W,
-                tooltip: Some(&rule_label),
-            };
-            if let Some(mode) = place(ui, sub(b, ICON_W, 0.0, RULE_W, FIELD_H), |ui| table_committed_choice(app, ui, &info, &choice)) {
-                run("table.setRowHeight", json!({"mode": mode}), false);
-            }
-            let field = Number::new(&row_label, row["height"].as_f64(), Quantity::Length(unit)).range(0.0, 15552.0).revert_refused();
-            if let Some(Some(h)) = number_field(ui, Some(sub(b, VALUE_X, 0.0, VALUE_W, FIELD_H)), fid("row-height"), field) {
-                run("table.setRowHeight", json!({"height": h}), false);
-            }
-            ui.add_space(ROW_GAP);
-            let b = block(ui, FIELD_H);
-            let width_label = tr("Column Width");
-            let field = Number::new(&width_label, cols.get(c0).and_then(|c| c["width"].as_f64()), Quantity::Length(unit))
-                .range(0.0, 15552.0)
-                .revert_refused();
-            if let Some(Some(w)) =
-                icon_number(ui, icon_rect(b, 0.0, 0.0), sub(b, ICON_W, 0.0, VALUE_W, FIELD_H), fid("column-width"), "column-width", field)
-            {
-                run("table.setColumnWidth", json!({"width": w}), false);
-            }
-            ui.add_space(ROW_GAP);
-            Divider::horizontal().show(ui);
-            // Cell text: vertical justification, then rotation, as one row of toggles.
-            let b = block(ui, TOGGLE_H);
-            for (k, (vj, icon, tip)) in VERTICAL_JUSTIFICATIONS.into_iter().enumerate() {
-                if icon_toggle(ui, sub(b, k as f32 * TOGGLE_STEP, 0.0, TOGGLE_W, TOGGLE_H), fid(vj), icon, &tr(tip), cell["vj"] == vj) {
-                    run("table.setCell", json!({"vj": vj}), false);
+                if let Some(mode) = place(ui, rule_at, |ui| table_committed_choice(app, ui, &info, &choice)) {
+                    run("table.setRowHeight", json!({"mode": mode}), false);
                 }
-            }
-            let turned = cell["rotation"].as_f64().unwrap_or(0.0);
-            for (k, (deg, icon, tip)) in ROTATIONS.into_iter().enumerate() {
-                let at = sub(b, ROTATION_X + k as f32 * TOGGLE_STEP, 0.0, TOGGLE_W, TOGGLE_H);
-                if icon_toggle(ui, at, fid(icon), icon, &tr(tip), (turned - deg).abs() < 0.5) {
-                    run("table.setCell", json!({"rotation": deg}), false);
+                let field = Number::new(&row_label, row["height"].as_f64(), Quantity::Length(unit)).range(0.0, 15552.0).revert_refused();
+                if let Some(Some(h)) = number_field(ui, Some(grid.cell(b, 3).1), fid("row-height"), field) {
+                    run("table.setRowHeight", json!({"height": h}), false);
                 }
-            }
-            ui.add_space(ROW_GAP);
-            // Cell insets: top and bottom on the left, left and right on the right, the link between them.
-            let insets: Vec<f64> = cell["insets"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_else(|| vec![4.0; 4]);
-            let b = block(ui, 2.0 * FIELD_H + ROW_GAP);
-            let even = insets.iter().all(|v| (v - insets[0]).abs() < 1e-9);
-            let link_id = egui::Id::unique(("table-inset-linked", identity, range.to_string()));
-            let linked = ui.data(|d| d.get_temp::<bool>(link_id)).unwrap_or(even);
-            for (i, side, icon, tip, x, y) in INSET_FIELDS {
-                let label = tr(tip);
-                let field = Number::new(&label, insets.get(i).copied(), Quantity::Length(unit)).range(0.0, 1000.0).revert_refused();
-                if let Some(Some(v)) = icon_number(ui, icon_rect(b, x, y), sub(b, x + ICON_W, y, INSET_W, FIELD_H), fid(icon), icon, field) {
-                    // Linked, all four sides take the value; else only this side changes, so the target cells keep
-                    // their other sides where they differ.
-                    let insets = if linked { json!(v.max(0.0)) } else { json!({ (side): v.max(0.0) }) };
-                    run("table.setCell", json!({"insets": insets}), false);
+                let width_label = tr("Column Width");
+                let field = Number::new(&width_label, cols.get(c0).and_then(|c| c["width"].as_f64()), Quantity::Length(unit))
+                    .range(0.0, 15552.0)
+                    .revert_refused();
+                let (icon_at, field_at) = grid.cell(b, 4);
+                if let Some(Some(w)) = icon_number(ui, icon_at, field_at, fid("column-width"), "column-width", field) {
+                    run("table.setColumnWidth", json!({"width": w}), false);
                 }
-            }
-            let tip = tr("Make all settings the same");
-            let link_at = sub(b, ICON_W + INSET_W + 4.0, (FIELD_H + ROW_GAP) / 2.0, LINK_W, FIELD_H);
-            if let Some(on) =
-                link_toggle(tip.clone(), Bind::given(linked)).id(fid("inset-link")).tooltip(tip).show_at(ui, link_at).events.committed().copied()
-            {
-                ui.data_mut(|d| d.insert_temp(link_id, on));
-            }
-            ui.add_space(ROW_GAP);
-            // More: the controls with no home outside this panel, closed until opened; it stays open across tables.
-            let open_id = egui::Id::unique("table-panel-more");
-            let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-            let b = block(ui, FIELD_H);
-            let more = tr("More");
-            if let Some(on) = Disclosure::new(Bind::given(open))
-                .id(fid("more"))
-                .label(more.clone())
-                .show_at(ui, sub(b, 0.0, 0.0, ICON_W, FIELD_H))
-                .events
-                .committed()
-                .copied()
-            {
-                ui.data_mut(|d| d.insert_temp(open_id, on));
-            }
-            place(ui, sub(b, ICON_W + 4.0, 0.0, b.width() - ICON_W - 4.0, FIELD_H), |ui| caption(ui, more.clone()));
-            if !open {
-                return;
-            }
-            // Move the target row / column (InDesign drags them).
-            let (nr, nc) = (rows.len(), cols.len());
-            for (salt, moves) in [
-                ("move-row", [("Row ↑", "table.moveRow", r0, r0.saturating_sub(1), r0 > 0), ("Row ↓", "table.moveRow", r0, r0 + 1, r0 + 1 < nr)]),
-                (
-                    "move-column",
-                    [("Col ←", "table.moveColumn", c0, c0.saturating_sub(1), c0 > 0), ("Col →", "table.moveColumn", c0, c0 + 1, c0 + 1 < nc)],
-                ),
-            ] {
-                Row::new().id_salt(salt).show(ui, |ui, _| {
-                    caption(ui, tr("Move"));
-                    for (label, id, from, to, ok) in moves {
-                        if button(ui, identity, label, tr(label), (ok, false), None) {
-                            run(id, json!({"from": from, "to": to}), true);
-                        }
+                Divider::horizontal().show(ui);
+                // Cell text: vertical justification from the first column's edge, rotation from the second's (on the next
+                // line when the fields go one to a line).
+                let b = block(ui, grid.lines(2) * ROW);
+                for (k, (vj, icon, tip)) in VERTICAL_JUSTIFICATIONS.into_iter().enumerate() {
+                    if icon_toggle(ui, sub(b, k as f32 * TOGGLE_STEP, 0.0, TOGGLE_W, TOGGLE_H), fid(vj), icon, &tr(tip), cell["vj"] == vj) {
+                        run("table.setCell", json!({"vj": vj}), false);
                     }
-                });
-            }
-            if button(ui, identity, "table-options", tr("Table Options…"), (true, false), None) {
-                run("app.tableOptionsDialog", json!({}), true);
-            }
+                }
+                let turned = cell["rotation"].as_f64().or(target.then_some(0.0));
+                let (rotation_x, rotation_y) = if grid.two { (grid.second(), 0.0) } else { (0.0, ROW) };
+                for (k, (deg, icon, tip)) in ROTATIONS.into_iter().enumerate() {
+                    let at = sub(b, rotation_x + k as f32 * TOGGLE_STEP, rotation_y, TOGGLE_W, TOGGLE_H);
+                    if icon_toggle(ui, at, fid(icon), icon, &tr(tip), turned.is_some_and(|turned| (turned - deg).abs() < 0.5)) {
+                        run("table.setCell", json!({"rotation": deg}), false);
+                    }
+                }
+                ui.add_space(GROUP_GAP);
+                // Cell insets: top and bottom in the first column, left and right in the second, the link on the line
+                // under them.
+                let insets: Vec<f64> = match cell["insets"].as_array() {
+                    Some(a) => a.iter().filter_map(Value::as_f64).collect(),
+                    None if target => vec![4.0; 4],
+                    None => Vec::new(),
+                };
+                let lines = grid.lines(4);
+                let b = block(ui, (lines + 1.0) * ROW);
+                let even = insets.first().is_some_and(|first| insets.iter().all(|v| (v - first).abs() < 1e-9));
+                let link_id = egui::Id::unique(("table-inset-linked", identity, range.to_string()));
+                let linked = target && ui.data(|d| d.get_temp::<bool>(link_id)).unwrap_or(even);
+                for (n, (i, side, icon, tip, k)) in INSET_FIELDS.into_iter().enumerate() {
+                    let label = tr(tip);
+                    let field = Number::new(&label, insets.get(i).copied(), Quantity::Length(unit)).range(0.0, 1000.0).revert_refused();
+                    let (icon_at, field_at) = grid.cell(b, if grid.two { k } else { n });
+                    if let Some(Some(v)) = icon_number(ui, icon_at, field_at, fid(icon), icon, field) {
+                        // Linked, all four sides take the value; else only this side changes, so the target cells keep
+                        // their other sides where they differ.
+                        let insets = if linked { json!(v.max(0.0)) } else { json!({ (side): v.max(0.0) }) };
+                        run("table.setCell", json!({"insets": insets}), false);
+                    }
+                }
+                let tip = tr("Make all settings the same");
+                let link_at = sub(b, 0.0, lines * ROW, LINK_W, FIELD_H);
+                if let Some(on) =
+                    link_toggle(tip.clone(), Bind::given(linked)).id(fid("inset-link")).tooltip(tip).show_at(ui, link_at).events.committed().copied()
+                {
+                    ui.data_mut(|d| d.insert_temp(link_id, on));
+                }
+                ui.add_space(GROUP_GAP);
+                // More: the controls with no home outside this panel, closed until opened; it stays open across tables.
+                let open_id = egui::Id::unique("table-panel-more");
+                let open = target && ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+                let b = block(ui, FIELD_H);
+                let more = tr("More");
+                if let Some(on) = Disclosure::new(Bind::given(open))
+                    .id(fid("more"))
+                    .label(more.clone())
+                    .show_at(ui, sub(b, 0.0, 0.0, ICON, FIELD_H))
+                    .events
+                    .committed()
+                    .copied()
+                {
+                    ui.data_mut(|d| d.insert_temp(open_id, on));
+                }
+                place(ui, sub(b, ICON_W, 0.0, b.width() - ICON_W, FIELD_H), |ui| caption(ui, more.clone()));
+                if !open {
+                    return;
+                }
+                // Move the target row / column (InDesign drags them).
+                let (nr, nc) = (rows.len(), cols.len());
+                for (salt, moves) in [
+                    ("move-row", [("Row ↑", "table.moveRow", r0, r0.saturating_sub(1), r0 > 0), ("Row ↓", "table.moveRow", r0, r0 + 1, r0 + 1 < nr)]),
+                    (
+                        "move-column",
+                        [("Col ←", "table.moveColumn", c0, c0.saturating_sub(1), c0 > 0), ("Col →", "table.moveColumn", c0, c0 + 1, c0 + 1 < nc)],
+                    ),
+                ] {
+                    Row::new().id_salt(salt).show(ui, |ui, _| {
+                        caption(ui, tr("Move"));
+                        for (label, id, from, to, ok) in moves {
+                            if button(ui, identity, label, tr(label), (ok, false), None) {
+                                run(id, json!({"from": from, "to": to}), true);
+                            }
+                        }
+                    });
+                }
+                if button(ui, identity, "table-options", tr("Table Options…"), (true, false), None) {
+                    run("app.tableOptionsDialog", json!({}), true);
+                }
+            });
         });
+        if create {
+            let _ = app.run("app.insertTableDialog", json!({}));
+        }
+        if !target {
+            return;
+        }
         for (id, params, report) in commands {
             if let Err(e) = app.run(&id, params)
                 && report
@@ -343,7 +397,7 @@ mod installed_action_tests {
     use craft_ui_widgets::runtime::inspect::{Element, Recorded};
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -380,12 +434,17 @@ mod installed_action_tests {
         (**app.session.active().unwrap().doc.story(story).unwrap().tables.get(&id).unwrap()).clone()
     }
 
-    fn harness(mut app: DesignApp) -> Harness<'static, State> {
+    fn harness(app: DesignApp) -> Harness<'static, State> {
+        harness_at(app, 640.0)
+    }
+
+    /// A harness `width` wide.
+    fn harness_at(mut app: DesignApp, width: f32) -> Harness<'static, State> {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx, "");
         app.install_framework(&ctx);
         app.raw_input_hook(&ctx, &mut egui::RawInput::default());
-        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(640.0, 1000.0)).build_ui_state(
+        let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(width, 1000.0)).build_ui_state(
             |ui, state: &mut State| {
                 let region = ui.scope_id();
                 let (_, recorded) = craft_ui_widgets::runtime::inspect::record(ui, region, |ui| show(&mut state.app, ui));
@@ -490,6 +549,100 @@ mod installed_action_tests {
     fn undo_once(h: &mut Harness<'_, State>) {
         h.state_mut().app.run("edit.undo", json!({})).unwrap();
         steps(h, 2);
+    }
+
+    /// The panel's named controls: its fields and select, its toggles, the inset link and More.
+    const FIELDS: [&str; 9] =
+        ["Rows", "Columns", "Row Height Rule", "Row Height", "Column Width", "Top Inset", "Bottom Inset", "Left Inset", "Right Inset"];
+    const TOGGLES: [&str; 10] = [
+        "Align Top",
+        "Align Center",
+        "Align Bottom",
+        "Justify Vertically",
+        "Rotate Text 0°",
+        "Rotate Text 90°",
+        "Rotate Text 180°",
+        "Rotate Text 270°",
+        "Make all settings the same",
+        "More",
+    ];
+
+    /// The accessibility node of the control named `label` (translated), not the step arrows or the icon beside it.
+    fn control<'h>(h: &'h Harness<'_, State>, label: &str) -> egui_kittest::Node<'h> {
+        use egui::accesskit::Role;
+        let name = crate::i18n::tr(&h.state().app.ui.language, label).to_owned();
+        let shown = name.clone();
+        let roles = [Role::SpinButton, Role::TextInput, Role::ComboBox, Role::Button, Role::CheckBox, Role::Switch];
+        h.query_all_by(move |n| roles.contains(&n.role()) && n.label().as_deref() == Some(name.as_str()))
+            .next()
+            .unwrap_or_else(|| panic!("no control named {shown}"))
+    }
+
+    /// At the narrowest dock, the default one and a wide one, the fields sit on one grid: each column's fields share
+    /// their left edge and width, the two columns' fields are as wide, nothing overlaps or runs past the panel, every
+    /// value has room beside its arrows or list button, and a wider panel gives wider fields.
+    #[test]
+    fn the_fields_share_a_grid_that_follows_the_panel_width() {
+        let mut field_widths = Vec::new();
+        // The least width of a docked panel, the dock's default column width and a wide dock.
+        for width in [220.0, 260.0, 420.0] {
+            let (app, _) = table_app();
+            let h = harness_at(app, width);
+            let rect = |label: &str| control(&h, label).rect();
+            let first = ["Rows", "Row Height Rule", "Column Width", "Top Inset", "Bottom Inset"].map(rect);
+            let second = ["Columns", "Row Height", "Left Inset", "Right Inset"].map(rect);
+            for column in [&first[..], &second[..]] {
+                for r in column {
+                    assert!((r.left() - column[0].left()).abs() < 0.5, "{width}: a field leaves its column's edge: {r:?} vs {:?}", column[0]);
+                }
+            }
+            for r in first.iter().chain(&second) {
+                assert!((r.width() - first[0].width()).abs() < 0.5, "{width}: field widths differ: {r:?} vs {:?}", first[0]);
+            }
+            assert!(
+                (second[0].left() - first[0].left()).abs() < 0.5 || second[0].left() > first[0].right(),
+                "{width}: the second column is beside the first or under it: {:?}, {:?}",
+                first[0],
+                second[0]
+            );
+            let named: Vec<(&str, egui::Rect)> = FIELDS.iter().chain(&TOGGLES).map(|label| (*label, rect(label))).collect();
+            for (i, (a, ra)) in named.iter().enumerate() {
+                assert!(ra.left() >= 0.0 && ra.right() <= width, "{width}: {a} runs past the panel: {ra:?}");
+                for (b, rb) in &named[i + 1..] {
+                    assert!(!ra.intersects(*rb), "{width}: {a} overlaps {b}");
+                }
+            }
+            let font = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+            for label in FIELDS {
+                let node = control(&h, label);
+                let text = node.value().unwrap_or_default();
+                let text_w = h.ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE).size().x);
+                assert!(node.rect().width() >= text_w + crate::widgets::FIELD_H, "{width}: {label} is too narrow for {text:?}");
+            }
+            field_widths.push(first[0].width());
+        }
+        assert!(field_widths[2] > field_widths[1], "a wider panel gives wider fields: {field_widths:?}");
+    }
+
+    /// With a frame selected by the Selection tool there is no table to edit: the panel keeps its controls, each
+    /// disabled and blank, under the hint and Create Table….
+    #[test]
+    fn with_a_frame_selected_every_control_shows_disabled_and_blank() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let frame = app.run("frame.create", json!({"rect": [72, 72, 500, 700], "content": "text", "text": ""})).unwrap();
+        app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+        app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
+        let h = harness(app);
+        assert!(h.query_by_label(crate::i18n::tr(&h.state().app.ui.language, "Place the insertion point in a table, or create one.")).is_some());
+        assert!(!control(&h, "Create Table…").accesskit_node().is_disabled());
+        for label in FIELDS.iter().chain(&TOGGLES) {
+            let node = control(&h, label);
+            assert!(node.accesskit_node().is_disabled(), "{label} is disabled");
+            assert!(node.value().is_none_or(|v| v.trim().is_empty()), "{label} is blank: {:?}", node.value());
+            assert_ne!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "{label} is not on");
+        }
     }
 
     #[test]
