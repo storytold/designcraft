@@ -346,44 +346,112 @@ pub fn blend_mode(b: DcBlend) -> BlendMode {
 /// View › Proof Colors: simulate the proof target (a press, another RGB space, colour-vision
 /// deficiencies) through the active colour settings' proof table.
 pub fn proof_view(img: &mut Rendered, setup: &designcraft_color::cms::ProofSetup) {
+    proof_pass(img, setup, 0);
+}
+
+/// [`proof_view`] on up to `threads` threads besides the caller's (a [`crate::Renderer`]'s).
+pub(crate) fn proof_pass(img: &mut Rendered, setup: &designcraft_color::cms::ProofSetup, threads: u16) {
     let lut = designcraft_color::cms::active().proof_lut(setup);
-    for px in img.pixels.as_chunks_mut::<4>().0 {
-        let a = px[3];
-        if a == 0 {
-            continue;
-        }
-        // Premultiplied → straight, proof, back.
-        let k = 255.0 / a as f32;
-        let rgb = [px[0], px[1], px[2]].map(|v| ((v as f32 * k).round()).min(255.0) as u8);
-        let out = lut.apply8(rgb);
-        for i in 0..3 {
-            px[i] = ((out[i] as u32 * a as u32 + 127) / 255) as u8;
-        }
-    }
+    let area = Rect::new(0.0, 0.0, f64::from(img.width), f64::from(img.height));
+    lut_area(img, area, &lut, threads);
 }
 
 /// A CMYK transparency blend space on screen: the pixels of `area` (device space) through the
 /// working CMYK profile and back, as a spread composited in that space looks.
-pub(crate) fn blend_space_view(img: &mut Rendered, area: Rect) {
+pub(crate) fn blend_space_view(img: &mut Rendered, area: Rect, threads: u16) {
     use designcraft_color::cms::{ProofSetup, ProofTarget};
     let lut = designcraft_color::cms::active().proof_lut(&ProofSetup { target: ProofTarget::WorkingCmyk, ..Default::default() });
-    let (w, h) = (img.width as i64, img.height as i64);
-    let (x0, y0) = ((area.x0.floor() as i64).clamp(0, w), (area.y0.floor() as i64).clamp(0, h));
-    let (x1, y1) = ((area.x1.ceil() as i64).clamp(0, w), (area.y1.ceil() as i64).clamp(0, h));
-    for y in y0..y1 {
-        let row = &mut img.pixels[((y * w + x0) * 4) as usize..((y * w + x1) * 4) as usize];
-        for px in row.as_chunks_mut::<4>().0 {
-            let a = px[3];
-            if a == 0 {
-                continue;
-            }
-            let k = 255.0 / a as f32;
-            let rgb = [px[0], px[1], px[2]].map(|v| ((v as f32 * k).round()).min(255.0) as u8);
-            let out = lut.apply8(rgb);
-            for i in 0..3 {
-                px[i] = ((out[i] as u32 * a as u32 + 127) / 255) as u8;
+    lut_area(img, area, &lut, threads);
+}
+
+/// Fewer pixels than this go through a proof table on the calling thread alone.
+const PARALLEL_PIXELS: usize = 1 << 16;
+
+/// The pixels of `area` (device space, clamped to the image) through `lut`, in bands of rows
+/// shared by the calling thread and up to `threads` more.
+fn lut_area(img: &mut Rendered, area: Rect, lut: &designcraft_color::cms::ProofLut, threads: u16) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (w, h) = (img.width as usize, img.height as usize);
+    let clamp = |v: f64, max: usize| if v.is_nan() { 0 } else { v.clamp(0.0, max as f64) as usize };
+    let (x0, y0) = (clamp(area.x0.floor(), w), clamp(area.y0.floor(), h));
+    let (x1, y1) = (clamp(area.x1.ceil(), w), clamp(area.y1.ceil(), h));
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let Some(rows) = img.pixels.get_mut(y0 * w * 4..y1 * w * 4) else { return };
+    let proof_rows = |rows: &mut [u8]| {
+        for row in rows.chunks_exact_mut(w * 4) {
+            lut.apply_premul(&mut row[x0 * 4..x1 * 4]);
+        }
+    };
+    let n = y1 - y0;
+    let helpers = if n * (x1 - x0) < PARALLEL_PIXELS { 0 } else { usize::from(threads).min(n - 1) };
+    if helpers == 0 {
+        proof_rows(rows);
+        return;
+    }
+    // Each band is taken by whichever thread gets to it first, so a helper thread that can't be
+    // started leaves its share to the others.
+    let bands: Vec<std::sync::Mutex<&mut [u8]>> = rows.chunks_mut(n.div_ceil(helpers + 1) * w * 4).map(std::sync::Mutex::new).collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(band) = bands.get(next.fetch_add(1, Ordering::Relaxed)) {
+            proof_rows(&mut band.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..bands.len() {
+            let _ = std::thread::Builder::new().name("designcraft-proof".into()).spawn_scoped(s, work);
+        }
+        work();
+    });
+}
+
+#[cfg(test)]
+mod lut_area_tests {
+    use super::*;
+
+    /// A proof split over threads gives the one-thread result, inside its area only: bands that
+    /// don't divide the rows evenly, an area with fractional edges, partly transparent pixels
+    /// and runs of repeated pixels.
+    #[test]
+    fn a_proof_split_over_threads_matches_one_thread_inside_its_area_only() {
+        let (w, h) = (701u32, 403u32);
+        let pixels: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let j = i / 3;
+                let a = [255u32, 255, 128, 0, 254][(j % 5) as usize];
+                let rgb = [j % 256, j / 7 % 256, j / 251 % 256].map(|v| ((v * a + 127) / 255) as u8);
+                [rgb[0], rgb[1], rgb[2], a as u8]
+            })
+            .collect();
+        let original = Rendered { width: w, height: h, pixels };
+        let area = Rect::new(13.4, 7.6, 650.2, 399.0);
+        let (x0, y0, x1, y1) = (13, 7, 651, 399);
+        let mut one = original.clone();
+        blend_space_view(&mut one, area, 0);
+        let mut many = original.clone();
+        blend_space_view(&mut many, area, 5);
+        assert!(one.pixels == many.pixels, "threads change the result");
+        let mut changed = 0;
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i = (y * w as usize + x) * 4;
+                let (before, after) = (&original.pixels[i..i + 4], &one.pixels[i..i + 4]);
+                if !(x0..x1).contains(&x) || !(y0..y1).contains(&y) {
+                    assert_eq!(before, after, "({x}, {y}) is outside the area");
+                }
+                changed += usize::from(before != after);
             }
         }
+        assert!(changed > 1000, "the area was proofed");
+        // The whole image, as Proof Colors does it.
+        let setup = designcraft_color::cms::ProofSetup::default();
+        let mut one = original.clone();
+        proof_view(&mut one, &setup);
+        let mut many = original;
+        proof_pass(&mut many, &setup, 7);
+        assert!(one.pixels == many.pixels, "threads change the whole-image proof");
     }
 }
 

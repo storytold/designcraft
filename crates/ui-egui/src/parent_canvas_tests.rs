@@ -102,3 +102,63 @@ fn small_edits_in_the_same_canvas_mode_still_repaint_partially() {
     assert_eq!(app.canvas.patches, 1);
     assert_eq!(pixel(&patch, app.canvas.shown.unwrap(), point), Color32::WHITE);
 }
+
+/// Proof Colors reaches every way the canvas gets pixels: a full render, a small edit's patch,
+/// and a zoom rendered on the worker thread.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn proof_colors_reach_full_renders_patches_and_worker_renders() {
+    let mut app = app_with_document_object();
+    let ctx = crate::test_window::context();
+    let point = Point::new(32.0, 32.0);
+    app.run("swatch.create", json!({"name": "Vivid Green", "color": [0, 255, 0]})).unwrap();
+    app.run("swatch.create", json!({"name": "Vivid Blue", "color": [0, 0, 255]})).unwrap();
+    // Each colour as shown without the proof, and through it.
+    let setup = app.ui.proof_setup.clone();
+    let proofed = |c: Color32| {
+        let mut img = designcraft_render::Rendered { width: 1, height: 1, pixels: c.to_array().to_vec() };
+        designcraft_render::proof_view(&mut img, &setup);
+        Color32::from_rgba_premultiplied(img.pixels[0], img.pixels[1], img.pixels[2], img.pixels[3])
+    };
+    let mut plain = vec![];
+    for swatch in ["Vivid Blue", "Vivid Green"] {
+        app.run("object.fill", json!({"swatch": swatch})).unwrap();
+        app.canvas.shown = None;
+        let full = render(&mut app, &ctx);
+        plain.push(pixel(&full, app.canvas.shown.unwrap(), point));
+    }
+    let [blue, green] = [plain[0], plain[1]];
+    assert_ne!(proofed(green), green, "the proof changes this green");
+    assert_ne!(proofed(blue), blue, "the proof changes this blue");
+
+    app.run("view.proofColors", json!({"on": true})).unwrap();
+    let full = render(&mut app, &ctx);
+    assert_eq!(pixel(&full, app.canvas.shown.unwrap(), point), proofed(green), "full render");
+
+    app.run("object.fill", json!({"swatch": "Vivid Blue"})).unwrap();
+    let patch = render(&mut app, &ctx);
+    assert!(patch.pos.is_some(), "a small edit repaints a patch");
+    assert_eq!(pixel(&patch, app.canvas.shown.unwrap(), point), proofed(blue), "patch");
+
+    app.canvas.worker = Some(crate::render_worker::Worker::spawn(ctx.clone()).expect("render worker must start"));
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(128.0, 64.0));
+    let view = View { zoom: 0.75, origin: Point::new(-64.0, 0.0), fitted: true, rotation: 0 };
+    let started = std::time::Instant::now();
+    let delta = loop {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let st = app.session.active().unwrap();
+            let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+            render_texture(&mut app, ui.ctx(), rect, &Xf::new(rect, &view), &layout, false);
+        });
+        let id = app.canvas.texture.as_ref().unwrap().id();
+        let uploaded = output.textures_delta.set.remove(&id).and_then(|mut d| d.pop());
+        if let Some(delta) = uploaded.filter(|_| app.canvas.pending.is_none()) {
+            break delta;
+        }
+        assert!(started.elapsed().as_secs() < 30, "the worker's render arrives");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let shown = app.canvas.shown.unwrap();
+    assert_eq!(shown.zoom, 0.75, "rendered on the worker at the new zoom");
+    assert_eq!(pixel(&delta, shown, point), proofed(blue), "worker render");
+}

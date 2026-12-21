@@ -306,7 +306,7 @@ fn draw_inverse_highlight(
                     let placed: Vec<designcraft_render::Placed> =
                         layout.slots.iter().map(|s| designcraft_render::Placed { spread: s.spread, xf: s.xf }).collect();
                     let opts = screen_options(app, layout, preview, ppp as f64);
-                    let mut under = HIGHLIGHT_RENDERER.with(|r| {
+                    let under = HIGHLIGHT_RENDERER.with(|r| {
                         let mut r = r.borrow_mut();
                         r.get_or_insert_with(|| {
                             let mut r = designcraft_render::Renderer::new();
@@ -315,9 +315,6 @@ fn draw_inverse_highlight(
                         })
                         .render(doc, &app.session.cache, &placed, (w, h), view, &opts)
                     });
-                    if app.ui.proof_colors {
-                        designcraft_render::proof_view(&mut under, &app.ui.proof_setup);
-                    }
                     under.pixels
                 }
             };
