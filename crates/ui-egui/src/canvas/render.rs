@@ -67,14 +67,16 @@ fn grid_areas(layout: &CanvasLayout) -> Vec<(designcraft_doc::SpreadRef, DRect)>
     layout.slots.iter().map(|slot| (slot.spread, slot.xf.inverse().transform_rect_bbox(slot.pasteboard))).collect()
 }
 
-/// The display options that change how the canvas texture looks without touching the document.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The display options that change how the canvas texture looks without touching the document:
+/// every setting [`screen_options`] reads from the app.
+#[derive(Clone, Debug, PartialEq)]
 pub struct DisplayKey {
     font_cataloged: bool,
     quality: designcraft_render::DisplayQuality,
     rich_black: bool,
     overprint_preview: bool,
-    proof_colors: bool,
+    /// Proof Colors' setup while it is on.
+    proof: Option<designcraft_color::cms::ProofSetup>,
     tag_markers: bool,
     document_grid: bool,
     highlight_substituted_fonts: bool,
@@ -93,7 +95,7 @@ pub(super) fn display_key(app: &DesignApp) -> DisplayKey {
         quality: ui.display_quality,
         rich_black: ui.rich_black,
         overprint_preview: ui.overprint_preview,
-        proof_colors: ui.proof_colors,
+        proof: ui.proof_colors.then(|| ui.proof_setup.clone()),
         tag_markers: ui.tag_markers,
         document_grid: ui.document_grid,
         highlight_substituted_fonts: prefs.highlight_substituted_fonts,
@@ -108,7 +110,7 @@ pub(super) fn display_key(app: &DesignApp) -> DisplayKey {
 /// When a display option changed, drop the texture and any render in flight: they were drawn with the old options.
 pub(super) fn invalidate_on_display_change(app: &mut DesignApp) {
     let key = display_key(app);
-    if app.canvas.display_key != Some(key) {
+    if app.canvas.display_key.as_ref() != Some(&key) {
         app.canvas.display_key = Some(key);
         app.canvas.shown = None;
         app.canvas.pending = None;
