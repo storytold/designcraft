@@ -1464,6 +1464,39 @@ fn a_ruler_guide_is_not_grabbed_in_preview_modes() {
     assert!(pos > 110.0, "the normal view moves the grabbed guide: {pos}");
 }
 
+/// With snapping on, a frame dragged past a ruler guide is attracted to it only in the normal
+/// view, where the guide is drawn (#4263).
+#[test]
+fn an_object_snaps_to_a_ruler_guide_only_in_the_normal_view() {
+    let (mut app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [140, 100, 240, 160]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    let mut h = harness(app);
+    assert!(h.state().ui.snap_to_guides && h.state().ui.guides, "snapping to shown guides is on");
+    let xf = Xf::new(h.state().canvas_rect.unwrap(), h.state().view().unwrap());
+    let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    // Drag the frame so its left edge lands 3 pt right of the guide at x = 100 (inside the
+    // 4-screen-pixel snap zone).
+    let (a, b) = (xf.to_screen(slot.xf * Point::new(190.0, 130.0)), xf.to_screen(slot.xf * Point::new(153.0, 130.0)));
+    let left = |h: &Harness<'_, DesignApp>| h.state().session.doc().unwrap().doc.item(id).unwrap().bounds().x0;
+    let dragged_left = |h: &mut Harness<'static, DesignApp>, mode| {
+        h.state_mut().ui.screen_mode = mode;
+        h.state_mut().run("selection.set", json!({"ids": [id.0]})).unwrap();
+        h.run_steps(2);
+        drag(h, a, b);
+        let x0 = left(h);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(2);
+        assert!((left(h) - 140.0).abs() < 0.01, "undo restores the frame: {}", left(h));
+        x0
+    };
+    let preview = dragged_left(&mut h, ScreenMode::Preview);
+    assert!(preview > 101.0, "Preview hides the guide, so it does not attract the frame: left {preview}");
+    let normal = dragged_left(&mut h, ScreenMode::Normal);
+    assert!((normal - 100.0).abs() < 0.01, "the normal view snaps the frame to the guide: left {normal}");
+}
+
 #[test]
 fn mouse_double_clicking_a_frame_handle_fits_with_one_undo_step() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
