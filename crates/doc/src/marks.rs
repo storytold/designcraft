@@ -272,6 +272,7 @@ impl PointKind for ObjectKind {
 
 mod edit;
 mod read;
+pub use edit::TextMove;
 pub use read::AttrSpan;
 
 #[cfg(test)]

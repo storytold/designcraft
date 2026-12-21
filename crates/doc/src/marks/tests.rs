@@ -277,25 +277,60 @@ mod editing {
     }
 
     /// Moving text whose removal merges two table paragraphs: the fix-up splits them again, and
-    /// the text still lands before the character it was dropped on.
+    /// the text still lands before the character it was dropped on, with the document's text
+    /// ranges (here hyperlinks) on the same characters. Dropped after the split return and on the
+    /// anchor the return goes before.
     #[test]
     fn a_move_lands_before_its_character_when_table_paragraphs_merge() {
-        let mut st = Story::new(StoryId(5));
-        st.insert_table(0, crate::Table::new(7, 1, 1, 0, 0, 10.0));
-        let after_first = st.text.find('\n').unwrap();
-        st.insert(after_first, "Y");
-        let end = st.len();
-        st.insert_table(end, crate::Table::new(8, 1, 1, 0, 0, 10.0));
-        let second_end = st.text.rfind('\n').unwrap();
-        st.insert(second_end, "W");
-        st.check().unwrap();
-        let y = st.text.find('Y').unwrap();
-        let w = st.text.find('W').unwrap();
-        let new = st.move_text(y..y + 2, w);
-        st.check().unwrap();
-        assert_eq!(&st.text[new.clone()], "Y\n");
-        assert!(st.text[new.end..].starts_with('W'), "the moved text sits right before W: {:?}", st.text);
-        assert_eq!(st.tables.len(), 2, "both tables kept");
+        use crate::build::NewDocument;
+        use crate::{Hyperlink, HyperlinkDest, HyperlinkSource, SpreadRef};
+        for on_anchor in [false, true] {
+            let mut d = crate::Document::new(&NewDocument::default());
+            let lid = d.default_layer();
+            let rect = designcraft_geom::Rect::new(10.0, 10.0, 200.0, 200.0);
+            let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, lid, "", ParaFormat::default()).unwrap();
+            let st = d.story_mut(sid).unwrap();
+            // Table 7's paragraph ends in "Y"; table 8's paragraph is "X" (on_anchor), its anchor, "W".
+            st.insert_table(0, crate::Table::new(7, 1, 1, 0, 0, 10.0));
+            let first_return = st.text.find('\n').unwrap();
+            st.insert(first_return, "Y");
+            let end = st.len();
+            st.insert_table(end, crate::Table::new(8, 1, 1, 0, 0, 10.0));
+            let last_return = st.text.rfind('\n').unwrap();
+            st.insert(last_return, "W");
+            if on_anchor {
+                let second = st.text.rfind(crate::TABLE_ANCHOR).unwrap();
+                st.insert(second, "X");
+            }
+            st.check().unwrap();
+            let y = st.text.find('Y').unwrap();
+            let target = if on_anchor { st.text.rfind(crate::TABLE_ANCHOR).unwrap() } else { st.text.find('W').unwrap() };
+            let w = st.text.find('W').unwrap();
+            let link = |id, start: usize| Hyperlink {
+                id,
+                name: String::new(),
+                source: HyperlinkSource::Text { story: sid, start, end: start + 1 },
+                dest: HyperlinkDest::Url("https://example.com".into()),
+                visible: false,
+            };
+            d.hyperlinks = vec![link(1, y), link(2, w)];
+
+            let st = d.story_mut(sid).unwrap();
+            let moved = st.move_text_reporting(y..y + 2, target);
+            st.check().unwrap();
+            assert!(!moved.returns.is_empty(), "the delete split the merged paragraph");
+            d.moved_text_ranges(sid, y..y + 2, &moved);
+            let st = d.story(sid).unwrap();
+            assert_eq!(&st.text[moved.range.clone()], "Y\n");
+            let dropped_on = if on_anchor { crate::TABLE_ANCHOR } else { 'W' };
+            assert!(st.text[moved.range.end..].starts_with(dropped_on), "the moved text sits right before {dropped_on:?}: {:?}", st.text);
+            assert!(!st.text.contains("\n\n"), "no empty paragraph: {:?}", st.text);
+            assert_eq!(st.tables.len(), 2, "both tables kept");
+            for (h, text) in d.hyperlinks.iter().zip(["Y", "W"]) {
+                let HyperlinkSource::Text { start, end, .. } = h.source else { panic!("text link") };
+                assert_eq!(&st.text[start..end], text, "link {} stays on its text", h.id);
+            }
+        }
     }
 }
 

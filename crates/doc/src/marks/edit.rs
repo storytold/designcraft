@@ -9,6 +9,19 @@ use super::{AnchorKind, PointKind, PointVisitor};
 use crate::ids::StoryId;
 use crate::story::{CharFormat, Story, floor_char_boundary};
 
+/// Where [`Story::move_text_reporting`] put the moved text, in the terms
+/// [`crate::Document::moved_text_ranges`] needs to carry the document's text ranges along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextMove {
+    /// The moved text's new range.
+    pub range: Range<usize>,
+    /// The destination in the text after the delete, before `returns` were inserted.
+    pub to: usize,
+    /// Byte offsets, ascending and in the same text as `to`, where the delete's table fix-up
+    /// inserted paragraph returns; the moved text went in after those at or before `to`.
+    pub returns: Vec<usize>,
+}
+
 /// The payloads of the markers numbered `span` (in text order), as far as `list` holds them.
 fn marked<T: Clone>(list: &[T], span: Range<usize>) -> Vec<T> {
     let n = list.len();
@@ -252,11 +265,16 @@ impl Story {
     /// Returns the moved text's new range. `to` inside `range` or at its edges changes nothing
     /// and returns `range`.
     pub fn move_text(&mut self, range: Range<usize>, to: usize) -> Range<usize> {
+        self.move_text_reporting(range, to).range
+    }
+
+    /// [`Story::move_text`], also telling where the delete inserted paragraph returns.
+    pub fn move_text_reporting(&mut self, range: Range<usize>, to: usize) -> TextMove {
         let b = floor_char_boundary(&self.text, range.end);
         let a = floor_char_boundary(&self.text, range.start).min(b);
         let to = floor_char_boundary(&self.text, to);
         if a == b || (a..=b).contains(&to) {
-            return range;
+            return TextMove { to: a, range, returns: Vec::new() };
         }
         // A damaged story's lists are first matched to their markers, so every payload is put back.
         self.fix_points();
@@ -321,6 +339,6 @@ impl Story {
         }
         crate::for_each_point_kind!(Restore { st: self, saved: &saved, spans: spans.into_iter(), at });
         self.rev = self.rev.wrapping_add(1);
-        at..end
+        TextMove { range: at..end, to, returns }
     }
 }
