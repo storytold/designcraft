@@ -23,8 +23,12 @@ pub(super) fn export_book_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, S
 pub(super) fn download_document(app: &mut DesignApp, after: super::run::After) -> Result<Value, String> {
     use super::run::LossyAnswer;
     let format = app.session.prefs.save_format;
-    super::run::guard_idml_loss(app, format == designcraft_engine::SaveFormat::Idml, move |app, answer| match answer {
+    let is_idml = format == designcraft_engine::SaveFormat::Idml;
+    super::run::guard_idml_loss(app, is_idml, move |app, answer, consent| match answer {
         LossyAnswer::SaveAnyway => {
+            if is_idml && !consent.allows(app) && super::run::has_idml_losses(app)? {
+                return download_document(app, after);
+            }
             download_as(app, format)?;
             after(app)
         }

@@ -1770,6 +1770,20 @@ fn cross_reference_format_character_styles_round_trip_through_idml() {
     });
     assert_eq!(crate::unwritten(&d).xref_style_layers, 0);
 
+    // Redundant adjacent duplicate styles and reset/reapply of the format-wide style keep the same
+    // effective style sequence, so they are not reported as lossy.
+    d.xref_formats.push(designcraft_doc::XrefFormat {
+        name: "DuplicateSame".into(),
+        definition: "<cs name=\"Bold\"><cs name=\"Bold\"><pageNum /></cs></cs>".into(),
+        char_style: None,
+    });
+    d.xref_formats.push(designcraft_doc::XrefFormat {
+        name: "ResetThenSameFormatStyle".into(),
+        definition: "<cs name=\"[None]\"><cs name=\"Bold\"><pageNum /></cs></cs>".into(),
+        char_style: Some("Bold".into()),
+    });
+    assert_eq!(crate::unwritten(&d).xref_style_layers, 0);
+
     // Nested <cs> layers cannot be represented on a single IDML BuildingBlock; export reports a warning and unwritten count.
     d.xref_formats.push(designcraft_doc::XrefFormat {
         name: "Nested".into(),
@@ -1782,11 +1796,20 @@ fn cross_reference_format_character_styles_round_trip_through_idml() {
         definition: "<cs name=\"[None]\"><cs name=\"Bold\">x</cs></cs>".into(),
         char_style: Some("Italic".into()),
     });
-    assert_eq!(crate::unwritten(&d).xref_style_layers, 2);
+    // Re-applying the format-wide style over another inner style still loses the inner layer.
+    d.xref_formats.push(designcraft_doc::XrefFormat {
+        name: "RelayeredFormatStyle".into(),
+        definition: "<cs name=\"Italic\"><cs name=\"Bold\"><pageNum /></cs></cs>".into(),
+        char_style: Some("Bold".into()),
+    });
+    assert_eq!(crate::unwritten(&d).xref_style_layers, 3);
     let (_, warnings) = export_idml_report(&d, &ExportOptions::default());
     assert!(warnings.iter().any(|w| w.contains("Nested") && w.contains("nested <cs>")), "{warnings:?}");
     assert!(warnings.iter().any(|w| w.contains("ResetThenStyle")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("RelayeredFormatStyle")), "{warnings:?}");
     assert!(!warnings.iter().any(|w| w.contains("ResetWithoutFormatStyle")), "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.contains("DuplicateSame")), "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.contains("ResetThenSameFormatStyle")), "{warnings:?}");
 }
 
 /// A cross-reference source sits either inside a character range (holding the text directly) or at

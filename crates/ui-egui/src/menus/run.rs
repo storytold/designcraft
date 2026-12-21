@@ -96,21 +96,48 @@ pub(crate) enum LossyAnswer {
 /// The continuation of a save waiting for the IDML loss question.
 pub(crate) type LossySave = Box<dyn FnOnce(&mut DesignApp, LossyAnswer) -> Result<Value, String>>;
 
+/// Proof that the active document's current snapshot is allowed to write lossy IDML.
+#[derive(Clone, Copy)]
+pub(super) struct IdmlConsent {
+    /// Explicit `idmlLoss` Save Anyway consent for `(uid, identity_epoch, revision)`.
+    /// `None` for zero-loss preflights, which never grant `allowLoss`.
+    snapshot: Option<(u64, u64, u64)>,
+}
+
+impl IdmlConsent {
+    pub(super) fn allows(self, app: &DesignApp) -> bool {
+        let Some(st) = app.session.active() else { return false };
+        app.idml_loss_accepted.contains(&st.uid) || self.snapshot == Some((st.uid, st.identity_epoch, st.revision))
+    }
+}
+
+fn idml_losses(app: &mut DesignApp) -> Result<(Value, bool), String> {
+    let lost = app.run("file.idmlLosses", json!({}))?;
+    let count = |k: &str| lost.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let any = count("editorialNotes") > 0 || count("endnotes") > 0 || count("hyphenationExceptions") > 0 || count("xrefStyleLayers") > 0;
+    Ok((lost, any))
+}
+
+pub(super) fn has_idml_losses(app: &mut DesignApp) -> Result<bool, String> {
+    Ok(idml_losses(app)?.1)
+}
+
 /// A save as IDML (`idml`) that would lose part of the active document (editorial notes,
 /// endnotes, hyphenation exceptions, layered cross-reference styles: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
-/// Otherwise `then` runs now, as Save Anyway: there is nothing to lose, or the losses were
-/// accepted for this document with Don't ask again (this session only). The engine refuses such
-/// a save without `allowLoss`, so nothing is lost without this question (CodeRabbit on #1105).
+/// Otherwise `then` runs now, as Save Anyway without granting `allowLoss`: there is nothing to
+/// lose, or the losses were accepted for this document with Don't ask again (this session only).
+/// The engine refuses such a save without `allowLoss`, so nothing is lost without this question
+/// (CodeRabbit on #1105).
 pub(super) fn guard_idml_loss(
     app: &mut DesignApp,
     idml: bool,
-    then: impl FnOnce(&mut DesignApp, LossyAnswer) -> Result<Value, String> + 'static,
+    then: impl FnOnce(&mut DesignApp, LossyAnswer, IdmlConsent) -> Result<Value, String> + 'static,
 ) -> Result<Value, String> {
-    let uid = app.session.active().map(|d| d.uid);
+    let active = app.session.active().map(|d| (d.uid, d.identity_epoch, d.revision));
+    let uid = active.map(|(uid, _, _)| uid);
     if idml && !uid.is_some_and(|uid| app.idml_loss_accepted.contains(&uid)) {
-        let mut lost = app.run("file.idmlLosses", json!({}))?;
-        let count = |k: &str| lost.get(k).and_then(Value::as_u64).unwrap_or(0);
-        if count("editorialNotes") > 0 || count("endnotes") > 0 || count("hyphenationExceptions") > 0 || count("xrefStyleLayers") > 0 {
+        let (mut lost, any) = idml_losses(app)?;
+        if any {
             lost["uid"] = json!(uid);
             lost["dontAskAgain"] = json!(false);
             app.ui.dialog = Some(crate::dialogs::Dialog::new("idmlLoss", lost));
@@ -120,12 +147,13 @@ pub(super) fn guard_idml_loss(
                         app.session.documents().iter().position(|document| Some(document.uid) == uid).ok_or("The document to save is closed")?;
                     app.run("file.activate", json!({"index": index}))?;
                 }
-                then(app, answer)
+                let consent = IdmlConsent { snapshot: matches!(answer, LossyAnswer::SaveAnyway).then_some(active).flatten() };
+                then(app, answer, consent)
             }));
             return Ok(Value::Null);
         }
     }
-    then(app, LossyAnswer::SaveAnyway)
+    then(app, LossyAnswer::SaveAnyway, IdmlConsent { snapshot: None })
 }
 
 /// Whether a save to `path` writes IDML.
@@ -158,9 +186,14 @@ fn save_as_dialog(app: &mut DesignApp, ext: &str, after: After) -> Result<Value,
 
 /// Save As to `path`, asking first when that is an IDML save that would lose content.
 fn save_as_checked(app: &mut DesignApp, path: String, after: After) -> Result<Value, String> {
-    guard_idml_loss(app, is_idml_path(&path), move |app, answer| match answer {
+    guard_idml_loss(app, is_idml_path(&path), move |app, answer, consent| match answer {
         LossyAnswer::SaveAnyway => save_when_checked(app, move |app| {
-            run_native_save(app, "file.saveAs", json!({"path": path, "allowLoss": true}))?;
+            let idml = is_idml_path(&path);
+            let allow_loss = idml && consent.allows(app);
+            if idml && !allow_loss && has_idml_losses(app)? {
+                return save_as_checked(app, path, after);
+            }
+            run_native_save(app, "file.saveAs", json!({"path": path, "allowLoss": allow_loss}))?;
             after(app)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
@@ -172,9 +205,14 @@ fn save_as_checked(app: &mut DesignApp, path: String, after: After) -> Result<Va
 /// would lose content.
 fn save_to_own_file(app: &mut DesignApp, after: After) -> Result<Value, String> {
     let idml = app.session.active().and_then(|d| d.path.as_deref()).is_some_and(is_idml_path);
-    guard_idml_loss(app, idml, move |app, answer| match answer {
+    guard_idml_loss(app, idml, move |app, answer, consent| match answer {
         LossyAnswer::SaveAnyway => save_when_checked(app, move |app| {
-            run_native_save(app, "file.save", json!({"allowLoss": true}))?;
+            let idml = app.session.active().and_then(|d| d.path.as_deref()).is_some_and(is_idml_path);
+            let allow_loss = idml && consent.allows(app);
+            if idml && !allow_loss && has_idml_losses(app)? {
+                return save_to_own_file(app, after);
+            }
+            run_native_save(app, "file.save", json!({"allowLoss": allow_loss}))?;
             after(app)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
@@ -184,10 +222,15 @@ fn save_to_own_file(app: &mut DesignApp, after: After) -> Result<Value, String> 
 
 /// Save a Copy to `path`, asking first when that is an IDML save that would lose content.
 fn save_copy_checked(app: &mut DesignApp, path: String) -> Result<Value, String> {
-    guard_idml_loss(app, is_idml_path(&path), move |app, answer| match answer {
-        LossyAnswer::SaveAnyway => {
-            save_when_checked(app, move |app| run_native_save(app, "file.saveACopy", json!({"path": path, "allowLoss": true})))
-        }
+    guard_idml_loss(app, is_idml_path(&path), move |app, answer, consent| match answer {
+        LossyAnswer::SaveAnyway => save_when_checked(app, move |app| {
+            let idml = is_idml_path(&path);
+            let allow_loss = idml && consent.allows(app);
+            if idml && !allow_loss && has_idml_losses(app)? {
+                return save_copy_checked(app, path);
+            }
+            run_native_save(app, "file.saveACopy", json!({"path": path, "allowLoss": allow_loss}))
+        }),
         LossyAnswer::SaveAsDesigncraft => {
             let ext = designcraft_engine::SaveFormat::Designcraft.extension();
             let name = app.session.active().map(|d| format!("{} copy.{ext}", d.doc.title)).unwrap_or_default();
@@ -748,6 +791,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             };
             let mut d = crate::dialogs::Dialog::new("insertXref", json!({}));
             d.document = Some((st.uid, st.identity_epoch));
+            d.contents = Some(st.doc.clone());
             app.ui.dialog = Some(d);
             Ok(Value::Null)
         }

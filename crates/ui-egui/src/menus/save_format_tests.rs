@@ -290,3 +290,86 @@ fn an_idml_save_that_would_lose_xref_style_layers_asks_first() {
     assert_eq!((d.id.as_str(), &d.fields["xrefStyleLayers"]), ("idmlLoss", &json!(1)));
     assert!(!path.exists());
 }
+
+/// A deferred IDML save that passed preflight with zero losses must not pass `allowLoss: true` when
+/// an edit introduces lossy cross-reference styling before the write runs (either on Esc or when
+/// link checks finish).
+#[test]
+fn deferred_zero_loss_idml_save_rechecks_losses_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("art.png");
+    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    let native = dir.path().join("Refs.designcraft");
+    let mut first = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    first.run("file.new", json!({"title": "Refs"})).unwrap();
+    first.run("file.place", json!({"path": image.to_string_lossy()})).unwrap();
+    first.run("file.saveAs", json!({"path": native.to_string_lossy()})).unwrap();
+
+    let add_layered_xref = |app: &mut DesignApp| {
+        app.run("style.character.create", json!({"name": "Bold", "chars": {"size": 14}})).unwrap();
+        app.run("style.character.create", json!({"name": "Italic", "chars": {"skew": 12}})).unwrap();
+        app.run("xref.defineFormat", json!({"name": "Layered", "definition": "<cs name=\"Bold\"><cs name=\"Italic\"><pageNum /></cs></cs>"}))
+            .unwrap();
+    };
+
+    // 1. Esc while link checks run triggers the waiting save immediately.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.open", json!({"path": native.to_string_lossy()})).unwrap();
+    assert!(app.session.active().unwrap().links.checking());
+    let idml = dir.path().join("Refs.idml");
+    assert_eq!(app.run("app.saveDialog", json!({"path": idml.to_string_lossy()})).unwrap()["waiting"], true);
+    assert!(app.ui.dialog.is_none());
+    add_layered_xref(&mut app);
+    app.run_waiting_save(true);
+    let d = app.ui.dialog.as_ref().expect("re-prompted with idmlLoss");
+    assert_eq!((d.id.as_str(), &d.fields["xrefStyleLayers"]), ("idmlLoss", &json!(1)));
+    assert!(!idml.exists());
+    assert!(app.session.active().unwrap().is_dirty());
+    crate::dialogs::confirm(&mut app).unwrap();
+    app.run_waiting_save(true);
+    assert!(idml.exists());
+    assert!(!app.session.active().unwrap().is_dirty());
+
+    // 2. Link-check completion path also re-prompts before writing.
+    let mut app2 = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app2.run("file.open", json!({"path": native.to_string_lossy()})).unwrap();
+    assert!(app2.session.active().unwrap().links.checking());
+    let idml2 = dir.path().join("Refs2.idml");
+    assert_eq!(app2.run("app.saveDialog", json!({"path": idml2.to_string_lossy()})).unwrap()["waiting"], true);
+    add_layered_xref(&mut app2);
+    let ctx = crate::test_window::context();
+    for _ in 0..1000 {
+        if app2.waiting_save.is_none() {
+            break;
+        }
+        app2.poll_link_checks(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(app2.waiting_save.is_none());
+    let d2 = app2.ui.dialog.as_ref().expect("re-prompted when link checks finished");
+    assert_eq!((d2.id.as_str(), &d2.fields["xrefStyleLayers"]), ("idmlLoss", &json!(1)));
+    assert!(!idml2.exists());
+    assert!(app2.session.active().unwrap().is_dirty());
+}
+
+/// Editing the document after `idmlLoss` opened invalidates the explicit consent snapshot so a
+/// newly introduced lossy cross-reference format must be acknowledged before writing.
+#[test]
+fn explicit_idml_loss_consent_is_revalidated_after_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    document_with_a_note(&mut app, "NotesAndRefs");
+    let path = dir.path().join("NotesAndRefs.idml");
+    app.run("app.saveDialog", json!({"path": path.to_string_lossy()})).unwrap();
+    let d = app.ui.dialog.as_ref().expect("asked for editorial note");
+    assert_eq!((d.id.as_str(), &d.fields["editorialNotes"], &d.fields["xrefStyleLayers"]), ("idmlLoss", &json!(1), &json!(0)));
+    app.run("style.character.create", json!({"name": "Bold", "chars": {"size": 14}})).unwrap();
+    app.run("style.character.create", json!({"name": "Italic", "chars": {"skew": 12}})).unwrap();
+    app.run("xref.defineFormat", json!({"name": "Layered", "definition": "<cs name=\"Bold\"><cs name=\"Italic\"><pageNum /></cs></cs>"})).unwrap();
+    crate::dialogs::confirm(&mut app).unwrap();
+    assert!(!path.exists(), "stale consent must not write newly added lossy format");
+    let d2 = app.ui.dialog.as_ref().expect("re-prompted with updated loss counts");
+    assert_eq!((d2.id.as_str(), &d2.fields["editorialNotes"], &d2.fields["xrefStyleLayers"]), ("idmlLoss", &json!(1), &json!(1)));
+    crate::dialogs::confirm(&mut app).unwrap();
+    assert!(path.exists(), "fresh consent writes IDML");
+}

@@ -233,7 +233,7 @@ fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> (El, bool) {
         Style(String),
     }
     let me = xref_format_self(i);
-    let has_format_style = designcraft_doc::xref::normalize_char_style(f.char_style.as_deref()).is_some();
+    let format_style = designcraft_doc::xref::normalize_char_style(f.char_style.as_deref());
     let style_id = |cs: Option<&str>| match designcraft_doc::xref::normalize_char_style(cs) {
         Some(name) => names::style_self("CharacterStyle", CHAR_BUILTINS, &name),
         None => "n".to_string(),
@@ -243,20 +243,52 @@ fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> (El, bool) {
         CsFrame::Reset => names::style_self("CharacterStyle", CHAR_BUILTINS, designcraft_doc::NO_CHAR_STYLE),
         CsFrame::Style(name) => names::style_self("CharacterStyle", CHAR_BUILTINS, name),
     };
-    let has_lossy_cs = |stack: &[CsFrame]| {
-        let last_non_style = stack.iter().rposition(|f| !matches!(f, CsFrame::Style(_))).unwrap_or(0);
-        let active = &stack[last_non_style + 1..];
-        active.len() > 1 || (has_format_style && !active.is_empty() && matches!(stack[last_non_style], CsFrame::Reset))
-    };
+    // Compare normalized effective style layers (matching doc::xref::active_styles) against what a
+    // single IDML BuildingBlock preserves on export and re-import.
+    fn has_lossy_cs(stack: &[CsFrame], cs: &CsFrame, format_style: Option<&str>) -> bool {
+        fn push_dedup<'a>(out: &mut Vec<&'a str>, style: &'a str) {
+            if out.last() != Some(&style) {
+                out.push(style);
+            }
+        }
+        let mut source = Vec::new();
+        for frame in stack {
+            match frame {
+                CsFrame::Inherit => {
+                    if let Some(s) = format_style {
+                        push_dedup(&mut source, s);
+                    }
+                }
+                CsFrame::Reset => source.clear(),
+                CsFrame::Style(s) => push_dedup(&mut source, s.as_str()),
+            }
+        }
+        let mut exported = Vec::new();
+        match cs {
+            CsFrame::Inherit => {
+                if let Some(s) = format_style {
+                    exported.push(s);
+                }
+            }
+            CsFrame::Reset => {}
+            CsFrame::Style(s) => {
+                if let Some(fmt) = format_style {
+                    exported.push(fmt);
+                }
+                push_dedup(&mut exported, s.as_str());
+            }
+        }
+        source != exported
+    }
     let mut root =
         El::new("CrossReferenceFormat").attr("Self", &me).attr("Name", &f.name).attr("AppliedCharacterStyle", style_id(f.char_style.as_deref()));
     let mut index = 0usize;
     let mut lossy_cs = false;
     let mut push_block = |root: &mut El, kind: &str, text: &str, delimiter: &str, include: bool, stack: &[CsFrame]| {
-        if has_lossy_cs(stack) {
+        let cs = stack.last().unwrap_or(&CsFrame::Inherit);
+        if has_lossy_cs(stack, cs, format_style.as_deref()) {
             lossy_cs = true;
         }
-        let cs = stack.last().unwrap_or(&CsFrame::Inherit);
         root.push(
             El::new("BuildingBlock")
                 .attr("Self", format!("{me}BuildingBlock{index}"))

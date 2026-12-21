@@ -5396,13 +5396,26 @@ fn confirm_xref_formats(app: &mut DesignApp, d: Dialog) -> Result<Value, String>
 
 /// True when a saved `insertXref` destination (`target`) still names the same anchor or paragraph
 /// in `cur_doc` as it did in `open_doc`.
-fn xref_target_still_valid(open_doc: &designcraft_doc::Document, cur_doc: &designcraft_doc::Document, link_to: &str, target: &str) -> bool {
+pub(super) fn xref_target_still_valid(
+    open_doc: &designcraft_doc::Document,
+    cur_doc: &designcraft_doc::Document,
+    link_to: &str,
+    target: &str,
+) -> bool {
     if target.is_empty() {
         return true;
     }
     let anchors = link_to == "anchor";
     match target.split_once(':') {
-        Some(("a", id_str)) if anchors => id_str.parse::<u64>().ok().is_some_and(|id| cur_doc.find_anchor(id).is_some()),
+        Some(("a", id_str)) if anchors => id_str.parse::<u64>().ok().is_some_and(|id| {
+            fn anchor_arc(doc: &designcraft_doc::Document, id: u64) -> Option<&std::sync::Arc<designcraft_doc::TextAnchor>> {
+                doc.stories.values().find_map(|st| st.anchors.iter().find(|a| a.id == id))
+            }
+            matches!(
+                (anchor_arc(open_doc, id), anchor_arc(cur_doc, id)),
+                (Some(open_a), Some(cur_a)) if std::sync::Arc::ptr_eq(open_a, cur_a)
+            )
+        }),
         Some((sid_str, pi_str)) if sid_str != "a" && !anchors => {
             let (Ok(sid), Ok(pi)) = (sid_str.parse::<u64>(), pi_str.parse::<usize>()) else {
                 return false;

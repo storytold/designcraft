@@ -1164,6 +1164,12 @@ fn insert_xref(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
             d.fields.insert("status".into(), json!("New Cross-Reference: the document the dialog opened on is no longer active"));
             d.announce_status = true;
         } else {
+            if let Some(open_doc) = d.contents.as_ref()
+                && !d.s("target").is_empty()
+                && !super::xref_target_still_valid(open_doc, &st.doc, &d.s("linkTo"), &d.s("target"))
+            {
+                d.fields.insert("target".into(), json!(""));
+            }
             let preview = xref_target_preview(&doc, &app.session.cache, d);
             let cur_format = d.s("format");
             let saved = d.fields.clone();
@@ -2009,5 +2015,134 @@ mod tests {
         assert!(!kit::draft(&h2).s("status").is_empty(), "status explains why destination was cleared");
         assert!(crate::dialogs::confirm(h2.state_mut()).is_err(), "OK requires a fresh destination");
         let _ = story;
+    }
+
+    #[test]
+    fn insert_xref_rejects_recreated_anchor_and_keeps_moved_anchor() {
+        let ctl = |app: &mut DesignApp, method: &str, params: Value| {
+            let (req, _reply) = crate::control::ControlRequest::new(method, params);
+            match crate::control::handle(app, &egui::Context::default(), &req) {
+                crate::control::Outcome::Done(v) => v,
+                crate::control::Outcome::Screenshot { .. } => Value::Null,
+            }
+        };
+        let recreate_anchor = |app: &mut DesignApp, story: u64, old_id: u64, name: &str| -> u64 {
+            let sid = designcraft_doc::StoryId(story);
+            let pos = app.session.active().unwrap().doc.story(sid).unwrap().anchor_pos(old_id).unwrap();
+            let mark_len = designcraft_doc::ANCHOR_MARK.len_utf8();
+            app.run("text.select", json!({"story": story, "anchor": pos, "focus": pos + mark_len})).unwrap();
+            app.run("text.delete", json!({})).unwrap();
+            app.run("text.select", json!({"story": story, "anchor": pos, "focus": pos})).unwrap();
+            let created = app.run("anchor.create", json!({"name": name})).unwrap();
+            created["id"].as_u64().unwrap()
+        };
+
+        // 1. Deleted and recreated anchor reusing the exact same ID is cleared on pencil return.
+        let (mut app, story) = kit::two_paragraphs();
+        app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+        let old_id = app.run("anchor.create", json!({"name": "TargetA"})).unwrap()["id"].as_u64().unwrap();
+        app.run("text.select", json!({"story": story, "anchor": app.session.active().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().len(), "focus": app.session.active().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().len()})).unwrap();
+        app.run("app.insertXrefDialog", json!({})).unwrap();
+        ctl(&mut app, "ui.dialog.set", json!({"field": "linkTo", "value": "anchor"}));
+        ctl(&mut app, "ui.dialog.set", json!({"field": "target", "value": format!("a:{old_id}")}));
+        let mut h = kit::harness(app);
+        kit::click(&mut h, &[Role::Button], "Edit Cross-Reference Formats…", 0);
+        kit::steps(&mut h, 3);
+        assert_eq!(kit::draft(&h).id, "xrefFormats");
+        let new_id = recreate_anchor(h.state_mut(), story, old_id, "TargetB");
+        assert_eq!(new_id, old_id, "deleting the sole anchor and creating another reuses its ID");
+        crate::dialogs::cancel(h.state_mut());
+        assert_eq!(kit::draft(&h).id, "insertXref");
+        assert!(kit::draft(&h).s("target").is_empty(), "recreated anchor with reused ID cleared on return");
+        assert!(!kit::draft(&h).s("status").is_empty());
+        assert!(crate::dialogs::confirm(h.state_mut()).is_err());
+
+        // 2. Direct insertXref confirmation without pencil round-trip also rejects a recreated anchor.
+        let (mut app2, story2) = kit::two_paragraphs();
+        app2.run("text.select", json!({"story": story2, "anchor": 0, "focus": 0})).unwrap();
+        let old_id2 = app2.run("anchor.create", json!({"name": "DirectA"})).unwrap()["id"].as_u64().unwrap();
+        let end2 = app2.session.active().unwrap().doc.story(designcraft_doc::StoryId(story2)).unwrap().len();
+        app2.run("text.select", json!({"story": story2, "anchor": end2, "focus": end2})).unwrap();
+        app2.run("app.insertXrefDialog", json!({})).unwrap();
+        ctl(&mut app2, "ui.dialog.set", json!({"field": "linkTo", "value": "anchor"}));
+        ctl(&mut app2, "ui.dialog.set", json!({"field": "target", "value": format!("a:{old_id2}")}));
+        let new_id2 = recreate_anchor(&mut app2, story2, old_id2, "DirectB");
+        assert_eq!(new_id2, old_id2);
+        assert!(crate::dialogs::confirm(&mut app2).is_err(), "direct confirm rejects recreated anchor");
+        assert!(app2.ui.dialog.as_ref().unwrap().s("target").is_empty());
+
+        // 3. Moving an existing anchor by inserting text before it keeps the target valid on return and OK.
+        let (mut app3, story3) = kit::two_paragraphs();
+        app3.run("text.select", json!({"story": story3, "anchor": 0, "focus": 0})).unwrap();
+        let moved_id = app3.run("anchor.create", json!({"name": "Movable"})).unwrap()["id"].as_u64().unwrap();
+        let end3 = app3.session.active().unwrap().doc.story(designcraft_doc::StoryId(story3)).unwrap().len();
+        app3.run("text.select", json!({"story": story3, "anchor": end3, "focus": end3})).unwrap();
+        app3.run("app.insertXrefDialog", json!({})).unwrap();
+        ctl(&mut app3, "ui.dialog.set", json!({"field": "linkTo", "value": "anchor"}));
+        ctl(&mut app3, "ui.dialog.set", json!({"field": "target", "value": format!("a:{moved_id}")}));
+        let mut h3 = kit::harness(app3);
+        kit::click(&mut h3, &[Role::Button], "Edit Cross-Reference Formats…", 0);
+        kit::steps(&mut h3, 3);
+        h3.state_mut().run("text.select", json!({"story": story3, "anchor": 0, "focus": 0})).unwrap();
+        h3.state_mut().run("text.insert", json!({"text": "Prefix "})).unwrap();
+        crate::dialogs::cancel(h3.state_mut());
+        assert_eq!(kit::draft(&h3).s("target"), format!("a:{moved_id}"), "moved anchor stays valid on return");
+        // Move the anchor again before pressing OK.
+        h3.state_mut().run("text.select", json!({"story": story3, "anchor": 0, "focus": 0})).unwrap();
+        h3.state_mut().run("text.insert", json!({"text": "More "})).unwrap();
+        let end_after = h3.state().session.active().unwrap().doc.story(designcraft_doc::StoryId(story3)).unwrap().len();
+        h3.state_mut().run("text.select", json!({"story": story3, "anchor": end_after, "focus": end_after})).unwrap();
+        assert!(crate::dialogs::confirm(h3.state_mut()).is_ok(), "moved anchor inserts cleanly");
+        assert_eq!(h3.state().session.active().unwrap().doc.story(designcraft_doc::StoryId(story3)).unwrap().xrefs[0].target, moved_id);
+    }
+
+    #[test]
+    fn insert_xref_control_set_refreshes_snapshot_and_validates_document() {
+        let ctl = |app: &mut DesignApp, method: &str, params: Value| {
+            let (req, _reply) = crate::control::ControlRequest::new(method, params);
+            match crate::control::handle(app, &egui::Context::default(), &req) {
+                crate::control::Outcome::Done(v) => v,
+                crate::control::Outcome::Screenshot { .. } => Value::Null,
+            }
+        };
+
+        // 1. Return from xrefFormats with an empty target, insert a paragraph, then select that
+        // current paragraph via ui.dialog.set: confirm succeeds on the first try.
+        let (mut app, story) = kit::two_paragraphs();
+        app.run("app.insertXrefDialog", json!({})).unwrap();
+        let mut h = kit::harness(app);
+        kit::click(&mut h, &[Role::Button], "Edit Cross-Reference Formats…", 0);
+        kit::steps(&mut h, 3);
+        crate::dialogs::cancel(h.state_mut());
+        assert_eq!(kit::draft(&h).id, "insertXref");
+        assert!(kit::draft(&h).s("target").is_empty());
+        h.state_mut().run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+        h.state_mut().run("text.insert", json!({"text": "Inserted\n"})).unwrap();
+        let app_back = h.state_mut();
+        let r = ctl(app_back, "ui.dialog.set", json!({"field": "target", "value": format!("{story}:2")}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(crate::dialogs::confirm(app_back).is_ok(), "fresh ui.dialog.set target confirms on first try");
+
+        // 2. Stale-destination rejection is preserved for a target selected before an intervening edit.
+        let (mut app2, story2) = kit::two_paragraphs();
+        app2.run("app.insertXrefDialog", json!({})).unwrap();
+        ctl(&mut app2, "ui.dialog.set", json!({"field": "target", "value": format!("{story2}:1")}));
+        app2.run("text.select", json!({"story": story2, "anchor": 0, "focus": 0})).unwrap();
+        app2.run("text.insert", json!({"text": "Shifted\n"})).unwrap();
+        assert!(crate::dialogs::confirm(&mut app2).is_err(), "target selected before edit is rejected");
+        assert!(app2.ui.dialog.as_ref().unwrap().s("target").is_empty());
+
+        // 3. ui.dialog.set refuses to select a target when another document is active.
+        let (mut app3, story3) = kit::two_paragraphs();
+        ctl(&mut app3, "ui.dialog.open", json!({"id": "insertXref"}));
+        let doc_a_target = format!("{story3}:1");
+        ctl(&mut app3, "ui.dialog.set", json!({"field": "target", "value": doc_a_target}));
+        let snap_before = app3.ui.dialog.as_ref().unwrap().contents.clone().unwrap();
+        app3.run("file.new", json!({"pages": 1})).unwrap();
+        let err = ctl(&mut app3, "ui.dialog.set", json!({"field": "target", "value": "1:0"}));
+        assert_eq!(err["ok"], false, "wrong-document ui.dialog.set rejected: {err}");
+        let d = app3.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.s("target"), doc_a_target, "target not overwritten on wrong document");
+        assert!(std::sync::Arc::ptr_eq(d.contents.as_ref().unwrap(), &snap_before), "snapshot not overwritten on wrong document");
     }
 }
