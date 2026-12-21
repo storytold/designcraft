@@ -223,7 +223,7 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             pick = Some(json!({"plate": "all"}));
         }
         for (id, ink) in sheet.plates.inks.iter() {
-            let selected = sep.plate.as_deref().and_then(|n| sheet.ink(n)) == Some(id);
+            let selected = sep.plate.as_deref().and_then(|n| sheet.named(n)) == Some(id);
             let on = shown.get(id.index()).copied().unwrap_or(true);
             let value = pct(coverage.as_ref().and_then(|c| c.inks.get(id.index()).copied()));
             let (toggled, clicked) = row(ui, Some(on), selected, Some(ink_color(ink)), Some(id.index()), ink.name(), value);
