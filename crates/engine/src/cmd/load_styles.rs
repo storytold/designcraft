@@ -243,7 +243,9 @@ fn table_refs(s: &TableStyle) -> Vec<(StyleKind, String)> {
 }
 
 fn char_swatches(c: &CharAttrs) -> impl Iterator<Item = &String> {
-    [&c.fill, &c.stroke, &c.underline_color, &c.strikethrough_color].into_iter().flatten()
+    [&c.fill, &c.stroke, &c.underline_color, &c.strikethrough_color, &c.kenten_fill, &c.kenten_stroke, &c.ruby_fill, &c.ruby_stroke]
+        .into_iter()
+        .flatten()
 }
 
 fn para_swatches(p: &ParaAttrs) -> impl Iterator<Item = &String> {

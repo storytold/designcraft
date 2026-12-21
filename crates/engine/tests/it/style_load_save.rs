@@ -2,7 +2,7 @@
 //! loading back.
 
 use designcraft_color::{Color, Swatch};
-use designcraft_doc::{CellStrokeAttrs, ItemId, ParaFormat, Rule, SpreadRef, Stroke, StrokeType, StyleKind, Styles};
+use designcraft_doc::{CellStroke, CellStrokeAttrs, ItemId, ParaFormat, Rule, SpreadRef, Stroke, StrokeType, StyleKind, Styles};
 use designcraft_engine::Session;
 use designcraft_engine::cmd::{base64_encode, to_bytes};
 use designcraft_geom::Rect;
@@ -104,7 +104,7 @@ fn saved_styles_load_back() {
 #[test]
 fn saved_styles_bring_the_stroke_styles_they_draw_with() {
     let mut src = new_doc();
-    for name in ["Rails", "Wire", "Rule", "Box", "Edge", "Frame", "Mine"] {
+    for name in ["Rails", "Wire", "Rule", "Below", "Box", "Edge", "Cell", "Frame", "Border", "Band", "Mine"] {
         src.execute("strokeStyle.new", &json!({"name": name, "type": "stripes", "bands": [[0, 0.3], [0.7, 0.3]]})).unwrap();
     }
     for (kind, name) in [("object", "Card"), ("object", "Tag"), ("paragraph", "Ruled"), ("cell", "Boxed"), ("table", "Framed")] {
@@ -112,7 +112,9 @@ fn saved_styles_bring_the_stroke_styles_they_draw_with() {
     }
     let named = |n: &str| StrokeType::Style { name: n.into() };
     src.edit(|d, _| {
-        d.swatches.push(Swatch::color("Gap", Color::cmyk(0.0, 0.5, 0.0, 0.0)));
+        for name in ["Gap", "RuleGap", "Ruby"] {
+            d.swatches.push(Swatch::color(name, Color::cmyk(0.0, 0.5, 0.0, 0.0)));
+        }
         let st = d.styles_mut();
         let card = st.object.iter_mut().find(|o| o.name == "Card").unwrap();
         card.stroke = Some(Stroke { swatch: "[Black]".into(), weight: 2.0, kind: named("Rails"), ..Stroke::default() });
@@ -122,9 +124,14 @@ fn saved_styles_bring_the_stroke_styles_they_draw_with() {
         ruled.para.rule_above = Some(Rule { on: true, kind: named("Rule"), ..Rule::default() });
         ruled.para.border_type = Some(named("Box"));
         ruled.para.border_gap_color = Some("Gap".into());
+        ruled.para.rule_below = Some(Rule { on: true, kind: named("Below"), gap_color: "RuleGap".into(), ..Rule::default() });
+        ruled.chars.ruby_fill = Some("Ruby".into());
         let boxed = st.cell.iter_mut().find(|c| c.name == "Boxed").unwrap();
         boxed.strokes[0] = CellStrokeAttrs { weight: Some(1.0), kind: Some(named("Edge")), ..CellStrokeAttrs::default() };
         let framed = st.table.iter_mut().find(|t| t.name == "Framed").unwrap();
+        boxed.stroke = Some(CellStroke { kind: named("Cell"), ..CellStroke::default() });
+        framed.border = Some(CellStroke { kind: named("Border"), ..CellStroke::default() });
+        framed.row_strokes.first_stroke.kind = Some(named("Band"));
         framed.borders[0] = CellStrokeAttrs { weight: Some(1.0), kind: Some(named("Frame")), ..CellStrokeAttrs::default() };
         Ok(())
     })
@@ -138,10 +145,12 @@ fn saved_styles_bring_the_stroke_styles_they_draw_with() {
     let r = s.execute("style.load", &json!({"base64": file, "object": ["Card", "Tag"], "cell": ["Boxed"], "table": ["Framed"]})).unwrap();
     let d = &s.doc().unwrap().doc;
     let has = |n: &str| d.stroke_styles.iter().any(|x| x.name == n);
-    for n in ["Wire", "Rule", "Box", "Edge", "Frame"] {
+    for n in ["Wire", "Rule", "Below", "Box", "Edge", "Cell", "Frame", "Border", "Band"] {
         assert!(has(n), "the stroke style {n} came with the style drawn with it: {r}");
     }
-    assert!(d.swatch("Gap").is_some(), "the paragraph border's gap colour came: {r}");
+    for n in ["Gap", "RuleGap", "Ruby"] {
+        assert!(d.swatch(n).is_some(), "the swatch {n} came with the paragraph style using it: {r}");
+    }
     assert!(!has("Mine"), "a stroke style no loaded style uses stays out");
     assert_eq!(d.stroke_styles.iter().find(|x| x.name == "Rails"), mine.first(), "the document's own Rails is kept");
 }
