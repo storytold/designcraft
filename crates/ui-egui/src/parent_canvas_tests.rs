@@ -109,6 +109,8 @@ fn small_edits_in_the_same_canvas_mode_still_repaint_partially() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn proof_colors_reach_full_renders_patches_and_worker_renders() {
+    // The expected colours and the renders must use the same colour settings.
+    let _settings = crate::dialogs::COLOR_SETTINGS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut app = app_with_document_object();
     let ctx = crate::test_window::context();
     let point = Point::new(32.0, 32.0);
