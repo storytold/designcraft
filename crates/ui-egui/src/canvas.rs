@@ -379,7 +379,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     render_texture(app, ui.ctx(), rect, &xf, &layout, preview);
     paint_render(app, &painter, &xf, &doc, &layout, screen, preview);
     let overlays = if presenting { Vec::new() } else { app.session.overlays(app.view_info()) };
-    anchored_preview::paint(app, &painter, &xf, &doc, &layout, &overlays, bg, preview);
+    anchored_preview::paint(app, &painter, &xf, &doc, &layout, &overlays, bg);
     crate::separations::paint(app, ui.ctx(), &painter, &xf, &layout, screen);
     let hair = 1.0 / ui.ctx().pixels_per_point();
     for slot in &in_sight {

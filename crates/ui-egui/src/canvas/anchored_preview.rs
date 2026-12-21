@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::render::{screen_options, screen_post};
-use super::{Affine, CanvasLayout, Color32, DesignApp, Document, Overlay, Rect, Xf};
+use super::{Affine, CanvasLayout, Color32, DesignApp, Document, Overlay, Rect, ScreenMode, Xf};
 
 #[derive(Clone, PartialEq)]
 struct Key {
@@ -24,8 +24,8 @@ pub(super) fn paint(
     layout: &CanvasLayout,
     overlays: &[Overlay],
     background: Color32,
-    preview: bool,
 ) {
+    let preview = app.ui.screen_mode != ScreenMode::Normal;
     let Some((overlay, anchor, area, item)) = overlays.iter().find_map(|overlay| match overlay {
         Overlay::AnchoredResize { anchor, from, to, content, area } if !preview => {
             Some((overlay, anchor, area, app.session.anchored_resize_preview(*anchor, *from, *to, *content)?))
