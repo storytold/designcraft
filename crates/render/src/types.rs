@@ -5,6 +5,13 @@ pub fn effect_outset(it: &Item) -> f64 {
     fx::outset(it)
 }
 
+/// [`effect_outset`] for an object drawn through `xf` (its own transform included), in the space
+/// `xf` maps to, as the renderer draws it: the shadow's distance and the blur stay lengths there,
+/// and the spread grows with the largest stretch of `xf`.
+pub fn effect_outset_through(it: &Item, xf: Affine) -> f64 {
+    fx::outset_scaled(it, fx::max_scale(xf).unwrap_or(1.0))
+}
+
 /// Largest side of a raster the renderer draws. vello_cpu keeps sizes in `u16` and rounds them
 /// up to its tiles (4 px) and depth buckets (128 px), so a side near `u16::MAX` overflows inside
 /// it: stay a few buckets below.

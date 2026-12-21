@@ -468,6 +468,9 @@ impl Renderer {
         // proxies they follow what that level paints: the band of the stroke, the glyphs. The
         // Fill level's edge is the path, as the object level's is, so its choke applies.
         let painted = (self.proxy_paints_coverage() || matches!(it.content, Content::Graphic(_))).then_some((it, page));
+        // What is painted includes the glyphs' overhang past the frame, as for the below-effects.
+        // Effects clipped to the path stay inside the path's box.
+        let reach = if painted.is_some() { reach.inflate(margin, margin) } else { reach };
         // Inner shadow, clipped to the shape.
         if e.inner_shadow.on
             && let Some(c) = doc.resolve_color(&e.inner_shadow.color, 1.0)

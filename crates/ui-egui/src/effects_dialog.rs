@@ -239,7 +239,7 @@ pub fn open_at(app: &mut DesignApp, page: Option<&str>, level: Level) -> Result<
     // A page the caller asked for turns its effect on for every object; the page shown by
     // default is one the first object already has on, which the others keep as they are.
     if asked {
-        mark_forced(&mut d, page, true);
+        mark_switched(&mut d, page);
     }
     crate::dialogs::replace_dialog(app, d);
     Ok(())
@@ -248,24 +248,37 @@ pub fn open_at(app: &mut DesignApp, page: Option<&str>, level: Level) -> Result<
 /// Every level as the dialog opened on it, to tell which ones the draft changed.
 const OPENED: &str = "_opened";
 
-/// The `level/effect` pairs the user turned on by choosing or ticking the effect. The dialog opens
-/// on the first object's values, so turning on an effect that object already has on leaves the
-/// draft equal to what it opened with; these pairs still send the effect as on, for the other
-/// objects of the selection.
-const FORCED: &str = "_forced";
+/// The settings the user edited, each as its level and its path in that level's draft:
+/// `["fill", "fx", "dropShadow", "size"]`, `["object", "opacity"]`, `["text", "blend"]`. The
+/// dialog opens on the first object's values, so an edit that ends on the value that object has
+/// leaves the draft equal to what it opened with; [`params`] still sends each edited setting, for
+/// the other objects of the selection.
+const EDITED: &str = "_edited";
 
-/// Records (`on`) or forgets the user's explicit switch of `page` on the shown level.
-fn mark_forced(d: &mut Dialog, page: &str, on: bool) {
-    if page == "transparency" {
+/// Records that the user edited `path` (`["fx", "dropShadow", "size"]`, `["opacity"]`) on the
+/// shown level. Only a draft with opened values keeps the record; one without them (Object Style
+/// Options' shape) is sent whole.
+fn mark_edited(d: &mut Dialog, path: &[&str]) {
+    if path.is_empty() || !d.fields.contains_key(OPENED) {
         return;
     }
-    let key = format!("{}/{page}", d.fields.get("level").and_then(Value::as_str).unwrap_or("object"));
-    let mut forced: Vec<Value> = d.fields.get(FORCED).and_then(Value::as_array).cloned().unwrap_or_default();
-    forced.retain(|k| k.as_str() != Some(key.as_str()));
-    if on {
-        forced.push(json!(key));
+    let level = d.fields.get("level").and_then(Value::as_str).unwrap_or("object").to_owned();
+    let key: Value = std::iter::once(level.as_str()).chain(path.iter().copied()).map(Value::from).collect();
+    if let Some(all) = d.fields.entry(EDITED).or_insert_with(|| json!([])).as_array_mut()
+        && !all.contains(&key)
+    {
+        all.push(key);
     }
-    d.fields.insert(FORCED.into(), Value::Array(forced));
+}
+
+/// Records the user's switch of `page`'s effect on or off on the shown level (by its box, by
+/// choosing it, or by opening the dialog on it): an edit of its `on`, or of Basic Feather's width.
+fn mark_switched(d: &mut Dialog, page: &str) {
+    match page {
+        "transparency" => {}
+        "feather" => mark_edited(d, &["fx", "feather"]),
+        _ => mark_edited(d, &["fx", page, "on"]),
+    }
 }
 
 /// The draft of every level, the shown one as its pages have it (`fx`, `opacity`, `blend`). A
@@ -355,12 +368,19 @@ pub(crate) fn switch(fx: &mut Value, page: &str, on: bool) {
 }
 
 /// The `object.effects` params the dialog stands for: the levels whose draft differs from how the
-/// dialog opened on them, each with only the effect settings, opacity and blend mode that differ.
-/// The dialog opens on the first object's values, so a setting the user left alone stays as each
-/// object has it. A level the dialog has no opened values for gets all three.
+/// dialog opened on them or that the user edited, each with only the effect settings, opacity and
+/// blend mode that differ or were edited. The dialog opens on the first object's values, so a
+/// setting the user left alone stays as each object has it, and one the user edited is set on
+/// every object, also where it ended on the first object's value. A level the dialog has no opened
+/// values for gets all three.
 pub fn params(d: &Dialog) -> Value {
     let opened = d.fields.get(OPENED).and_then(Value::as_object);
-    let forced = d.fields.get(FORCED).and_then(Value::as_array).cloned().unwrap_or_default();
+    let edited: Vec<Vec<&str>> = d
+        .fields
+        .get(EDITED)
+        .and_then(Value::as_array)
+        .map(|all| all.iter().filter_map(Value::as_array).map(|path| path.iter().filter_map(Value::as_str).collect()).collect())
+        .unwrap_or_default();
     let levels: serde_json::Map<String, Value> = draft_levels(d)
         .into_iter()
         .filter_map(|(k, v)| {
@@ -375,14 +395,30 @@ pub fn params(d: &Dialog) -> Value {
                     p.insert(to.into(), x.clone());
                 }
             }
-            // An effect the user turned on is sent as on even when the first object already had it.
-            for page in forced.iter().filter_map(|f| f.as_str()?.strip_prefix(k.as_str())?.strip_prefix('/')).filter(|page| is_on(&v["fx"], page)) {
-                let effects = p.entry("effects").or_insert_with(|| json!({}));
-                if page == "feather" {
-                    effects["feather"] = v["fx"]["feather"].clone();
-                } else {
-                    effects[page]["on"] = json!(true);
+            // A setting the user edited is sent as the draft has it, even when that is the first object's value.
+            for path in &edited {
+                let Some((level, path)) = path.split_first() else { continue };
+                let Some((field, inner)) = path.split_first() else { continue };
+                let to = match *field {
+                    "fx" => "effects",
+                    "opacity" | "blend" => *field,
+                    _ => continue,
+                };
+                if *level != k {
+                    continue;
                 }
+                let now = inner.iter().fold(&v[*field], |at, key| &at[*key]);
+                if now.is_null() {
+                    continue;
+                }
+                let mut at = p.entry(to).or_insert(Value::Null);
+                for key in inner {
+                    if !at.is_object() {
+                        *at = json!({});
+                    }
+                    at = &mut at[*key];
+                }
+                *at = now.clone();
             }
             (!p.is_empty()).then_some((k, Value::Object(p)))
         })
@@ -552,6 +588,8 @@ fn num(d: &Dialog, path: &[&str]) -> f64 {
     v.as_f64().unwrap_or(0.0)
 }
 
+/// The user's edit of `fx` at `path` (`["dropShadow", "size"]`): writes `value` there and records
+/// the edit for [`params`]. Only the user's edits come through here.
 fn set(d: &mut Dialog, path: &[&str], value: Value) {
     let Some((last, parents)) = path.split_last() else { return };
     let Some(mut v) = d.fields.get_mut("fx") else { return };
@@ -562,6 +600,8 @@ fn set(d: &mut Dialog, path: &[&str], value: Value) {
         v = &mut v[*k];
     }
     v[*last] = value;
+    let edited: Vec<&str> = std::iter::once("fx").chain(path.iter().copied()).collect();
+    mark_edited(d, &edited);
 }
 
 /// `deg` turned into the dial's range, −180 (exclusive) to 180°.
@@ -599,7 +639,8 @@ pub(crate) const FORM: crate::dialogs::framework::Form = crate::dialogs::framewo
 /// which shows the same effect pages. Every control edits the dialog's draft only; OK and Cancel stay the host's.
 pub(crate) mod form {
     use super::{
-        FEATHER_NOTE, FEATHER_PAGES, GLOBAL_LIGHT, PAGES, is_on, level_label, mark_forced, num, preview, set, show_level, summary, switch, turn_on,
+        FEATHER_NOTE, FEATHER_PAGES, GLOBAL_LIGHT, PAGES, is_on, level_label, mark_edited, mark_switched, num, preview, set, show_level, summary,
+        switch, turn_on,
     };
     use crate::DesignApp;
     use crate::dialogs::Dialog;
@@ -956,12 +997,14 @@ pub(crate) mod form {
                                 designcraft_color::BlendMode::ALL.iter().map(|m| Entry::new(m.label().to_owned(), tr(m.label()))).collect();
                             if let Some(m) = choose(ui, "fx_blend", &tr("Mode:"), cur, &entries) {
                                 d.fields.insert("blend".into(), json!(m));
+                                mark_edited(d, &["blend"]);
                             }
                         });
                         field(ui, &tr("Opacity:"), |ui| {
                             let o = d.fields.get("opacity").and_then(Value::as_f64).unwrap_or(1.0);
                             if let Some(v) = number(ui, "fx_opacity", &tr("Opacity:"), (o * 100.0).round(), UnitKind::Percent, 0.0..=100.0, 0) {
                                 d.fields.insert("opacity".into(), json!(v / 100.0));
+                                mark_edited(d, &["opacity"]);
                             }
                         });
                     });
@@ -1152,8 +1195,8 @@ pub(crate) mod form {
                             switch(f, key, *on);
                         }
                     }
-                    for (key, on) in &picked.switched {
-                        mark_forced(d, key, *on);
+                    for (key, _) in &picked.switched {
+                        mark_switched(d, key);
                     }
                     if let Some(page) = picked.page.filter(|page| *page != shown) {
                         d.fields.insert("page".into(), json!(page));
@@ -1162,7 +1205,7 @@ pub(crate) mod form {
                             && let Some(f) = d.fields.get_mut("fx")
                         {
                             turn_on(f, &page);
-                            mark_forced(d, &page, true);
+                            mark_switched(d, &page);
                         }
                     }
                     Text::new(summary(&lang, d)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -1214,10 +1257,8 @@ mod tests {
         let mut d = Dialog::new(ID, json!({"ids": [1, 2], "level": "fill", "levels": {}, "opacity": 1.0, "blend": "Normal", "fx": fill["fx"]}));
         d.fields.insert(OPENED.into(), json!({ "fill": fill }));
         assert!(!changes(&params(&d)), "an untouched draft changes nothing");
-        mark_forced(&mut d, "dropShadow", true);
+        mark_switched(&mut d, "dropShadow");
         assert_eq!(params(&d)["levels"]["fill"]["effects"], json!({"dropShadow": {"on": true}}));
-        mark_forced(&mut d, "dropShadow", false);
-        assert!(!changes(&params(&d)), "switching it off again forgets the choice");
     }
 
     /// Opened with no page, the dialog shows the first object's first effect; leaving it untouched
@@ -1267,6 +1308,39 @@ mod tests {
         assert_eq!(sent["blend"], "Multiply", "{sent}");
         assert_eq!(sent["effects"], json!({"dropShadow": {"on": true}}), "{sent}");
         assert!(sent.get("opacity").is_none(), "{sent}");
+    }
+
+    /// Across a selection at 100 % and 50 %, Opacity edited away and back to the first object's 100 %
+    /// is still sent, so the second object gets it too; so is an effect turned on and off again that
+    /// the first object has off.
+    #[test]
+    fn a_setting_edited_back_to_the_first_objects_value_is_still_sent() {
+        let (mut app, a) = app_with_frame();
+        let b = app.run("frame.create", json!({"rect": [400, 100, 500, 200]})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.opacity", json!({"ids": [b], "level": "fill", "opacity": 0.5})).unwrap();
+        app.run("selection.set", json!({"ids": [a, b]})).unwrap();
+        open_at(&mut app, Some("transparency"), Level::Fill).unwrap();
+        let d = app.ui.dialog.as_mut().unwrap();
+        assert_eq!(d.fields["level"], json!("fill"));
+        assert_eq!(d.fields["opacity"].as_f64(), Some(1.0), "the dialog shows the first object's opacity");
+        assert!(!changes(&params(d)), "an untouched draft changes nothing");
+        for o in [0.5, 1.0] {
+            d.fields.insert("opacity".into(), json!(o));
+            mark_edited(d, &["opacity"]);
+        }
+        for on in [true, false] {
+            set(d, &["dropShadow", "on"], json!(on));
+        }
+        let sent = &params(d)["levels"]["fill"];
+        assert_eq!(sent["opacity"].as_f64(), Some(1.0), "{sent}");
+        assert_eq!(sent["effects"], json!({"dropShadow": {"on": false}}), "{sent}");
+        assert!(sent.get("blend").is_none(), "{sent}");
+        let d = d.clone();
+        confirm(&mut app, &d).unwrap();
+        let opacity = |app: &DesignApp, id: u64| {
+            app.session.active().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().transparency(Level::Fill).unwrap().opacity
+        };
+        assert!(opacity(&app, b) > 0.99, "OK sets the second object's fill level to 100 %");
     }
 
     #[test]
