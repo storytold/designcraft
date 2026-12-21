@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change All (Object)",
             [],
             None,
-            "{…the criteria of find.objects, selected?: bool (Change: only the selected objects that meet the criteria), change: {fill?, stroke?, strokeWeight?, opacity?, attrs?: {path: value} (the paths of find.objects' attrs, set in key order and clamped as the field's own commands clamp them: opacities and tints 0–1, weights, sizes and distances 0 or more; a swatch path must name a swatch of the document), effectsOn?: {effect: bool} (the effects of find.objects' effectsOn, switched after attrs; basicFeather false sets effects.feather to 0, basicFeather true needs effects.feather above 0 in the same attrs)}} → {changed} — all changes are one undo step; an error changes nothing",
+            "{…the criteria of find.objects, selected?: bool (Change: only the selected objects that meet the criteria), change: {fill?, stroke?, strokeWeight?, opacity?, attrs?: {path: value} (the paths of find.objects' attrs, set in key order and clamped to what the field's own commands take: opacities and tints 0–1, stroke weights 0–1000 pt (strokeWeight too), sizes and distances 0 or more; a swatch path must name a swatch of the document), effectsOn?: {effect: bool} (the effects of find.objects' effectsOn, switched after attrs; basicFeather false sets effects.feather to 0, basicFeather true needs effects.feather above 0 in the same attrs)}} → {changed} — all changes are one undo step; an error changes nothing",
             has_doc,
             |s, p| {
                 const ID: &str = "find.changeObjects";

@@ -1173,6 +1173,16 @@ impl Session {
             self.sync_color();
         }
     }
+    /// Run `f` with document `i` active and make the document that was active active again after.
+    /// For a command's own edits in another document: none of [`Session::set_active`]'s changes
+    /// to the session (the IME composition, the place cursor, the data preview, the find scope,
+    /// the tool and colour state) are made.
+    pub(crate) fn in_document<T>(&mut self, i: usize, f: impl FnOnce(&mut Session) -> T) -> T {
+        let active = std::mem::replace(&mut self.active, Some(i));
+        let out = f(self);
+        self.active = active;
+        out
+    }
     pub fn add_document(&mut self, mut d: DocState) -> usize {
         if let Err(e) = self.end_composition() {
             log::warn!("ending the IME composition: {e}");

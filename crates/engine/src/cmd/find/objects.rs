@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use super::same_value;
 use crate::Result;
 use crate::cmd::bad;
-use crate::cmd::object::{check_stroke_kind, known_swatch};
+use crate::cmd::object::{MAX_STROKE_WEIGHT, check_stroke_kind, known_swatch};
 
 /// Item fields an `attrs` path may start with.
 const ROOTS: [(&str, Root); 8] = [
@@ -181,8 +181,8 @@ impl Root {
         })
     }
 
-    /// Sets the field from `v`, clamped as the field's own commands clamp it: opacities and tints
-    /// to 0–1, weights, sizes and distances to 0 or more.
+    /// Sets the field from `v`, clamped to what the field's own commands take: opacities and tints
+    /// to 0–1, a stroke weight to 0–[`MAX_STROKE_WEIGHT`], sizes and distances to 0 or more.
     fn store(self, it: &mut Item, v: Value) -> std::result::Result<(), String> {
         match self {
             Root::Fill => {
@@ -194,7 +194,7 @@ impl Root {
                 let mut s: Stroke = decode(v)?;
                 s.tint = s.tint.clamp(0.0, 1.0);
                 s.gap_tint = s.gap_tint.clamp(0.0, 1.0);
-                s.weight = s.weight.clamp(0.0, 1000.0);
+                s.weight = s.weight.clamp(0.0, MAX_STROKE_WEIGHT);
                 s.miter_limit = s.miter_limit.clamp(1.0, 500.0);
                 it.stroke = s;
             }
@@ -631,7 +631,7 @@ impl Change {
             out.stroke.swatch = c.clone();
         }
         if let Some(w) = self.weight {
-            out.stroke.weight = w.max(0.0);
+            out.stroke.weight = w.clamp(0.0, MAX_STROKE_WEIGHT);
         }
         if let Some(o) = self.opacity {
             out.opacity = o.clamp(0.0, 1.0) as f32;

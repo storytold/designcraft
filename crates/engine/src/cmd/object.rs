@@ -19,6 +19,9 @@ use super::{
 };
 use crate::{Result, Session};
 
+/// The heaviest stroke an object takes, in points.
+pub(crate) const MAX_STROKE_WEIGHT: f64 = 1000.0;
+
 /// `name` must be a swatch of the document: an unknown name would paint nothing. The error names
 /// the swatch it was probably meant to be (`Paper` → `[Paper]`, a different case).
 pub(crate) fn known_swatch(doc: &designcraft_doc::Document, name: &str, cmd: &str, key: &str) -> Result<()> {
@@ -363,7 +366,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     },
                 };
                 let tint = ranged("tint", 0.0, 1.0, "a tint")?.map(|t| t as f32);
-                let weight = ranged("weight", 0.0, 1000.0, "a number of points")?;
+                let weight = ranged("weight", 0.0, MAX_STROKE_WEIGHT, "a number of points")?;
                 let miter_limit = ranged("miterLimit", 1.0, 500.0, "a number")?;
                 let gap_tint = ranged("gapTint", 0.0, 1.0, "a tint")?.map(|t| t as f32);
                 let gap_overprint = match p.get("gapOverprint") {
