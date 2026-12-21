@@ -376,9 +376,12 @@ fn note_release(ui: &egui::Ui, clicks_id: egui::Id, latest: Option<Pos2>, now: f
     }
 }
 
-/// Text typed with no composition: into the story the caret is in now.
+/// Text typed with no composition: into the story the caret is in now. Text an automation step
+/// injected is what the script sent: no key was pressed, so the input method the user has
+/// selected says nothing about it.
 fn insert_typed(app: &mut DesignApp, t: &str, shift: bool) {
-    let japanese = app.input_source.as_deref().is_some_and(japanese_input_source);
+    let injected = app.synthetic_injected && app.injected_events.iter().any(|e| matches!(e, egui::Event::Text(sent) if sent == t));
+    let japanese = !injected && app.input_source.as_deref().is_some_and(japanese_input_source);
     let _ = app.run("text.insert", json!({"text": typed_text(t, japanese, shift)}));
 }
 
