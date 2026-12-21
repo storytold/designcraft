@@ -95,7 +95,7 @@ impl FrameOutline {
                 && edges.iter().enumerate().any(|(j, &(c, d))| j != i && ((meet(a, d) && meet(b, c)) || (meet(a, c) && meet(b, d))))
         };
         let rect = edges.iter().enumerate().all(|(i, &(a, b))| on_side(a, b) || shared(i, a, b)) && runs_are_straight(&edges, slant_limit);
-        if rect && fills_box(&edges, designcraft_geom::Rect::new(x0, y0, x1, y1), eps) {
+        if rect && rectangular_or_empty(&edges, designcraft_geom::Rect::new(x0, y0, x1, y1), eps) {
             return None;
         }
         let inset = if inset.is_finite() { inset.max(0.0) } else { 0.0 };
@@ -225,18 +225,31 @@ fn inside_at(edges: &[(Point, Point)], y: f64, above: bool) -> Vec<(f64, f64)> {
     out
 }
 
-fn fills_box(edges: &[(Point, Point)], bounds: designcraft_geom::Rect, eps: f64) -> bool {
+fn rectangular_or_empty(edges: &[(Point, Point)], bounds: designcraft_geom::Rect, eps: f64) -> bool {
     let core = bounds.inflate(-eps, -eps);
     if core.width() <= 0.0 || core.height() <= 0.0 {
         return true;
     }
-    let mut heights: Vec<_> = edges.iter().map(|(a, _)| a.y.clamp(core.y0, core.y1)).collect();
+    // Check the margins too: an empty core can be a thin border around a genuine
+    // hole. Only a path with no filled band at all gets the zero-area fallback.
+    let mut heights: Vec<_> = edges.iter().map(|(a, _)| a.y).collect();
+    heights.extend([core.y0, core.y1]);
     heights.sort_by(f64::total_cmp);
     heights.dedup();
-    heights.windows(2).all(|ys| {
-        let spans = union(&inside_at(edges, ys[0] + (ys[1] - ys[0]) / 2.0, false), &[]);
-        spans.iter().any(|&(a, b)| a <= core.x0 && b >= core.x1)
-    })
+    let mut empty = true;
+    let mut filled = true;
+    for ys in heights.windows(2) {
+        let y = ys[0] + (ys[1] - ys[0]) / 2.0;
+        let spans = union(&inside_at(edges, y, false), &[]);
+        empty &= spans.is_empty();
+        if y >= core.y0 && y < core.y1 {
+            filled &= spans.iter().any(|&(a, b)| a <= core.x0 && b >= core.x1);
+        }
+        if !empty && !filled {
+            return false;
+        }
+    }
+    true
 }
 
 /// Intersection of two sorted lists of disjoint intervals.
@@ -465,6 +478,19 @@ mod tests {
             }
             assert!(FrameOutline::new(&bp, 0.0).is_none(), "{parts:?}");
         }
+    }
+
+    #[test]
+    fn opposite_windings_that_cancel_have_no_frame_area() {
+        let mut bp = BezPath::new();
+        for (left, right) in [(0.0, 100.0), (100.0, 0.0)] {
+            bp.move_to((left, 0.0));
+            bp.line_to((right, 0.0));
+            bp.line_to((right, 100.0));
+            bp.line_to((left, 100.0));
+            bp.close_path();
+        }
+        assert!(FrameOutline::new(&bp, 0.0).is_none());
     }
 
     #[test]

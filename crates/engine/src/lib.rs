@@ -1333,24 +1333,23 @@ impl Session {
             let held = st.doc.clone();
             // Drop the holds no state shows any more (the document before this command is not in
             // the history yet): a redo branch an edit threw away, steps that fell off the history.
-            let reachable: Vec<_> = st
+            let mut reachable: std::collections::BTreeSet<_> = st
                 .history
                 .undo
                 .iter()
                 .chain(&st.history.redo)
                 .map(|e| &*e.doc)
-                .chain([&*st.doc])
                 .chain(before)
                 .filter_map(|d| Some((d.settings.primary_story?, Cache::inputs_of(d, d.settings.primary_story?)?)))
                 .collect();
-            let keep: Vec<bool> = st
-                .reflow_holds
-                .iter()
-                .map(|h| h.settings.primary_story.and_then(|p| Some((p, Cache::inputs_of(h, p)?))).is_some_and(|inputs| reachable.contains(&inputs)))
-                .collect();
+            // Only one snapshot per reachable layout. The newest one owns the current inputs.
+            if let Some(inputs) = Cache::inputs_of(&held, sid) {
+                reachable.remove(&(sid, inputs));
+            }
             if let Some(st) = self.active_mut() {
-                let mut keep = keep.into_iter();
-                st.reflow_holds.retain(|_| keep.next().unwrap_or(true));
+                st.reflow_holds.retain(|h| {
+                    h.settings.primary_story.and_then(|p| Some((p, Cache::inputs_of(h, p)?))).is_some_and(|inputs| reachable.remove(&inputs))
+                });
                 st.reflow_holds.push(held);
             }
             return true;
