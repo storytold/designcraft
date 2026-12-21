@@ -263,20 +263,23 @@ fn para_stroke_styles(p: &ParaAttrs) -> impl Iterator<Item = &String> {
     p.rule_above.iter().chain(&p.rule_below).map(|r| &r.kind).chain(&p.border_type).filter_map(named_stroke)
 }
 
+fn edge_stroke_style(e: &CellStrokeAttrs) -> Option<&String> {
+    e.kind.as_ref().and_then(named_stroke)
+}
+
 /// The stroke styles a cell style's edges are drawn with.
 fn cell_stroke_styles(c: &CellStyle) -> Vec<&String> {
     let mut out: Vec<&String> = c.stroke.iter().filter_map(|s| named_stroke(&s.kind)).collect();
-    out.extend(c.strokes.iter().filter_map(|e| e.kind.as_ref().and_then(named_stroke)));
+    out.extend(c.strokes.iter().filter_map(edge_stroke_style));
     out
 }
 
 /// The stroke styles a table style's border and alternating strokes are drawn with.
 fn table_stroke_styles(t: &TableStyle) -> Vec<&String> {
-    let edge = |e: &CellStrokeAttrs| e.kind.as_ref().and_then(named_stroke);
     let mut out: Vec<&String> = t.border.iter().filter_map(|s| named_stroke(&s.kind)).collect();
-    out.extend(t.borders.iter().filter_map(edge));
+    out.extend(t.borders.iter().filter_map(edge_stroke_style));
     for s in [&t.row_strokes, &t.column_strokes] {
-        out.extend([&s.first_stroke, &s.next_stroke].into_iter().filter_map(edge));
+        out.extend([&s.first_stroke, &s.next_stroke].into_iter().filter_map(edge_stroke_style));
     }
     out
 }
