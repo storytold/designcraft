@@ -78,8 +78,10 @@ enum ParagraphAction {
     Direction(&'static str),
     /// The menu command with this id.
     Command(&'static str),
-    /// Nothing (a row the app does not do yet).
+    /// Nothing: the row stands for what the paragraph already has (the current direction).
     Nothing,
+    /// A row the app does not do yet.
+    Unsupported,
 }
 
 /// A Paragraph panel menu row: its label, check, whether it can run, its shortcut text and what it does.
@@ -142,7 +144,7 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
     let lists = vec![
         row("Bullets and Numbering…", None, true, ParagraphAction::Command("app.bulletsNumberingDialog")),
         row(restart, None, numbered, ParagraphAction::Attrs(json!({"startAt": if restarts { Value::Null } else { json!(1) }}))),
-        row("Convert Bullets and Numbering to Text", None, false, ParagraphAction::Nothing),
+        row("Convert Bullets and Numbering to Text", None, false, ParagraphAction::Unsupported),
         row("Define Lists…", None, true, ParagraphAction::Command("list.define")),
     ];
     // Paragraph Direction (World-Ready): switching also mirrors each selected paragraph's alignment.
@@ -170,6 +172,7 @@ fn run_paragraph_action(app: &mut DesignApp, action: ParagraphAction) -> Result<
             Ok(Value::Null)
         }
         ParagraphAction::Nothing => Ok(Value::Null),
+        ParagraphAction::Unsupported => Err("not supported yet".into()),
     }
 }
 
@@ -277,7 +280,7 @@ pub fn run_menu_row(app: &mut DesignApp, params: &Value) -> Result<Value, String
     let Some(row) = groups.into_iter().flatten().find(|r| r.label == label) else {
         return Err(format!("the Paragraph panel menu has no row {label:?} now"));
     };
-    if row.action == ParagraphAction::Nothing && !row.enabled {
+    if row.action == ParagraphAction::Unsupported {
         return Err(format!("{label} is not supported yet"));
     }
     if !row.enabled {
@@ -899,6 +902,12 @@ mod framework_tests {
         // A dialog the menus offer without text gives back its refusal.
         let ran = crate::menus::run_ui(&mut app, super::MENU_COMMAND, &json!({"row": "Keep Options…"})).expect("a UI command");
         assert!(ran.is_err() && app.ui.dialog.is_none(), "Keep Options… opens nothing without text: {ran:?}");
+        // A row the app does not do yet says so; the current direction is only unavailable without text.
+        let run = |app: &mut crate::DesignApp, row: &str| {
+            crate::menus::run_ui(app, super::MENU_COMMAND, &json!({"row": row})).expect("a UI command").expect_err("refused without text")
+        };
+        assert!(run(&mut app, "Convert Bullets and Numbering to Text").contains("not supported"));
+        assert!(!run(&mut app, "Left to Right").contains("not supported"));
     }
 
     #[test]
