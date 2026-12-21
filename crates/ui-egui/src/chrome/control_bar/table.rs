@@ -10,10 +10,12 @@ use crate::object_control::HEIGHT;
 use crate::object_control::framework::{cell, chip, separator};
 use crate::panels::cell_stroke::{self, Edges, StrokeOwner};
 use crate::panels::table_counts::{Axis, set_track_count};
+use crate::panels::table_read;
 use crate::widgets::{FIELD_H, NumKind};
 use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
 use egui::{Rect, Ui, vec2};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// The vertical justification toggles: value, icon and name, as the Table panel's.
 const VERTICAL_JUSTIFICATIONS: [(&str, &str, &str); 4] = [
@@ -102,15 +104,25 @@ fn targeted(target: &Value, keys: &[&str], mut value: Value) -> Value {
 pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, ctx: crate::selection_context::TableContext) {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
-    let Ok(info) = app.session.execute("table.get", &json!({"cells": false})) else { return };
+    let Some(info) = table_read::table(app, ui.ctx()) else { return };
     if info["table"].as_u64() != Some(ctx.table) {
         return;
     }
-    let Ok(opts) = app.session.execute("table.getCellOptions", &json!({})) else { return };
+    let Some(opts) = table_read::cell_options(app, ui.ctx()) else { return };
     let edges_key = egui::Id::unique(EDGES_KEY);
     let mut edges: Edges = ui.data(|d| d.get_temp(edges_key)).unwrap_or([true; 6]);
     let any_edge = edges.iter().any(|on| *on);
-    let stroke = cell_stroke::current(app, &edges);
+    let stroke = table_read::per_state(app, ui.ctx(), ("table.getCellStroke", edges), |app| Arc::new(cell_stroke::current(app, &edges)));
+    // Graphic cells have no text rotation: the rotation buttons wait for a text cell in the range.
+    let owners = table_read::per_state(app, ui.ctx(), "control-bar-owners", |app| {
+        let span = |key: &str| info["range"][key].as_u64().unwrap_or(0) as usize;
+        let range = designcraft_doc::CellRange { r0: span("r0"), c0: span("c0"), r1: span("r1"), c1: span("c1") };
+        app.session
+            .active()
+            .and_then(|st| st.doc.story(designcraft_doc::StoryId(info["story"].as_u64().unwrap_or(0))))
+            .and_then(|story| story.find_table(ctx.table))
+            .map_or(0, |t| t.selected_owners(range).len())
+    });
     let Some(st) = app.session.active() else { return };
     let (h_unit, v_unit) = (st.doc.settings.horizontal_units, st.doc.settings.vertical_units);
     let identity = (st.uid, st.identity_epoch, info["story"].as_u64(), info["table"].as_u64());
@@ -122,12 +134,6 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, ctx: crate::selection_conte
     let (sid, tid) = (info["story"].clone(), info["table"].clone());
     let row_count = info["rows"].as_array().map_or(0, Vec::len);
     let col_count = info["columns"].as_array().map_or(0, Vec::len);
-    // Graphic cells have no text rotation: the rotation buttons wait for a text cell in the range.
-    let owners = st
-        .doc
-        .story(designcraft_doc::StoryId(info["story"].as_u64().unwrap_or(0)))
-        .and_then(|story| story.find_table(ctx.table))
-        .map_or(0, |t| t.selected_owners(designcraft_doc::CellRange { r0, c0, r1, c1 }).len());
     let graphic = opts["graphicCells"].as_u64().unwrap_or(0) as usize;
     let rotatable = graphic == 0 || graphic < owners;
 
@@ -306,7 +312,7 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, ctx: crate::selection_conte
             commands.push(("table.setCell", targeted(&target, &cell_keys, json!({"stroke": {"weight": v, "edges": edge_names}}))));
         }
         // The Type select reads the chosen edges from `edges`; `table.getCellStroke` gives only their count.
-        let mut kinds = if any_edge { stroke.clone() } else { json!({}) };
+        let mut kinds = if any_edge { (*stroke).clone() } else { json!({}) };
         kinds["edges"] = edge_names.clone();
         let picked = cell(ui, rect, TYPE_X, 0, STROKE_W - TYPE_X, any_edge, |ui, at| {
             cell_stroke::type_select(view, ui, "control_bar_table", &kinds, &lang, Some(at), StrokeOwner::Cells(None))
@@ -540,6 +546,12 @@ mod tests {
         for label in ["Rotate Text 0°", "Rotate Text 90°", "Rotate Text 180°", "Rotate Text 270°"] {
             assert!(!on(&h, label, Role::Button), "{label} is not pressed over mixed rotation");
         }
+
+        let insets = |h: &Harness<'_, Rig>| [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(r, c)| table(h, &made).cell(r, c).unwrap().insets);
+        let unstepped = insets(&h);
+        let step = node(&h, "Increase Left Inset", &[Role::Button]).rect().center();
+        click_at(&mut h, step);
+        assert_eq!(insets(&h), unstepped, "a blank side takes no step");
 
         let outside = table(&h, &made);
         commit(&mut h, "Row Height", "33pt");

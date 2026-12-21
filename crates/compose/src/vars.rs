@@ -22,6 +22,36 @@ fn story_any(st: &Story, depth: usize, f: &impl Fn(&Story) -> bool) -> bool {
         || st.notes.iter().chain(&st.endnotes).any(|n| story_any(&n.text, depth + 1, f))
 }
 
+/// Calls `f` with the story and every embedded table cell, footnote and endnote text that
+/// [`has_vars`] looks at.
+fn story_each(st: &Story, depth: usize, f: &mut impl FnMut(&Story)) {
+    f(st);
+    if depth >= MAX_NESTING {
+        return;
+    }
+    for c in st.tables.values().flat_map(|t| &t.cells) {
+        story_each(&c.text, depth + 1, f);
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        story_each(&n.text, depth + 1, f);
+    }
+}
+
+/// The text variables the story (or any embedded table cell, footnote or endnote) shows, by
+/// index into the document's variables, sorted and without repeats. Empty exactly when
+/// [`has_vars`] is false.
+pub fn var_uses(st: &Story) -> Vec<usize> {
+    let mut out = std::collections::BTreeSet::new();
+    story_each(st, 0, &mut |s| out.extend(s.text.chars().filter_map(var_index)));
+    out.into_iter().collect()
+}
+
+/// Is any of the variables `uses` names a running header? With `uses` from [`var_uses`], the
+/// same answer as [`has_running`].
+pub fn uses_running(doc: &Document, uses: &[usize]) -> bool {
+    uses.iter().any(|&i| matches!(doc.text_variables.get(i).map(|v| &v.kind), Some(VarKind::RunningHeader { .. })))
+}
+
 /// Does the story (or any embedded table cell, footnote or endnote) contain a text variable
 /// instance?
 pub fn has_vars(st: &Story) -> bool {

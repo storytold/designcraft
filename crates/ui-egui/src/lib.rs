@@ -108,8 +108,8 @@ pub use services::{
     Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services, WindowFrameFn, WriteFn,
 };
 pub use state::{
-    CanvasCache, ControlBarDock, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, PropertiesMore, SavedWorkspace, ScreenMode,
-    Shown, UiState, View, next_import_batch,
+    CanvasCache, ControlBarDock, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, PresentationBackground, PropertiesMore,
+    SavedWorkspace, ScreenMode, Shown, UiState, View, next_import_batch,
 };
 
 /// The bounded admission policy for `ui.screenshot` captures.

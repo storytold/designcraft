@@ -69,6 +69,7 @@ mod framework {
     use crate::framework_transform::{Number, Quantity, STEP_W, icon_number, icon_tip, icon_toggle, number_field};
     use crate::panels::properties::{block, place, sub};
     use crate::panels::table_counts::{Axis, set_track_count};
+    use crate::panels::table_read;
     use crate::widgets::{FIELD_H, full_width};
     use craft_ui_widgets::buttons::Button;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -80,6 +81,7 @@ mod framework {
     use designcraft_geom::Unit;
     use egui::Ui;
     use serde_json::{Value, json};
+    use std::sync::Arc;
 
     type Identity = (Option<u64>, Option<u64>, Option<u64>, Option<u64>);
 
@@ -193,32 +195,26 @@ mod framework {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
         // With no table at the insertion point, the panel keeps its layout with every control disabled and blank.
-        let (target, info) = match app.session.execute("table.get", &json!({})) {
-            Ok(info) => (true, info),
-            Err(_) => (false, Value::Null),
+        // The table without its cells, and the target cells' options, where values that differ across the target are
+        // null and show as mixed.
+        let ctx = ui.ctx().clone();
+        let (target, info, opts) = match (table_read::table(app, &ctx), table_read::cell_options(app, &ctx)) {
+            (Some(info), Some(opts)) => (true, info, opts),
+            _ => (false, Arc::new(Value::Null), Arc::new(Value::Null)),
         };
         let identity = identity(app, &info);
         let unit = app.session.active().map(|d| d.doc.settings.horizontal_units).unwrap_or(Unit::Picas);
-        let rows = info["rows"].as_array().cloned().unwrap_or_default();
-        let cols = info["columns"].as_array().cloned().unwrap_or_default();
+        let (nr, nc) = (info["rows"].as_array().map_or(0, Vec::len), info["columns"].as_array().map_or(0, Vec::len));
         let range = info["range"].clone();
         let (r0, c0) = (range["r0"].as_u64().unwrap_or(0) as usize, range["c0"].as_u64().unwrap_or(0) as usize);
         let sid = info["story"].clone();
         let tid = info["table"].clone();
-        // The cell at the caret may be covered by a merged cell, which `cells` lists by its owner.
-        let covers = |c: &Value, row: usize, col: usize| {
-            let (r, k) = (c["row"].as_u64().unwrap_or(0) as usize, c["col"].as_u64().unwrap_or(0) as usize);
-            (r..r + c["rowSpan"].as_u64().unwrap_or(1).max(1) as usize).contains(&row)
-                && (k..k + c["colSpan"].as_u64().unwrap_or(1).max(1) as usize).contains(&col)
-        };
-        let cell = info["cells"].as_array().and_then(|cs| cs.iter().find(|c| covers(c, r0, c0))).cloned().unwrap_or(Value::Null);
         let mut commands = Commands::new();
         // A committed Rows or Columns field: the axis, the current count and the wanted one.
         let mut counts: Vec<(Axis, usize, usize)> = Vec::new();
         let mut create = false;
         let mut run = |id: &str, params: Value, report: bool| commands.push((id.to_owned(), params, report));
-        let row = rows.get(r0).cloned().unwrap_or(Value::Null);
-        let exactly = row["mode"] == "exactly";
+        let mixed = tr("Mixed");
         let fid = |key: &str| egui::Id::unique(("table-panel-field", identity, key));
         Stack::new().id_salt(("table-panel", identity)).fill_width().show(ui, |ui, _| {
             if !target {
@@ -234,7 +230,7 @@ mod framework {
                 let rows_label = tr("Rows");
                 let columns = crate::i18n::tr_context(&lang, "Columns", "table").to_owned();
                 for (k, (label, icon, n, key, axis)) in
-                    [(&rows_label, "table-rows", rows.len(), "rows", Axis::Rows), (&columns, "table-columns", cols.len(), "columns", Axis::Columns)]
+                    [(&rows_label, "table-rows", nr, "rows", Axis::Rows), (&columns, "table-columns", nc, "columns", Axis::Columns)]
                         .into_iter()
                         .enumerate()
                 {
@@ -258,10 +254,11 @@ mod framework {
                     key: "row-height-mode",
                     label: &rule_label,
                     choices: &modes,
-                    current: match (target, exactly) {
+                    current: match (target, opts["rowMode"].as_str()) {
                         (false, _) => "",
-                        (true, true) => "exactly",
-                        (true, false) => "atLeast",
+                        (true, Some("exactly")) => "exactly",
+                        (true, Some(_)) => "atLeast",
+                        (true, None) => &mixed,
                     },
                     width: rule_at.width(),
                     tooltip: Some(&rule_label),
@@ -270,12 +267,12 @@ mod framework {
                     run("table.setRowHeight", json!({"mode": mode}), false);
                 }
                 let field =
-                    Number::new(&row_label, row["height"].as_f64(), Quantity::Length(unit)).range(0.0, 15552.0).revert_refused().steps_outside();
+                    Number::new(&row_label, opts["rowHeight"].as_f64(), Quantity::Length(unit)).range(0.0, 15552.0).revert_refused().steps_outside();
                 if let Some(Some(h)) = number_field(ui, Some(grid.cell(b, 3).1), fid("row-height"), field) {
                     run("table.setRowHeight", json!({"height": h}), false);
                 }
                 let width_label = tr("Column Width");
-                let field = Number::new(&width_label, cols.get(c0).and_then(|c| c["width"].as_f64()), Quantity::Length(unit))
+                let field = Number::new(&width_label, opts["columnWidth"].as_f64(), Quantity::Length(unit))
                     .range(0.0, 15552.0)
                     .revert_refused()
                     .steps_outside();
@@ -288,11 +285,11 @@ mod framework {
                 // line when the fields go one to a line).
                 let b = block(ui, grid.lines(2) * ROW);
                 for (k, (vj, icon, tip)) in VERTICAL_JUSTIFICATIONS.into_iter().enumerate() {
-                    if icon_toggle(ui, sub(b, k as f32 * TOGGLE_STEP, 0.0, TOGGLE_W, TOGGLE_H), fid(vj), icon, &tr(tip), cell["vj"] == vj) {
+                    if icon_toggle(ui, sub(b, k as f32 * TOGGLE_STEP, 0.0, TOGGLE_W, TOGGLE_H), fid(vj), icon, &tr(tip), opts["vj"] == vj) {
                         run("table.setCell", json!({"vj": vj}), false);
                     }
                 }
-                let turned = cell["rotation"].as_f64().or(target.then_some(0.0));
+                let turned = opts["rotation"].as_f64();
                 let (rotation_x, rotation_y) = if grid.two { (grid.second(), 0.0) } else { (0.0, ROW) };
                 for (k, (deg, icon, tip)) in ROTATIONS.into_iter().enumerate() {
                     let at = sub(b, rotation_x + k as f32 * TOGGLE_STEP, rotation_y, TOGGLE_W, TOGGLE_H);
@@ -303,20 +300,19 @@ mod framework {
                 ui.add_space(GROUP_GAP);
                 // Cell insets: top and bottom in the first column, left and right in the second, the link on the line
                 // under them.
-                let insets: Vec<f64> = match cell["insets"].as_array() {
-                    Some(a) => a.iter().filter_map(Value::as_f64).collect(),
-                    None if target => vec![4.0; 4],
-                    None => Vec::new(),
-                };
+                // Top, left, bottom, right; a side that differs across the target cells is mixed.
+                let insets: Vec<Option<f64>> = opts["insets"].as_array().map(|a| a.iter().map(Value::as_f64).collect()).unwrap_or_default();
                 let lines = grid.lines(4);
                 let b = block(ui, (lines + 1.0) * ROW);
-                let even = insets.first().is_some_and(|first| insets.iter().all(|v| (v - first).abs() < 1e-9));
+                let even = insets.first().copied().flatten().is_some_and(|first| insets.iter().all(|v| v.is_some_and(|v| (v - first).abs() < 1e-9)));
                 let link_id = egui::Id::unique(("table-inset-linked", identity, range.to_string()));
                 let linked = target && ui.data(|d| d.get_temp::<bool>(link_id)).unwrap_or(even);
                 for (n, (i, side, icon, tip, k)) in INSET_FIELDS.into_iter().enumerate() {
                     let label = tr(tip);
-                    let field =
-                        Number::new(&label, insets.get(i).copied(), Quantity::Length(unit)).range(0.0, 1000.0).revert_refused().steps_outside();
+                    let field = Number::new(&label, insets.get(i).copied().flatten(), Quantity::Length(unit))
+                        .range(0.0, 1000.0)
+                        .revert_refused()
+                        .steps_outside();
                     let (icon_at, field_at) = grid.cell(b, if grid.two { k } else { n });
                     if let Some(Some(v)) = icon_number(ui, icon_at, field_at, fid(icon), icon, field) {
                         // Linked, all four sides take the value; else only this side changes, so the target cells keep
@@ -355,7 +351,6 @@ mod framework {
                     return;
                 }
                 // Move the target row / column (InDesign drags them).
-                let (nr, nc) = (rows.len(), cols.len());
                 for (salt, moves) in [
                     ("move-row", [("Row ↑", "table.moveRow", r0, r0.saturating_sub(1), r0 > 0), ("Row ↓", "table.moveRow", r0, r0 + 1, r0 + 1 < nr)]),
                     (
@@ -776,6 +771,24 @@ mod installed_action_tests {
         assert!(element(&h, "Button", "Col →").facts.as_ref().unwrap().disabled);
     }
 
+    /// A frame that changes neither the document nor the selection asks the engine nothing about a large table. Each
+    /// table query composes the story through the session's composition cache, so a query shows as a composition in
+    /// an emptied cache.
+    #[test]
+    fn an_unchanged_frame_asks_nothing_about_a_large_table() {
+        let mut app = text_app();
+        let made = app.run("table.insert", json!({"rows": 500, "cols": 3})).unwrap();
+        let grow = json!({"story": made["story"], "table": made["table"], "rows": [499, 499], "where": "below", "count": 1000});
+        app.run("table.insertRow", grow).unwrap();
+        select(&mut app, &made, [0, 0], [0, 0]);
+        let mut h = harness(app);
+        h.state_mut().app.session.cache = Arc::new(designcraft_compose::Cache::new());
+        steps(&mut h, 2);
+        let app = &h.state().app;
+        let story = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+        assert!(app.session.cache.composed_for(&app.session.active().unwrap().doc, story).is_none(), "the frames ran a table query");
+    }
+
     /// Rows past the table's limit add nothing: the final size is checked first.
     #[test]
     fn growing_past_the_row_limit_adds_no_rows() {
@@ -861,6 +874,37 @@ mod installed_action_tests {
         assert_eq!(calls(&h, journal, "table.setCell").len(), 2, "unlike direction, existing cell alignment dispatches a repeated pick");
     }
 
+    /// Over cells whose insets differ, a side that differs is blank and takes no step, and the link starts off. Turning
+    /// the link on changes nothing by itself; the next edit gives every side of every target cell its value.
+    #[test]
+    fn mixed_insets_take_no_step_until_an_edit_through_the_link_sets_them_all() {
+        let (app, made) = table_app();
+        let mut h = harness(app);
+        let insets = |h: &Harness<'_, State>| [(0, 0), (0, 1)].map(|(r, c)| table(&h.state().app, &made).cell(r, c).unwrap().insets);
+        h.state_mut().app.run("table.setCell", json!({"row": 0, "col": 1, "insets": {"top": 9.0, "left": 6.0}})).unwrap();
+        select(&mut h.state_mut().app, &made, [0, 0], [0, 1]);
+        steps(&mut h, 2);
+        let before = insets(&h);
+        assert_ne!(before[0][0], before[1][0], "the tops differ");
+        assert!(control(&h, "Top Inset").value().is_none_or(|v| v.trim().is_empty()), "a mixed top is blank");
+
+        let journal = h.state().app.session.journal.len();
+        press(&mut h, "Increase Top Inset");
+        assert!(calls(&h, journal, "table.setCell").is_empty(), "a blank value takes no step: {:?}", insets(&h));
+        assert_eq!(insets(&h), before);
+
+        press(&mut h, "Make all settings the same");
+        assert!(calls(&h, journal, "table.setCell").is_empty(), "turning the link on edits nothing");
+        assert_eq!(insets(&h), before);
+        // The bottoms are the same in both cells, so the bottom steps, and linked, its value goes to every side.
+        assert_eq!(before[0][2], before[1][2]);
+        press(&mut h, "Increase Bottom Inset");
+        let after = insets(&h);
+        let value = after[0][0];
+        assert!(value > before[0][2], "the step raises the bottom: {after:?}");
+        assert!(after.iter().flatten().all(|v| *v == value), "linked, every side of both cells takes the value: {after:?}");
+    }
+
     #[test]
     fn installed_linked_insets_change_together_unlinked_one_side_and_rotation_turns_the_cells() {
         let (app, made) = table_app();
@@ -871,13 +915,14 @@ mod installed_action_tests {
         let linked = inset(&h);
         assert!(linked[0] > before[0], "the step raises the top inset");
         assert!(linked.iter().all(|v| *v == linked[0]), "linked, one edit sets all four: {linked:?}");
-        // Unlinked over two cells whose left sides differ: only the top changes, each cell keeps its own left.
-        h.state_mut().app.run("table.setCell", json!({"row": 0, "col": 1, "insets": {"left": linked[1] + 6.0}})).unwrap();
+        // Over two cells with the same top whose left sides differ the link starts off: only the top changes, each cell
+        // keeps its own left.
+        let second = json!({"row": 0, "col": 1, "insets": {"top": linked[0], "left": linked[1] + 6.0}});
+        h.state_mut().app.run("table.setCell", second).unwrap();
         select(&mut h.state_mut().app, &made, [0, 0], [0, 1]);
         steps(&mut h, 2);
         let other = |h: &Harness<'_, State>| table(&h.state().app, &made).cell(0, 1).unwrap().insets;
         let other_before = other(&h);
-        press(&mut h, "Make all settings the same");
         press(&mut h, "Increase Top Inset");
         let (unlinked, other_after) = (inset(&h), other(&h));
         assert!(unlinked[0] > linked[0] && other_after[0] > other_before[0], "the top rises in both cells");
