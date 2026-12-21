@@ -433,3 +433,57 @@ fn an_adopted_cell_style_keeps_its_hidden_swatch_when_the_copied_cell_overrides_
     assert_eq!(d.resolve_color(&fill, 1.0), Some(red), "the style's fill {fill:?} is the copied swatch");
     assert_eq!(d.resolve_color("Gradient", 1.0), Some(blue), "the destination's swatch keeps its colour");
 }
+
+/// Some applications put a byte-order mark before their text: it is no part of the first cell.
+/// A clipboard of only line ends, TABs or a mark holds no text and empties no cell.
+#[test]
+fn a_byte_order_mark_is_dropped_and_text_of_only_separators_is_refused() {
+    let (mut s, sid, tid) = table(2, 2);
+    select(&mut s, 0, 0);
+    s.execute("edit.paste", &json!({"text": "\u{FEFF}a\tb\r\nc\td\r\n"})).unwrap();
+    assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]]);
+    let undo = s.doc().unwrap().history.undo.len();
+    for text in ["\r\n", "\n", "\t", "\t\r\n\t\r\n", "\u{FEFF}", "\u{FEFF}\r\n"] {
+        select(&mut s, 0, 0);
+        let refused = s.execute("edit.paste", &json!({"text": text})).unwrap_err();
+        assert!(refused.to_string().contains("holds no text"), "{text:?}: {refused}");
+        assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]], "{text:?}");
+    }
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo, "a refused paste makes no undo step");
+}
+
+/// A copied merge does not come across: the copy's covered cells land as blank cells formatted
+/// like their copied owner, not as the covered cells' own leftovers.
+#[test]
+fn covered_cells_of_a_copied_merge_paste_as_blanks_of_their_owner() {
+    let (mut s, sid, tid) = table(2, 3);
+    s.execute("table.setCell", &json!({"row": 0, "col": 0, "text": "owner", "fill": "[Black]"})).unwrap();
+    s.execute("table.setCell", &json!({"row": 0, "col": 1, "text": "leftover", "fill": "[Paper]"})).unwrap();
+    s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    // What merging leaves in the covered cell: its own fill, and text an older file may still hold.
+    s.edit(|d, _| {
+        let cell = d.story_mut(sid).unwrap().table_mut(tid).unwrap().cell_mut(0, 1).unwrap();
+        cell.text = designcraft_doc::Story::with_text(StoryId(0), "leftover", Default::default());
+        Ok(())
+    })
+    .unwrap();
+    let source = tbl(&s, sid, tid);
+    assert_eq!(source.owner(0, 1), (0, 0));
+    assert_ne!(source.cell(0, 1).unwrap().fill, source.cell(0, 0).unwrap().fill, "the fixture tells owner and covered cell apart");
+    s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 2]})).unwrap();
+    let text = s.execute("edit.copy", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    let r = s.execute("frame.create", &json!({"rect": [36, 520, 336, 700], "content": "text"})).unwrap();
+    let sid2 = StoryId(r["story"].as_u64().unwrap());
+    s.execute("text.insert", &json!({"text": "Other"})).unwrap();
+    let tid2 = s.execute("table.insert", &json!({"rows": 2, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    select(&mut s, 0, 0);
+    s.execute("edit.paste", &json!({"text": text})).unwrap();
+    let after = tbl(&s, sid2, tid2);
+    let (owner, landed) = (after.cell(0, 0).unwrap(), after.cell(0, 1).unwrap());
+    assert_eq!((landed.row_span, landed.col_span), (1, 1), "no merge comes across");
+    assert_eq!(owner.text.text, source.cell(0, 0).unwrap().text.text);
+    assert_eq!(landed.text.text, "", "the covered cell's leftover text stays behind");
+    assert_eq!(landed.fill, owner.fill, "formatted like the copied owner");
+    s.doc().unwrap().doc.check().unwrap();
+}

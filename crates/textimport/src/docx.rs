@@ -731,14 +731,36 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
     }
 }
 
+/// A span is the file's claim: capped so one row can't ask for more columns than a table has.
+fn span(c: &craft_wordmodel::Cell) -> usize {
+    (c.props.span.max(1) as usize).min(MAX_TABLE_COLS)
+}
+
+/// The rows and columns [`doc_table`] gives a Word-model table, clamped as [`Table::new`] clamps them.
+fn table_size(table: &craft_wordmodel::Table) -> (usize, usize) {
+    let width = table.rows.iter().map(|r| r.cells.iter().map(span).fold(0, usize::saturating_add)).max().unwrap_or(1);
+    clamped_size(table.rows.len(), width)
+}
+
+/// The cells the tables in `body` become, counted before any is built: only the body's own tables
+/// are built ([`append_blocks`]); a table in a cell or a note comes in as its text.
+pub(crate) fn body_table_cells(body: &[std::sync::Arc<Block>]) -> usize {
+    body.iter()
+        .filter_map(|b| match b.as_ref() {
+            Block::Table(t) if !t.rows.is_empty() => {
+                let (r, c) = table_size(t);
+                Some(r.saturating_mul(c))
+            }
+            _ => None,
+        })
+        .fold(0, usize::saturating_add)
+}
+
 /// A Word-model table as a document table: each cell sits at its grid column (after the columns
 /// the cells before it in its row span), and horizontal spans and vertical merges become merged
 /// cells. The size is clamped as [`Table::new`] clamps it.
 fn doc_table(ctx: &ImportContext<'_>, table: &craft_wordmodel::Table, id: u64) -> Table {
-    // A span is the file's claim: capped so one row can't ask for more columns than a table has.
-    let span = |c: &craft_wordmodel::Cell| (c.props.span.max(1) as usize).min(MAX_TABLE_COLS);
-    let width = table.rows.iter().map(|r| r.cells.iter().map(span).fold(0, usize::saturating_add)).max().unwrap_or(1);
-    let (nrows, ncols) = clamped_size(table.rows.len(), width);
+    let (nrows, ncols) = table_size(table);
     // For each kept row and grid column, the source cell that starts there.
     let starts: Vec<Vec<Option<&craft_wordmodel::Cell>>> = table
         .rows
