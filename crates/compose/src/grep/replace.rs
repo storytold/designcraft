@@ -4,8 +4,15 @@
 //! `\E` case modifiers, `\r` `\n` `\t`, `~` codes), [`Replacement::text`] the Text tab's (`^`
 //! codes). Both take the clipboard codes (`~c` `~C`, `^c` `^C`). [`Replacement::expand`] makes
 //! the text for one match under a byte budget.
+//!
+//! A marker that carries an object, note, table or variable ([`designcraft_doc::is_bound_marker`])
+//! goes into the replacement only from the found text, through a group: each one is then a
+//! [`Kept`] marker that the edit leaves in place. Change to refuses one in its own text, one a
+//! group takes from outside the match, and one put in twice or out of order.
 
-use designcraft_doc::story;
+use std::ops::Range;
+
+use designcraft_doc::{ANCHOR_MARK, ENDNOTE_REF, FOOTNOTE_REF, INDEX_MARK, NOTE_MARK, OBJECT_MARK, XREF_MARK, is_bound_marker, story};
 
 use super::codes::{self, Meaning};
 use super::{GrepError, err};
@@ -54,12 +61,23 @@ pub struct ClipText<'a> {
     pub formatted_len: Option<usize>,
 }
 
+/// A marker of the found text that a replacement keeps (see the module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kept {
+    /// Its byte offset in [`Expanded::text`].
+    pub at: usize,
+    /// Its byte offset in the searched text, inside the match.
+    pub from: usize,
+}
+
 /// The replacement for one match.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Expanded {
     pub text: String,
     /// Byte offsets in `text`, in increasing order, where a formatted clipboard copy goes.
     pub clip_at: Vec<usize>,
+    /// Every bound marker in `text`, each taken from the match, both offsets increasing.
+    pub kept: Vec<Kept>,
 }
 
 impl Expanded {
@@ -71,6 +89,31 @@ impl Expanded {
 
 fn find_only(lead: char, letter: char) -> GrepError {
     err(format!("{lead}{letter} can only be used in Find what"))
+}
+
+/// What the bound marker `c` stands for, and its code point.
+fn marker_name(c: char) -> String {
+    let what = match c {
+        FOOTNOTE_REF => "footnote reference",
+        ENDNOTE_REF => "endnote reference",
+        NOTE_MARK => "note",
+        ANCHOR_MARK => "text anchor",
+        XREF_MARK => "cross-reference",
+        INDEX_MARK => "index",
+        OBJECT_MARK => "anchored object",
+        story::TABLE_ANCHOR => "table anchor",
+        _ if u32::from(c) >= designcraft_doc::vars::VAR_BASE => "text variable",
+        _ => "unassigned",
+    };
+    format!("{what} marker (U+{:04X})", u32::from(c))
+}
+
+/// A bound marker Change to would put in without taking it from the found text.
+fn literal_marker(c: char) -> GrepError {
+    err(format!(
+        "Change to can't put in a {} of its own: a marker that carries an object, note, table or variable stays only where it was found, kept through a GREP group such as $0",
+        marker_name(c)
+    ))
 }
 
 impl Replacement {
@@ -114,6 +157,7 @@ impl Replacement {
                 },
             }
         }
+        r.refuse_own_markers()?;
         Ok(r)
     }
 
@@ -158,7 +202,14 @@ impl Replacement {
                 _ => r.push_char(c),
             }
         }
+        r.refuse_own_markers()?;
         Ok(r)
+    }
+
+    /// Refuses a bound marker in the template's own text: only found text can bring one.
+    fn refuse_own_markers(&self) -> Result<(), GrepError> {
+        let own = self.pieces.iter().filter_map(|p| if let Piece::Lit(s) = p { s.chars().find(|&c| is_bound_marker(c)) } else { None }).next();
+        own.map_or(Ok(()), |c| Err(literal_marker(c)))
     }
 
     fn push_char(&mut self, c: char) {
@@ -205,15 +256,17 @@ impl Replacement {
     /// The replacement for one match with captures `caps` (None: no found text, so groups insert
     /// nothing), refused before it passes `room` bytes, formatted clipboard copies included.
     /// Case modifiers leave a formatted clipboard copy as it is: a pending `\u` or `\l` ends
-    /// there, and `\U` / `\L` go on with the text after it.
+    /// there, and `\U` / `\L` go on with the text after it. Refused too when it would hold a
+    /// bound marker that isn't kept from the match (see the module docs).
     pub fn expand(&self, caps: Option<&fancy_regex::Captures<'_, str>>, clip: ClipText<'_>, room: usize) -> Result<Expanded, GrepError> {
-        let mut w = Writer { out: Expanded::default(), room, clip_bytes: 0, mode: None, next: None };
+        let found = caps.and_then(|c| c.get(0)).map(|m| m.range());
+        let mut w = Writer { out: Expanded::default(), room, clip_bytes: 0, mode: None, next: None, found };
         for p in &self.pieces {
             match p {
-                Piece::Lit(s) => w.push(s)?,
+                Piece::Lit(s) => w.push(s, None)?,
                 Piece::Group(n) => {
                     if let Some(m) = caps.and_then(|c| c.get(usize::from(*n))) {
-                        w.push(m.as_str())?;
+                        w.push(m.as_str(), Some(m.start()))?;
                     }
                 }
                 Piece::Case(op) => match op {
@@ -228,7 +281,7 @@ impl Replacement {
                         w.next = None;
                         w.push_clip(len)?;
                     }
-                    None => w.push(clip.plain)?,
+                    None => w.push(clip.plain, None)?,
                 },
             }
         }
@@ -252,6 +305,8 @@ struct Writer {
     mode: Option<Mode>,
     /// `\u` / `\l`: the next character only.
     next: Option<Mode>,
+    /// The match's range in the searched text, when there is found text.
+    found: Option<Range<usize>>,
 }
 
 fn over(room: usize) -> GrepError {
@@ -267,14 +322,28 @@ impl Writer {
         if self.used().saturating_add(n) > self.room { Err(over(self.room)) } else { Ok(()) }
     }
 
-    fn push(&mut self, s: &str) -> Result<(), GrepError> {
+    /// Puts in `s`, which starts at byte `from` of the searched text when a group took it from
+    /// there (None: the template's own text or the clipboard's).
+    fn push(&mut self, s: &str, from: Option<usize>) -> Result<(), GrepError> {
         if self.mode.is_none() && self.next.is_none() {
             self.fits(s.len())?;
+            let base = self.out.text.len();
+            for (i, c) in s.char_indices().filter(|&(_, c)| is_bound_marker(c)) {
+                self.keep(c, base + i, from.map(|f| f + i))?;
+            }
             self.out.text.push_str(s);
             return Ok(());
         }
-        for c in s.chars() {
-            let mapped: Vec<char> = match self.next.take().or(self.mode) {
+        for (i, c) in s.char_indices() {
+            let mode = self.next.take().or(self.mode);
+            // Case maps leave a private-use character as it is.
+            if is_bound_marker(c) {
+                self.fits(c.len_utf8())?;
+                self.keep(c, self.out.text.len(), from.map(|f| f + i))?;
+                self.out.text.push(c);
+                continue;
+            }
+            let mapped: Vec<char> = match mode {
                 Some(Mode::Upper) => c.to_uppercase().collect(),
                 Some(Mode::Lower) => c.to_lowercase().collect(),
                 None => vec![c],
@@ -282,6 +351,27 @@ impl Writer {
             self.fits(mapped.iter().map(|m| m.len_utf8()).sum())?;
             self.out.text.extend(mapped);
         }
+        Ok(())
+    }
+
+    /// Records the bound marker `c` going in at byte `at` of the replacement, from byte `from`
+    /// of the searched text: refused unless that lies inside the match and after the last
+    /// marker kept.
+    fn keep(&mut self, c: char, at: usize, from: Option<usize>) -> Result<(), GrepError> {
+        let Some(from) = from else { return Err(literal_marker(c)) };
+        if !self.found.as_ref().is_some_and(|m| m.contains(&from)) {
+            return Err(err(format!(
+                "Change to can't keep the {} a group takes from outside the found text (through a lookbehind or lookahead): only markers inside the match can be kept",
+                marker_name(c)
+            )));
+        }
+        if self.out.kept.last().is_some_and(|k| k.from >= from) {
+            return Err(err(format!(
+                "Change to can't repeat or reorder the {} of the found text: each marker it keeps goes in once, in the order found",
+                marker_name(c)
+            )));
+        }
+        self.out.kept.push(Kept { at, from });
         Ok(())
     }
 
@@ -338,6 +428,59 @@ mod tests {
         // With only a Find Format there is no found text: `$1` is literal, case modifiers go.
         let e = Replacement::grep_literal(r"$1\U~s").unwrap().expand(None, ClipText::default(), usize::MAX).unwrap();
         assert_eq!(e.text, "$1\u{A0}");
+    }
+
+    /// Every way a bound marker can reach Change to's text: kept from the match through a group
+    /// (any case mode), or refused.
+    #[test]
+    fn bound_markers_go_in_only_kept_from_the_match_in_order() {
+        let (f, o, v) = ('\u{E00A}', '\u{E00E}', '\u{E100}');
+        let text = format!("a {f}b{o} c{v}");
+        let at = |c: char| text.find(c).unwrap();
+        let g = |p: &str| Grep::new(p, GrepOptions::default()).unwrap();
+        // (pattern, template, the source offsets of the kept markers, in order)
+        let kept: &[(&str, &str, Vec<usize>)] = &[
+            (r"\s(\x{E00A})", "$1", vec![at(f)]),
+            (r"\s(\x{E00A})", "$0", vec![at(f)]),
+            (r"(\x{E00A})b(\x{E00E})", r"\U$1x$2", vec![at(f), at(o)]),
+            (r"(\x{E00A})b(\x{E00E})", r"\u$2", vec![at(o)]),
+            (r"(\x{E00A})b(\x{E00E})", r"$2\l", vec![at(o)]),
+            (r"c(\p{Co})", r"\L$1", vec![at(v)]),
+            (r"(\x{E00A})(b)", "$2$1", vec![at(f)]),
+        ];
+        for (p, t, want) in kept {
+            let out = g(p).replacements(&text, &Replacement::grep(t).unwrap(), ClipText::default(), false, usize::MAX, |_| true).unwrap();
+            let got: Vec<usize> = out.iter().flat_map(|(_, e)| e.kept.iter().map(|k| k.from)).collect();
+            assert_eq!(&got, want, "{p} → {t}");
+            for (_, e) in &out {
+                let marks: Vec<usize> = e.text.char_indices().filter(|&(_, c)| is_bound_marker(c)).map(|(i, _)| i).collect();
+                assert_eq!(marks, e.kept.iter().map(|k| k.at).collect::<Vec<_>>(), "{p} → {t}: every marker is a kept one");
+            }
+        }
+        // Repeated, reordered, from outside the match: refused, by `replacements` and `replacement_at` alike.
+        for (p, t) in [
+            (r"(\x{E00A})", "$1$1"),
+            (r"(\x{E00A})", "$0$1"),
+            (r"(\x{E00A})b(\x{E00E})", "$2$1"),
+            (r"(?<=(\x{E00A}))b", "$1"),
+            (r"b(?=(\x{E00E}))", r"\U$1"),
+        ] {
+            let rep = Replacement::grep(t).unwrap();
+            let e = g(p).replacements(&text, &rep, ClipText::default(), false, usize::MAX, |_| true).unwrap_err();
+            assert!(e.0.contains("marker"), "{p} → {t}: {e}");
+            assert!(g(p).replacement_at(&text, 0, &rep, ClipText::default(), usize::MAX).is_err(), "{p} → {t}");
+        }
+        // A bound marker in Change to's own text, in either tab, or in the clipboard text: refused.
+        for c in [f, o, v, '\u{E009}', '\u{E1FF}'] {
+            let own = format!("x{c}");
+            assert!(Replacement::grep(&own).is_err() && Replacement::grep_literal(&own).is_err() && Replacement::text(&own).is_err(), "{c:?}");
+            let clip = ClipText { plain: &own, formatted_len: None };
+            assert!(Replacement::grep("~C").unwrap().expand(None, clip, usize::MAX).is_err(), "{c:?}");
+        }
+        // Stand-alone markers are text like any other.
+        let codes = Replacement::text("^N^x^M^y").unwrap().expand(None, ClipText::default(), usize::MAX).unwrap();
+        assert_eq!(codes.text.chars().count(), 4);
+        assert!(codes.kept.is_empty());
     }
 
     #[test]

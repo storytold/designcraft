@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use designcraft_compose::grep::{ClipText, Expanded, Grep, GrepError, GrepOptions, Replacement};
+use designcraft_compose::grep::{ClipText, Expanded, Grep, GrepError, GrepOptions, Kept, Replacement};
 use designcraft_doc::story::floor_char_boundary;
 use designcraft_doc::{CellAddr, Document, Selection, Story, StoryId, Styles, TextSel};
 use serde_json::{Value, json};
@@ -832,9 +832,10 @@ fn change_clipboard(s: &Session, p: &Value, rep: &Replacement) -> Result<ChangeC
 }
 
 /// `new` with each column, frame or page break ending its paragraph (story.rs contract), and the
-/// clipboard offsets `clip_at` moved with the text after them. A formatted clipboard copy goes in
-/// at each offset, so a break just before one is not directly before the `\n` after it.
-fn end_paragraphs(new: &str, next: Option<char>, clip_at: &mut [usize]) -> String {
+/// clipboard offsets `clip_at` and kept markers `kept` moved with the text after them. A
+/// formatted clipboard copy goes in at each offset, so a break just before one is not directly
+/// before the `\n` after it.
+fn end_paragraphs(new: &str, next: Option<char>, clip_at: &mut [usize], kept: &mut [Kept]) -> String {
     let mut out = String::with_capacity(new.len() + 1);
     let mut added = Vec::new();
     let mut chars = new.char_indices().peekable();
@@ -846,10 +847,73 @@ fn end_paragraphs(new: &str, next: Option<char>, clip_at: &mut [usize]) -> Strin
             added.push(after);
         }
     }
-    for o in clip_at.iter_mut() {
+    for o in clip_at.iter_mut().chain(kept.iter_mut().map(|k| &mut k.at)) {
         *o += added.iter().filter(|&&a| a <= *o).count();
     }
     out
+}
+
+/// `e` with its kept markers' offsets moved from its target's text (which starts at byte `start`
+/// of the story) to the story's.
+fn in_story(mut e: Expanded, start: usize) -> Expanded {
+    for k in &mut e.kept {
+        k.from += start;
+    }
+    e
+}
+
+/// Replace `range` of `st` with `new`, leaving each kept marker (`kept`: offsets in `new` and in
+/// `st`, both increasing, inside `range`) where it is. Only the text between kept markers is
+/// replaced, back to front, so a kept marker keeps its object, note, table or variable; a marker
+/// in `range` that isn't kept goes with what it carries, as [`Story::replace`] removes it.
+fn replace_keeping(st: &mut Story, range: Range<usize>, new: &str, kept: &[Kept]) -> Result<()> {
+    let moved = || bad("find.change", "a marker the change keeps is no longer where it was found");
+    let (mut old_end, mut new_end) = (range.end, new.len());
+    for k in kept.iter().rev() {
+        let n = st.text.get(k.from..).and_then(|t| t.chars().next()).map_or(0, char::len_utf8);
+        let (old_at, new_at) = (k.from..k.from + n, k.at..k.at + n);
+        let inside = n > 0 && range.start <= old_at.start && old_at.end <= old_end && new_at.end <= new_end;
+        if !inside || st.text.get(old_at.clone()) != new.get(new_at.clone()) {
+            return Err(moved());
+        }
+        replace_gap(st, old_at.end..old_end, new.get(new_at.end..new_end).ok_or_else(moved)?);
+        (old_end, new_end) = (old_at.start, new_at.start);
+    }
+    replace_gap(st, range.start..old_end, new.get(..new_end).ok_or_else(moved)?);
+    Ok(())
+}
+
+fn replace_gap(st: &mut Story, old: Range<usize>, new: &str) {
+    if !old.is_empty() || !new.is_empty() {
+        st.replace(old, new);
+    }
+}
+
+/// What a target's text lives in besides its story: a footnote or a table, by id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Holder {
+    Note(u64),
+    Table(u64),
+}
+
+impl Holder {
+    fn of(cell: CellAddr) -> Holder {
+        cell.footnote_id().map_or(Holder::Table(cell.table), Holder::Note)
+    }
+}
+
+/// The footnotes and tables of `st`'s tree: its notes, its tables and those nested in their
+/// cells, as deep as [`Document::text_story`] finds them.
+fn holders(st: &Story, depth: usize, out: &mut std::collections::HashSet<Holder>) {
+    out.extend(st.notes.iter().map(|n| Holder::Note(n.id)));
+    for (id, t) in &st.tables {
+        out.insert(Holder::Table(*id));
+        if depth < designcraft_doc::TABLE_LOOKUP_DEPTH {
+            for c in &t.cells {
+                holders(&c.text, depth + 1, out);
+            }
+        }
+    }
 }
 
 /// Repair byte validity of a text selection once against the final story, without remapping valid offsets.
@@ -894,11 +958,12 @@ fn change_request(d: &Document, p: &Value) -> Result<Option<Value>> {
 }
 
 /// Refuses a Change All in `d` that [`change`] would refuse partway, before `d` is edited: one
-/// whose replacements pass the Change All limit, or whose formatted clipboard copy would nest
-/// tables too deep in a target it goes into. Run for every document of an All Documents Change
-/// before the first one changes, with the same accounting as [`change`]. A target that an earlier
-/// edit removes (a footnote or anchored table replaced with its marker) is still counted, so near
-/// the limit this may refuse what [`change`] alone would make.
+/// whose replacements pass the Change All limit, put in a marker they don't keep from the match
+/// (see [`Replacement::expand`]), or whose formatted clipboard copy would nest tables too deep in
+/// a target it goes into. Run for every document of an All Documents Change before the first one
+/// changes, with the same accounting as [`change`]. A target that an earlier edit removes (a
+/// footnote or anchored table whose marker a replacement deletes) is still checked, so this may
+/// refuse what [`change`] alone would make: near the limit, or for a match in that target.
 fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<()> {
     let rewritten = glyph::params(d, p, true)?;
     let p = rewritten.as_ref().unwrap_or(p);
@@ -993,7 +1058,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 let Ok(text) = target_text(&st.doc, *tid, cell, r) else { continue };
                 let local = range.start - r.start..range.end - r.start;
                 if let Some((m, out)) = re.found_edit(&st.doc, *tid, cell, r, text, &local, &rep, clip.text(), grep)? {
-                    hit = Some(((sid, cell, r.start + m.start..r.start + m.end), out));
+                    hit = Some(((sid, cell, r.start + m.start..r.start + m.end), in_story(out, r.start)));
                     break;
                 }
             }
@@ -1016,8 +1081,13 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         // The formatted clipboard copy, adopted into this document before its first insert.
         let mut slice = slice.map(|(sl, source)| (sl, Some(source)));
         let mut clipped = false;
+        // The footnotes and tables an edit of this Change removed: the targets in them are gone.
+        let mut gone = std::collections::HashSet::new();
         for (sid, cell, r) in targets {
             if found.as_ref().is_some_and(|(at, in_cell, _)| *at != sid || *in_cell != cell) {
+                continue;
+            }
+            if cell.is_some_and(|c| gone.contains(&(sid, Holder::of(c)))) {
                 continue;
             }
             let Some(story) = d.text_story(sid, cell) else { continue };
@@ -1036,12 +1106,17 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 _ => re
                     .replacements(d, sid, cell, &r, text, &rep, clip_text, grep, first_only, budget)?
                     .into_iter()
-                    .map(|(m, out)| (r.start + m.start..r.start + m.end, out))
+                    .map(|(m, out)| (r.start + m.start..r.start + m.end, in_story(out, r.start)))
                     .collect(),
             };
             found_edits.sort_by_key(|(range, _)| range.start);
-            let (mut edits, mut clips): (Vec<(std::ops::Range<usize>, String)>, Vec<Vec<usize>>) =
-                found_edits.into_iter().map(|(range, e)| ((range, e.text), e.clip_at)).unzip();
+            let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(found_edits.len());
+            let (mut clips, mut keeps) = (Vec::with_capacity(found_edits.len()), Vec::with_capacity(found_edits.len()));
+            for (range, e) in found_edits {
+                edits.push((range, e.text));
+                clips.push(e.clip_at);
+                keeps.push(e.kept);
+            }
             if let Some((sl, source)) = slice.as_mut()
                 && clips.iter().any(|c| !c.is_empty())
                 && let Some(source) = source.take()
@@ -1059,6 +1134,11 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 _ => None,
             };
+            // What the edits may remove, so the targets in it are passed over.
+            let mut held = std::collections::HashSet::new();
+            if let Some(story) = d.text_story(sid, cell).filter(|_| !format_only && !edits.is_empty()) {
+                holders(story, 1, &mut held);
+            }
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
             // The tables the clipboard copies bring in, renumbered once the edits are made.
             let mut inserted = std::collections::HashSet::new();
@@ -1069,15 +1149,16 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // The length each edit's new text ends up with, clipboard copies included.
             let mut new_lens = vec![0usize; edits.len()];
-            for (k, ((range, new), clip_at)) in edits.iter_mut().zip(clips.iter_mut()).enumerate().rev() {
+            for (k, (((range, new), clip_at), kept)) in edits.iter_mut().zip(clips.iter_mut()).zip(keeps.iter_mut()).enumerate().rev() {
                 let changed = if format_only {
                     range.clone()
                 } else {
                     if new.contains(designcraft_doc::is_break_char) {
-                        *new = end_paragraphs(new, st.text.get(range.end..).and_then(|t| t.chars().next()), clip_at);
+                        *new = end_paragraphs(new, st.text.get(range.end..).and_then(|t| t.chars().next()), clip_at, kept);
                     }
-                    // Over a footnote reference or an anchored object, the note or object goes too.
-                    st.replace(range.clone(), new);
+                    // Over a footnote reference or an anchored object the change doesn't keep,
+                    // the note or object goes too.
+                    replace_keeping(st, range.clone(), new, kept)?;
                     let mut len = new.len();
                     if let Some((sl, _)) = &slice {
                         let sl = match &note_slice {
@@ -1127,6 +1208,13 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             if !inserted.is_empty() {
                 let kept = super::edit::anchored_table_ids(st).difference(&inserted).copied().collect();
                 super::edit::fresh_pasted_tables(d, sid, cell, &kept)?;
+            }
+            if !held.is_empty() {
+                let mut left = std::collections::HashSet::new();
+                if let Some(story) = d.text_story(sid, cell) {
+                    holders(story, 1, &mut left);
+                }
+                gone.extend(held.difference(&left).map(|h| (sid, *h)));
             }
             if cell.is_none() && !format_only {
                 for ((range, _), len) in edits.iter().zip(&new_lens).rev() {

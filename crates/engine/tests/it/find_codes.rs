@@ -175,3 +175,125 @@ fn a_clipboard_change_in_a_footnote_leaves_the_tables_out() {
     let st = story(&s, host);
     assert!(st.notes.iter().all(|n| n.text.tables.is_empty()), "footnote text holds no table");
 }
+
+/// What a refused Change must leave as it was: the anchored objects, the footnotes, the story
+/// text and the undo stack.
+fn marker_state(s: &mut Session, sid: StoryId) -> (serde_json::Value, serde_json::Value, String, usize) {
+    let anchored = s.execute("anchored.list", &json!({})).unwrap();
+    let notes = s.execute("footnote.list", &json!({})).unwrap();
+    (anchored, notes, story(s, sid).text, s.doc().unwrap().history.undo.len())
+}
+
+#[test]
+fn a_glyph_change_to_a_marker_character_is_refused() {
+    let (mut s, sid) = session("Q x");
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 1})).unwrap();
+    s.execute("type.char", &json!({"attrs": {"fontFamily": "Source Serif 4", "fontStyle": "Regular"}})).unwrap();
+    let rect = s.execute("frame.create", &json!({"rect": [10, 10, 20, 20], "content": "unassigned"})).unwrap()["id"].clone();
+    s.execute("anchored.insert", &json!({"ids": [rect], "story": sid.0, "pos": 3})).unwrap();
+    let before = marker_state(&mut s, sid);
+    let glyph = json!({"family": "Source Serif 4", "style": "Regular", "char": "Q"});
+    for unicode in ["E00A", "E00E", "E100"] {
+        let to = json!({"family": "Source Sans 3", "style": "Regular", "unicode": unicode});
+        let e = s.execute("find.change", &json!({"glyph": glyph, "changeGlyph": to})).unwrap_err().to_string();
+        assert!(e.contains("marker"), "{unicode}: {e}");
+        assert_eq!(marker_state(&mut s, sid), before, "{unicode} changed nothing");
+    }
+    // A marker character is no glyph to search for either.
+    let e = s.execute("find.find", &json!({"glyph": {"family": "Source Serif 4", "style": "Regular", "unicode": "E00E"}})).unwrap_err();
+    assert!(e.to_string().contains("marker"), "{e}");
+}
+
+/// "Body \u{E00A}text here." with the note "A note.", and a session whose selection is in it.
+fn body_with_a_note() -> (Session, StoryId) {
+    let (mut s, sid) = session("Body text here.");
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "A note."})).unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    (s, sid)
+}
+
+fn note_texts(s: &mut Session) -> Vec<String> {
+    let l = s.execute("footnote.list", &json!({})).unwrap();
+    l.as_array().unwrap().iter().map(|n| n["text"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn a_group_that_keeps_a_footnote_reference_keeps_its_note() {
+    // Change All in Document and Story scope (the latter with a Change Format on the match), and
+    // Change on the match Find Next selected.
+    for (scope, attrs, found) in [("document", json!(null), false), ("story", json!({"underline": true}), false), ("story", json!(null), true)] {
+        let (mut s, sid) = body_with_a_note();
+        let mut p = json!({"find": r"\s+(~F)", "grep": true, "change": "$1", "scope": scope, "attrs": attrs});
+        if found {
+            s.execute("find.next", &p).unwrap();
+            p["found"] = json!(true);
+        }
+        let r = s.execute("find.change", &p).unwrap();
+        assert_eq!(r["count"], 1, "{scope} {found}");
+        assert_eq!(note_texts(&mut s), ["A note."], "{scope} {found}: the note keeps its text");
+        assert_eq!(count(&mut s, "^F"), 1, "{scope} {found}: one reference for the one note");
+        assert_eq!(story(&s, sid).text, "Body\u{E00A}text here.", "{scope} {found}");
+        s.doc().unwrap().doc.check().unwrap();
+    }
+
+    // Of two references in the match, the one `$2` keeps keeps its note; the other goes with its own.
+    let (mut s, sid) = session("Body text here.");
+    for (at, text) in [(10, "Second."), (5, "First.")] {
+        s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": at})).unwrap();
+        s.execute("footnote.insert", &json!({"text": text})).unwrap();
+    }
+    let r = s.execute("find.change", &json!({"find": r"(~F)text (~F)", "grep": true, "change": "$2"})).unwrap();
+    assert_eq!(r["count"], 1);
+    assert_eq!(note_texts(&mut s), ["Second."]);
+    assert_eq!(story(&s, sid).text, "Body \u{E00A}here.");
+    s.doc().unwrap().doc.check().unwrap();
+
+    // A marker character Change to doesn't take from the found text is refused, in either tab;
+    // a group that repeats a marker, reorders two or takes one from outside the match too.
+    let (mut s, sid) = body_with_a_note();
+    let before = marker_state(&mut s, sid);
+    for (find, grep, change) in [("here", false, "x\u{E00E}"), ("here", true, "\u{E00A}"), (r"(~F)t", true, "$1$1"), (r"(?<=(~F))t", true, "$1")] {
+        let e = s.execute("find.change", &json!({"find": find, "grep": grep, "change": change}));
+        assert!(e.as_ref().is_err_and(|e| e.to_string().contains("marker")), "{find} → {change:?}: {e:?}");
+        assert_eq!(marker_state(&mut s, sid), before, "{find} → {change:?} changed nothing");
+    }
+    // Stand-alone markers (a page number, a section marker) are inserted as they are.
+    let r = s.execute("find.change", &json!({"find": "here", "change": "^N^x"})).unwrap();
+    assert_eq!(r["count"], 1);
+    assert!(story(&s, sid).text.contains("\u{E000}\u{E001}"));
+}
+
+/// A Change All that one document refuses (a group repeating a footnote reference) changes no
+/// document, the ones before it included.
+#[test]
+fn an_all_documents_change_refused_in_a_later_document_changes_none() {
+    let (mut s, first) = session("at");
+    s.execute("file.new", &json!({})).unwrap();
+    let sid = StoryId(
+        s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "Body text here."})).unwrap()["story"]
+            .as_u64()
+            .unwrap(),
+    );
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+    s.execute("footnote.insert", &json!({"text": "A note."})).unwrap();
+    s.execute("file.activate", &json!({"index": 0})).unwrap();
+    let e = s.execute("find.change", &json!({"find": r"(~F)?t", "grep": true, "change": "$1$1", "scope": "allDocuments"}));
+    assert!(e.as_ref().is_err_and(|e| e.to_string().contains("marker")), "{e:?}");
+    assert_eq!(story(&s, first).text, "at", "the first document is left as it was");
+}
+
+#[test]
+fn a_group_that_keeps_a_table_anchor_keeps_its_table() {
+    let (mut s, sid) = session("Host");
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 4})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    type_in_cell(&mut s, sid, table, 0, "cell");
+    let r = s.execute("find.change", &json!({"find": r"(\x{E009})", "grep": true, "change": "$1"})).unwrap();
+    assert_eq!(r["count"], 1);
+    let st = story(&s, sid);
+    assert_eq!(st.tables.len(), 1, "{:?}", st.text);
+    assert_eq!(st.tables.values().next().unwrap().cells[0].text.text, "cell", "the table keeps its cells");
+    s.doc().unwrap().doc.check().unwrap();
+}
+

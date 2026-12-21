@@ -51,7 +51,8 @@ pub(super) fn params(d: &Document, p: &Value, change: bool) -> Result<Option<Val
 }
 
 /// The glyph `v` names (`{family, style, char? | unicode? | gid?}`, param `key`). A glyph ID is
-/// looked up in the font; so is every change glyph, which sets text in that font.
+/// looked up in the font; so is every change glyph, which sets text in that font. A story marker
+/// character is refused, however it is named.
 fn resolve(d: &Document, v: Option<&Value>, key: &str, need_face: bool, cmd: &str) -> Result<Glyph> {
     let o: &Map<String, Value> =
         v.and_then(Value::as_object).ok_or_else(|| bad(cmd, format!("`{key}` is an object {{family, style, char | unicode | gid}}")))?;
@@ -93,6 +94,11 @@ fn resolve(d: &Document, v: Option<&Value>, key: &str, need_face: bool, cmd: &st
                 .ok_or_else(|| bad(cmd, format!("glyph {gid} has no Unicode value in {family} {style}; it can't be searched yet")))?
         }
     };
+    // A marker stands for a break, an object, a note, a table or a variable, not for a glyph:
+    // put in as a glyph it would be a marker without what it carries.
+    if designcraft_doc::is_story_marker(ch) {
+        return Err(bad(cmd, format!("`{key}` names U+{:04X}, a story marker character, not a glyph", u32::from(ch))));
+    }
     if need_face {
         face()?;
     }

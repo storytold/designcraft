@@ -87,6 +87,38 @@ pub fn is_story_marker(c: char) -> bool {
     ('\u{E000}'..='\u{E1FF}').contains(&c)
 }
 
+/// Whether `c` is a story marker that stands for itself: a page number, a section marker, a
+/// break or an indent character. Typing or Change to puts one in as it is.
+pub fn is_standalone_marker(c: char) -> bool {
+    use crate::story::{
+        COLUMN_BREAK, EVEN_PAGE_BREAK, FRAME_BREAK, INDENT_HERE, NEXT_PAGE_NUMBER, ODD_PAGE_BREAK, PAGE_BREAK, PAGE_NUMBER, PREV_PAGE_NUMBER,
+        RIGHT_INDENT_TAB, SECTION_MARKER,
+    };
+    matches!(
+        c,
+        PAGE_NUMBER
+            | SECTION_MARKER
+            | COLUMN_BREAK
+            | FRAME_BREAK
+            | PAGE_BREAK
+            | INDENT_HERE
+            | RIGHT_INDENT_TAB
+            | NEXT_PAGE_NUMBER
+            | PREV_PAGE_NUMBER
+            | ODD_PAGE_BREAK
+            | EVEN_PAGE_BREAK
+    )
+}
+
+/// Whether `c` is a story marker that a bare character can't stand for: a point marker
+/// ([`POINT_MARKS`]), a table anchor or a text variable, whose object, note, table or variable
+/// lives outside the text, or a code point of the marker block that no marker uses. Text that
+/// Change to builds may hold one only where it keeps a marker already in the story; anywhere
+/// else it would be a marker without its payload.
+pub fn is_bound_marker(c: char) -> bool {
+    is_story_marker(c) && !is_standalone_marker(c)
+}
+
 /// The characters of `s` without story markers ([`is_story_marker`]).
 pub fn without_markers(s: &str) -> impl Iterator<Item = char> + '_ {
     s.chars().filter(|&c| !is_story_marker(c))

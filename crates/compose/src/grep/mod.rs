@@ -29,7 +29,7 @@ mod codes;
 mod replace;
 
 pub use codes::{CODES, Code, GrepEnv, Meaning, VarCode, code};
-pub use replace::{CaseOp, ClipText, Expanded, Piece as ReplacePiece, Replacement};
+pub use replace::{CaseOp, ClipText, Expanded, Kept, Piece as ReplacePiece, Replacement};
 
 /// Longest pattern accepted, in bytes.
 pub const MAX_PATTERN: usize = 4096;
