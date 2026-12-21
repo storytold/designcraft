@@ -383,6 +383,8 @@ pub(crate) mod framework {
         off: Stateful<StyleColor>,
         /// The hit area of the line under the pointer or with the keyboard focus.
         zone: StyleColor,
+        /// How far inside the well's edge the tint stops, clear of its border and rounded corners.
+        zone_inset: f32,
         /// The halo under the line under the pointer, and its width.
         halo: StyleColor,
         halo_width: f32,
@@ -458,7 +460,11 @@ pub(crate) mod framework {
                 // apart at a glance on the dark cells as on light ones.
                 on: look(cx.color(colors.accent.indicator)),
                 off: look(cx.color(colors.text.faint)),
-                zone: cx.color(colors.state.hover),
+                // The accent tint of selected table cells: the cells whose edge a click changes.
+                zone: cx.color(colors.state.text_selection),
+                // The border, and the depth of a rounded corner along its diagonal.
+                zone_inset: cx.tokens.stroke.thin
+                    + f32::from(well.radius.nw.max(well.radius.ne).max(well.radius.sw).max(well.radius.se)) * (1.0 - std::f32::consts::FRAC_1_SQRT_2),
                 halo: cx.color(colors.text.normal),
                 halo_width: cx.tokens.stroke.heavy + 2.0 * cx.tokens.stroke.medium,
             }
@@ -533,7 +539,9 @@ pub(crate) mod framework {
             let live = !cx.state().is_disabled();
             let focused = (live && cx.focus_visible()).then(|| cx.active_part()).flatten();
             let hovered = |at: usize| live && cx.part(Self::part(at)).hovered;
-            for (at, zone) in zones(cx.rect, margin).into_iter().enumerate() {
+            // The same zones with the well's edge moved in: the grid and the pieces inside it are unchanged.
+            let edge = cx.style.zone_inset.min(margin);
+            for (at, zone) in zones(cx.rect.shrink(edge), margin - edge).into_iter().enumerate() {
                 if hovered(at) || focused == Some(Self::part(at)) {
                     for piece in zone.pieces {
                         draw.fill(&PaintShape::Polygon(piece), cx.style.zone);
