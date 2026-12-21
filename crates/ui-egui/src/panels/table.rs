@@ -43,7 +43,7 @@ fn table_committed_choice(app: &DesignApp, ui: &mut egui::Ui, info: &Value, cont
     let (id, valid) = table_control_identity(app, ui, info, key, choices, current);
     let entries: Vec<_> = choices.iter().map(|(value, label)| Entry::new(value.clone(), label.clone())).collect();
     // An orphaned current name is only a placeholder, not an invented enabled catalog entry.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, crate::widgets::FIELD_H), egui::Sense::hover());
     let mut select = craft_ui_widgets::pickers::Select::new(label.to_owned(), Bind::given(current.to_owned()), &entries)
         .id(id)
         .enabled(valid && !entries.is_empty())
@@ -83,8 +83,6 @@ mod framework {
 
     type Identity = (Option<u64>, Option<u64>, Option<u64>, Option<u64>);
 
-    /// The field grid, as the Character panel lays out its fields: two columns, each an icon slot then a field, split
-    /// evenly across the panel; one column, in the same order, when a field would get narrower than [`FIELD_MIN`].
     /// The width an icon and its gap take before the field it names.
     const ICON_W: f32 = 24.0;
     /// The side of a field's icon.
@@ -128,7 +126,9 @@ mod framework {
         (3, "right", "margin-outside", "Right Inset", 3),
     ];
 
-    /// Where the panel's fields go at the width of the `Ui` it is drawn in.
+    /// Where the panel's fields go at the width of the `Ui` it is drawn in, as the Character panel lays out its fields:
+    /// two columns, each an icon slot then a field, split evenly across the panel; one column, in the same order, when
+    /// a field would get narrower than [`FIELD_MIN`].
     #[derive(Clone, Copy)]
     struct Grid {
         /// The width of a column: its icon slot and field.
@@ -578,6 +578,14 @@ mod installed_action_tests {
             .unwrap_or_else(|| panic!("no control named {shown}"))
     }
 
+    /// The box of the control named `label`: its node, with the step halves a measure field draws beside its text.
+    fn control_box(h: &Harness<'_, State>, label: &str) -> egui::Rect {
+        let name = crate::i18n::tr(&h.state().app.ui.language, label).to_owned();
+        let steps = [format!("Increase {name}"), format!("Decrease {name}")];
+        h.query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| steps.contains(&l)))
+            .fold(control(h, label).rect(), |r, n| r.union(n.rect()))
+    }
+
     /// At the narrowest dock, the default one and a wide one, the fields sit on one grid: each column's fields share
     /// their left edge and width, the two columns' fields are as wide, nothing overlaps or runs past the panel, every
     /// value has room beside its arrows or list button, and a wider panel gives wider fields.
@@ -588,7 +596,7 @@ mod installed_action_tests {
         for width in [220.0, 260.0, 420.0] {
             let (app, _) = table_app();
             let h = harness_at(app, width);
-            let rect = |label: &str| control(&h, label).rect();
+            let rect = |label: &str| control_box(&h, label);
             let first = ["Rows", "Row Height Rule", "Column Width", "Top Inset", "Bottom Inset"].map(rect);
             let second = ["Columns", "Row Height", "Left Inset", "Right Inset"].map(rect);
             for column in [&first[..], &second[..]] {
@@ -605,9 +613,11 @@ mod installed_action_tests {
                 first[0],
                 second[0]
             );
+            // The More disclosure starts at the panel's content edge; the content keeps the same margin at the right.
+            let margin = rect("More").left();
             let named: Vec<(&str, egui::Rect)> = FIELDS.iter().chain(&TOGGLES).map(|label| (*label, rect(label))).collect();
             for (i, (a, ra)) in named.iter().enumerate() {
-                assert!(ra.left() >= 0.0 && ra.right() <= width, "{width}: {a} runs past the panel: {ra:?}");
+                assert!(ra.left() >= margin - 0.5 && ra.right() <= width - margin + 0.5, "{width}: {a} runs past the panel: {ra:?}");
                 for (b, rb) in &named[i + 1..] {
                     assert!(!ra.intersects(*rb), "{width}: {a} overlaps {b}");
                 }
@@ -617,7 +627,7 @@ mod installed_action_tests {
                 let node = control(&h, label);
                 let text = node.value().unwrap_or_default();
                 let text_w = h.ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE).size().x);
-                assert!(node.rect().width() >= text_w + crate::widgets::FIELD_H, "{width}: {label} is too narrow for {text:?}");
+                assert!(rect(label).width() >= text_w + crate::widgets::FIELD_H, "{width}: {label} is too narrow for {text:?}");
             }
             field_widths.push(first[0].width());
         }
@@ -634,7 +644,7 @@ mod installed_action_tests {
         app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
         app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
         app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
-        let h = harness(app);
+        let mut h = harness(app);
         assert!(h.query_by_label(crate::i18n::tr(&h.state().app.ui.language, "Place the insertion point in a table, or create one.")).is_some());
         assert!(!control(&h, "Create Table…").accesskit_node().is_disabled());
         for label in FIELDS.iter().chain(&TOGGLES) {
@@ -643,6 +653,20 @@ mod installed_action_tests {
             assert!(node.value().is_none_or(|v| v.trim().is_empty()), "{label} is blank: {:?}", node.value());
             assert_ne!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "{label} is not on");
         }
+        // Pressing them (and a field's step halves) changes nothing.
+        let doc = h.state().app.session.active().unwrap().doc.clone();
+        let journal = h.state().app.session.journal.len();
+        let presses: Vec<egui::Pos2> = FIELDS
+            .iter()
+            .chain(&TOGGLES)
+            .map(|label| control_box(&h, label))
+            .flat_map(|r| [r.center(), r.left_center() + egui::vec2(4.0, 0.0)])
+            .collect();
+        for pos in presses {
+            click_at(&mut h, pos);
+        }
+        assert_eq!(h.state().app.session.journal.len(), journal, "no command ran");
+        assert!(Arc::ptr_eq(&h.state().app.session.active().unwrap().doc, &doc));
     }
 
     #[test]
