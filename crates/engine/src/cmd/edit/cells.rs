@@ -216,10 +216,10 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
         let shown = |n: usize, room: usize| if n > room + 1 { format!("more than {}", room + 1) } else { n.to_string() };
         return Err(fit_refusal(&shown(rows, free_rows), &shown(cols, free_cols), free_rows, free_cols));
     }
-    // Bare line breaks hold no cells to paste. A TAB separates blank cells, which empty the
-    // cells they land on, as a spreadsheet's blank cells do.
+    // Line breaks and TABs alone are blank cells, which empty the cells they land on, as a
+    // spreadsheet's blank cells do ("\r\n" is one blank cell). Only a byte-order mark is nothing.
     let body = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
-    if body.chars().all(|ch| ch == '\r' || ch == '\n') {
+    if body.is_empty() {
         return Err(bad("the clipboard holds no text"));
     }
     if rows == 1 && cols == 1 && anchor_graphic {
