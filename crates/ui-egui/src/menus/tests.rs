@@ -1962,6 +1962,7 @@ fn screen_mode_and_presentation_keys() {
     assert_ne!(app.ui.guides, guides, "Show/Hide Guides runs in Presentation");
     assert!(!native_menu_enabled(&app, &ctx, "edit.undo"), "the menu bar greys Undo in Presentation");
     assert!(native_menu_enabled(&app, &ctx, "view.guides"), "and keeps the View items");
+    assert!(!native_menu_enabled(&app, &ctx, "view.rotateSpread"), "but not Rotate Spread, which is saved with the document");
     // Two Esc presses in one pass leave once.
     let mut escapes = key(egui::Key::Escape, egui::Modifiers::NONE);
     escapes.extend(key(egui::Key::Escape, egui::Modifiers::NONE));

@@ -323,8 +323,9 @@ pub fn presentation_allows(app: &DesignApp, id: &str) -> bool {
     if app.ui.screen_mode != crate::ScreenMode::Presentation || matches!(id, "app.save" | "app.quit") || is_window_control(id) {
         return true;
     }
-    // The zero point and its lock are saved with the document.
-    let edits = matches!(id, "view.zeroPoint" | "view.lockZeroPoint") || designcraft_engine::command_specs().iter().any(|c| c.id == id && c.undoable);
+    // The zero point, its lock and a spread's rotation are saved with the document.
+    let edits = matches!(id, "view.zeroPoint" | "view.lockZeroPoint" | "view.rotateSpread")
+        || designcraft_engine::command_specs().iter().any(|c| c.id == id && c.undoable);
     id.starts_with("view.") && !edits
 }
 
