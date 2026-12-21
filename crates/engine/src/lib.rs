@@ -1201,14 +1201,17 @@ impl Session {
             self.sync_color();
         }
     }
-    /// Run `f` with document `i` active and make the document that was active active again after.
-    /// For a command's own edits in another document: none of [`Session::set_active`]'s changes
-    /// to the session (the IME composition, the place cursor, the data preview, the find scope,
-    /// the tool and colour state) are made.
+    /// Run `f` with document `i` active and make the document that was active active again after,
+    /// with the find scope it had. For a command's own edits in another document: none of
+    /// [`Session::set_active`]'s changes to the session (the IME composition, the place cursor,
+    /// the data preview, the find scope, the tool and colour state) are made. A find scope that
+    /// `f`'s edits leave behind the document's revision is dropped as usual afterwards.
     pub(crate) fn in_document<T>(&mut self, i: usize, f: impl FnOnce(&mut Session) -> T) -> T {
         let active = self.active.replace(i);
+        let find = self.find_context.clone();
         let out = f(self);
         self.active = active;
+        self.find_context = find;
         out
     }
     pub fn add_document(&mut self, mut d: DocState) -> usize {

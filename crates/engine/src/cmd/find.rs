@@ -99,7 +99,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change All",
             ["Edit", "Find/Change"],
             None,
-            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), change (Text-tab ^ codes, or GREP \\r, \\n, \\t, ~ codes, $0–$9 and case modifiers \\u next character uppercase, \\l lowercase, \\U … \\E and \\L … \\E; ^c or ~c the clipboard with its formatting, ^C or ~C without; a code only Find what takes, such as ^9, ^v or ~F, is an error; a footnote reference, anchored object, note, table anchor or variable marker goes in only kept from the match through a group, once and in order, and stays with what it carries; one in change's own text, the clipboard text or a group outside the match is an error), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (Change All in every open document with a match, one undo step each; the active document stays active; first stops after the first document with a change; with found, the active document's selection), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), changeGlyph?: {family, style, char?|unicode?|gid?} (required with glyph: each match becomes this character set in this family and style; change, attrs, charStyle and paraStyle are then ignored; a story marker character in glyph or changeGlyph is an error), clipboard?: string (the system clipboard's text, empty when it holds none, as for edit.paste: ^c inserts the formatted copy made here while this is still its text, else this text; ^C inserts this text, else the copy's plain text)} → {count, clipboardObjectsLeftOut?: true (anchored objects, notes, tables or text anchors in the copy were left out), tablesAsText?: n and warnings (the copy went into type on a path with n tables as their text)} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
+            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), change (Text-tab ^ codes, or GREP \\r, \\n, \\t, ~ codes, $0–$9 and case modifiers \\u next character uppercase, \\l lowercase, \\U … \\E and \\L … \\E; ^c or ~c the clipboard with its formatting, ^C or ~C without; a code only Find what takes, such as ^9, ^v or ~F, is an error; a footnote reference, anchored object, note, table anchor or variable marker goes in only kept from the match through a group, once and in order, and stays where it is with what it carries (a table anchor in a paragraph of its own: text next to it starts a new one); one in change's own text or from a group outside the match is an error, and the clipboard text leaves markers out), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (Change All in every open document with a match, one undo step each; the active document stays active; first stops after the first document with a change; with found, the active document's selection), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), changeGlyph?: {family, style, char?|unicode?|gid?} (required with glyph: each match becomes this character set in this family and style; change, attrs, charStyle and paraStyle are then ignored; a story marker character in glyph or changeGlyph is an error), clipboard?: string (the system clipboard's text, empty when it holds none, as for edit.paste: ^c inserts the formatted copy made here while this is still its text, else this text; ^C inserts this text, else the copy's plain text)} → {count, clipboardObjectsLeftOut?: true (anchored objects, notes, tables or text anchors in the copy were left out), tablesAsText?: n and warnings (the copy went into type on a path with n tables as their text)} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
             has_doc,
             change
         ),
@@ -548,14 +548,16 @@ impl FindContext {
     }
 
     /// After Change put `new_len` bytes in place of `old` in story `sid`: the domain keeps the
-    /// changed text and the search goes on after it.
-    fn after_change(&mut self, st: &DocState, sid: StoryId, cell: Option<CellAddr>, old: &Range<usize>, new_len: usize) {
+    /// changed text and the search goes on after it. Every target is taken from the document as
+    /// it now is ([`Self::refresh`]).
+    fn after_change(&mut self, st: &DocState, sid: StoryId, cell: Option<CellAddr>, old: &Range<usize>, new_len: usize, removed: &Removed) {
         let moved = |x: usize| if x >= old.end { x - old.len() + new_len } else { x };
         for (tid, tcell, r) in &mut self.targets {
             if *tid == sid && *tcell == cell {
                 *r = moved(r.start)..moved(r.end);
             }
         }
+        self.refresh(&st.doc, removed);
         self.offset = old.start + new_len;
         self.last_match_end = Some(self.offset);
         let at = self.offset;
@@ -568,6 +570,22 @@ impl FindContext {
         }
         self.document = Arc::downgrade(&st.doc);
         self.acknowledge(st);
+    }
+
+    /// The targets as `d` now holds them: a target whose story, note or table an edit removed is
+    /// dropped (`removed`), and a whole text (every domain but Selection) is its whole text now.
+    /// A Selection target keeps its range, moved by the caller, within its text.
+    fn refresh(&mut self, d: &Document, removed: &Removed) {
+        let whole = self.domain != Domain::Selection;
+        let mut index = vec![None; self.targets.len()];
+        let mut live = Vec::with_capacity(self.targets.len());
+        for (i, (sid, cell, r)) in std::mem::take(&mut self.targets).into_iter().enumerate() {
+            let Some(r) = removed.live_range(d, sid, cell, r, whole) else { continue };
+            index[i] = Some(live.len());
+            live.push((sid, cell, r));
+        }
+        self.targets = live;
+        self.order = self.order.iter().filter_map(|i| index.get(*i).copied().flatten()).collect();
     }
 
     fn restart(&mut self, st: &DocState) -> Result<()> {
@@ -853,6 +871,60 @@ fn end_paragraphs(new: &str, next: Option<char>, clip_at: &mut [usize], kept: &m
     out
 }
 
+/// `new`, replacing a range between the story characters `prev` and `next`, with a paragraph
+/// return between each table anchor and anything the replacement puts next to it: its own text,
+/// a formatted clipboard copy (`clip`, going in at each of `clip_at`) or story text it brings up
+/// against the anchor. That covers the anchors it keeps (`kept`) and the ones just outside the
+/// range. A table anchor is alone in its paragraph, and typing next to one starts a paragraph the
+/// same way. The offsets in `clip_at` and `kept` move with the text after them; a return between
+/// a copy and an anchor stays on the anchor's side.
+fn isolate_table_anchors(new: &str, prev: Option<char>, next: Option<char>, clip: Option<&str>, clip_at: &mut [usize], kept: &mut [Kept]) -> String {
+    use designcraft_doc::TABLE_ANCHOR;
+    let n = TABLE_ANCHOR.len_utf8();
+    let clip_first = |at: usize| clip.and_then(|c| c.chars().next()).filter(|_| clip_at.contains(&at));
+    let clip_last = |at: usize| clip.and_then(|c| c.chars().next_back()).filter(|_| clip_at.contains(&at));
+    // (offset, the return goes after a clipboard copy at that offset)
+    let mut returns: Vec<(usize, bool)> = Vec::new();
+    // The anchors on either side of the range.
+    if prev == Some(TABLE_ANCHOR) && clip_first(0).or_else(|| new.chars().next()).or(next).is_some_and(|c| c != '\n') {
+        returns.push((0, false));
+    }
+    if next == Some(TABLE_ANCHOR) && clip_last(new.len()).or_else(|| new.chars().next_back()).or(prev).is_some_and(|c| c != '\n') {
+        returns.push((new.len(), true));
+    }
+    for a in kept.iter().map(|k| k.at).filter(|&a| new.get(a..).is_some_and(|t| t.starts_with(designcraft_doc::TABLE_ANCHOR))) {
+        let (before, after) = (new.get(..a).unwrap_or_default(), new.get(a + n..).unwrap_or_default());
+        if clip_last(a).or_else(|| before.chars().next_back()).or(prev).is_some_and(|c| c != '\n') {
+            returns.push((a, true));
+        }
+        if clip_first(a + n).or_else(|| after.chars().next()).or(next).is_some_and(|c| c != '\n') {
+            returns.push((a + n, false));
+        }
+    }
+    if returns.is_empty() {
+        return new.to_string();
+    }
+    returns.sort_unstable();
+    returns.dedup();
+    // One return where no clipboard copy goes between the two.
+    returns.dedup_by(|later, first| later.0 == first.0 && !clip_at.contains(&first.0));
+    let mut out = String::with_capacity(new.len() + returns.len());
+    let mut last = 0;
+    for &(at, _) in &returns {
+        out.push_str(new.get(last..at).unwrap_or_default());
+        out.push('\n');
+        last = at;
+    }
+    out.push_str(new.get(last..).unwrap_or_default());
+    for o in clip_at.iter_mut() {
+        *o += returns.iter().filter(|&&(at, after_clip)| at < *o || (at == *o && !after_clip)).count();
+    }
+    for k in kept.iter_mut() {
+        k.at += returns.iter().filter(|&&(at, _)| at <= k.at).count();
+    }
+    out
+}
+
 /// `e` with its kept markers' offsets moved from its target's text (which starts at byte `start`
 /// of the story) to the story's.
 fn in_story(mut e: Expanded, start: usize) -> Expanded {
@@ -876,14 +948,26 @@ fn replace_keeping(st: &mut Story, range: Range<usize>, new: &str, kept: &[Kept]
         if !inside || st.text.get(old_at.clone()) != new.get(new_at.clone()) {
             return Err(moved());
         }
-        replace_gap(st, old_at.end..old_end, new.get(new_at.end..new_end).ok_or_else(moved)?);
+        replace_gap(st, old_at.end..old_end, new.get(new_at.end..new_end).ok_or_else(moved)?, true);
         (old_end, new_end) = (old_at.start, new_at.start);
     }
-    replace_gap(st, range.start..old_end, new.get(..new_end).ok_or_else(moved)?);
+    replace_gap(st, range.start..old_end, new.get(..new_end).ok_or_else(moved)?, !kept.is_empty());
     Ok(())
 }
 
-fn replace_gap(st: &mut Story, old: Range<usize>, new: &str) {
+/// Replace `old` of `st` with `new`. Between kept markers (`between`) only what differs is
+/// replaced: a return that stays next to a kept table anchor is not deleted and put back, which
+/// would make the story's table fix-up add one of its own.
+fn replace_gap(st: &mut Story, old: Range<usize>, new: &str, between: bool) {
+    let (mut old, mut new) = (old, new);
+    if between && let Some(was) = st.text.get(old.clone()) {
+        let same = |pairs: &mut dyn Iterator<Item = (char, char)>| pairs.take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum::<usize>();
+        let pre = same(&mut was.chars().zip(new.chars()));
+        let (was, rest) = (was.get(pre..).unwrap_or_default(), new.get(pre..).unwrap_or_default());
+        let suf = same(&mut was.chars().rev().zip(rest.chars().rev()));
+        old = old.start + pre..old.end - suf;
+        new = rest.get(..rest.len() - suf).unwrap_or_default();
+    }
     if !old.is_empty() || !new.is_empty() {
         st.replace(old, new);
     }
@@ -906,11 +990,13 @@ fn fit_clip(d: &Document, sid: StoryId, cell: Option<CellAddr>, sl: &Story) -> R
     Ok((None, 0))
 }
 
-/// What a target's text lives in besides its story: a footnote or a table, by id.
+/// What a target's text lives in besides its story (a footnote or a table), or an anchored item
+/// in it, which may show a story of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Holder {
     Note(u64),
     Table(u64),
+    Item(designcraft_doc::ItemId),
 }
 
 impl Holder {
@@ -919,10 +1005,19 @@ impl Holder {
     }
 }
 
-/// The footnotes and tables of `st`'s tree: its notes, its tables and those nested in their
-/// cells, as deep as [`Document::text_story`] finds them.
+/// The footnotes, tables and anchored items of `st`'s tree: its notes, its tables and those
+/// nested in their cells (as deep as [`Document::text_story`] finds them), and the items
+/// anchored in all of that text.
 fn holders(st: &Story, depth: usize, out: &mut std::collections::HashSet<Holder>) {
     out.extend(st.notes.iter().map(|n| Holder::Note(n.id)));
+    for o in &st.objects {
+        o.item.walk(&mut |i| {
+            out.insert(Holder::Item(i.id));
+        });
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        holders(&n.text, depth, out);
+    }
     for (id, t) in &st.tables {
         out.insert(Holder::Table(*id));
         if depth < designcraft_doc::TABLE_LOOKUP_DEPTH {
@@ -930,6 +1025,69 @@ fn holders(st: &Story, depth: usize, out: &mut std::collections::HashSet<Holder>
                 holders(&c.text, depth + 1, out);
             }
         }
+    }
+}
+
+/// What the edits of one Change removed: footnotes and tables (by the story that held them),
+/// anchored items, and the stories shown only in removed anchored frames. A stored target in
+/// any of them is gone.
+#[derive(Default)]
+struct Removed {
+    holders: std::collections::HashSet<(StoryId, Holder)>,
+    items: std::collections::HashSet<designcraft_doc::ItemId>,
+    stories: std::collections::HashSet<StoryId>,
+}
+
+impl Removed {
+    /// What target (`sid`, `cell`) of `d` holds, taken before an edit of it for [`Self::record`].
+    fn held(d: &Document, sid: StoryId, cell: Option<CellAddr>) -> std::collections::HashSet<Holder> {
+        let mut held = std::collections::HashSet::new();
+        if let Some(st) = d.text_story(sid, cell) {
+            holders(st, 1, &mut held);
+        }
+        held
+    }
+
+    /// Record what an edit of target (`sid`, `cell`) removed: what it `held` before and no
+    /// longer holds, and every story whose frames are all removed items (on into the stories
+    /// that those stories' anchored frames show).
+    fn record(&mut self, d: &Document, sid: StoryId, cell: Option<CellAddr>, held: &std::collections::HashSet<Holder>) {
+        let left = Removed::held(d, sid, cell);
+        let mut more = self.add(sid, held.difference(&left).copied());
+        while more {
+            more = false;
+            for (id, st) in &d.stories {
+                if self.stories.contains(id) || st.frames.is_empty() || !st.frames.iter().all(|f| self.items.contains(f)) {
+                    continue;
+                }
+                self.stories.insert(*id);
+                let mut inside = std::collections::HashSet::new();
+                holders(st, 1, &mut inside);
+                more |= self.add(*id, inside.into_iter());
+            }
+        }
+    }
+
+    /// Add what story `sid`'s tree no longer holds. True when that includes anchored items.
+    fn add(&mut self, sid: StoryId, gone: impl Iterator<Item = Holder>) -> bool {
+        let mut items = false;
+        for h in gone {
+            if let Holder::Item(id) = h {
+                items |= self.items.insert(id);
+            }
+            self.holders.insert((sid, h));
+        }
+        items
+    }
+
+    /// Target (`sid`, `cell`) with range `r`, as `d` now holds it: `None` when its story, note or
+    /// table is gone; else its whole text now (`whole`) or `r` within its text.
+    fn live_range(&self, d: &Document, sid: StoryId, cell: Option<CellAddr>, r: Range<usize>, whole: bool) -> Option<Range<usize>> {
+        if self.stories.contains(&sid) || cell.is_some_and(|c| self.holders.contains(&(sid, Holder::of(c)))) {
+            return None;
+        }
+        let len = d.text_story(sid, cell)?.len();
+        Some(if whole { 0..len } else { r.start.min(len)..r.end.min(len) })
     }
 }
 
@@ -1090,7 +1248,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let clip_len = clip.text().formatted_len.unwrap_or(0);
     let ChangeClip { plain, slice, mut left_out } = clip;
     let clip_text = ClipText { plain: &plain, formatted_len: slice.as_ref().map(|(sl, _)| sl.text.len()) };
-    let (count, changed, clipped, tables_as_text) = s.edit(|d, sel| {
+    let whole = context.domain != Domain::Selection;
+    let (count, changed, clipped, tables_as_text, removed) = s.edit(|d, sel| {
         let styles = d.styles.clone();
         let mut count = 0usize;
         // Tables the clipboard copies brought into type on a path as their text.
@@ -1100,15 +1259,14 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         // The formatted clipboard copy, adopted into this document before its first insert.
         let mut slice = slice.map(|(sl, source)| (sl, Some(source)));
         let mut clipped = false;
-        // The footnotes and tables an edit of this Change removed: the targets in them are gone.
-        let mut gone = std::collections::HashSet::new();
+        // What the edits of this Change removed: each target is taken from the document as it
+        // now is, and one in a removed story, note or table is gone.
+        let mut removed = Removed::default();
         for (sid, cell, r) in targets {
             if found.as_ref().is_some_and(|(at, in_cell, _)| *at != sid || *in_cell != cell) {
                 continue;
             }
-            if cell.is_some_and(|c| gone.contains(&(sid, Holder::of(c)))) {
-                continue;
-            }
+            let Some(r) = removed.live_range(d, sid, cell, r, whole) else { continue };
             let Some(story) = d.text_story(sid, cell) else { continue };
             // Collect matches first (positions refer to the original text), apply back to front.
             let text = story.text.get(r.clone()).ok_or_else(|| bad("find", "invalid selection bounds or UTF-8 boundary"))?;
@@ -1149,10 +1307,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 None => (None, 0),
             };
             // What the edits may remove, so the targets in it are passed over.
-            let mut held = std::collections::HashSet::new();
-            if let Some(story) = d.text_story(sid, cell).filter(|_| !format_only && !edits.is_empty()) {
-                holders(story, 1, &mut held);
-            }
+            let held = (!format_only && !edits.is_empty()).then(|| Removed::held(d, sid, cell));
+            let clip_text = fitted.as_ref().or(slice.as_ref().map(|(sl, _)| sl)).filter(|_| clips_here).map(|sl| sl.text.as_str());
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
             // The tables the clipboard copies bring in, renumbered once the edits are made.
             let mut inserted = std::collections::HashSet::new();
@@ -1167,8 +1323,13 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 let changed = if format_only {
                     range.clone()
                 } else {
+                    let next = st.text.get(range.end..).and_then(|t| t.chars().next());
                     if new.contains(designcraft_doc::is_break_char) {
-                        *new = end_paragraphs(new, st.text.get(range.end..).and_then(|t| t.chars().next()), clip_at, kept);
+                        *new = end_paragraphs(new, next, clip_at, kept);
+                    }
+                    let prev = st.text.get(..range.start).and_then(|t| t.chars().next_back());
+                    if !kept.is_empty() || prev == Some(designcraft_doc::TABLE_ANCHOR) || next == Some(designcraft_doc::TABLE_ANCHOR) {
+                        *new = isolate_table_anchors(new, prev, next, clip_text, clip_at, kept);
                     }
                     // Over a footnote reference or an anchored object the change doesn't keep,
                     // the note or object goes too.
@@ -1224,12 +1385,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 let kept = super::edit::anchored_table_ids(st).difference(&inserted).copied().collect();
                 super::edit::fresh_pasted_tables(d, sid, cell, &kept)?;
             }
-            if !held.is_empty() {
-                let mut left = std::collections::HashSet::new();
-                if let Some(story) = d.text_story(sid, cell) {
-                    holders(story, 1, &mut left);
-                }
-                gone.extend(held.difference(&left).map(|h| (sid, *h)));
+            if let Some(held) = &held {
+                removed.record(d, sid, cell, held);
             }
             if cell.is_none() && !format_only {
                 for ((range, _), len) in edits.iter().zip(&new_lens).rev() {
@@ -1249,12 +1406,12 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 break;
             }
         }
-        Ok((count, changed, clipped, tables_as_text))
+        Ok((count, changed, clipped, tables_as_text, removed))
     })?;
     // Change: Find Next goes on after the changed text, in the search's domain.
     if let (Some((sid, cell, old)), Some(len)) = (&found, changed) {
         let mut context = context;
-        context.after_change(s.doc()?, *sid, *cell, old, len);
+        context.after_change(s.doc()?, *sid, *cell, old, len, &removed);
         s.find_context = Some(context);
     }
     let mut out = json!({"count": count});
