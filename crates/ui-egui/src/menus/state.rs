@@ -238,7 +238,11 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
         return crate::canvas::can_go_through_history(app, if id == "view.goBack" { -1 } else { 1 });
     }
     if ui_label(id).is_some() {
-        return app.session.active().is_some() || id.starts_with("app.") || id.starts_with("window.") || id.starts_with("help.");
+        return app.session.active().is_some()
+            || id.starts_with("app.")
+            || id.starts_with("window.")
+            || id.starts_with("help.")
+            || id == "preflight.live";
     }
     enabled(app, id)
 }

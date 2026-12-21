@@ -284,14 +284,19 @@ impl Worker {
     }
 
     /// Asks the worker for state `of` unless it was the last state asked for (`again` asks for it
-    /// anyway). False when there is no worker, so the caller checks on its own thread.
+    /// anyway). False when background checks are disabled or waiting to retry after a failure, so
+    /// the caller checks on its own thread. True when a job is queued/in-flight, or when
+    /// [`MAX_WORKERS`] threads are already busy and the interface will be woken once a slot frees.
     fn ask(&mut self, ctx: &egui::Context, of: Checked, doc: Arc<Document>, cache: &Arc<Cache>, again: bool) -> bool {
+        self.ask_with(ctx, of, doc, cache, again, background())
+    }
+
+    fn ask_with(&mut self, ctx: &egui::Context, of: Checked, doc: Arc<Document>, cache: &Arc<Cache>, again: bool, allow_background: bool) -> bool {
         if self.channels.is_none() {
-            if !background() || !self.retry_due() {
+            if !allow_background || !self.retry_due() {
                 return false;
             }
-            if self.live.load(std::sync::atomic::Ordering::Relaxed) >= MAX_WORKERS {
-                ctx.request_repaint_after(SUPERSEDE_AFTER);
+            if self.live.load(std::sync::atomic::Ordering::Acquire) >= MAX_WORKERS {
                 return true;
             }
             self.failed = None;
@@ -322,7 +327,7 @@ impl Worker {
             ctx.request_repaint_after(SUPERSEDE_AFTER - running);
             return;
         }
-        if self.live.load(std::sync::atomic::Ordering::Relaxed) >= MAX_WORKERS {
+        if self.live.load(std::sync::atomic::Ordering::Acquire) >= MAX_WORKERS {
             return;
         }
         if let Some(channels) = spawn(ctx.clone(), &self.live) {
@@ -382,14 +387,20 @@ fn background() -> bool {
     !cfg!(test) && std::env::var_os("DESIGNCRAFT_SYNC_RENDER").is_none()
 }
 
-/// Counts a worker thread as alive until it ends, however it ends.
+/// Counts a worker thread as alive until it ends, however it ends, and wakes the interface
+/// when a slot frees at the [`MAX_WORKERS`] cap.
 #[cfg(not(target_arch = "wasm32"))]
-struct Alive(Arc<std::sync::atomic::AtomicUsize>);
+struct Alive {
+    live: Arc<std::sync::atomic::AtomicUsize>,
+    ctx: egui::Context,
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for Alive {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        if self.live.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) >= MAX_WORKERS {
+            self.ctx.request_repaint();
+        }
     }
 }
 
@@ -399,21 +410,19 @@ fn spawn(ctx: egui::Context, live: &Arc<std::sync::atomic::AtomicUsize>) -> Opti
     let (done_tx, rx) = std::sync::mpsc::channel::<Found>();
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cancelled = Arc::clone(&cancel);
-    live.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let alive = Alive(Arc::clone(live));
-    std::thread::Builder::new().name("designcraft-preflight".into()).spawn(move || run_worker(ctx, jobs, done_tx, cancelled, alive)).ok()?;
+    live.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let alive = Alive { live: Arc::clone(live), ctx };
+    std::thread::Builder::new().name("designcraft-preflight".into()).spawn(move || run_worker(jobs, done_tx, cancelled, alive)).ok()?;
     Some(Channel { tx, rx, cancel })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_worker(
-    ctx: egui::Context,
     jobs: std::sync::mpsc::Receiver<Job>,
     done_tx: std::sync::mpsc::Sender<Found>,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     alive: Alive,
 ) {
-    let _alive = alive;
     let mut own = None;
     // The linked files read and what they held, so a file is read once per new time.
     let mut links = LinkListChecks::default();
@@ -433,7 +442,7 @@ fn run_worker(
         if done_tx.send(check(&mut own, &mut links, job)).is_err() {
             break;
         }
-        ctx.request_repaint();
+        alive.ctx.request_repaint();
     }
 }
 

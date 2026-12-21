@@ -383,9 +383,56 @@ fn stopping_the_worker_discards_buffered_jobs() {
 
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let live = Arc::new(std::sync::atomic::AtomicUsize::new(1));
-    super::run_worker(ctx, jobs, done_tx, cancel, super::Alive(Arc::clone(&live)));
+    super::run_worker(jobs, done_tx, cancel, super::Alive { live: Arc::clone(&live), ctx });
     assert!(matches!(done_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
     assert_eq!(live.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn worker_cap_waits_without_polling_and_wakes_when_a_slot_frees() {
+    let (mut app, _) = overset_app();
+    let ctx = crate::test_window::context();
+    for _ in 0..3 {
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+    }
+    assert!(!ctx.has_requested_repaint());
+
+    let (of, doc) = Checked::new(&app).unwrap();
+    let cache = Arc::clone(&app.session.cache);
+    app.preflight.worker.live.store(super::MAX_WORKERS, std::sync::atomic::Ordering::Release);
+    assert!(app.preflight.worker.ask_with(&ctx, of.clone(), Arc::clone(&doc), &cache, false, true));
+    assert!(app.preflight.worker.channels.is_none());
+    assert!(!ctx.has_requested_repaint(), "cap wait must not poll on a timer");
+
+    // Dropping a worker at the cap wakes the interface after decrementing the counter.
+    drop(super::Alive { live: Arc::clone(&app.preflight.worker.live), ctx: ctx.clone() });
+    assert_eq!(app.preflight.worker.live.load(std::sync::atomic::Ordering::Acquire), super::MAX_WORKERS - 1);
+    assert!(ctx.has_requested_repaint(), "freeing a slot at the cap must wake the interface");
+
+    // Dropping a worker below the cap does not request an extra repaint.
+    for _ in 0..3 {
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+    }
+    assert!(!ctx.has_requested_repaint());
+    let below_cap = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+    drop(super::Alive { live: below_cap, ctx: ctx.clone() });
+    assert!(!ctx.has_requested_repaint());
+
+    // Once a slot is free, ask spawns a worker and completes the check.
+    assert!(app.preflight.worker.ask_with(&ctx, of, doc, &cache, false, true));
+    assert!(app.preflight.worker.channels.is_some());
+    assert!(app.preflight.worker.wait().is_some());
+    app.preflight.stop();
+}
+
+#[test]
+fn preflight_live_menu_is_enabled_without_a_document() {
+    let mut empty = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert!(empty.session.active().is_none());
+    assert!(crate::menus::menu_enabled(&empty, "preflight.live"));
+    assert_eq!(empty.run("preflight.live", json!({"on": false})).unwrap(), json!(false));
+    assert!(!empty.ui.live_preflight);
 }
 
 #[test]
