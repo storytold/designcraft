@@ -324,6 +324,28 @@ fn a_paste_into_the_same_file_open_twice_drops_actions_on_objects_left_behind() 
     assert_eq!(r["droppedActions"].as_u64(), Some(1), "{r} (own object {own}, the other copy's target {target})");
 }
 
+/// File › Revert replaces the document with its file, which may give the ids after the file's to other objects, so
+/// a paste after it keeps no action on an object left behind.
+#[test]
+fn a_paste_after_a_revert_drops_actions_on_objects_left_behind() {
+    let dir = std::env::temp_dir().join(format!("fnd-inter-revert-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.designcraft").to_string_lossy().into_owned();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let (shower, target) = (frame(&mut s, 72.0), frame(&mut s, 200.0));
+    s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+    s.execute("button.set", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": target, "show": true}]})).unwrap();
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    s.execute("selection.set", &json!({"ids": [shower]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    frame(&mut s, 300.0);
+    s.execute("file.revert", &json!({})).unwrap();
+    let r = s.execute("edit.paste", &json!({})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(r["droppedActions"].as_u64(), Some(1), "{r}");
+}
+
 /// A clipboard manager may take the clipboard over, so a copy comes back as the private flavour: pasted into the
 /// document it came from, it keeps its actions on objects left behind.
 #[test]

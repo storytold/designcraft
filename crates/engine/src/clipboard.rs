@@ -187,6 +187,29 @@ mod tests {
     use crate::Session;
 
     #[test]
+    fn the_private_flavour_without_a_whole_copy_mark_reads_as_unmarked() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].clone();
+        s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let snap = s.clipboard.clone().unwrap();
+        assert!(snap.copy.is_some(), "a copy made here is marked");
+        let marked = encode_private(&snap).expect("the flavour");
+        // Cut inside the mark: its tag and half its number.
+        let cut = &marked[..marked.len() - 4];
+        // As a writer that predates the mark writes it.
+        let legacy = encode_private(&ClipSnapshot { copy: None, ..snap.clone() }).expect("the flavour");
+        assert!(legacy.len() < marked.len());
+        let ids = |d: &Document| d.spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>();
+        for bytes in [cut, &legacy[..]] {
+            let back = decode_private(bytes).expect("it decodes");
+            assert_eq!(back.copy, None);
+            assert_eq!(ids(&back.doc), ids(&snap.doc));
+        }
+    }
+
+    #[test]
     fn the_private_flavour_keeps_the_items_their_story_an_embedded_asset_and_the_origin() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
