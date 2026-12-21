@@ -6360,3 +6360,22 @@ fn a_clicked_tables_frame_fits_the_table_styles_cell_paragraph_style() {
     assert!(table.cells.iter().all(|c| c.text.paras[0].style == "Big"), "the cells take the cell style's paragraph style");
     assert!(compose::Cache::new().get(doc, sid, None).overset_at.is_none(), "the table outgrows its {} pt frame", rect[3] - rect[1]);
 }
+
+/// Two native actions in one frame: closing document A activates B, then Select Cell changes
+/// B's selection. The baseline kept for the canvas's next frame must be B's, or the canvas
+/// drops B's change as belonging to another document.
+#[test]
+fn a_pending_table_announcement_follows_the_document_that_changed_last() {
+    use designcraft_doc::{Document, StoryId, TextSel, build::NewDocument};
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.add_document(designcraft_engine::DocState::new(Document::new(&NewDocument::default()), None));
+    let b = app.session.add_document(designcraft_engine::DocState::new(Document::new(&NewDocument::default()), None));
+    app.session.set_active(0);
+    let in_a = table_selection(&app);
+    app.session.set_active(b);
+    announce_table_change_later(&mut app, in_a);
+    let in_b = table_selection(&app);
+    app.session.doc_mut().expect("document B").selection.text = Some(TextSel::caret(StoryId(1), 0));
+    announce_table_change_later(&mut app, in_b);
+    assert_eq!(app.ui.table_announce_from, Some(in_b));
+}
