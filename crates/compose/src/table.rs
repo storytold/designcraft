@@ -903,7 +903,8 @@ pub(crate) fn place_table(
     let header = table.header_rows();
     let footer = table.footer_rows();
     let body_end = nr - footer;
-    let keep_end = keep_groups(table, &group_end, body_end);
+    let starts = row_starts(table, opts.table_depth);
+    let keep_end = keep_groups(table, &starts, &group_end, body_end);
     let sum = |a: usize, b: usize| heights[a..b].iter().sum::<f64>();
     let footer_h = sum(body_end, nr);
     let o = &table.options;
@@ -992,8 +993,8 @@ pub(crate) fn place_table(
         (sum(0, header), sum(next, end) + closing(end, body_end, last_footer_h))
     };
     let footer_before = |cur: &Cursor, next: usize, here: bool| {
-        table.rows.get(next).filter(|_| next < body_end).map_or(here, |row| {
-            let to = (row.start != StartParagraph::Anywhere).then_some((row.start, doc));
+        starts.get(next).filter(|_| next < body_end).map_or(here, |&start| {
+            let to = (start != StartParagraph::Anywhere).then_some((start, doc));
             footer_shows(o, frames, cols, cur, to, need(next))
         })
     };
@@ -1033,7 +1034,7 @@ pub(crate) fn place_table(
             let at_col_top = (top - col.y0).abs() < 1e-6;
             // A row its start option has just moved needs no further move.
             let met = started == Some(r) || (r == header && first_row_met == Some((cur.fi, cur.col)));
-            forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| !met));
+            forced = forced.or(row_start(starts[r], body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| !met));
             met_here = met;
             let room = bottom - (col.y0 + if header_here { sum(0, header) } else { 0.0 });
             // A run is only judged against an empty column once it is at the top of one that its row
@@ -1084,10 +1085,10 @@ pub(crate) fn place_table(
             prev_fi = Some(cur.fi);
             first_frag = false;
         }
-        if move_on(cur, forced.take(), met_here.then(|| table.rows[r].start), (cols, frames, doc)) {
+        if move_on(cur, forced.take(), met_here.then(|| starts[r]), (cols, frames, doc)) {
             started = Some(r);
         }
-        if !land(cur, started.filter(|&s| s == r).map(|_| table.rows[r].start), frames, doc) {
+        if !land(cur, started.filter(|&s| s == r).map(|_| starts[r]), frames, doc) {
             // Overset: the last footer rows shown are the ones to edit.
             unrepeat_at(out, last_footer, body_end..nr);
             return false;
@@ -1220,16 +1221,23 @@ fn next_group(heights: &[f64], r: usize, (kept, held): (usize, usize), room: f64
     held
 }
 
+/// Each row's Start Row as layout applies it. Only a table anchored in a story's own text
+/// (`table_depth` 0) moves rows to another column or frame: a nested table is set inside its
+/// cell, so a start option there, set before or read from a file, does nothing.
+fn row_starts(table: &Table, table_depth: usize) -> Vec<StartParagraph> {
+    table.rows.iter().map(|row| if table_depth == 0 { row.start } else { StartParagraph::Anywhere }).collect()
+}
+
 /// Keep with Next Row: where each row's group ends when the rows kept with the next stay with
 /// it (`group_end`: the groups merged cells hold together). A row moves on to the next column
 /// only with the rows after it; unlike merged cells, InDesign lets go of the keep when the rows
 /// can't fit an empty column.
-fn keep_groups(table: &Table, group_end: &[usize], body_end: usize) -> Vec<usize> {
+fn keep_groups(table: &Table, starts: &[StartParagraph], group_end: &[usize], body_end: usize) -> Vec<usize> {
     let mut keep_end = group_end.to_vec();
     for r in (0..body_end).rev() {
         let e = group_end[r];
         // A row with a start option ends the kept run before it, so it can start where it asks.
-        if e < body_end && table.rows[e - 1].keep_with_next && table.rows[e].start == StartParagraph::Anywhere {
+        if e < body_end && table.rows[e - 1].keep_with_next && starts[e] == StartParagraph::Anywhere {
             keep_end[r] = keep_end[e];
         }
     }

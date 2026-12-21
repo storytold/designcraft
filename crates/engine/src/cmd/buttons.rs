@@ -169,11 +169,15 @@ struct ParseCtx<'a> {
     doc: &'a Document,
     /// The file this document was saved to, if it has been.
     path: Option<&'a str>,
+    /// The stored action an edit keeps the kind of without giving what it acts on (a destination, a state
+    /// object or state): that stays as stored, unchecked, so an action whose anchor or object is gone can still
+    /// be edited.
+    kept: Option<&'a ButtonAction>,
 }
 
 impl<'a> ParseCtx<'a> {
     fn of(cmd: &'static str, st: &'a DocState) -> Self {
-        ParseCtx { cmd, doc: &st.doc, path: st.path.as_deref() }
+        ParseCtx { cmd, doc: &st.doc, path: st.path.as_deref(), kept: None }
     }
 }
 
@@ -281,6 +285,14 @@ fn parse(cx: &ParseCtx, p: &Value, default: Option<&'static str>) -> Result<Opti
         }
         "destination" => {
             let zoom = zoom_param(id, p)?;
+            if let Some(ButtonAction::GoToDestination { anchor, document, anchor_name, .. }) = cx.kept {
+                return Ok(Some(ButtonAction::GoToDestination {
+                    anchor: *anchor,
+                    document: document.clone(),
+                    anchor_name: anchor_name.clone(),
+                    zoom,
+                }));
+            }
             let anchor = p.get("anchor").and_then(Value::as_u64);
             match p.get("document").and_then(Value::as_str).filter(|d| !d.is_empty()) {
                 None => {
@@ -315,11 +327,17 @@ fn parse(cx: &ParseCtx, p: &Value, default: Option<&'static str>) -> Result<Opti
         }
         "showHide" => ButtonAction::ShowHide { targets: visibility_targets(cx, p)? },
         "state" => {
+            if let Some(kept @ ButtonAction::GoToState { .. }) = cx.kept {
+                return Ok(Some(kept.clone()));
+            }
             let object = state_object(cx, p)?;
             ButtonAction::GoToState { object: object.id, state: state_index(cx, p, object)? }
         }
         "nextState" | "previousState" => {
-            let object = state_object(cx, p)?.id;
+            let object = match cx.kept {
+                Some(ButtonAction::GoToNextState { object, .. } | ButtonAction::GoToPreviousState { object, .. }) => *object,
+                _ => state_object(cx, p)?.id,
+            };
             let wrap = match p.get("wrap") {
                 None | Some(Value::Null) => false,
                 Some(v) => v.as_bool().ok_or_else(|| bad(id, "`wrap` is true or false"))?,
@@ -350,7 +368,7 @@ fn parse_action(cx: &ParseCtx, p: &Value) -> Result<ButtonAction> {
 
 /// The `id` (or `ids`), `event` and `index` params of a command that names one action, checked
 /// against the document: the buttons, which all hold the same list for the event (as the panel
-/// edits a selection of buttons that do), and that list.
+/// edits a selection of buttons that do; see [`shared_list`]), and that list.
 fn named_action(cmd: &'static str, s: &Session, p: &Value, index_key: &str) -> Result<(Vec<ItemId>, ButtonEvent, usize, Vec<ActionEntry>)> {
     let ids = match super::ids_param(p, "ids") {
         Some(ids) if !ids.is_empty() => ids,
@@ -363,16 +381,46 @@ fn named_action(cmd: &'static str, s: &Session, p: &Value, index_key: &str) -> R
     let mut lists = Vec::with_capacity(ids.len());
     for id in &ids {
         let b = find_item(d, *id).and_then(|it| it.button.as_ref()).ok_or_else(|| bad(cmd, "no such button"))?;
-        lists.push(b.actions(event));
+        lists.push((*id, b.actions(event)));
     }
-    let list = lists.first().map(|l| l.to_vec()).unwrap_or_default();
-    if lists.iter().any(|l| *l != list.as_slice()) {
-        return Err(bad(cmd, format!("the buttons hold different `{}` lists", event.id())));
-    }
+    let list = shared_list(&lists).ok_or_else(|| bad(cmd, format!("the buttons hold different `{}` lists", event.id())))?;
     if index >= list.len() {
         return Err(bad(cmd, format!("`{}` has no action {index}", event.id())));
     }
     Ok((ids, event, index, list))
+}
+
+/// The list that `lists`, each button's list with the button's id, hold in common: each button holds it with itself
+/// left out of its Show/Hide targets ([`for_item`]), so a target one button leaves out is taken from another's list,
+/// at its place there, and a button naming itself counts as leaving itself out. `None` when the buttons hold
+/// different lists.
+fn shared_list(lists: &[(ItemId, &[ActionEntry])]) -> Option<Vec<ActionEntry>> {
+    let owned: Vec<(ItemId, Vec<ActionEntry>)> = lists.iter().map(|(id, list)| (*id, own_list(list, *id))).collect();
+    let mut shared = owned.first()?.1.clone();
+    for (_, list) in &owned {
+        if list.len() != shared.len() {
+            return None;
+        }
+        for (into, from) in shared.iter_mut().zip(list.iter()) {
+            let (ButtonAction::ShowHide { targets: into }, ButtonAction::ShowHide { targets: from }) = (&mut into.action, &from.action) else {
+                continue;
+            };
+            for (k, t) in from.iter().enumerate() {
+                if into.iter().any(|x| x.id == t.id) {
+                    continue;
+                }
+                // After the target that comes before it in `from`, which `into` holds by now; else first.
+                let after = k.checked_sub(1).and_then(|before| into.iter().position(|x| Some(x.id) == from.get(before).map(|b| b.id)));
+                into.insert(after.map_or(0, |i| i + 1), *t);
+            }
+        }
+    }
+    owned.iter().all(|(id, list)| own_list(&shared, *id) == *list).then_some(shared)
+}
+
+/// `list` as button `id` holds it ([`for_item`]).
+fn own_list(list: &[ActionEntry], id: ItemId) -> Vec<ActionEntry> {
+    list.iter().map(|e| ActionEntry { action: for_item(&e.action, id), enabled: e.enabled }).collect()
 }
 
 /// Replace the list of `event` on each of `ids` with `list(id)` (an empty list removes the event).
@@ -461,6 +509,7 @@ fn edit_action(s: &mut Session, p: &Value) -> Result<Value> {
         // The action's current values, with the given params over them: a new kind keeps what
         // it shares with the old one (a page action's zoom), and `enabled` stays. Stored Show/Hide
         // targets that are gone drop out, so an edit can repair the action; given ones are checked.
+        // A destination, state object or state the edit doesn't give stays as stored ([`ParseCtx::kept`]).
         let current = match &entry.action {
             ButtonAction::ShowHide { targets } => {
                 let doc = &s.doc()?.doc;
@@ -468,7 +517,8 @@ fn edit_action(s: &mut Session, p: &Value) -> Result<Value> {
             }
             other => other.clone(),
         };
-        let mut merged = serde_json::to_value(&current).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let stored = serde_json::to_value(&current).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let mut merged = stored.clone();
         merged.remove("kind");
         merged.insert("action".into(), json!(action_id(&current)));
         for key in ACTION_PARAMS.iter().chain(&["action"]) {
@@ -476,27 +526,27 @@ fn edit_action(s: &mut Session, p: &Value) -> Result<Value> {
                 merged.insert((*key).to_string(), v.clone());
             }
         }
-        entry.action = parse_action(&ParseCtx::of(ID, s.doc()?), &Value::Object(merged))?;
+        let same_kind = p.get("action").and_then(Value::as_str).is_none_or(|a| a == action_id(&current));
+        // A target the edit resends unchanged (a panel row sends the whole action) is not given:
+        // parsing it again would resolve a stored anchor id afresh, after the id was reused.
+        let gives_target =
+            ["anchor", "document", "anchorName", "object", "state"].iter().any(|k| p.get(*k).is_some_and(|v| stored.get(*k) != Some(v)));
+        let cx = ParseCtx { kept: (same_kind && !gives_target).then_some(&current), ..ParseCtx::of(ID, s.doc()?) };
+        entry.action = parse_action(&cx, &Value::Object(merged))?;
     }
     if let Some(on) = enabled {
         entry.enabled = on;
     }
     let out = json!({"action": for_item(&entry.action, id)});
     // An object is never its own Show/Hide target, so each button's copy leaves itself out.
-    store_list(s, &ids, event, |own| {
-        let mut list = list.clone();
-        if let Some(entry) = list.get_mut(index) {
-            entry.action = for_item(&entry.action, own);
-        }
-        list
-    })?;
+    store_list(s, &ids, event, |own| own_list(&list, own))?;
     Ok(out)
 }
 
 fn remove_action(s: &mut Session, p: &Value) -> Result<Value> {
     let (ids, event, index, mut list) = named_action("button.removeAction", s, p, "index")?;
     list.remove(index);
-    store_list(s, &ids, event, |_| list.clone())?;
+    store_list(s, &ids, event, |own| own_list(&list, own))?;
     Ok(Value::Null)
 }
 
@@ -506,7 +556,7 @@ fn move_action(s: &mut Session, p: &Value) -> Result<Value> {
     let to = usize_param(ID, p, "to")?.ok_or_else(|| bad(ID, "`to` required"))?;
     let entry = list.remove(from);
     list.insert(to.min(list.len()), entry);
-    store_list(s, &ids, event, |_| list.clone())?;
+    store_list(s, &ids, event, |own| own_list(&list, own))?;
     Ok(Value::Null)
 }
 
@@ -547,11 +597,11 @@ fn button_entry(it: &Item) -> Option<Value> {
     }))
 }
 
-/// The buttons on the document's spreads, then those anchored in text.
+/// The buttons on the document's spreads, then those on parent spreads, then those anchored in text.
 fn list_buttons(s: &mut Session, _: &Value) -> Result<Value> {
     let d = &s.doc()?.doc;
     let mut out = Vec::new();
-    for sp in &d.spreads {
+    for sp in d.spreads.iter().chain(&d.parents) {
         for top in &sp.items {
             top.walk(&mut |it| out.extend(button_entry(it)));
         }
@@ -617,6 +667,7 @@ pub(crate) fn export_warnings(d: &Document, target: ExportTarget) -> Vec<String>
             let why = match i.reason {
                 IssueReason::Unsupported => "",
                 IssueReason::Broken => ": what it acts on is missing",
+                IssueReason::Placement => ": the button, or an object it shows or hides, is on a parent page or anchored in text",
             };
             format!("{who}: {} › {label} is not exported to {format}{why}", i.event.label())
         })
@@ -799,7 +850,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Button Action Issues",
             [],
             None,
-            "{target?: pdf|epub|epubFixed|html|preview (default pdf)} → [{id, name, event, index, action, reason: unsupported|broken}] — the enabled actions that won't run there: unsupported by the target, or broken (what they act on is gone)",
+            "{target?: pdf|epub|epubFixed|html|preview (default pdf)} → [{id, name, event, index, action, reason: unsupported|broken|placement}] — the enabled actions that won't run there: unsupported by the target, broken (what they act on is gone), or placement (PDF: the button, or an object it shows or hides, is on a parent page or anchored in text)",
             super::has_doc,
             list_issues
         ),
@@ -809,7 +860,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Press Button",
             [],
             None,
-            "{id, event?: releaseOrTap|release|tap|click|rollOver|rollOff|focus|blur (default releaseOrTap)} → {effects: [goToPage {page, zoom} | openUrl {url} | zoom {view} | skipped {index, kind, reason}]} — runs the event's actions in the button preview; the document doesn't change",
+            "{id, event?: releaseOrTap|release|tap|click|rollOver|rollOff|focus|blur (default releaseOrTap), page?: page index the preview starts on when none is running (default 0)} → {effects: [goToPage {page, zoom} | openUrl {url} | zoom {view} | skipped {index, kind, reason}]} — runs the event's actions in the button preview; the document doesn't change",
             super::has_doc,
             press_button
         ),
@@ -828,10 +879,19 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!(noundo "button.resetPreview", "Reset Button Preview", [], None, "{} — the button preview goes back to the document's own state", super::has_doc, |s, _| {
-            s.doc_mut()?.button_runtime = None;
-            Ok(Value::Null)
-        }),
+        cmd!(
+            noundo "button.resetPreview",
+            "Reset Button Preview",
+            [],
+            None,
+            "{page?: page index the preview starts on (default 0)} — the button preview goes back to the document's own state",
+            super::has_doc,
+            |s, p| {
+                let page = preview_start_page(s, "button.resetPreview", p)?;
+                s.doc_mut()?.button_runtime = page.map(crate::button_runtime::ButtonRuntime::starting_on);
+                Ok(Value::Null)
+            }
+        ),
     ]
 }
 
@@ -847,14 +907,27 @@ fn press_button(s: &mut crate::Session, p: &Value) -> crate::Result<Value> {
             .ok_or_else(|| super::bad(ID, format!("unknown event `{}`", v.as_str().map_or_else(|| v.to_string(), str::to_string))))?,
     };
     let id = p.get("id").and_then(Value::as_u64).map(ItemId).ok_or_else(|| super::bad(ID, "`id` required"))?;
+    let start = preview_start_page(s, ID, p)?.unwrap_or(0);
     let cache = s.cache.clone();
     let st = s.doc_mut()?;
     if !find_item(&st.doc, id).is_some_and(Item::is_visibility_target) {
         return Err(super::bad(ID, "no such button"));
     }
     let doc = st.doc.clone();
-    let effects = st.button_runtime.get_or_insert_with(ButtonRuntime::new).press(&doc, &cache, id, event);
+    let effects = st.button_runtime.get_or_insert_with(|| ButtonRuntime::starting_on(start)).press(&doc, &cache, id, event);
     Ok(json!({"effects": effects}))
+}
+
+/// The optional `page` param of the preview commands: a page index of the active document.
+fn preview_start_page(s: &crate::Session, cmd: &str, p: &Value) -> crate::Result<Option<usize>> {
+    let Some(v) = p.get("page").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let pages = s.doc()?.doc.page_count();
+    match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+        Some(n) if n < pages => Ok(Some(n)),
+        _ => Err(super::bad(cmd, format!("`page` must be a page index below {pages}"))),
+    }
 }
 
 #[cfg(test)]

@@ -161,6 +161,10 @@ pub struct DocState {
     pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
     /// Incremented whenever [`Self::pasteboard_bounds`] changes, so canvas caches re-render.
     pub pasteboard_revision: u64,
+    /// The highest id handed out by a state of this document that undo, redo or a rollback has since
+    /// replaced. Edits allocate above it, so no id is allocated twice in a session. Not part of any
+    /// document state.
+    pub(crate) id_floor: u64,
     /// Ephemeral print options travel with a desktop worker's document snapshot.
     #[cfg(windows)]
     staged_print_driver_settings: StagedPrintDriverSettings,
@@ -268,6 +272,7 @@ impl DocState {
             page_removed_at: Arc::new(std::collections::HashMap::new()),
             pasteboard_bounds,
             pasteboard_revision: 0,
+            id_floor: 0,
             #[cfg(windows)]
             staged_print_driver_settings: Default::default(),
         }
@@ -416,6 +421,7 @@ impl DocState {
             page_removed_at: Arc::clone(&self.page_removed_at),
             pasteboard_bounds: Arc::clone(&self.pasteboard_bounds),
             pasteboard_revision: self.pasteboard_revision,
+            id_floor: self.id_floor,
             #[cfg(windows)]
             staged_print_driver_settings: self.staged_print_driver_settings.clone(),
         }
@@ -470,6 +476,23 @@ impl DocState {
     }
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.doc, &self.saved_doc)
+    }
+    /// Before another state of this document replaces the current one: the ids it handed out stay
+    /// taken ([`Self::id_floor`]).
+    pub(crate) fn remember_ids(&mut self) {
+        self.id_floor = self.id_floor.max(self.doc.next_id);
+    }
+    /// Before an edit: the document allocates above [`Self::id_floor`]. Not an edit itself, so a
+    /// saved document stays saved.
+    pub(crate) fn allocate_above_floor(&mut self) {
+        if self.doc.next_id >= self.id_floor {
+            return;
+        }
+        let saved = Arc::ptr_eq(&self.doc, &self.saved_doc);
+        Arc::make_mut(&mut self.doc).next_id = self.id_floor;
+        if saved {
+            self.saved_doc = Arc::clone(&self.doc);
+        }
     }
     pub fn title(&self) -> String {
         self.path
@@ -830,6 +853,10 @@ pub struct Session {
     active: Option<usize>,
     /// An undoable command is running: the commands it runs are part of its undo step.
     in_undo_step: bool,
+    /// The undo step label the running command asks for in place of its own (a break character
+    /// typed in a table cell records a Start Row change, not typing). Only the outermost
+    /// command's choice is kept.
+    pub(crate) step_label: Option<&'static str>,
     /// Scripts running one inside another, and the steps the outermost may still run
     /// ([`script::MAX_SCRIPT_DEPTH`], [`script::MAX_SCRIPT_STEPS`]).
     pub(crate) script_depth: usize,
@@ -964,6 +991,7 @@ impl Session {
             docs: vec![],
             active: None,
             in_undo_step: false,
+            step_label: None,
             script_depth: 0,
             script_steps: 0,
             prefs: Prefs::default(),
@@ -1173,14 +1201,17 @@ impl Session {
             self.sync_color();
         }
     }
-    /// Run `f` with document `i` active and make the document that was active active again after.
-    /// For a command's own edits in another document: none of [`Session::set_active`]'s changes
-    /// to the session (the IME composition, the place cursor, the data preview, the find scope,
-    /// the tool and colour state) are made.
+    /// Run `f` with document `i` active and make the document that was active active again after,
+    /// with the find scope it had. For a command's own edits in another document: none of
+    /// [`Session::set_active`]'s changes to the session (the IME composition, the place cursor,
+    /// the data preview, the find scope, the tool and colour state) are made. A find scope that
+    /// `f`'s edits leave behind the document's revision is dropped as usual afterwards.
     pub(crate) fn in_document<T>(&mut self, i: usize, f: impl FnOnce(&mut Session) -> T) -> T {
         let active = self.active.replace(i);
+        let find = self.find_context.clone();
         let out = f(self);
         self.active = active;
+        self.find_context = find;
         out
     }
     pub fn add_document(&mut self, mut d: DocState) -> usize {
@@ -1209,6 +1240,7 @@ impl Session {
         let Some(st) = self.active_mut() else { return };
         st.preview_record = None;
         let Some(stash) = st.preview_stash.take() else { return };
+        st.remember_ids();
         st.doc = stash;
         st.bump_revision();
     }
@@ -1352,6 +1384,15 @@ impl Session {
         }
         // Preview restoration can replace the document before a Find handler resolves bounds.
         self.discard_stale_find_scope();
+        // A command that may edit allocates above every id handed out before. Undo, redo and the
+        // History panel put back exact states, so they leave the document as it is.
+        if (spec.undoable || spec.journal)
+            && !matches!(id, "edit.undo" | "edit.redo")
+            && !id.starts_with("edit.history.")
+            && let Some(st) = self.active_mut()
+        {
+            st.allocate_above_floor();
+        }
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let before_pb = self.active().map(|d| d.pasteboard_bounds.clone());
         let before_revision = self.active().map(|d| d.revision);
@@ -1360,8 +1401,12 @@ impl Session {
         // What an undoable command runs is part of its undo step.
         let nested = self.in_undo_step;
         self.in_undo_step = nested || spec.undoable;
+        let outer_label = self.step_label.take();
         let ran = (spec.run)(self, params);
         self.in_undo_step = nested;
+        if nested {
+            self.step_label = outer_label;
+        }
         let r = match ran {
             Ok(r) => r,
             Err(e) => {
@@ -1410,6 +1455,7 @@ impl Session {
                 && let (Some((_, old, selection)), Some(st)) = (before.as_ref(), self.active_mut())
                 && let Err(e) = cmd::toc::validate_book_layout(id, old, &st.doc, listed)
             {
+                st.remember_ids();
                 st.doc = old.clone();
                 st.selection = selection.clone();
                 if let Some(revision) = before_revision {
@@ -1571,6 +1617,7 @@ impl Session {
         before_pb: Option<Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>>,
         nested: bool,
     ) {
+        let label = if nested { None } else { self.step_label.take() };
         if let (Some((uid, old, selection)), Some(st)) = (before, self.active())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
@@ -1579,7 +1626,7 @@ impl Session {
             && !nested
         {
             let pasteboard_bounds = before_pb.unwrap_or_else(|| st.pasteboard_bounds.clone());
-            let entry = HistoryEntry { label: spec.label.to_string(), doc: old, selection, pasteboard_bounds };
+            let entry = HistoryEntry { label: label.unwrap_or(spec.label).to_string(), doc: old, selection, pasteboard_bounds };
             self.record_undo_entry(entry);
         }
     }
@@ -1778,6 +1825,7 @@ impl Session {
         let defer_shrink = self.in_undo_step;
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
+        doc.next_id = doc.next_id.max(st.id_floor);
         let mut sel = st.selection.clone();
         let anchored = sel.anchored;
         let anchored_id = anchored.and_then(|a| a.object(&doc)).map(|o| o.item.id);

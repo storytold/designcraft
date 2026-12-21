@@ -47,14 +47,25 @@ fn is_button(it: &Item) -> bool {
     it.button.is_some() && it.form_field.is_none()
 }
 
-/// The actions of `button` an interactive PDF can carry, with their events: enabled, and
-/// supported in PDF for both the event and the kind.
-fn exported_actions(button: &Button) -> impl Iterator<Item = (ButtonEvent, &ButtonAction)> {
-    button
-        .events
-        .iter()
-        .filter(|e| e.event.supported(ExportTarget::Pdf))
-        .flat_map(|e| e.actions.iter().filter(|a| a.enabled && a.action.supported(ExportTarget::Pdf)).map(move |a| (e.event, &a.action)))
+/// The actions [`designcraft_doc::button_issues`] lists for PDF, by button, event and index.
+type Reported = HashSet<(ItemId, ButtonEvent, usize)>;
+
+fn reported(doc: &Document) -> Reported {
+    designcraft_doc::button_issues(doc, ExportTarget::Pdf).into_iter().map(|i| (i.id, i.event, i.index)).collect()
+}
+
+/// The actions of `button` (item `id`) an interactive PDF writes, with their events: enabled,
+/// supported in PDF for both the event and the kind, and not listed in `reported`, so the file
+/// leaves out exactly what the export reports (a Show/Hide with one target gone is skipped whole,
+/// as the preview skips it).
+fn exported_actions<'b>(id: ItemId, button: &'b Button, reported: &'b Reported) -> impl Iterator<Item = (ButtonEvent, &'b ButtonAction)> {
+    button.events.iter().filter(|e| e.event.supported(ExportTarget::Pdf)).flat_map(move |e| {
+        e.actions
+            .iter()
+            .enumerate()
+            .filter(move |(i, a)| a.enabled && a.action.supported(ExportTarget::Pdf) && !reported.contains(&(id, e.event, *i)))
+            .map(move |(_, a)| (e.event, &a.action))
+    })
 }
 
 /// The action a non-interactive PDF keeps as a link annotation for `button` drawn on sheet
@@ -81,11 +92,10 @@ pub(crate) fn link_action<'b>(doc: &Document, sheets: &[Sheet], sheet: usize, bu
 
 /// The enabled button actions of the exported pages a non-interactive PDF leaves out: all but
 /// the one each button keeps as a link (where it is first drawn). Those
-/// [`designcraft_doc::button_issues`] lists for PDF (unsupported or broken) are not counted: the
-/// export reports each of them on its own.
+/// [`designcraft_doc::button_issues`] lists for PDF (unsupported, broken, or on a parent page or
+/// anchored in text) are not counted: the export reports each of them on its own.
 pub(crate) fn left_out(doc: &Document, sheets: &[Sheet]) -> usize {
-    let issues: HashSet<(ItemId, ButtonEvent, usize)> =
-        designcraft_doc::button_issues(doc, ExportTarget::Pdf).into_iter().map(|i| (i.id, i.event, i.index)).collect();
+    let issues = reported(doc);
     let mut seen = HashSet::new();
     let mut n = 0usize;
     visit(doc, sheets, |sheet, _, it| {
@@ -120,6 +130,12 @@ pub(crate) fn any_hidden_field(doc: &Document, sheets: &[Sheet]) -> bool {
     found
 }
 
+/// Whether `it` starts hidden until triggered: a button, form field or multi-state object with the
+/// flag, which an interactive PDF draws behind a show/hide group that starts off.
+pub(crate) fn starts_hidden(it: &Item) -> bool {
+    it.hidden_until_triggered && (it.button.is_some() || it.form_field.is_some() || !it.states.is_empty())
+}
+
 /// The items of the exported pages that need an optional content group, each with whether it
 /// shows when the file opens: the targets of show/hide actions, and buttons, form fields and
 /// multi-state objects that are hidden until triggered.
@@ -127,13 +143,14 @@ pub(crate) fn show_groups(doc: &Document, sheets: &[Sheet]) -> Vec<(ItemId, bool
     let mut present = HashSet::new();
     let mut hidden = HashSet::new();
     let mut targets = HashSet::new();
+    let reported = reported(doc);
     visit(doc, sheets, |_, _, it| {
         present.insert(it.id);
-        if it.hidden_until_triggered && (it.button.is_some() || it.form_field.is_some() || !it.states.is_empty()) {
+        if starts_hidden(it) {
             hidden.insert(it.id);
         }
         if let Some(b) = &it.button {
-            for (_, a) in exported_actions(b) {
+            for (_, a) in exported_actions(it.id, b, &reported) {
                 if let ButtonAction::ShowHide { targets: t } = a {
                     targets.extend(t.iter().filter(|t| t.id != it.id).map(|t| t.id));
                 }
@@ -152,12 +169,13 @@ pub(crate) fn never_shown<'d>(doc: &'d Document, sheets: &[Sheet]) -> Vec<&'d It
     let mut hidden: Vec<&Item> = Vec::new();
     let mut seen = HashSet::new();
     let mut shown = HashSet::new();
+    let reported = reported(doc);
     visit(doc, sheets, |_, _, it| {
-        if it.hidden_until_triggered && (it.button.is_some() || it.form_field.is_some() || !it.states.is_empty()) && seen.insert(it.id) {
+        if starts_hidden(it) && seen.insert(it.id) {
             hidden.push(it);
         }
         if let Some(b) = &it.button {
-            for (_, a) in exported_actions(b) {
+            for (_, a) in exported_actions(it.id, b, &reported) {
                 if let ButtonAction::ShowHide { targets } = a {
                     shown.extend(targets.iter().filter(|t| t.show && t.id != it.id).map(|t| t.id));
                 }
@@ -213,30 +231,28 @@ fn named(name: &str) -> Vec<Dict> {
     vec![action("Named", [("N", Object::name(name))])]
 }
 
-/// `path` as a PDF file specification string (ISO 32000-1 7.11.2): `/` separators, and a drive
-/// letter as the first component (`C:\a.pdf` is `/C/a.pdf`).
-fn pdf_path(path: &str) -> String {
-    let p = path.replace('\\', "/");
-    let b = p.as_bytes();
-    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' { format!("/{}/{}", &p[..1], p[2..].trim_start_matches('/')) } else { p }
-}
-
-/// The PDF exported from the document at `document`: the same path with a `.pdf` extension.
-fn exported_pdf_path(document: &str) -> String {
+/// The PDF exported from the document at `document`: the same path with a `.pdf` extension, as a
+/// file specification string ([`designcraft_doc::pdf_file_path`]).
+fn exported_pdf_path(document: &str) -> Option<String> {
+    // The document's own path is checked too: a new extension could drop what made it unsafe.
+    if !designcraft_doc::is_safe_file_path(document) {
+        return None;
+    }
     let d = document.replace('\\', "/");
     let name_at = d.rfind('/').map_or(0, |i| i + 1);
     let stem_end = d[name_at..].rfind('.').filter(|&i| i > 0).map_or(d.len(), |i| name_at + i);
-    pdf_path(&format!("{}.pdf", &d[..stem_end]))
+    designcraft_doc::pdf_file_path(&format!("{}.pdf", &d[..stem_end]))
 }
 
-/// A file specification dictionary for `path`.
-fn file_spec(path: &str) -> Dict {
-    let p = pdf_path(path);
+/// A file specification dictionary for `path`; `None` when no file specification can name it
+/// ([`designcraft_doc::pdf_file_path`]).
+fn file_spec(path: &str) -> Option<Dict> {
+    let p = designcraft_doc::pdf_file_path(path)?;
     let mut d = Dict::new();
     d.set("Type", Object::name("Filespec"));
     d.set("F", PdfString::literal(p.as_bytes()));
     d.set("UF", PdfString::text(&p));
-    d
+    Some(d)
 }
 
 /// What the actions resolve against.
@@ -250,6 +266,8 @@ struct Targets<'a> {
     names: HashMap<ItemId, String>,
     /// The optional content groups in the file, by name.
     groups: HashMap<String, ObjRef>,
+    /// The actions the export reports instead of writing.
+    reported: Reported,
 }
 
 impl Targets<'_> {
@@ -290,20 +308,21 @@ impl Targets<'_> {
                 vec![action("URI", [("URI", Object::String(PdfString::literal(url.as_bytes())))])]
             }
             A::GoToUrl { .. } => Vec::new(),
-            A::GoToDestination { anchor, document, zoom, .. } if document.is_empty() => {
-                page(self.cache.xref_index(self.doc).page_index(*anchor), zoom)
+            A::GoToDestination { anchor, document, anchor_name, zoom } if document.is_empty() => {
+                page(self.doc.destination_anchor(*anchor, anchor_name).and_then(|a| self.cache.xref_index(self.doc).page_index(a.id)), zoom)
             }
-            // A network share or URL could make the reader's viewer contact an attacker, as for Open File.
-            A::GoToDestination { document, anchor_name, .. } if designcraft_doc::is_safe_file_path(document) => {
+            // A path no file specification can name (a network share, a URL, a root without a drive) is
+            // left out; `button_issues` reports it.
+            A::GoToDestination { document, anchor_name, .. } => {
+                let Some(file) = exported_pdf_path(document) else { return Vec::new() };
                 // A named destination of the other document's PDF; its first page without a name.
                 let dest = if anchor_name.is_empty() {
                     Object::Array(vec![Object::Int(0), Object::name("XYZ"), Object::Null, Object::Null, Object::Null])
                 } else {
                     Object::String(PdfString::literal(anchor_name.as_bytes()))
                 };
-                vec![action("GoToR", [("F", Object::String(PdfString::literal(exported_pdf_path(document).as_bytes()))), ("D", dest)])]
+                vec![action("GoToR", [("F", Object::String(PdfString::literal(file.as_bytes()))), ("D", dest)])]
             }
-            A::GoToDestination { .. } => Vec::new(),
             A::ShowHide { targets } => targets
                 .iter()
                 .filter(|t| t.id != own)
@@ -322,15 +341,15 @@ impl Targets<'_> {
             A::GoToState { .. } | A::GoToNextState { .. } | A::GoToPreviousState { .. } => Vec::new(),
             A::GoToPreviousView => named("GoBack"),
             A::GoToNextView => named("GoForward"),
-            A::OpenFile { path } if designcraft_doc::is_safe_file_path(path) => {
+            A::OpenFile { path } => {
+                let Some(spec) = file_spec(path) else { return Vec::new() };
                 if path.to_ascii_lowercase().ends_with(".pdf") {
                     let first = Object::Array(vec![Object::Int(0), Object::name("XYZ"), Object::Null, Object::Null, Object::Null]);
-                    vec![action("GoToR", [("F", Object::Dict(file_spec(path))), ("D", first)])]
+                    vec![action("GoToR", [("F", Object::Dict(spec)), ("D", first)])]
                 } else {
-                    vec![action("Launch", [("F", Object::Dict(file_spec(path))), ("NewWindow", Object::Bool(true))])]
+                    vec![action("Launch", [("F", Object::Dict(spec)), ("NewWindow", Object::Bool(true))])]
                 }
             }
-            A::OpenFile { .. } => Vec::new(),
             A::ViewZoom { view } => named(match view {
                 ViewZoom::ActualSize => "ActualSize",
                 ViewZoom::FitPage => "FitPage",
@@ -356,7 +375,7 @@ impl Targets<'_> {
         for (key, events) in EVENT_KEYS {
             let mut chain: Vec<Dict> = Vec::new();
             for event in events {
-                for (_, a) in exported_actions(button).filter(|(e, _)| e == event) {
+                for (_, a) in exported_actions(own, button, &self.reported).filter(|(e, _)| e == event) {
                     chain.extend(self.actions(a, own, sheet));
                 }
             }
@@ -450,7 +469,7 @@ pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], f
         }
     }
 
-    let targets = Targets { doc, cache, sheets, pages, names, groups };
+    let targets = Targets { doc, cache, sheets, pages, names, groups, reported: reported(doc) };
 
     // One empty appearance: the page content krilla drew stays what the reader sees.
     let mut ap = Dict::new();

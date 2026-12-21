@@ -1,6 +1,6 @@
 //! Update Link of a spreadsheet placed as Formatted on First Import: only the cell texts change.
 
-use designcraft_doc::{Story, Table};
+use designcraft_doc::{Story, Styles, Table};
 
 /// The id of the story's first table, in paragraph order.
 pub(super) fn first_table(story: &Story) -> Option<u64> {
@@ -23,26 +23,29 @@ pub(super) fn linked_table(story: &Story, recorded: Option<u64>) -> Option<u64> 
 /// picture). Merges stay; a value that lands on a covered cell is left out and counted. Returns
 /// the warnings and whether a text the table held was replaced or a row or column deleted, or
 /// `None`, with `story` untouched, when `from` has no table or `story` no table `id`: the caller
-/// rebuilds the story then.
-pub(super) fn refresh(story: &mut Story, id: u64, from: &Story) -> Option<(Vec<String>, bool)> {
+/// rebuilds the story then. Cells moved into another region by the resize take its region style
+/// ([`Styles::keep_region_styles`]).
+pub(super) fn refresh(styles: &Styles, story: &mut Story, id: u64, from: &Story) -> Option<(Vec<String>, bool)> {
     let source: &Table = from.tables.get(&first_table(from)?)?;
     let table = story.table_mut(id)?;
     let (rows, cols) = (source.nrows(), source.ncols());
     let (nr, nc) = (table.nrows(), table.ncols());
-    // Surplus rows and columns go first, so the table never holds the old height and the new width at once.
-    if nr > rows {
-        table.delete_rows(rows, nr - rows);
-    }
-    if nc > cols {
-        table.delete_cols(cols, nc - cols);
-    }
-    if nr < rows {
-        table.insert_rows(nr, rows - nr);
-    }
-    if nc < cols {
-        let width = table.columns.last().map_or(72.0, |c| c.width);
-        table.insert_cols(nc, cols - nc, width);
-    }
+    styles.keep_region_styles(table, |table| {
+        // Surplus rows and columns go first, so the table never holds the old height and the new width at once.
+        if nr > rows {
+            table.delete_rows(rows, nr - rows);
+        }
+        if nc > cols {
+            table.delete_cols(cols, nc - cols);
+        }
+        if nr < rows {
+            table.insert_rows(nr, rows - nr);
+        }
+        if nc < cols {
+            let width = table.columns.last().map_or(72.0, |c| c.width);
+            table.insert_cols(nc, cols - nc, width);
+        }
+    });
     clear_added(table, nr, nc);
     let (dropped, replaced) = write_texts(table, source, (nr, nc));
     let mut warnings = Vec::new();

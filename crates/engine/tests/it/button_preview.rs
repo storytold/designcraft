@@ -61,3 +61,44 @@ fn previous_view_is_unavailable_when_its_page_was_deleted() {
     s.execute("layout.pages.delete", &json!({"pages": [2]})).unwrap();
     assert_eq!(preview(&mut s)["canGoBack"], false, "the view before is on the deleted page");
 }
+
+/// A viewer can't press what it doesn't show: a hidden button runs none of its actions until something shows it.
+#[test]
+fn a_hidden_button_runs_nothing_until_it_is_shown() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2})).unwrap();
+    let (b, shower) = (frame(&mut s, 72.0), frame(&mut s, 200.0));
+    s.execute("button.set", &json!({"ids": [b], "action": "lastPage"})).unwrap();
+    s.execute("button.hiddenUntilTriggered", &json!({"ids": [b], "hidden": true})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [shower], "action": "showHide", "targets": [{"id": b, "show": true}]})).unwrap();
+    let press = |s: &mut Session| s.execute("button.press", &json!({"id": b})).unwrap()["effects"].clone();
+    let page = preview(&mut s)["page"].clone();
+
+    let hidden = press(&mut s);
+    let skipped = hidden.as_array().is_some_and(|e| !e.is_empty() && e.iter().all(|e| e["skipped"]["reason"] == "hidden"));
+    assert!(skipped, "every action is skipped as hidden: {hidden}");
+    assert_eq!(preview(&mut s)["page"], page, "the press turned no page");
+
+    s.execute("button.press", &json!({"id": shower})).unwrap();
+    let shown = press(&mut s);
+    assert!(shown[0].get("goToPage").is_some(), "shown, it runs: {shown}");
+    assert_ne!(preview(&mut s)["page"], page);
+}
+
+/// The preview starts on the page the caller names (the page in view), and Reset can name one too.
+#[test]
+fn the_preview_starts_on_the_page_it_is_given() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3})).unwrap();
+    let b = frame(&mut s, 72.0);
+    s.execute("button.set", &json!({"ids": [b]})).unwrap();
+    s.execute("button.press", &json!({"id": b, "page": 2, "event": "rollOver"})).unwrap();
+    assert_eq!(preview(&mut s)["page"], 2, "a press with no preview running starts it on the given page");
+
+    s.execute("button.resetPreview", &json!({"page": 1})).unwrap();
+    assert_eq!(preview(&mut s)["page"], 1, "a reset starts the preview again on the given page");
+    s.execute("button.press", &json!({"id": b, "page": 2, "event": "rollOver"})).unwrap();
+    assert_eq!(preview(&mut s)["page"], 1, "a running preview keeps its page");
+
+    assert!(s.execute("button.resetPreview", &json!({"page": 3})).is_err(), "a page past the last is refused");
+}

@@ -1499,15 +1499,25 @@ pub fn is_safe_link_url(url: &str) -> bool {
         && matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "mailto")
 }
 
-/// Whether a button's Open File path may be written: a relative path or a local absolute one.
-/// A URL scheme (anything before `:` but a single drive letter) or a network share (`\\host`,
-/// `//host`) could make a recipient's viewer contact an attacker, as [`is_safe_link_url`] guards
-/// against for links. Leading or trailing whitespace is refused too: a viewer may trim it and
-/// then read a scheme (" javascript:x").
+/// Whether a file path a button action stores (Open File, a destination in another document) may
+/// be kept: a relative path with no root, a drive-absolute one (`C:\a`, `C:/a`), or a
+/// root-absolute one (`/a`, `\a`), local on the system that wrote it. Everything else could make
+/// a recipient's viewer, or the app, reach another host or a system device, as
+/// [`is_safe_link_url`] guards against for links: a URL scheme (anything before `:` but a single
+/// drive letter), a network share (`\\host`, `//host`), a device or namespace prefix (`?` or `.`
+/// as the first component after a root: `\\?\`, `\\.\`, `\??\`, `\.\` and their `/` forms) and a
+/// drive letter without a root (`C:a`, relative to a folder the path doesn't name). Leading or
+/// trailing whitespace is refused too: a viewer may trim it and then read a scheme
+/// (" javascript:x").
 pub fn is_safe_file_path(path: &str) -> bool {
     let separator = |c: char| c == '/' || c == '\\';
     let mut chars = path.chars();
-    let share = matches!((chars.next(), chars.next()), (Some(a), Some(b)) if separator(a) && separator(b));
+    let (first, second, third) = (chars.next(), chars.next(), chars.next());
+    let rooted = first.is_some_and(separator);
+    let share = rooted && second.is_some_and(separator);
+    let device = rooted && path.get(1..).and_then(|rest| rest.split(separator).next()).is_some_and(|c| c == "." || c.contains('?'));
+    let drive = first.is_some_and(|c| c.is_ascii_alphabetic()) && second == Some(':');
+    let drive_relative = drive && !third.is_some_and(separator);
     let scheme = path.split_once(':').is_some_and(|(head, _)| {
         let mut h = head.chars();
         let looks_like_scheme =
@@ -1515,7 +1525,24 @@ pub fn is_safe_file_path(path: &str) -> bool {
         looks_like_scheme && head.len() != 1
     });
     let padded = path.trim() != path;
-    !path.is_empty() && !padded && !path.chars().any(char::is_control) && !share && !scheme
+    !path.is_empty() && !padded && !path.chars().any(char::is_control) && !share && !device && !drive_relative && !scheme
+}
+
+/// `path` as a PDF file specification string (ISO 32000-1 7.11.2): `/` separators, and a drive
+/// letter as the first component (`C:\a.pdf` is `/C/a.pdf`). `None` when [`is_safe_file_path`]
+/// refuses it, or when it has a root but no drive letter: in a file specification the first
+/// component of `/a/b` names a volume, which a viewer may read as a network host, and the PDF
+/// has no form for "the root of this system".
+pub fn pdf_file_path(path: &str) -> Option<String> {
+    if !is_safe_file_path(path) {
+        return None;
+    }
+    let p = path.replace('\\', "/");
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        return Some(format!("/{}/{}", &p[..1], p[2..].trim_start_matches('/')));
+    }
+    (!p.starts_with('/')).then_some(p)
 }
 
 impl HyperlinkDest {

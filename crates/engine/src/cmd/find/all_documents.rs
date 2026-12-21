@@ -104,10 +104,17 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
         check(s, &re)?;
     }
     let journal = s.journal.len();
-    let (count, left_out, tables_as_text) = change_each(s, &one, todo, start, first_only)?;
-    // The journal holds this command, not the ones it ran in each document. When one fails, the
-    // command isn't journaled, so the entries of the documents it changed stay.
+    let ran = change_each(s, &one, todo, start, first_only);
+    // The journal holds this command, not the Document-scope ones it ran in each document, which
+    // name no document and would replay in whichever is active. A command that fails is not
+    // journaled, but this one leaves the documents before the failure changed, each with its
+    // undo step: it is journaled as it was given, and a replay changes the same documents and
+    // fails at the same one.
     s.journal.truncate(journal);
+    if ran.is_err() {
+        s.journal.push(("find.change".to_string(), p.clone()));
+    }
+    let (count, left_out, tables_as_text) = ran?;
     let mut out = json!({"count": count});
     if left_out {
         out["clipboardObjectsLeftOut"] = json!(true);

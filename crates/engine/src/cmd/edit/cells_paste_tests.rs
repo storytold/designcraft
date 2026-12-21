@@ -435,21 +435,31 @@ fn an_adopted_cell_style_keeps_its_hidden_swatch_when_the_copied_cell_overrides_
 }
 
 /// Some applications put a byte-order mark before their text: it is no part of the first cell.
-/// A clipboard of only line ends, TABs or a mark holds no text and empties no cell.
+/// Blank spreadsheet cells (TABs) paste and empty the cells they land on; a clipboard of only line
+/// breaks, or a mark, holds no text and empties no cell.
 #[test]
 fn a_byte_order_mark_is_dropped_and_text_of_only_separators_is_refused() {
     let (mut s, sid, tid) = table(2, 2);
-    select(&mut s, 0, 0);
-    s.execute("edit.paste", &json!({"text": "\u{FEFF}a\tb\r\nc\td\r\n"})).unwrap();
-    assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]]);
+    let fill = |s: &mut Session| {
+        select(s, 0, 0);
+        s.execute("edit.paste", &json!({"text": "\u{FEFF}a\tb\r\nc\td\r\n"})).unwrap();
+        assert_eq!(texts(&tbl(s, sid, tid)), [["a", "b"], ["c", "d"]]);
+    };
+    fill(&mut s);
     let undo = s.doc().unwrap().history.undo.len();
-    for text in ["\r\n", "\n", "\t", "\t\r\n\t\r\n", "\u{FEFF}", "\u{FEFF}\r\n"] {
+    for text in ["\r\n", "\n", "\u{FEFF}", "\u{FEFF}\r\n"] {
         select(&mut s, 0, 0);
         let refused = s.execute("edit.paste", &json!({"text": text})).unwrap_err();
         assert!(refused.to_string().contains("holds no text"), "{text:?}: {refused}");
         assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]], "{text:?}");
     }
     assert_eq!(s.doc().unwrap().history.undo.len(), undo, "a refused paste makes no undo step");
+    for (text, left) in [("\t", [["", ""], ["c", "d"]]), ("\t\r\n\t\r\n", [["", ""], ["", ""]])] {
+        fill(&mut s);
+        select(&mut s, 0, 0);
+        s.execute("edit.paste", &json!({"text": text})).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        assert_eq!(texts(&tbl(&s, sid, tid)), left, "{text:?}: blank cells clear the cells they land on");
+    }
 }
 
 /// A copied merge does not come across: the copy's covered cells land as blank cells formatted

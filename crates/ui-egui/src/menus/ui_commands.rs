@@ -360,6 +360,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.characterPanel", "Character", Some("Cmd+T"), "{} — the Character panel"),
     ("app.paragraphPanel", "Paragraph", Some("Cmd+Alt+T"), "{} — the Paragraph panel"),
     (
+        "window.paragraphMenu",
+        "Paragraph Panel Menu",
+        None,
+        "{row: \"<row>\"} — the row of the Paragraph panel menu with this English label, for the selected text (\"Balance Ragged Lines\", \"Hyphenation…\")",
+    ),
+    (
         "window.specialCharactersView",
         "Special Characters View",
         None,

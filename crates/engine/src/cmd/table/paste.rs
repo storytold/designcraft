@@ -53,8 +53,9 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     s.edit(|d, sel| {
         let mut src = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source);
         d.fresh_cell_table_ids(story, &mut src);
+        let styles = std::sync::Arc::clone(&d.styles);
         let t = d.story_mut(story).and_then(|st| st.find_table_mut(table)).ok_or_else(|| bad(id, "no table"))?;
-        let n = t.insert_track_table(cols, at, nb, &src, turned).map_err(|e| bad(id, e))?;
+        let n = styles.keep_region_styles(t, |t| t.insert_track_table(cols, at, nb, &src, turned)).map_err(|e| bad(id, e))?;
         let range = t.track_range(cols, at, n);
         let (row, col) = t.owner(range.r0, range.c0);
         *sel = Selection {

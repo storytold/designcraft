@@ -39,19 +39,22 @@ pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let n = hi - lo + 1;
             let r2 = s.edit(|d, selm| {
+                let styles = std::sync::Arc::clone(&d.styles);
                 let t = d.story_mut(sid).and_then(|st| st.find_table_mut(tid)).ok_or_else(|| bad(ID, "no table"))?;
                 let mv = |t: &mut designcraft_doc::Table, a: usize, b: usize| if rows { t.move_row(a, b) } else { t.move_col(a, b) };
-                let new_lo = if target > hi {
-                    for _ in 0..n {
-                        mv(t, lo, target).map_err(|e| bad(ID, e))?;
-                    }
-                    target + 1 - n
-                } else {
-                    for k in 0..n {
-                        mv(t, lo + k, target + k).map_err(|e| bad(ID, e))?;
-                    }
-                    target
-                };
+                let new_lo = styles.keep_region_styles(t, |t| -> Result<usize> {
+                    Ok(if target > hi {
+                        for _ in 0..n {
+                            mv(t, lo, target).map_err(|e| bad(ID, e))?;
+                        }
+                        target + 1 - n
+                    } else {
+                        for k in 0..n {
+                            mv(t, lo + k, target + k).map_err(|e| bad(ID, e))?;
+                        }
+                        target
+                    })
+                })?;
                 let range =
                     if rows { CellRange::new(new_lo, r.c0, new_lo + n - 1, r.c1) } else { CellRange::new(r.r0, new_lo, r.r1, new_lo + n - 1) };
                 selm.cells = Some(TableSel { range, ..ts });
@@ -82,8 +85,9 @@ fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, 
     s.edit(|d, selm| {
         let mut part = crate::cmd::edit::adopt_tracks(d, part, &source);
         d.fresh_cell_table_ids(ts.story, &mut part);
+        let styles = std::sync::Arc::clone(&d.styles);
         let t = d.story_mut(ts.story).and_then(|st| st.find_table_mut(ts.table)).ok_or_else(|| bad(ID, "no table"))?;
-        let n = t.insert_track_table(!rows, at, target, &part, false).map_err(|e| bad(ID, e))?;
+        let n = styles.keep_region_styles(t, |t| t.insert_track_table(!rows, at, target, &part, false)).map_err(|e| bad(ID, e))?;
         // The copies become the selection, with the caret in their first cell: rows inserted
         // above would otherwise leave the caret's row number naming a different row.
         let range = t.track_range(!rows, at, n);
