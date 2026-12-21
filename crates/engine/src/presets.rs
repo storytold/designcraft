@@ -141,13 +141,13 @@ pub trait KindOps: Sync {
     /// Copies a preset to a user preset named `new_name`, or [`KindOps::copy_name`]. Returns the
     /// new name.
     fn duplicate(&self, s: &mut Session, cmd: &str, name: &str, source: Option<Source>, new_name: Option<&str>) -> Result<String>;
-    /// Renames a user preset or a document entry; a default naming it follows. Returns the name; an error after the
-    /// rename says so when the default could not follow.
-    fn rename(&self, s: &mut Session, cmd: &str, name: &str, new_name: &str, source: Source) -> Result<String>;
+    /// Renames a user preset or a document entry; a default and old names naming it follow. Returns the name, and a
+    /// warning naming what could not follow: the rename itself is done then.
+    fn rename(&self, s: &mut Session, cmd: &str, name: &str, new_name: &str, source: Source) -> Result<(String, Option<String>)>;
     /// Deletes user presets or document entries: nothing when any name is missing or built-in.
-    /// Returns the names deleted; a default naming one is cleared, and an error that names the deleted presets says
-    /// when it could not be.
-    fn delete(&self, s: &mut Session, cmd: &str, names: &[String], source: Source) -> Result<Vec<String>>;
+    /// Returns the names deleted, and a warning when a default or old name naming one could not be cleared: the
+    /// presets are deleted then. An error after some were deleted names them.
+    fn delete(&self, s: &mut Session, cmd: &str, names: &[String], source: Source) -> Result<(Vec<String>, Option<String>)>;
     /// The kind's default preset, a built-in or a user preset; `None` clears it.
     fn set_default(&self, s: &mut Session, cmd: &str, name: Option<&str>) -> Result<()>;
     /// One preset as a preset file (`{"format": <kind id>, "version", …settings}`) and its name as
@@ -771,17 +771,17 @@ impl<T: PresetKind> KindOps for Kind<T> {
         save::<T>(s, &to, value, false).map_err(|e| bad(cmd, e))
     }
 
-    fn rename(&self, s: &mut Session, cmd: &str, name: &str, new_name: &str, source: Source) -> Result<String> {
-        let to = match source {
+    fn rename(&self, s: &mut Session, cmd: &str, name: &str, new_name: &str, source: Source) -> Result<(String, Option<String>)> {
+        let renamed = match source {
             Source::BuiltIn => return Err(bad(cmd, "built-in presets can't be renamed")),
             Source::User => rename_user::<T>(s, cmd, name, new_name)?,
-            Source::Document => rename_in_document::<T>(s, cmd, name, new_name)?,
+            Source::Document => (rename_in_document::<T>(s, cmd, name, new_name)?, None),
         };
         s.presets_changed();
-        Ok(to)
+        Ok(renamed)
     }
 
-    fn delete(&self, s: &mut Session, cmd: &str, names: &[String], source: Source) -> Result<Vec<String>> {
+    fn delete(&self, s: &mut Session, cmd: &str, names: &[String], source: Source) -> Result<(Vec<String>, Option<String>)> {
         let mut unique: Vec<String> = Vec::new();
         for n in names {
             let n = n.trim();
@@ -800,7 +800,7 @@ impl<T: PresetKind> KindOps for Kind<T> {
                     Ok(unique.iter().filter_map(|n| d.presets.remove(T::ID, n).map(|e| e.name)).collect::<Vec<_>>())
                 })?;
                 s.presets_changed();
-                Ok(deleted)
+                Ok((deleted, None))
             }
         }
     }
@@ -833,7 +833,8 @@ impl<T: PresetKind> KindOps for Kind<T> {
     }
 }
 
-fn rename_user<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: &str) -> Result<String> {
+/// Renames user preset `name`; once the file has moved, what fails after it comes back as the warning.
+fn rename_user<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: &str) -> Result<(String, Option<String>)> {
     let folder = folder::<T>(s);
     if !user_exists(&folder, name) {
         let why = if builtin::<T>(name).is_some() { "built-in presets can't be renamed".to_owned() } else { not_found::<T>(name) };
@@ -870,7 +871,8 @@ fn rename_user<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: 
             failures.push(folder_error::<T>(&to, e));
         }
     }
-    if failures.is_empty() { Ok(to) } else { Err(bad(cmd, format!("renamed `{from}` to `{to}`, but {}", failures.join("; ")))) }
+    let warning = (!failures.is_empty()).then(|| format!("renamed `{from}` to `{to}`, but {}", failures.join("; ")));
+    Ok((to, warning))
 }
 
 fn rename_in_document<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: &str) -> Result<String> {
@@ -891,8 +893,9 @@ fn rename_in_document<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new
     })
 }
 
-/// Deletes user presets `names` (no two alike), after checking every one exists.
-fn delete_user<T: PresetKind>(s: &mut Session, cmd: &str, names: &[String]) -> Result<Vec<String>> {
+/// Deletes user presets `names` (no two alike), after checking every one exists. When all are deleted, a default or old
+/// name that could not be cleared comes back as the warning.
+fn delete_user<T: PresetKind>(s: &mut Session, cmd: &str, names: &[String]) -> Result<(Vec<String>, Option<String>)> {
     let folder = folder::<T>(s);
     if let Some(n) = names.iter().find(|n| !user_exists(&folder, n)) {
         let why = if builtin::<T>(n).is_some() { format!("`{n}` is a built-in preset and can't be deleted") } else { not_found::<T>(n) };
@@ -926,8 +929,10 @@ fn delete_user<T: PresetKind>(s: &mut Session, cmd: &str, names: &[String]) -> R
             let why = partly_done(why, "deleted", &deleted);
             Err(bad(cmd, default_failed.map_or_else(|| why.clone(), |d| format!("{why}; {d}"))))
         }
-        (None, Some(d)) => Err(bad(cmd, format!("deleted {}, but {d}", deleted.join(", ")))),
-        (None, None) => Ok(deleted),
+        (None, d) => {
+            let warning = d.map(|d| format!("deleted {}, but {d}", deleted.join(", ")));
+            Ok((deleted, warning))
+        }
     }
 }
 
@@ -1110,12 +1115,12 @@ pub fn get_legacy<T: PresetKind>(s: &Session, name: &str) -> Option<T> {
 }
 
 /// Deletes user preset `name` for the legacy `file.*` commands: by `name`, else the preset they saved or migrated
-/// under that old name. Errors are `BadParams` of `cmd`.
-pub fn delete_legacy<T: PresetKind>(s: &mut Session, cmd: &str, name: &str) -> Result<()> {
+/// under that old name. Returns the warning of [`KindOps::delete`]; errors are `BadParams` of `cmd`.
+pub fn delete_legacy<T: PresetKind>(s: &mut Session, cmd: &str, name: &str) -> Result<Option<String>> {
     let folder = folder::<T>(s);
     let target = match legacy_alias::<T>(s, name) {
         Some(stored) if !user_exists(&folder, name) => stored,
         _ => name.to_owned(),
     };
-    Kind::<T>::NEW.delete(s, cmd, &[target], Source::User).map(|_| ())
+    Kind::<T>::NEW.delete(s, cmd, &[target], Source::User).map(|(_, warning)| warning)
 }

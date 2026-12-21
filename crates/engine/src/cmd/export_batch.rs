@@ -210,10 +210,10 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "file.saveExportPreset", "Save Export Preset", [], None,
             "{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused; characters a file name can't hold become `-` and square brackets around the name go (numbered when another preset has that spelling), and the old name still finds it (also `preset.*` with kind `exportJob`)", super::always, save_preset),
-        cmd!(noundo "file.deleteExportPreset", "Delete Export Preset", [], None, "{name} — a saved export preset (also `preset.*` with kind `exportJob`)", super::always, |s, p| {
+        cmd!(noundo "file.deleteExportPreset", "Delete Export Preset", [], None, "{name} → {warning?} — a saved export preset; `warning` says when a default or old name naming it could not be cleared, after it is deleted (also `preset.*` with kind `exportJob`)", super::always, |s, p| {
             let name = str_param(p, "name").unwrap_or_default().to_string();
-            crate::presets::delete_legacy::<ExportJob>(s, "file.deleteExportPreset", &name)?;
-            ok()
+            let warning = crate::presets::delete_legacy::<ExportJob>(s, "file.deleteExportPreset", &name)?;
+            Ok(crate::cmd::presets::with_warning(json!({}), warning))
         }),
     ]
 }

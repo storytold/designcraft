@@ -547,9 +547,32 @@ fn rename(app: &mut DesignApp, kind: &'static dyn KindOps, key: &str, text: &str
                 set_selected(d, kind.id(), None);
             }
             let message = tr(app, "Renamed {name} to {newName}.").replace("{name}", name).replace("{newName}", renamed);
-            report(app, message);
+            report(app, with_warning(message, &r));
         }
-        Err(e) => report(app, e),
+        Err(e) => {
+            forget_missing(app, kind);
+            report(app, e);
+        }
+    }
+}
+
+/// `message`, then the command's `warning` (what failed after the change was made), when there is one.
+fn with_warning(message: String, result: &Value) -> String {
+    match result["warning"].as_str() {
+        Some(warning) => format!("{message} {warning}"),
+        None => message,
+    }
+}
+
+/// Clears the selection of `kind` when the preset it names is gone: a failed rename or delete may have moved or
+/// deleted it before the error.
+fn forget_missing(app: &mut DesignApp, kind: &'static dyn KindOps) {
+    let Some(selected) = app.ui.dialog.as_ref().filter(|d| d.id == ID).and_then(|d| selected_key(d, kind.id())) else { return };
+    if kind.list(&app.session, false).iter().any(|listed| key_of(listed) == selected) {
+        return;
+    }
+    if let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == ID) {
+        set_selected(d, kind.id(), None);
     }
 }
 
@@ -616,7 +639,7 @@ fn confirm_delete(ctx: &egui::Context, lang: &str, opening: u64, names: &[String
 /// Deletes the presets `names` of `kind` in `source`: user presets the user confirmed, or a document's preset.
 fn delete(app: &mut DesignApp, kind: &'static dyn KindOps, source: Source, names: &[String]) {
     match app.run("preset.delete", json!({"kind": kind.id(), "names": names, "source": source_word(source)})) {
-        Ok(_) => {
+        Ok(r) => {
             if let Some(d) = app.ui.dialog.as_mut().filter(|d| d.id == ID) {
                 set_selected(d, kind.id(), None);
             }
@@ -625,9 +648,12 @@ fn delete(app: &mut DesignApp, kind: &'static dyn KindOps, source: Source, names
                 ([name], _) => tr(app, "Deleted {name}.").replace("{name}", name),
                 _ => tr(app, "Deleted {n} presets.").replace("{n}", &names.len().to_string()),
             };
-            report(app, message);
+            report(app, with_warning(message, &r));
         }
-        Err(e) => report(app, e),
+        Err(e) => {
+            forget_missing(app, kind);
+            report(app, e);
+        }
     }
 }
 
@@ -835,6 +861,35 @@ mod tests {
         kit::steps(&mut h, 3);
         assert!(!kit::shows(&h, "Delete Presets"), "the confirmation is closed");
         assert!(row(&h, "A").is_focused(), "the row has the focus again");
+    }
+
+    /// A rename or delete whose default could not follow is reported as done, with the warning, and the manager keeps
+    /// no selection of the old name.
+    #[test]
+    fn a_change_whose_default_could_not_follow_is_reported_done_and_drops_the_old_selection() {
+        use designcraft_engine::presets::{self, Place, Source};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = kit::app(1, false);
+        app.session.set_preset_place(Place::Folder(Some(dir.path().to_owned())));
+        app.run("file.savePreset", json!({"name": "One", "width": 400, "height": 600})).unwrap();
+        app.run("preset.setDefault", json!({"kind": "document", "name": "One"})).unwrap();
+        // The defaults file can't be read or replaced.
+        let defaults = dir.path().join("presets").join("defaults.json");
+        std::fs::remove_file(&defaults).unwrap();
+        std::fs::create_dir(&defaults).unwrap();
+        let kind = presets::kind("document").unwrap();
+        let status = |app: &crate::DesignApp| app.ui.dialog.as_ref().and_then(|d| d.fields.get(super::STATUS)?.as_str().map(str::to_owned));
+
+        app.run("app.managePresets", json!({"kind": "document", "select": "One"})).unwrap();
+        super::rename(&mut app, kind, "user:One", "Uno");
+        let said = status(&app).unwrap_or_default();
+        assert!(said.contains("Uno") && said.contains("default"), "{said}");
+        let selected = app.ui.dialog.as_ref().and_then(|d| super::selected_key(d, "document"));
+        assert_ne!(selected.as_deref(), Some("user:One"));
+
+        super::delete(&mut app, kind, Source::User, &["Uno".to_owned()]);
+        let said = status(&app).unwrap_or_default();
+        assert!(said.contains("Deleted") && said.contains("default"), "{said}");
     }
 
     /// Backspace asks as Delete does, also after a cancelled question.
