@@ -4019,6 +4019,38 @@ mod framework_panel_tests {
         assert_eq!(st.doc.item(st.selection.items[0]).unwrap().fill.swatch, "New Gradient Swatch");
     }
 
+    fn installed_footer_rects(h: &egui_kittest::Harness<'_, crate::test_window::Window>) -> [egui::Rect; 4] {
+        let group = h.get_by_role_and_label(Role::Button, "New Color Group").rect();
+        let new = h.get_by_role_and_label(Role::Button, "New Swatch").rect();
+        let delete = h.get_by_role_and_label(Role::Button, "Delete Swatch").rect();
+        let menu = h
+            .query_all_by_role_and_label(Role::Button, "Swatches")
+            .map(|node| node.rect())
+            .find(|r| (r.center().y - new.center().y).abs() < 4.0)
+            .expect("panel menu button on the footer row");
+        [menu, group, new, delete]
+    }
+
+    fn installed_swatch_row(h: &egui_kittest::Harness<'_, crate::test_window::Window>, name: &str) -> Option<egui::Rect> {
+        h.query_by(|node| node.role() == Role::TreeItem && node.label().is_some_and(|label| names_swatch(&label, name))).map(|node| node.rect())
+    }
+
+    fn wheel_vertical(h: &mut egui_kittest::Harness<'_, crate::test_window::Window>, at: egui::Pos2, delta_y: f32) {
+        h.event(Event::PointerMoved(at));
+        h.step();
+        for phase in [egui::TouchPhase::Start, egui::TouchPhase::Move, egui::TouchPhase::End] {
+            h.event(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: if phase == egui::TouchPhase::Move { vec2(0.0, delta_y) } else { egui::Vec2::ZERO },
+                phase,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            });
+            h.step();
+        }
+        h.run_steps(2);
+    }
+
     /// The bottom toolbar (panel menu, New Color Group, New Swatch, Delete Swatch) stays pinned to the bottom of the
     /// Swatches panel inside the real dock even when many swatches overflow the list; scrolling only moves the swatch list.
     #[test]
@@ -4030,65 +4062,68 @@ mod framework_panel_tests {
         app.run("window.panel.float", json!({"panel": "swatches", "x": 40, "y": 40, "width": 320, "height": 240})).unwrap();
         let mut h = crate::test_window::open(app, vec2(800.0, 600.0));
         h.run_steps(6);
-        let footer_rects = |h: &egui_kittest::Harness<'_, crate::test_window::Window>| {
-            let group = h.get_by_role_and_label(Role::Button, "New Color Group").rect();
-            let new = h.get_by_role_and_label(Role::Button, "New Swatch").rect();
-            let delete = h.get_by_role_and_label(Role::Button, "Delete Swatch").rect();
-            let menu = h
-                .query_all_by_role_and_label(Role::Button, "Swatches")
-                .map(|node| node.rect())
-                .find(|r| (r.center().y - new.center().y).abs() < 4.0)
-                .expect("panel menu button on the footer row");
-            [menu, group, new, delete]
-        };
-        let swatch_row = |h: &egui_kittest::Harness<'_, crate::test_window::Window>, name: &str| {
-            h.query_by(|node| node.role() == Role::TreeItem && node.label().is_some_and(|label| names_swatch(&label, name))).map(|node| node.rect())
-        };
-        let top_swatch = swatch_row(&h, "[None]").expect("top swatch is visible");
-        let before_footer = footer_rects(&h);
+        let top_swatch = installed_swatch_row(&h, "[None]").expect("top swatch is visible");
+        let before_footer = installed_footer_rects(&h);
         for rect in before_footer {
             assert!(
                 rect.height() >= 16.0 && rect.top() > top_swatch.bottom() && rect.bottom() - top_swatch.top() <= 240.0,
                 "footer button {rect:?} must sit visible inside the 240 pt floating panel below {top_swatch:?}"
             );
         }
-        let last_before = swatch_row(&h, "Extra 20");
+        let last_before = installed_swatch_row(&h, "Extra 20");
         assert!(last_before.is_none_or(|r| r.height() < 8.0), "bottom swatch starts scrolled off-screen: {last_before:?}");
         // Wheel over the middle of the swatch list (between the top swatch and pinned footer) to reveal the last swatch.
         let mid = egui::pos2(top_swatch.center().x, (top_swatch.top() + before_footer[0].top()) * 0.5);
         for _ in 0..20 {
-            if swatch_row(&h, "Extra 20").is_some_and(|r| r.height() >= 12.0 && r.bottom() <= before_footer[0].top()) {
+            if installed_swatch_row(&h, "Extra 20").is_some_and(|r| r.height() >= 12.0 && r.bottom() <= before_footer[0].top()) {
                 break;
             }
-            h.event(Event::PointerMoved(mid));
-            h.step();
-            for phase in [egui::TouchPhase::Start, egui::TouchPhase::Move, egui::TouchPhase::End] {
-                h.event(Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: if phase == egui::TouchPhase::Move { vec2(0.0, -120.0) } else { egui::Vec2::ZERO },
-                    phase,
-                    modifiers: Modifiers::NONE,
-                    source: egui::MouseWheelSource::Wheel,
-                });
-                h.step();
-            }
-            h.run_steps(2);
+            wheel_vertical(&mut h, mid, -120.0);
         }
-        let last_after = swatch_row(&h, "Extra 20").expect("bottom swatch scrolled into view");
+        let last_after = installed_swatch_row(&h, "Extra 20").expect("bottom swatch scrolled into view");
         assert!(
             last_after.height() >= 12.0 && last_after.bottom() <= before_footer[0].top(),
             "scrolled row stays above pinned footer: {last_after:?}"
         );
-        let after_footer = footer_rects(&h);
+        let after_footer = installed_footer_rects(&h);
         for (before, after) in before_footer.iter().zip(after_footer.iter()) {
             assert!(
                 (before.min.y - after.min.y).abs() < 0.5 && (before.max.y - after.max.y).abs() < 0.5,
                 "footer stayed pinned: {before:?} vs {after:?}"
             );
         }
+    }
 
-        // Iconic flyout: collapsing the dock to icons and opening Swatches as a flyout in a 480 pt window still
-        // sizes the flyout tall enough for the swatch list and keeps the footer pinned inside the window.
+    /// Collapsing the dock to icons and opening Swatches as a flyout runs the measuring branch (`FlyoutHeight::Content`),
+    /// sizing a moderate list to fit every row and capping an overflowing list to the window with a pinned footer.
+    #[test]
+    fn installed_swatches_flyout_measures_its_rows_and_keeps_the_footer_pinned() {
+        // Moderate content-sized flyout: every row from [None] to Port Fill fits without scrolling.
+        let mut app = app_with_frame();
+        app.run("window.collapseToIcons", json!({})).unwrap();
+        app.run("window.panel", json!({"panel": "swatches"})).unwrap();
+        let mut h = crate::test_window::open(app, vec2(800.0, 600.0));
+        h.run_steps(6);
+        assert_eq!(h.state().app.ui.docking_flyout.as_deref(), Some("swatches"));
+        let top = installed_swatch_row(&h, "[None]").expect("top swatch is visible in the moderate flyout");
+        let last = installed_swatch_row(&h, "Port Fill").expect("last swatch is visible in the moderate flyout");
+        let footer = installed_footer_rects(&h);
+        assert!(top.height() >= 12.0, "moderate flyout top swatch is not collapsed: {top:?}");
+        assert!(
+            last.height() >= 12.0 && last.top() > top.bottom() && last.bottom() <= footer[0].top(),
+            "moderate flyout shows its last row {last:?} between {top:?} and footer {:?}",
+            footer[0]
+        );
+        for rect in footer {
+            assert!(
+                rect.height() >= 16.0 && rect.top() > last.bottom() && rect.bottom() <= 600.0,
+                "moderate flyout footer button {rect:?} must sit visible inside the 600 pt window below {last:?}"
+            );
+        }
+        let moderate_span = footer[0].bottom() - top.top();
+
+        // Overflowing flyout: 20 extra swatches in a 480 pt window grow the flyout taller than the moderate one,
+        // keep all four footer buttons pinned inside the window, and scroll only the list to reach Extra 20.
         let mut flyout_app = app_with_frame();
         for i in 1..=20 {
             flyout_app.run("swatch.create", json!({"name": format!("Extra {i:02}"), "color": format!("#{:02x}4080", (i * 12) % 256)})).unwrap();
@@ -4098,71 +4133,92 @@ mod framework_panel_tests {
         let mut fh = crate::test_window::open(flyout_app, vec2(800.0, 480.0));
         fh.run_steps(6);
         assert_eq!(fh.state().app.ui.docking_flyout.as_deref(), Some("swatches"));
-        let top_flyout = swatch_row(&fh, "[None]").expect("top swatch is visible in the flyout");
+        let top_flyout = installed_swatch_row(&fh, "[None]").expect("top swatch is visible in the overflowing flyout");
+        let before_footer = installed_footer_rects(&fh);
         assert!(top_flyout.height() >= 12.0, "flyout swatch row is not collapsed: {top_flyout:?}");
-        for rect in footer_rects(&fh) {
+        for rect in before_footer {
             assert!(
                 rect.height() >= 16.0 && rect.top() > top_flyout.bottom() && rect.bottom() <= 480.0,
                 "flyout footer button {rect:?} must sit visible inside the 480 pt window below {top_flyout:?}"
             );
         }
+        let overflow_span = before_footer[0].bottom() - top_flyout.top();
+        assert!(
+            overflow_span > moderate_span + 12.0,
+            "overflowing flyout ({overflow_span}) must measure taller than moderate flyout ({moderate_span})"
+        );
+        let last_before = installed_swatch_row(&fh, "Extra 20");
+        assert!(last_before.is_none_or(|r| r.height() < 8.0), "bottom swatch starts scrolled off-screen in the flyout: {last_before:?}");
+        let mid = egui::pos2(top_flyout.center().x, (top_flyout.top() + before_footer[0].top()) * 0.5);
+        for _ in 0..20 {
+            if installed_swatch_row(&fh, "Extra 20").is_some_and(|r| r.height() >= 12.0 && r.bottom() <= before_footer[0].top()) {
+                break;
+            }
+            wheel_vertical(&mut fh, mid, -120.0);
+        }
+        let last_after = installed_swatch_row(&fh, "Extra 20").expect("bottom swatch scrolled into view in the flyout");
+        assert!(
+            last_after.height() >= 12.0 && last_after.bottom() <= before_footer[0].top(),
+            "scrolled flyout row stays above pinned footer: {last_after:?}"
+        );
+        let after_footer = installed_footer_rects(&fh);
+        for (before, after) in before_footer.iter().zip(after_footer.iter()) {
+            assert!(
+                (before.min.y - after.min.y).abs() < 0.5 && (before.max.y - after.max.y).abs() < 0.5,
+                "flyout footer stayed pinned: {before:?} vs {after:?}"
+            );
+        }
     }
 
-    /// At the dock's 80 pt minimum group height, the Swatches panel falls back to vertical panel scrolling so the
-    /// bottom toolbar stays reachable instead of clipping below the group.
+    /// When the panel body is too short for its header, divider, footer and one swatch row (while the group stays tall
+    /// enough that its tab strip stays fixed), the Swatches panel falls back to vertical panel scrolling so the bottom
+    /// toolbar stays reachable instead of clipping below the group.
     #[test]
     fn installed_short_swatches_panel_scrolls_to_reach_the_footer() {
         let mut app = app_with_frame();
         app.run("object.fill", json!({"swatch": "Port Fill"})).unwrap();
-        app.run("window.panel.float", json!({"panel": "swatches", "x": 40, "y": 40, "width": 260, "height": 80})).unwrap();
+        app.run("window.panel.float", json!({"panel": "swatches", "x": 40, "y": 40, "width": 260, "height": 136})).unwrap();
         let mut h = crate::test_window::open(app, vec2(800.0, 600.0));
         h.run_steps(6);
         let panel_rect = crate::panel_docking::floating_rect(&h.state().app, "swatches").expect("floating swatches panel rect");
-        assert!(panel_rect.height() <= 81.0, "floating panel stays at its 80 pt minimum height: {panel_rect:?}");
-        let tab = h.get_by_role_and_label(Role::Tab, "Swatches").rect();
-        let window_bottom = tab.top() + panel_rect.height();
+        assert!(panel_rect.height() <= 137.0, "floating panel stays at its requested short height: {panel_rect:?}");
+        let tab_before = h.get_by_role_and_label(Role::Tab, "Swatches").rect();
+        let window_bottom = panel_rect.bottom();
+        assert!(tab_before.bottom() < window_bottom, "tab strip sits above window bottom ({tab_before:?}, bottom={window_bottom})");
         let proxy = h.get_by_role_and_label(Role::Button, "Fill").rect();
         assert!(
-            proxy.height() >= 16.0 && proxy.top() >= tab.bottom() && proxy.bottom() <= window_bottom,
-            "proxy starts visible inside the 80 pt panel (tab={tab:?}, window_bottom={window_bottom}): {proxy:?}"
+            proxy.height() >= 16.0 && proxy.top() >= tab_before.bottom() && proxy.bottom() <= window_bottom,
+            "proxy starts visible inside the short panel (tab={tab_before:?}, window_bottom={window_bottom}): {proxy:?}"
         );
         let body_top = proxy.top();
         let new_btn =
             |h: &egui_kittest::Harness<'_, crate::test_window::Window>| h.query_by_role_and_label(Role::Button, "New Swatch").map(|node| node.rect());
-        assert!(new_btn(&h).is_none_or(|r| r.height() < 8.0), "footer starts clipped below the 80 pt panel before scrolling: {:?}", new_btn(&h));
+        assert!(new_btn(&h).is_none_or(|r| r.height() < 8.0), "footer starts clipped below the short panel before scrolling: {:?}", new_btn(&h));
         let wheel_at = proxy.center();
         for _ in 0..25 {
             if new_btn(&h).is_some_and(|r| r.height() >= 16.0 && r.top() >= body_top && r.bottom() <= window_bottom) {
                 break;
             }
-            h.event(Event::PointerMoved(wheel_at));
-            h.step();
-            for phase in [egui::TouchPhase::Start, egui::TouchPhase::Move, egui::TouchPhase::End] {
-                h.event(Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: if phase == egui::TouchPhase::Move { vec2(0.0, -80.0) } else { egui::Vec2::ZERO },
-                    phase,
-                    modifiers: Modifiers::NONE,
-                    source: egui::MouseWheelSource::Wheel,
-                });
-                h.step();
-            }
-            h.run_steps(2);
+            wheel_vertical(&mut h, wheel_at, -80.0);
         }
-        let group = h.get_by_role_and_label(Role::Button, "New Color Group").rect();
-        let new = h.get_by_role_and_label(Role::Button, "New Swatch").rect();
-        let delete = h.get_by_role_and_label(Role::Button, "Delete Swatch").rect();
-        let menu = h
-            .query_all_by_role_and_label(Role::Button, "Swatches")
-            .map(|node| node.rect())
-            .find(|r| (r.center().y - new.center().y).abs() < 4.0)
-            .expect("panel menu button on the footer row");
-        for rect in [menu, group, new, delete] {
+        let tab_after = h.get_by_role_and_label(Role::Tab, "Swatches").rect();
+        assert!(
+            (tab_after.min.y - tab_before.min.y).abs() < 0.5 && (tab_after.max.y - tab_before.max.y).abs() < 0.5,
+            "tab strip stayed fixed while the short panel body scrolled: {tab_before:?} vs {tab_after:?}"
+        );
+        let footer = installed_footer_rects(&h);
+        for rect in footer {
             assert!(
                 rect.height() >= 16.0 && rect.top() >= body_top && rect.bottom() <= window_bottom,
-                "footer button {rect:?} must scroll into view inside the 80 pt panel (top={body_top}, bottom={window_bottom})"
+                "footer button {rect:?} must scroll into view inside the short panel (top={body_top}, bottom={window_bottom})"
             );
         }
+        let proxy_after = h.query_by_role_and_label(Role::Button, "Fill").map(|node| node.rect());
+        assert!(
+            proxy_after.is_none_or(|r| r.height() < 8.0 || r.top() < body_top),
+            "header proxy scrolled upward/out of view in the short panel (body_top={body_top}): {proxy_after:?}"
+        );
+        let new = footer[2];
         let before_count = h.state().app.session.active().unwrap().doc.swatches.len();
         h.event(Event::PointerMoved(new.center()));
         h.step();
