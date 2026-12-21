@@ -218,8 +218,7 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
         let st = d.story(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         let text = d.text_story(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         // A cell's text is on the page the cell is placed on (the table's anchor page for a cell
-        // not placed in a frame, like a merged cell hidden under its owner); a footnote's text is
-        // on the page of its reference.
+        // not placed in a frame); a footnote's text is on the page of its reference.
         let anchor = match t.cell {
             None => None,
             Some(c) if c.table == designcraft_doc::FOOTNOTE_TABLE => st.note_anchor(c.row as u64),
@@ -292,22 +291,49 @@ fn frame_page(
     Some(d.first_page_of_spread(si) + sp.page_at_x(x).unwrap_or(0))
 }
 
-/// The page each placed cell of every table in `cs` is shown on, by `(table id, row, col)`.
-/// The first fragment that shows a cell gives its page (a repeated header or footer row shows
-/// in later fragments too); a cell that is not placed has no entry. A cell shows the page
-/// composition sets its frame on, also in a frame across two facing pages.
+/// The page each cell of every table in `cs` is shown on, by `(table id, row, col)`.
+/// A cell's page is that of its first non-repeated placement: a repeated header or footer row
+/// shows the cell again on later pages, but the cell text holds one value, for the page the
+/// cell is set on in its own right (a footer row's is in the last fragment). A cell hidden
+/// under a merged owner takes the owner's page. A cell that is not placed has no entry. A cell
+/// shows the page composition sets its frame on, also in a frame across two facing pages.
 fn placed_cell_pages(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
     sid: designcraft_doc::StoryId,
     cs: &designcraft_compose::ComposedStory,
 ) -> std::collections::HashMap<(u64, usize, usize), Option<usize>> {
-    let mut pages = std::collections::HashMap::new();
+    let mut found: std::collections::HashMap<(u64, usize, usize), (Option<usize>, bool)> = std::collections::HashMap::new();
     for ft in &cs.frames {
         let page = frame_page(d, cache, sid, ft.frame);
         for frag in &ft.tables {
             for cell in &frag.cells {
-                pages.entry((frag.table, cell.row, cell.col)).or_insert(page);
+                let e = found.entry((frag.table, cell.row, cell.col)).or_insert((page, cell.repeated));
+                if e.1 && !cell.repeated {
+                    *e = (page, false);
+                }
+            }
+        }
+    }
+    let mut pages: std::collections::HashMap<(u64, usize, usize), Option<usize>> = found.into_iter().map(|(k, (page, _))| (k, page)).collect();
+    // A cell merged under an owner is not placed: it shows nothing, and takes the page of the
+    // owner whose text and fill cover it.
+    if let Some(st) = d.story(sid) {
+        for (&id, table) in &st.tables {
+            let (nr, nc) = (table.nrows(), table.ncols());
+            if nr == 0 || nc == 0 {
+                continue;
+            }
+            let owners = table.owners();
+            for r in 0..nr {
+                for c in 0..nc {
+                    let (or, oc) = owners[r * nc + c];
+                    if (or, oc) != (r, c)
+                        && let Some(&page) = pages.get(&(id, or, oc))
+                    {
+                        pages.insert((id, r, c), page);
+                    }
+                }
             }
         }
     }

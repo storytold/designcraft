@@ -272,10 +272,15 @@ fn convert_all_keeps_the_caret_in_a_cell_or_a_footnote() {
 /// holding an instance of `Chapter Head`; its rows split across the two pages. Returns the
 /// story and the table.
 fn table_across_pages(s: &mut Session) -> (designcraft_doc::StoryId, u64) {
+    table_across_pages_in(s, [72, 400, 400, 440])
+}
+
+/// The same table with the page 1 frame given by `rect`.
+fn table_across_pages_in(s: &mut Session, rect: [i32; 4]) -> (designcraft_doc::StoryId, u64) {
     let c = var_char(s.doc().unwrap().doc.variable("Chapter Head").unwrap()).unwrap();
     let sp1 = s.doc().unwrap().doc.page_loc(0).unwrap().0;
     let sp3 = s.doc().unwrap().doc.page_loc(2).unwrap().0;
-    let r = s.execute("frame.create", &json!({"spread": sp1, "rect": [72, 400, 400, 440], "content": "text", "text": ""})).unwrap();
+    let r = s.execute("frame.create", &json!({"spread": sp1, "rect": rect, "content": "text", "text": ""})).unwrap();
     let from = r["id"].as_u64().unwrap();
     s.execute("text.thread", &json!({"from": from, "rect": [72, 400, 400, 720], "spread": sp3})).unwrap();
     let d = s.doc().unwrap().doc.clone();
@@ -434,6 +439,46 @@ fn convert_all_matches_the_page_a_frame_across_the_spine_composes_for() {
     for cell in &t.cells {
         assert_eq!(cell.text.text, "Epsilon", "the frame's page, not the cell's");
     }
+}
+
+/// #4638 review: a footer row that repeats shows the same cell on page 1 and page 3, but the
+/// cell text holds one value: the value for the page the row is set on in its own right (the
+/// last fragment, page 3's Epsilon), not the repeated copy on page 1 (Alpha).
+#[test]
+fn convert_all_uses_the_page_a_repeated_footer_row_is_set_on() {
+    let (mut s, ..) = running_heads();
+    // A taller page 1 frame holds body rows beside the repeated footer row.
+    let (sid, table) = table_across_pages_in(&mut s, [72, 300, 400, 420]);
+    s.execute("table.options", &json!({"story": sid.0, "table": table, "footerRows": 1, "repeatFooter": true})).unwrap();
+    let layout = s.execute("table.layout", &json!({"story": sid.0, "table": table})).unwrap();
+    let repeated: Vec<_> = layout["cells"].as_array().unwrap().iter().filter(|c| c["row"] == 7 && c["repeated"] == true).collect();
+    assert!(!repeated.is_empty(), "the footer row repeats on page 1: {layout}");
+    assert_eq!(row_pages(&mut s, sid, table).get(&7), Some(&2), "the footer row is set on page 3");
+    s.execute("variables.convertAllToText", &json!({"name": "Chapter Head"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let t = d.story(sid).unwrap().tables.get(&table).unwrap();
+    assert_eq!(t.cells[7].text.text, "Epsilon");
+    assert_eq!(t.cells[0].text.text, "Alpha", "a row on page 1");
+}
+
+/// #4638 review: a cell merged under an owner is not placed and shows nothing; its stored
+/// value takes the owner's page (page 3's Epsilon), not the table anchor's page 1 value.
+#[test]
+fn convert_all_uses_the_owners_page_for_a_cell_merged_under_it() {
+    let (mut s, ..) = running_heads();
+    let (sid, table) = table_across_pages(&mut s);
+    s.edit(|d, _| {
+        let t = d.story_mut(sid).unwrap().table_mut(table).unwrap();
+        t.cells[6].row_span = 2;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(row_pages(&mut s, sid, table).get(&6), Some(&2), "the merged cell starts on page 3");
+    s.execute("variables.convertAllToText", &json!({"name": "Chapter Head"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let t = d.story(sid).unwrap().tables.get(&table).unwrap();
+    assert_eq!(t.cells[6].text.text, "Epsilon", "the owner cell");
+    assert_eq!(t.cells[7].text.text, "Epsilon", "the cell merged under it");
 }
 
 /// Deleting a variable flattens its instances in table cells too and moves the instances of
