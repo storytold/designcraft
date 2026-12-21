@@ -131,6 +131,7 @@ fn merge_json(base: &mut Value, top: Value, depth: usize) {
 
 pub(super) fn create_object(s: &mut Session, p: &Value) -> Result<Value> {
     let base = str_param(p, "name").unwrap_or("Object Style 1").to_string();
+    super::kinds::check_style_name(&base).map_err(|e| bad("style.object.create", e))?;
     const CREATE: &str = "style.object.create";
     check_swatches(CREATE, s, p)?;
     let from_sel = bool_param(CREATE, p, "fromSelection")?.unwrap_or(true);
@@ -439,7 +440,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         // Every use follows the rename first, then the style takes its new definition.
         if let Some(r) = &rename {
-            super::kinds::rename_style_of(d, designcraft_doc::StyleKind::Object, &name, r).map_err(|e| bad(CMD, e))?;
+            super::kinds::rename_style_to(d, designcraft_doc::StyleKind::Object, &name, r).map_err(|e| bad(CMD, e))?;
         }
         let Some(os) = d.styles_mut().object.iter_mut().find(|o| o.name == new.name) else {
             return Err(bad(CMD, format!("no object style `{name}`")));
@@ -550,7 +551,7 @@ pub(crate) fn follow_style(
 pub(super) fn delete_object(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.object.delete";
     let done = super::delete::delete_as(s, p, designcraft_doc::StyleKind::Object, CMD)?;
-    let (name, repl, restyled) = done.into_iter().next().ok_or_else(|| bad(CMD, "missing name"))?;
+    let (name, repl, restyled) = done.done.into_iter().next().ok_or_else(|| bad(CMD, "missing name"))?;
     Ok(json!({"name": name, "replacedWith": repl, "restyled": restyled}))
 }
 

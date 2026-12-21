@@ -216,6 +216,7 @@ fn create_name(p: &Value, cmd: &str, fallback: &str) -> Result<String> {
     if name.is_empty() || name.starts_with('[') {
         return Err(bad(cmd, format!("can't name a style `{name}`")));
     }
+    crate::cmd::style::kinds::check_style_name(name).map_err(|e| bad(cmd, e))?;
     Ok(name.to_string())
 }
 
@@ -666,7 +667,7 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Last: the cells just restyled carry the old name.
         if let Some(new) = &rename {
-            crate::cmd::style::kinds::rename_style_of(d, designcraft_doc::StyleKind::Cell, &name, new).map_err(|e| bad(ID, e))?;
+            crate::cmd::style::kinds::rename_style_to(d, designcraft_doc::StyleKind::Cell, &name, new).map_err(|e| bad(ID, e))?;
         }
         Ok(json!({"name": rename.unwrap_or(name)}))
     })
@@ -941,7 +942,7 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Last: the tables just restyled carry the old name.
         if let Some(new) = &rename {
-            crate::cmd::style::kinds::rename_style_of(d, designcraft_doc::StyleKind::Table, &name, new).map_err(|e| bad(ID, e))?;
+            crate::cmd::style::kinds::rename_style_to(d, designcraft_doc::StyleKind::Table, &name, new).map_err(|e| bad(ID, e))?;
         }
         Ok(json!({"name": rename.unwrap_or(name)}))
     })

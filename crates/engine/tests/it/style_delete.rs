@@ -213,3 +213,111 @@ fn style_commands_refuse_junk_groups_and_kinds() {
     );
     assert!(st.names(StyleKind::Paragraph).iter().all(|n| levels(group_of(n)) <= designcraft_doc::MAX_GROUP_DEPTH));
 }
+
+/// What style `name` of `kind` resolves to through its Based On chain, without its name, base and shortcut.
+fn resolved(s: &Session, kind: &str, name: &str) -> Value {
+    let st = &s.doc().unwrap().doc.styles;
+    let mut v = match kind {
+        "paragraph" => json!(st.resolve_para_style(name)),
+        "character" => json!(st.char_style_attrs(name)),
+        "cell" => json!(designcraft_doc::resolve_cell_style(&st.cell, name)),
+        _ => json!(st.resolve_table_style(name)),
+    };
+    if let Some(o) = v.as_object_mut() {
+        for key in ["name", "basedOn", "shortcut"] {
+            o.remove(key);
+        }
+    }
+    v
+}
+
+/// Deleting a parent with Preserve Formatting keeps the look of every style below it and of the text on them: a
+/// chain "Grp/P" → "C" → "G" with a different setting at each level, for each kind with Based On (object styles have
+/// none a command can set) and both delete commands. The cells and tables on such styles: `table_styles.rs`.
+#[test]
+fn preserve_formatting_keeps_child_styles_look_when_their_parent_is_deleted() {
+    let levels: [(&str, [Value; 3]); 4] = [
+        ("paragraph", [json!({"chars": {"size": 30}}), json!({"para": {"spaceAfter": 7}}), json!({"chars": {"tracking": 50}})]),
+        ("character", [json!({"chars": {"size": 30}}), json!({"chars": {"tracking": 40}}), json!({"chars": {"baselineShift": 2}})]),
+        ("cell", [json!({"fill": "[Black]", "tint": 0.25}), json!({"insets": 9}), json!({"vj": "center"})]),
+        ("table", [json!({"spaceBefore": 6}), json!({"spaceAfter": 4}), json!({"spaceBefore": 8})]),
+    ];
+    for (kind, [p, c, g]) in &levels {
+        for command in ["style.delete", "style.group.delete"] {
+            let mut s = new_doc();
+            let sid = text(&mut s, "Alpha\nBeta\nGamma");
+            for (name, base, attrs) in [("Grp/P", None, p), ("C", Some("Grp/P"), c), ("G", Some("C"), g)] {
+                let mut made = attrs.clone();
+                made["name"] = json!(name);
+                if let Some(b) = base {
+                    made["basedOn"] = json!(b);
+                }
+                s.execute(&format!("style.{kind}.create"), &made).unwrap();
+            }
+            let text_kind = matches!(*kind, "paragraph" | "character");
+            if text_kind {
+                apply(&mut s, kind, sid, 0..5, "C");
+                apply(&mut s, kind, sid, 6..10, "G");
+            }
+            let looks = |s: &Session| (resolved(s, kind, "C"), resolved(s, kind, "G"), size_at(s, sid, 1), size_at(s, sid, 7));
+            let before = looks(&s);
+            let plain = StyleKind::parse(kind).unwrap().plain();
+            let params = match command {
+                "style.delete" => json!({"kind": kind, "name": "Grp/P", "replaceWith": plain, "preserveFormatting": true}),
+                _ => json!({"kind": kind, "group": "Grp", "replaceWith": plain, "preserveFormatting": true}),
+            };
+            s.execute(command, &params).unwrap();
+            let st = styles(&s);
+            let k = StyleKind::parse(kind).unwrap();
+            assert!(!st.has(k, "Grp/P"), "{kind} {command}: the parent is gone");
+            assert_eq!(looks(&s), before, "{kind} {command}: the child, the grandchild and their text look the same");
+            if text_kind {
+                let child_base =
+                    if *kind == "paragraph" { st.para("C").unwrap().based_on.clone() } else { st.char_style("C").unwrap().based_on.clone() };
+                assert_eq!(child_base, None, "{kind} {command}: the child is based on nothing");
+            }
+        }
+    }
+}
+
+/// A drop cap or GREP style holds only a style name, so deleting the character style it names with Preserve
+/// Formatting can't keep its look: the result says which paragraph style lost it.
+#[test]
+fn deleting_a_character_style_that_paragraph_settings_name_warns() {
+    let mut s = new_doc();
+    let sid = text(&mut s, "Alpha\nBeta");
+    s.execute("style.character.create", &json!({"name": "Cap", "chars": {"size": 30}})).unwrap();
+    s.execute("style.character.create", &json!({"name": "Bare"})).unwrap();
+    let grep = json!([{"pattern": "\\d+", "style": "Cap"}]);
+    s.execute("style.paragraph.create", &json!({"name": "Opener", "para": {"dropCapLines": 2, "dropCapChars": 1, "dropCapStyle": "Cap"}})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Numbers", "para": {"grepStyles": grep}})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Plain"})).unwrap();
+    apply(&mut s, "paragraph", sid, 0..5, "Opener");
+
+    let r = s.execute("style.delete", &json!({"kind": "character", "name": "Cap", "replaceWith": "[None]"})).unwrap();
+    let warnings = r["warnings"].as_array().map(|w| w.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    for named in ["Opener", "Numbers"] {
+        assert!(warnings.contains(&format!("`{named}`")), "the warning names {named}: {r}");
+    }
+    assert!(!warnings.contains("`Plain`"), "only the styles that named it: {r}");
+
+    // A style with no look of its own loses nothing.
+    s.execute("style.paragraph.edit", &json!({"name": "Plain", "para": {"dropCapLines": 2, "dropCapChars": 1, "dropCapStyle": "Bare"}})).unwrap();
+    let r = s.execute("style.character.delete", &json!({"name": "Bare", "replaceWith": "[None]"})).unwrap();
+    assert!(r.get("warnings").is_none(), "{r}");
+}
+
+/// Renames and new styles keep group paths valid, for every kind.
+#[test]
+fn style_names_refuse_broken_group_paths() {
+    let mut s = new_doc();
+    for kind in ["paragraph", "character", "object", "cell", "table"] {
+        s.execute(&format!("style.{kind}.create"), &json!({"name": "ok"})).unwrap();
+        for bad in ["a//b", "A /b", "G/", "/x"] {
+            let rename = s.execute(&format!("style.{kind}.edit"), &json!({"name": "ok", "rename": bad}));
+            assert!(rename.is_err(), "{kind}: rename to `{bad}`");
+            assert!(s.execute(&format!("style.{kind}.create"), &json!({"name": bad})).is_err(), "{kind}: create `{bad}`");
+        }
+        s.execute(&format!("style.{kind}.edit"), &json!({"name": "ok", "rename": "Group/fine"})).unwrap();
+    }
+}

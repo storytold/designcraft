@@ -1,7 +1,7 @@
 //! What the style commands share across the five kinds: the `kind` and group path params, and the
 //! one rename every kind's styles go through.
 
-use designcraft_doc::{Document, StyleKind, check_group_path};
+use designcraft_doc::{Document, StyleKind, check_group_path, group_of, leaf_of};
 
 use super::{Result, Session, Value, bad};
 
@@ -12,6 +12,19 @@ pub(crate) fn kind_param(cmd: &str, p: &Value) -> Result<StyleKind> {
         Some(v) => Err(bad(cmd, format!("unknown kind `{v}`"))),
         None => Err(bad(cmd, "missing kind")),
     }
+}
+
+/// Whether `name` can name a style: a name with "/" sits in the group before its last "/", which must be a group name,
+/// and its leaf after it must not be blank. The error is the reason.
+pub(crate) fn check_style_name(name: &str) -> std::result::Result<(), String> {
+    if !name.contains('/') {
+        return Ok(());
+    }
+    if leaf_of(name).trim().is_empty() {
+        return Err(format!("`{name}` can't name a style: its name after the last \"/\" is empty"));
+    }
+    let group = group_of(name);
+    check_group_path(group).map_err(|reason| format!("`{name}` can't name a style: its group `{group}` is not a group name: {reason}"))
 }
 
 /// `p[key]` as a group path: absent, null or "" is the root, anything else must be a group name.
@@ -86,6 +99,13 @@ pub(crate) fn rename_style_of(doc: &mut Document, kind: StyleKind, from: &str, t
         }
     }
     Ok(())
+}
+
+/// [`rename_style_of`] for a name a caller gave (`style.*.edit`'s `rename`), which must also pass
+/// [`check_style_name`]. Names from a file keep their shape: they go through [`rename_style_of`].
+pub(crate) fn rename_style_to(doc: &mut Document, kind: StyleKind, from: &str, to: &str) -> std::result::Result<(), String> {
+    check_style_name(to)?;
+    rename_style_of(doc, kind, from, to)
 }
 
 /// A character style waiting at the caret follows its rename (`renamed`: old name → new name).

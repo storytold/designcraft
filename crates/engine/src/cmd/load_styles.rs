@@ -175,10 +175,13 @@ impl Kind {
 /// The document a command reads styles from, with what the import of an `.idml` file warned
 /// about each paragraph style (see [`designcraft_idml::Imported::style_warnings`]).
 fn source(p: &Value, id: &str) -> Result<(Document, HashMap<String, Vec<String>>)> {
-    let (bytes, name) = match (str_param(p, "path"), str_param(p, "base64")) {
-        (_, Some(b)) => (super::file::base64_decode(b), str_param(p, "name").unwrap_or("").to_string()),
-        (Some(path), None) => (crate::io::read_file(path).map_err(|e| bad(id, e))?, path.to_string()),
-        _ => return Err(bad(id, "give `path` or `base64`")),
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let (bytes, name) = match (given("path"), given("base64")) {
+        (None, Some(Value::String(b))) => (super::file::base64_decode(b), str_param(p, "name").unwrap_or("").to_string()),
+        (Some(Value::String(path)), None) => (crate::io::read_file(path).map_err(|e| bad(id, e))?, path.clone()),
+        (Some(_), Some(_)) => return Err(bad(id, "give `path` or `base64`, not both")),
+        (None, None) => return Err(bad(id, "give `path` or `base64`")),
+        _ => return Err(bad(id, "`path` and `base64` must be text")),
     };
     if craft_file_formats::detect(&name, &bytes) == Some(craft_file_formats::Format::Idml) {
         designcraft_idml::import_idml_report_with_fonts(&bytes, &|_| None, &std::collections::HashMap::new(), &super::interchange::glyph_char)
@@ -557,6 +560,10 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let conflicts = conflicts_param(p)?;
     let asked = asked_param(p)?;
     let (src, style_warnings) = source(p, ID)?;
+    // A choice for a style the file doesn't have would otherwise be dropped unseen.
+    if let Some((kind, name)) = conflicts.by_style.keys().find(|(kind, name)| !src.styles.has(*kind, name)) {
+        return Err(bad(ID, format!("`conflictsFor.{}` names `{name}`, which the file has no {} style of", kind.id(), kind.label())));
+    }
     let doc = s.doc()?.doc.clone();
     let mut loaded = merge(&doc, &src, &asked, &conflicts, &style_warnings, true)?;
     if let Some(looped) = &loaded.looped {

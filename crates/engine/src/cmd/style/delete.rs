@@ -25,6 +25,13 @@ struct Doomed {
 /// (object styles; 0 for the other kinds).
 pub(crate) type Deleted = Vec<(String, String, usize)>;
 
+/// A deletion's result: what each deletion did, and one warning for each style whose look Preserve
+/// Formatting could not keep everywhere.
+pub(crate) struct Outcome {
+    pub(crate) done: Deleted,
+    pub(crate) warnings: Vec<String>,
+}
+
 /// `replaceWith`: a style name; absent or null is the kind's default replacement.
 fn replace_param(cmd: &str, p: &Value, kind: StyleKind) -> Result<String> {
     match p.get("replaceWith") {
@@ -82,14 +89,15 @@ fn check(cmd: &str, st: &Styles, kind: StyleKind, doomed: &[Doomed], group: Opti
 /// Delete one style through its kind's delete. Preserve Formatting acts only with the kind's
 /// plain replacement: text keeps its look as local overrides, cells and tables keep the deleted
 /// style's settings; off, they lose them.
-fn delete_one(d: &mut Document, kind: StyleKind, name: &str, repl: &str, preserve: bool) -> std::result::Result<usize, String> {
+/// The second value names what kept no look (text kinds with Preserve Formatting).
+fn delete_one(d: &mut Document, kind: StyleKind, name: &str, repl: &str, preserve: bool) -> std::result::Result<(usize, Vec<String>), String> {
     let plain = repl == kind.plain();
     match kind {
-        StyleKind::Paragraph => super::paragraph::delete_text_style(d, true, name, repl, preserve && plain).map(|()| 0),
-        StyleKind::Character => super::paragraph::delete_text_style(d, false, name, repl, preserve && plain).map(|()| 0),
-        StyleKind::Object => super::object::delete_object_style(d, name, repl),
-        StyleKind::Cell => crate::cmd::table::delete_cell_style(d, name, repl, plain && !preserve).map(|()| 0),
-        StyleKind::Table => crate::cmd::table::delete_table_style(d, name, repl, plain && !preserve).map(|()| 0),
+        StyleKind::Paragraph => super::paragraph::delete_text_style(d, true, name, repl, preserve && plain).map(|lost| (0, lost)),
+        StyleKind::Character => super::paragraph::delete_text_style(d, false, name, repl, preserve && plain).map(|lost| (0, lost)),
+        StyleKind::Object => super::object::delete_object_style(d, name, repl).map(|n| (n, Vec::new())),
+        StyleKind::Cell => crate::cmd::table::delete_cell_style(d, name, repl, plain && !preserve).map(|()| (0, Vec::new())),
+        StyleKind::Table => crate::cmd::table::delete_table_style(d, name, repl, plain && !preserve).map(|()| (0, Vec::new())),
     }
 }
 
@@ -115,7 +123,7 @@ fn deepest_first(st: &Styles, kind: StyleKind, doomed: &[Doomed]) -> Vec<usize> 
 /// Delete `doomed` in one undo step, and with `group` every stored group path under it (the group it is in stays
 /// stored); without `group`, the groups the styles were in stay stored. The caret's pending character style follows
 /// its replacement.
-fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Option<&str>) -> Result<Deleted> {
+fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Option<&str>) -> Result<Outcome> {
     if kind == StyleKind::Object && doomed.iter().any(|x| !x.preserve) {
         return Err(bad(cmd, "Preserve Formatting off is not available for object styles yet"));
     }
@@ -123,11 +131,17 @@ fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Op
     let order = deepest_first(&s.doc()?.doc.styles, kind, doomed);
     let done = s.edit(|d, _| {
         let mut done = vec![None; doomed.len()];
+        let mut warnings = vec![None; doomed.len()];
         for at in order {
             let Doomed { name, repl, preserve } = &doomed[at];
-            let restyled = delete_one(d, kind, name, repl, *preserve).map_err(|e| bad(cmd, e))?;
+            let (restyled, lost) = delete_one(d, kind, name, repl, *preserve).map_err(|e| bad(cmd, e))?;
             done[at] = Some((name.clone(), repl.clone(), restyled));
+            if !lost.is_empty() {
+                warnings[at] =
+                    Some(format!("Preserve Formatting can't keep the look `{name}` gave to {}: they use `{repl}` instead", lost.join(", ")));
+            }
         }
+        let warnings: Vec<String> = warnings.into_iter().flatten().collect();
         let done: Vec<_> = done.into_iter().flatten().collect();
         if let Some(g) = group {
             d.styles_mut().groups.remove_tree(kind, g);
@@ -145,7 +159,7 @@ fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Op
                 }
             }
         }
-        Ok(done)
+        Ok(Outcome { done, warnings })
     })?;
     if kind == StyleKind::Character {
         // As every stored use does; [None] leaves the caret without one.
@@ -160,15 +174,24 @@ fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Op
     Ok(done)
 }
 
-/// `{deleted: [names], replacedWith: {name: replacement}}`.
-fn report(done: &Deleted) -> Value {
-    let replaced: serde_json::Map<String, Value> = done.iter().map(|(n, r, _)| (n.clone(), json!(r))).collect();
-    json!({"deleted": done.iter().map(|(n, _, _)| n).collect::<Vec<_>>(), "replacedWith": replaced})
+/// `{deleted: [names], replacedWith: {name: replacement}, warnings?: [text]}`.
+fn report(out: &Outcome) -> Value {
+    let replaced: serde_json::Map<String, Value> = out.done.iter().map(|(n, r, _)| (n.clone(), json!(r))).collect();
+    let mut r = json!({"deleted": out.done.iter().map(|(n, _, _)| n).collect::<Vec<_>>(), "replacedWith": replaced});
+    if !out.warnings.is_empty() {
+        r["warnings"] = json!(out.warnings);
+    }
+    r
+}
+
+/// A per-kind delete command's result: null, or `{warnings}` when Preserve Formatting couldn't keep a look.
+pub(crate) fn warnings_only(out: Outcome) -> Value {
+    if out.warnings.is_empty() { Value::Null } else { json!({"warnings": out.warnings}) }
 }
 
 /// A per-kind delete command (`style.paragraph.delete` …): `{name, replaceWith?,
 /// preserveFormatting?}` for one style of `kind`.
-pub(crate) fn delete_as(s: &mut Session, p: &Value, kind: StyleKind, cmd: &str) -> Result<Deleted> {
+pub(crate) fn delete_as(s: &mut Session, p: &Value, kind: StyleKind, cmd: &str) -> Result<Outcome> {
     let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing name"))?.to_string();
     let repl = replace_param(cmd, p, kind)?;
     let preserve = preserve_param(cmd, p)?;

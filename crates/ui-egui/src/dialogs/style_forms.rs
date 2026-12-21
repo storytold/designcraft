@@ -957,10 +957,21 @@ pub(crate) fn confirm_delete(app: &mut DesignApp, d: Dialog) -> Result<Value, St
         params["preserveFormatting"] = json!(preserves(&d, kind));
     }
     let r = app.run("style.delete", params);
-    if let Err(e) = &r {
-        keep_open(app, d, e);
+    match &r {
+        Ok(v) => warn_lost_look(app, v),
+        Err(e) => keep_open(app, d, e),
     }
     r
+}
+
+/// A delete whose Preserve Formatting couldn't keep every look says so in the status line, announced.
+fn warn_lost_look(app: &mut DesignApp, result: &Value) {
+    let warnings: Vec<&str> = result.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    if !warnings.is_empty() {
+        let text = warnings.join("; ");
+        app.status(text.clone());
+        app.ui.style_announcement = Some(text);
+    }
 }
 
 /// Why `name` can't be the group's name inside `parent`, if it can't. `own`: the group being renamed, which may keep its
@@ -1199,10 +1210,11 @@ fn confirm_delete_group(app: &mut DesignApp, mut d: Dialog) -> Result<Value, Str
     }
     let r = app.run("style.group.delete", params);
     match &r {
-        Ok(_) => {
+        Ok(v) => {
             let text = crate::i18n::tr(&app.ui.language, "Deleted the group \"{group}\"").replace("{group}", &shown_path(&group));
             app.status(text.clone());
             app.ui.style_announcement = Some(text);
+            warn_lost_look(app, v);
         }
         Err(e) => keep_open(app, d, e),
     }
