@@ -129,7 +129,8 @@ fn legacy_presets_move_into_the_store_once_and_stay_for_older_builds() {
 }
 
 /// An old name finds only a preset made from it: not a user preset that already had the spelling the store would
-/// give it, which a save under the old name leaves alone.
+/// give it, which a save under the old name leaves alone, and never a user preset when it is a built-in's name. A
+/// rename takes the old name along.
 #[test]
 fn an_old_name_never_reaches_a_preset_it_did_not_make() {
     let store = Arc::new(MemorySections::default());
@@ -137,18 +138,38 @@ fn an_old_name_never_reaches_a_preset_it_did_not_make() {
     s.set_preset_place(Place::Sections(store.clone()));
     let mine = json!({"name": "Q5-Q6", "width": 200, "height": 210});
     run(&mut s, "file.savePreset", mine.clone());
-    let legacy = json!({"documentPresets": [{"title": "Q5:Q6", "width": 500, "height": 600, "pages": 1, "facingPages": false}]});
+    let legacy = json!({"documentPresets": [
+        {"title": "Q5:Q6", "width": 500, "height": 600, "pages": 1, "facingPages": false},
+        {"title": "Q7:Q8", "width": 510, "height": 610, "pages": 1, "facingPages": false},
+        {"title": "Letter", "width": 520, "height": 620, "pages": 1, "facingPages": false},
+    ]});
     let mut s = start(&store, &legacy);
     assert!(s.execute("file.new", &json!({"preset": "Q5:Q6"})).is_err(), "the old name doesn't find the user's preset");
     run(&mut s, "file.savePreset", json!({"name": "Q5:Q6", "width": 250, "height": 260}));
-    run(&mut s, "file.new", json!({"preset": "Q5-Q6"}));
-    let d = &s.doc().unwrap().doc;
-    assert_eq!((d.settings.page_width, d.settings.page_height), (mine["width"].as_f64().unwrap(), mine["height"].as_f64().unwrap()));
+    let page = |s: &mut Session, preset: &str| {
+        run(s, "file.new", json!({"preset": preset}));
+        let d = &s.doc().unwrap().doc;
+        (d.settings.page_width, d.settings.page_height)
+    };
+    assert_eq!(page(&mut s, "Q5-Q6"), (mine["width"].as_f64().unwrap(), mine["height"].as_f64().unwrap()));
+
+    for (from, to) in [("Q7-Q8", "q7-q8"), ("q7-q8", "Other")] {
+        run(&mut s, "preset.rename", json!({"kind": "document", "name": from, "newName": to}));
+        assert_eq!(page(&mut s, "Q7:Q8"), (510.0, 610.0), "after a rename to {to}");
+    }
+
+    let presets_before = user_presets(&s);
+    let builtin = page(&mut s, "Letter");
+    assert_ne!(builtin, (520.0, 620.0), "a built-in's name finds the built-in");
+    assert!(s.execute("file.savePreset", &json!({"name": "Letter", "width": 530, "height": 630})).is_err());
+    assert!(s.execute("file.deletePreset", &json!({"name": "Letter"})).is_err());
+    assert_eq!(user_presets(&s), presets_before, "the migrated copy of `Letter` stays");
 }
 
 /// Default presets are kept per kind for every window on the same presets: a window changes a default from what the
-/// others wrote, so it never erases or replaces a default it didn't know about. When the default can't be kept, a
-/// rename or delete of the default preset still happens and says that the default didn't follow.
+/// others wrote, so it never erases or replaces a default it didn't know about, and never writes over a defaults file
+/// it can't read. When the default can't be kept, a rename or delete of the default preset still happens and says
+/// that the default didn't follow.
 #[test]
 fn defaults_follow_what_other_windows_wrote() {
     let store = Arc::new(MemorySections::default());
@@ -172,10 +193,15 @@ fn defaults_follow_what_other_windows_wrote() {
     s.set_preset_place(Place::Folder(Some(dir.path().to_owned())));
     run(&mut s, "file.savePreset", json!({"name": "One", "width": 300, "height": 400}));
     run(&mut s, "file.saveExportPreset", json!({"name": "Client", "job": {"versions": [{"name": "Web", "format": "png"}]}}));
+    let defaults = dir.path().join("presets").join("defaults.json");
+    // A defaults file that doesn't read is never written over.
+    std::fs::write(&defaults, "{bad").unwrap();
+    assert!(s.execute("preset.setDefault", &json!({"kind": "document", "name": "One"})).is_err());
+    assert_eq!(std::fs::read_to_string(&defaults).unwrap(), "{bad");
+    std::fs::remove_file(&defaults).unwrap();
     run(&mut s, "preset.setDefault", json!({"kind": "document", "name": "One"}));
     run(&mut s, "preset.setDefault", json!({"kind": "exportJob", "name": "Client"}));
     // The defaults file can't be read or replaced.
-    let defaults = dir.path().join("presets").join("defaults.json");
     std::fs::remove_file(&defaults).unwrap();
     std::fs::create_dir(&defaults).unwrap();
     assert!(s.execute("preset.rename", &json!({"kind": "document", "name": "One", "newName": "Uno"})).is_err());

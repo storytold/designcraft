@@ -342,11 +342,15 @@ fn load_map(place: &Place, map: &NameMap) -> std::result::Result<Defaults, Strin
         #[cfg(not(target_arch = "wasm32"))]
         Place::Folder(None) => Ok(Defaults::new()),
         #[cfg(not(target_arch = "wasm32"))]
-        Place::Folder(Some(dir)) => match std::fs::read(dir.join(PRESETS_DIR).join(map.file)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Defaults::new()),
-            Err(e) => Err(format!("could not read {}: {e}", map.section)),
-            Ok(bytes) => serde_json::from_slice(&bytes).map(|v| defaults_of(Some(v))).map_err(|e| format!("could not read {}: {e}", map.section)),
-        },
+        Place::Folder(Some(dir)) => {
+            let path = dir.join(PRESETS_DIR).join(map.file);
+            match std::fs::read(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Defaults::new()),
+                Err(e) => Err(format!("could not read {}: {e}", path.display())),
+                // Anything but a map of names (a newer build's file, say) is kept as it is.
+                Ok(bytes) => serde_json::from_slice::<Defaults>(&bytes).map_err(|e| format!("could not read {}: {e}", path.display())),
+            }
+        }
         Place::Sections(store) => Ok(defaults_of(store.read(map.section).and_then(|t| serde_json::to_value(t).ok()))),
     }
 }
@@ -833,23 +837,24 @@ fn rename_user<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: 
     s.presets_changed();
     renamed.map_err(|e| bad(cmd, folder_error::<T>(&to, e)))?;
     let default_failed = put_default(s, T::ID, Some(to.clone()), |d| d.is_some_and(|d| same_name(d, &from))).err();
+    let mut failures: Vec<String> =
+        default_failed.map(|e| format!("the default {} preset still names `{from}`: {e}", noun::<T>())).into_iter().collect();
     let moved = edit_legacy_aliases::<T>(&s.preset_place, |aliases| {
         aliases.values_mut().filter(|stored| same_name(stored, &from)).for_each(|stored| stored.clone_from(&to));
     });
     if let Err(e) = moved {
-        log::warn!("presets: old names that found `{from}` don't find `{to}`: {e}");
+        failures.push(format!("old names that found `{from}` don't find `{to}`: {e}"));
     }
     if let Ok(mut v) = folder.load(&to) {
         let before = v.clone();
         v.set_name(&to);
-        if v != before {
-            folder.save(&to, &v).map_err(|e| bad(cmd, folder_error::<T>(&to, e)))?;
+        if v != before
+            && let Err(e) = folder.save(&to, &v)
+        {
+            failures.push(folder_error::<T>(&to, e));
         }
     }
-    match default_failed {
-        Some(e) => Err(bad(cmd, format!("renamed `{from}` to `{to}`, but the default {} preset still names `{from}`: {e}", noun::<T>()))),
-        None => Ok(to),
-    }
+    if failures.is_empty() { Ok(to) } else { Err(bad(cmd, format!("renamed `{from}` to `{to}`, but {}", failures.join("; ")))) }
 }
 
 fn rename_in_document<T: PresetKind>(s: &mut Session, cmd: &str, name: &str, new_name: &str) -> Result<String> {
@@ -889,9 +894,14 @@ fn delete_user<T: PresetKind>(s: &mut Session, cmd: &str, names: &[String]) -> R
     let default_failed = put_default(s, T::ID, None, |d| d.is_some_and(|d| deleted.iter().any(|n| same_name(n, d))))
         .err()
         .map(|e| format!("the default {} preset still names a deleted one: {e}", noun::<T>()));
-    if let Err(e) = edit_legacy_aliases::<T>(&s.preset_place, |aliases| aliases.retain(|_, stored| !deleted.iter().any(|n| same_name(n, stored)))) {
-        log::warn!("presets: old names of deleted presets are still recorded: {e}");
-    }
+    let aliases_failed =
+        edit_legacy_aliases::<T>(&s.preset_place, |aliases| aliases.retain(|_, stored| !deleted.iter().any(|n| same_name(n, stored))))
+            .err()
+            .map(|e| format!("old names of the deleted presets may find a preset saved later under their names: {e}"));
+    let default_failed = match (default_failed, aliases_failed) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    };
     if !deleted.is_empty() {
         s.presets_changed();
     }
@@ -957,7 +967,8 @@ fn migrate_kind<T: PresetKind>(s: &Session, legacy: &[Value]) -> bool {
         };
         if name != old.trim() {
             log::info!("presets: `{old}` ({}) moves into the preset store as `{name}`", T::ID);
-            if holds_it {
+            // A built-in's name finds the built-in, so it gets no record.
+            if holds_it && (T::BUILTIN_OVERRIDE || builtin::<T>(&old).is_none()) {
                 aliases.push((old.clone(), name.clone()));
             }
         }
