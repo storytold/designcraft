@@ -7,7 +7,7 @@ use designcraft_doc::vars::{TextVariable, VarKind, var_char};
 use designcraft_doc::{
     Article, ChangeMark, CrossRef, Document, ExportTag, ItemId, OBJECT_MARK, ParaFormat, ParagraphStyle, SpreadRef, Story, StoryId, Table,
 };
-use designcraft_epub::{EpubOptions, FixedPage, export_epub, export_fixed_epub};
+use designcraft_epub::{EpubOptions, FixedPage, FixedText, export_epub, export_fixed_epub};
 
 #[test]
 fn text_languages_set_the_root_and_mark_what_differs() {
@@ -51,6 +51,17 @@ fn add(doc: &mut Document, y: f64, text: &str, language: &str) -> (ItemId, Story
     (item, story)
 }
 
+// These fixtures have one frame per story, with all its text fitting on the first page.
+fn fixed_page(doc: &Document) -> FixedPage {
+    let mut text = FixedText::default();
+    for story in doc.stories.values() {
+        if doc.printed_page_of_item(story.frames[0]) == Some(0) {
+            text.push_lines(doc, story, std::iter::once(0..story.len()));
+        }
+    }
+    FixedPage { png: Vec::new(), width: 612.0, height: 792.0, text }
+}
+
 fn entry(epub: Vec<u8>, path: &str) -> String {
     let mut zip = zip::ZipArchive::new(Cursor::new(epub)).unwrap();
     let mut text = String::new();
@@ -82,7 +93,7 @@ fn a_book_language_override_leaves_the_text_read_in_its_own_language() {
     add(&mut doc, 36.0, ENGLISH, "English: USA");
     add(&mut doc, 120.0, GERMAN, "German: 2006 Reform");
     let opts = EpubOptions { language: "fr".into(), cover: Some(vec![0x89, b'P', b'N', b'G']), ..Default::default() };
-    let page = FixedPage { png: Vec::new(), width: 612.0, height: 792.0, text: GERMAN.into() };
+    let page = fixed_page(&doc);
 
     let reflowable = export_epub(&doc, &opts).unwrap();
     let fixed = export_fixed_epub(&doc, &[page], &opts).unwrap();
@@ -228,7 +239,7 @@ fn fixed_layout_takes_the_language_from_the_printed_pages_not_the_articles() {
     let (unprinted, _) = add(&mut doc, 200.0, GERMAN, "German: 2006 Reform");
     doc.item_mut(unprinted).unwrap().nonprinting = true;
     doc.articles.push(Article { name: "A".into(), items: vec![caption], export: true });
-    let page = FixedPage { png: Vec::new(), width: 612.0, height: 792.0, text: String::new() };
+    let page = fixed_page(&doc);
     let opf = package(export_fixed_epub(&doc, &[page], &EpubOptions::default()).unwrap());
     assert!(opf.contains(">en"), "{opf}");
 }
@@ -271,7 +282,7 @@ fn fixed_layout_does_not_count_the_generated_endnote_story_twice() {
     doc.styles_mut().paragraph.iter_mut().for_each(|p| p.chars.language = Some("German: 2006 Reform".into()));
     let (_, generated) = add(&mut doc, 120.0, note, "German: 2006 Reform");
     doc.endnote_story = Some(generated);
-    let page = FixedPage { png: Vec::new(), width: 612.0, height: 792.0, text: String::new() };
+    let page = fixed_page(&doc);
     let opf = package(export_fixed_epub(&doc, &[page], &EpubOptions::default()).unwrap());
     assert!(opf.contains(">en"), "{opf}");
 }
@@ -379,7 +390,7 @@ fn underscore_locale_marks_the_translated_heading() {
 fn fixed_pages_inherit_regional_english() {
     let mut doc = Document::new(&NewDocument::default());
     add(&mut doc, 36.0, "English", "English: USA");
-    let page = FixedPage { png: Vec::new(), width: 612.0, height: 792.0, text: String::new() };
+    let page = fixed_page(&doc);
     let nav = entry(export_fixed_epub(&doc, &[page], &EpubOptions::default()).unwrap(), "OEBPS/nav.xhtml");
     assert!(nav.contains("<h1>Pages</h1>") && nav.contains("xml:lang=\"en-US\""), "{nav}");
 }

@@ -103,8 +103,8 @@ fn fixed_epub_checks_printing_only_on_the_requested_page() {
         calls += 1;
         d.item_prints(id)
     };
-    assert!(super::formats::page_text(d, &s.cache, 0, &mut prints).contains("First page"));
-    assert!(super::formats::page_text(d, &s.cache, 1, prints).is_empty());
+    assert!(super::formats::page_text(d, &s.cache, 0, &mut prints).as_str().contains("First page"));
+    assert!(super::formats::page_text(d, &s.cache, 1, prints).as_str().is_empty());
     assert_eq!(calls, 1);
 }
 
@@ -698,4 +698,110 @@ fn exports_keep_the_label_of_an_all_hidden_list_paragraph() {
     let mut z = unzip(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
     let epub = read(&mut z, "OEBPS/content.xhtml");
     assert!(epub.matches("<li ").count() == 3 && !epub.contains("Geheim"), "{epub}");
+}
+
+fn fixed_language_book() -> (Session, designcraft_doc::ItemId) {
+    use designcraft_doc::{ParaFormat, SpreadRef, geom::Rect};
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let text = "Été\nLong German continuation";
+    let (frame, sid) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 72.0, 420.0, 94.0), d.default_layer(), text, ParaFormat::default()).unwrap();
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0.."Été".len(), |f| f.over.language = Some("French".into()));
+    story.format_chars("Été\n".len()..text.len(), |f| f.over.language = Some("German".into()));
+    (s, frame)
+}
+
+fn check_fixed_language(s: &mut Session, french: bool, german: bool) {
+    let r = s.execute("file.exportFixedEpub", &json!({})).unwrap();
+    let mut z = unzip(r["base64"].as_str().unwrap());
+    let page = read(&mut z, "OEBPS/page1.xhtml");
+    assert_eq!(page.contains("Été"), french, "{page}");
+    assert_eq!(page.contains("Long German"), german, "{page}");
+    let tag = if german {
+        "de"
+    } else if french {
+        "fr"
+    } else {
+        "en"
+    };
+    let attrs = format!("xml:lang=\"{tag}\" lang=\"{tag}\"");
+    assert!(page.contains(&attrs), "{page}");
+    let opf = read(&mut z, "OEBPS/content.opf");
+    assert!(opf.contains(&format!(">{tag}</dc:language>")), "{opf}");
+    let nav = read(&mut z, "OEBPS/nav.xhtml");
+    assert!(nav.contains(&attrs), "{nav}");
+    if tag != "en" {
+        assert!(nav.contains("<h1 lang=\"en\" xml:lang=\"en\">Pages</h1>"), "{nav}");
+    }
+}
+
+#[test]
+fn fixed_epub_language_excludes_overset_text() {
+    let (mut s, _) = fixed_language_book();
+    check_fixed_language(&mut s, true, false);
+}
+
+#[test]
+fn fixed_epub_language_follows_printing_linked_frames_and_layers() {
+    use designcraft_doc::{LayerId, ParaFormat, SpreadRef, geom::Rect};
+
+    let (mut s, first) = fixed_language_book();
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let mut layer = d.layers[0].clone();
+    layer.id = LayerId(d.alloc());
+    let (next, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 160.0, 420.0, 300.0), layer.id, "", ParaFormat::default()).unwrap();
+    d.layers.push(layer);
+    d.thread(first, next).unwrap();
+    check_fixed_language(&mut s, true, true);
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(next).unwrap().nonprinting = true;
+    check_fixed_language(&mut s, true, false);
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    d.item_mut(next).unwrap().nonprinting = false;
+    d.layers.last_mut().unwrap().visible = false;
+    check_fixed_language(&mut s, true, false);
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(first).unwrap().nonprinting = true;
+    check_fixed_language(&mut s, false, false);
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).layers.last_mut().unwrap().visible = true;
+    check_fixed_language(&mut s, false, true);
+}
+
+#[test]
+fn fixed_epub_language_does_not_expand_note_references() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect":[72,72,420,300], "content":"text", "text":"Été", "caret":false})).unwrap();
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let sid = *d.stories.keys().next().unwrap();
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..story.len(), |f| f.over.language = Some("French".into()));
+    let note = "Long German footnote";
+    story.insert_note(story.len(), note, Default::default()).unwrap();
+    std::sync::Arc::make_mut(&mut story.notes[0]).text.format_chars(0..note.len(), |f| f.over.language = Some("German".into()));
+    check_fixed_language(&mut s, true, false);
+}
+
+#[test]
+fn fixed_epub_language_is_local_to_each_page_even_with_a_metadata_override() {
+    use designcraft_doc::{ParaFormat, SpreadRef, geom::Rect};
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages":2,"facingPages":false})).unwrap();
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    for (i, text, lang) in [(0, "Été", "French"), (1, "Guten Morgen", "German")] {
+        let (_, id) =
+            d.add_text_frame(SpreadRef::Doc(i), Rect::new(72.0, 72.0, 420.0, 300.0), d.default_layer(), text, ParaFormat::default()).unwrap();
+        d.story_mut(id).unwrap().format_chars(0..text.len(), |f| f.over.language = Some(lang.into()));
+    }
+    let r = s.execute("file.exportEpub", &json!({"fixedLayout":true,"language":"it"})).unwrap();
+    let mut z = unzip(r["base64"].as_str().unwrap());
+    assert!(read(&mut z, "OEBPS/content.opf").contains(">it</dc:language>"));
+    assert!(read(&mut z, "OEBPS/nav.xhtml").contains("xml:lang=\"de\""));
+    for (n, text, tag) in [(1, "Été", "fr"), (2, "Guten Morgen", "de")] {
+        let page = read(&mut z, &format!("OEBPS/page{n}.xhtml"));
+        assert!(page.contains(text) && page.contains(&format!("xml:lang=\"{tag}\" lang=\"{tag}\"")), "{page}");
+    }
 }

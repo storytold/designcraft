@@ -244,27 +244,12 @@ pub(super) fn page_text(
     cache: &designcraft_compose::Cache,
     abs: usize,
     mut prints: impl FnMut(designcraft_doc::ItemId) -> bool,
-) -> String {
-    let mut out = String::new();
+) -> designcraft_epub::FixedText {
+    let mut out = designcraft_epub::FixedText::default();
     for st in d.stories.values() {
         let cs = cache.get(d, st.id, None);
-        let spans = d.visible_spans(st);
-        for ft in &cs.frames {
-            // Pages render printing-only.
-            if d.page_of_item(ft.frame) != Some(abs) || !prints(ft.frame) {
-                continue;
-            }
-            for l in &ft.lines {
-                let r = l.range.start.min(st.text.len())..l.range.end.min(st.text.len());
-                // The line's text as it shows: hidden conditional text and deletions left out.
-                let t: String =
-                    designcraft_doc::Document::visible_text(st, &spans, r).chars().filter(|c| !('\u{E000}'..='\u{F8FF}').contains(c)).collect();
-                if !t.trim().is_empty() {
-                    out.push_str(t.trim_end_matches('\n'));
-                    out.push('\n');
-                }
-            }
-        }
+        let frames = cs.frames.iter().filter(|ft| d.page_of_item(ft.frame) == Some(abs) && prints(ft.frame));
+        out.push_lines(d, st, frames.flat_map(|ft| ft.lines.iter().map(|l| l.range.clone())));
     }
     out
 }

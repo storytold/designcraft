@@ -39,7 +39,7 @@ use fonts::{css_weight_style, generic_family};
 use html::base64;
 pub use html::{Block, HtmlOptions, export_html, images_without_alt, reading_order, used_assets};
 pub use markup::{EpubError, slug};
-pub use package::{FixedPage, contents_title, export_epub, export_fixed_epub};
+pub use package::{FixedPage, FixedText, contents_title, export_epub, export_fixed_epub};
 pub use story_writer::story_html;
 
 #[derive(Clone, Debug, Default)]

@@ -28,7 +28,11 @@ fn text_language<'a>(doc: &Document, stories: impl Iterator<Item = &'a Story>) -
     for story in stories {
         count_languages(doc, story, 0, false, &generated, &mut chars, &mut left);
     }
-    chars.into_iter().max_by_key(|(_, n)| *n).map(|(tag, _)| tag)
+    dominant(&chars)
+}
+
+fn dominant(counts: &BTreeMap<&'static str, usize>) -> Option<&'static str> {
+    counts.iter().max_by_key(|(_, n)| *n).map(|(&tag, _)| tag)
 }
 
 struct Generated<'a> {
@@ -121,6 +125,63 @@ fn count_text(text: &str, tag: Option<&'static str>, chars: &mut BTreeMap<&'stat
     }
 }
 
+/// The search text of a rendered page and counts for exactly those characters.
+#[derive(Clone, Debug, Default)]
+pub struct FixedText {
+    text: String,
+    counts: BTreeMap<&'static str, usize>,
+}
+
+impl FixedText {
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Append the composed lines from printing frames in reading order. References and
+    /// other private-use markers have no text here. A generated endnote frame contributes
+    /// its own lines like any other frame, without also counting notes at their anchors.
+    pub fn push_lines(&mut self, doc: &Document, story: &Story, lines: impl Iterator<Item = std::ops::Range<usize>>) {
+        let mut lines = lines.peekable();
+        if lines.peek().is_none() {
+            return;
+        }
+        let paras = story.para_ranges();
+        let runs: Vec<_> = story.runs().collect();
+        let mut pending = Vec::new();
+        for line in lines {
+            let start = self.text.len();
+            let first = paras.partition_point(|p| p.end <= line.start);
+            for (i, para) in paras.iter().enumerate().skip(first).take_while(|(_, p)| p.start < line.end) {
+                let base = story.paras.get(i).map(|p| doc.styles.resolve_para(p).1).unwrap_or_default();
+                let a = para.start.max(line.start);
+                let b = para.end.min(line.end);
+                let run = runs.partition_point(|(r, _)| r.end <= a);
+                for (r, format) in runs.iter().skip(run).take_while(|(r, _)| r.start < b) {
+                    let Some(part) = story.text.get(a.max(r.start)..b.min(r.end)) else { continue };
+                    if doc.hides_run(&base, format) {
+                        continue;
+                    }
+                    let before = self.text.len();
+                    self.text.extend(part.chars().filter(|&c| !('\u{E000}'..='\u{F8FF}').contains(&c) && super::markup::valid_xml_char(c)));
+                    if self.text.len() > before {
+                        let tag = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, format).language);
+                        pending.push((before..self.text.len(), tag));
+                    }
+                }
+            }
+            if self.text[start..].trim().is_empty() {
+                self.text.truncate(start);
+                pending.clear();
+            } else {
+                for (range, tag) in pending.drain(..) {
+                    count_text(&self.text[range], tag, &mut self.counts);
+                }
+                self.text.push('\n');
+            }
+        }
+    }
+}
+
 /// A page of a fixed-layout EPUB: its image (PNG), size in points and text (kept for search,
 /// read-aloud and accessibility).
 #[derive(Clone, Debug)]
@@ -128,7 +189,7 @@ pub struct FixedPage {
     pub png: Vec<u8>,
     pub width: f64,
     pub height: f64,
-    pub text: String,
+    pub text: FixedText,
 }
 
 fn capped_title(title: String) -> String {
@@ -168,14 +229,13 @@ fn metadata(doc: &Document, opts: &EpubOptions, title: &str, language: &str) -> 
 /// A pre-paginated (fixed-layout) EPUB: one XHTML page per document page.
 pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions) -> Result<Vec<u8>, EpubError> {
     let title = capped_title(opts.title.clone().unwrap_or_else(|| doc.metadata_title().to_string()));
-    // Every page is exported, Articles or not, so count the stories that print on one. The endnote
-    // frame's story repeats the endnotes, which are counted with their stories.
-    let printed = doc
-        .stories
-        .iter()
-        .filter(|(id, s)| doc.endnote_story != Some(**id) && s.frames.iter().any(|f| doc.printed_page_of_item(*f).is_some()))
-        .map(|(_, s)| s);
-    let text_lang = text_language(doc, printed.map(|s| &**s));
+    let mut counts = BTreeMap::new();
+    for page in pages {
+        for (&tag, &n) in &page.text.counts {
+            *counts.entry(tag).or_default() += n;
+        }
+    }
+    let text_lang = dominant(&counts);
     let language = if opts.language.trim().is_empty() { text_lang.unwrap_or("en").to_owned() } else { opts.language.clone() };
     let lang = language_tag(&language);
     // The pages state the language their text is in; one passed for the book goes in the metadata.
@@ -184,13 +244,14 @@ pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions
     let mut spine = Vec::with_capacity(pages.len());
     let mut navigation = Vec::with_capacity(pages.len());
     for (index, page) in pages.iter().enumerate() {
+        let content_lang = dominant(&page.text.counts).unwrap_or(content_lang);
         let number = index + 1;
         let width = page.width.round().max(1.0) as u32;
         let height = page.height.round().max(1.0) as u32;
         let xhtml = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{content_lang}\" lang=\"{content_lang}\">\n<head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width={width}, height={height}\"/><title>{} — {number}</title>\n<style>body{{margin:0;width:{width}px;height:{height}px;position:relative}} img{{position:absolute;left:0;top:0;width:{width}px;height:{height}px}} .t{{position:absolute;left:0;top:0;width:{width}px;color:transparent;font-size:1px;overflow:hidden}}</style></head>\n<body><img src=\"pages/p{number}.png\" alt=\"\"/><div class=\"t\">{}</div></body>\n</html>\n",
             xml_text(&title),
-            story_markup(&page.text).replace('\n', "<br/>")
+            story_markup(page.text.as_str()).replace('\n', "<br/>")
         );
         resources.push(craft_epub::Resource::new(
             format!("page{number}"),
