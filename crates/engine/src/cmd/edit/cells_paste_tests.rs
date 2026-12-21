@@ -435,10 +435,10 @@ fn an_adopted_cell_style_keeps_its_hidden_swatch_when_the_copied_cell_overrides_
 }
 
 /// Some applications put a byte-order mark before their text: it is no part of the first cell.
-/// Blank spreadsheet cells (TABs) paste and empty the cells they land on; a clipboard of only line
-/// breaks, or a mark, holds no text and empties no cell.
+/// Blank spreadsheet cells (line breaks and TABs) paste and empty the cells they land on; a
+/// clipboard of only a mark holds no text and empties no cell.
 #[test]
-fn a_byte_order_mark_is_dropped_and_text_of_only_separators_is_refused() {
+fn a_byte_order_mark_is_dropped_and_blank_cells_clear_the_cells_they_land_on() {
     let (mut s, sid, tid) = table(2, 2);
     let fill = |s: &mut Session| {
         select(s, 0, 0);
@@ -447,14 +447,19 @@ fn a_byte_order_mark_is_dropped_and_text_of_only_separators_is_refused() {
     };
     fill(&mut s);
     let undo = s.doc().unwrap().history.undo.len();
-    for text in ["\r\n", "\n", "\u{FEFF}", "\u{FEFF}\r\n"] {
-        select(&mut s, 0, 0);
-        let refused = s.execute("edit.paste", &json!({"text": text})).unwrap_err();
-        assert!(refused.to_string().contains("holds no text"), "{text:?}: {refused}");
-        assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]], "{text:?}");
-    }
+    select(&mut s, 0, 0);
+    let refused = s.execute("edit.paste", &json!({"text": "\u{FEFF}"})).unwrap_err();
+    assert!(refused.to_string().contains("holds no text"), "a mark alone: {refused}");
+    assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]], "a mark alone empties no cell");
     assert_eq!(s.doc().unwrap().history.undo.len(), undo, "a refused paste makes no undo step");
-    for (text, left) in [("\t", [["", ""], ["c", "d"]]), ("\t\r\n\t\r\n", [["", ""], ["", ""]])] {
+    for (text, left) in [
+        ("\r\n", [["", "b"], ["c", "d"]]),
+        ("\n", [["", "b"], ["c", "d"]]),
+        ("\u{FEFF}\r\n", [["", "b"], ["c", "d"]]),
+        ("\r\n\r\n", [["", "b"], ["", "d"]]),
+        ("\t", [["", ""], ["c", "d"]]),
+        ("\t\r\n\t\r\n", [["", ""], ["", ""]]),
+    ] {
         fill(&mut s);
         select(&mut s, 0, 0);
         s.execute("edit.paste", &json!({"text": text})).unwrap_or_else(|e| panic!("{text:?}: {e}"));

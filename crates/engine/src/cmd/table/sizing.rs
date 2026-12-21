@@ -91,14 +91,14 @@ pub(crate) const NESTED_START_ROW: &str = "Start Row applies to tables in a stor
 /// Set Start Row and Keep with Next Row on the body rows of the target range. Header and footer
 /// rows repeat in every fragment, so they are skipped (`skipped`); so is a row inside cells merged
 /// across rows for Start Row (`merged`), since the merged rows move as one. A Start Row on a
-/// nested table is refused. Rows that already match are left alone, and nothing is edited when
+/// nested table is refused (clearing one with `anywhere` is allowed). Rows that already match are left alone, and nothing is edited when
 /// none differs. `start` in the result is the Start Row this call set on some row.
 fn keep_options(s: &mut Session, g: &Tgt, start: Option<StartParagraph>, keep: Option<bool>, cmd: &str) -> Result<Value> {
     let (r0, r1) = (g.range.r0, g.range.r1);
     let groups = {
         let story = s.doc()?.doc.story(g.story).ok_or_else(|| bad(cmd, "no table"))?;
         let t = story.find_table(g.table).ok_or_else(|| bad(cmd, "no table"))?;
-        if start.is_some() && !story.takes_row_start(g.table) {
+        if start.is_some_and(|v| v != StartParagraph::Anywhere) && !story.takes_row_start(g.table) {
             return Err(bad(cmd, NESTED_START_ROW));
         }
         t.row_group_starts()

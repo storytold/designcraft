@@ -205,6 +205,21 @@ impl crate::Document {
         self.next_id = self.next_id.max(high);
         changed
     }
+
+    /// Infers [`crate::Cell::style_direct`] for the cells of every table, nested ones included,
+    /// with [`crate::Styles::infer_direct_styles`]: a file written before the flag existed tells
+    /// direct styles only by their names. Documents read from files run this once, as they are
+    /// read; it changes nothing in a file that carries the flags.
+    pub fn infer_direct_cell_styles(&mut self) {
+        let styles = Arc::clone(&self.styles);
+        for st in self.stories.values_mut() {
+            Arc::make_mut(st).for_each_text_mut(&mut |text| {
+                for t in text.tables.values_mut() {
+                    styles.infer_direct_styles(Arc::make_mut(t));
+                }
+            });
+        }
+    }
 }
 
 /// Tables anchored in `st`'s text, in anchor order, each once (at its first anchoring paragraph):

@@ -96,9 +96,11 @@ fn copied_tracks_sel(st: &crate::DocState) -> Option<(designcraft_doc::TableSel,
 fn track_copy(st: &crate::DocState) -> Option<crate::clipboard::TrackCopy> {
     let (cells, kind, lo, hi) = copied_tracks_sel(st)?;
     let table = st.doc.story(cells.story)?.find_table(cells.table)?;
-    let part = table.extract_tracks(kind == crate::clipboard::TrackKind::Columns, lo, hi);
+    let cols = kind == crate::clipboard::TrackKind::Columns;
+    let part = table.extract_tracks(cols, lo, hi);
+    let regions = st.doc.styles.region_names(table, table.track_range(cols, lo, hi - lo + 1));
     let source = track_source(&st.doc, &part);
-    Some(crate::clipboard::TrackCopy { kind, table: Arc::new(part), source: Arc::new(source) })
+    Some(crate::clipboard::TrackCopy { kind, table: Arc::new(part), source: Arc::new(source), regions: Arc::new(regions) })
 }
 
 fn copy_tracks(s: &mut Session) -> Result<Option<String>> {
@@ -198,6 +200,7 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
         slice: slice.clone(),
         doc: st.doc.clone(),
         story: t.story,
+        regions: Arc::new(st.doc.styles.region_names(&table, table.track_range(false, 0, table.nrows()))),
         table,
         cut_out: false,
     });

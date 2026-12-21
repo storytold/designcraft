@@ -136,7 +136,8 @@ impl<'a> Ex<'a> {
                         names::style_self(
                             "CellStyle",
                             names::CELL_BUILTINS,
-                            if cell.style.is_empty() { designcraft_doc::NO_CELL_STYLE } else { &cell.style },
+                            // A style the cell's regions give it comes from the table style.
+                            cell.direct_style().unwrap_or(designcraft_doc::NO_CELL_STYLE),
                         ),
                     )
                     .attr("FillColor", self.sw(&cell.fill))

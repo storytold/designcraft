@@ -198,101 +198,184 @@ fn a_tables_own_counts_survive_a_style_edit_when_the_patterns_look_the_same() {
 /// moves a cell into another region (row conversion, header count, a column inserted in front of a
 /// column region) gives it the new region's style, and later edits of that style reach it. A cell
 /// style applied to a cell directly stays through the move.
-#[test]
-fn converted_rows_take_the_region_style_of_their_new_region() {
-    struct Case {
-        name: &'static str,
-        /// Commands before the table style is applied (`T` stands for the table id).
-        before: &'static [(&'static str, &'static str)],
-        table_style: &'static str,
-        /// The cell given a direct style, the command that moves it, and where both cells are after.
-        direct: (usize, usize),
-        moves: (&'static str, &'static str),
-        moved_to: (usize, usize),
-        direct_to: (usize, usize),
-        region: &'static str,
-    }
-    let cases = [
-        Case {
-            name: "convertRowsToHeader",
-            before: &[],
-            table_style: "Data",
-            direct: (0, 1),
-            moves: ("table.convertRowsToHeader", r#"{"rows": [0, 0]}"#),
-            moved_to: (0, 0),
-            direct_to: (0, 1),
-            region: "Head",
-        },
-        Case {
-            name: "convertRowsToBody",
-            before: &[("table.convertRowsToHeader", r#"{"rows": [0, 0]}"#)],
-            table_style: "Data",
-            direct: (0, 1),
-            moves: ("table.convertRowsToBody", r#"{"rows": [0, 0]}"#),
-            moved_to: (0, 0),
-            direct_to: (0, 1),
-            region: "Body",
-        },
-        Case {
-            name: "table.options headerRows down",
-            before: &[("table.options", r#"{"headerRows": 2}"#)],
-            table_style: "Data",
-            direct: (1, 1),
-            moves: ("table.options", r#"{"headerRows": 1}"#),
-            moved_to: (1, 0),
-            direct_to: (1, 1),
-            region: "Body",
-        },
-        Case {
-            name: "insertColumn left of a left-column region",
-            before: &[],
-            table_style: "Sided",
-            direct: (1, 0),
-            moves: ("table.insertColumn", r#"{"where": "left", "row": 0, "col": 0}"#),
-            moved_to: (0, 1),
-            direct_to: (1, 1),
-            region: "Body",
-        },
-    ];
-    for case in cases {
-        let (mut s, sid, table) = with_table(4);
-        s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 6})).unwrap();
-        s.execute("style.cell.create", &json!({"name": "Head", "fill": "[Paper]", "insets": 9})).unwrap();
-        s.execute("style.cell.create", &json!({"name": "Side", "fill": CYAN, "insets": 3})).unwrap();
-        s.execute("style.cell.create", &json!({"name": "Note", "fill": "[Registration]"})).unwrap();
-        s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "header": "Head"})).unwrap();
-        s.execute("style.table.create", &json!({"name": "Sided", "body": "Body", "leftColumn": "Side"})).unwrap();
-        let with_table_id = |p: &str| {
-            let mut p: serde_json::Value = serde_json::from_str(p).unwrap();
-            p["table"] = json!(table);
-            p
-        };
-        for (id, p) in case.before {
-            s.execute(id, &with_table_id(p)).unwrap();
+/// How the subject cell, (2, 0) in a body row of a `Full` table, got its style.
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    /// `style.cell.apply` of the style its region gives it (Side).
+    ApplyEqual,
+    /// `style.cell.apply` of another style (Head).
+    ApplyOther,
+    /// Nothing: its region gives it its style.
+    RegionOnly,
+    /// `edit.paste` of the header cell (0, 0) over it.
+    PastedHeaderCell,
+    /// `table.pasteAfter` of the header row after row 1.
+    PasteAfterHeaderRow,
+    /// `table.dropCells {copy}` of the header row onto row 1.
+    TrackCopy,
+}
+
+/// What moves the subject to other region styles: commands, as (id, params) with `T` for the
+/// table id, and where the subject is afterwards.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    ToHeader,
+    ToHeaderAndBack,
+    HeaderCountDown,
+    InsertColumnLeft,
+    RightToLeft,
+}
+
+impl Change {
+    fn commands(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Change::ToHeader => &[("table.convertRowsToHeader", r#"{"rows": [1, 2]}"#)],
+            Change::ToHeaderAndBack => &[("table.convertRowsToHeader", r#"{"rows": [1, 2]}"#), ("table.convertRowsToBody", r#"{"rows": [1, 2]}"#)],
+            // A header count that grows adds new rows; one that drops turns header rows into body rows.
+            Change::HeaderCountDown => &[("table.convertRowsToHeader", r#"{"rows": [1, 2]}"#), ("table.options", r#"{"headerRows": 1}"#)],
+            Change::InsertColumnLeft => &[("table.insertColumn", r#"{"where": "left", "row": 0, "col": 0}"#)],
+            Change::RightToLeft => &[("table.options", r#"{"direction": "rightToLeft"}"#)],
         }
-        s.execute("style.table.apply", &json!({"name": case.table_style, "table": table})).unwrap();
-        let (dr, dc) = case.direct;
-        s.execute("style.cell.apply", &json!({"name": "Note", "table": table, "row": dr, "col": dc})).unwrap();
-
-        s.execute(case.moves.0, &with_table_id(case.moves.1)).unwrap();
-        let (r, c) = case.moved_to;
-        let found = s.execute("table.styleOverrides", &json!({"table": table, "row": r, "col": c})).unwrap();
-        let cells = &found["cells"];
-        assert_eq!(
-            (cells["region"].as_str(), cells["style"].as_str()),
-            (Some(case.region), Some(case.region)),
-            "{}: the moved cell takes its new region",
-            case.name
-        );
-        let region_fill = if case.region == "Head" { "[Paper]" } else { "[Black]" };
-        assert_eq!(cell(&s, sid, table, r, c).fill, region_fill, "{}: with the region's fill", case.name);
-        let (dr, dc) = case.direct_to;
-        assert_eq!(cell(&s, sid, table, dr, dc).style, "Note", "{}: a directly applied style stays", case.name);
-
-        s.execute("style.cell.edit", &json!({"name": case.region, "insets": 15})).unwrap();
-        assert_eq!(cell(&s, sid, table, r, c).insets, [15.0; 4], "{}: an edit of the new region reaches the moved cell", case.name);
-        assert_eq!(cell(&s, sid, table, dr, dc).fill, "[Registration]", "{}: the direct style's fill stays", case.name);
     }
+
+    fn subject_after(self) -> (usize, usize) {
+        if matches!(self, Change::InsertColumnLeft) { (2, 1) } else { (2, 0) }
+    }
+}
+
+/// The rule: whether a cell's style is direct is stored, and only a cell style apply makes it
+/// direct. A direct style stays through every region change; any other cell takes the winning
+/// region style of where it ends, with that style's values, and an edit of that region style
+/// reaches it. Undo and Redo of the change give back the cell as it was before and after.
+#[test]
+fn a_cell_style_is_direct_only_when_applied_through_every_region_change() {
+    let sources =
+        [Source::ApplyEqual, Source::ApplyOther, Source::RegionOnly, Source::PastedHeaderCell, Source::PasteAfterHeaderRow, Source::TrackCopy];
+    let changes = [Change::ToHeader, Change::ToHeaderAndBack, Change::HeaderCountDown, Change::InsertColumnLeft, Change::RightToLeft];
+    let look = |name: &str| match name {
+        "Body" => ("[Black]", 6.0),
+        "Head" => ("[Paper]", 9.0),
+        "Side" => (CYAN, 3.0),
+        other => panic!("no style {other}"),
+    };
+    for source in sources {
+        for change in changes {
+            let name = format!("{source:?} × {change:?}");
+            let (mut s, sid, table) = with_table(5);
+            s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 6})).unwrap();
+            s.execute("style.cell.create", &json!({"name": "Head", "fill": "[Paper]", "insets": 9})).unwrap();
+            s.execute("style.cell.create", &json!({"name": "Side", "fill": CYAN, "insets": 3})).unwrap();
+            s.execute("style.table.create", &json!({"name": "Full", "body": "Body", "header": "Head", "leftColumn": "Side"})).unwrap();
+            s.execute("table.options", &json!({"table": table, "headerRows": 1})).unwrap();
+            s.execute("style.table.apply", &json!({"name": "Full", "table": table})).unwrap();
+            let select = |s: &mut Session, rows: [usize; 2], cols: [usize; 2]| {
+                s.execute("table.select", &json!({"story": sid, "table": table, "rows": rows, "cols": cols})).unwrap();
+            };
+            let direct = match source {
+                Source::ApplyEqual => Some("Side"),
+                Source::ApplyOther => Some("Head"),
+                _ => None,
+            };
+            match source {
+                Source::ApplyEqual | Source::ApplyOther => {
+                    s.execute("style.cell.apply", &json!({"name": direct, "table": table, "row": 2, "col": 0})).unwrap();
+                }
+                Source::RegionOnly => {}
+                Source::PastedHeaderCell => {
+                    select(&mut s, [0, 0], [0, 0]);
+                    s.execute("edit.copy", &json!({})).unwrap();
+                    select(&mut s, [2, 2], [0, 0]);
+                    s.execute("edit.paste", &json!({})).unwrap();
+                }
+                Source::PasteAfterHeaderRow => {
+                    select(&mut s, [0, 0], [0, 1]);
+                    s.execute("edit.copy", &json!({})).unwrap();
+                    select(&mut s, [1, 1], [0, 1]);
+                    s.execute("table.pasteAfter", &json!({})).unwrap();
+                }
+                Source::TrackCopy => {
+                    let layout = s.execute("table.layout", &json!({"story": sid, "table": table})).unwrap();
+                    let frame = layout["cells"][0]["frame"].clone();
+                    let centre = |r: u64| {
+                        let cell = layout["cells"].as_array().unwrap().iter().find(|c| c["row"] == r && c["col"] == 0).unwrap();
+                        let at = |i: usize| cell["rect"][i].as_f64().unwrap();
+                        [at(0) + at(2) / 2.0, at(1) + at(3) / 2.0]
+                    };
+                    select(&mut s, [0, 0], [0, 1]);
+                    let copied = s.execute("table.dropCells", &json!({"frame": frame, "from": centre(0), "to": centre(1), "copy": true})).unwrap();
+                    assert_eq!((copied["copied"].as_u64(), copied["to"].as_u64()), (Some(1), Some(2)), "{name}: the header row's copy is row 2");
+                }
+            }
+            let state = |s: &mut Session, (r, c): (usize, usize)| {
+                let found = s.execute("table.styleOverrides", &json!({"table": table, "row": r, "col": c})).unwrap();
+                let region = found["cells"]["region"].as_str().unwrap().to_string();
+                (region, cell(s, sid, table, r, c))
+            };
+            let (region_before, before) = state(&mut s, (2, 0));
+            assert_eq!(before.style_direct, direct.is_some(), "{name}: only an apply makes the style direct");
+
+            let commands = change.commands();
+            for (id, p) in commands {
+                let mut p: serde_json::Value = serde_json::from_str(p).unwrap();
+                p["table"] = json!(table);
+                s.execute(id, &p).unwrap();
+            }
+            let at = change.subject_after();
+            let (region, after) = state(&mut s, at);
+            if !matches!(change, Change::ToHeaderAndBack | Change::HeaderCountDown) {
+                assert_ne!(region, region_before, "{name}: the change moves the cell to other region styles");
+            }
+            let style = direct.unwrap_or(&region);
+            assert_eq!((after.style.as_str(), after.style_direct), (style, direct.is_some()), "{name}: style and whether it is direct");
+            let (fill, insets) = look(style);
+            assert_eq!((after.fill.as_str(), after.insets), (fill, [insets; 4]), "{name}: the cell has its style's values");
+
+            for _ in commands {
+                s.execute("edit.undo", &json!({})).unwrap();
+            }
+            assert_eq!(cell(&s, sid, table, 2, 0), before, "{name}: undo gives the cell back");
+            for _ in commands {
+                s.execute("edit.redo", &json!({})).unwrap();
+            }
+            assert_eq!(cell(&s, sid, table, at.0, at.1), after, "{name}: redo makes the change again");
+
+            s.execute("style.cell.edit", &json!({"name": region, "insets": 15})).unwrap();
+            let reached = cell(&s, sid, table, at.0, at.1).insets == [15.0; 4];
+            assert_eq!(reached, style == region, "{name}: an edit of the region style reaches the cell only when the region gives its style");
+        }
+    }
+}
+
+/// A file written before cells said whether their style is direct reads with it inferred from the
+/// names: a style other than the winning region style is direct; the region's own name, or none,
+/// is not. A flag the file carries stays, and saving writes it.
+#[test]
+fn a_file_without_direct_flags_reads_with_them_inferred() {
+    let (mut s, sid, table) = with_table(3);
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Head", "fill": "[Paper]"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "header": "Head"})).unwrap();
+    s.execute("table.options", &json!({"table": table, "headerRows": 1})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    // (cell, style, flag as written): a direct style the old file tells only by its name, the
+    // region's name, no name (as IDML import leaves region cells), and a flag the file carries.
+    let written = [((1, 0), "Head", false), ((2, 0), "Body", false), ((2, 1), "", false), ((1, 1), "Body", true), ((0, 0), "Head", false)];
+    s.edit(|d, _| {
+        let story = d.story_mut(StoryId(sid)).unwrap();
+        let t = std::sync::Arc::make_mut(story.tables.get_mut(&table).unwrap());
+        for ((r, c), style, direct) in written {
+            let cell = t.cell_mut(r, c).unwrap();
+            (cell.style, cell.style_direct) = (style.to_string(), direct);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let back = designcraft_format::load(&designcraft_format::save(&s.doc().unwrap().doc).unwrap()).unwrap();
+    let t = &back.story(StoryId(sid)).unwrap().tables[&table];
+    let read: Vec<bool> = written.iter().map(|&((r, c), _, _)| t.cell(r, c).unwrap().style_direct).collect();
+    assert_eq!(read, [true, false, false, true, false]);
+    let again = designcraft_format::load(&designcraft_format::save(&back).unwrap()).unwrap();
+    assert_eq!(again.story(StoryId(sid)).unwrap().tables[&table], *t, "a second save and read changes nothing");
 }
 
 /// Applying the style a cell or table already has changes nothing, so it makes no undo step: one

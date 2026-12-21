@@ -79,6 +79,7 @@ fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, 
         return Err(bad(ID, "unmerge the cells that cross the selection's edge first"));
     }
     let part = t.extract_tracks(!rows, lo, hi);
+    let chains = doc.styles.copied_chains(&doc.styles.region_names(t, t.track_range(!rows, lo, hi - lo + 1)), &part.cells);
     let source = crate::cmd::edit::track_source(&doc, &part);
     let at = if target < lo { target } else { target + 1 };
     let frame = s.doc()?.selection.text.filter(|t| t.story == ts.story).and_then(|t| t.frame);
@@ -87,7 +88,9 @@ fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, 
         d.fresh_cell_table_ids(ts.story, &mut part);
         let styles = std::sync::Arc::clone(&d.styles);
         let t = d.story_mut(ts.story).and_then(|st| st.find_table_mut(ts.table)).ok_or_else(|| bad(ID, "no table"))?;
-        let n = styles.keep_region_styles(t, |t| t.insert_track_table(!rows, at, target, &part, false)).map_err(|e| bad(ID, e))?;
+        let n = styles
+            .keep_region_styles_inserting(t, &mut part, &chains, |t, part| t.insert_track_table(!rows, at, target, part, false))
+            .map_err(|e| bad(ID, e))?;
         // The copies become the selection, with the caret in their first cell: rows inserted
         // above would otherwise leave the caret's row number naming a different row.
         let range = t.track_range(!rows, at, n);

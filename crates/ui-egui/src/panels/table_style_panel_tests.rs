@@ -715,7 +715,8 @@ fn cell_style_reselection_unifies_mixed_range_and_keeps_overrides_once_with_real
     }
 }
 
-/// Choosing the table's own table style again keeps the table's own spacing, by pointer and by keyboard.
+/// Choosing the table's own table style again keeps the table's own spacing and, changing nothing,
+/// makes no undo step, by pointer and by keyboard.
 #[test]
 fn table_style_reselection_keeps_the_tables_own_formatting_for_pointer_and_keyboard() {
     for keyboard in [false, true] {
@@ -756,10 +757,12 @@ fn table_style_reselection_keeps_the_tables_own_formatting_for_pointer_and_keybo
         assert_eq!(actual.options.space_before, own, "a plain apply of the table's style keeps its own spacing");
         assert_eq!(table(h.state(), &other), untouched);
         assert_eq!(h.state().session.active().unwrap().doc.styles, before.document.styles);
-        assert_one_edit(h.state(), &before);
+        // The apply changes nothing, so it makes no undo step.
+        let now = quiet(h.state());
+        assert_eq!(now.document.as_ref(), before.document.as_ref(), "{keyboard}: nothing else changes");
+        assert!(now.undo == before.undo && now.redo == before.redo, "{keyboard}: no undo step");
         let after = h.state().session.journal.clone();
         idle(&mut h, 3);
         assert_eq!(h.state().session.journal, after);
-        undo(&mut h, &before);
     }
 }
