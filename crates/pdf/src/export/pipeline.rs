@@ -317,6 +317,8 @@ fn export_with_form_fields(
         images: HashMap::new(),
         outputs: HashMap::new(),
         images_by_content: ImageContentCache::default(),
+        cmyk_decode: super::Budget::new(super::images::MAX_CMYK_DECODE_BYTES),
+        font_copy: super::Budget::new(super::images::MAX_FONT_COPY_BYTES),
         placed_widths: HashMap::new(),
         #[cfg(test)]
         image_conversions: 0,

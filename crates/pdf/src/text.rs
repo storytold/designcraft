@@ -196,25 +196,34 @@ impl Exporter<'_> {
     /// The subset for one spelling mode. All Caps can map a lowercase source to the same glyph
     /// an ordinary run maps to lowercase; separate subsets keep each ToUnicode map unambiguous.
     pub(crate) fn font(&mut self, face: &FontFace, all_caps: bool) -> Option<Font> {
-        self.fonts
-            .entry((face.id(), all_caps))
-            .or_insert_with(|| {
-                // Keep the existing outline fallback and warning when embedding fails.
-                let variations = face.is_variable().then_some(face.coords.as_slice());
-                // Krilla deduplicates Font handles by SFNT metadata, including data length.
-                // Legal zero padding after the tables gives All Caps a distinct subset identity
-                // without changing a glyph, metric or name.
-                let padded = all_caps.then(|| {
-                    let mut data = face.data().to_vec();
-                    data.extend_from_slice(&[0; 4]);
-                    data
-                });
-                let data = padded.as_deref().unwrap_or_else(|| face.data());
-                craft_pdf::write::font(data, face.index(), variations)
-                    .inspect_err(|error| log::warn!("PDF font `{} {}` could not be embedded: {error}", face.family, face.style))
-                    .ok()
-            })
-            .clone()
+        let key = (face.id(), all_caps);
+        if let Some(font) = self.fonts.get(&key) {
+            return font.clone();
+        }
+        // The writer copies the whole font file for each face (a variable font's every setting is
+        // one), so the copies are bounded as a whole: past it the face is drawn as outlines.
+        let copy = u64::try_from(face.data().len()).unwrap_or(u64::MAX).saturating_add(if all_caps { 4 } else { 0 });
+        let font = if self.font_copy.take(copy) {
+            // Keep the existing outline fallback and warning when embedding fails.
+            let variations = face.is_variable().then_some(face.coords.as_slice());
+            // Krilla deduplicates Font handles by SFNT metadata, including data length.
+            // Legal zero padding after the tables gives All Caps a distinct subset identity
+            // without changing a glyph, metric or name.
+            let padded = all_caps.then(|| {
+                let mut data = face.data().to_vec();
+                data.extend_from_slice(&[0; 4]);
+                data
+            });
+            let data = padded.as_deref().unwrap_or_else(|| face.data());
+            craft_pdf::write::font(data, face.index(), variations)
+                .inspect_err(|error| log::warn!("PDF font `{} {}` could not be embedded: {error}", face.family, face.style))
+                .ok()
+        } else {
+            self.warn(format!("font `{} {}` is drawn as outlines: the export's font memory budget is used up", face.family, face.style));
+            None
+        };
+        self.fonts.insert(key, font.clone());
+        font
     }
 
     fn reverse_cmap(&mut self, face: &FontFace) -> Arc<HashMap<u32, char>> {

@@ -50,6 +50,15 @@ pub(super) fn upright_placement(o: u16, (w, h): (f64, f64)) -> ((f64, f64), Affi
     (if swap { (h, w) } else { (w, h) }, Affine::new(coeffs))
 }
 
+/// The most decoded CMYK TIFF/PSD sample bytes (width x height x 4) one export reads in, in total:
+/// sixteen images at the 256 MiB limit each image has. An image past it is skipped with a
+/// warning, as one past its own decode limit is.
+pub(super) const MAX_CMYK_DECODE_BYTES: u64 = 4 << 30;
+
+/// The most font bytes one export copies into the PDF writer, in total (see `Exporter::font`): a
+/// face past it is drawn as outlines, as one the writer can't embed is.
+pub(super) const MAX_FONT_COPY_BYTES: u64 = 2 << 30;
+
 pub(super) const CMYK_FALLBACK_WARNING: &str = "converted to RGB (a CMYK TIFF that uses other inks or is over 256 MiB)";
 
 /// [`CMYK_FALLBACK_WARNING`] in an export that converts to an Output destination: the RGB goes
@@ -910,6 +919,8 @@ mod image_content_cache_tests {
             images: HashMap::new(),
             outputs: HashMap::new(),
             images_by_content: ImageContentCache::default(),
+            cmyk_decode: crate::export::Budget::new(super::MAX_CMYK_DECODE_BYTES),
+            font_copy: crate::export::Budget::new(super::MAX_FONT_COPY_BYTES),
             placed_widths: HashMap::new(),
             image_conversions: 0,
             pdfs: HashMap::new(),
@@ -1039,6 +1050,44 @@ mod image_content_cache_tests {
         assert_eq!(ex.load_image(a1).unwrap().image.size(), (2, 1));
         assert_eq!(ex.image_conversions, 2, "the AssetId cache remains the first lookup");
         assert!(ex.images_by_content.is_empty());
+    }
+    /// A 2x2 CMYK TIFF whose first sample is `first`, so each is distinct bytes.
+    fn cmyk_tiff_of(first: u8) -> Vec<u8> {
+        let mut px = vec![0u8; 16];
+        px[0] = first;
+        let mut b = Vec::new();
+        tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut b)).unwrap().write_image::<tiff::encoder::colortype::CMYK8>(2, 2, &px).unwrap();
+        b
+    }
+    #[test]
+    fn a_budget_spends_what_is_left_and_refuses_the_rest() {
+        let mut b = crate::export::Budget::new(10);
+        assert!(b.take(4) && b.take(6));
+        assert!(!b.take(1), "nothing is left");
+        let mut b = crate::export::Budget::new(10);
+        assert!(!b.take(11) && b.take(10), "a refused take spends nothing");
+        assert!(!crate::export::Budget::new(u64::MAX - 1).take(u64::MAX));
+    }
+    #[test]
+    fn distinct_cmyk_images_share_one_decode_budget() {
+        let mut d = Document::new(&Default::default());
+        // Each 2x2 image costs 16 decoded bytes; the budget holds two of them.
+        let ids: Vec<AssetId> = (1..=3u8).map(|i| asset(&mut d, cmyk_tiff_of(i), &format!("t{i}"))).collect();
+        let again = asset(&mut d, cmyk_tiff_of(1), "t1 again");
+        let cache = Cache::new();
+        let opts = PdfOptions::default();
+        let mut ex = exporter(&d, &cache, &opts);
+        ex.cmyk_decode = crate::export::Budget::new(32);
+        assert!(ex.load_image(ids[0]).is_some());
+        assert!(ex.load_image(ids[1]).is_some());
+        assert!(ex.load_image(ids[2]).is_none(), "the third distinct image is past the aggregate budget");
+        assert!(ex.warnings.iter().any(|w| w.contains("t3") && w.contains("budget")), "{:?}", ex.warnings);
+        assert!(!ex.cmyk_decode.take(1), "nothing is left");
+        // The same bytes again are the cached conversion, not a second charge.
+        let mut ex = exporter(&d, &cache, &opts);
+        ex.cmyk_decode = crate::export::Budget::new(16);
+        assert!(ex.load_image(ids[0]).is_some());
+        assert!(ex.load_image(again).is_some(), "equal bytes hit the content cache");
     }
     #[test]
     fn successful_content_cache_does_not_suppress_failure_names() {

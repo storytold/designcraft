@@ -93,6 +93,14 @@ impl Exporter<'_> {
         out
     }
 
+    /// Take the decoded size of the CMYK raster `data` (4 bytes a pixel) from the export's budget.
+    /// `false` when it doesn't fit. An image whose size can't be read costs nothing: it can't be
+    /// decoded either.
+    pub(super) fn charge_cmyk_decode(&mut self, data: &[u8]) -> bool {
+        let cost = designcraft_images::pixel_size(data).and_then(|(w, h)| u64::from(w).checked_mul(u64::from(h))?.checked_mul(4)).unwrap_or(0);
+        self.cmyk_decode.take(cost)
+    }
+
     /// The bytes of asset `id` for this export, and its name.
     pub(super) fn asset_bytes(&mut self, id: AssetId) -> Option<(Arc<Vec<u8>>, String)> {
         self.asset_output(id).map(|(b, n, _)| (b, n))
@@ -134,6 +142,15 @@ impl Exporter<'_> {
         #[cfg(test)]
         {
             self.image_conversions += 1;
+        }
+        // Many small files that decode to large CMYK rasters: charge the decoded size first.
+        let cmyk_source = !self.rgb_only
+            && (designcraft_images::is_cmyk_psd(data)
+                || (matches!(fmt, Some(craft_image_codecs::Format::Tiff)) && designcraft_images::is_cmyk_tiff(data)));
+        if cmyk_source && !self.charge_cmyk_decode(data) {
+            self.warn(format!("image `{}` could not be decoded and was skipped: the export's CMYK image memory budget is used up", asset.name));
+            self.images.insert(id, None);
+            return None;
         }
         let mut warnings = Vec::new();
         let mode = RasterMode::for_standard(self.opts.standard);
