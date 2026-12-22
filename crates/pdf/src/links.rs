@@ -159,10 +159,16 @@ impl Spans {
     }
 }
 
+struct SheetFrame {
+    transform: Affine,
+    composed: std::sync::Arc<designcraft_compose::ComposedStory>,
+    index: usize,
+    on_path: bool,
+}
+
 /// A story's lines as one sheet draws them.
 struct SheetLines {
-    /// Each frame shown: its transform to the spread, its composition and its index there.
-    frames: Vec<(Affine, std::sync::Arc<designcraft_compose::ComposedStory>, usize)>,
+    frames: Vec<SheetFrame>,
     /// `(index into frames, index of the line in its frame)`.
     lines: Vec<(usize, usize)>,
     /// The text each of `lines` covers.
@@ -365,12 +371,17 @@ fn sheet_lines(
     let mut frames = Vec::new();
     let mut lines = Vec::new();
     let mut ranges = Vec::new();
-    let mut add = |m: Affine, cs: &std::sync::Arc<designcraft_compose::ComposedStory>, index: usize| {
+    let mut add = |transform, cs: &std::sync::Arc<designcraft_compose::ComposedStory>, index: usize, item: &designcraft_doc::Item| {
         for (l, line) in cs.frames[index].lines.iter().enumerate() {
             lines.push((frames.len(), l));
             ranges.push(line.range.clone());
         }
-        frames.push((m, cs.clone(), index));
+        frames.push(SheetFrame {
+            transform,
+            composed: cs.clone(),
+            index,
+            on_path: item.text_frame().is_some_and(|frame| frame.options.path.is_some()),
+        });
     };
     if let Some(placed) = placed {
         for (index, place, _) in placed.by_spread.get(&si).into_iter().flatten().filter(|(_, _, drawn)| *drawn || !drawn_only) {
@@ -378,11 +389,11 @@ fn sheet_lines(
                 FramePlace::Item(loc) => {
                     let Some(it) = doc.item_at(loc) else { continue };
                     let Some(xf) = placed_on(doc, loc, si, None) else { continue };
-                    add(xf * doc.text_xf(it), &placed.composed, *index);
+                    add(xf * doc.text_xf(it), &placed.composed, *index, it);
                 }
                 FramePlace::Anchored(p) => {
                     let Some(it) = doc.anchored_item(placed.composed.frames[*index].frame) else { continue };
-                    add(p.xf * doc.text_xf(it), &placed.composed, *index);
+                    add(p.xf * doc.text_xf(it), &placed.composed, *index, it);
                 }
             }
         }
@@ -420,7 +431,7 @@ fn sheet_lines(
                     placement.xf * doc.text_xf(it)
                 }
             };
-            add(m, &cs, index);
+            add(m, &cs, index, it);
         }
     }
     let spans = Spans::new(ranges.into_iter());
@@ -444,7 +455,14 @@ impl SheetText {
 }
 
 /// Spread-space rectangles covered by a hyperlink source on spread `si`.
-fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &HyperlinkSource, si: usize, text: &mut SheetText) -> Vec<Rect> {
+fn source_rects(
+    doc: &Document,
+    cache: &designcraft_compose::Cache,
+    src: &HyperlinkSource,
+    si: usize,
+    text: &mut SheetText,
+    synthesized: bool,
+) -> Vec<Rect> {
     match src {
         HyperlinkSource::Item { id } => {
             let (Some(loc), Some(it)) = (doc.find(*id), doc.item(*id)) else { return vec![] };
@@ -455,8 +473,14 @@ fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &Hyperl
             let mut out = Vec::new();
             for at in sheet.spans.overlapping(*start, *end) {
                 let Some((f, l)) = sheet.lines.get(at) else { continue };
-                let Some((m, cs, i)) = sheet.frames.get(*f) else { continue };
-                let Some(l) = cs.frames.get(*i).and_then(|ft| ft.lines.get(*l)) else { continue };
+                let Some(frame) = sheet.frames.get(*f) else { continue };
+                // The path painter places glyph outlines along the path. The horizontal
+                // advances below would put a generated link away from the painted row.
+                if synthesized && frame.on_path {
+                    continue;
+                }
+                let cs = &frame.composed;
+                let Some(l) = cs.frames.get(frame.index).and_then(|ft| ft.lines.get(*l)) else { continue };
                 // Every glyph the source's characters produced, not only the ones that own
                 // their bytes: the glyphs of generated text — a cross-reference's — all point
                 // at the one marker character, and only the first of them owns it, so asking
@@ -478,7 +502,7 @@ fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &Hyperl
                     Some((link_row(stacked, g.y), g.x, g.x + g.adv, g.byte >= *start && g.byte < *end))
                 })) {
                     let r = Rect::new(x0, l.baseline - l.ascent, x1, l.baseline + l.descent);
-                    out.push(m.transform_rect_bbox(r));
+                    out.push(frame.transform.transform_rect_bbox(r));
                 }
             }
             out
@@ -786,7 +810,7 @@ pub(crate) fn annotations(
             HyperlinkSource::Text { story, .. } if synthesized && toc_text.lines.contains_key(&story) => &mut toc_text,
             _ => &mut text,
         };
-        let rects = source_rects(doc, cache, &h.source, sh.spread, lines);
+        let rects = source_rects(doc, cache, &h.source, sh.spread, lines, synthesized);
         if rects.is_empty() {
             continue;
         }
@@ -872,7 +896,7 @@ pub(crate) fn annotations(
             for ((pos, _), x) in st.text.match_indices(designcraft_doc::XREF_MARK).zip(&st.xrefs) {
                 let Some(i) = index.page_index(x.target).and_then(|p| pages.sheet_of_page(p)) else { continue };
                 let src = HyperlinkSource::Text { story: st.id, start: pos, end: pos + designcraft_doc::XREF_MARK.len_utf8() };
-                for r in source_rects(doc, cache, &src, sh.spread, &mut text) {
+                for r in source_rects(doc, cache, &src, sh.spread, &mut text, false) {
                     let r = r.intersect(sh.bleed);
                     let rect = krilla::geom::Rect::from_ltrb(
                         (r.x0 - sh.media.x0) as f32,

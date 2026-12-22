@@ -29,6 +29,10 @@ fn session() -> Session {
 fn links(s: &mut Session, params: serde_json::Value) -> Vec<(usize, Vec<f32>)> {
     let out = s.execute("file.exportPdf", &params).unwrap();
     let pdf = hayro_syntax::Pdf::new(base64_decode(out["base64"].as_str().unwrap())).unwrap();
+    page_links(&pdf)
+}
+
+fn page_links(pdf: &hayro_syntax::Pdf) -> Vec<(usize, Vec<f32>)> {
     let pages: Vec<_> = pdf.pages().iter().map(|p| p.raw().obj_id().unwrap().obj_number).collect();
     let Some(annots) = pdf.pages()[0].raw().get::<Array>(b"Annots") else { return Vec::new() };
     annots
@@ -1111,4 +1115,82 @@ fn fractional_rectangular_clip_keeps_the_moved_destination() {
 #[test]
 fn stroke_only_path_heading_links_to_the_painted_page() {
     assert_eq!(destinations(&mut pasted_heading(true), json!({})), [2]);
+}
+
+/// A generated annotation must never cover unrelated space beside a visible path row.
+#[test]
+fn a_path_toc_row_has_no_misplaced_generated_annotation() {
+    use designcraft_geom::{Affine, BezPath, Shape};
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+
+    #[derive(Default)]
+    struct Ink(Option<Rect>);
+    impl Device<'_> for Ink {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, path: &BezPath, xf: Affine, _: &Paint<'_>, mode: &PathDrawMode) {
+            if matches!(mode, PathDrawMode::Fill(_)) {
+                let bounds = (xf * path.clone()).bounding_box();
+                if bounds.area() > 0.0 {
+                    self.0 = Some(self.0.map_or(bounds, |ink| ink.union(bounds)));
+                }
+            }
+        }
+        fn push_clip_path(&mut self, _: &ClipPath) {}
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, _: &Glyph<'_>, _: Affine, _: Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
+        fn draw_image(&mut self, _: Image<'_, '_>, _: Affine) {}
+        fn pop_clip_path(&mut self) {}
+        fn pop_transparency_group(&mut self) {}
+    }
+
+    let mut misplaced = Vec::new();
+    for (flip, curved) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut s = identical_headings(1, false);
+        s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "", "pageNumbers": false, "replace": true})).unwrap();
+        let frame = table_frame(&s);
+        let item = doc_mut(&mut s).item_mut(frame).unwrap();
+        let mut path = BezPath::new();
+        path.move_to((250.0, 100.0));
+        if curved {
+            path.quad_to((244.0, 250.0), (260.0, 400.0));
+        } else {
+            path.line_to((260.0, 400.0));
+        }
+        item.path = designcraft_geom::PathData::from_bezpath(&path);
+        item.xf = Affine::IDENTITY;
+        item.text_frame_mut().unwrap().options.path = Some(designcraft_doc::PathType { flip, ..Default::default() });
+
+        for tagged in [false, true] {
+            let out = s.execute("file.exportPdf", &json!({"tagged": tagged})).unwrap();
+            let pdf = hayro_syntax::Pdf::new(base64_decode(out["base64"].as_str().unwrap())).unwrap();
+            let page = &pdf.pages()[0];
+            let cache = InterpreterCache::new();
+            let mut context = Context::new(Affine::IDENTITY, Rect::new(0.0, 0.0, 1000.0, 1000.0), &cache, pdf.xref(), InterpreterSettings::default());
+            let mut ink = Ink::default();
+            interpret_page(page, &mut context, &mut ink);
+            let ink = ink.0.expect("the first page contains the painted path row");
+            assert!(ink.height() > ink.width(), "expected vertical row ink, got {ink:?}");
+            for (_, coords) in page_links(&pdf) {
+                let rect = Rect::new(coords[0].into(), coords[1].into(), coords[2].into(), coords[3].into());
+                if rect.intersect(ink).area() <= 0.0 {
+                    misplaced.push((flip, curved, tagged, rect, ink));
+                }
+            }
+        }
+    }
+    assert!(misplaced.is_empty(), "annotations missing the ink (flip, curved, tagged, annotation, ink): {misplaced:?}");
+}
+
+#[test]
+fn a_path_frame_does_not_disable_links_in_the_rest_of_a_threaded_toc() {
+    let (mut s, first, _) = two_frame_session(true);
+    assert_eq!(destinations(&mut s, json!({})), [1, 2]);
+    let frame = doc_mut(&mut s).item_mut(first).unwrap().text_frame_mut().unwrap();
+    frame.options.path = Some(designcraft_doc::PathType::default());
+    assert_eq!(destinations(&mut s, json!({})), [2]);
 }
