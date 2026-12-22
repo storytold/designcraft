@@ -273,7 +273,7 @@ fn rows() -> Vec<Row> {
         row(r"\r", "~c", "two", "Ax\n▦\n▦\nx\n▦\n▦\nx\n▦\nB§link", (3, 0, 0)),
         row(r"\r", "~c", "start", "▦\nx\n▦\nB§link", (1, 0, 0)),
         row(r"\r", "~c", "end", "Blinkx\n▦\n▦", (1, 0, 0)),
-        row(r"\r", "~c", "caption", "Ax\n▦\n▦\nx\n▦\nCapx\n▦\nB§link", (3, 0, 0)),
+        cap(r"\r", "~c", "Ax\n▦\n▦\nCapx\n▦\nB§link", (2, 0, 1), "Capx"),
         row(r"\r", "~c", "between", "Ax\n▦\n▦\nx\n▦\nCapx\n▦\n▦\nx\n▦\nB§link", (4, 0, 0)),
         nest(r"\r", "~c", "Ax\n▦\n▦\nx\n▦\nB§link†", (2, 0, 0), "Cx\n▦\n▦\nx\n▦\nD", (2, 0, 0)),
     ];
@@ -531,7 +531,6 @@ fn a_caption_before_its_table_stays_a_caption() {
         (r"\r(?=\x{E009})", "", "A\nCap\n▦\nB§link", Some("Cap")),
         (r"\r(?=\x{E009})", "Z", "A\nCapZ\n▦\nB§link", Some("CapZ")),
         (r"p\r", "Z", "A\nCaZ\n▦\nB§link", Some("CaZ")),
-        (r"\r(?=\x{E009})", "~c", "A\nCapx\n▦\n▦\nB§link", None),
     ] {
         let mut s = Session::new();
         run(&mut s, "file.new", &json!({}));
@@ -540,9 +539,6 @@ fn a_caption_before_its_table_stays_a_caption() {
         run(&mut s, "table.options", &json!({"story": f.sid.0, "table": f.table, "caption": {"paragraphs": 1, "position": "before"}}));
         select(&mut s, f.sid, 2, 2);
         run(&mut s, "text.insert", &json!({"text": "Cap"}));
-        if change == "~c" {
-            copy_a_table(&mut s, 1);
-        }
         run(&mut s, "find.change", &json!({"find": find, "grep": true, "change": change, "story": f.sid.0}));
         assert_eq!(texts(&s, &f).0, want, "{find} {change}");
         let st = story(&s, f.sid);
@@ -594,7 +590,6 @@ fn a_clipboard_table_changed_into_text_keeps_a_paragraph_of_its_own() {
         ("two", r"(\x{E009})\r(\x{E009})", 3, "$1~c$2", "A\n▦\n▦\n▦\nB§link"),
         ("two", r"(\x{E009})\r(\x{E009})", 3, "q~c$2", "A\nq\n▦\n▦\nB§link"),
         ("two", r"\rB", 3, "~cB~cB", "A\n▦\n▦\n▦\nB\n▦\nB§link"),
-        ("caption", r"\r(?=C)", 3, "~c", "A\n▦\n▦\nCap\nB§link"),
         ("start", r"\r", 3, "~c", "▦\n▦\nB§link"),
     ] {
         let mut s = Session::new();
@@ -612,4 +607,134 @@ fn a_clipboard_table_changed_into_text_keeps_a_paragraph_of_its_own() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Caption text a Change keeps stays the table's caption, whatever goes in between: plain text and
+/// a copy without a table become part of it, on both sides of the table. A copy that holds a
+/// table would part them, so that match is left as it was, unless no caption text stays behind it.
+#[test]
+fn caption_text_a_change_keeps_stays_the_caption() {
+    // Copies: "0" a table alone, "pq" two paragraphs, "w" one, "t" text and a table, "T" a table between two texts.
+    let below = "A\n▦\nCap\nB§link";
+    let above = "A\nCap\n▦\nB§link";
+    let (made, left) = ((1, 0, 0), (0, 0, 1));
+    #[rustfmt::skip]
+    let rows: &[(&str, &str, &str, &str, &str, Counts, &[&str])] = &[
+        // Between the table and a caption below it.
+        ("after", r"(?<=\x{E009})\r", "X\\rY", "", "A\n▦\nX\nYCap\nB§link", made, &["X", "YCap"]),
+        ("after", r"(?<=\x{E009})\r", "~c", "pq", "A\n▦\np\nqCap\nB§link", made, &["p", "qCap"]),
+        ("after", r"(?<=\x{E009})\r", "~c", "w", "A\n▦\nwCap\nB§link", made, &["wCap"]),
+        ("after", r"(?<=\x{E009})\r", "~c", "t", below, left, &["Cap"]),
+        ("after", r"(?<=\x{E009})\r", "~c", "T", below, left, &["Cap"]),
+        ("after", r"(\x{E009})\r", "$1~c", "pq", "A\n▦\np\nqCap\nB§link", made, &["p", "qCap"]),
+        ("after", r"(\x{E009})\r", "$1~c", "T", below, left, &["Cap"]),
+        ("after", r"\r(\x{E009})", "\\r$1X", "", "A\n▦\nX\nCap\nB§link", made, &["X", "Cap"]),
+        ("after", r"\r(\x{E009})", "\\r$1~c", "T", below, left, &["Cap"]),
+        ("after", r"\r(\x{E009})", "~c$1", "T", "Ax\n▦\ny\n▦\nCap\nB§link", made, &["Cap"]),
+        ("after", r"(?<=\x{E009})\r", "~c", "0", below, left, &["Cap"]),
+        ("after", r"\r(\x{E009})", "\\r$1\\rNote", "", "A\n▦\nNote\nCap\nB§link", made, &["Note", "Cap"]),
+        ("after", r"\r(\x{E009})", "$1X", "", "A\n▦\nX\nCap\nB§link", made, &["X", "Cap"]),
+        ("after", r"(\x{E009})\r", "$1\\rNote\\r", "", "A\n▦\nNote\nCap\nB§link", made, &["Note", "Cap"]),
+        // In the caption: what is left of it beside the table stays the caption.
+        ("after", "a", "X\\rY", "", "A\n▦\nCX\nYp\nB§link", made, &["CX", "Yp"]),
+        ("after", "a", "~c", "pq", "A\n▦\nCp\nqp\nB§link", made, &["Cp", "qp"]),
+        ("after", "a", "~c", "T", below, left, &["Cap"]),
+        ("after", "p", "~c", "pq", "A\n▦\nCap\nq\nB§link", made, &["Cap", "q"]),
+        ("after", "p", "~c", "T", "A\n▦\nCax\n▦\ny\nB§link", made, &["Cax"]),
+        // Part of the caption goes with the match, and all of it.
+        ("after", r"\rC", "~c", "pq", "A\n▦\np\nqap\nB§link", made, &["p", "qap"]),
+        ("after", r"\rC", "~c", "T", below, left, &["Cap"]),
+        ("after", r"\rCap", "~c", "T", "A\n▦\nx\n▦\ny\nB§link", made, &["x"]),
+        ("after", r"\r|Cap", "~c", "t", "Ax\n▦\n▦\nx\n▦\nx\n▦\nB§link", (3, 0, 1), &["x"]),
+        // The same with the caption above the table.
+        ("before", r"\r(?=\x{E009})", "X\\rY", "", "A\nCapX\nY\n▦\nB§link", made, &["CapX", "Y"]),
+        ("before", r"\r(?=\x{E009})", "~c", "pq", "A\nCapp\nq\n▦\nB§link", made, &["Capp", "q"]),
+        ("before", r"\r(?=\x{E009})", "~c", "w", "A\nCapw\n▦\nB§link", made, &["Capw"]),
+        ("before", r"\r(?=\x{E009})", "~c", "t", above, left, &["Cap"]),
+        ("before", r"\r(?=\x{E009})", "~c", "T", above, left, &["Cap"]),
+        ("before", r"\r(\x{E009})", "~c$1", "pq", "A\nCapp\nq\n▦\nB§link", made, &["Capp", "q"]),
+        ("before", r"\r(\x{E009})", "~c$1", "T", above, left, &["Cap"]),
+        ("before", r"(\x{E009})\r", "$1~c", "T", "A\nCap\n▦\nx\n▦\nyB§link", made, &["Cap"]),
+        ("before", r"Cap\r", "Cap\\rNote\\r", "", "A\nCap\nNote\n▦\nB§link", made, &["Cap", "Note"]),
+        ("before", r"\r(?=\x{E009})", "\\rNote", "", "A\nCap\nNote\n▦\nB§link", made, &["Cap", "Note"]),
+        ("before", r"(\x{E009})\r", "X$1\\r", "", "A\nCap\nX\n▦\nB§link", made, &["Cap", "X"]),
+        ("before", r"(\x{E009})\r", "X\\r$1\\r", "", "A\nCap\nX\n▦\nB§link", made, &["Cap", "X"]),
+        ("before", r"(\x{E009})\r", "~c$1\\r", "pq", "A\nCap\np\nq\n▦\nB§link", made, &["Cap", "p", "q"]),
+        ("before", r"(\x{E009})\r", "~c$1\\r", "T", above, left, &["Cap"]),
+        ("before", "a", "X\\rY", "", "A\nCX\nYp\n▦\nB§link", made, &["CX", "Yp"]),
+        ("before", "a", "~c", "pq", "A\nCp\nqp\n▦\nB§link", made, &["Cp", "qp"]),
+        ("before", "a", "~c", "T", above, left, &["Cap"]),
+        ("before", "C", "~c", "pq", "A\np\nqap\n▦\nB§link", made, &["p", "qap"]),
+        ("before", "C", "~c", "T", "A\nx\n▦\nyap\n▦\nB§link", made, &["yap"]),
+        ("before", r"p\r", "~c", "pq", "A\nCap\nq\n▦\nB§link", made, &["Cap", "q"]),
+        ("before", r"p\r", "~c", "T", above, left, &["Cap"]),
+        ("before", r"Cap\r", "~c", "T", "A\nx\n▦\ny\n▦\nB§link", made, &["y"]),
+        // In front of a caption above the table: the copy goes in, and only the caption's own
+        // text (with what is joined to it) is the caption.
+        ("before", r"\rC", "~c", "pq", "Ap\nqap\n▦\nB§link", made, &["qap"]),
+        ("before", "^(?=Cap)", "~c", "pq", "A\np\nqCap\n▦\nB§link", made, &["qCap"]),
+        ("before", "^(?=Cap)", "~c", "T", "A\nx\n▦\nyCap\n▦\nB§link", made, &["yCap"]),
+        ("before", "(?<=A)\\r", "~c", "pq", "Ap\nqCap\n▦\nB§link", made, &["qCap"]),
+        ("before", "(?<=A)\\r", "X\\rY", "", "AX\nYCap\n▦\nB§link", made, &["YCap"]),
+    ];
+    let (mut ran, mut failed) = (0, Vec::new());
+    for &(side, find, change, copy, want, counted, caption) in rows {
+        for stepped in [false, true] {
+            if stepped && find.starts_with('^') {
+                continue;
+            }
+            ran += 1;
+            let mut s = Session::new();
+            run(&mut s, "file.new", &json!({}));
+            let f = build(&mut s, "one");
+            let at = if side == "after" { story(&s, f.sid).para_ranges()[1].end + 1 } else { 2 };
+            select(&mut s, f.sid, 2, 2);
+            run(&mut s, "table.options", &json!({"story": f.sid.0, "table": f.table, "caption": {"paragraphs": 1, "position": side}}));
+            select(&mut s, f.sid, at, at);
+            run(&mut s, "text.insert", &json!({"text": "Cap"}));
+            match copy {
+                "0" => copy_a_table(&mut s, 0),
+                "t" => copy_a_table(&mut s, 1),
+                "T" => copy_a_table(&mut s, 2),
+                "" => {}
+                _ => {
+                    let from = frame(&mut s, 380, if copy == "pq" { "p\nq" } else { copy });
+                    let len = story(&s, from).len();
+                    select(&mut s, from, 0, len);
+                    run(&mut s, "edit.copy", &json!({}));
+                }
+            }
+            let before = s.doc().unwrap().doc.clone();
+            let mut p = json!({"find": find, "grep": true, "change": change, "story": f.sid.0});
+            let mut got = (0, 0, 0);
+            if stepped {
+                select(&mut s, f.sid, 0, 0);
+                for _ in 0..12 {
+                    if run(&mut s, "find.next", &p).is_null() {
+                        break;
+                    }
+                    p["found"] = json!(true);
+                    got = add(got, counts(&run(&mut s, "find.change", &p)));
+                    p["found"] = json!(false);
+                }
+            } else {
+                got = counts(&run(&mut s, "find.change", &p));
+            }
+            let st = story(&s, f.sid);
+            let ranges = st.para_ranges();
+            let paras: Vec<String> = st.caption_paras(f.table).into_iter().map(|i| shown(&st.text[ranges[i].clone()])).collect();
+            let (text, on) = (texts(&s, &f).0, links(&s, f.sid).0.concat());
+            let sound = sound(&mut s, f.sid);
+            if text != want || got != counted || paras != caption || on != "link" || sound.is_err() {
+                failed.push(format!("{side} {find} → {change} {copy} stepped {stepped}: {text:?} {got:?} caption {paras:?} link {on:?} {sound:?}"));
+            }
+            if !stepped && got.0 > 0 {
+                run(&mut s, "edit.undo", &json!({}));
+            }
+            if (!stepped || got.0 == 0) && s.doc().unwrap().doc.story(f.sid) != before.story(f.sid) {
+                failed.push(format!("{side} {find} → {change} {copy} stepped {stepped}: the story isn't as it was"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} failed of {ran}:\n{}", failed.len(), failed.join("\n"));
 }

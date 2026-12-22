@@ -99,7 +99,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change All",
             ["Edit", "Find/Change"],
             None,
-            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), change (Text-tab ^ codes, or GREP \\r, \\n, \\t, ~ codes, $0–$9 and case modifiers \\u next character uppercase, \\l lowercase, \\U … \\E and \\L … \\E; ^c or ~c the clipboard with its formatting, ^C or ~C without; a code only Find what takes, such as ^9, ^v or ~F, is an error; a footnote reference, anchored object, note, table anchor or variable marker goes in only kept from the match through a group, once and in order, and stays where it is with what it carries (a table anchor in a paragraph of its own: text next to it starts a new one, and a return that gives it its paragraph stays); a match that is only a table (its anchor, or an edge of its paragraph such as ^ or $) is skipped unless the Change only formats; one in change's own text or from a group outside the match is an error, and the clipboard text leaves markers out), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (Change All in every open document with a match, one undo step each; the active document stays active; first stops after the first document with a change; with found, the active document's selection), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), changeGlyph?: {family, style, char?|unicode?|gid?} (required with glyph: each match becomes this character set in this family and style; change, attrs, charStyle and paraStyle are then ignored; a story marker character in glyph or changeGlyph is an error), clipboard?: string (the system clipboard's text, empty when it holds none, as for edit.paste: ^c inserts the formatted copy made here while this is still its text, else this text; ^C inserts this text, else the copy's plain text)} → {count, tablesSkipped?: n (matches skipped because they are only a table), returnsKept?: n (matches left as they were because their return gives a table its own paragraph; neither is in count), clipboardObjectsLeftOut?: true (anchored objects, notes, tables or text anchors in the copy were left out), tablesAsText?: n and warnings (the copy went into type on a path with n tables as their text)} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
+            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), change (Text-tab ^ codes, or GREP \\r, \\n, \\t, ~ codes, $0–$9 and case modifiers \\u next character uppercase, \\l lowercase, \\U … \\E and \\L … \\E; ^c or ~c the clipboard with its formatting, ^C or ~C without; a code only Find what takes, such as ^9, ^v or ~F, is an error; a footnote reference, anchored object, note, table anchor or variable marker goes in only kept from the match through a group, once and in order, and stays where it is with what it carries (a table anchor in a paragraph of its own: text next to it starts a new one, and a return that gives it its paragraph stays); a match that is only a table (its anchor, or an edge of its paragraph such as ^ or $) is skipped unless the Change only formats; one in change's own text or from a group outside the match is an error, and the clipboard text leaves markers out), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (Change All in every open document with a match, one undo step each; the active document stays active; first stops after the first document with a change; with found, the active document's selection), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), changeGlyph?: {family, style, char?|unicode?|gid?} (required with glyph: each match becomes this character set in this family and style; change, attrs, charStyle and paraStyle are then ignored; a story marker character in glyph or changeGlyph is an error), clipboard?: string (the system clipboard's text, empty when it holds none, as for edit.paste: ^c inserts the formatted copy made here while this is still its text, else this text; ^C inserts this text, else the copy's plain text)} → {count, tablesSkipped?: n (matches skipped because they are only a table), returnsKept?: n (matches left as they were because their return gives a table its own paragraph, or because a copied table would part a table from its caption; neither is in count), clipboardObjectsLeftOut?: true (anchored objects, notes, tables or text anchors in the copy were left out), tablesAsText?: n and warnings (the copy went into type on a path with n tables as their text)} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
             has_doc,
             change
         ),
@@ -855,7 +855,8 @@ struct Outcome {
     count: usize,
     /// Matches passed over because they are only a table ([`only_a_table`]).
     tables_skipped: usize,
-    /// Matches left as they were because their return gives a table its own paragraph.
+    /// Matches left as they were because their return gives a table its own paragraph, or because
+    /// a copied table would part a table from its caption.
     returns_kept: usize,
     /// A formatted clipboard copy went in without the objects it held.
     left_out: bool,
@@ -1099,6 +1100,91 @@ fn replace_gap(st: &mut Story, old: Range<usize>, new: &str, trim: bool, clip_at
     }
     if delete_last {
         st.delete(old.start + put_in..old.end + put_in);
+    }
+}
+
+/// A table's caption before a Change: the byte range of its text, and its table's anchor.
+struct Caption {
+    table: u64,
+    anchor: usize,
+    text: Range<usize>,
+}
+
+/// The captions of `st`'s tables.
+fn captions(st: &Story) -> Vec<Caption> {
+    if st.paras.iter().all(|p| p.caption_of.is_none()) {
+        return Vec::new();
+    }
+    let ranges = st.para_ranges();
+    let caption = |(p, r): (&designcraft_doc::ParaFormat, &Range<usize>)| {
+        let table = p.table?;
+        let run = st.caption_paras(table);
+        let text = ranges.get(*run.first()?)?.start..ranges.get(*run.last()?)?.end;
+        Some(Caption { table, anchor: r.start, text })
+    };
+    st.paras.iter().zip(&ranges).filter_map(caption).collect()
+}
+
+impl Caption {
+    /// The caption is below its table.
+    fn below(&self) -> bool {
+        self.text.start > self.anchor
+    }
+
+    /// Whether replacing `range` with `e` puts a clipboard copy between the table and caption text
+    /// that stays. A caption is the paragraphs next to its table, so a copy that holds a table
+    /// can't go there.
+    fn parted_by(&self, range: &Range<usize>, e: &Expanded) -> bool {
+        let keeps = e.kept.iter().find(|k| k.from == self.anchor).map(|k| k.at);
+        if self.below() {
+            let past = if range.start > self.anchor { !e.clip_at.is_empty() } else { keeps.is_some_and(|k| e.clip_at.iter().any(|&at| at > k)) };
+            past && range.end < self.text.end
+        } else {
+            let short = if range.end <= self.anchor { !e.clip_at.is_empty() } else { keeps.is_some_and(|k| e.clip_at.iter().any(|&at| at <= k)) };
+            short && self.text.start < range.start && range.start <= self.anchor
+        }
+    }
+
+    /// Once `edits` (sorted; each with its new length, `None` left as it was) are made in `st`,
+    /// make every paragraph from the table to the caption text that stays its caption, as text
+    /// typed there is: a clipboard copy's paragraphs bring formats of their own, which would cut
+    /// the text after them off. A copied table ends the caption (see [`Self::parted_by`]). Text
+    /// joined to the paragraph above a caption is that paragraph's.
+    fn keep(&self, st: &mut Story, edits: &[(Range<usize>, String)], new_lens: &[Option<usize>]) {
+        let edge = if self.below() { self.text.end } else { self.text.start };
+        let done = edits.partition_point(|(r, _)| r.end <= edge);
+        let moved = |n: usize, x: usize| {
+            let (cut, put) = edits.iter().zip(new_lens).take(n).fold((0, 0), |(c, p), ((r, _), len)| (c + r.len(), p + len.unwrap_or(r.len())));
+            (x + put).saturating_sub(cut)
+        };
+        let over = edits.get(done).map(|(r, _)| r.start).filter(|&start| start < edge);
+        let ranges = st.para_ranges();
+        let Some(table) = st.paras.iter().position(|p| p.table == Some(self.table)) else { return };
+        let caption = if self.below() {
+            // To the paragraph the caption's text ends in, or what is left of it before an edit over that end.
+            let end = moved(done, over.unwrap_or(edge));
+            table + 1..ranges.partition_point(|r| r.start <= end)
+        } else {
+            // From the paragraph the caption's text starts in, unless text above the caption was joined to it.
+            let touching =
+                if over.is_some() { Some(done) } else { done.checked_sub(1).filter(|&k| edits.get(k).is_some_and(|(r, _)| r.end == edge)) };
+            let (start, joined_from) = match touching.and_then(|k| Some((k, &edits.get(k)?.0))) {
+                Some((k, r)) => (moved(k + 1, r.end), moved(k, r.start)),
+                None => (moved(done, edge), 0),
+            };
+            let first = ranges.partition_point(|r| r.end < start);
+            first + usize::from(ranges.get(first).is_some_and(|r| r.start < joined_from))..table
+        };
+        let Some(caption) = st.paras.get_mut(caption) else { return };
+        let is_table = |p: &designcraft_doc::ParaFormat| p.table.is_some();
+        let next_to_table = if self.below() {
+            0..caption.iter().position(is_table).unwrap_or(caption.len())
+        } else {
+            caption.iter().rposition(is_table).map_or(0, |i| i + 1)..caption.len()
+        };
+        for p in caption.get_mut(next_to_table).into_iter().flatten() {
+            p.caption_of = Some(self.table);
+        }
     }
 }
 
@@ -1447,6 +1533,25 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             };
             done.tables_skipped += skipped.get();
             found_edits.sort_by_key(|(range, _)| range.start);
+            let captions = if format_only { Vec::new() } else { captions(story) };
+            let matches = found_edits.len();
+            let clips_here = found_edits.iter().any(|(_, e)| !e.clip_at.is_empty());
+            if clips_here
+                && let Some((sl, source)) = slice.as_mut()
+                && let Some(source) = source.take()
+            {
+                super::edit::adopt_text(d, sl, &source);
+            }
+            let in_note = cell.is_some_and(|c| c.footnote_id().is_some());
+            let (fitted, as_text) = match slice.as_ref().filter(|_| clips_here) {
+                Some((sl, _)) => fit_clip(d, sid, cell, sl)?,
+                None => (None, 0),
+            };
+            let copy = fitted.as_ref().or(slice.as_ref().map(|(sl, _)| sl)).filter(|_| clips_here);
+            if copy.is_some_and(|copy| !copy.tables.is_empty()) {
+                found_edits.retain(|(range, e)| !captions.iter().any(|c| c.parted_by(range, e)));
+                done.returns_kept += matches - found_edits.len();
+            }
             let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(found_edits.len());
             let (mut clips, mut keeps) = (Vec::with_capacity(found_edits.len()), Vec::with_capacity(found_edits.len()));
             for (range, e) in found_edits {
@@ -1454,25 +1559,12 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 clips.push(e.clip_at);
                 keeps.push(e.kept);
             }
-            if let Some((sl, source)) = slice.as_mut()
-                && clips.iter().any(|c| !c.is_empty())
-                && let Some(source) = source.take()
-            {
-                super::edit::adopt_text(d, sl, &source);
-            }
-            let clips_here = clips.iter().any(|c| !c.is_empty());
-            let in_note = cell.is_some_and(|c| c.footnote_id().is_some());
-            let (fitted, as_text) = match slice.as_ref().filter(|_| clips_here) {
-                Some((sl, _)) => fit_clip(d, sid, cell, sl)?,
-                None => (None, 0),
-            };
             // What the edits may remove, so the targets in it are passed over.
             let held = (!format_only && !edits.is_empty()).then(|| Removed::held(d, sid, cell));
-            let clip_text = fitted.as_ref().or(slice.as_ref().map(|(sl, _)| sl)).filter(|_| clips_here).map(|sl| sl.text.as_str());
+            let clip_text = copy.map(|sl| sl.text.as_str());
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
             // The copy as it goes in here; its tables are renumbered once the edits are made.
-            let mut clip_in =
-                fitted.as_ref().or(slice.as_ref().map(|(sl, _)| sl)).filter(|_| clips_here).map(|copy| ClipIn { copy, tables: Default::default() });
+            let mut clip_in = copy.map(|copy| ClipIn { copy, tables: Default::default() });
             if !format_only {
                 let clip_bytes = clips.iter().map(Vec::len).sum::<usize>().saturating_mul(clip_cost);
                 let room = budget.checked_sub(clip_bytes).ok_or_else(|| over_budget("the replacements", budget))?;
@@ -1545,6 +1637,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell == cell) {
                 repair_selection(t, st);
             }
+            for caption in &captions {
+                caption.keep(st, &edits, &new_lens);
+            }
             if !inserted.is_empty() {
                 let kept = super::edit::anchored_table_ids(st).difference(&inserted).copied().collect();
                 super::edit::fresh_pasted_tables(d, sid, cell, &kept)?;
@@ -1561,15 +1656,15 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // Change leaves the changed text selected.
             if let Some((_, _, range)) = &found
-                && let Some(&len) = new_lens.first()
+                && matches > 0
                 && let Some(t) = sel.text.as_mut()
             {
-                let len = len.unwrap_or(range.len());
+                let len = new_lens.first().copied().flatten().unwrap_or(range.len());
                 (t.anchor, t.focus) = (range.start, range.start + len);
                 changed = Some(len);
             }
             // `first` is the first match of the whole search, not of each story.
-            if first_only && !edits.is_empty() {
+            if first_only && matches > 0 {
                 break;
             }
         }

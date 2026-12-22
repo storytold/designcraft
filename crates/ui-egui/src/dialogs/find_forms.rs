@@ -178,9 +178,9 @@ const FIND_CHANGE_COUNTS: [&str; 6] =
     ["{count} match(es)", "{count} replacement(s) made", "{count} found", "{count} changed", TABLES_SKIPPED, RETURNS_KEPT];
 
 /// What Change says about matches it left alone because of a table: the table itself, and a return that gives a table
-/// its paragraph.
+/// its paragraph or a place where a copied table would part a table from its caption.
 const TABLES_SKIPPED: &str = "{count} match(es) skipped: a table is not changed as text";
-const RETURNS_KEPT: &str = "{count} match(es) kept: a table needs its own paragraph";
+const RETURNS_KEPT: &str = "{count} match(es) kept: a table keeps its own paragraph and its caption";
 
 /// A Find/Change status in `lang`: a count message by its template, anything else as [`crate::i18n::tr`] has it.
 pub(super) fn find_change_status(lang: &str, status: &str) -> String {
@@ -1253,7 +1253,8 @@ mod tests {
         app.run("text.select", json!({"story": f["story"], "anchor": 1, "focus": 1})).unwrap();
         app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap();
         app.run("edit.deselectAll", json!({})).unwrap();
-        let (skipped, kept) = ("1 match(es) skipped: a table is not changed as text", "2 match(es) kept: a table needs its own paragraph");
+        let (skipped, kept) =
+            ("1 match(es) skipped: a table is not changed as text", "2 match(es) kept: a table keeps its own paragraph and its caption");
         let mut h = open(app, "findChange", json!({"mode": "grep", "find": r"\x{E009}|\r", "change": ""}));
         assert!(!kit::shows(&h, skipped));
         kit::click(&mut h, BUTTON, "Change All", 0);

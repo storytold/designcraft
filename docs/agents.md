@@ -199,7 +199,8 @@ same letters after `~` in a regular expression. Codes marked "find" are refused 
 
 `find.change` does not change a table as text: a match that is only a table (its anchor, or an edge
 of its paragraph) is skipped and counted in `tablesSkipped`, and a match whose return gives a table
-its own paragraph stays and is counted in `returnsKept`. A Change that only formats takes both.
+its own paragraph stays and is counted in `returnsKept`, as is one where a copied table (`^c`)
+would part a table from its caption. A Change that only formats takes both.
 
 `scope: "allDocuments"` searches every open document; each match carries `document`.
 `glyph: {family, style, char|unicode|gid}` finds one character in one font, and `changeGlyph` with
