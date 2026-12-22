@@ -14,7 +14,7 @@ mod table_landing;
 mod table_levels;
 pub use table_attrs::{CellAttr, TableAttr};
 pub use table_landing::CopiedTables;
-pub use table_levels::{CellChain, restyle_cell, restyle_table, restyle_table_cells, table_overrides};
+pub use table_levels::{CellChain, clear_edge_copies, restyle_cell, restyle_table, restyle_table_cells, table_overrides};
 
 pub const NO_PARA_STYLE: &str = "[No Paragraph Style]";
 pub const BASIC_GRAPHICS_FRAME: &str = "[Basic Graphics Frame]";

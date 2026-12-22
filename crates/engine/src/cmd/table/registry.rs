@@ -151,7 +151,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Clear Overrides",
             [],
             None,
-            "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — each target cell takes its styles' values for every attribute they define (direct style over the table style's region styles); nothing to clear leaves no undo step",
+            "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — each target cell takes its styles' values for every attribute they define (direct style over the table style's region styles); an edited edge is cleared in the cell across it too; nothing to clear leaves no undo step",
             in_table,
             cell_clear_overrides
         ),
@@ -169,7 +169,7 @@ fn style_specs() -> Vec<CommandSpec> {
             "Clear Attributes Not Defined By Style",
             [],
             None,
-            "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — every attribute but the paragraph style that none of a target cell's styles defines takes a new cell's value; nothing to reset leaves no undo step",
+            "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — every attribute but the paragraph style that none of a target cell's styles defines takes a new cell's value; an edited edge is reset in the cell across it too; nothing to reset leaves no undo step",
             in_table,
             cell_clear_undefined
         ),

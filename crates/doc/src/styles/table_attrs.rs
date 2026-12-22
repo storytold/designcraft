@@ -154,7 +154,7 @@ fn same_tint(a: f32, b: f32) -> bool {
     same(f64::from(a), f64::from(b))
 }
 
-fn same_stroke(a: &CellStroke, b: &CellStroke) -> bool {
+pub(super) fn same_stroke(a: &CellStroke, b: &CellStroke) -> bool {
     same(a.weight, b.weight)
         && a.color == b.color
         && same_tint(a.tint, b.tint)
