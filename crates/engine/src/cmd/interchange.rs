@@ -270,49 +270,114 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
     if by_pair.is_empty() {
         return;
     }
+    let lookup_target = |fam: &str, style: &str| -> (String, String) {
+        let fam_lower = fam.to_lowercase();
+        let style_key = style.to_lowercase();
+        if let Some((rf, rs)) = by_pair.get(&(fam_lower.clone(), style_key)) {
+            (rf.clone(), rs.clone())
+        } else if let Some(Some(rf)) = by_family.get(&fam_lower) {
+            (rf.clone(), style.to_string())
+        } else {
+            (fam.to_string(), style.to_string())
+        }
+    };
     let resolve_opt = |family: &mut Option<String>, style: &mut Option<String>| {
         let Some(fam) = family.as_deref() else { return };
-        let fam_lower = fam.to_lowercase();
-        let style_key = style.as_deref().unwrap_or("Regular").to_lowercase();
-        if let Some((rf, rs)) = by_pair.get(&(fam_lower.clone(), style_key)) {
-            *family = Some(rf.clone());
-            if style.is_some() {
-                *style = Some(rs.clone());
+        let (rf, rs) = lookup_target(fam, style.as_deref().unwrap_or("Regular"));
+        *family = Some(rf);
+        if style.is_some() {
+            *style = Some(rs);
+        }
+    };
+    let rewrite_inherited = |own_fam: &mut Option<String>, own_style: &mut Option<String>, orig_parent: (Option<&str>, Option<&str>)| {
+        let Some(eff_fam) = own_fam.as_deref().or(orig_parent.0) else {
+            return;
+        };
+        let eff_style = own_style.as_deref().or(orig_parent.1).unwrap_or("Regular");
+        let (target_fam, target_style) = lookup_target(eff_fam, eff_style);
+        let (new_pf, new_ps) = match orig_parent.0 {
+            Some(pf) => {
+                let (nf, ns) = lookup_target(pf, orig_parent.1.unwrap_or("Regular"));
+                (Some(nf), Some(ns))
             }
-        } else if let Some(Some(rf)) = by_family.get(&fam_lower) {
-            *family = Some(rf.clone());
+            None => (None, orig_parent.1.map(str::to_string)),
+        };
+        if own_fam.is_some() || new_pf.as_deref() != Some(target_fam.as_str()) {
+            *own_fam = Some(target_fam);
+        }
+        if own_style.is_some() || (orig_parent.1.is_some() && new_ps.as_deref() != Some(target_style.as_str())) {
+            *own_style = Some(target_style);
         }
     };
     let resolve_str = |family: &mut String, style: &mut String| {
         if family.is_empty() {
             return;
         }
-        let fam_lower = family.to_lowercase();
-        let style_key = if style.is_empty() { "regular".to_string() } else { style.to_lowercase() };
-        if let Some((rf, rs)) = by_pair.get(&(fam_lower.clone(), style_key)) {
-            *family = rf.clone();
-            if !style.is_empty() || !rs.eq_ignore_ascii_case("Regular") {
-                *style = rs.clone();
-            }
-        } else if let Some(Some(rf)) = by_family.get(&fam_lower) {
-            *family = rf.clone();
+        let (rf, rs) = lookup_target(family, if style.is_empty() { "Regular" } else { style });
+        *family = rf;
+        if !style.is_empty() || !rs.eq_ignore_ascii_case("Regular") {
+            *style = rs;
         }
     };
-    let resolve_char_attrs = |c: &mut designcraft_doc::CharAttrs| {
-        resolve_opt(&mut c.font_family, &mut c.font_style);
+    let resolve_non_inherited_char_attrs = |c: &mut designcraft_doc::CharAttrs| {
         resolve_opt(&mut c.kenten_font, &mut c.kenten_font_style);
         resolve_opt(&mut c.ruby_font, &mut c.ruby_font_style);
     };
     let resolve_para_attrs = |p: &mut designcraft_doc::ParaAttrs| {
         resolve_opt(&mut p.bullet_font, &mut p.bullet_font_style);
     };
+
+    // Snapshot pre-rewrite style inheritance chains so inherited font pairs are resolved before
+    // parent styles are rewritten.
+    let orig_para_map: std::collections::HashMap<String, (Option<String>, Option<String>, Option<String>)> = doc
+        .styles
+        .paragraph
+        .iter()
+        .map(|s| (s.name.clone(), (s.based_on.clone(), s.chars.font_family.clone(), s.chars.font_style.clone())))
+        .collect();
+    let orig_char_map: std::collections::HashMap<String, (Option<String>, Option<String>, Option<String>)> = doc
+        .styles
+        .character
+        .iter()
+        .map(|s| (s.name.clone(), (s.based_on.clone(), s.chars.font_family.clone(), s.chars.font_style.clone())))
+        .collect();
+    let chain_pair = |map: &std::collections::HashMap<String, (Option<String>, Option<String>, Option<String>)>,
+                      start: &str|
+     -> (Option<String>, Option<String>) {
+        let mut cur = Some(start);
+        let mut fam = None;
+        let mut style = None;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(name) = cur {
+            if !seen.insert(name) {
+                break;
+            }
+            let Some((based_on, f, st)) = map.get(name) else { break };
+            if fam.is_none() {
+                fam.clone_from(f);
+            }
+            if style.is_none() {
+                style.clone_from(st);
+            }
+            if fam.is_some() && style.is_some() {
+                break;
+            }
+            cur = based_on.as_deref();
+        }
+        (fam, style)
+    };
+
     let styles = std::sync::Arc::make_mut(&mut doc.styles);
     for s in &mut styles.paragraph {
-        resolve_char_attrs(&mut s.chars);
+        let parent = s.based_on.as_deref().map(|b| chain_pair(&orig_para_map, b)).unwrap_or_default();
+        rewrite_inherited(&mut s.chars.font_family, &mut s.chars.font_style, (parent.0.as_deref(), parent.1.as_deref()));
+        resolve_non_inherited_char_attrs(&mut s.chars);
         resolve_para_attrs(&mut s.para);
     }
     for s in &mut styles.character {
-        resolve_char_attrs(&mut s.chars);
+        let parent = s.based_on.as_deref().map(|b| chain_pair(&orig_char_map, b)).unwrap_or_default();
+        rewrite_inherited(&mut s.chars.font_family, &mut s.chars.font_style, (parent.0.as_deref(), parent.1.as_deref()));
+        resolve_non_inherited_char_attrs(&mut s.chars);
     }
     for cf in &mut styles.composite_fonts {
         for e in &mut cf.entries {
@@ -320,12 +385,27 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         }
     }
     let mut rewrite_story = |st: &mut designcraft_doc::Story| {
+        let para_ranges = st.para_ranges();
+        let mut pos = 0usize;
+        let mut pi = 0usize;
         for r in &mut st.chars {
-            resolve_char_attrs(&mut r.format.over);
+            while pi + 1 < para_ranges.len() && pos >= para_ranges[pi].end {
+                pi += 1;
+            }
+            let para_pair = st.paras.get(pi).map(|p| chain_pair(&orig_para_map, &p.style)).unwrap_or_default();
+            let char_pair = if r.format.style.is_empty() || r.format.style == designcraft_doc::NO_CHAR_STYLE {
+                (None, None)
+            } else {
+                chain_pair(&orig_char_map, &r.format.style)
+            };
+            let inherited = (char_pair.0.or(para_pair.0), char_pair.1.or(para_pair.1));
+            rewrite_inherited(&mut r.format.over.font_family, &mut r.format.over.font_style, (inherited.0.as_deref(), inherited.1.as_deref()));
+            resolve_non_inherited_char_attrs(&mut r.format.over);
+            pos += r.len;
         }
         for p in &mut st.paras {
             resolve_para_attrs(&mut p.para);
-            resolve_char_attrs(&mut p.chars);
+            resolve_non_inherited_char_attrs(&mut p.chars);
         }
     };
     for st in doc.stories.values_mut() {
@@ -2153,7 +2233,8 @@ mod nested_layer_tests {
 <idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
   <Story Self="s1">
     <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Book">
-      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Hi</Content></CharacterStyleRange>
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Hi </Content></CharacterStyleRange>
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" FontStyle="Bold"><Content>there</Content></CharacterStyleRange>
     </ParagraphStyleRange>
   </Story>
 </idPkg:Story>"#;
@@ -2188,5 +2269,10 @@ mod nested_layer_tests {
         assert_eq!((bold.chars.font_family.as_deref(), bold.chars.font_style.as_deref()), (Some("DC MixedFam"), Some("Bold")));
         let italic = doc.styles.paragraph.iter().find(|s| s.name == "Italic").unwrap();
         assert_eq!((italic.chars.font_family.as_deref(), italic.chars.font_style.as_deref()), (Some("DC MixedFam"), Some("Italic")));
+        // Child run inheriting DC MixedFam from Book and overriding only FontStyle="Bold" must
+        // keep DC MixedFam (not inherit the rewritten "DC MixedFam Book").
+        let st = doc.stories.values().next().unwrap();
+        assert_eq!(st.chars[1].format.over.font_family.as_deref(), Some("DC MixedFam"));
+        assert_eq!(st.chars[1].format.over.font_style.as_deref(), Some("Bold"));
     }
 }
