@@ -17594,10 +17594,48 @@ fn single_line_composer_resets_close_up_elasticity_at_tabs_and_right_indent_tabs
     // A right-indent tab leaves the line unjustified, so it must not close up past 80% either.
     para.tabs = None;
     let rit_text = format!("{pre}{RIGHT_INDENT_TAB}xxxx yyyy zzzz");
-    let (d, sid, _) = doc_with(&rit_text, Rect::new(0.0, 0.0, measure, 500.0), para);
+    let (d, sid, _) = doc_with(&rit_text, Rect::new(0.0, 0.0, measure, 500.0), para.clone());
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let line0 = rit_text[all_lines(&cs)[0].range.clone()].trim_end();
     assert_ne!(line0, format!("{pre}{RIGHT_INDENT_TAB}{post}"), "right-indent tab line must not close up past 80%");
+
+    // An ordinary tab after a right-indent tab re-enables close-up eligibility for the post-tab segment.
+    let rit_then_tab = format!("aa{RIGHT_INDENT_TAB}bb\txxxx yyyy zzzz");
+    let post2 = "xxxx yyyy zzzz";
+    let (w_post2, _) = natural_width_and_space(post2);
+    let measure2 = 120.0 + w_post2 - 1.5 * 0.5 * space;
+    para.tabs = Some(vec![TabStop { position: 120.0, align: TabAlign::Left, leader: String::new(), align_on: String::new() }]);
+    let (d, sid, _) = doc_with(&rit_then_tab, Rect::new(0.0, 0.0, measure2, 500.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line0 = rit_then_tab[all_lines(&cs)[0].range.clone()].trim_end();
+    assert_eq!(line0, format!("aa{RIGHT_INDENT_TAB}bb\t{post2}"), "ordinary tab after right-indent tab must re-enable close-up");
+}
+
+#[test]
+fn single_line_composer_compares_terminal_eof_and_forced_break_against_last_ok() {
+    let head = "aaaa bbbb cccc dddd eeee";
+    let full = "aaaa bbbb cccc dddd eeee ffff";
+    let (w_head, _) = natural_width_and_space(head);
+    let (w_full, space) = natural_width_and_space(full);
+    let min_w_full = w_full - 5.0 * 0.2 * space;
+    // Breaking before "ffff" fits comfortably within word_space_max (r < 1), while keeping
+    // "ffff" would require closing up past 80% (|r| > 1.2). Both EOF and U+2028 must break
+    // before "ffff" rather than squeezing it onto the terminal line.
+    let measure = (w_head + 4.0 * 0.25 * space).min(min_w_full - 0.5 * space);
+    assert!(measure > w_head && measure < min_w_full);
+    let para = ParaAttrs {
+        align: Some(Align::LeftJustified),
+        hyphenate: Some(false),
+        composer: Some(Composer::SingleLine),
+        world_ready: Some(false),
+        ..Default::default()
+    };
+    for text in [full.to_string(), format!("{full}\u{2028}gggg")] {
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 500.0), para.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert_eq!(text[lines[0].range.clone()].trim_end(), head, "terminal line must break at better last_ok for {text:?}");
+    }
 }
 
 #[test]

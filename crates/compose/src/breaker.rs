@@ -1433,6 +1433,7 @@ impl GreedyElastic {
     }
 
     fn reset_at_tab(&mut self, is_right_indent_tab: bool, shrink: &mut f64) {
+        self.disabled_after_rit = is_right_indent_tab;
         if self.active() {
             *shrink = 0.0;
         }
@@ -1444,9 +1445,6 @@ impl GreedyElastic {
         self.ws_shrink = 0.0;
         self.under = (0.0, 0.0);
         self.last_ok_ratio = INF;
-        if is_right_indent_tab {
-            self.disabled_after_rit = true;
-        }
     }
 
     fn add_space(&mut self, g: &Glyph) {
@@ -1503,6 +1501,40 @@ impl GreedyElastic {
             last_ok.get_or_insert(cand);
             false
         }
+    }
+
+    fn terminal_break(
+        &mut self,
+        prev: Option<&Glyph>,
+        pos: usize,
+        w: f64,
+        (x, shrink): (f64, f64),
+        last_visible: Option<&Glyph>,
+        last_ok: &mut Option<(usize, bool)>,
+    ) -> Option<(usize, bool, bool)> {
+        if !self.active() || last_ok.is_none() {
+            return None;
+        }
+        let p = prev?;
+        let hang_before = right_hang(p, track_hang(last_visible, &self.sp, true), &self.sp);
+        let end_el_before = crate::mojikumi::end_elastic(p, self.sp.justify, !self.sp.push_out_only());
+        let eps_before = glyph_fit_eps(prev);
+        if !self.consider_break(
+            GreedyCandidate {
+                w,
+                x_line: x - hang_before,
+                shrink_avail: shrink + end_el_before[1],
+                eps: eps_before,
+                edge: end_el_before,
+                pos,
+                hyphen: false,
+            },
+            last_ok,
+        ) && let Some((p, h)) = *last_ok
+        {
+            return Some((p, h, false));
+        }
+        None
     }
 
     fn consider_hyphen(&mut self, w: f64, x_hy: f64, shrink: f64, pos: usize, last_ok: &mut Option<(usize, bool)>) {
@@ -1570,6 +1602,7 @@ pub fn greedy(
         let mut last_word_break: Option<(usize, f64)> = None;
         let mut i = start;
         let mut brk: Option<(usize, bool, bool)> = None;
+        let mut last_visible: Option<&Glyph> = None;
         // The last glyph before `i` that is not a soft hyphen, kept as `i` advances.
         let mut plain = glyphs[..start].iter().rposition(|p| p.ch != SOFT_HYPHEN);
         while i < n {
@@ -1579,14 +1612,14 @@ pub fn greedy(
                 plain = Some(i);
             }
             if is_forced(g.ch) {
-                brk = Some((i + 1, false, true));
+                let prev = i.checked_sub(1).filter(|&j| j >= start).and_then(|j| glyphs.get(j));
+                brk = Some(el.terminal_break(prev, i, w, (x, shrink), last_visible, &mut last_ok).unwrap_or((i + 1, false, true)));
                 break;
             }
             if is_break_space(g) {
                 let prev = i.checked_sub(1).filter(|&j| j >= start).and_then(|j| glyphs.get(j));
                 // The tracking after the glyph before the space hangs, as at a hyphen below.
-                let hang_before =
-                    prev.map_or(0.0, |p| right_hang(p, track_hang(glyphs[start..i].iter().rev().find(|v| is_visible(v)), sp, false), sp));
+                let hang_before = prev.map_or(0.0, |p| right_hang(p, track_hang(last_visible, sp, false), sp));
                 let end_el_before = prev.map_or([0.0; 2], |p| crate::mojikumi::end_elastic(p, sp.justify, !sp.push_out_only()));
                 let eps_before = glyph_fit_eps(glyphs[start..i].last());
                 if !el.consider_break(
@@ -1617,7 +1650,10 @@ pub fn greedy(
                 i += 1;
                 continue;
             }
-            let hang_r = right_hang(g, track_hang(glyphs[start..=i].iter().rev().find(|v| is_visible(v)), sp, i + 1 == n), sp);
+            if is_visible(g) {
+                last_visible = Some(g);
+            }
+            let hang_r = right_hang(g, track_hang(last_visible, sp, i + 1 == n), sp);
             let adv = if g.ch == '\t' { tab(line, x, i) } else { g.adv };
             let end_el = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
             let end_shrink = end_el[1];
@@ -1688,7 +1724,10 @@ pub fn greedy(
             }
             i += 1;
         }
-        let (end, hyphen, forced) = brk.unwrap_or((n, false, true));
+        let (end, hyphen, forced) = brk.unwrap_or_else(|| {
+            let prev = n.checked_sub(1).filter(|&j| j >= start).and_then(|j| glyphs.get(j));
+            el.terminal_break(prev, n, w, (x, shrink), last_visible, &mut last_ok).unwrap_or((n, false, true))
+        });
         hyphens = if hyphen { hyphens + 1 } else { 0 };
         let mut vis_end = end;
         while vis_end > start && glyphs[vis_end - 1].is_space() {
