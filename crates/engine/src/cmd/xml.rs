@@ -2,6 +2,7 @@
 //! tree, XML export and import (content flows into the frames with matching tags).
 
 use designcraft_doc::{Content, Document, Item, ItemId, ParaFormat, Story, StoryId, XmlTag};
+use designcraft_geom::Affine;
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, ids_param, ok, str_param};
@@ -29,14 +30,16 @@ fn tagged(d: &Document) -> Vec<ItemId> {
     let mut keyed: Vec<((usize, i64, i64), ItemId)> = Vec::new();
     for (si, sp) in d.spreads.iter().enumerate() {
         let first = d.first_page_of_spread(si);
-        for top in &sp.items {
-            top.walk(&mut |it: &Item| {
-                if !it.xml_tag.is_empty() {
-                    let b = it.bounds();
-                    let page = first + sp.page_at_x(b.center().x).unwrap_or(0);
-                    keyed.push(((page, (b.y0 * 10.0) as i64, (b.x0 * 10.0) as i64), it.id));
-                }
-            });
+        // Pre-order, each item with the transform of the groups around it.
+        let mut stack: Vec<(&Item, Affine)> = sp.items.iter().rev().map(|it| (it.as_ref(), Affine::IDENTITY)).collect();
+        while let Some((it, outer)) = stack.pop() {
+            if !it.xml_tag.is_empty() {
+                let b = it.bounds_under(outer).unwrap_or_default();
+                let page = first + sp.page_at_x(b.center().x).unwrap_or(0);
+                keyed.push(((page, (b.y0 * 10.0) as i64, (b.x0 * 10.0) as i64), it.id));
+            }
+            let xf = outer * it.xf;
+            stack.extend(it.children().iter().rev().map(|c| (c.as_ref(), xf)));
         }
     }
     keyed.sort_by_key(|(k, _)| *k);
