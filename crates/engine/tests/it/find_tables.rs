@@ -264,7 +264,7 @@ fn rows() -> Vec<Row> {
         // Adjacent matches at an anchor, where one edit sees what the other leaves.
         row(r"\r|Cap", "", "caption", "A\n▦\nB§link", (2, 0, 2)),
         row(r"\r|Cap", "", "between", "A\n▦\n▦\nB§link", (2, 0, 3)),
-        cap(r"\r|Cap", "X", "AX\n▦\nXXXB§link", (4, 0, 0), "XXXB§link"),
+        row(r"\r|Cap", "X", "caption", "AX\n▦\nXXXB§link", (4, 0, 0)),
         row(r"\r|Cap", "X", "between", "AX\n▦\nXXX\n▦\nXB§link", (5, 0, 0)),
         // One by one, "C" goes after its return was kept: the counts differ, the text doesn't.
         Row { steps: false, ..cap(r"\r|C", "", "A\n▦\napB§link", (3, 0, 1), "apB§link") },
@@ -733,6 +733,188 @@ fn caption_text_a_change_keeps_stays_the_caption() {
             }
             if (!stepped || got.0 == 0) && s.doc().unwrap().doc.story(f.sid) != before.story(f.sid) {
                 failed.push(format!("{side} {find} → {change} {copy} stepped {stepped}: the story isn't as it was"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} failed of {ran}:\n{}", failed.len(), failed.join("\n"));
+}
+
+/// Build a story from its paragraphs, written "A | ▦ | Cap* | Blink" (`▦` a table, `*` a paragraph
+/// of its caption), with a paragraph style of its own on each ("P0", "P1"…) and a link on "link".
+fn styled(s: &mut Session, paras: &str) -> StoryId {
+    let paras: Vec<&str> = paras.split('|').map(|p| p.strip_prefix(' ').unwrap_or(p)).map(|p| p.strip_suffix(' ').unwrap_or(p)).collect();
+    let body: Vec<&str> = paras.iter().copied().filter(|p| *p != "▦" && !p.ends_with('*')).collect();
+    let sid = frame(s, 36, &body.join("\n"));
+    let mut t = 0;
+    for i in (0..paras.len()).filter(|&i| paras[i] == "▦").rev() {
+        let above = paras[..i].iter().filter(|p| **p != "▦" && !p.ends_with('*')).map(|p| p.len() + 1).sum::<usize>();
+        t = table(s, sid, above.saturating_sub(1));
+    }
+    let caption: Vec<&str> = paras.iter().filter_map(|p| p.strip_suffix('*')).collect();
+    if !caption.is_empty() {
+        let first = paras.iter().position(|p| p.ends_with('*')).unwrap();
+        let position = if paras[first - 1] == "▦" { "after" } else { "before" };
+        run(s, "table.options", &json!({"story": sid.0, "table": t, "caption": {"paragraphs": caption.len(), "position": position}}));
+        for (i, text) in caption.iter().enumerate() {
+            let at = story(s, sid).para_ranges()[first + i].start;
+            select(s, sid, at, at);
+            run(s, "text.insert", &json!({"text": text}));
+        }
+    }
+    for (i, r) in story(s, sid).para_ranges().into_iter().enumerate() {
+        run(s, "style.paragraph.create", &json!({"name": format!("P{i}")}));
+        select(s, sid, r.start, r.start);
+        run(s, "style.paragraph.apply", &json!({"name": format!("P{i}")}));
+    }
+    let link = story(s, sid).text.find("link").unwrap();
+    select(s, sid, link, link + 4);
+    run(s, "hyperlink.create", &json!({"url": "https://a.example"}));
+    select(s, sid, 0, 0);
+    assert_eq!(written(s, sid, ""), paras.iter().enumerate().map(|(i, p)| numbered(p, i)).collect::<Vec<_>>(), "the fixture");
+    sid
+}
+
+fn numbered(para: &str, style: usize) -> String {
+    para.strip_suffix('*').map_or_else(|| format!("{para}.{style}"), |p| format!("{p}.{style}*"))
+}
+
+/// Each paragraph as its text, its style's number and `*` in a caption: "Cap.2*". Where `want`
+/// has a `?` for the style (a paragraph of new text only), so has this.
+fn written(s: &Session, sid: StoryId, want: &str) -> Vec<String> {
+    let st = story(s, sid);
+    let free: Vec<bool> = want.split(" | ").map(|p| p.trim_end_matches('*').ends_with(".?")).collect();
+    let para = |(i, (p, r)): (usize, (&designcraft_doc::ParaFormat, std::ops::Range<usize>))| {
+        let style = if free.get(i) == Some(&true) { "?" } else { p.style.strip_prefix('P').unwrap_or(&p.style) };
+        format!("{}.{style}{}", shown(&st.text[r]), if p.caption_of.is_some() { "*" } else { "" })
+    };
+    st.paras.iter().zip(st.para_ranges()).enumerate().map(para).collect()
+}
+
+/// A return that the match and the replacement both have stays, so the paragraphs around it keep
+/// their styles and stay in, or out of, a table's caption. A caption that goes with its return
+/// doesn't make the paragraph after it a caption. Matches that touch at a table give what they
+/// give one at a time.
+#[test]
+fn a_change_keeps_the_style_and_caption_of_the_paragraphs_around_it() {
+    let after = "A | ▦ | Cap* | Blink";
+    let before = "A | Cap* | ▦ | Blink";
+    let after2 = "A | ▦ | Cap* | Note* | Blink";
+    let before2 = "A | Cap* | Note* | ▦ | Blink";
+    let (two, three) = ("A | ▦ | ▦ | Blink", "A | ▦ | ▦ | ▦ | Blink");
+    // Copies: "0" a table alone, "3" a table with its returns, "pq" two paragraphs.
+    #[rustfmt::skip]
+    let rows: &[(&str, &str, &str, &str, &str, u64)] = &[
+        // Away from tables.
+        ("Head  | Body | Blink", r" *\r", "\\r", "", "Head.0 | Body.1 | Blink.2", 2),
+        ("Head |  | Body | Blink", r"\r\r+", "\\r", "", "Head.0 | Body.2 | Blink.3", 1),
+        ("Head | Body | Blink", r"Head\r", "Title\\r", "", "Title.0 | Body.1 | Blink.2", 1),
+        ("Head | Body | Blink", r"d\rB", "D\\rb", "", "HeaD.0 | body.1 | Blink.2", 1),
+        ("Head | Body | Blink", r"(d)\r", "$1\\r\\r", "", "Head.0 | .? | Body.1 | Blink.2", 1),
+        ("Head | Body | Blink", r"d\r", "", "", "HeaBody.0 | Blink.2", 1),
+        // A caption's outer return, put back.
+        (after, r"\r", "\\r", "", "A.0 | ▦.1 | Cap.2* | Blink.3", 3),
+        ("A | ▦ | Cap * | Blink", r" +\r", "\\r", "", "A.0 | ▦.1 | Cap.2* | Blink.3", 1),
+        ("A | ▦ | Cap * | Blink", r" *\r", "\\r", "", "A.0 | ▦.1 | Cap.2* | Blink.3", 3),
+        (after, r"\r+", "\\r", "", "A.0 | ▦.1 | Cap.2* | Blink.3", 3),
+        (after, r"Cap\r", "Caption\\r", "", "A.0 | ▦.1 | Caption.2* | Blink.3", 1),
+        (after, r"Cap\r", "$0", "", "A.0 | ▦.1 | Cap.2* | Blink.3", 1),
+        (after2, r"Note\r", "X\\r", "", "A.0 | ▦.1 | Cap.2* | X.3* | Blink.4", 1),
+        (before, r"\r", "\\r", "", "A.0 | Cap.1* | ▦.2 | Blink.3", 3),
+        ("A  | Cap* | ▦ | Blink", r"A *\r", "A\\r", "", "A.0 | Cap.1* | ▦.2 | Blink.3", 1),
+        (before, r"\rCap", "\\rCaption", "", "A.0 | Caption.1* | ▦.2 | Blink.3", 1),
+        (before2, r"A\rCap\r", "B\\rX\\r", "", "B.0 | X.1* | Note.2* | ▦.3 | Blink.4", 1),
+        // The caption goes with that return.
+        (after, r"Cap\r", "", "", "A.0 | ▦.1 | Blink.2", 1),
+        (after, r"Cap\r", "X", "", "A.0 | ▦.1 | XBlink.2", 1),
+        (after, r"Cap\rB", "", "", "A.0 | ▦.1 | link.2", 1),
+        (after, r"Cap\rB", "X", "", "A.0 | ▦.1 | Xlink.2", 1),
+        (after, r"\rCap", "", "", "A.0 | ▦.1 | Blink.3", 1),
+        (after, r"\rCap\r", "", "", "A.0 | ▦.1 | Blink.3", 1),
+        (after, r"\rCap\r", "X", "", "A.0 | ▦.1 | XBlink.3", 1),
+        (after, r"Cap\r", "~c", "pq", "A.0 | ▦.1 | p.2 | qBlink.?", 1),
+        (after2, r"Note\r", "", "", "A.0 | ▦.1 | Cap.2* | Blink.3", 1),
+        (after2, r"Note\rB", "X", "", "A.0 | ▦.1 | Cap.2* | Xlink.3", 1),
+        (after2, r"Cap\rNote\r", "", "", "A.0 | ▦.1 | Blink.2", 1),
+        (after2, r"Cap\rNote\r", "X", "", "A.0 | ▦.1 | XBlink.2", 1),
+        (after2, r"\rCap\rNote\r", "\\r", "", "A.0 | ▦.1 | Blink.4", 1),
+        (before, r"\rCap", "", "", "A.0 | ▦.2 | Blink.3", 1),
+        (before, r"\rCap", "X", "", "AX.0 | ▦.2 | Blink.3", 1),
+        (before, r"Cap\r", "", "", "A.0 | ▦.1 | Blink.3", 1),
+        (before, r"A\rCap", "X", "", "X.0 | ▦.2 | Blink.3", 1),
+        (before2, r"\rCap\rNote", "", "", "A.0 | ▦.3 | Blink.4", 1),
+        (before2, r"\rCap\rNote", "X", "", "AX.0 | ▦.3 | Blink.4", 1),
+        (before2, r"Cap\rNote\r", "", "", "A.0 | ▦.1 | Blink.4", 1),
+        (before2, r"A\rCap\r", "", "", "Note.0* | ▦.3 | Blink.4", 1),
+        // Part of the caption stays and is joined to what follows: one paragraph, one flag.
+        (after, r"p\r", "", "", "A.0 | ▦.1 | CaBlink.2*", 1),
+        (before, r"A\r", "", "", "Cap.0* | ▦.2 | Blink.3", 1),
+        // Body text and the caption joined: body text when both are replaced, as the first of them
+        // was. One at a time "Cap" is what stays, so it is caption, and its own return stays too.
+        (before, r"^(.*)\r", "$1", "", "ACap.0 | ▦.2 | Blink.3 // ACap.0* | ▦.2 | Blink.3", 3),
+        (before2, r"(A)\r(Cap)\r(Note)", "$1$2$3", "", "ACapNote.0 | ▦.3 | Blink.4", 1),
+        // The text after a table's own return.
+        ("A | ▦ |  | Blink", r"\r\r+", "\\r", "", "A.0 | ▦.1 | Blink.3", 1),
+        (after, r"(?<=\x{E009})\r", "X\\rY", "", "A.0 | ▦.1 | X.2* | YCap.2* | Blink.3", 1),
+        (before, r"\r(?=\x{E009})", "X\\rY", "", "A.0 | CapX.1* | Y.1* | ▦.2 | Blink.3", 1),
+        // Touching matches. One at a time, the second table is joined to the empty paragraph the first
+        // Change left above it, and takes its style. A copy that ends in a return brings the format
+        // of the paragraph after it, as a paste does. Made as one, no caption text is left when "Blink" is joined; one at a
+        // time, "Blink" is joined to a caption.
+        (after, r"\r|Cap", "X", "", "AX.0 | ▦.1 | XXXBlink.3 // AX.0 | ▦.1 | XXXBlink.2*", 4),
+        (two, r"\r(\x{E009})", "$1\\r", "", "A.0 | ▦.1 | ▦.2 | .? | Blink.3 // A.0 | ▦.1 | ▦.1 | .? | Blink.3", 2),
+        (three, r"\r(\x{E009})", "$1\\r", "", "A.0 | ▦.1 | ▦.2 | ▦.3 | .? | Blink.4 // A.0 | ▦.1 | ▦.1 | ▦.2 | .? | Blink.4", 3),
+        (two, r"\r(\x{E009})", "$1\\rX", "", "A.0 | ▦.1 | X.? | ▦.2 | X.? | Blink.3", 2),
+        (three, r"\r(\x{E009})", "$1\\r\\r", "", "A.0 | ▦.1 | .? | ▦.2 | .? | ▦.3 | .? | .? | Blink.4 // A.0 | ▦.1 | .? | ▦.1 | .? | ▦.2 | .? | .? | Blink.4", 3),
+        (two, r"\r\x{E009}", "~c\\r", "0", "A.0 | ▦.? | ▦.? | .? | Blink.3", 2),
+        (three, r"\r\x{E009}", "~c\\r", "0", "A.0 | ▦.? | ▦.? | ▦.? | .? | Blink.4", 3),
+        (two, r"\r(\x{E009})", "$1~c", "3", "A.0 | ▦.1 | ▦.? | ▦.? | ▦.? | .? | Blink.3", 2),
+        (three, r"\r(\x{E009})", "$1~c", "3", "A.0 | ▦.1 | ▦.? | ▦.? | ▦.? | ▦.? | ▦.? | .? | Blink.4", 3),
+    ];
+    let (mut ran, mut failed) = (0, Vec::new());
+    for &(paras, find, change, copy, want, count) in rows {
+        // "Change All // one at a time" where they differ; the count is Change All's.
+        let wants = want.split_once(" // ").unwrap_or((want, want));
+        for (stepped, want) in [(false, wants.0), (true, wants.1)] {
+            ran += 1;
+            let mut s = Session::new();
+            run(&mut s, "file.new", &json!({}));
+            let sid = styled(&mut s, paras);
+            match copy {
+                "0" => copy_a_table(&mut s, 0),
+                "3" => copy_a_table(&mut s, 3),
+                "pq" => {
+                    let from = frame(&mut s, 380, "p\nq");
+                    select(&mut s, from, 0, 3);
+                    run(&mut s, "edit.copy", &json!({}));
+                }
+                _ => {}
+            }
+            select(&mut s, sid, 0, 0);
+            let before = s.doc().unwrap().doc.clone();
+            let mut p = json!({"find": find, "grep": true, "change": change, "story": sid.0});
+            let mut got = (0, 0, 0);
+            if stepped {
+                for _ in 0..12 {
+                    if run(&mut s, "find.next", &p).is_null() {
+                        break;
+                    }
+                    p["found"] = json!(true);
+                    got = add(got, counts(&run(&mut s, "find.change", &p)));
+                    p["found"] = json!(false);
+                }
+            } else {
+                got = counts(&run(&mut s, "find.change", &p));
+            }
+            let (paras_now, on) = (written(&s, sid, want).join(" | "), links(&s, sid).0.concat());
+            let sound = sound(&mut s, sid);
+            if paras_now != want || (got.0 != count && (!stepped || wants.0 == wants.1)) || on != "link" || sound.is_err() {
+                failed.push(format!("{paras}: {find} → {change} {copy} stepped {stepped}: {paras_now}, not {want}; {got:?} link {on:?} {sound:?}"));
+            }
+            if !stepped {
+                run(&mut s, "edit.undo", &json!({}));
+                if s.doc().unwrap().doc.story(sid) != before.story(sid) {
+                    failed.push(format!("{paras}: {find} → {change} {copy}: undo leaves something"));
+                }
             }
         }
     }

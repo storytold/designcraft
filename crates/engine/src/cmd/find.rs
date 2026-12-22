@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use designcraft_compose::grep::{ClipText, Expanded, Grep, GrepError, GrepOptions, Kept, Replacement};
+use designcraft_compose::grep::{ClipText, Expanded, Grep, GrepError, GrepOptions, Replacement};
 use designcraft_doc::story::floor_char_boundary;
 use designcraft_doc::{CellAddr, Document, Selection, Story, StoryId, Styles, TextSel};
 use serde_json::{Value, json};
@@ -465,7 +465,7 @@ fn normalized_break_len(text: &str, next: Option<char>) -> usize {
 /// Refuse a sorted, non-overlapping batch of replacements for `story_text` whose post-normalization
 /// byte count would exceed `max_bytes`, before mutating the story. Returns the total byte count.
 /// It counts the returns that end a paragraph after each break, and the most returns
-/// [`isolate_table_anchors`] can add: one on each side of every table anchor in the new text or
+/// [`edits::make`] can add: one on each side of every table anchor in the new text or
 /// right beside the replaced range.
 fn check_normalized_budget(story_text: &str, edits: &[(Range<usize>, String)], max_bytes: usize) -> Result<usize> {
     use designcraft_doc::TABLE_ANCHOR;
@@ -842,7 +842,7 @@ impl ChangeClip {
     }
 
     /// The most bytes one formatted copy puts in: its text, and when it holds tables the return
-    /// [`isolate_table_anchors`] can add on each side of it.
+    /// [`edits::make`] can add on each side of it.
     fn formatted_cost(&self) -> usize {
         self.slice.as_ref().map_or(0, |(sl, _)| sl.text.len() + if sl.tables.is_empty() { 0 } else { 2 })
     }
@@ -923,89 +923,6 @@ fn change_clipboard(s: &Session, p: &Value, rep: &Replacement) -> Result<ChangeC
     Ok(out)
 }
 
-/// `new` with each column, frame or page break ending its paragraph (story.rs contract), and the
-/// clipboard offsets `clip_at` and kept markers `kept` moved with the text after them. A
-/// formatted clipboard copy goes in at each offset, so a break just before one is not directly
-/// before the `\n` after it.
-fn end_paragraphs(new: &str, next: Option<char>, clip_at: &mut [usize], kept: &mut [Kept]) -> String {
-    let mut out = String::with_capacity(new.len() + 1);
-    let mut added = Vec::new();
-    let mut chars = new.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        out.push(c);
-        let after = i + c.len_utf8();
-        if designcraft_doc::is_break_char(c) && (clip_at.contains(&after) || chars.peek().map(|&(_, n)| n).or(next) != Some('\n')) {
-            out.push('\n');
-            added.push(after);
-        }
-    }
-    for o in clip_at.iter_mut().chain(kept.iter_mut().map(|k| &mut k.at)) {
-        *o += added.iter().filter(|&&a| a <= *o).count();
-    }
-    out
-}
-
-/// `new`, replacing a range between the story characters `prev` and `next`, with a paragraph
-/// return between each table anchor and anything the replacement puts next to it: its own text,
-/// a formatted clipboard copy (`clip`, going in at each of `clip_at`) or story text it brings up
-/// against the anchor. That covers the anchors it keeps (`kept`), the ones just outside the range
-/// and the ones at the ends of a copy. A table anchor is alone in its paragraph, and typing next
-/// to one starts a paragraph the same way. The offsets in `clip_at` and `kept` move with the text
-/// after them; a return between a copy and the text before it goes before the copy.
-fn isolate_table_anchors(new: &str, prev: Option<char>, next: Option<char>, clip: Option<&str>, clip_at: &mut [usize], kept: &mut [Kept]) -> String {
-    use designcraft_doc::TABLE_ANCHOR;
-    let apart =
-        |a: Option<char>, b: Option<char>| a.zip(b).is_some_and(|(a, b)| (a == TABLE_ANCHOR && b != '\n') || (b == TABLE_ANCHOR && a != '\n'));
-    let (clip_first, clip_last) = clip.map_or((None, None), |c| (c.chars().next(), c.chars().next_back()));
-    let mut clips = clip_at.iter_mut().peekable();
-    let mut kept = kept.iter_mut().peekable();
-    let mut out = String::with_capacity(new.len() + 2);
-    let mut last = prev;
-    // Each character of `new` with its offset, then its end, where a copy may go too.
-    for (i, c) in new.char_indices().map(|(i, c)| (i, Some(c))).chain([(new.len(), None)]) {
-        while let Some(at) = clips.next_if(|at| **at == i) {
-            if apart(last, clip_first) {
-                out.push('\n');
-            }
-            *at = out.len();
-            last = clip_last.or(last);
-        }
-        let Some(c) = c else { break };
-        if apart(last, Some(c)) {
-            out.push('\n');
-        }
-        if let Some(k) = kept.next_if(|k| k.at == i) {
-            k.at = out.len();
-        }
-        out.push(c);
-        last = Some(c);
-    }
-    if apart(last, next) {
-        out.push('\n');
-    }
-    out
-}
-
-/// For each of the sorted, non-overlapping `edits` of `text`, the character just before its
-/// range once all of them are made. Edits are made back to front, so the story still holds the
-/// old character there; an edit that ends where this one starts decides it instead: its last
-/// character, the end of a formatted clipboard copy (`clip`) at its end, or, when it puts in
-/// nothing, the character before it.
-fn chars_before(text: &str, edits: &[(Range<usize>, String)], clips: &[Vec<usize>], clip: Option<&str>) -> Vec<Option<char>> {
-    let mut out = Vec::with_capacity(edits.len());
-    let mut last: Option<(usize, Option<char>)> = None;
-    for (k, (range, new)) in edits.iter().enumerate() {
-        let before = match last {
-            Some((end, c)) if end == range.start => c,
-            _ => text.get(..range.start).and_then(|t| t.chars().next_back()),
-        };
-        out.push(before);
-        let clip_end = clip.and_then(|c| c.chars().next_back()).filter(|_| clips.get(k).is_some_and(|at| at.contains(&new.len())));
-        last = Some((range.end, clip_end.or_else(|| new.chars().next_back()).or(before)));
-    }
-    out
-}
-
 /// `e` with its kept markers' offsets moved from its target's text (which starts at byte `start`
 /// of the story) to the story's.
 fn in_story(mut e: Expanded, start: usize) -> Expanded {
@@ -1013,94 +930,6 @@ fn in_story(mut e: Expanded, start: usize) -> Expanded {
         k.from += start;
     }
     e
-}
-
-/// A formatted clipboard copy going into a story, and the ids of the tables its copies got there.
-struct ClipIn<'a> {
-    copy: &'a Story,
-    tables: std::collections::HashSet<u64>,
-}
-
-/// Replace `range` of `st` with `new` and a copy of `clip` at each of `clip_at` (increasing offsets
-/// in `new`), leaving each kept marker (`kept`: offsets in `new` and in `st`, both increasing,
-/// inside `range`) where it is. Only the text between kept markers is replaced, back to front, so a
-/// kept marker keeps its object, note, table or variable; a marker in `range` that isn't kept goes
-/// with what it carries, as [`Story::replace`] removes it. `trim`: see [`replace_gap`].
-fn replace_keeping(
-    st: &mut Story,
-    range: Range<usize>,
-    new: &str,
-    kept: &[Kept],
-    trim: bool,
-    clip_at: &[usize],
-    mut clip: Option<&mut ClipIn<'_>>,
-) -> Result<()> {
-    let moved = || bad("find.change", "a marker the change keeps is no longer where it was found");
-    let (mut old_end, mut new_end) = (range.end, new.len());
-    let mut clips = clip_at;
-    for k in kept.iter().rev() {
-        let n = st.text.get(k.from..).and_then(|t| t.chars().next()).map_or(0, char::len_utf8);
-        let (old_at, new_at) = (k.from..k.from + n, k.at..k.at + n);
-        let inside = n > 0 && range.start <= old_at.start && old_at.end <= old_end && new_at.end <= new_end;
-        if !inside || st.text.get(old_at.clone()) != new.get(new_at.clone()) {
-            return Err(moved());
-        }
-        let here;
-        (clips, here) = clips.split_at(clips.partition_point(|&at| at < new_at.end));
-        let here: Vec<usize> = here.iter().map(|at| at - new_at.end).collect();
-        replace_gap(st, old_at.end..old_end, new.get(new_at.end..new_end).ok_or_else(moved)?, true, &here, clip.as_deref_mut());
-        (old_end, new_end) = (old_at.start, new_at.start);
-    }
-    replace_gap(st, range.start..old_end, new.get(..new_end).ok_or_else(moved)?, trim, clips, clip);
-    Ok(())
-}
-
-/// Replace `old` of `st` with `new` and a copy of `clip` at each of `clip_at` (offsets in `new`).
-/// With `trim` only what differs is replaced: a return that stays next to a table anchor is not
-/// deleted and put back, which would join the paragraphs beside it for a moment, so that the
-/// story's table fix-up adds a return of its own or a caption is lost. For the same reason the
-/// copies go in before the old text goes when one of them brings that return.
-fn replace_gap(st: &mut Story, old: Range<usize>, new: &str, trim: bool, clip_at: &[usize], clip: Option<&mut ClipIn<'_>>) {
-    use designcraft_doc::TABLE_ANCHOR;
-    let start = old.start;
-    let (mut old, mut text, mut same_before) = (old, new, 0);
-    if trim && let Some(was) = st.text.get(old.clone()) {
-        let same = |pairs: &mut dyn Iterator<Item = (char, char)>| pairs.take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum::<usize>();
-        let pre = same(&mut was.chars().zip(new.chars()));
-        let (was, rest) = (was.get(pre..).unwrap_or_default(), new.get(pre..).unwrap_or_default());
-        let suf = same(&mut was.chars().rev().zip(rest.chars().rev()));
-        old = old.start + pre..old.end - suf;
-        same_before = pre;
-        text = rest.get(..rest.len() - suf).unwrap_or_default();
-    }
-    let clip = clip.filter(|_| !clip_at.is_empty());
-    let beside_table =
-        st.text.get(..old.start).is_some_and(|t| t.ends_with(TABLE_ANCHOR)) || st.text.get(old.end..).is_some_and(|t| t.starts_with(TABLE_ANCHOR));
-    let delete_last = clip.is_some() && trim && beside_table && !old.is_empty();
-    if delete_last {
-        let format = st.format_after(old.start).clone();
-        st.insert_with(old.start, text, format);
-    } else if !old.is_empty() || !text.is_empty() {
-        st.replace(old.clone(), text);
-    }
-    // What goes in before the old text still there: a copy inside the unchanged end goes after it.
-    let mut put_in = text.len();
-    if let Some(clip) = clip {
-        // Taken after the replace, which may free the id of a table it deletes.
-        let before = super::edit::anchored_table_ids(st);
-        for &at in clip_at.iter().rev() {
-            let after_old = at > same_before + text.len();
-            let len = st.len();
-            st.insert_story(start + at + if delete_last && after_old { old.len() } else { 0 }, clip.copy);
-            if !after_old {
-                put_in += st.len() - len;
-            }
-        }
-        clip.tables.extend(super::edit::anchored_table_ids(st).difference(&before).copied());
-    }
-    if delete_last {
-        st.delete(old.start + put_in..old.end + put_in);
-    }
 }
 
 /// A table's caption before a Change: the byte range of its text, and its table's anchor.
@@ -1145,35 +974,55 @@ impl Caption {
         }
     }
 
-    /// Once `edits` (sorted; each with its new length, `None` left as it was) are made in `st`,
-    /// make every paragraph from the table to the caption text that stays its caption, as text
-    /// typed there is: a clipboard copy's paragraphs bring formats of their own, which would cut
-    /// the text after them off. A copied table ends the caption (see [`Self::parted_by`]). Text
-    /// joined to the paragraph above a caption is that paragraph's.
-    fn keep(&self, st: &mut Story, edits: &[(Range<usize>, String)], new_lens: &[Option<usize>]) {
-        let edge = if self.below() { self.text.end } else { self.text.start };
-        let done = edits.partition_point(|(r, _)| r.end <= edge);
-        let moved = |n: usize, x: usize| {
-            let (cut, put) = edits.iter().zip(new_lens).take(n).fold((0, 0), |(c, p), ((r, _), len)| (c + r.len(), p + len.unwrap_or(r.len())));
-            (x + put).saturating_sub(cut)
+    /// Once `changes` are made in `st`, make every paragraph from the table to the caption text
+    /// that stays its caption, as text typed there is: a clipboard copy's paragraphs bring formats
+    /// of their own, which would cut the text after them off. A caption's text here is all of it
+    /// that no change replaced, its returns included; when none stays, nothing is marked. A copied
+    /// table ends the caption (see [`Self::parted_by`]). Text joined to the paragraph above a
+    /// caption is that paragraph's.
+    fn keep(&self, st: &mut Story, changes: &[edits::Change]) {
+        let len = changes.iter().fold(st.len(), |len, (r, put_in)| (len + r.len()).saturating_sub(*put_in));
+        // Where the text between `changes` is now: with what was put in right before `at`, or without.
+        let moved = |at: usize, with: bool| {
+            let before = changes.partition_point(|(r, _)| if with { r.end <= at } else { r.end < at });
+            let (cut, put) = changes.iter().take(before).fold((0, 0), |(c, p), (r, put_in)| (c + r.len(), p + put_in));
+            (at + put).saturating_sub(cut)
         };
-        let over = edits.get(done).map(|(r, _)| r.start).filter(|&start| start < edge);
+        // The end of the last text before `at` that stays, and the start of the first from `at` on.
+        let last_before = |at: usize| changes.iter().rev().fold(at, |at, (r, _)| if r.start < at && at <= r.end { r.start } else { at });
+        let first_from = |at: usize| changes.iter().fold(at, |at, (r, _)| if r.start <= at && at < r.end { r.end } else { at });
         let ranges = st.para_ranges();
+        let para = |at: usize| ranges.partition_point(|r| r.end < at);
         let Some(table) = st.paras.iter().position(|p| p.table == Some(self.table)) else { return };
         let caption = if self.below() {
-            // To the paragraph the caption's text ends in, or what is left of it before an edit over that end.
-            let end = moved(done, over.unwrap_or(edge));
-            table + 1..ranges.partition_point(|r| r.start <= end)
-        } else {
-            // From the paragraph the caption's text starts in, unless text above the caption was joined to it.
-            let touching =
-                if over.is_some() { Some(done) } else { done.checked_sub(1).filter(|&k| edits.get(k).is_some_and(|(r, _)| r.end == edge)) };
-            let (start, joined_from) = match touching.and_then(|k| Some((k, &edits.get(k)?.0))) {
-                Some((k, r)) => (moved(k + 1, r.end), moved(k, r.start)),
-                None => (moved(done, edge), 0),
+            // To the paragraph the last of it is in: its outer return's, which at the end of the story is the end itself.
+            let last = if self.text.end >= len {
+                ranges.len().saturating_sub(1)
+            } else {
+                let end = last_before(self.text.end + 1);
+                if end <= self.text.start {
+                    return;
+                }
+                para(moved(end, false).saturating_sub(1))
             };
-            let first = ranges.partition_point(|r| r.end < start);
-            first + usize::from(ranges.get(first).is_some_and(|r| r.start < joined_from))..table
+            table + 1..last + 1
+        } else {
+            let first = first_from(self.text.start);
+            if first >= self.anchor {
+                return;
+            }
+            // From the paragraph below the return above the caption, unless that return went: then
+            // from the first of the caption's text, without the paragraph it was joined to, and
+            // without one that has nothing of the caption but the return it ends in.
+            let above = last_before(self.text.start);
+            if above == self.text.start {
+                para(moved(self.text.start, true))..table
+            } else {
+                let at = moved(first, true);
+                let from = para(at);
+                let joined = above > 0 && ranges.get(from).is_some_and(|r| r.start < moved(above, false));
+                from + usize::from(joined || st.text.get(at..).is_some_and(|t| t.starts_with('\n')))..table
+            }
         };
         let Some(caption) = st.paras.get_mut(caption) else { return };
         let is_table = |p: &designcraft_doc::ParaFormat| p.table.is_some();
@@ -1552,93 +1401,82 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 found_edits.retain(|(range, e)| !captions.iter().any(|c| c.parted_by(range, e)));
                 done.returns_kept += matches - found_edits.len();
             }
-            let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(found_edits.len());
-            let (mut clips, mut keeps) = (Vec::with_capacity(found_edits.len()), Vec::with_capacity(found_edits.len()));
+            let clip_bytes = found_edits.iter().map(|(_, e)| e.clip_at.len()).sum::<usize>().saturating_mul(clip_cost);
+            let (mut edits, mut inside) = (Vec::with_capacity(found_edits.len()), Vec::with_capacity(found_edits.len()));
             for (range, e) in found_edits {
                 edits.push((range, e.text));
-                clips.push(e.clip_at);
-                keeps.push(e.kept);
+                inside.push((e.clip_at, e.kept));
             }
             // What the edits may remove, so the targets in it are passed over.
             let held = (!format_only && !edits.is_empty()).then(|| Removed::held(d, sid, cell));
-            let clip_text = copy.map(|sl| sl.text.as_str());
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
             // The copy as it goes in here; its tables are renumbered once the edits are made.
-            let mut clip_in = copy.map(|copy| ClipIn { copy, tables: Default::default() });
+            let mut clip_in = copy.map(|copy| edits::ClipIn { copy, tables: Default::default() });
             if !format_only {
-                let clip_bytes = clips.iter().map(Vec::len).sum::<usize>().saturating_mul(clip_cost);
                 let room = budget.checked_sub(clip_bytes).ok_or_else(|| over_budget("the replacements", budget))?;
                 built = built.saturating_add(check_normalized_budget(&st.text, &edits, room)?).saturating_add(clip_bytes);
             }
-            // The length each edit's new text ends up with, clipboard copies included; `None` for a
-            // match left as it was.
+            let mut edits: Vec<edits::Edit> =
+                edits.into_iter().zip(inside).map(|((range, text), (clip_at, kept))| edits::Edit { range, text, clip_at, kept }).collect();
+            // The length of what each edit left; `None` for a match left as it was.
             let mut new_lens: Vec<Option<usize>> = vec![None; edits.len()];
-            let prevs = chars_before(&st.text, &edits, &clips, clip_text);
-            for (k, (((range, new), clip_at), kept)) in edits.iter_mut().zip(clips.iter_mut()).zip(keeps.iter_mut()).enumerate().rev() {
-                let changed = if format_only {
-                    range.clone()
+            let mut changes: Vec<edits::Change> = Vec::new();
+            let mut end = edits.len();
+            while end > 0 {
+                let first = if format_only { end - 1 } else { edits::touching(&edits[..end]) };
+                let run = &mut edits[first..end];
+                let lens = if format_only {
+                    vec![Some(run[0].range.len())]
                 } else {
-                    let next = st.text.get(range.end..).and_then(|t| t.chars().next());
-                    if new.contains(designcraft_doc::is_break_char) {
-                        *new = end_paragraphs(new, next, clip_at, kept);
-                    }
-                    let prev = prevs.get(k).copied().flatten();
-                    let isolated = isolate_table_anchors(new, prev, next, clip_text, clip_at, kept);
-                    let returns = isolated.len() > new.len();
-                    *new = isolated;
-                    let old = st.text.get(range.clone()).unwrap_or_default();
-                    if returns && !formats && clip_at.is_empty() && old == new {
+                    let made = edits::make(st, run, clip_in.as_mut(), formats)?;
+                    changes.extend(made.changes.into_iter().rev());
+                    made.lens
+                };
+                let mut at = run[0].range.start;
+                for (e, len) in run.iter().zip(&lens) {
+                    let Some(len) = *len else {
                         // All it would take away is a return that gives a table its paragraph.
                         done.returns_kept += 1;
+                        at += e.range.len();
                         continue;
-                    }
-                    // Beside a table (now, or once every edit is made) or over one, only what
-                    // differs is replaced; elsewhere the new text takes one format throughout.
-                    let table = |c: Option<char>| c == Some(designcraft_doc::TABLE_ANCHOR);
-                    let trim = !kept.is_empty()
-                        || table(prev)
-                        || table(next)
-                        || table(st.text.get(..range.start).and_then(|t| t.chars().next_back()))
-                        || old.contains(designcraft_doc::TABLE_ANCHOR);
-                    let len = st.len();
-                    // Over a footnote reference or an anchored object the change doesn't keep,
-                    // the note or object goes too.
-                    replace_keeping(st, range.clone(), new, kept, trim, clip_at, clip_in.as_mut())?;
-                    if !clip_at.is_empty() {
+                    };
+                    let changed = at..at + len;
+                    at = changed.end;
+                    if !e.clip_at.is_empty() {
                         clipped = true;
                         left_out |= in_note && fitted.as_ref().zip(slice.as_ref()).is_some_and(|(f, (sl, _))| f.text.len() < sl.text.len());
-                        done.tables_as_text = done.tables_as_text.saturating_add(as_text.saturating_mul(clip_at.len()));
+                        done.tables_as_text = done.tables_as_text.saturating_add(as_text.saturating_mul(e.clip_at.len()));
                     }
-                    // From the story, which knows every return that went in.
-                    range.start..(range.end + st.len()).saturating_sub(len)
-                };
-                new_lens[k] = Some(changed.len());
-                // A paragraph style goes to the match's paragraphs, an empty match's (`^`) too;
-                // character formatting needs characters.
-                if let Some(n) = &para_style {
-                    super::style::apply_para_style(st, &styles, n, &changed, false);
+                    // A paragraph style goes to the match's paragraphs, an empty match's (`^`) too;
+                    // character formatting needs characters.
+                    if let Some(n) = &para_style {
+                        super::style::apply_para_style(st, &styles, n, &changed, false);
+                    }
+                    if !changed.is_empty() {
+                        if let Some(n) = &char_style {
+                            super::style::apply_char_style(st, &styles, n, &changed, false);
+                        }
+                        if !over.is_empty() || !cleared.is_empty() {
+                            st.format_chars(changed, |f| {
+                                f.over.merge(&over);
+                                for k in &cleared {
+                                    let _ = f.over.set_json(k, &Value::Null);
+                                }
+                            });
+                        }
+                    }
+                    done.count += 1;
                 }
-                if !changed.is_empty() {
-                    if let Some(n) = &char_style {
-                        super::style::apply_char_style(st, &styles, n, &changed, false);
-                    }
-                    if !over.is_empty() || !cleared.is_empty() {
-                        st.format_chars(changed, |f| {
-                            f.over.merge(&over);
-                            for k in &cleared {
-                                let _ = f.over.set_json(k, &Value::Null);
-                            }
-                        });
-                    }
-                }
-                done.count += 1;
+                new_lens[first..end].copy_from_slice(&lens);
+                end = first;
             }
+            changes.reverse();
             let inserted = clip_in.map(|c| c.tables).unwrap_or_default();
             if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell == cell) {
                 repair_selection(t, st);
             }
             for caption in &captions {
-                caption.keep(st, &edits, &new_lens);
+                caption.keep(st, &changes);
             }
             if !inserted.is_empty() {
                 let kept = super::edit::anchored_table_ids(st).difference(&inserted).copied().collect();
@@ -1648,9 +1486,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 removed.record(d, sid, cell, held);
             }
             if cell.is_none() && !format_only {
-                for ((range, _), len) in edits.iter().zip(&new_lens).rev() {
+                for (e, len) in edits.iter().zip(&new_lens).rev() {
                     if let Some(len) = *len {
-                        d.adjust_text_ranges(sid, range.clone(), len);
+                        d.adjust_text_ranges(sid, e.range.clone(), len);
                     }
                 }
             }
@@ -1749,6 +1587,7 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 mod all_documents;
+mod edits;
 mod glyph;
 #[cfg(test)]
 mod tests;
