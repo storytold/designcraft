@@ -151,6 +151,8 @@ impl DesignApp {
             agents: None,
             agent_input_roots: None,
             fired_roots: None,
+            late_fired_roots: None,
+            second_window_focused: false,
             pending_shots: vec![],
             queued_shots: vec![],
             shot_token: 0,
@@ -292,6 +294,10 @@ impl DesignApp {
         let roots = self.agent_input_roots.clone();
         if roots.is_some() {
             self.fired_roots.clone_from(&roots);
+            self.late_fired_roots.clone_from(&roots);
+        } else if let Some(late) = self.late_fired_roots.take() {
+            // A menu can run a row one pass after the key that chose it.
+            self.fired_roots = Some(late);
         }
         designcraft_engine::file_access::confine(roots.as_ref(), || self.ui_pass(ui));
         self.release_agent_input();
@@ -386,6 +392,7 @@ impl DesignApp {
         if !self.second_window {
             // Nothing of it is open: the next New Window is placed from where its parent and its display are then.
             self.second_window_place.closed();
+            self.second_window_focused = false;
         }
         if self.second_window
             && !presenting
@@ -418,7 +425,11 @@ impl DesignApp {
                             *m = v;
                         }
                     }
-                    if ui.input(|i| i.pointer.any_pressed()) {
+                    // Its pane is current once it is clicked or gets the keyboard, as when it opens. Only the change
+                    // counts: the frame of a click back in the main window can still report the focus here.
+                    let focused = class != egui::ViewportClass::EmbeddedWindow && ui.input(|i| i.viewport().focused == Some(true));
+                    let was_focused = std::mem::replace(&mut self.second_window_focused, focused);
+                    if (focused && !was_focused) || ui.input(|i| i.pointer.any_pressed()) {
                         self.focus_pane = 1;
                     }
                     // The macOS menu bar hands a key equivalent to the window that has the keys: this one's runs here.
@@ -450,6 +461,7 @@ impl DesignApp {
             // title): its pass counter stops advancing, so treat it as gone and let the tracker
             // start a fresh context when the window is shown again.
             self.end_second_ime_viewport();
+            self.second_window_focused = false;
             // Its native window is gone too, so when it shows again it is placed from where its parent and display are then.
             self.second_window_place.closed();
         }

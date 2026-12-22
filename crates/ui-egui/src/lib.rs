@@ -284,6 +284,10 @@ pub struct DesignApp {
     /// The agent folders the last UI pass that applied an agent's input ran in. The commands its menu rows fired run
     /// before the next frame (`DesignApp::run_fired`), after `agent_input_roots` is released, and stay in these.
     fired_roots: Option<std::sync::Arc<designcraft_engine::file_access::AutomationRoots>>,
+    /// The same folders, for the commands fired in the one pass after it.
+    late_fired_roots: Option<std::sync::Arc<designcraft_engine::file_access::AutomationRoots>>,
+    /// Whether New Window's window had the keyboard in its last pass.
+    second_window_focused: bool,
     pending_shots: Vec<ShotRequest>,
     queued_shots: Vec<(u64, f64, u32)>,
     shot_token: u64,

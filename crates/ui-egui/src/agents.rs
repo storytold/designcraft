@@ -490,6 +490,15 @@ mod tests {
         frame(&mut app, &ctx, None);
         assert!(!agents.exists(), "the row the agent chose saved outside its folders");
 
+        // A menu can run a row one pass after the key that chose it.
+        let scope = Arc::new(AgentScope { roots: designcraft_engine::file_access::AutomationRoots::none(), folders: json!({}) });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.handle_control(&ctx, &ControlRequest::for_agent("ui.key".into(), json!({"key": "a"}), tx, scope));
+        frame(&mut app, &ctx, None);
+        frame(&mut app, &ctx, Some(save(&agents)));
+        frame(&mut app, &ctx, None);
+        assert!(!agents.exists(), "the row that ran one pass late saved outside the agent's folders");
+
         let persons = dir.path().join("person.designcraft");
         frame(&mut app, &ctx, Some(save(&persons)));
         frame(&mut app, &ctx, None);

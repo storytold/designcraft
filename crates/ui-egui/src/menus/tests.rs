@@ -4344,6 +4344,39 @@ fn forwarded_clipboard_keys_act_at_the_canvas_caret_with_the_mac_menu_bar() {
     assert_eq!(text(&app), "cd");
     forwarded_shortcuts(&mut app, &ctx, vec![Event::Paste("xy".into())], Modifiers::MAC_CMD);
     assert_eq!(text(&app), "xycd");
+    // Also while New Window's pane is the current one: the floating panel is the main window's.
+    app.second_window = true;
+    app.focus_pane = 1;
+    app.run("text.select", json!({"story": story, "anchor": 0, "focus": 2})).unwrap();
+    forwarded_shortcuts(&mut app, &ctx, vec![Event::Cut], Modifiers::MAC_CMD);
+    assert_eq!(text(&app), "cd");
+    assert_eq!(app.pane, 0, "the main window's pane is back for the rest of its pass");
+}
+
+/// Opening a menu of the in-window bar looks the recent files up again.
+#[test]
+fn opening_the_file_menu_shows_a_recent_file_deleted_since() {
+    fn forget<T: 'static>(ctx: &egui::Context, key: egui::Id, _held: T) {
+        ctx.data_mut(|d| d.remove::<T>(key));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gone.designcraft").to_string_lossy().into_owned();
+    std::fs::write(&path, b"x").unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.prefs.recent_files = vec![path.clone()];
+    let mut h = bar_harness(app, egui::vec2(900.0, 1200.0));
+    std::fs::remove_file(&path).unwrap();
+    // The last look-up counts for a few seconds: forget it.
+    let held = crate::chrome::recent_file_stat(&h.ctx, &path);
+    forget(&h.ctx, egui::Id::unique(("recent_stat", path.as_str())), held);
+    let missing =
+        |app: &DesignApp| super::model::source(app).unwrap().items().iter().any(|it| it.command.id == "app.openRecent" && it.detail.is_some());
+    h.run_steps(2);
+    assert!(!missing(h.state()), "no menu is open");
+    let file = shown_rect(&h, Role::MenuItem, "File").expect("the File title");
+    click(&mut h, file.center());
+    h.run_steps(2);
+    assert!(missing(h.state()), "the open menu says the file is gone");
 }
 
 #[test]

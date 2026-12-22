@@ -9,6 +9,7 @@
 //! keeps the app's rows enabled (but what the gate forbids), so a key equivalent always reaches egui, whose keymap checks
 //! the command's state.
 
+use craft_keymap::{Key, Mods};
 use craft_menu::mac::MacOptions;
 use craft_menu::{Chord, Gate, ItemRole, Layout, LayoutOptions, MenuBar, MenuRole, ModalRules, NativeMenu, Node, mac_layout};
 use craft_ui::contract::Revision;
@@ -38,7 +39,9 @@ pub struct MacMenu {
 /// Settings, Language, Appearance, Services, Hide, Hide Others, Show All and Quit in the app menu, and Minimize, Zoom and
 /// Bring All to Front in Window. A system item gives way to a chord DesignCraft's keymap holds. Empty before the model's
 /// first build ([`super::refresh_model`]).
-pub(crate) fn laid_out(app: &DesignApp) -> Layout {
+///
+/// `clicks` has a command the user gave ⌘C, ⌘X or ⌘V run from its item ([`rebound_clipboard_keys_click`]).
+pub(crate) fn laid_out(app: &DesignApp, clicks: bool) -> Layout {
     let lang = app.ui.language.as_str();
     let label = |english: &'static str| layout_label(lang, english);
     let keys = |chord: &Chord| app.keymap.holder(chord);
@@ -46,26 +49,35 @@ pub(crate) fn laid_out(app: &DesignApp) -> Layout {
     let empty = MenuBar::new(Vec::new());
     let mut layout = mac_layout(source(app).map_or(&empty, |source| &**source), &options);
     after_about(&mut layout.bar);
-    for menu in &mut layout.bar.menus {
-        rebound_clipboard_keys_click(&mut menu.children);
+    if clicks {
+        for menu in &mut layout.bar.menus {
+            rebound_clipboard_keys_click(&mut menu.children);
+        }
     }
     layout
+}
+
+/// The clipboard chords, each with the command that has it unless the user gave it to another.
+const CLIPBOARD_CHORDS: [(Chord, &str); 3] =
+    [(Chord::new(Mods::CMD, Key::C), "edit.copy"), (Chord::new(Mods::CMD, Key::X), "edit.cut"), (Chord::new(Mods::CMD, Key::V), "edit.paste")];
+
+/// Whether a command the user gave ⌘C, ⌘X or ⌘V runs from its menu item now: there is one, and no text takes the chord. A
+/// text field, a dialog, an input method and the canvas text caret keep it as Copy, Cut or Paste.
+fn rebound_clipboard_keys_run(app: &DesignApp, ctx: &egui::Context, typing: bool) -> bool {
+    let caret = app.session.wants_text() && app.ui.screen_mode != crate::ScreenMode::Presentation;
+    !typing
+        && !caret
+        && !super::keys::keys_taken(app, ctx)
+        && CLIPBOARD_CHORDS.iter().any(|(chord, own)| app.keymap.holders(chord).iter().any(|command| command.id != *own))
 }
 
 /// Has ⌘C, ⌘X or ⌘V come back as a click of its item when the user gave the chord to another command: craft_menu hands the
 /// chords themselves back to egui as Copy, Cut and Paste, which say nothing of the command that holds them.
 fn rebound_clipboard_keys_click(nodes: &mut [Node]) {
-    use craft_keymap::{Key, Mods};
     for node in nodes {
         match node {
             Node::Item(item) => {
-                let own = match item.shortcut {
-                    Some(chord) if chord == Chord::new(Mods::CMD, Key::C) => "edit.copy",
-                    Some(chord) if chord == Chord::new(Mods::CMD, Key::X) => "edit.cut",
-                    Some(chord) if chord == Chord::new(Mods::CMD, Key::V) => "edit.paste",
-                    _ => continue,
-                };
-                if item.command.id != own {
+                if CLIPBOARD_CHORDS.iter().any(|(chord, own)| item.shortcut == Some(*chord) && item.command.id != *own) {
                     item.layout_shortcut = true;
                 }
             }
@@ -110,7 +122,7 @@ impl MacMenu {
         refresh_model(app, ctx);
         apply_native_state(app);
         let stated = source(app).map(|source| source.revision());
-        let layout = laid_out(app);
+        let layout = laid_out(app, false);
         // The frame a menu opens on runs while it is open, and the state it applies shows in that menu.
         let options = MacOptions::default().update_while_open(true);
         let native = craft_menu::mac::install_with(ctx, &layout.bar, options)?;
@@ -155,13 +167,15 @@ impl MacMenu {
         let gate = Gate::default().modal(crate::panel_docking::modal_open(app)).recording_shortcut(app.shortcut_recording()).text_editing(typing);
         self.native.set_gate(gate);
         let opened = self.native.take_opened();
-        refresh(app, ctx, opened);
+        // Open Recent's missing files aren't looked up again: only the in-window rows say that a file is gone.
+        refresh(app, ctx, false);
         if opened || source(app).map(|source| source.revision()) != self.stated {
             apply_native_state(app);
             self.stated = source(app).map(|source| source.revision());
         }
-        let key = (self.stated, keymap_key(app), app.ui.language.clone());
-        for c in self.native.sync_with(&key, || laid_out(app)) {
+        let clicks = rebound_clipboard_keys_run(app, ctx, typing);
+        let key = (self.stated, keymap_key(app), app.ui.language.clone(), clicks);
+        for c in self.native.sync_with(&key, || laid_out(app, clicks)) {
             log::info!("menu: {} is {} on macOS and {} in DesignCraft; {}", c.shortcut.portable(), c.system, c.command.id, c.resolution);
         }
     }

@@ -37,7 +37,7 @@ fn item<'a>(bar: &'a MenuBar, id: &str) -> Option<&'a craft_menu::Item> {
 #[test]
 fn the_mac_layout_puts_the_app_rows_in_the_app_menu() {
     let app = mac_app();
-    let bar = laid_out(&app).bar;
+    let bar = laid_out(&app, false).bar;
     let app_menu = bar.menus.iter().find(|m| m.role == MenuRole::App).expect("an app menu");
     let order = names(&app_menu.children);
     let at = |name: &str| order.iter().position(|n| n == name).unwrap_or_else(|| panic!("{name} in {order:?}"));
@@ -146,17 +146,17 @@ fn the_mac_menu_shows_the_app_state() {
     assert!(!super::super::menu_enabled(&app, "object.group"), "nothing selected: Group cannot run");
     app.ui.rulers = true;
     apply_native_state(&mut app);
-    let bar = laid_out(&app).bar;
+    let bar = laid_out(&app, false).bar;
     assert!(item(&bar, "object.group").is_some_and(|it| !it.enabled), "Group is greyed");
     assert_eq!(item(&bar, "view.rulers").map(|it| it.kind), Some(ItemKind::Check(true)));
     app.ui.rulers = false;
     apply_native_state(&mut app);
-    assert_eq!(item(&laid_out(&app).bar, "view.rulers").map(|it| it.kind), Some(ItemKind::Check(false)));
+    assert_eq!(item(&laid_out(&app, false).bar, "view.rulers").map(|it| it.kind), Some(ItemKind::Check(false)));
 
     app.run("file.new", serde_json::json!({})).unwrap();
     app.run("frame.create", serde_json::json!({"rect": [0, 0, 100, 100]})).unwrap();
     apply_native_state(&mut app);
-    let enabled = |app: &DesignApp, id: &str| item(&laid_out(app).bar, id).map(|it| it.enabled);
+    let enabled = |app: &DesignApp, id: &str| item(&laid_out(app, false).bar, id).map(|it| it.enabled);
     assert_eq!(enabled(&app, "edit.undo"), Some(true), "something to undo");
     assert_eq!(enabled(&app, "view.zoomIn"), Some(true));
     app.ui.screen_mode = crate::ScreenMode::Presentation;
@@ -205,14 +205,16 @@ impl FakeBar {
 
 /// One frame of the desktop window with the Mac menu bar, in `main.rs`'s order: eframe's raw-input hook with the menu's
 /// events, then in every pass the app's logic, the menu's clicks (first pass only), the app's ui and the menu's sync.
+/// New Window's window has the keyboard while it is open.
 fn mac_frame(app: &mut DesignApp, menu: &mut MacMenu, ctx: &egui::Context) {
-    mac_frame_with(app, menu, ctx, Vec::new());
+    let focused = if app.second_window { crate::state::second_window_viewport() } else { egui::ViewportId::ROOT };
+    mac_frame_with(app, menu, ctx, focused, Vec::new());
 }
 
-/// [`mac_frame`] with `events` in the window's input.
-fn mac_frame_with(app: &mut DesignApp, menu: &mut MacMenu, ctx: &egui::Context, events: Vec<egui::Event>) {
+/// [`mac_frame`] with the keyboard in the window `focused` and `events` in the main window's input.
+fn mac_frame_with(app: &mut DesignApp, menu: &mut MacMenu, ctx: &egui::Context, focused: egui::ViewportId, events: Vec<egui::Event>) {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
-    let mut input = egui::RawInput { screen_rect: Some(screen), viewports: windows(app), events, ..Default::default() };
+    let mut input = egui::RawInput { screen_rect: Some(screen), viewports: windows(app, focused), events, ..Default::default() };
     app.raw_input_hook(ctx, &mut input);
     menu.before_input(ctx);
     let mut out = ctx.run_ui(input, |ui| {
@@ -255,15 +257,13 @@ fn a_key_equivalent_runs_its_command_with_no_menu_open() {
     assert_ne!(app.ui.frame_edges, edges, "the Frame Edges shortcut toggled them");
 }
 
-/// The windows as eframe reports them: New Window's window, while open, has the keyboard.
-fn windows(app: &DesignApp) -> egui::ViewportIdMap<egui::ViewportInfo> {
-    let info = |focused| egui::ViewportInfo { focused: Some(focused), ..Default::default() };
-    let mut all = egui::ViewportIdMap::default();
-    all.insert(egui::ViewportId::ROOT, info(!app.second_window));
+/// The windows as eframe reports them, with the keyboard in `focused`.
+fn windows(app: &DesignApp, focused: egui::ViewportId) -> egui::ViewportIdMap<egui::ViewportInfo> {
+    let mut open = vec![egui::ViewportId::ROOT];
     if app.second_window {
-        all.insert(crate::state::second_window_viewport(), info(true));
+        open.push(crate::state::second_window_viewport());
     }
-    all
+    open.into_iter().map(|id| (id, egui::ViewportInfo { focused: Some(id == focused), ..Default::default() })).collect()
 }
 
 /// An app with a new document and the Mac menu bar, a few frames in.
@@ -278,9 +278,8 @@ fn with_bar(ctx: &egui::Context) -> (DesignApp, FakeBar, MacMenu) {
     (app, bar, menu)
 }
 
-/// A menu shortcut runs its command while New Window's window has the keyboard: the key goes to that window.
-#[test]
-fn a_key_equivalent_runs_its_command_in_the_second_window() {
+/// A context whose child windows are windows of their own.
+fn context_with_windows() -> egui::Context {
     let ctx = crate::test_window::context();
     ctx.set_embed_viewports(false);
     egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
@@ -292,9 +291,67 @@ fn a_key_equivalent_runs_its_command_in_the_second_window() {
         let mut out = ctx.run_ui(raw, |ui| cb(ui));
         out.textures_delta.clear();
     });
+    ctx
+}
+
+/// How many frames the document has.
+fn frames(app: &DesignApp) -> usize {
+    app.session.active().map_or(0, |d| d.doc.spreads.iter().flat_map(|sp| &sp.items).count())
+}
+
+/// Adds a frame to the document and selects it.
+fn select_new_frame(app: &mut DesignApp) {
+    let frame = app.run("frame.create", serde_json::json!({"rect": [36, 36, 200, 200]})).unwrap();
+    app.run("selection.set", serde_json::json!({"ids": [frame["id"]]})).unwrap();
+}
+
+/// ⌘X acts once on the selected object whichever window has the keyboard and whichever pane was clicked last: in New
+/// Window's window before any click in it, and in the main window while the other window's pane is current.
+#[test]
+fn cmd_x_cuts_the_selection_from_either_window() {
+    let ctx = context_with_windows();
     let (mut app, bar, mut menu) = with_bar(&ctx);
     app.second_window = true;
-    app.focus_pane = 1;
+    for _ in 0..3 {
+        mac_frame(&mut app, &mut menu, &ctx);
+    }
+    for focused in [crate::state::second_window_viewport(), egui::ViewportId::ROOT] {
+        select_new_frame(&mut app);
+        select_new_frame(&mut app);
+        mac_frame_with(&mut app, &mut menu, &ctx, focused, Vec::new());
+        assert_eq!(app.focus_pane, 1, "the new window's pane is current");
+        let before = frames(&app);
+        assert!(bar.press("edit.cut"));
+        for _ in 0..3 {
+            mac_frame_with(&mut app, &mut menu, &ctx, focused, Vec::new());
+        }
+        assert_eq!(frames(&app), before - 1, "with the keyboard in {focused:?}");
+    }
+}
+
+/// A click in the main window makes its pane current, also when New Window's window still reports the keyboard in that
+/// frame.
+#[test]
+fn the_second_window_takes_the_pane_only_as_it_gets_the_keyboard() {
+    let ctx = context_with_windows();
+    let (mut app, _bar, mut menu) = with_bar(&ctx);
+    app.second_window = true;
+    mac_frame(&mut app, &mut menu, &ctx);
+    assert_eq!(app.focus_pane, 1);
+    app.focus_pane = 0;
+    mac_frame(&mut app, &mut menu, &ctx);
+    assert_eq!(app.focus_pane, 0);
+    mac_frame_with(&mut app, &mut menu, &ctx, egui::ViewportId::ROOT, Vec::new());
+    mac_frame(&mut app, &mut menu, &ctx);
+    assert_eq!(app.focus_pane, 1, "the keyboard came back to it");
+}
+
+/// A menu shortcut runs its command while New Window's window has the keyboard: the key goes to that window.
+#[test]
+fn a_key_equivalent_runs_its_command_in_the_second_window() {
+    let ctx = context_with_windows();
+    let (mut app, bar, mut menu) = with_bar(&ctx);
+    app.second_window = true;
     for _ in 0..3 {
         mac_frame(&mut app, &mut menu, &ctx);
     }
@@ -320,6 +377,45 @@ fn a_command_bound_to_cmd_c_runs_from_its_key_equivalent() {
     assert_ne!(app.ui.frame_edges, edges, "⌘C ran the command it is bound to");
 }
 
+/// With ⌘X given to another command, the canvas text caret still cuts with it.
+#[test]
+fn a_rebound_cmd_x_still_cuts_at_the_canvas_caret() {
+    let ctx = crate::test_window::context();
+    let (mut app, bar, mut menu) = with_bar(&ctx);
+    app.keymap.set_bindings(&CommandRef::new("view.frameEdges"), vec![Binding::parse("Cmd+X").unwrap()], Policy::Steal).unwrap();
+    let story = app.run("frame.create", serde_json::json!({"rect": [36, 36, 300, 300], "content": "text", "text": "abcd"})).unwrap()["story"].clone();
+    app.run("text.select", serde_json::json!({"story": story, "anchor": 0, "focus": 2})).unwrap();
+    mac_frame(&mut app, &mut menu, &ctx);
+    let edges = app.ui.frame_edges;
+    assert!(bar.press("view.frameEdges"));
+    mac_frame(&mut app, &mut menu, &ctx);
+    mac_frame(&mut app, &mut menu, &ctx);
+    let id = designcraft_doc::StoryId(story.as_u64().unwrap());
+    assert_eq!(app.session.active().unwrap().doc.story(id).unwrap().text, "cd");
+    assert_eq!(app.ui.frame_edges, edges, "the command that holds ⌘X stayed out of the text");
+}
+
+/// A command given a clipboard chord runs from its menu item only while nothing takes text.
+#[test]
+fn a_rebound_clipboard_chord_is_left_to_whatever_takes_text() {
+    let ctx = egui::Context::default();
+    let mut app = mac_app();
+    app.run("file.new", serde_json::json!({})).unwrap();
+    assert!(!rebound_clipboard_keys_run(&app, &ctx, false), "Copy, Cut and Paste have their own chords");
+    app.keymap.set_bindings(&CommandRef::new("view.frameEdges"), vec![Binding::parse("Cmd+V").unwrap()], Policy::Steal).unwrap();
+    assert!(rebound_clipboard_keys_run(&app, &ctx, false));
+    assert!(!rebound_clipboard_keys_run(&app, &ctx, true), "a text field has the keys");
+    app.run("app.preferences", serde_json::json!({})).unwrap();
+    assert!(app.ui.dialog.is_some());
+    assert!(!rebound_clipboard_keys_run(&app, &ctx, false), "a dialog is open");
+    app.ui.dialog = None;
+    let story = app.run("frame.create", serde_json::json!({"rect": [36, 36, 300, 300], "content": "text"})).unwrap()["story"].clone();
+    app.run("text.select", serde_json::json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+    assert!(!rebound_clipboard_keys_run(&app, &ctx, false), "the canvas has a text caret");
+    app.ui.screen_mode = crate::ScreenMode::Presentation;
+    assert!(rebound_clipboard_keys_run(&app, &ctx, false), "Presentation types nothing");
+}
+
 /// While an input method composes at the canvas caret a menu shortcut still runs, but Undo's is the input method's.
 #[test]
 fn key_equivalents_run_while_an_input_method_composes() {
@@ -329,15 +425,15 @@ fn key_equivalents_run_while_an_input_method_composes() {
     app.run("text.select", serde_json::json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
     mac_frame(&mut app, &mut menu, &ctx);
     let marked = egui::ImeEvent::Preedit { text: "か".into(), active_range_chars: None };
-    mac_frame_with(&mut app, &mut menu, &ctx, vec![egui::Event::Ime(marked)]);
+    mac_frame_with(&mut app, &mut menu, &ctx, egui::ViewportId::ROOT, vec![egui::Event::Ime(marked)]);
     assert!(app.session.tool_composing(), "composing");
     let edges = app.ui.frame_edges;
-    let frames = |app: &DesignApp| app.session.active().map_or(0, |d| d.doc.spreads.iter().flat_map(|sp| &sp.items).count());
-    let before = frames(&app);
-    assert!(bar.press("view.frameEdges"));
     assert!(bar.press("edit.undo"));
     mac_frame(&mut app, &mut menu, &ctx);
     mac_frame(&mut app, &mut menu, &ctx);
+    assert!(app.session.tool_composing(), "Undo is the input method's: the text is still being composed");
+    assert!(bar.press("view.frameEdges"));
+    mac_frame(&mut app, &mut menu, &ctx);
+    mac_frame(&mut app, &mut menu, &ctx);
     assert_ne!(app.ui.frame_edges, edges, "Frame Edges ran");
-    assert_eq!(frames(&app), before, "Undo left the document alone");
 }
