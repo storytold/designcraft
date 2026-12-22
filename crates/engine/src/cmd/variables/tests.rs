@@ -632,9 +632,8 @@ fn copied_text_keeps_its_variables_in_another_document() {
     for (case, select, params, paste, times) in cases {
         s.set_active(0);
         s.execute(select, &params).unwrap_or_else(|e| panic!("{case}: {e}"));
-        if times == 1 {
-            s.execute("edit.copy", &json!({})).unwrap();
-        }
+        // The system clipboard's text, which pastes the copy with no insertion point.
+        let copied = if times == 1 { s.execute("edit.copy", &json!({})).unwrap()["text"].clone() } else { json!(null) };
         s.execute("file.new", &json!({})).unwrap();
         define(&mut s, "Shared", "B's");
         s.execute("variables.define", &json!({"name": "Clash", "type": "chapterNumber"})).unwrap();
@@ -647,7 +646,11 @@ fn copied_text_keeps_its_variables_in_another_document() {
             }
         }
         let before = s.doc().unwrap().doc.clone();
-        let p = if times == 3 { json!({"document": 0, "pages": [0]}) } else { json!({}) };
+        let p = match (times, copied) {
+            (3, _) => json!({"document": 0, "pages": [0]}),
+            (_, text) if paste == "edit.paste" && text.is_string() => json!({"text": text}),
+            _ => json!({}),
+        };
         s.execute(paste, &p).unwrap_or_else(|e| panic!("{case}: {e}"));
         let mut want = ["Clash 2=text", "Own=from A", "Own=from A", "Shared=B's"].repeat(times);
         want.sort_unstable();
@@ -676,16 +679,16 @@ fn copied_variables_after_a_delete_at_home_and_in_a_full_document() {
     let c = var_char(s.doc().unwrap().doc.variable("Own").unwrap()).unwrap().to_string();
     let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": c})).unwrap();
     s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": c.len()})).unwrap();
-    s.execute("edit.copy", &json!({})).unwrap();
+    let copied = json!({"text": s.execute("edit.copy", &json!({})).unwrap()["text"]});
     s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
     let variables = s.doc().unwrap().doc.text_variables.clone();
-    s.execute("edit.paste", &json!({})).unwrap();
+    s.execute("edit.paste", &copied).unwrap();
     assert_eq!(s.doc().unwrap().doc.text_variables, variables, "the same document");
     assert_eq!(instances(&s), ["Own=from A", "Own=from A"]);
     s.execute("variables.delete", &json!({"name": "Own"})).unwrap();
 
     s.execute("file.new", &json!({})).unwrap();
-    s.execute("edit.paste", &json!({})).unwrap();
+    s.execute("edit.paste", &copied).unwrap();
     assert_eq!(instances(&s), ["Own=from A"], "deleted at home since");
 
     s.execute("file.new", &json!({})).unwrap();
@@ -694,7 +697,7 @@ fn copied_variables_after_a_delete_at_home_and_in_a_full_document() {
         define(&mut s, &format!("V{i}"), "v");
     }
     let before = s.doc().unwrap().doc.clone();
-    let refused = s.execute("edit.paste", &json!({})).unwrap_err().to_string();
+    let refused = s.execute("edit.paste", &copied).unwrap_err().to_string();
     assert!(refused.contains("Own"), "{refused}");
     assert_eq!(*s.doc().unwrap().doc, *before, "nothing was pasted");
 }
