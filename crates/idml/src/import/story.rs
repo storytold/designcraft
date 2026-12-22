@@ -446,13 +446,15 @@ impl<'r> Importer<'r> {
         self.path_tables_to_text();
     }
 
-    /// Type on a path sets one line along the path and can't hold a table: a story on a path gets
-    /// its tables as text, cells separated by tabs and rows by returns, with a warning.
+    /// Type on a path sets one line along the path and can't hold a table: a story whose frames
+    /// are all on paths gets its tables as text, cells separated by tabs and rows by returns, with
+    /// a warning. In a story that also has another frame, the tables are set there.
     fn path_tables_to_text(&mut self) {
-        let mut on_path = std::collections::BTreeSet::new();
+        // Each story with a frame → whether one of its frames can hold a table.
+        let mut holds_tables: std::collections::BTreeMap<StoryId, bool> = Default::default();
         let mut mark = |i: &designcraft_doc::Item| {
-            if let Some(tf) = i.text_frame().filter(|tf| tf.options.path.is_some()) {
-                on_path.insert(tf.story);
+            if let Some(tf) = i.text_frame() {
+                *holds_tables.entry(tf.story).or_default() |= tf.options.holds_tables();
             }
         };
         for sp in self.spreads.iter().chain(self.parents.iter()) {
@@ -470,7 +472,7 @@ impl<'r> Importer<'r> {
             }
         }
         let anchor = designcraft_doc::TABLE_ANCHOR.len_utf8();
-        for sid in on_path {
+        for sid in holds_tables.into_iter().filter(|(_, holds)| !holds).map(|(sid, _)| sid) {
             let Some(st) = self.stories.get_mut(&sid) else { continue };
             let done = st.tables_to_text();
             if done.is_empty() {

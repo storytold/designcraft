@@ -84,7 +84,7 @@ fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, 
     let at = if target < lo { target } else { target + 1 };
     let frame = s.doc()?.selection.text.filter(|t| t.story == ts.story).and_then(|t| t.frame);
     s.edit(|d, selm| {
-        let (mut part, from) = crate::cmd::edit::adopt_tracks(d, part, &source);
+        let (mut part, from) = crate::cmd::edit::adopt_tracks(d, part, &source)?;
         let chains = from.copied_chains(&regions, &part.cells);
         d.fresh_cell_table_ids(ts.story, &mut part);
         let styles = std::sync::Arc::clone(&d.styles);

@@ -3706,6 +3706,117 @@ fn text_on_a_path_threads_into_a_frame_whose_table_stays_in_that_frame() {
     assert_eq!(with_table, [1], "the table is set in the frame, not on the path");
 }
 
+/// A story that runs along a path and through a frame takes a table wherever the caret is, and
+/// keeps it through IDML; only a story with no frame but paths turns tables into text.
+#[test]
+fn a_story_on_a_path_and_in_a_frame_takes_tables() {
+    for path_first in [true, false] {
+        let (mut s, _, _) = session_with_frame();
+        let table = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        let (source, id) = (table["story"].as_u64().unwrap(), table["table"].as_u64().unwrap());
+        let a = s.doc().unwrap().doc.story(doc::StoryId(source)).unwrap().table_anchor(id).unwrap();
+        // The path is longer than the frame is wide.
+        let line = s.execute("line.create", &json!({"a": [36, 700], "b": [536, 700]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("type.onPath", &json!({"id": line, "text": "On"})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [360, 36, 560, 400], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.insert", &json!({"text": "In"})).unwrap();
+        let (from, to) = if path_first { (line, frame) } else { (frame, line) };
+        let sid = s.execute("text.thread", &json!({"from": from, "to": to})).unwrap()["story"].as_u64().unwrap();
+        let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+
+        s.execute("text.select", &json!({"story": source, "anchor": a, "focus": a + designcraft_doc::TABLE_ANCHOR.len_utf8()})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        s.edit(|_, sel| {
+            *sel = crate::Selection::text(designcraft_doc::TextSel {
+                frame: Some(doc::ItemId(line)),
+                ..designcraft_doc::TextSel::caret(doc::StoryId(sid), 1)
+            });
+            Ok(())
+        })
+        .unwrap();
+        let caret = s.doc().unwrap().selection.clone();
+        let pasted = s.execute("edit.paste", &json!({})).unwrap();
+        assert!(pasted["warnings"].as_array().is_none_or(Vec::is_empty), "{pasted}");
+        s.edit(|_, sel| {
+            *sel = caret;
+            Ok(())
+        })
+        .unwrap();
+        let made = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        check(&s);
+        let st = story(&s);
+        assert_eq!(st.tables.len(), 2, "path first: {path_first}: {:?}", st.text);
+        assert!(st.find_table(made).unwrap().width() <= 200.0, "path first: {path_first}: as wide as the frame, not the path");
+
+        let d = &s.doc().unwrap().doc;
+        let back = designcraft_idml::import_idml_report(&designcraft_idml::export_idml(d), &|_| None).unwrap();
+        assert!(!back.warnings.iter().any(|w| w.contains("converted to text")), "{:?}", back.warnings);
+        let kept = back.document.stories.values().any(|b| b.frames.len() == 2 && b.tables.len() == 2);
+        assert!(kept, "path first: {path_first}: the tables are read back");
+    }
+}
+
+/// A table put at a caret that only paths follow doesn't show, and the result says so, whichever way
+/// it came; not when a frame that can hold it follows, nor when an ordinary frame is just full.
+#[test]
+fn a_table_that_only_paths_follow_warns_that_it_does_not_show() {
+    let html = "<table><tr><td>a</td><td>b</td></tr></table>";
+    for (last, warns) in [("path", true), ("frame", false), ("none", false)] {
+        for way in ["insert", "convert", "paste a copy", "paste HTML", "place"] {
+            let (mut s, _, _) = session_with_frame();
+            let t = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+            let (source, id) = (t["story"].as_u64().unwrap(), t["table"].as_u64().unwrap());
+            let a = s.doc().unwrap().doc.story(doc::StoryId(source)).unwrap().table_anchor(id).unwrap();
+            let full = s.execute("frame.create", &json!({"rect": [360, 36, 560, 52], "content": "text", "text": "Full"})).unwrap();
+            let sid = full["story"].as_u64().unwrap();
+            let next = match last {
+                "path" => {
+                    let line = s.execute("line.create", &json!({"a": [36, 700], "b": [536, 700]})).unwrap()["id"].clone();
+                    s.execute("type.onPath", &json!({"id": line, "text": "On the path"})).unwrap();
+                    Some(line)
+                }
+                "frame" => {
+                    Some(s.execute("frame.create", &json!({"rect": [360, 100, 560, 400], "content": "text", "text": "In"})).unwrap()["id"].clone())
+                }
+                _ => None,
+            };
+            if let Some(next) = next {
+                s.execute("text.thread", &json!({"from": full["id"], "to": next})).unwrap();
+            }
+            s.execute("text.select", &json!({"story": source, "anchor": a, "focus": a + designcraft_doc::TABLE_ANCHOR.len_utf8()})).unwrap();
+            let copied = s.execute("edit.copy", &json!({})).unwrap()["text"].clone();
+            let end = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().len();
+            s.execute("text.select", &json!({"story": sid, "anchor": end, "focus": end})).unwrap();
+            let before = s.doc().unwrap().doc.stories.clone();
+            let r = match way {
+                "insert" => s.execute("table.insert", &json!({"rows": 1, "cols": 2})),
+                "convert" => s.execute("table.convertFromText", &json!({})),
+                "paste a copy" => s.execute("edit.paste", &json!({"text": copied})),
+                "paste HTML" => s.execute("edit.paste", &json!({"text": "a\tb", "html": html})),
+                _ => {
+                    let dir = std::env::temp_dir().join(format!("dc-past-paths-{}-{last}", std::process::id()));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let file = dir.join("t.md");
+                    std::fs::write(&file, "| a | b |\n|---|---|\n| c | d |\n").unwrap();
+                    s.execute("file.place", &json!({"path": file.to_string_lossy()}))
+                }
+            };
+            let r = r.unwrap_or_else(|e| panic!("{way}, {last}: {e}"));
+            check(&s);
+            let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+            assert_eq!(st.tables.len(), 1, "{way}, {last}: {:?}", st.text);
+            let warned = r["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().unwrap().contains("don't show")));
+            let shown = {
+                let cs = designcraft_compose::compose_story(&s.doc().unwrap().doc, doc::StoryId(sid), &Default::default());
+                cs.frames.iter().any(|f| !f.tables.is_empty())
+            };
+            assert_eq!((warned, shown), (warns, last == "frame"), "{way}, {last}: {r}");
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert_eq!(s.doc().unwrap().doc.stories, before, "{way}, {last}: undone");
+        }
+    }
+}
+
 /// The footnote command refuses table cells, but an opened file can put a note there.
 #[test]
 fn convert_table_to_text_keeps_what_a_cells_footnote_holds() {

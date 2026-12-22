@@ -131,12 +131,12 @@ pub(crate) fn adopt_tracks(
     d: &mut designcraft_doc::Document,
     table: designcraft_doc::Table,
     src: &designcraft_doc::Document,
-) -> (designcraft_doc::Table, Arc<designcraft_doc::Styles>) {
+) -> Result<(designcraft_doc::Table, Arc<designcraft_doc::Styles>)> {
     let id = table.id;
     let mut slice = track_slice(table);
-    let from = adopt_text(d, &mut slice, src, CopiedTables::Cells);
+    let from = adopt_text(d, &mut slice, src, CopiedTables::Cells)?;
     let table = slice.tables.remove(&id).map(Arc::unwrap_or_clone).unwrap_or_else(|| designcraft_doc::Table::new(id, 1, 1, 0, 0, 0.0));
-    (table, from)
+    Ok((table, from))
 }
 
 /// The text Copy and Cut take: the selected text or, with every cell of a table selected (Table ›
@@ -234,15 +234,15 @@ fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) 
 /// Copied text `slice` pasted into `d`: the graphics it places (from `src`, its
 /// [`text_source`]) under `d`'s ids, since `src`'s may name other files in another document;
 /// fresh ids for its anchored items and copies of the stories its anchored text frames show; the
-/// styles and swatches it names that `d` lacks. Its tables land on the styles here, its own ones
-/// as `top` says. Returns `src`'s styles with their swatches named as here: what cells of `slice`
-/// that the caller settles come from.
+/// styles, swatches and text variables it names that `d` lacks. Its tables land on the styles
+/// here, its own ones as `top` says. Returns `src`'s styles with their swatches named as here:
+/// what cells of `slice` that the caller settles come from.
 fn adopt_text(
     d: &mut designcraft_doc::Document,
     slice: &mut designcraft_doc::Story,
     src: &designcraft_doc::Document,
     top: CopiedTables,
-) -> Arc<designcraft_doc::Styles> {
+) -> Result<Arc<designcraft_doc::Styles>> {
     let refs: std::collections::BTreeSet<designcraft_doc::AssetId> = designcraft_doc::story_asset_refs(slice).into_iter().collect();
     let mut map = std::collections::HashMap::new();
     for a in refs {
@@ -255,10 +255,10 @@ fn adopt_text(
     designcraft_doc::remap_story_assets(slice, &map);
     let landing = TableLanding::begin(d, src, &Copied { slice: Some(slice), ..Default::default() });
     d.adopt_anchored_from(slice, src);
-    let adopted = d.adopt_text_styles_and_swatches(src, slice);
+    let adopted = d.adopt_text_styles_and_swatches(src, slice)?;
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
     let stories: Vec<designcraft_doc::StoryId> = d.anchored_stories(slice).into_keys().collect();
-    landing.settle(d, adopted, Some((slice, top)), stories)
+    Ok(landing.settle(d, adopted, Some((slice, top)), stories))
 }
 
 /// The region style names the cells of `slice` had where they were copied from, when it is the
@@ -310,7 +310,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 }
                 super::object::retarget_copied_xrefs(d, &items, &stories);
                 // Objects from another document keep their colours here too (#1743).
-                let adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh);
+                let adopted = d.adopt_item_styles_and_swatches(&items, &mut fresh)?;
                 super::style::drop_adopted_taken_shortcuts(d, &adopted);
                 landing.settle(d, adopted, None, stories.values().copied());
                 let end = super::anchored::anchor_items(d, t.story, r.start, fresh, &Default::default())?;
@@ -351,11 +351,11 @@ fn paste_slice(
     source: &designcraft_doc::Document,
     tables: CopiedTables,
 ) -> Result<Value> {
-    // Type on a path can't hold a table: its tables come in as their text.
+    // A story only on paths can't hold a table: the tables come in as their text.
     let tables_as_text = if story_on_path(&s.doc()?.doc, t.story) { slice.tables_to_text().len() } else { 0 };
     check_paste_depth(s, &t, &slice)?;
     s.edit(|d, sel| {
-        adopt_text(d, &mut slice, source, tables);
+        adopt_text(d, &mut slice, source, tables)?;
         let (end, r, at, slice_len, before) = {
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
@@ -411,6 +411,12 @@ fn paste_slice(
         // next Backspace edits text instead of clearing them.
         sel.cells = None;
         let mut result = json!({"pos": end, "formatted": true});
+        if t.cell.is_none() && !slice.tables.is_empty() {
+            let new = d.story(t.story).map(|st| &anchored_table_ids(st) - &before).unwrap_or_default();
+            if let Some(warning) = tables_past_paths_warning(d, t.story, new) {
+                result["warnings"] = json!([warning]);
+            }
+        }
         if tables_as_text > 0 {
             result["tablesAsText"] = json!(tables_as_text);
             result["warnings"] = json!([tables_as_text_warning(tables_as_text)]);
@@ -605,12 +611,12 @@ fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::P
 }
 
 /// Text from the system clipboard as story text: no leading byte-order mark (some applications
-/// put one first), Unix line ends, and none of the private-use characters (U+E000–U+E1FF) that
-/// stories use as markers for breaks, footnotes, tables and variables, since a stray one would be
-/// read as a marker without its payload.
+/// put one first), the line ends of [`super::story_line_ends`], and none of the private-use
+/// characters (U+E000–U+E1FF) that stories use as markers for breaks, footnotes, tables and
+/// variables, since a stray one would be read as a marker without its payload.
 fn outside_text(text: &str) -> Result<String> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let text: String = text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
+    let text: String = super::story_line_ends(text).chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
     if text.is_empty() { Err(super::bad("edit.paste", "the clipboard holds no text")) } else { Ok(text) }
 }
 
@@ -653,7 +659,7 @@ fn paste_text_frame(
         let (id, sid) = d.add_text_frame(sr, rect(max_h), lid, &text, para)?;
         if let Some((sl, source)) = slice {
             let mut sl = (**sl).clone();
-            adopt_text(d, &mut sl, source, copied_tables(&cut_out));
+            adopt_text(d, &mut sl, source, copied_tables(&cut_out))?;
             let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             st.insert_story(0, &sl);
             // A first paragraph that captions a pasted table follows that table to its new id. Into
@@ -696,12 +702,32 @@ pub(crate) fn tables_as_text_warning(n: usize) -> String {
     format!("text on a path can't hold a table; {n} table(s) converted to text")
 }
 
-/// Whether `story` runs through a frame of type on a path, which can't hold a table.
+/// What a command that puts the tables `new` into `story` says when some of them don't show: they
+/// come after everything the story's frames that hold tables have room for, and only type on a path
+/// follows.
+pub(crate) fn tables_past_paths_warning(
+    doc: &designcraft_doc::Document,
+    story: designcraft_doc::StoryId,
+    new: impl IntoIterator<Item = u64>,
+) -> Option<String> {
+    let last = *doc.story(story)?.frames.last()?;
+    if doc.item(last).or_else(|| doc.anchored_item(last))?.text_frame()?.options.holds_tables() {
+        return None;
+    }
+    let cs = designcraft_compose::compose_story(doc, story, &Default::default());
+    let shows = |id: &u64| cs.frames.iter().any(|f| f.tables.iter().any(|t| t.table == *id));
+    let n = new.into_iter().filter(|id| !shows(id)).count();
+    (n > 0).then(|| {
+        format!("{n} table(s) and the text after don't show: only text on a path follows here, which can't hold a table. Add or enlarge a text frame")
+    })
+}
+
+/// Whether every frame of `story` is type on a path, so none can hold a table
+/// ([`designcraft_doc::TextFrameOptions::holds_tables`]). A story without a frame may still get one.
 pub(crate) fn story_on_path(doc: &designcraft_doc::Document, story: designcraft_doc::StoryId) -> bool {
     doc.story(story).is_some_and(|st| {
-        st.frames
-            .iter()
-            .any(|&id| doc.item(id).or_else(|| doc.anchored_item(id)).and_then(|it| it.text_frame()).is_some_and(|tf| tf.options.path.is_some()))
+        let mut frames = st.frames.iter().filter_map(|&id| doc.item(id).or_else(|| doc.anchored_item(id))?.text_frame()).peekable();
+        frames.peek().is_some() && !frames.any(|tf| tf.options.holds_tables())
     })
 }
 

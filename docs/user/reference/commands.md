@@ -1089,7 +1089,7 @@ How to read an entry:
 **IDML Losses**
 
 ```text
-{} → {editorialNotes, endnotes, hyphenationExceptions}: what saving the document as IDML would lose (editorial notes and hyphenation exceptions aren't written; endnotes become plain text in the endnote frame). A `.idml` save refuses while any is non-zero, unless allowLoss
+{} → {editorialNotes, endnotes, hyphenationExceptions, brokenCellLinks}: what saving the document as IDML would lose (editorial notes and hyphenation exceptions aren't written; endnotes become plain text in the endnote frame; brokenCellLinks counts the table cells whose broken style link isn't written, so they follow their table style again). A `.idml` save refuses while any is non-zero, unless allowLoss
 ```
 
 ### `file.importXml`
@@ -3555,7 +3555,7 @@ How to read an entry:
 **Clear Overrides**
 
 ```text
-{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — each target cell takes its styles' values for every attribute they define (direct style over the table style's region styles); nothing to clear leaves no undo step
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — each target cell takes its styles' values for every attribute they define (direct style over the table style's region styles); an edited edge is cleared in the cell across it too; nothing to clear leaves no undo step
 ```
 
 ### `style.cell.clearUndefined`
@@ -3563,7 +3563,7 @@ How to read an entry:
 **Clear Attributes Not Defined By Style**
 
 ```text
-{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — every attribute but the paragraph style that none of a target cell's styles defines takes a new cell's value; nothing to reset leaves no undo step
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — every attribute but the paragraph style that none of a target cell's styles defines takes a new cell's value; an edited edge is reset in the cell across it too; nothing to reset leaves no undo step
 ```
 
 ### `style.cell.create`
@@ -3999,7 +3999,7 @@ How to read an entry:
 **Convert Text to Table** · menu: Table
 
 ```text
-{columnSeparator?: tab|comma|paragraph|text (tab), rowSeparator?: paragraph|tab|comma|text (paragraph), columns?: number of columns when both separators are the same (1, at most 200), tableStyle?: name | null ([Basic Table]; absent: the default table style), width?: table width (default: the column)} — the selected paragraphs become a table, as InDesign's Convert Text to Table; the words tab, comma and paragraph name those separators, any other text is the separator itself
+{columnSeparator?: tab|comma|paragraph|text (tab), rowSeparator?: paragraph|tab|comma|text (paragraph), columns?: number of columns when both separators are the same (1, at most 200), tableStyle?: name | null ([Basic Table]; absent: the default table style), width?: table width (default: the column)} — the selected paragraphs become a table, as InDesign's Convert Text to Table; the words tab, comma and paragraph name those separators, any other text is the separator itself → {table, rows, warnings?: [text] when the table doesn't show}
 ```
 
 ### `table.convertRowsToBody`
@@ -4143,7 +4143,7 @@ How to read an entry:
 **Create Table**
 
 ```text
-{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), headerColumns? (0 to columns - 1), headerColumnsSide?: left|right, tableStyle?: name | null ([Basic Table]; absent: the default table style), width? (default: the text column less the paragraph's indents), direction?: leftToRight|rightToLeft (default: the direction of the paragraph at the insertion point), rect?: [x0, y0, x1, y1] in spread coordinates, spread? (0)} — at the text insertion point, styled in the same step; in a table cell the table nests in that cell (at most 8 deep); with `rect`, in a new text frame that the table fills (no insertion point needed, `width` ignored, the result adds `frame`) → {story, table, parent: {table, row, col} | null}
+{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), headerColumns? (0 to columns - 1), headerColumnsSide?: left|right, tableStyle?: name | null ([Basic Table]; absent: the default table style), width? (default: the text column less the paragraph's indents), direction?: leftToRight|rightToLeft (default: the direction of the paragraph at the insertion point), rect?: [x0, y0, x1, y1] in spread coordinates, spread? (0)} — at the text insertion point, styled in the same step; in a table cell the table nests in that cell (at most 8 deep); with `rect`, in a new text frame that the table fills (no insertion point needed, `width` ignored, the result adds `frame`) → {story, table, parent: {table, row, col} | null, warnings?: [text] when the table doesn't show}
 ```
 
 ### `table.insertColumn`

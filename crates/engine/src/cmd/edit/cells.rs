@@ -1,6 +1,7 @@
 //! Paste over table cells: tab-separated text fills a cell range from its top-left cell
 //! (TBL-P06 rules P2–P5), and copied cells or a copied table replace the cells they land on (P1).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use designcraft_doc::{
@@ -51,15 +52,19 @@ pub(super) fn cell_target(s: &Session, caret_rule: bool) -> Option<CellTarget> {
 
 /// Rows of fields from clipboard text: line ends made LF and story markers dropped
 /// ([`super::outside_text`]), rows split on LF and fields on TAB, a field in double quotes
-/// (`""` inside for one) holding TABs and LFs as spreadsheet applications write it. One final LF
-/// ends the last row. Short rows are padded with empty fields. Text with no TAB and no LF is one
-/// field as it is.
+/// (`""` inside for one) holding TABs and LFs as spreadsheet applications write it; a `"` that
+/// opens no such field is text ([`quote_literal_fields`]). One final LF ends the last row. Short
+/// rows are padded with empty fields. Text with no TAB and no LF is one field as it is.
 ///
 /// At most `max_rows` rows of `max_cols` fields are read; the rest is skipped as it is scanned,
 /// so oversized text is refused by [`check_fit`] without being built whole.
 pub(super) fn grid_from_text(text: &str, max_rows: usize, max_cols: usize) -> Result<Vec<Vec<String>>> {
     let text = super::outside_text(text)?;
-    let mut grid = if text.contains(['\t', '\n']) { craft_csv::records(&text, '\t', '"', max_rows, max_cols) } else { vec![vec![text]] };
+    let mut grid = if text.contains(['\t', '\n']) {
+        craft_csv::records(&quote_literal_fields(&text, max_rows), '\t', '"', max_rows, max_cols)
+    } else {
+        vec![vec![text]]
+    };
     let cols = grid.iter().map(Vec::len).max().unwrap_or(0);
     if cols == 0 {
         return Err(bad("the clipboard holds no text"));
@@ -68,6 +73,50 @@ pub(super) fn grid_from_text(text: &str, max_rows: usize, max_cols: usize) -> Re
         row.resize(cols, String::new());
     }
     Ok(grid)
+}
+
+/// The first `max_rows` rows of tab-separated `text` with each literal field that starts with `"`
+/// written as a quoted one. A field is a quoted one when its closing quote stands directly before
+/// a TAB, an LF or the end of the text; any other is literal up to the next TAB or LF, its quotes
+/// included. `craft_csv` takes every `"` at the start of a field for an opening one.
+fn quote_literal_fields(text: &str, max_rows: usize) -> Cow<'_, str> {
+    if !text.contains('"') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let (mut rest, mut rows) = (text, 0usize);
+    while rows < max_rows && !rest.is_empty() {
+        let quoted = quoted_field_len(rest);
+        let (field, tail) = rest.split_at(quoted.or_else(|| rest.find(['\t', '\n'])).unwrap_or(rest.len()));
+        if quoted.is_none() && field.starts_with('"') {
+            craft_csv::push_field(&mut out, field, '\t');
+        } else {
+            out.push_str(field);
+        }
+        let mut after = tail.chars();
+        if let Some(sep) = after.next() {
+            out.push(sep);
+            rows += usize::from(sep == '\n');
+        }
+        rest = after.as_str();
+    }
+    Cow::Owned(out)
+}
+
+/// The length of the quoted field `text` starts with, its quotes included; `None` when it starts
+/// with a literal field. The scan stops at the first `"` that is not doubled, so the unclosed
+/// quotes of a text are all found in one pass over it: a field after this one that starts with an
+/// unclosed quote is where this scan stopped, or past it.
+fn quoted_field_len(text: &str) -> Option<usize> {
+    let mut rest = text.strip_prefix('"')?;
+    loop {
+        rest = &rest[rest.find('"')? + 1..];
+        match rest.chars().next() {
+            Some('"') => rest = &rest[1..],
+            None | Some('\t' | '\n') => return Some(text.len() - rest.len()),
+            Some(_) => return None,
+        }
+    }
 }
 
 /// P4-1: a `rows` × `cols` grid pasted from cell `(r0, c0)` must fit in the table. Merged cells
@@ -284,7 +333,7 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
                     Arc::make_mut(t).style.clear();
                 }
             }
-            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells);
+            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells)?;
             let mut copy = super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))?;
             d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
             let chains = from.copied_chains(&regions, &copy.cells);

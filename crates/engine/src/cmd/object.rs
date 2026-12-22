@@ -1321,7 +1321,7 @@ fn duplicate_placed_with_story_map(
     retarget_copied_xrefs(dst, src, &story_map);
     // Objects from another document keep their named swatches (#1743) and text styles; a chord
     // a style here holds stays with it.
-    let adopted = dst.adopt_styles_and_swatches(src, &out);
+    let adopted = dst.adopt_styles_and_swatches(src, &out)?;
     super::style::drop_adopted_taken_shortcuts(dst, &adopted);
     let dropped = std::mem::take(&mut landing.dropped);
     landing.settle(dst, adopted, None, story_map.values().copied());

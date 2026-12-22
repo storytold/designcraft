@@ -13,7 +13,7 @@ use crate::item::{Fill, Item, Stroke, TextFrameOptions};
 use crate::story::Story;
 use crate::styles::{AltFillsAttrs, AltStrokesAttrs, CellStrokeAttrs};
 use crate::table::{AltFills, AltStrokes, Cell, CellStroke, Table, TableOptions};
-use crate::{Document, ItemId};
+use crate::{Document, ItemId, vars};
 
 /// The paragraph and character styles a paste or copy from another document brought in, by name,
 /// and the hidden swatches that came in under new names, as the name in the source → the name here.
@@ -419,12 +419,14 @@ impl Document {
     /// swatch whose name this document has keeps this document's definition. A hidden swatch (an
     /// unnamed colour or gradient a paste made) whose name this document has with another
     /// definition comes in under a free name, and the pasted references follow it, so the pasted
-    /// objects keep their own colours. Returns the names of the paragraph and character styles
-    /// that came in, whose shortcuts are as `src` had them.
-    pub fn adopt_styles_and_swatches(&mut self, src: &Document, items: &[ItemId]) -> AdoptedStyles {
+    /// objects keep their own colours. Text variables come as [`Document::adopt_variables`] says,
+    /// and their instances in the pasted text follow them; a document full of variables is an
+    /// error. Returns the names of the paragraph and character styles that came in, whose
+    /// shortcuts are as `src` had them.
+    pub fn adopt_styles_and_swatches(&mut self, src: &Document, items: &[ItemId]) -> Result<AdoptedStyles, crate::DocError> {
         let ids: Vec<ItemId> = items.iter().copied().filter(|id| self.item(*id).is_some()).collect();
         let mut copies: Vec<Item> = ids.iter().filter_map(|id| self.item(*id).cloned()).collect();
-        let (changed, adopted) = self.adopt_names(src, &mut copies, None);
+        let (changed, adopted) = self.adopt_names(src, &mut copies, None)?;
         if changed {
             for (id, copy) in ids.iter().zip(copies) {
                 if let Some(it) = self.item_mut(*id) {
@@ -432,26 +434,26 @@ impl Document {
                 }
             }
         }
-        adopted
+        Ok(adopted)
     }
 
     /// [`Document::adopt_styles_and_swatches`] for `items` given as values: objects about to be
     /// anchored in text, which [`Document::item`] doesn't find. Their frames' stories are this
     /// document's.
-    pub fn adopt_item_styles_and_swatches(&mut self, src: &Document, items: &mut [Item]) -> AdoptedStyles {
-        self.adopt_names(src, items, None).1
+    pub fn adopt_item_styles_and_swatches(&mut self, src: &Document, items: &mut [Item]) -> Result<AdoptedStyles, crate::DocError> {
+        Ok(self.adopt_names(src, items, None)?.1)
     }
 
     /// [`Document::adopt_styles_and_swatches`] for text `slice` copied from `src`, about to be
     /// pasted into a story of this document. The stories of its anchored frames are this
     /// document's.
-    pub fn adopt_text_styles_and_swatches(&mut self, src: &Document, slice: &mut Story) -> AdoptedStyles {
-        self.adopt_names(src, &mut [], Some(slice)).1
+    pub fn adopt_text_styles_and_swatches(&mut self, src: &Document, slice: &mut Story) -> Result<AdoptedStyles, crate::DocError> {
+        Ok(self.adopt_names(src, &mut [], Some(slice))?.1)
     }
 
     /// The adoption for pasted `items` and text `slice`: true when a hidden swatch came in under a
     /// new name and `items` changed, and the styles adopted.
-    fn adopt_names(&mut self, src: &Document, items: &mut [Item], slice: Option<&mut Story>) -> (bool, AdoptedStyles) {
+    fn adopt_names(&mut self, src: &Document, items: &mut [Item], mut slice: Option<&mut Story>) -> Result<(bool, AdoptedStyles), crate::DocError> {
         let used = RefCell::new(BTreeSet::new());
         let collect = |v: &mut String| {
             used.borrow_mut().insert(v.clone());
@@ -477,6 +479,28 @@ impl Document {
             collect_names(&n, st, 0, &mut inner);
             style_names(st, 0, &mut paras, &mut chars);
             todo.extend(inner.into_iter().filter(|s| seen.insert(*s)));
+        }
+        let mut variables = BTreeSet::new();
+        for st in slice.as_deref().into_iter().chain(seen.iter().filter_map(|sid| self.story(*sid))) {
+            vars::used_variables(st, 0, &mut variables);
+        }
+        let own = self.text_variables.len();
+        let renumbered = self.adopt_variables(src, &variables)?;
+        if !renumbered.is_empty() {
+            if let Some(st) = slice.as_deref_mut() {
+                vars::renumber_variables(st, &renumbered, 0);
+            }
+            for sid in &seen {
+                if let Some(st) = self.story_mut(*sid) {
+                    vars::renumber_variables(st, &renumbered, 0);
+                }
+            }
+        }
+        // A running header shows text of the style it names.
+        for v in self.text_variables.iter().skip(own) {
+            if let vars::VarKind::RunningHeader { style, character, .. } = &v.kind {
+                if *character { &mut chars } else { &mut paras }.insert(style.clone());
+            }
         }
         let adopted = self.adopt_styles(src, paras, chars);
         {
@@ -530,7 +554,7 @@ impl Document {
         if added > 0 {
             self.refresh_gradient_stops();
         }
-        (changed, AdoptedStyles { paragraph: adopted.0, character: adopted.1, swatches: renamed })
+        Ok((changed, AdoptedStyles { paragraph: adopted.0, character: adopted.1, swatches: renamed }))
     }
 
     /// Bring from `src` the swatches that the styles added since `before` name (styles brought

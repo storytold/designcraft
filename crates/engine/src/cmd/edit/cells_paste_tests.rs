@@ -204,6 +204,53 @@ fn a_quoted_field_with_tab_and_line_feed_stays_in_one_cell() {
     s.doc().unwrap().doc.check().unwrap();
 }
 
+/// A field is quoted only when its closing quote ends it; any other `"` is text.
+#[test]
+fn a_quote_that_opens_no_quoted_field_is_text() {
+    let cases: [(&str, &[&[&str]]); 16] = [
+        ("\"Big\" one\tA", &[&["\"Big\" one", "A"]]),
+        ("\"Small\tB\nPlain\tC", &[&["\"Small", "B"], &["Plain", "C"]]),
+        ("\"Big\" one\tA\r\n\"Small\tB\r\nPlain\tC\r\n", &[&["\"Big\" one", "A"], &["\"Small", "B"], &["Plain", "C"]]),
+        ("\"a\rb\tc\r", &[&["\"a", ""], &["b", "c"]]),
+        ("\"a\nb\"\tc", &[&["a\nb", "c"]]),
+        ("\"a\r\nb\"\r\n\"c", &[&["a\nb"], &["\"c"]]),
+        ("x\t\"a\tb\"", &[&["x", "a\tb"]]),
+        ("x\ty\"", &[&["x", "y\""]]),
+        ("x\t\"", &[&["x", "\""]]),
+        ("\"\"\tx\n", &[&["", "x"]]),
+        ("\"\"\"x\"\"\"\t\"\"\"\"", &[&["\"x\"", "\""]]),
+        ("\"\"a\t\"\"\"", &[&["\"\"a", "\"\"\""]]),
+        ("5\" pipe\tsay \"hi\"", &[&["5\" pipe", "say \"hi\""]]),
+        ("\"a \"\"b\"\"\tc\n\"d\"\te", &[&["\"a \"\"b\"\"", "c"], &["d", "e"]]),
+        ("\"é\" ü\t\"é\"", &[&["\"é\" ü", "é"]]),
+        ("\"lone\"", &[&["\"lone\""]]),
+    ];
+    for (text, want) in cases {
+        assert_eq!(cells::grid_from_text(text, 10, 10).unwrap(), want, "{text:?}");
+    }
+    // Rows and columns past the caps are not read, whatever quotes they hold.
+    let grid = cells::grid_from_text("\"a\tb\t\"c\n\"d\te\n\"f\tg\n", 2, 2).unwrap();
+    assert_eq!(grid, [["\"a", "b"], ["\"d", "e"]]);
+    // Many unclosed quotes: each field is itself.
+    let many = "\"\"\"a\t".repeat(200_000);
+    assert!(cells::grid_from_text(&many, 3, 300_000).unwrap()[0][..200_000].iter().all(|f| f == "\"\"\"a"));
+}
+
+/// The cells next to and below a field with a stray quote get their own values.
+#[test]
+fn a_stray_quote_pasted_over_cells_or_at_a_caret_in_a_cell_stays_in_its_cell() {
+    let text = "\"Big\" one\tA\r\n\"Small\tB\r\nPlain\tC\r\n";
+    for caret in [false, true] {
+        let (mut s, sid, tid) = table(3, 2);
+        if !caret {
+            select(&mut s, 0, 0);
+        }
+        s.execute("edit.paste", &json!({"text": text})).unwrap();
+        assert_eq!(texts(&tbl(&s, sid, tid)), [["\"Big\" one", "A"], ["\"Small", "B"], ["Plain", "C"]], "caret: {caret}");
+        s.doc().unwrap().doc.check().unwrap();
+    }
+}
+
 #[test]
 fn oversized_or_malformed_pastes_are_refused_without_building_the_grid() {
     let (mut s, sid, tid) = table(2, 2);
@@ -561,5 +608,111 @@ fn plain_text_pastes_no_formatting_into_or_as_a_table_and_invalid_text_pastes_no
         if first.is_none() {
             assert_eq!(texts(&t), texts(&before.tables[&tid]), "{case}");
         }
+    }
+}
+
+/// Every line and paragraph separator lands in a cell, at a caret in a cell, and in a new frame as
+/// it does at a caret in a story; a vertical tab is a forced line break there.
+#[test]
+fn separators_in_outside_text_are_the_same_in_a_cell_as_in_a_story() {
+    for (outside, stored) in [
+        ("a\u{B}b", Some("a\u{2028}b")),
+        ("a\u{2028}b", Some("a\u{2028}b")),
+        ("a\u{C}b", None),
+        ("a\u{85}b", None),
+        ("a\u{2029}b", None),
+        ("a\u{B}\u{B}b\u{B}", Some("a\u{2028}\u{2028}b\u{2028}")),
+        ("a\r\nb", Some("a\nb")),
+        ("a\rb\u{B}c", Some("a\nb\u{2028}c")),
+    ] {
+        for command in ["edit.paste", "edit.pasteWithoutFormatting"] {
+            let (mut s, sid, tid) = table(2, 2);
+            let plain_text = command != "edit.paste";
+            let caret = |s: &mut Session| s.active_mut().unwrap().selection.cells = None;
+            let new_frame = |s: &mut Session| {
+                let r = s.execute("edit.paste", &json!({"plainText": plain_text, "text": outside})).unwrap();
+                let doc = &s.doc().unwrap().doc;
+                let story = doc.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+                doc.story(story).unwrap().text.clone()
+            };
+            // At a caret in a story without other text.
+            let r = s.execute("frame.create", &json!({"rect": [36, 520, 336, 600], "content": "text"})).unwrap();
+            let plain = StoryId(r["story"].as_u64().unwrap());
+            s.execute("text.select", &json!({"story": plain.0, "anchor": 0, "focus": 0})).unwrap();
+            s.execute(command, &json!({"text": outside})).unwrap();
+            let story = s.doc().unwrap().doc.story(plain).unwrap().text.clone();
+            if let Some(stored) = stored {
+                assert_eq!(story, stored, "{command} {outside:?}");
+            }
+            // A quoted field over the selected cells, with formatting and as plain text.
+            s.execute("table.select", &json!({"story": sid.0, "table": tid, "rows": [0, 0], "cols": [0, 0]})).unwrap();
+            s.execute("edit.paste", &json!({"plainText": plain_text, "text": format!("\"{outside}\"\tx")})).unwrap();
+            assert_eq!(tbl(&s, sid, tid).cell(0, 0).unwrap().text.text, story, "{command} quoted {outside:?}");
+            // At a caret in an empty cell.
+            select(&mut s, 1, 0);
+            s.execute("table.clearCells", &json!({})).unwrap();
+            select(&mut s, 1, 0);
+            caret(&mut s);
+            s.execute(command, &json!({"text": outside})).unwrap();
+            assert_eq!(tbl(&s, sid, tid).cell(1, 0).unwrap().text.text, story, "{command} caret in a cell {outside:?}");
+            // With no insertion point.
+            s.execute("edit.deselectAll", &json!({})).unwrap();
+            assert_eq!(new_frame(&mut s), story, "{command} new frame {outside:?}");
+            s.doc().unwrap().doc.check().unwrap();
+        }
+    }
+}
+
+/// A header row or a footer row copied alone keeps its kind and the look its table style gives it,
+/// pasted at a caret as a table without a body row, which saves and reopens and keeps its look
+/// through IDML; pasted over cells, the rows there keep their kinds.
+#[test]
+fn a_header_or_footer_row_copied_alone_keeps_its_kind_and_look() {
+    use designcraft_doc::RowKind;
+    for (row, kind, fill) in [(0, RowKind::Header, "[Black]"), (3, RowKind::Footer, "[Registration]")] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 400], "content": "text"})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        let made = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1, "footerRows": 1})).unwrap();
+        let tid = made["table"].as_u64().unwrap();
+        s.execute("style.cell.create", &json!({"name": "Head", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Foot", "fill": "[Registration]"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Data", "header": "Head", "footer": "Foot"})).unwrap();
+        s.execute("style.table.apply", &json!({"name": "Data", "table": tid})).unwrap();
+        s.execute("table.setCell", &json!({"table": tid, "row": row, "col": 0, "text": "Name"})).unwrap();
+        s.execute("table.select", &json!({"table": tid, "rows": [row, row], "cols": [0, 1]})).unwrap();
+        let copied = json!({"text": s.execute("edit.copy", &json!({})).unwrap()["text"]});
+        let look = |t: &Table| t.cells.iter().map(|c| (c.fill.clone(), c.text.text.clone())).collect::<Vec<_>>();
+        let want = vec![(fill.to_string(), "Name".to_string()), (fill.to_string(), String::new())];
+
+        let r = s.execute("frame.create", &json!({"rect": [36, 420, 336, 600], "content": "text"})).unwrap();
+        let to = StoryId(r["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": to.0, "anchor": 0, "focus": 0})).unwrap();
+        let before = s.doc().unwrap().doc.stories.clone();
+        s.execute("edit.paste", &copied).unwrap();
+        let only = |d: &designcraft_doc::Document, story: StoryId| (**d.story(story).unwrap().tables.values().next().unwrap()).clone();
+        let holds = |t: &Table, what: &str| {
+            assert_eq!(t.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [kind], "{what}");
+            assert_eq!(look(t), want, "{kind:?} {what}");
+        };
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        holds(&only(d, to), "pasted at a caret");
+        holds(&only(&designcraft_format::load(&designcraft_format::save(d).unwrap()).unwrap(), to), "saved and opened");
+        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(d)).unwrap();
+        back.check().unwrap();
+        let tables = back.stories.values().flat_map(|st| st.tables.values()).filter(|t| t.nrows() == 1).collect::<Vec<_>>();
+        assert_eq!(tables.len(), 1, "one through IDML");
+        // IDML import makes the rows of a table without a body row body rows.
+        assert_eq!(look(tables[0]), want, "{kind:?} through IDML");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.stories, before, "undone");
+
+        s.execute("table.select", &json!({"story": sid.0, "table": tid, "rows": [1, 1], "cols": [0, 1]})).unwrap();
+        s.execute("edit.paste", &copied).unwrap();
+        let t = tbl(&s, sid, tid);
+        assert_eq!(t.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [RowKind::Header, RowKind::Body, RowKind::Body, RowKind::Footer]);
+        assert_eq!(t.cell(1, 0).unwrap().text.text, "Name");
     }
 }
