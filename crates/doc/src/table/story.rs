@@ -47,7 +47,7 @@ impl crate::Document {
 }
 
 impl Story {
-    /// Visit this story and every text inside it (table cells, footnotes), mutably.
+    /// Visit this story and every text inside it (table cells, footnotes, endnotes), mutably.
     pub fn for_each_text_mut(&mut self, f: &mut impl FnMut(&mut Story)) {
         f(self);
         for t in self.tables.values_mut() {
@@ -57,6 +57,9 @@ impl Story {
         }
         for n in &mut self.notes {
             std::sync::Arc::make_mut(n).text.for_each_text_mut(f);
+        }
+        for e in &mut self.endnotes {
+            std::sync::Arc::make_mut(e).text.for_each_text_mut(f);
         }
     }
 

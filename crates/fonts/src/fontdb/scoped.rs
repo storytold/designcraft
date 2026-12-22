@@ -358,7 +358,9 @@ impl ScopedFonts<'_> {
     /// document's, loaded, or installed on the system, not loading it). SVGs exported from
     /// Illustrator name fonts this way (`font-family="'MyriadPro-Regular'"`).
     pub fn postscript_face(&self, name: &str) -> Option<(String, String)> {
-        let named = |ps: Option<&str>| ps.is_some_and(|ps| ps.eq_ignore_ascii_case(name));
+        let named = |ps: Option<&str>| {
+            ps.is_some_and(|ps| ps.eq_ignore_ascii_case(name) || super::face::pdf_subset_unprefixed(ps).is_some_and(|u| u.eq_ignore_ascii_case(name)))
+        };
         let matches_face = |f: &FontFace| named(f.postscript_name()) || named(f.instance_postscript_name().as_deref());
         if let Some(f) = self.own().iter().chain(self.db.read_faces().iter()).find(|f| matches_face(f)) {
             return Some((f.family.clone(), f.style.clone()));

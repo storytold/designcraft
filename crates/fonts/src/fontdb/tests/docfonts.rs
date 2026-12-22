@@ -420,14 +420,17 @@ fn pdf_subsetted_document_fonts_are_skipped_when_system_font_exists() {
     let db = FontDb::with_font_dirs(vec![system]);
     let r = db.load_document_fonts(&folder, &|_| Ok(()));
     assert_eq!((r.faces, r.scope), (0, 0), "subsetted face skipped when installed system font matches");
+    assert!(r.skipped.iter().any(|s| s.contains("Subset-Sub.ttf")), "skipped subset should be recorded: {:?}", r.skipped);
     let face = db.scoped(r.scope).face(FAMILY, "Regular");
     assert!(face.covers('b') && matches!(face.source, FontSource::Installed(_)));
 
-    // Without a matching system font, the subsetted face is still loaded.
+    // Without a matching system font, the subsetted face is still loaded, and its unprefixed
+    // PostScript name resolves via postscript_face.
     let isolated = FontDb::with_font_dirs(vec![]);
     let r2 = isolated.load_document_fonts(&folder, &|_| Ok(()));
     assert_eq!(r2.faces, 1);
     assert!(isolated.scoped(r2.scope).face(FAMILY, "Regular").covers('a'));
+    assert_eq!(isolated.scoped(r2.scope).postscript_face("DocFontSubset-Regular"), Some((FAMILY.to_string(), "Regular".to_string())),);
     let _ = std::fs::remove_dir_all(&root);
 }
 
