@@ -160,6 +160,11 @@ pub const GENERATED_TOC_STYLE_LABEL: &str = "designcraft.generatedTocStyle";
 /// alone in the file: it imports as the default TOC style.
 pub const OLD_GENERATED_TOC_STYLE_ID: &str = "TOCStyle/Table of Contents";
 
+/// The item or object style label (a `KeyValuePair` under `Properties/Label`) that keeps a
+/// drop shadow's local `angle` when `UseGlobalLight="true"`, because `XOffset`/`YOffset`
+/// export the resolved document global light angle.
+pub const DROP_SHADOW_LOCAL_ANGLE_LABEL: &str = "designcraft.dropShadowLocalAngle";
+
 pub const PARA_BUILTINS: &[(&str, &str)] = &[("[No Paragraph Style]", "$ID/[No paragraph style]"), ("[Basic Paragraph]", "$ID/NormalParagraphStyle")];
 pub const CHAR_BUILTINS: &[(&str, &str)] = &[("[None]", "$ID/[No character style]")];
 pub const CELL_BUILTINS: &[(&str, &str)] = &[("[None]", "$ID/[None]")];

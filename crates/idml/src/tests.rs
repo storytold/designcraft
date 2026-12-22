@@ -5128,6 +5128,118 @@ fn drop_shadow_extra_attrs_inherit_and_override_from_object_style() {
 }
 
 #[test]
+fn dormant_drop_shadow_extra_attrs_round_trip_on_items_and_object_styles() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="8.0">
+        <idPkg:Styles src="Resources/Styles.xml"/>
+        <idPkg:Spread src="Spreads/Spread_s.xml"/>
+    </Document>"#;
+    let styles = r#"<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+        <RootObjectStyleGroup Self="root">
+          <ObjectStyle Self="ObjectStyle/DormantShadow" Name="DormantShadow">
+            <TransparencySetting>
+              <DropShadowSetting Mode="None" Noise="18" KnockedOut="false" UseGlobalLight="true" HonorOtherEffects="true"/>
+            </TransparencySetting>
+            <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+          </ObjectStyle>
+        </RootObjectStyleGroup>
+    </idPkg:Styles>"#;
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+        <Spread Self="s">
+          <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+          <Rectangle Self="r_dormant" AppliedObjectStyle="ObjectStyle/$ID/[None]" ItemTransform="1 0 0 1 0 0">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+              <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+              <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+            <TransparencySetting>
+              <DropShadowSetting Mode="None" Noise="12.5" KnockedOut="false" UseGlobalLight="true" HonorOtherEffects="true"/>
+            </TransparencySetting>
+          </Rectangle>
+        </Spread>
+    </idPkg:Spread>"#;
+    let zip = zip_files(&[("designmap.xml", designmap), ("Resources/Styles.xml", styles), ("Spreads/Spread_s.xml", spread)]);
+    let doc = import_idml(&zip).unwrap();
+
+    let item_ds = &doc.spreads[0].items[0].effects.drop_shadow;
+    assert!(!item_ds.on);
+    assert_drop_shadow_extra(item_ds, (12.5, false, true, true));
+
+    let style_ds = &doc.styles.object.iter().find(|s| s.name == "DormantShadow").unwrap().effects.as_ref().unwrap().drop_shadow;
+    assert!(!style_ds.on);
+    assert_drop_shadow_extra(style_ds, (18.0, false, true, true));
+
+    let exported = export_idml(&doc);
+    let spread_root = xml::parse(zip_text(&exported, "Spreads/").as_bytes()).unwrap();
+    let item_ds_el =
+        spread_root.find("Spread").unwrap().find("Rectangle").unwrap().find("TransparencySetting").unwrap().find("DropShadowSetting").unwrap();
+    assert_eq!(item_ds_el.get("Mode"), Some("None"));
+    assert_drop_shadow_xml_attrs(item_ds_el, "12.5", "false", "true", "true");
+
+    let styles_root = xml::parse(zip_text(&exported, "Resources/Styles.xml").as_bytes()).unwrap();
+    let style_el =
+        styles_root.find("RootObjectStyleGroup").unwrap().find_all("ObjectStyle").find(|s| s.get("Name") == Some("DormantShadow")).unwrap();
+    let style_ds_el = style_el.find("TransparencySetting").unwrap().find("DropShadowSetting").unwrap();
+    assert_eq!(style_ds_el.get("Mode"), Some("None"));
+    assert_drop_shadow_xml_attrs(style_ds_el, "18", "false", "true", "true");
+
+    let reopened = import_idml(&exported).unwrap();
+    let item_ds2 = &reopened.spreads[0].items[0].effects.drop_shadow;
+    assert!(!item_ds2.on);
+    assert_drop_shadow_extra(item_ds2, (12.5, false, true, true));
+    let style_ds2 = &reopened.styles.object.iter().find(|s| s.name == "DormantShadow").unwrap().effects.as_ref().unwrap().drop_shadow;
+    assert!(!style_ds2.on);
+    assert_drop_shadow_extra(style_ds2, (18.0, false, true, true));
+}
+
+#[test]
+fn drop_shadow_local_angle_survives_use_global_light_round_trip() {
+    let mut doc = small_doc();
+    doc.settings.global_light = 45.0;
+    std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut doc.spreads[0]).items[0]).effects.drop_shadow =
+        designcraft_doc::DropShadow { on: true, angle: 210.0, distance: 10.0, global_light: true, ..Default::default() };
+    let styles = std::sync::Arc::make_mut(&mut doc.styles);
+    styles.object.push(designcraft_doc::ObjectStyle {
+        name: "GlobalLightStyle".into(),
+        based_on: None,
+        effects: Some(designcraft_doc::Effects {
+            drop_shadow: designcraft_doc::DropShadow { on: true, angle: 300.0, distance: 8.0, global_light: true, ..Default::default() },
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+
+    let exported = export_idml(&doc);
+    let spread_root = xml::parse(zip_text(&exported, "Spreads/").as_bytes()).unwrap();
+    let ds_el =
+        spread_root.find("Spread").unwrap().find("TextFrame").unwrap().find("TransparencySetting").unwrap().find("DropShadowSetting").unwrap();
+    let expected_x = -10.0 * 45.0_f64.to_radians().cos();
+    let expected_y = 10.0 * 45.0_f64.to_radians().sin();
+    assert!((ds_el.num("XOffset").unwrap() - expected_x).abs() < 1e-6);
+    assert!((ds_el.num("YOffset").unwrap() - expected_y).abs() < 1e-6);
+
+    let styles_root = xml::parse(zip_text(&exported, "Resources/Styles.xml").as_bytes()).unwrap();
+    let style_el =
+        styles_root.find("RootObjectStyleGroup").unwrap().find_all("ObjectStyle").find(|s| s.get("Name") == Some("GlobalLightStyle")).unwrap();
+    let style_ds_el = style_el.find("TransparencySetting").unwrap().find("DropShadowSetting").unwrap();
+    let style_expected_x = -8.0 * 45.0_f64.to_radians().cos();
+    let style_expected_y = 8.0 * 45.0_f64.to_radians().sin();
+    assert!((style_ds_el.num("XOffset").unwrap() - style_expected_x).abs() < 1e-6);
+    assert!((style_ds_el.num("YOffset").unwrap() - style_expected_y).abs() < 1e-6);
+
+    let reopened = import_idml(&exported).unwrap();
+    let item_ds = &reopened.spreads[0].items[0].effects.drop_shadow;
+    assert!(item_ds.global_light);
+    assert!((item_ds.angle - 210.0).abs() < 1e-6, "got {}", item_ds.angle);
+    assert_eq!(reopened.light_angle(item_ds.angle, item_ds.global_light), 45.0);
+
+    let style_ds = &reopened.styles.object.iter().find(|s| s.name == "GlobalLightStyle").unwrap().effects.as_ref().unwrap().drop_shadow;
+    assert!(style_ds.global_light);
+    assert!((style_ds.angle - 300.0).abs() < 1e-6, "got {}", style_ds.angle);
+    assert_eq!(reopened.light_angle(style_ds.angle, style_ds.global_light), 45.0);
+}
+
+#[test]
 fn imports_shadows_glows_bevel_and_satin_with_indesign_defaults() {
     // Each setting as InDesign writes it: only the values that differ from its defaults.
     let d = feather_fixture(

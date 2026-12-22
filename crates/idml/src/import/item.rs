@@ -46,6 +46,25 @@ fn svg_viewbox_size(data: &[u8]) -> Option<(f64, f64)> {
 }
 
 impl<'r> Importer<'r> {
+    fn read_item_transparency(&mut self, e: &El, it: &mut Item) {
+        let Some(t) = self.with_style(e, "TransparencySetting") else { return };
+        let settings = craft_idml::model::TransparencySetting::from_el(&crate::xml::to_craft(&t));
+        if let Some(o) = settings.opacity {
+            it.opacity = (o / 100.0).clamp(0.0, 1.0) as f32;
+        }
+        if let Some(m) = settings.blend_mode.as_deref() {
+            it.blend = names::blend_in(m);
+        }
+        self.effects_from_model(&settings, &t, &mut it.effects);
+        if it.effects.drop_shadow.global_light {
+            let style_chain = self.object_style_chain(e);
+            let levels: Vec<&El> = std::iter::once(e).chain(style_chain.iter()).collect();
+            if let Some(angle) = super::object_style::drop_shadow_local_angle_in(&levels) {
+                it.effects.drop_shadow.angle = angle;
+            }
+        }
+    }
+
     pub(super) fn item(&mut self, e: &El, parent: Affine) -> Option<Item> {
         let model_item = craft_idml::model::PageItem::from_el(&crate::xml::to_craft(e))?;
         let tag = model_item.kind.name();
@@ -145,16 +164,7 @@ impl<'r> Importer<'r> {
             }
         }
         // Transparency.
-        if let Some(t) = self.with_style(e, "TransparencySetting") {
-            let settings = craft_idml::model::TransparencySetting::from_el(&crate::xml::to_craft(&t));
-            if let Some(o) = settings.opacity {
-                it.opacity = (o / 100.0).clamp(0.0, 1.0) as f32;
-            }
-            if let Some(m) = settings.blend_mode.as_deref() {
-                it.blend = names::blend_in(m);
-            }
-            self.effects_from_model(&settings, &t, &mut it.effects);
-        }
+        self.read_item_transparency(e, &mut it);
         // Text wrap.
         if let Some(w) = self.with_style(e, "TextWrapPreference") {
             let mut tw = text_wrap(&w);
