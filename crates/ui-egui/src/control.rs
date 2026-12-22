@@ -671,7 +671,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     d.vertical_unit = Some(d.unit);
                     d
                 }
-                "deleteObjectStyle" => {
+                "deleteObjectStyle" | "deleteParagraphStyle" | "deleteCharacterStyle" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));
                     d
