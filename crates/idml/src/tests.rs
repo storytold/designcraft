@@ -7494,6 +7494,9 @@ fn xref_format_import_preserves_delimiter_and_aligns_unknown_blocks() {
         r#"<CrossReferenceFormat Self="xf0" Name="SpecialDelim" AppliedCharacterStyle="n">
             <BuildingBlock Self="xf0b0" BlockType="UnknownFutureBlock" AppliedCharacterStyle="n"/>
             <BuildingBlock Self="xf0b1" BlockType="ParagraphTextBuildingBlock" AppliedCharacterStyle="n" CustomText="$ID/" AppliedDelimiter="&gt;&amp;" IncludeDelimiter="true"/>
+        </CrossReferenceFormat>
+        <CrossReferenceFormat Self="xf1" Name="QuoteDelim" AppliedCharacterStyle="n">
+            <BuildingBlock Self="xf1b0" BlockType="ParagraphTextBuildingBlock" AppliedCharacterStyle="n" CustomText="$ID/" AppliedDelimiter="&quot;" IncludeDelimiter="true"/>
         </CrossReferenceFormat></Document>"#,
     );
     let special_doc = import_idml(&zip_files(&[
@@ -7507,9 +7510,24 @@ fn xref_format_import_preserves_delimiter_and_aligns_unknown_blocks() {
     ]))
     .unwrap();
     let def = &special_doc.xref_format("SpecialDelim").unwrap().definition;
-    assert_eq!(def, r#"<partialPara delim=">&" includeDelim="true" />"#);
+    assert_eq!(def, r#"<partialPara delim=">&amp;" includeDelim="true" />"#);
     let values = designcraft_doc::xref::XrefValues { para: "Intro >& rest".into(), ..Default::default() };
     assert_eq!(designcraft_doc::xref::expand(def, &values), "Intro >&");
+
+    let qdef = &special_doc.xref_format("QuoteDelim").unwrap().definition;
+    assert_eq!(qdef, r#"<partialPara delim="&quot;" includeDelim="true" />"#);
+    let qvalues = designcraft_doc::xref::XrefValues { para: "Intro \" rest".into(), ..Default::default() };
+    assert_eq!(designcraft_doc::xref::expand(qdef, &qvalues), "Intro \u{201C}");
+
+    // Round-trip through export and reimport keeps both special delimiters intact.
+    let exported = export_idml(&special_doc);
+    let reimported = import_idml(&exported).unwrap();
+    let def2 = &reimported.xref_format("SpecialDelim").unwrap().definition;
+    assert_eq!(def2, r#"<partialPara delim=">&amp;" includeDelim="true" />"#);
+    assert_eq!(designcraft_doc::xref::expand(def2, &values), "Intro >&");
+    let qdef2 = &reimported.xref_format("QuoteDelim").unwrap().definition;
+    assert_eq!(qdef2, r#"<partialPara delim="&quot;" includeDelim="true" />"#);
+    assert_eq!(designcraft_doc::xref::expand(qdef2, &qvalues), "Intro \u{201C}");
 }
 
 #[test]
@@ -7554,4 +7572,104 @@ fn style_supplied_ruby_and_conditions_survive_roundtrip_without_style_attrs() {
     assert_eq!(run0.conditions, vec!["ParaCond"]);
     assert_eq!(run1.ruby, "char_ru");
     assert_eq!(run1.conditions, vec!["CharCond"]);
+}
+
+#[test]
+fn overlay_styles_materialize_ruby_and_conditions_and_unused_styles_warn() {
+    let mut d = Document::new(&NewDocument::default());
+    let mut styles = (*d.styles).clone();
+    styles.character.push(designcraft_doc::CharacterStyle {
+        name: "DropRuby".into(),
+        based_on: None,
+        chars: CharAttrs { ruby: Some("drop_ru".into()), conditions: Some(vec!["DropCond".into()]), ..Default::default() },
+        shortcut: String::new(),
+    });
+    styles.character.push(designcraft_doc::CharacterStyle {
+        name: "NestedRuby".into(),
+        based_on: None,
+        chars: CharAttrs { ruby: Some("nest_ru".into()), conditions: Some(vec!["NestCond".into()]), ..Default::default() },
+        shortcut: String::new(),
+    });
+    styles.character.push(designcraft_doc::CharacterStyle {
+        name: "GrepRuby".into(),
+        based_on: None,
+        chars: CharAttrs { ruby: Some("grep_ru".into()), conditions: Some(vec!["GrepCond".into()]), ..Default::default() },
+        shortcut: String::new(),
+    });
+    styles.character.push(designcraft_doc::CharacterStyle {
+        name: "UnusedChar".into(),
+        based_on: None,
+        chars: CharAttrs { ruby: Some("unused_ru".into()), conditions: Some(vec!["DropCond".into()]), ..Default::default() },
+        shortcut: String::new(),
+    });
+    styles.paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "OverlayPara".into(),
+        based_on: None,
+        next_style: None,
+        para: designcraft_doc::ParaAttrs {
+            drop_cap_lines: Some(2),
+            drop_cap_chars: Some(1),
+            drop_cap_style: Some("DropRuby".into()),
+            nested_styles: Some(vec![designcraft_doc::NestedStyle {
+                style: "NestedRuby".into(),
+                count: 1,
+                through: true,
+                until: designcraft_doc::NestedUntil::Words,
+            }]),
+            grep_styles: Some(vec![designcraft_doc::GrepStyle { style: "GrepRuby".into(), pattern: "hi".into() }]),
+            ..Default::default()
+        },
+        chars: CharAttrs::default(),
+        shortcut: String::new(),
+    });
+    styles.paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "UnusedPara".into(),
+        based_on: None,
+        next_style: None,
+        para: designcraft_doc::ParaAttrs::default(),
+        chars: CharAttrs { ruby: Some("unused_p".into()), ..Default::default() },
+        shortcut: String::new(),
+    });
+    d.styles = std::sync::Arc::new(styles);
+    for (name, color) in [("DropCond", [255, 0, 0]), ("NestCond", [0, 255, 0]), ("GrepCond", [0, 0, 255])] {
+        d.conditions.push(designcraft_doc::Condition { name: name.into(), color, visible: true });
+    }
+    let sid = designcraft_doc::StoryId(1);
+    let story = designcraft_doc::Story::with_text(sid, "Aword hi tail", ParaFormat { style: "OverlayPara".into(), ..Default::default() });
+    d.stories.insert(sid, std::sync::Arc::new(story));
+
+    let (bytes, warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(warnings.iter().any(|w| w.contains("character style UnusedChar: ruby text, conditions are not written to the style")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("paragraph style UnusedPara: ruby text are not written to the style")), "{warnings:?}");
+
+    let back = import_idml(&bytes).unwrap();
+    let s = back.stories.values().next().unwrap();
+    let (_, para_chars) = back.styles.resolve_para(&s.paras[0]);
+    let at = |needle: &str| {
+        let pos = s.text.find(needle).unwrap();
+        let mut off = 0usize;
+        let run = s
+            .chars
+            .iter()
+            .find(|r| {
+                let end = off + r.len;
+                let hit = pos >= off && pos < end;
+                off = end;
+                hit
+            })
+            .unwrap();
+        back.styles.resolve_char(&para_chars, &run.format)
+    };
+    let drop_char = at("A");
+    assert_eq!(drop_char.ruby, "drop_ru");
+    assert_eq!(drop_char.conditions, vec!["DropCond"]);
+    let nested_word = at("word");
+    assert_eq!(nested_word.ruby, "nest_ru");
+    assert_eq!(nested_word.conditions, vec!["NestCond"]);
+    let grep_match = at("hi");
+    assert_eq!(grep_match.ruby, "grep_ru");
+    assert_eq!(grep_match.conditions, vec!["GrepCond"]);
+    let plain_tail = at("tail");
+    assert_eq!(plain_tail.ruby, "");
+    assert!(plain_tail.conditions.is_empty());
 }

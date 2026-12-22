@@ -316,11 +316,22 @@ impl<'a> Ex<'a> {
         // A hyperlink on a run of text is written as a `HyperlinkTextSource` around the
         // ranges it covers, so the runs are cut at its edges first (#1446).
         let (links, segs) = self.cut_runs_at_links(s, &r, segs);
+        let (pp, _) = self.d.styles.resolve_para(&pf);
+        let overlays: Vec<(std::ops::Range<usize>, String)> = designcraft_compose::paragraph_style_overlays(&s.text, r.clone(), &pp, s.vertical)
+            .into_iter()
+            .filter(|(rr, st)| {
+                rr.start < rr.end && {
+                    let a = self.d.styles.char_style_attrs(st);
+                    a.ruby.is_some() || a.conditions.is_some()
+                }
+            })
+            .collect();
+        let segs = Self::cut_runs_at_overlays(segs, &overlays);
         let nseg = segs.len();
         // Each segment's ranges, with the link they belong to; wrapped once the paragraph is
         // built so that consecutive ranges of one link share a single source element.
         let mut psr_csrs: Vec<(Option<usize>, El)> = Vec::new();
-        for (k, (rr, f)) in segs.into_iter().enumerate() {
+        for (k, (rr, f, covering)) in segs.into_iter().enumerate() {
             let seg_start = rr.start;
             let text = &s.text[rr];
             // Split at break characters.
@@ -392,7 +403,7 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if !out.is_empty() {
-                        let mut c = self.csr_el(&f);
+                        let mut c = self.csr_el(&f, &covering);
                         c.children.append(&mut out);
                         csrs.push(c);
                     }
@@ -400,7 +411,7 @@ impl<'a> Ex<'a> {
                     if let Some(x) = s.xrefs.get(k) {
                         let me = self.fresh();
                         let fmt = self.d.xref_formats.iter().position(|ff| ff.name == x.format).map_or("n".to_string(), xref_format_self);
-                        let mut c = self.csr_el(&f);
+                        let mut c = self.csr_el(&f, &covering);
                         self.xref_content(&mut c, x);
                         let src = crate::xml::from_craft(craft_idml::model::CrossReferenceSource::to_el(
                             &me,
@@ -432,13 +443,13 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if !out.is_empty() {
-                        let mut c = self.csr_el(&f);
+                        let mut c = self.csr_el(&f, &covering);
                         c.children.append(&mut out);
                         csrs.push(c);
                     }
                     let k = u32::try_from(s.endnotes_before(seg_start + ci)).unwrap_or(u32::MAX);
                     let n = self.d.endnote_start(s.id).saturating_add(k);
-                    let mut c = self.csr_el(&f);
+                    let mut c = self.csr_el(&f, &covering);
                     c.set("Position", names::position_out(designcraft_doc::Position::Superscript));
                     let mut content = El::new("Content");
                     content.children.push(Node::Text(self.d.endnote_options.label(n)));
@@ -449,12 +460,12 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if !out.is_empty() {
-                        let mut c = self.csr_el(&f);
+                        let mut c = self.csr_el(&f, &covering);
                         c.children.append(&mut out);
                         csrs.push(c);
                     }
                     if let Some(n) = s.notes.get(s.notes_before(seg_start + ci)) {
-                        let mut c = self.csr_el(&f);
+                        let mut c = self.csr_el(&f, &covering);
                         let pos = self.d.footnote_options.ref_position;
                         if pos != designcraft_doc::Position::Normal {
                             c.set("Position", names::position_out(pos));
@@ -466,11 +477,11 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if !out.is_empty() {
-                        let mut c = self.csr_el(&f);
+                        let mut c = self.csr_el(&f, &covering);
                         c.children.append(&mut out);
                         csrs.push(c);
                     }
-                    let mut c = self.csr_el(&f);
+                    let mut c = self.csr_el(&f, &covering);
                     c.set("ParagraphBreakType", bt);
                     c.push(El::new("Br"));
                     csrs.push(c);
@@ -484,7 +495,7 @@ impl<'a> Ex<'a> {
             // A break character that ends the paragraph was written as its `Br`.
             let para_br = is_last_seg && !last && !ends_with_break;
             if !out.is_empty() || csrs.is_empty() || para_br {
-                let mut c = self.csr_el(&f);
+                let mut c = self.csr_el(&f, &covering);
                 c.children.extend(out);
                 csrs.push(c);
             }
@@ -587,7 +598,36 @@ impl<'a> Ex<'a> {
         with_props(el, props)
     }
 
-    pub(super) fn csr_el(&mut self, f: &CharFormat) -> El {
+    fn cut_runs_at_overlays(
+        segs: Vec<(std::ops::Range<usize>, CharFormat)>,
+        overlays: &[(std::ops::Range<usize>, String)],
+    ) -> Vec<(std::ops::Range<usize>, CharFormat, Vec<String>)> {
+        if overlays.is_empty() {
+            return segs.into_iter().map(|(rr, f)| (rr, f, Vec::new())).collect();
+        }
+        let mut cuts: Vec<usize> = overlays.iter().flat_map(|(rr, _)| [rr.start, rr.end]).collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut out = Vec::with_capacity(segs.len());
+        for (rr, f) in segs {
+            if rr.start >= rr.end {
+                let covering = overlays.iter().filter(|(or, _)| or.contains(&rr.start)).map(|(_, st)| st.clone()).collect();
+                out.push((rr, f, covering));
+                continue;
+            }
+            let mut at = rr.start;
+            for &c in cuts.iter().filter(|&&c| c > rr.start && c < rr.end) {
+                let covering = overlays.iter().filter(|(or, _)| or.start <= at && or.end >= c).map(|(_, st)| st.clone()).collect();
+                out.push((at..c, f.clone(), covering));
+                at = c;
+            }
+            let covering = overlays.iter().filter(|(or, _)| or.start <= at && or.end >= rr.end).map(|(_, st)| st.clone()).collect();
+            out.push((at..rr.end, f, covering));
+        }
+        out
+    }
+
+    pub(super) fn csr_el(&mut self, f: &CharFormat, overlays: &[String]) -> El {
         let id = if f.style.is_empty() || f.style == st::NO_CHAR_STYLE {
             NO_CHAR_ID.to_string()
         } else {
@@ -600,11 +640,21 @@ impl<'a> Ex<'a> {
         let mut over = f.over.clone();
         if over.ruby.is_none() || over.conditions.is_none() {
             let style_attrs = self.d.styles.char_style_attrs(&f.style);
+            let (mut overlay_ruby, mut overlay_conditions) = (None, None);
+            for st in overlays {
+                let a = self.d.styles.char_style_attrs(st);
+                if a.ruby.is_some() {
+                    overlay_ruby = a.ruby;
+                }
+                if a.conditions.is_some() {
+                    overlay_conditions = a.conditions;
+                }
+            }
             if over.ruby.is_none() {
-                over.ruby = style_attrs.ruby;
+                over.ruby = style_attrs.ruby.or(overlay_ruby);
             }
             if over.conditions.is_none() {
-                over.conditions = style_attrs.conditions;
+                over.conditions = style_attrs.conditions.or(overlay_conditions);
             }
         }
         self.char_attrs(&mut el, &mut props, &over, false);

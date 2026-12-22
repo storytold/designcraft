@@ -160,7 +160,8 @@ impl<'r> Importer<'r> {
 
     pub(super) fn xref_format(&mut self, e: &El) {
         fn push_partial_para(def: &mut String, delimiter: &str, include_delimiter: bool) {
-            def.push_str(&format!("<partialPara delim=\"{delimiter}\" includeDelim=\"{include_delimiter}\" />"));
+            let escaped = designcraft_doc::xref::escape_attr(delimiter);
+            def.push_str(&format!("<partialPara delim=\"{escaped}\" includeDelim=\"{include_delimiter}\" />"));
         }
         const KNOWN_BLOCK_TYPES: &[&str] = &[
             "CustomStringBuildingBlock",

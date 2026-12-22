@@ -150,7 +150,7 @@ impl<'a> Ex<'a> {
                 {
                     // The cell clips its graphic on screen and in PDF; IDML does so only when asked.
                     ce.set("ClipContentToCell", bool_s(true));
-                    let mut range = self.csr_el(&CharFormat::default());
+                    let mut range = self.csr_el(&CharFormat::default(), &[]);
                     range.push(object);
                     match paras.first_mut() {
                         Some(first) => first.push(range),

@@ -25,6 +25,7 @@ impl<'a> Ex<'a> {
                     None => props.push(p("BasedOn", "string", "$ID/[No character style]")),
                 }
                 self.char_attrs(&mut el, &mut props, &cs.chars, true);
+                self.warn_dropped_style_attrs("character", &cs.name, &cs.chars);
             }
             let mut el = with_props(el, props);
             if let Some(t) = styles.export_tag(&cs.name, true) {
@@ -65,6 +66,7 @@ impl<'a> Ex<'a> {
             let pa = with_list_tab(pa, || (styles.resolve_para_style(&ps.name).0, parent_props));
             self.para_attrs(&mut el, &mut props, &pa, parent);
             self.char_attrs(&mut el, &mut props, &ca, true);
+            self.warn_dropped_style_attrs("paragraph", &ps.name, &ca);
             let tag = styles.export_tag(&ps.name, false);
             if tag.is_some_and(|t| t.split) {
                 el.set("SplitDocument", "true");
@@ -161,6 +163,19 @@ impl<'a> Ex<'a> {
             root.push(el);
         }
         document(&root)
+    }
+
+    fn warn_dropped_style_attrs(&mut self, kind: &str, name: &str, a: &designcraft_doc::CharAttrs) {
+        let mut lost = Vec::new();
+        if a.ruby.as_ref().is_some_and(|r| !r.is_empty()) {
+            lost.push("ruby text");
+        }
+        if a.conditions.as_ref().is_some_and(|c| !c.is_empty()) {
+            lost.push("conditions");
+        }
+        if !lost.is_empty() {
+            self.warnings.push(format!("{kind} style {name}: {} are not written to the style", lost.join(", ")));
+        }
     }
 
     fn object_style_transparency(&mut self, name: &str, e: &designcraft_doc::Effects) -> El {

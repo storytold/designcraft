@@ -214,14 +214,46 @@ pub(super) const CONTAINER: &str = craft_idml::CONTAINER_XML;
 /// A cross-reference format as InDesign building blocks.
 fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> El {
     let me = xref_format_self(i);
-    let mut el = crate::xml::from_craft(craft_idml::model::CrossReferenceFormatValues::to_el(&me, &f.name, &f.definition));
-    for node in &mut el.children {
-        if let crate::xml::Node::El(block) = node
-            && block.local() == "BuildingBlock"
-            && block.get("BlockType") == Some("PartialParagraphBuildingBlock")
-        {
-            block.set("BlockType", "ParagraphTextBuildingBlock");
+    let mut el = El::new("CrossReferenceFormat").attr("Self", &me).attr("Name", &f.name).attr("AppliedCharacterStyle", "n");
+    let mut index = 0usize;
+    let mut push_block = |el: &mut El, kind: &str, text: &str, delimiter: &str, include: bool| {
+        el.push(
+            El::new("BuildingBlock")
+                .attr("Self", format!("{me}BuildingBlock{index}"))
+                .attr("BlockType", kind)
+                .attr("AppliedCharacterStyle", "n")
+                .attr("CustomText", if text.is_empty() { "$ID/" } else { text })
+                .attr("AppliedDelimiter", if delimiter.is_empty() { "$ID/" } else { delimiter })
+                .attr("IncludeDelimiter", if include { "true" } else { "false" }),
+        );
+        index += 1;
+    };
+    let mut rest = f.definition.as_str();
+    while let Some(start) = rest.find('<') {
+        let Some(end) = designcraft_doc::xref::tag_end(&rest[start..]) else { break };
+        if start > 0 {
+            push_block(&mut el, "CustomStringBuildingBlock", &rest[..start], "", false);
         }
+        let tag = rest[start + 1..start + end].trim().trim_end_matches('/').trim();
+        match tag.split_whitespace().next().unwrap_or("") {
+            "fullPara" => push_block(&mut el, "FullParagraphBuildingBlock", "", "", false),
+            "paraText" => push_block(&mut el, "ParagraphTextBuildingBlock", "", "", false),
+            "paraNum" => push_block(&mut el, "ParagraphNumberBuildingBlock", "", "", false),
+            "pageNum" => push_block(&mut el, "PageNumberBuildingBlock", "", "", false),
+            "txtAnchrName" => push_block(&mut el, "BookmarkNameBuildingBlock", "", "", false),
+            "chapNum" => push_block(&mut el, "ChapterNumberBuildingBlock", "", "", false),
+            "fileName" => push_block(&mut el, "FileNameBuildingBlock", "", "", false),
+            "partialPara" => {
+                let delim = designcraft_doc::xref::attr(tag, "delim").unwrap_or_default();
+                let include = designcraft_doc::xref::attr(tag, "includeDelim").as_deref() == Some("true");
+                push_block(&mut el, "ParagraphTextBuildingBlock", "", &delim, include);
+            }
+            _ => push_block(&mut el, "CustomStringBuildingBlock", &rest[start..start + end + 1], "", false),
+        }
+        rest = &rest[start + end + 1..];
+    }
+    if !rest.is_empty() {
+        push_block(&mut el, "CustomStringBuildingBlock", rest, "", false);
     }
     el
 }
