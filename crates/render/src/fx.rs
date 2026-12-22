@@ -170,10 +170,12 @@ fn split(size: f64, pct: f64) -> (f64, f64) {
 /// finite size would overflow to infinity there and never finish.
 const MAX_SIGMA: f64 = 1.0e6;
 
-/// How many silhouette passes of frames with pasted-in items one render lets keep those items'
-/// own effects (see [`Renderer::draw_silhouette`]). A page that is not built to multiply them
-/// uses a handful.
-pub(crate) const MAX_NESTED_SILHOUETTES: u32 = 128;
+/// How many enclosing frames with pasted-in items and a drop shadow or outer glow a frame can have
+/// and still cast its silhouettes with its pasted-in items' own effects (see
+/// [`Renderer::draw_silhouette`]). It counts the item's own ancestors, not the passes drawn so
+/// far, so a frame is cast the same in a full render, a cropped repaint and each ink pass of a
+/// CMYK render. A page that is not built to multiply passes nests a few levels at most.
+pub(crate) const MAX_NESTED_SILHOUETTE_DEPTH: u32 = 4;
 
 /// Largest effect extent (size, distance, feather width) used for geometry, in points: twice the
 /// largest blur, so a size of any finite value, or infinity, cannot overflow later arithmetic
@@ -317,12 +319,16 @@ impl Renderer {
         } else if it.has_nested_items() {
             // A frame with items pasted into it draws them, effects and all, in every one of its
             // own effect passes and again in its body, and each of them does the same for what is
-            // pasted into it: the work multiplies with every level of nesting. The first
-            // MAX_NESTED_SILHOUETTES passes in a render keep the pasted items' effects; after
-            // that the silhouettes are cast without them, which costs a pass what its subtree
-            // costs and not a multiple of it.
-            self.nested_silhouettes = self.nested_silhouettes.saturating_add(1);
-            let over = self.bare || self.nested_silhouettes > MAX_NESTED_SILHOUETTES;
+            // pasted into it: the work multiplies with every level of nesting. A frame inside
+            // MAX_NESTED_SILHOUETTE_DEPTH casting frames keeps the pasted items' effects; deeper
+            // ones cast the silhouettes without them, which costs a pass what its subtree costs
+            // and not a multiple of it. Only the frame's place in the document decides, never
+            // what was drawn before it, so every render of a frame agrees.
+            let over = self.bare || self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
+            #[cfg(test)]
+            if !over {
+                self.nested_silhouette_passes += 1;
+            }
             let was = std::mem::replace(&mut self.bare, over);
             self.draw_body(c, fr, it, bp, xf, page);
             self.bare = was;
@@ -1417,32 +1423,38 @@ mod tests {
 
     use super::*;
 
-    /// Frames pasted into frames, each with a drop shadow: every level's shadow passes redraw the
-    /// levels inside, so the passes multiply with the depth unless the render caps them.
-    #[test]
-    fn nested_frames_with_shadows_cast_a_bounded_number_of_nested_silhouettes() {
-        use designcraft_doc::build::NewDocument;
-        use designcraft_doc::{Content, SpreadRef};
-        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+    /// A chain of `levels` frames pasted into each other, each with a drop shadow, all over
+    /// a 40 by 4 rectangle with its top edge at `y`.
+    fn shadowed_chain(doc: &mut Document, levels: usize, y: f64) -> Item {
+        use designcraft_doc::Content;
         let layer = doc.default_layer();
-        let mut inner: Option<Arc<Item>> = None;
-        for depth in 0..14 {
+        let mut inner: Option<Item> = None;
+        for _ in 0..levels {
             let mut it = Item::new(
                 ItemId(doc.alloc()),
                 layer,
                 designcraft_doc::Shape::Rectangle,
-                designcraft_geom::shapes::rectangle(Rect::new(10.0, 10.0, 150.0, 150.0)),
+                designcraft_geom::shapes::rectangle(Rect::new(10.0, y, 50.0, y + 4.0)),
             );
             it.effects.drop_shadow.on = true;
-            it.effects.drop_shadow.size = 3.0;
-            it.effects.drop_shadow.distance = 2.0;
+            it.effects.drop_shadow.size = 1.0;
+            it.effects.drop_shadow.distance = 1.0;
             if let Some(child) = inner.take() {
-                it.content = Content::Group { items: vec![child] };
+                it.content = Content::Group { items: vec![Arc::new(child)] };
             }
-            let _ = depth;
-            inner = Some(Arc::new(it));
+            inner = Some(it);
         }
-        let top = Arc::try_unwrap(inner.unwrap()).ok().unwrap();
+        inner.unwrap()
+    }
+
+    /// Frames pasted into frames, each with a drop shadow: every level's shadow passes redraw the
+    /// levels inside, so the passes multiply with the depth unless the render caps them.
+    #[test]
+    fn nested_frames_with_shadows_cast_a_bounded_number_of_nested_silhouettes() {
+        use designcraft_doc::SpreadRef;
+        use designcraft_doc::build::NewDocument;
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        let top = shadowed_chain(&mut doc, 14, 10.0);
         doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
         let mut renderer = Renderer::new();
         renderer.threads = 0;
@@ -1454,9 +1466,38 @@ mod tests {
             Affine::scale(0.3),
             &RenderOptions::default(),
         );
-        // Unbounded, 14 levels of two-sided redraws would be millions of passes.
-        assert!(renderer.nested_silhouettes <= MAX_NESTED_SILHOUETTES + 64, "{}", renderer.nested_silhouettes);
-        assert!(renderer.nested_silhouettes > 0);
+        // Unbounded, 14 levels of two-sided redraws would be millions of passes; with the cap
+        // only the frames inside the first levels keep their pasted items' effects.
+        let kept = renderer.nested_silhouette_passes;
+        assert!(kept > 0);
+        assert!(kept <= 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
+    }
+
+    /// A frame is cast the same wherever it is drawn from: the whole page and a cropped repaint
+    /// showing only the last of many shadowed frames paint the same pixels there, however many
+    /// silhouette passes the page drew before it.
+    #[test]
+    fn a_cropped_repaint_casts_nested_silhouettes_like_the_full_render() {
+        use designcraft_doc::SpreadRef;
+        use designcraft_doc::build::NewDocument;
+        let mut doc = Document::new(&NewDocument { width: 100.0, height: 1000.0, facing_pages: false, ..Default::default() });
+        for i in 0..150 {
+            let top = shadowed_chain(&mut doc, 2, 6.0 * i as f64);
+            doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
+        }
+        let placed = [crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+        let opts = RenderOptions::default();
+        let cache = designcraft_compose::Cache::new();
+        let mut full = Renderer::new();
+        full.threads = 0;
+        let all = full.render(&doc, &cache, &placed, (100, 1000), Affine::IDENTITY, &opts);
+        let mut crop = Renderer::new();
+        crop.threads = 0;
+        let part = crop.render(&doc, &cache, &placed, (100, 40), Affine::translate((0.0, -870.0)), &opts);
+        let row = 100 * 4;
+        assert_eq!(part.pixels[..], all.pixels[870 * row..910 * row]);
+        // Every frame's passes keep their pasted item's effects: 150 frames, one pass each.
+        assert_eq!(full.nested_silhouette_passes, 150);
     }
 
     /// Spread grows a half-transparent shape as a half-transparent shape and an opaque one opaque;

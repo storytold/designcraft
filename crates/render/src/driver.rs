@@ -20,7 +20,9 @@ impl Renderer {
             images_pending: false,
             kept: Default::default(),
             bare: false,
-            nested_silhouettes: 0,
+            casting_depth: 0,
+            #[cfg(test)]
+            nested_silhouette_passes: 0,
             #[cfg(test)]
             cmyk_passes: 0,
             #[cfg(test)]
@@ -76,7 +78,11 @@ impl Renderer {
         self.kept.begin(doc);
         // A render that panicked inside a group's silhouette pass left this set.
         self.bare = false;
-        self.nested_silhouettes = 0;
+        self.casting_depth = 0;
+        #[cfg(test)]
+        {
+            self.nested_silhouette_passes = 0;
+        }
         // A kept view had every image drawn.
         self.images_pending = false;
         if let Some(hit) = self.cmyk_view.as_ref().filter(|entry| entry.matches(doc, spreads, width, height, view, opts, inputs)) {

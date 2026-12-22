@@ -325,9 +325,13 @@ impl Renderer {
             Content::Group { items } if it.has_nested_items() => {
                 ctx.set_transform(f.view * xf);
                 ctx.push_clip_layer(bp);
+                // A frame that casts counts its pasted items' own silhouette passes one level deeper.
+                let casts = it.effects.drop_shadow.on || it.effects.outer_glow.on;
+                self.casting_depth = self.casting_depth.saturating_add(u32::from(casts));
                 for c in items {
                     self.draw_item(ctx, f, c, xf, page);
                 }
+                self.casting_depth = self.casting_depth.saturating_sub(u32::from(casts));
                 ctx.pop_layer();
             }
             Content::Text(tf) => {
