@@ -63,7 +63,7 @@ const CLIPBOARD_CHORDS: [(Chord, &str); 3] =
 
 /// Whether a command the user gave ⌘C, ⌘X or ⌘V runs from its menu item now: there is one, and no text takes the chord. A
 /// text field, a dialog, an input method and the canvas text caret keep it as Copy, Cut or Paste.
-fn rebound_clipboard_keys_run(app: &DesignApp, ctx: &egui::Context, typing: bool) -> bool {
+fn rebound_clipboard_keys_run(app: &mut DesignApp, ctx: &egui::Context, typing: bool) -> bool {
     let caret = app.session.wants_text() && app.ui.screen_mode != crate::ScreenMode::Presentation;
     !typing
         && !caret

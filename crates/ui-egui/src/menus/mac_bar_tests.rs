@@ -401,19 +401,19 @@ fn a_rebound_clipboard_chord_is_left_to_whatever_takes_text() {
     let ctx = egui::Context::default();
     let mut app = mac_app();
     app.run("file.new", serde_json::json!({})).unwrap();
-    assert!(!rebound_clipboard_keys_run(&app, &ctx, false), "Copy, Cut and Paste have their own chords");
+    assert!(!rebound_clipboard_keys_run(&mut app, &ctx, false), "Copy, Cut and Paste have their own chords");
     app.keymap.set_bindings(&CommandRef::new("view.frameEdges"), vec![Binding::parse("Cmd+V").unwrap()], Policy::Steal).unwrap();
-    assert!(rebound_clipboard_keys_run(&app, &ctx, false));
-    assert!(!rebound_clipboard_keys_run(&app, &ctx, true), "a text field has the keys");
+    assert!(rebound_clipboard_keys_run(&mut app, &ctx, false));
+    assert!(!rebound_clipboard_keys_run(&mut app, &ctx, true), "a text field has the keys");
     app.run("app.preferences", serde_json::json!({})).unwrap();
     assert!(app.ui.dialog.is_some());
-    assert!(!rebound_clipboard_keys_run(&app, &ctx, false), "a dialog is open");
+    assert!(!rebound_clipboard_keys_run(&mut app, &ctx, false), "a dialog is open");
     app.ui.dialog = None;
     let story = app.run("frame.create", serde_json::json!({"rect": [36, 36, 300, 300], "content": "text"})).unwrap()["story"].clone();
     app.run("text.select", serde_json::json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
-    assert!(!rebound_clipboard_keys_run(&app, &ctx, false), "the canvas has a text caret");
+    assert!(!rebound_clipboard_keys_run(&mut app, &ctx, false), "the canvas has a text caret");
     app.ui.screen_mode = crate::ScreenMode::Presentation;
-    assert!(rebound_clipboard_keys_run(&app, &ctx, false), "Presentation types nothing");
+    assert!(rebound_clipboard_keys_run(&mut app, &ctx, false), "Presentation types nothing");
 }
 
 /// While an input method composes at the canvas caret a menu shortcut still runs, but Undo's is the input method's.
