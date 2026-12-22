@@ -8624,11 +8624,16 @@ pub fn caret_held(cs: &ComposedStory, pos: usize, held: bool) -> Option<(usize, 
         })
         .flatten();
     let (fi, l) = held_line.or_else(|| caret_line(cs, pos))?;
+    Some(caret_on(fi, l, pos))
+}
+
+/// The caret at `pos` on line `l` of frame `fi`.
+fn caret_on(fi: usize, l: &Line, pos: usize) -> (usize, f64, f64, f64, f64) {
     // In the drop cap the caret is as tall as it.
     if let Some(dc) = l.drop_cap
         && pos < dc.end
     {
-        return Some((fi, caret_x(l, pos), dc.baseline, dc.baseline - dc.rect.y0, l.descent));
+        return (fi, caret_x(l, pos), dc.baseline, dc.baseline - dc.rect.y0, l.descent);
     }
     let x = caret_x(l, pos);
     let glyphs = line_glyphs(l);
@@ -8637,14 +8642,19 @@ pub fn caret_held(cs: &ComposedStory, pos: usize, held: bool) -> Option<(usize, 
         (l.baseline + g.y, asc, desc)
     });
     let (bl, asc, desc) = metrics.unwrap_or((l.baseline, l.ascent, l.descent));
-    Some((fi, x, bl, asc, desc))
+    (fi, x, bl, asc, desc)
 }
 
 /// The line the caret at `pos` is drawn on (and its frame index).
 fn caret_line(cs: &ComposedStory, pos: usize) -> Option<(usize, &Line)> {
+    caret_line_from(cs, pos, 0, 0)
+}
+
+/// [`caret_line`], starting at line `line` of frame `frame` (the lines before it must end before `pos`).
+fn caret_line_from(cs: &ComposedStory, pos: usize, frame: usize, line: usize) -> Option<(usize, &Line)> {
     let mut best: Option<(usize, &Line)> = None;
-    for (fi, ft) in cs.frames.iter().enumerate() {
-        for l in &ft.lines {
+    for (fi, ft) in cs.frames.iter().enumerate().skip(frame) {
+        for l in ft.lines.iter().skip(if fi == frame { line } else { 0 }) {
             if pos >= l.range.start && pos <= l.range.end {
                 // Prefer the line where pos is not at its end (except the last line of a paragraph).
                 let at_end = pos == l.range.end && !l.last_in_para;
@@ -8661,6 +8671,32 @@ fn caret_line(cs: &ComposedStory, pos: usize) -> Option<(usize, &Line)> {
         }
     }
     best
+}
+
+/// A position in a composed story for asking carets at ascending story positions without
+/// searching from the first line each time (see [`caret_ascending`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CaretScan {
+    frame: usize,
+    line: usize,
+}
+
+/// [`caret`] for a caller asking many positions in ascending order (a contents list of every
+/// heading): lines that end before an asked position can't hold a later one, so the search starts
+/// where the last one stopped. The answer is the same as [`caret`]'s for any ascending sequence.
+pub fn caret_ascending(cs: &ComposedStory, pos: usize, scan: &mut CaretScan) -> Option<(usize, f64, f64, f64, f64)> {
+    while let Some(ft) = cs.frames.get(scan.frame) {
+        match ft.lines.get(scan.line) {
+            Some(l) if l.range.end < pos => scan.line += 1,
+            Some(_) => break,
+            None => {
+                scan.frame += 1;
+                scan.line = 0;
+            }
+        }
+    }
+    let (fi, l) = caret_line_from(cs, pos, scan.frame, scan.line)?;
+    Some(caret_on(fi, l, pos))
 }
 
 /// The caret's x on line `l` for story byte `pos` (bidi-aware).
