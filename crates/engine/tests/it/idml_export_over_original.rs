@@ -407,6 +407,22 @@ fn plain_idml_save_accounts_for_unimported_parts_and_keeps_the_export_source() {
 }
 
 #[test]
+fn idml_copies_say_they_may_omit_unimported_parts() {
+    let mut o = open_in_idml_mode("copies");
+    let copy = o.dir.join("copy.idml");
+    let saved = o.session.execute("file.saveACopy", &json!({"path": copy})).unwrap();
+    assert!(!parts(&std::fs::read(&copy).unwrap()).iter().any(|(name, _)| name == "Extras/private.xml"));
+    assert!(saved["warnings"].to_string().contains("original IDML package"), "{saved}");
+    let native = o.session.execute("file.saveACopy", &json!({"path": o.dir.join("copy.designcraft")})).unwrap();
+    assert!(!native["warnings"].to_string().contains("original IDML package"), "{native}");
+    let packaged = o.session.execute("file.package", &json!({"dir": o.dir.join("package")})).unwrap();
+    assert!(packaged["warnings"].to_string().contains("original IDML package"), "{packaged}");
+    let without = o.session.execute("file.package", &json!({"dir": o.dir.join("no-idml"), "idml": false})).unwrap();
+    assert!(!without["warnings"].to_string().contains("original IDML package"), "{without}");
+    assert!(std::fs::read(o.dir.join("in.idml")).unwrap() == o.package);
+}
+
+#[test]
 fn reverting_idml_exports_the_package_now_on_disk() {
     let mut o = open_in_idml_mode("revert");
     o.type_into_a_story();

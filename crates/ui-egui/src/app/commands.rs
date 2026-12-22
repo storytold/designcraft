@@ -122,7 +122,7 @@ impl DesignApp {
 
     fn show_idml_file_warnings(&mut self, id: &str, result: Option<&Value>) {
         if let Some(v) = result
-            && matches!(id, "file.save" | "file.saveAs" | "file.revert")
+            && matches!(id, "file.save" | "file.saveAs" | "file.saveACopy" | "file.revert")
             && let Some(path) = v["path"].as_str()
             && designcraft_engine::SaveFormat::of_path(path) == designcraft_engine::SaveFormat::Idml
         {

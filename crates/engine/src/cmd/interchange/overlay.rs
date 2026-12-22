@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use designcraft_doc::{Asset, AssetId, Document, StoryId};
 use designcraft_idml::ExportOptions;
 
-use super::{ReadLinks, glyph_char, idml_bytes};
+use super::{ReadLinks, glyph_char_in, idml_bytes};
 use crate::Result;
 
 /// The largest package that is kept with a document.
@@ -198,8 +198,9 @@ pub fn export_idml_overlay(doc: &Document, source: &OpenedPackage) -> Result<(Ve
                 asset.set_link(Some(path.clone()), None);
             }
         };
-        let mut imported =
-            designcraft_idml::import_idml_linked(bytes, &read, &source.previews, &glyph_char, &name_file).map_err(|e| e.to_string())?;
+        // Glyph bullets are read in the document's fonts, as opening it read them.
+        let glyph = |family: &str, style: &str, gid: u32| glyph_char_in(source.opened.font_scope, family, style, gid);
+        let mut imported = designcraft_idml::import_idml_linked(bytes, &read, &source.previews, &glyph, &name_file).map_err(|e| e.to_string())?;
         merge_as_opened(&mut imported.document, &source.opened);
         Ok(imported)
     };

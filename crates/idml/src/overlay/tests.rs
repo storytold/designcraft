@@ -176,6 +176,29 @@ fn text_can_be_added_to_an_empty_paragraph_and_an_empty_story() {
 }
 
 #[test]
+fn text_typed_into_a_last_empty_paragraph_takes_that_paragraphs_range() {
+    let xml = part(concat!(
+        "<ParagraphStyleRange Justification=\"LeftAlign\"><CharacterStyleRange PointSize=\"7\"><Content>a</Content><Br /></CharacterStyleRange></ParagraphStyleRange>",
+        "<ParagraphStyleRange Justification=\"CenterAlign\"><CharacterStyleRange PointSize=\"9\"></CharacterStyleRange></ParagraphStyleRange>",
+    ));
+    let out = patch_story(&xml, &[edit(2, 2, "X")]).unwrap();
+    let (old, new) = (import(&xml), import(&out));
+    assert_eq!(new.text, "a\nX");
+    assert_eq!(new.paras, old.paras);
+    assert_ne!(char_formats(&new)[2], char_formats(&old)[0]);
+}
+
+#[test]
+fn paragraphs_that_differ_only_in_attribute_order_are_joined() {
+    let xml = part(concat!(
+        "<ParagraphStyleRange AppliedParagraphStyle=\"ParagraphStyle/A\" Justification=\"CenterAlign\"><CharacterStyleRange><Content>a</Content><Br /></CharacterStyleRange></ParagraphStyleRange>",
+        "<ParagraphStyleRange Justification=\"CenterAlign\" AppliedParagraphStyle=\"ParagraphStyle/A\"><CharacterStyleRange><Content>b</Content></CharacterStyleRange></ParagraphStyleRange>",
+    ));
+    let out = patch_story(&xml, &[edit(1, 2, "")]).unwrap();
+    assert_eq!(import(&out).text, "ab");
+}
+
+#[test]
 fn several_edits_use_offsets_of_the_original_text() {
     let xml = sample();
     let (a, b) = (find(&xml, "Tom"), find(&xml, "words"));
@@ -348,8 +371,8 @@ fn tables_are_passed_through() {
 fn edits_that_would_change_more_than_text_are_refused() {
     let xml = sample();
     let len = import(&xml).text.chars().count();
-    #[allow(clippy::reversed_empty_ranges)]
-    let backwards = edit(3, 2, "x");
+    let (from, to) = (3, 2);
+    let backwards = edit(from, to, "x");
     for edits in [
         vec![edit(len, len + 1, "x")],
         vec![backwards],

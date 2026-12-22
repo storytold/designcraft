@@ -4655,6 +4655,9 @@ fn idml_save_shows_the_package_rewrite_warning() {
     app.status("");
     app.run("file.save", json!({})).unwrap();
     assert!(app.ui.status.contains("original IDML package"), "{}", app.ui.status);
+    app.status("");
+    app.run("file.saveACopy", json!({"path": dir.path().join("copy.idml")})).unwrap();
+    assert!(app.ui.status.contains("original IDML package"), "{}", app.ui.status);
 }
 
 #[test]

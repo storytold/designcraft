@@ -544,6 +544,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         let (boxed, unread) = super::interchange::with_recorded_boxes(&packed);
         root.write(&path, &designcraft_idml::export_idml_with(&boxed, &opts))?;
         warnings.extend(unread);
+        warnings.extend(super::interchange::rewritten_package_warning(s.doc()?, "The package's IDML file is"));
         files.push(path);
         if super::interchange::has_applicable_pdf_layer_overrides(&packed) {
             idml_layer_note = "\nPlaced PDF layers\nThe IDML copy links the placed PDFs, so it shows their file defaults. The DesignCraft document keeps each placement's Object Layer Options choice.\n";

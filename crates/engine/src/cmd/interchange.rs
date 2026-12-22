@@ -91,6 +91,14 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
     })
 }
 
+/// What to say when an IDML package is written from the document model although the document was
+/// opened from one, so what import didn't read is lost. `wrote` starts the sentence.
+pub(crate) fn rewritten_package_warning(st: &crate::DocState, wrote: &str) -> Option<String> {
+    (st.source.is_some() || st.source_not_kept.is_some()).then(|| {
+        format!("{wrote} a new IDML package. Parts of the original IDML package that DesignCraft cannot import may have been omitted. Use Export IDML to preserve them when possible.")
+    })
+}
+
 /// Each placement gets its own embedded variant so two frames sharing a PDF can
 /// choose different layers. The live document and original linked bytes stay untouched.
 ///
@@ -1206,12 +1214,37 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Editing text in such a package still patches the original: the export reads the bullet in
+    /// the document's fonts, as opening it did.
+    #[test]
+    fn a_packaged_font_bullet_does_not_stop_the_original_package_being_patched() {
+        let family = "DC Packaged Patch Arrows";
+        let gid = designcraft_fonts::FontDb::global().face("Source Sans 3", "Regular").glyph_for('X');
+        let font = designcraft_fonts::testing::font_mapping(family, &[('➔', 'X')]).unwrap();
+        let dir = std::env::temp_dir().join(format!("dc-idml-packaged-bullet-patch-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(designcraft_fonts::DOCUMENT_FONTS_FOLDER)).unwrap();
+        std::fs::write(dir.join(designcraft_fonts::DOCUMENT_FONTS_FOLDER).join("arrows.ttf"), font).unwrap();
+        let package = dir.join("x.idml");
+        std::fs::write(&package, with_glyph_bullet(family, gid).unwrap()).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.openIdml", &json!({"path": package.to_string_lossy()})).unwrap();
+        let story = s.doc().unwrap().doc.stories.keys().next().unwrap().0;
+        s.execute("story.replaceRange", &json!({"story": story, "start": 0, "end": 0, "text": "New "})).unwrap();
+        let out = s.execute("file.exportIdml", &json!({})).unwrap();
+        assert_eq!(out["original"]["kept"], true, "{}", out["warnings"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A new document's IDML with a paragraph style "Arrow" whose bullet is glyph `gid` of
     /// `family` (Regular), as InDesign stores a bullet from a symbol font.
     fn with_glyph_bullet(family: &str, gid: u32) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
         use std::io::{Read, Write};
         let mut session = Session::new();
         session.execute("file.new", &json!({}))?;
+        session.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text"}))?;
+        let story = session.doc()?.doc.stories.keys().next().map(|id| id.0).ok_or("no story")?;
+        session.execute("story.replaceRange", &json!({"story": story, "start": 0, "end": 0, "text": "item"}))?;
         let idml = designcraft_idml::export_idml(&session.doc()?.doc);
         let style = format!(
             r#"<ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList"><Properties><BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="{gid}"/><BulletsFont type="string">{family}</BulletsFont><BulletsFontStyle type="string">Regular</BulletsFontStyle></Properties></ParagraphStyle></RootParagraphStyleGroup>"#
@@ -1227,7 +1260,9 @@ mod tests {
                 assert!(part.contains("</RootParagraphStyleGroup>"));
                 part = part.replace("</RootParagraphStyleGroup>", &style);
             }
-            out.start_file(name, zip::write::SimpleFileOptions::default())?;
+            // A package's first entry is its type, stored as it is.
+            let method = if name == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+            out.start_file(name, zip::write::SimpleFileOptions::default().compression_method(method))?;
             out.write_all(part.as_bytes())?;
         }
         Ok(out.finish()?.into_inner())
