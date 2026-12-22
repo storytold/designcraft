@@ -27,16 +27,27 @@ impl Default for Fill {
 }
 
 impl Fill {
+    /// The proportions a stored [`Fill::radial_aspect`] may take: a finite ratio of at least
+    /// `1e-6` and at most `1e6`. Anything else is ignored and the box's proportions are used.
+    pub const RADIAL_ASPECT_RANGE: std::ops::RangeInclusive<f64> = 1e-6..=1e6;
+
+    /// Whether `k` is an ellipse height over width [`Fill::radial_ellipse`] takes as it is: the
+    /// one cut-off for what a document stores and what a paste may store.
+    pub fn is_usable_radial_aspect(k: f64) -> bool {
+        Self::RADIAL_ASPECT_RANGE.contains(&k)
+    }
+
     /// A radial gradient's ellipse on an object whose bounds (in its own space) are `b`: centre and
     /// horizontal and vertical radii. As in InDesign, a radial gradient stretches with the object's
     /// box: by default it's centred and reaches the box's sides (an ellipse in a non-square box);
     /// with a Gradient Swatch tool vector it's centred at the vector's start, and the vector's
     /// length, measured with the box made square, sets its size. A [`Fill::radial_aspect`] takes the
-    /// box's place for the ellipse's proportions.
+    /// box's place for the ellipse's proportions, when [`Fill::is_usable_radial_aspect`].
     pub fn radial_ellipse(&self, b: designcraft_geom::Rect) -> (designcraft_geom::Point, f64, f64) {
         let box_aspect = if b.width() > 1e-9 && b.height() > 1e-9 { b.height() / b.width() } else { 1.0 };
-        // A document is input too: a nonsense aspect falls back to the box's.
-        let k = self.radial_aspect.filter(|k| k.is_finite() && *k > 1e-9).unwrap_or(box_aspect);
+        // A document is input too: a nonsense aspect (not finite, or so extreme that a radius
+        // overflows) falls back to the box's.
+        let k = self.radial_aspect.filter(|k| Self::is_usable_radial_aspect(*k)).unwrap_or(box_aspect);
         match self.gradient_vector {
             Some([x0, y0, x1, y1]) => {
                 let r = designcraft_geom::Vec2::new(x1 - x0, (y1 - y0) / k).hypot();

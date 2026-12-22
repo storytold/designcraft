@@ -505,7 +505,7 @@ fn paint_swatch(d: &mut designcraft_doc::Document, known: &mut PasteSwatches, p:
     .filter(|(a, z)| [a.x, a.y, z.x, z.y].iter().all(|v| v.is_finite()))
     .map(|(a, z)| [a.x, a.y, z.x, z.y]);
     let aspect = match at {
-        GradientAt::Radial(_, rx, ry) if vector.is_some() => Some(ry / rx).filter(|k| k.is_finite() && *k > 0.0),
+        GradientAt::Radial(_, rx, ry) if vector.is_some() => Some(ry / rx).filter(|k| Fill::is_usable_radial_aspect(*k)),
         _ => None,
     };
     (gradient_swatch_for(d, known, &def), vector, aspect)
@@ -757,7 +757,7 @@ mod tests {
         assert!(near(v[0], b.x0) && near(v[1], b.y0) && near(v[2], b.x1) && near(v[3], b.y0), "{v:?} on {b:?}");
         assert_eq!(rect.stroke.gradient_vector, rect.fill.gradient_vector);
         // The radial gradient, centred on the circle, with the circle's radius after its
-        // transform: 40 px × 0.5 = 15 pt.
+        // transform: 40 px × 0.5 = 20 px, which is 15 pt (0.75 pt per px).
         let g = gradient(&circle.fill.swatch);
         assert_eq!(g.kind, GradientKind::Radial);
         assert_eq!(g.stops.len(), 2);

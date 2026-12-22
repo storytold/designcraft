@@ -847,7 +847,7 @@ mod radial_gradient_tests {
         assert!((rx - 30.0_f64.hypot(30.0)).abs() < 1e-9 && (ry - rx * 0.5).abs() < 1e-9, "{rx} {ry}");
         // A document's nonsense aspect falls back to the box's, not to an endless radius.
         f.gradient_vector = Some([100.0, 50.0, 130.0, 50.0]);
-        for bad in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+        for bad in [0.0, -1.0, 1e-12, 1e308, f64::MAX, f64::INFINITY, f64::NAN] {
             f.radial_aspect = Some(bad);
             assert_eq!(f.radial_ellipse(box_), (designcraft_geom::Point::new(100.0, 50.0), 30.0, 15.0), "{bad}");
         }
