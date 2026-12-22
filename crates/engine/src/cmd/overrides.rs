@@ -348,6 +348,30 @@ mod tests {
         assert_eq!(name.as_deref(), Some("Email"), "the unused parent's name does not force a rename");
     }
 
+    /// A facing parent spread's unshown page does not reserve a field name on an override (#4228).
+    #[test]
+    fn overriding_ignores_fields_on_an_unshown_parent_page() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+        let on_parent = |s: &mut Session, rect: [f64; 4]| {
+            let r = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": rect, "content": "unassigned"})).unwrap();
+            let id = ItemId(r["id"].as_u64().unwrap());
+            s.execute("form.set", &json!({"ids": [id.0], "kind": "textField", "name": "Email"})).unwrap();
+            id
+        };
+        let shown = on_parent(&mut s, [72.0, 72.0, 200.0, 120.0]);
+        let hidden = on_parent(&mut s, [684.0, 72.0, 812.0, 120.0]);
+        // Page 2 (index 1) is a left page and the only page using parent A: it shows the parent's
+        // left page only, so the parent's right-page field never shows.
+        s.execute("layout.pages.applyParent", &json!({"pages": [0, 2], "parent": null})).unwrap();
+        let r = s.execute("layout.overrideParentItems", &json!({"page": 1, "ids": [shown.0]})).unwrap();
+        let copy = ItemId(r["ids"][0].as_u64().unwrap());
+        let d = s.doc().unwrap().doc.clone();
+        let name = |id| d.item(id).and_then(|it| it.form_field.as_ref()).map(|f| f.name.clone());
+        assert_eq!(name(hidden).as_deref(), Some("Email"));
+        assert_eq!(name(copy).as_deref(), Some("Email"), "the unshown right-page field does not force a rename");
+    }
+
     /// On a page whose parent B is based on A, A's items can be overridden too.
     #[test]
     fn override_items_from_a_base_parent() {
