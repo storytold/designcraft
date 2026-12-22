@@ -150,7 +150,7 @@ pub fn edge_proxy(ui: &mut Ui, id: &str, edges: &mut Edges, lang: &str) -> bool 
         } else {
             1.0
         };
-        p.line_segment([a, b], Stroke::new(w, if on { t.accent } else { egui::Color32::from_gray(0x9a) }));
+        p.line_segment([a, b], Stroke::new(w, if on { t.accent } else { t.text_dim }));
     }
     changed
 }
@@ -236,7 +236,7 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[Stri
     let enabled = ui.is_enabled();
     let identity = ui.make_persistent_id(("cell-stroke-type", id, owner, target, edges, custom, &current, lang, enabled));
     let binding = if v["type"].is_null() { craft_behavior::Mixed::Mixed } else { craft_behavior::Mixed::Same(current) };
-    let select = craft_ui_widgets::pickers::Select::new(tr(lang, "Type").to_owned(), Bind::given(binding), &entries)
+    let select = craft_ui_widgets::pickers::Select::new(crate::i18n::tr_context(lang, "Type", "kind").to_owned(), Bind::given(binding), &entries)
         .id(identity)
         .enabled(valid && enabled)
         // An orphan is shown verbatim but is never synthesized as an enabled catalog row.
@@ -424,7 +424,7 @@ pub(crate) mod framework {
                 paper: Stateful::new(StyleColor(paper.fill)),
                 // A chosen line is the saturated accent of a check mark; a line not chosen is faint ink, so the two tell
                 // apart at a glance on the dark cells as on light ones.
-                on: look(cx.color(colors.accent.solid)),
+                on: look(cx.color(colors.accent.indicator)),
                 off: look(cx.color(colors.text.faint)),
             }
         }
@@ -595,7 +595,7 @@ pub(crate) mod framework {
                     out = Some(("weight", json!(w)));
                 }
             });
-            Field::new(tr(&lang, "Type").to_owned()).id_salt((id, "type_field")).show(ui, |ui, _| {
+            Field::new(crate::i18n::tr_context(&lang, "Type", "kind").to_owned()).id_salt((id, "type_field")).show(ui, |ui, _| {
                 if let Some(value) = super::type_select(app, ui, id, v, &custom, &lang, None) {
                     out = Some(("type", value));
                 }
@@ -650,7 +650,7 @@ mod tests {
                 let id = egui::Id::unique("test_fonts");
                 if ui.data(|d| d.get_temp::<bool>(id)).is_none() {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ui.data_mut(|d| d.insert_temp(id, true));
                     return;
                 }
@@ -763,7 +763,7 @@ mod type_style_sdk_tests {
             move |ui, state: &mut State| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &state.app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -829,7 +829,7 @@ mod type_style_sdk_tests {
         click_at(h, at);
     }
     fn name(h: &Harness<'_, State>) -> String {
-        tr(&h.state().app.ui.language, "Type").to_owned()
+        crate::i18n::tr_context(&h.state().app.ui.language, "Type", "kind").to_owned()
     }
     fn control(h: &Harness<'_, State>) -> craft_ui_widgets::runtime::inspect::Element {
         let name = name(h);
@@ -1129,8 +1129,12 @@ mod type_style_sdk_tests {
         assert!(Arc::ptr_eq(&now.saved_doc, &before.docs[active].saved_doc));
         let mut expected_undo = before.docs[active].clone();
         expected_undo.revision = now.revision;
-        expected_undo.history.redo =
-            vec![HistoryEntry { label: "Cell Options".into(), doc: after.docs[active].doc.clone(), selection: after.docs[active].selection.clone() }];
+        expected_undo.history.redo = vec![HistoryEntry {
+            label: "Cell Options".into(),
+            doc: after.docs[active].doc.clone(),
+            selection: after.docs[active].selection.clone(),
+            pasteboard_bounds: after.docs[active].pasteboard_bounds.clone(),
+        }];
         assert_eq!(format!("{now:?}"), format!("{expected_undo:?}"), "complete Undo state, including unrelated metadata and exact redo contents");
         h.state_mut().app.run("edit.redo", json!({})).unwrap();
         idle(h, 2);
@@ -1514,7 +1518,7 @@ mod type_style_sdk_tests {
             idle(&mut h, 2);
             assert_quiet(&h.state().app, &before);
             assert!(control(&h).rect.is_finite());
-            assert_eq!(control(&h).facts.unwrap().name.as_deref(), Some(tr(language, "Type")));
+            assert_eq!(control(&h).facts.unwrap().name.as_deref(), Some(crate::i18n::tr_context(language, "Type", "kind")));
             assert_eq!(
                 h.query_all_by(|n| n.role() == egui::accesskit::Role::SpinButton && n.value().as_deref() == Some("2.375 pt")).count(),
                 1,

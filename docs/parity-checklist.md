@@ -16,11 +16,11 @@ of in-scope menu items (75% against the documented menu tree) (see [target-app-p
 bound.
 
 <!-- SUMMARY -->
-**Weighted breadth parity: 99%** over 277 features.
+**Weighted breadth parity: 99%** over 278 features.
 
 | Priority | Features | Done | Partial | Missing | Parity |
 |---|---|---|---|---|---|
-| P0 | 102 | 100 | 2 | 0 | 99% |
+| P0 | 103 | 101 | 2 | 0 | 99% |
 | P1 | 99 | 99 | 0 | 0 | 100% |
 | P2 | 76 | 72 | 4 | 0 | 97% |
 
@@ -48,7 +48,7 @@ bound.
 
 Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print).
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 0 no (window 0, os 0, engine-gap 0), 0 partial, 277 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 0 yes, 1 no (window 1, os 0, engine-gap 0), 0 partial, 277 unknown.** The rows name no command ids yet, so none can be `yes`. A row may add a fifth `Headless` cell, `no (<reach>)` or `partial (<reach>)` with a reach of `window`, `os` or `engine-gap`; a row without one is `unknown`.
 
 ## Rows
 
@@ -63,6 +63,7 @@ Open P0 items: Vector/page formats (PDF/AI/SVG/EPS place), Export to PDF (print)
 | Application shell & workspace | Properties panel | P0 | D |
 | Application shell & workspace | Contextual task bar | P2 | D |
 | Application shell & workspace | Themes | P0 | D |
+| Application shell & workspace | Interface color theme (Preferences › Interface) | P0 | D | no (window) |
 | Application shell & workspace | UI scaling | P1 | D |
 | Application shell & workspace | Keyboard shortcut editor | P1 | D |
 | Application shell & workspace | Menu customization | P2 | D |

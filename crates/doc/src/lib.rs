@@ -23,6 +23,7 @@ mod edit;
 pub mod endnotes;
 pub mod file_info;
 pub mod flex;
+pub mod framegrid;
 pub mod generated;
 pub mod ids;
 pub mod index;
@@ -62,6 +63,7 @@ pub use edit::{Gap, ItemLoc, ItemPath, SpreadRef, hit_descendant, item_hit as ed
 pub use endnotes::{ENDNOTE_REF, EditorialNote, EndnoteOptions, NOTE_MARK};
 pub use file_info::FileInfo;
 pub use flex::{FlexAlign, FlexDirection, FlexJustify, FlexLayout, FlexSize};
+pub use framegrid::FrameGrid;
 pub use ids::*;
 pub use index::{INDEX_MARK, IndexRef};
 pub use item::*;
@@ -1782,8 +1784,11 @@ impl Document {
                             .iter()
                             .find(|candidate| candidate.item.id == caption)
                             .ok_or_else(|| DocError::Invalid(format!("caption {caption} not in story {sid}")))?;
-                        if !matches!(target.item.content, crate::Content::Text(_)) || !claimed_captions.insert(caption) {
-                            return Err(DocError::Invalid(format!("caption {caption} is not unique anchored text")));
+                        if !matches!(target.item.content, crate::Content::Text(_)) {
+                            return Err(DocError::Invalid(format!("caption {caption} is not anchored text")));
+                        }
+                        if !claimed_captions.insert(caption) {
+                            return Err(DocError::Invalid(format!("caption {caption} is claimed by more than one object")));
                         }
                     }
                 }

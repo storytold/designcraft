@@ -54,16 +54,15 @@ fn paste_at_a_caret_prefers_other_apps_text_to_copied_objects() {
     let rect = s.execute("frame.create", &json!({"rect": [72, 400, 200, 480]})).unwrap()["id"].clone();
     s.execute("selection.set", &json!({"ids": [rect]})).unwrap();
     s.execute("edit.copy", &json!({})).unwrap();
-    let marker = copied_objects_text(&s);
     s.execute("text.select", &json!({"story": story.0, "anchor": 2, "focus": 2})).unwrap();
     let r = s.execute("edit.paste", &json!({"text": "From elsewhere"})).unwrap();
     assert!(r.get("anchored").is_none(), "{r}");
     assert_eq!(s.doc().unwrap().doc.story(story).unwrap().text, "abFrom elsewhere");
-    // What the object copy put on the system clipboard still pastes the objects.
-    assert_eq!(s.execute("edit.paste", &json!({"text": marker})).unwrap()["anchored"], 1);
-    // With no insertion point too: the rectangle, not a text frame holding the marker.
+    // While the system clipboard still holds the object copy, Paste comes without its text and pastes the objects.
+    assert_eq!(s.execute("edit.paste", &json!({})).unwrap()["anchored"], 1);
+    // With no insertion point too: the rectangle, not a text frame.
     s.execute("edit.deselectAll", &json!({})).unwrap();
-    let r = s.execute("edit.paste", &json!({"text": marker})).unwrap();
+    let r = s.execute("edit.paste", &json!({})).unwrap();
     let id = ItemId(r["ids"][0].as_u64().unwrap());
     assert!(s.doc().unwrap().doc.item(id).unwrap().text_frame().is_none());
     s.doc().unwrap().doc.check().unwrap();
@@ -101,7 +100,7 @@ fn copied_text_frames_paste_at_a_caret_as_anchored_objects() {
     assert_eq!(d.story(inner.story).unwrap().frames, [anchored.id]);
     d.check().unwrap();
 
-    // A group with a text frame inside, its own placeholder on the system clipboard.
+    // A group with a text frame inside, its copy still on the system clipboard.
     let target2 = frame(&mut s, "xy");
     let chapter2 = s.execute("frame.create", &json!({"rect": [72, 400, 300, 480], "content": "text", "text": "Chapter 2"})).unwrap()["id"].clone();
     let rect = s.execute("frame.create", &json!({"rect": [72, 500, 200, 560]})).unwrap()["id"].clone();

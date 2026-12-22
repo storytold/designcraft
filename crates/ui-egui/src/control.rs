@@ -7,15 +7,18 @@
 //! - `ui.docking`: the panel layout in use and the focused panel
 //! - `ui.menu.list`: flattened menu tree
 //! - `ui.tool.select {tool}`, `ui.tool.list`
-//! - `ui.pointer {events:[{kind: down|drag|up|move|doubleclick, x, y, space?: "doc"|"screen"}], mods?}`:
-//!   drive the active tool through the same path as the mouse
+//! - `ui.pointer {events:[{kind: down|drag|up|move|doubleclick, x, y, space?: "doc"|"screen", mods?}], mods?}`:
+//!   drive the active tool through the same path as the mouse; an event's `mods` replace the request's
 //! - `ui.key {key, shift?, alt?, cmd?}`: synthetic keyboard input
+//! - `ui.clipboard.set {text}` / `ui.clipboard.get`: the clipboard control requests copy to and paste
+//!   from, in place of the system clipboard (another application's copy; what Copy and Cut wrote)
 //! - `ui.text {text}`: insert at the explicit caret, or type into a focused UI field
 //! - `ui.ime {preedit?, active?: [start, end], commit?}`: input method events, as the system IME
 //!   sends them (marked text with its converting clause in characters, then the committed text)
-//! - `ui.move {x, y}` / `ui.click {x, y, button?, count?, shift?…}` / `ui.drag {x, y, toX, toY, steps?}`:
-//!   real egui pointer input in screen points (reaches every widget: panels, flyouts, dialogs)
-//! - `ui.set {brightness?, panel?, dockTab?, rulers?, outline?, …}`
+//! - `ui.move {x, y}` / `ui.click {x, y, button?, count?, mods?}` / `ui.drag {x, y, toX, toY, steps?, mods?, modsAt?}`:
+//!   real egui pointer input in screen points (reaches every widget: panels, flyouts, dialogs);
+//!   `modsAt: [{step, mods}]` changes the held modifiers from a drag step on
+//! - `ui.set {brightness?, theme?, appearanceMode?, contrast?, motion?, scope?, panel?, dockTab?, rulers?, outline?, …}`
 //! - `ui.dialog.set {field, value}` / `ui.dialog.confirm` / `ui.dialog.cancel`
 //! - `ui.resize {width, height}`, `ui.focus`, `ui.screenshot {path?, inline?}` (`inline`: the PNG in the reply as `pngBase64`)
 //! - `ui.render {path?, scale?}`: render the active artboard headlessly (PNG)
@@ -141,6 +144,41 @@ fn framework_opacity(app: &DesignApp) -> Value {
     crate::framework_opacity::inspect(app)
 }
 
+/// `ui.set`'s result so far, with the next part's: every failing part's error is kept, joined in order.
+fn both(r: Result<Value, String>, next: Result<Value, String>) -> Result<Value, String> {
+    match (r, next) {
+        (Err(a), Err(b)) => Err(format!("{a}; {b}")),
+        (Err(e), Ok(_)) | (Ok(_), Err(e)) => Err(e),
+        (Ok(_), Ok(v)) => Ok(v),
+    }
+}
+
+/// `ui.set`'s interface theme parts (`brightness`, `theme`, `appearanceMode`, `contrast`, `motion`), for the suite or
+/// (`scope: "app"`) DesignCraft alone, each with `scope` when given. A null value is no value and is skipped, except
+/// `theme: null` with a scope, which clears that scope's theme. Every failing part's error is in the reply.
+fn set_theme(app: &mut DesignApp, p: &Value) -> Result<(), String> {
+    let scope = p.get("scope").cloned().unwrap_or(Value::Null);
+    let mut result = Ok(Value::Null);
+    for (key, command, param) in [
+        ("brightness", "window.brightness", "brightness"),
+        ("theme", "window.theme", "theme"),
+        ("appearanceMode", "window.appearanceMode", "mode"),
+        ("contrast", "window.contrast", "contrast"),
+        ("motion", "window.motion", "motion"),
+    ] {
+        let Some(value) = p.get(key) else { continue };
+        if value.is_null() && !(key == "theme" && !scope.is_null()) {
+            continue;
+        }
+        let mut params = json!({ param: value });
+        if !scope.is_null() {
+            params["scope"] = scope.clone();
+        }
+        result = both(result, app.run(command, params));
+    }
+    result.map(drop)
+}
+
 pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
     let r = ctx.content_rect();
     json!({
@@ -166,6 +204,8 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
         "separations": crate::separations::inspect(app),
         "dialog": app.ui.dialog.as_ref().map(|d| serde_json::to_value(d).unwrap_or_default()),
         "activeDocument": app.session.active_index(),
+        // The interface theme: `window.appearance`'s report.
+        "appearance": app.appearance.report(),
         "perf": {"frameMs": app.perf.frame_ms, "renderMs": app.perf.render_ms, "fps": app.perf.fps, "patches": app.canvas.patches},
         // The Transform fields' rects, as the craft UI framework laid them out.
         "frameworkTransform": framework_transform(app),
@@ -214,6 +254,78 @@ fn pointer_counts(p: &Value, drag: bool, pending: usize) -> Result<(u64, u64), S
     Ok((count, steps))
 }
 
+/// Read a `mods` object: `shift`, `alt`, `cmd`, `ctrl` and (for `ui.pointer` only) `space`, each a
+/// boolean. An unknown key or a non-boolean value is an error, never a silent default.
+fn parse_mods(v: &Value, allow_space: bool) -> Result<Mods, String> {
+    let Some(map) = v.as_object() else { return Err("`mods` must be an object".into()) };
+    let mut m = Mods::default();
+    for (key, value) in map {
+        let on = value.as_bool().ok_or_else(|| format!("`mods.{key}` must be true or false"))?;
+        match key.as_str() {
+            "shift" => m.shift = on,
+            "alt" => m.alt = on,
+            "cmd" => m.cmd = on,
+            "ctrl" => m.ctrl = on,
+            "space" if allow_space => m.space = on,
+            other => return Err(format!("unknown modifier `{other}` in `mods`")),
+        }
+    }
+    Ok(m)
+}
+
+fn egui_mods(m: Mods) -> egui::Modifiers {
+    egui::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift, mac_cmd: m.cmd && cfg!(target_os = "macos"), command: m.cmd }
+}
+
+/// The modifiers a `ui.click` / `ui.drag` holds: `mods` from the press, and `modsAt` entries (`ui.drag` only), each from its
+/// drag step on. Steps run from 0 (the press) through `steps` (the last move before the release)
+/// and must increase.
+struct HeldMods {
+    base: Mods,
+    at: Vec<(u64, Mods)>,
+    /// Whether `mods` or `modsAt` was given. The top-level flags alone only mark the button
+    /// events, as they always have, and send egui no modifier change.
+    announce: bool,
+}
+
+impl HeldMods {
+    fn parse(p: &Value, drag: bool, steps: u64) -> Result<Self, String> {
+        let base = match p.get("mods") {
+            Some(v) => parse_mods(v, false)?,
+            None => {
+                let b = |n: &str| p.get(n).and_then(Value::as_bool).unwrap_or(false);
+                Mods { shift: b("shift"), alt: b("alt"), cmd: b("cmd"), ctrl: b("ctrl"), space: false }
+            }
+        };
+        let mut at = Vec::new();
+        if let Some(list) = p.get("modsAt") {
+            if !drag {
+                return Err("`modsAt` applies to `ui.drag` only".into());
+            }
+            let Some(list) = list.as_array() else { return Err("`modsAt` must be a list of {step, mods}".into()) };
+            for entry in list {
+                let Some(map) = entry.as_object() else { return Err("each `modsAt` entry must be {step, mods}".into()) };
+                if let Some(extra) = map.keys().find(|k| !matches!(k.as_str(), "step" | "mods")) {
+                    return Err(format!("unknown key `{extra}` in a `modsAt` entry"));
+                }
+                let step = map.get("step").and_then(Value::as_u64).ok_or("each `modsAt` entry needs an integer `step`")?;
+                if step > steps {
+                    return Err(format!("`modsAt` step {step} is past the last drag step {steps}"));
+                }
+                if at.last().is_some_and(|(prev, _)| step <= *prev) {
+                    return Err("`modsAt` steps must increase".into());
+                }
+                at.push((step, parse_mods(map.get("mods").ok_or("each `modsAt` entry needs `mods`")?, false)?));
+            }
+        }
+        Ok(Self { base, at, announce: p.get("mods").is_some() || p.get("modsAt").is_some() })
+    }
+
+    fn at_step(&self, step: u64) -> egui::Modifiers {
+        egui_mods(self.at.iter().rev().find(|(s, _)| *s <= step).map_or(self.base, |(_, m)| *m))
+    }
+}
+
 /// Handle one control request. Commands it runs leave the user's system clipboard alone.
 pub fn handle(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     if req.method == AGENT_FOLDERS_METHOD {
@@ -231,13 +343,17 @@ pub fn handle(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) ->
     out
 }
 
-/// `ui.pointer`: canvas-space pointer events straight to the tool.
+/// `ui.pointer`: canvas-space pointer events straight to the tool. Each event holds its own
+/// `mods`, else the request's `mods`; every event is read before the first one runs.
 fn control_pointer(app: &mut DesignApp, ctx: &egui::Context, p: &Value) -> Outcome {
     let Some(events) = p.get("events").and_then(Value::as_array) else { return err("missing `events`") };
-    let base_mods: Mods = p.get("mods").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
+    let base_mods = match p.get("mods").map(|m| parse_mods(m, true)).transpose() {
+        Ok(m) => m.unwrap_or_default(),
+        Err(e) => return err(e),
+    };
     let view = app.view_info();
     let xf = app.canvas_rect.zip(app.view().copied()).map(|(rect, v)| Xf::new(rect, &v));
-    let mut last = None;
+    let mut parsed = Vec::with_capacity(events.len());
     for e in events {
         let kind = match e.get("kind").and_then(Value::as_str).unwrap_or("") {
             "down" => PointerKind::Down,
@@ -257,13 +373,20 @@ fn control_pointer(app: &mut DesignApp, ctx: &egui::Context, p: &Value) -> Outco
         } else {
             designcraft_geom::Point::new(x, y)
         };
-        let mods = e.get("mods").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or(base_mods);
+        let mods = match e.get("mods").map(|m| parse_mods(m, true)).transpose() {
+            Ok(m) => m.unwrap_or(base_mods),
+            Err(e) => return err(e),
+        };
         let clicks = e.get("clicks").and_then(Value::as_u64).map_or(1, |n| n.clamp(1, 255) as u8);
-        if let Err(e) = app.session.pointer(&PointerEvent { kind, pos, mods, clicks }, view) {
+        parsed.push(PointerEvent { kind, pos, mods, clicks });
+    }
+    let mut last = None;
+    for event in &parsed {
+        if let Err(e) = app.session.pointer(event, view) {
             return err(e);
         }
         app.after_engine();
-        last = Some((pos, mods));
+        last = Some((event.pos, event.mods));
     }
     ctx.request_repaint();
     // The tool's cursor where the last event was.
@@ -272,12 +395,21 @@ fn control_pointer(app: &mut DesignApp, ctx: &egui::Context, p: &Value) -> Outco
 }
 
 /// `ui.click` and `ui.drag`: screen-space pointer input through egui itself, which reaches every widget.
+///
+/// Held modifiers reach egui as `ModifiersChanged` events ahead of the pointer event they first
+/// apply to, as a real key press does, and are released after the gesture.
 fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
+    let drag = req.method == "ui.drag";
+    let pending = app.control_synthetic.len().saturating_add(app.synthetic.len());
     // Screen-space (egui points) pointer input through egui itself: reaches every widget.
-    let (count, steps) = match pointer_counts(p, req.method == "ui.drag", app.control_synthetic.len().saturating_add(app.synthetic.len())) {
+    let (count, steps) = match pointer_counts(p, drag, pending) {
         Ok(counts) => counts,
+        Err(e) => return err(e),
+    };
+    let held = match HeldMods::parse(p, drag, steps) {
+        Ok(h) => h,
         Err(e) => return err(e),
     };
     let f = |k: &str| p.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
@@ -286,24 +418,44 @@ fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest)
         Some("middle") => egui::PointerButton::Middle,
         _ => egui::PointerButton::Primary,
     };
-    let b = |n: &str| p.get(n).and_then(Value::as_bool).unwrap_or(false);
-    let modifiers =
-        egui::Modifiers { alt: b("alt"), ctrl: b("ctrl"), shift: b("shift"), mac_cmd: b("cmd") && cfg!(target_os = "macos"), command: b("cmd") };
     let a = egui::pos2(f("x"), f("y"));
-    let end = if req.method == "ui.drag" { egui::pos2(f("toX"), f("toY")) } else { a };
-    app.control_synthetic.push(egui::Event::PointerMoved(a));
-    app.control_synthetic.push(egui::Event::PointerButton { pos: a, button, pressed: true, modifiers });
-    if req.method == "ui.drag" {
+    let end = if drag { egui::pos2(f("toX"), f("toY")) } else { a };
+    let mut events = Vec::new();
+    // What egui was last told. With `mods` or `modsAt` the first call always tells it, NONE
+    // included, so a modifier held by something else (a real key) cannot reach the gesture.
+    let mut shown: Option<egui::Modifiers> = None;
+    let mut hold = |events: &mut Vec<egui::Event>, step: u64| {
+        let m = held.at_step(step);
+        if held.announce && shown != Some(m) {
+            events.push(egui::Event::ModifiersChanged(m));
+            shown = Some(m);
+        }
+        m
+    };
+    let modifiers = hold(&mut events, 0);
+    events.push(egui::Event::PointerMoved(a));
+    events.push(egui::Event::PointerButton { pos: a, button, pressed: true, modifiers });
+    if drag {
         for i in 1..=steps {
+            hold(&mut events, i);
             let t = i as f32 / steps as f32;
-            app.control_synthetic.push(egui::Event::PointerMoved(a + (end - a) * t));
+            events.push(egui::Event::PointerMoved(a + (end - a) * t));
         }
     }
-    app.control_synthetic.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
+    let modifiers = held.at_step(steps);
+    events.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
     for _ in 1..count {
-        app.control_synthetic.push(egui::Event::PointerButton { pos: end, button, pressed: true, modifiers });
-        app.control_synthetic.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
+        events.push(egui::Event::PointerButton { pos: end, button, pressed: true, modifiers });
+        events.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
     }
+    if shown.is_some_and(|m| m != egui::Modifiers::NONE) {
+        events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    }
+    // Modifier changes are the only events `pointer_counts` did not count.
+    if events.len().saturating_add(pending) > MAX_PENDING_POINTER_EVENTS {
+        return err(format!("pointer input would exceed the {MAX_PENDING_POINTER_EVENTS} pending-event limit"));
+    }
+    app.control_synthetic.extend(events);
     ctx.request_repaint();
     ok(Value::Null)
 }
@@ -379,6 +531,16 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             ctx.request_repaint();
             ok(Value::Null)
         }
+        // Another application's copy: Paste commands run afterwards by control read it, until a
+        // Copy or Cut under control replaces it. The system clipboard is never touched.
+        "ui.clipboard.set" => {
+            let Some(text) = s("text") else { return err("missing `text`") };
+            app.control_clipboard.set_from_elsewhere(text.to_string());
+            ok(Value::Null)
+        }
+        // What the control clipboard holds: the text of the last Copy or Cut under control, or of
+        // `ui.clipboard.set`.
+        "ui.clipboard.get" => ok(json!({"text": app.control_clipboard.text()})),
         "ui.move" => {
             let pos = egui::pos2(p.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32, p.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32);
             app.control_synthetic.push(egui::Event::PointerMoved(pos));
@@ -415,14 +577,12 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
         }
         "ui.set" => {
             let mut r = Ok(Value::Null);
-            if let Some(b) = s("brightness") {
-                r = app.run("window.brightness", json!({"brightness": b}));
-            }
+            r = both(r, set_theme(app, p).map(|()| Value::Null));
             if let Some(pn) = s("panel") {
-                r = app.run("window.panel", json!({"panel": pn}));
+                r = both(r, app.run("window.panel", json!({"panel": pn})));
             }
             if let Some(st) = s("status") {
-                app.ui.status = st.to_string();
+                app.status(st);
             }
             for (k, flag) in [
                 ("rulers", "view.rulers"),
@@ -444,30 +604,33 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                         _ => app.ui.text_threads,
                     };
                     if cur != want {
-                        r = app.run(flag, json!({}));
+                        r = both(r, app.run(flag, json!({})));
                     }
                 }
             }
             if let Some(m) = s("screenMode") {
-                r = app.run("view.screenMode", json!({"mode": m}));
+                r = both(r, app.run("view.screenMode", json!({"mode": m})));
             }
             if let Some(z) = p.get("zoom").and_then(Value::as_f64) {
-                r = app.run("view.zoom", json!({"zoom": z}));
+                r = both(r, app.run("view.zoom", json!({"zoom": z})));
             }
             if let Some(pg) = p.get("page").and_then(Value::as_u64) {
                 crate::canvas::go_to_page(app, (pg as usize).saturating_sub(1));
             }
             if let Some(f) = s("fit") {
-                r = app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({}));
+                r = both(r, app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({})));
             }
             if let Some(v) = p.get("controlBar").and_then(Value::as_bool) {
                 app.ui.control_bar = v;
             }
+            if let Some(dock) = p.get("controlBarDock").filter(|v| !v.is_null()) {
+                r = both(r, app.run("window.controlBarDock", json!({"dock": dock})));
+            }
             if p.get("closePanel").is_some() {
-                r = crate::panel_docking::close_visible(app).map(|_| Value::Null);
+                r = both(r, crate::panel_docking::close_visible(app).map(|_| Value::Null));
             }
             if let Some(v) = p.get("dockExpanded").and_then(Value::as_bool) {
-                r = crate::panel_docking::set_iconic(app, !v);
+                r = both(r, crate::panel_docking::set_iconic(app, !v));
             }
             wrap(r)
         }
@@ -501,6 +664,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 "contactSheet" => crate::dialogs::contact_sheet_dialog(app, fields),
                 "printBooklet" => crate::dialogs::print_booklet_dialog(app, fields),
                 "applyParent" => crate::dialogs::apply_parent_dialog(app, fields),
+                "newParent" | "parentOptions" => crate::dialogs::parent_dialog(app, id, fields),
                 "fittingOptions" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.unit = app.session.active().map_or(designcraft_geom::Unit::Picas, |s| s.doc.settings.horizontal_units);
@@ -693,6 +857,10 @@ mod automation_contract_tests {
         assert_eq!(switched["ok"], true, "{switched}");
 
         let refused = call(&mut app, &ctx, "ui.dialog.confirm", json!({}));
+        assert_eq!(refused["ok"], false, "{refused}");
+        // Paste in Place at the caret would paste the copy that `set` replaced: refused.
+        let (req, _) = ControlRequest::new("engine.execute", json!({"command": "edit.pasteInPlace", "params": {}}));
+        let Outcome::Done(refused) = handle(&mut app, &ctx, &req) else { panic!("unexpected screenshot") };
         assert_eq!(refused["ok"], false, "{refused}");
         assert_eq!(app.session.documents()[1].doc.page(0).unwrap().parent, Some(doc1_parent));
         assert_eq!(app.session.documents()[0].doc.page(0).unwrap().parent, Some(doc0_parent));
@@ -1085,6 +1253,85 @@ mod tests {
         let _ = app.run("edit.paste", json!({}));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(text(&app).contains("SECRET"));
+    }
+
+    #[test]
+    fn control_clipboard_holds_another_apps_copy_and_what_copy_wrote() {
+        let (user, services) = crate::test_clipboard::fake_clipboard(Some("USER CLIPBOARD"), None);
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+        let ctx = crate::test_window::context();
+        let call = |app: &mut DesignApp, method: &str, params: Value| {
+            let (req, _) = ControlRequest::new(method, params);
+            match handle(app, &ctx, &req) {
+                Outcome::Done(v) => v,
+                Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+            }
+        };
+        let run = |app: &mut DesignApp, command: &str, params: Value| {
+            let r = call(app, "engine.execute", json!({"command": command, "params": params}));
+            assert_eq!(r["ok"], true, "{command}: {r}");
+            r["result"].clone()
+        };
+        run(&mut app, "file.new", json!({}));
+        let rows = "a\tb\nc\td";
+        let story = run(&mut app, "frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": rows}))["story"].clone();
+        let sid = designcraft_doc::StoryId(story.as_u64().unwrap());
+        let text = |app: &DesignApp| app.session.active().unwrap().doc.story(sid).unwrap().text.clone();
+
+        run(&mut app, "text.select", json!({"story": story, "anchor": 0, "focus": rows.chars().count()}));
+        run(&mut app, "edit.copy", json!({}));
+        let copied = call(&mut app, "ui.clipboard.get", json!({}))["result"]["text"].as_str().unwrap().to_string();
+        assert!(copied.contains('\t'), "Copy's text is what a spreadsheet would receive: {copied:?}");
+
+        // Another application copies: Paste now takes that, not the copy made here.
+        let foreign = "from another app";
+        assert_eq!(call(&mut app, "ui.clipboard.set", json!({"text": foreign}))["ok"], true);
+        let held = call(&mut app, "ui.clipboard.get", json!({}))["result"]["text"].as_str().unwrap().to_string();
+        assert_ne!(held, copied);
+        assert_eq!(held, foreign);
+        run(&mut app, "edit.paste", json!({}));
+        assert!(text(&app).contains(foreign) && !text(&app).contains('\t'), "{:?}", text(&app));
+
+        // The user's clipboard was neither read nor written.
+        let user = user.borrow();
+        assert!(user.written.is_empty(), "control copies must not reach the system clipboard");
+        assert_eq!(user.text.as_deref(), Some("USER CLIPBOARD"));
+        assert!(call(&mut app, "ui.clipboard.set", json!({}))["ok"] == false, "`text` is required");
+    }
+
+    #[test]
+    fn control_paste_with_its_own_text_pastes_that_text() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let ctx = crate::test_window::context();
+        let run = |app: &mut DesignApp, command: &str, params: Value| {
+            let (req, _) = ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+            match handle(app, &ctx, &req) {
+                Outcome::Done(v) => {
+                    assert_eq!(v["ok"], true, "{command}: {v}");
+                    v["result"].clone()
+                }
+                Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+            }
+        };
+        run(&mut app, "file.new", json!({}));
+        // Objects copied under control after the clipboard was set from elsewhere.
+        let (req, _) = ControlRequest::new("ui.clipboard.set", json!({"text": "elsewhere"}));
+        let _ = handle(&mut app, &ctx, &req);
+        let shape = run(&mut app, "frame.create", json!({"rect": [10, 10, 60, 60]}))["id"].clone();
+        run(&mut app, "selection.set", json!({"ids": [shape]}));
+        run(&mut app, "edit.copy", json!({}));
+        let story = run(&mut app, "frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "ab"}))["story"].clone();
+        run(&mut app, "text.select", json!({"story": story, "anchor": 2}));
+        let pasted = run(&mut app, "edit.paste", json!({"text": "typed"}));
+        let sid = designcraft_doc::StoryId(story.as_u64().unwrap());
+        assert_eq!(app.session.active().unwrap().doc.story(sid).unwrap().text, "abtyped", "{pasted}");
+        // Empty text is no text: with another app's copy on the clipboard there is nothing to paste.
+        let (req, _) = ControlRequest::new("ui.clipboard.set", json!({"text": "new"}));
+        let _ = handle(&mut app, &ctx, &req);
+        let (req, _) = ControlRequest::new("engine.execute", json!({"command": "edit.paste", "params": {"text": ""}}));
+        let Outcome::Done(refused) = handle(&mut app, &ctx, &req) else { panic!("unexpected screenshot") };
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(app.session.active().unwrap().doc.story(sid).unwrap().text, "abtyped");
     }
 }
 

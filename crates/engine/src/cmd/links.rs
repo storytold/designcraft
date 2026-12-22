@@ -23,7 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use designcraft_compose::Cache;
 use designcraft_doc::{
-    Asset, AssetData, AssetId, Content, Document, Fingerprint, Item, ItemId, LinkedSource, Selection, Storage, Story, StoryId, TextFileLink,
+    Asset, AssetData, AssetId, Content, Document, Fingerprint, Item, ItemId, LinkedSource, Selection, SpreadRef, Storage, Story, StoryId,
+    TextFileLink,
 };
 use designcraft_geom::{Affine, Point};
 use serde_json::{Value, json};
@@ -868,23 +869,57 @@ fn page_of_frame(d: &Document, cache: &Cache, id: ItemId) -> Option<usize> {
 /// Where an asset shows: frames on spreads (see [`uses`]) and anchored or inline objects, whose
 /// page and position come from the frame their story lays them out in.
 fn shown<'a>(d: &'a Document, cache: &Cache, aid: AssetId) -> Vec<Shown<'a>> {
-    fn walk<'a>(it: &'a Item, xf: Affine, aid: AssetId, page: Option<usize>, out: &mut Vec<Shown<'a>>) {
-        if let Content::Graphic(g) = &it.content
-            && g.asset == aid
-        {
-            out.push(Shown { item: it, page, parent_xf: xf });
-        }
-        for c in it.children() {
-            walk(c, xf * it.xf, aid, page, out);
+    // Pre-order over `root` and its descendants with an explicit stack (a deep group tree must not
+    // exhaust the call stack); `visit` gets each item and its parent's transform.
+    fn preorder<'a>(root: &'a Item, xf: Affine, mut visit: impl FnMut(&'a Item, Affine)) {
+        visit(root, xf);
+        let mut stack = vec![(root.children().iter(), xf * root.xf)];
+        while let Some((kids, xf)) = stack.last_mut() {
+            let Some(it) = kids.next() else {
+                stack.pop();
+                continue;
+            };
+            let xf = *xf;
+            visit(it, xf);
+            stack.push((it.children().iter(), xf * it.xf));
         }
     }
-    let mut out: Vec<Shown> = uses(d, aid)
-        .into_iter()
-        .filter_map(|id| {
-            let loc = d.find(id)?;
-            Some(Shown { item: d.item_at(&loc)?, page: d.page_of_item(id), parent_xf: d.parent_xf(&loc) })
-        })
-        .collect();
+    fn walk<'a>(it: &'a Item, xf: Affine, aid: AssetId, page: Option<usize>, out: &mut Vec<Shown<'a>>) {
+        preorder(it, xf, |it, xf| {
+            if let Content::Graphic(g) = &it.content
+                && g.asset == aid
+            {
+                out.push(Shown { item: it, page, parent_xf: xf });
+            }
+        });
+    }
+    // One walk with the group transforms and the spread's first page carried along; a lookup of each
+    // placement (`Document::find`, `page_of_item`) searched the whole document per placement.
+    let mut out: Vec<Shown> = Vec::new();
+    let mut next_page = 0;
+    for r in d.spread_refs() {
+        let Some(sp) = d.spread(r) else { continue };
+        let first = match r {
+            SpreadRef::Doc(_) => {
+                let f = next_page;
+                next_page += sp.pages.len();
+                Some(f)
+            }
+            SpreadRef::Parent(_) => None,
+        };
+        for top in &sp.items {
+            preorder(top, Affine::IDENTITY, |it, xf| {
+                if let Content::Graphic(g) = &it.content
+                    && g.asset == aid
+                {
+                    // Spread space: a placement inside a moved group is on the page the group puts it on.
+                    let x = it.transform_bounds_under(xf).center().x;
+                    let page = first.map(|f| f + sp.page_at_x(x).unwrap_or(0));
+                    out.push(Shown { item: it, page, parent_xf: xf });
+                }
+            });
+        }
+    }
     for st in d.stories.values() {
         let mut composed = None;
         for (k, o) in st.objects.iter().enumerate() {
@@ -1734,9 +1769,9 @@ fn unembed(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `links.update`: re-read the modified links (one, or every one) from where they resolve.
 fn update(s: &mut Session, p: &Value) -> Result<Value> {
-    let (d, document, open) = {
+    let (d, document) = {
         let st = s.doc()?;
-        (st.doc.clone(), st.path.clone(), st.links.clone())
+        (st.doc.clone(), st.path.clone())
     };
     let document = document.as_deref().map(Path::new);
     let LinkListChecks { text: checks, images, .. } = &mut s.link_checks;
@@ -1754,14 +1789,13 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     let mut fresh = Vec::new();
-    for a in
-        d.assets.values().filter(|a| all || only_asset == Some(a.id.0)).filter(|a| image_status(a, document, images, Some(&open)).0 == "modified")
-    {
+    // The files are asked here, not the check the open of the document started: until that is in,
+    // it says `checking`, and Update would do nothing to a file the Links panel shows as changed.
+    for a in d.assets.values().filter(|a| all || only_asset == Some(a.id.0)).filter(|a| image_status(a, document, images, None).0 == "modified") {
         if let Some(at) = update_source(a, document) {
             fresh.push((a.id, relinked_asset(a, &at, document, true)?));
         }
     }
-    drop(open);
     let mut fresh_texts = Vec::new();
     for (sid, path, at) in texts {
         let (bytes, before) = read_text(&at)?;
