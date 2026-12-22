@@ -1402,6 +1402,44 @@ fn an_old_link_without_a_sheet_updates_to_the_same_table() {
     assert_eq!(shape(&first_table(&s, sid)), before);
 }
 
+/// A spreadsheet placed as an unformatted table with no table style named takes the cell style
+/// [Basic Table] gives it, on placing and again on Update Link; so does one whose named table
+/// style is gone by the update.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_unformatted_spreadsheet_takes_the_basic_table_cell_style() {
+    let dir = TempDir::new("sheet-basic-table");
+    let row = |v: &str| workbook(&format!(r#"<row r="1"><c r="A1" t="inlineStr"><is><t>{v}</t></is></c></row>"#), &[]);
+    let look = |s: &Session, sid: StoryId| {
+        let t = first_table(s, sid);
+        let c = t.cell(0, 0).unwrap();
+        (c.text.text.clone(), c.style.clone(), c.fill.clone(), c.insets)
+    };
+    let body = |text: &str| (text.to_string(), "Body".to_string(), "[Black]".to_string(), [8.0; 4]);
+    for named in [false, true] {
+        let path = dir.0.join(format!("named-{named}.xlsx"));
+        std::fs::write(&path, row("Tea")).unwrap();
+        set_age(&path, 60);
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 8})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "[Basic Table]", "body": "Body"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Grid"})).unwrap();
+        let options = if named { json!({"table": "unformatted", "tableStyle": "Grid"}) } else { Value::Null };
+        let sid = placed_sheet(&mut s, &path, options);
+        if named {
+            s.execute("style.table.delete", &json!({"name": "Grid"})).unwrap();
+        } else {
+            assert_eq!(look(&s, sid), body("Tea"));
+        }
+
+        std::fs::write(&path, row("Coffee")).unwrap();
+        set_age(&path, 30);
+        assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
+        assert_eq!(look(&s, sid), body("Coffee"), "named: {named}");
+    }
+}
+
 /// A spreadsheet placed into text on a path comes in as text, and Update Link keeps it text.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
