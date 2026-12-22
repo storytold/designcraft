@@ -2,7 +2,7 @@
 //! story with "TOC Title" / "TOC Level n" styles (right tab with dot leader) or the entry styles
 //! chosen per style. Update Table of Contents regenerates the same story after edits.
 
-use designcraft_compose::{ComposeOptions, caret, compose_story};
+use designcraft_compose::{ComposeOptions, caret, compose_story, vars::place};
 use designcraft_doc::{
     Align, Document, NO_CHAR_STYLE, ParaAttrs, ParaFormat, ParagraphStyle, SpreadRef, StoryId, TabAlign, TabStop, Toc, TocEntry, TocPageNumber,
     TocScope, TocStyle,
@@ -382,26 +382,13 @@ pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Foun
                 continue;
             }
             // Overset paragraphs have no page and are left out (as InDesign does).
-            let Some((fi, x, baseline, ..)) = caret(&cs, r.start) else { continue };
+            let Some((fi, ..)) = caret(&cs, r.start) else { continue };
             let Some(ft) = cs.frames.get(fi) else { continue };
             if r.start >= ft.range.end && r.start != ft.range.start {
                 continue;
             }
-            let Some(loc) = d.find(ft.frame) else { continue };
-            let SpreadRef::Doc(si) = loc.spread else { continue };
-            let Some(item) = d.item(ft.frame) else { continue };
-            let b = item.bounds();
-            let in_spread = d.spreads[si].page_at_x(b.center().x).unwrap_or(0);
-            let abs = d.first_page_of_spread(si) + in_spread;
-            out.push(Found {
-                document: None,
-                source: (*sid, pi),
-                level: e.level,
-                text,
-                entry: ei,
-                page: d.page_name(abs),
-                key: (abs, ((b.y0 + baseline) * 10.0) as i64, ((b.x0 + x) * 10.0) as i64),
-            });
+            let Some(key @ (abs, ..)) = place(d, &cs, r.start) else { continue };
+            out.push(Found { document: None, source: (*sid, pi), level: e.level, text, entry: ei, page: d.page_name(abs), key });
         }
     }
     out.sort_by_key(|f| f.key);

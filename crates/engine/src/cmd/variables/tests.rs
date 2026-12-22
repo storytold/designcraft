@@ -449,14 +449,53 @@ fn running_header_orders_stories_by_their_first_heading() {
     let d = s.doc().unwrap().doc.clone();
     let y = |sid, text: &str, word: &str| {
         let cs = s.cache.get(&d, sid, None);
-        let (fi, _, b, ..) = crate::compose::caret(&cs, text.find(word).unwrap()).unwrap();
-        d.item(cs.frames[fi].frame).unwrap().bounds().y0 + b
+        let (fi, x, b, ..) = crate::compose::caret(&cs, text.find(word).unwrap()).unwrap();
+        (d.text_xf(d.item(cs.frames[fi].frame).unwrap()) * designcraft_geom::Point::new(x, b)).y
     };
     let (ya, yg, yb) = (y(sa, &a_text, "Alpha"), y(sa, &a_text, "Gamma"), y(sb, &b_text, "Beta"));
     assert!(yg < yb && yb < ya, "Gamma {yg} above Beta {yb} above Alpha {ya}");
     let idx = s.cache.running_index(&d);
     assert_eq!(idx.value("Heading", false, designcraft_doc::vars::Use::FirstOnPage, 0), "Beta");
     assert_eq!(idx.value("Heading", false, designcraft_doc::vars::Use::LastOnPage, 0), "Gamma");
+}
+
+/// Running headers and tables of contents order headings by where they sit on the spread: low in
+/// a tall frame, in a frame its group moved, and on a path.
+#[test]
+fn headings_are_ordered_by_where_they_sit_on_the_spread() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
+    let id = |r: Value| r["id"].as_u64().unwrap();
+    // Alpha: low in a tall frame.
+    let alpha = format!("{}Alpha", "x\n".repeat(20));
+    s.execute("frame.create", &json!({"rect": [72, 72, 300, 600], "content": "text", "text": alpha})).unwrap();
+    // Beta: in a frame drawn low on the page, which its group then moves up.
+    let beta = id(s.execute("frame.create", &json!({"rect": [320, 500, 560, 540], "content": "text", "text": "Beta"})).unwrap());
+    let spare = id(s.execute("frame.create", &json!({"rect": [320, 560, 340, 580]})).unwrap());
+    let group = id(s.execute("object.group", &json!({"ids": [beta, spare]})).unwrap());
+    s.edit(|d, _| {
+        d.item_mut(designcraft_doc::ItemId(group)).unwrap().xf = designcraft_geom::Affine::translate((0.0, -360.0));
+        Ok(())
+    })
+    .unwrap();
+    // Gamma: on a line between the two.
+    let line = id(s.execute("line.create", &json!({"a": [320, 220], "b": [560, 220]})).unwrap());
+    s.execute("type.onPath", &json!({"id": line, "text": "Gamma"})).unwrap();
+    let stories: Vec<_> = s.doc().unwrap().doc.stories.iter().map(|(sid, st)| (*sid, st.text.clone())).collect();
+    for (sid, text) in stories {
+        let Some(at) = ["Alpha", "Beta", "Gamma"].iter().find_map(|w| text.find(w)) else { continue };
+        s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": text.len()})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+    }
+    let toc = s.execute("toc.entries", &json!({"styles": ["Heading"]})).unwrap();
+    let order: Vec<_> = toc.as_array().unwrap().iter().map(|e| e["text"].as_str().unwrap()).collect();
+    assert_eq!(order, ["Beta", "Gamma", "Alpha"]);
+    s.execute("variables.define", &json!({"name": "Entry", "type": "runningHeader", "style": "Heading"})).unwrap();
+    let d = s.doc().unwrap().doc.clone();
+    let idx = s.cache.running_index(&d);
+    assert_eq!(idx.value("Heading", false, designcraft_doc::vars::Use::FirstOnPage, 0), "Beta");
+    assert_eq!(idx.value("Heading", false, designcraft_doc::vars::Use::LastOnPage, 0), "Alpha");
 }
 
 /// #2093: a Custom variable whose text arrives as a number (the dialog types a typed `2026` as
