@@ -162,7 +162,7 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         }
     });
     if let Some(status) = status {
-        set_status(d, status, false);
+        set_status(d, status, None);
     }
     let status = d.s("status");
     if !status.is_empty() {
@@ -174,7 +174,13 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
 }
 
 /// Find/Change's messages with a count, as they are stored (in English, the count filled in).
-const FIND_CHANGE_COUNTS: [&str; 4] = ["{count} match(es)", "{count} replacement(s) made", "{count} found", "{count} changed"];
+const FIND_CHANGE_COUNTS: [&str; 6] =
+    ["{count} match(es)", "{count} replacement(s) made", "{count} found", "{count} changed", TABLES_SKIPPED, RETURNS_KEPT];
+
+/// What Change says about matches it left alone because of a table: the table itself, and a return that gives a table
+/// its paragraph.
+const TABLES_SKIPPED: &str = "{count} match(es) skipped: a table is not changed as text";
+const RETURNS_KEPT: &str = "{count} match(es) kept: a table needs its own paragraph";
 
 /// A Find/Change status in `lang`: a count message by its template, anything else as [`crate::i18n::tr`] has it.
 pub(super) fn find_change_status(lang: &str, status: &str) -> String {
@@ -190,11 +196,36 @@ pub(super) fn find_change_status(lang: &str, status: &str) -> String {
     crate::i18n::tr(lang, status).to_string()
 }
 
-/// What the live region says for Find/Change's status: the status as the dialog shows it, and the note on clipboard
-/// objects left out when there is one.
+/// What the live region says for Find/Change's status: the status as the dialog shows it, and the notes under it.
 pub(super) fn find_change_announcement(lang: &str, d: &Dialog) -> String {
-    let status = find_change_status(lang, &d.s("status"));
-    if d.b(OBJECTS_LEFT_OUT) { format!("{status}. {}", crate::i18n::tr(lang, "Objects in the clipboard were left out")) } else { status }
+    let mut lines = vec![find_change_status(lang, &d.s("status"))];
+    lines.extend(status_notes(lang, d));
+    lines.join(". ")
+}
+
+/// The notes under Find/Change's status, in `lang`: what the Change that made it left alone or left out.
+fn status_notes(lang: &str, d: &Dialog) -> Vec<String> {
+    let tables = d.fields.get(TABLE_NOTES).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    let mut notes: Vec<String> = tables.map(|note| find_change_status(lang, note)).collect();
+    if d.b(OBJECTS_LEFT_OUT) {
+        notes.push(crate::i18n::tr(lang, "Objects in the clipboard were left out").to_string());
+    }
+    notes
+}
+
+/// What the `find.change` result `r` says it left alone because of tables, as status messages in English.
+fn table_notes(r: &Value) -> Vec<String> {
+    [("tablesSkipped", TABLES_SKIPPED), ("returnsKept", RETURNS_KEPT)]
+        .into_iter()
+        .filter_map(|(key, note)| Some(note.replace("{count}", &r[key].as_u64().filter(|n| *n > 0)?.to_string())))
+        .collect()
+}
+
+/// The status line for a Change All made as Find/Change closes: what it left alone because of tables, if anything.
+pub(super) fn closing_status(lang: &str, r: &Value) -> Option<String> {
+    let notes = table_notes(r);
+    let made = format!("{} replacement(s) made", r["count"]);
+    (!notes.is_empty()).then(|| std::iter::once(&made).chain(&notes).map(|line| find_change_status(lang, line)).collect::<Vec<_>>().join(". "))
 }
 
 /// Find/Change's Search picker, for text, GREP and glyph searches: a change of domain lets go of the bounds a Selection
@@ -267,10 +298,9 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         Ok(v) => format!("{} replacement(s) made", v["count"]),
         Err(e) => e,
     };
-    // A Change that inserted the formatted clipboard without its objects says so under the count.
-    let left_out = |r: &Result<Value, String>| r.as_ref().is_ok_and(|v| v["clipboardObjectsLeftOut"] == json!(true));
+    // What a Change left alone or left out goes under the count.
     let mut status = None;
-    let mut note = false;
+    let mut change = None;
     Row::new().id_salt("find_actions").show(ui, |ui, _| {
         if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() {
             let r = app.run("find.next", params.clone());
@@ -278,17 +308,17 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         }
         if Button::new(tr("Change")).id_salt("find_change").enabled(selected).show(ui).clicked() {
             let r = app.run("find.change", found.clone());
-            note = left_out(&r);
+            change = r.clone().ok();
             status = Some(changed(r));
         }
         if Button::new(tr("Change All")).id_salt("find_change_all").show(ui).clicked() {
             let r = app.run("find.change", params.clone());
-            note = left_out(&r);
+            change = r.clone().ok();
             status = Some(changed(r));
         }
         if Button::new(tr("Change/Find")).id_salt("find_change_find").enabled(selected).show(ui).clicked() {
             let r = app.run("find.change", found.clone());
-            note = left_out(&r);
+            change = r.clone().ok();
             let r = r.and_then(|_| app.run("find.next", params.clone()));
             status = Some(next_status(r));
         }
@@ -301,27 +331,31 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         }
     });
     if let Some(status) = status {
-        set_status(d, status, note);
+        set_status(d, status, change.as_ref());
     }
     let status = d.s("status");
     if !status.is_empty() {
         message(ui, &find_change_status(lang, &status));
     }
-    if d.b(OBJECTS_LEFT_OUT) {
-        message(ui, &tr("Objects in the clipboard were left out"));
+    for note in status_notes(lang, d) {
+        message(ui, &note);
     }
 }
 
-/// Stores a new Find/Change status, with whether the Change that made it left the clipboard's objects out, and
+/// Stores a new Find/Change status, with the notes for the result of the `find.change` that made it (`change`), and
 /// announces it.
-pub(super) fn set_status(d: &mut Dialog, status: String, objects_left_out: bool) {
+pub(super) fn set_status(d: &mut Dialog, status: String, change: Option<&Value>) {
     d.fields.insert("status".into(), json!(status));
-    d.fields.insert(OBJECTS_LEFT_OUT.into(), json!(objects_left_out));
+    d.fields.insert(OBJECTS_LEFT_OUT.into(), json!(change.is_some_and(|r| r["clipboardObjectsLeftOut"] == json!(true))));
+    d.fields.insert(TABLE_NOTES.into(), json!(change.map(table_notes).unwrap_or_default()));
     d.announce_status = true;
 }
 
 /// The draft field that says the last Change left the clipboard's objects out.
 const OBJECTS_LEFT_OUT: &str = "statusObjectsLeftOut";
+
+/// The draft field with the last Change's [`table_notes`].
+const TABLE_NOTES: &str = "statusTableNotes";
 
 #[derive(Clone, Default)]
 struct FieldCaret {
@@ -1209,6 +1243,37 @@ mod tests {
         h.run();
         kit::click(&mut h, BUTTON, "Find All", 0);
         assert!(!kit::draft(&h).b("statusObjectsLeftOut"), "status: {}", kit::draft(&h).s("status"));
+    }
+
+    /// Change and Change All say how many matches they left alone because of a table, and OK says it in the status line.
+    #[test]
+    fn find_change_says_when_a_table_was_skipped() {
+        let mut app = kit::app(1, false);
+        let f = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "A\nB"})).unwrap();
+        app.run("text.select", json!({"story": f["story"], "anchor": 1, "focus": 1})).unwrap();
+        app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        let (skipped, kept) = ("1 match(es) skipped: a table is not changed as text", "2 match(es) kept: a table needs its own paragraph");
+        let mut h = open(app, "findChange", json!({"mode": "grep", "find": r"\x{E009}|\r", "change": ""}));
+        assert!(!kit::shows(&h, skipped));
+        kit::click(&mut h, BUTTON, "Change All", 0);
+        assert_eq!(kit::draft(&h).s("status"), "0 replacement(s) made");
+        assert!(kit::shows(&h, skipped) && kit::shows(&h, kept));
+        let said = find_change_announcement("", kit::draft(&h));
+        assert!(said.contains(skipped) && said.contains(kept), "{said}");
+        // Another status takes the notes away; Change on the table brings the first back.
+        for _ in 0..2 {
+            kit::click(&mut h, BUTTON, "Find Next", 0);
+            assert!(!kit::shows(&h, skipped) && !kit::shows(&h, kept));
+        }
+        kit::click(&mut h, BUTTON, "Change", 0);
+        assert!(kit::shows(&h, skipped) && !kit::shows(&h, kept));
+        kit::click(&mut h, BUTTON, "Change/Find", 0);
+        assert!(kit::shows(&h, "Found") && kit::shows(&h, skipped));
+
+        let line = closing_status("", &json!({"count": 3, "tablesSkipped": 1})).unwrap();
+        assert!(line.contains("3 replacement(s) made") && line.contains(skipped), "{line}");
+        assert_eq!(closing_status("", &json!({"count": 3})), None);
     }
 
     /// Every entry of the Text and GREP special-character menus names a code the shared table has; every Find what token

@@ -5738,6 +5738,10 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             // Confirmation consumes retained bounds before closing, even on an error.
             app.session.reset_find_scope();
+            // The dialog closes, so what the Change left alone because of a table goes in the status line.
+            if let Some(line) = result.as_ref().ok().and_then(|r| find_forms::closing_status(&app.ui.language, r)) {
+                app.status(line);
+            }
             result
         }
         CORNER_OPTIONS => {
