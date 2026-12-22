@@ -3,6 +3,15 @@ use super::{DesignApp, UiRequest, Value, canvas, dialogs, json, menus};
 impl DesignApp {
     /// THE entry point for every action (menus, shortcuts, palette, panels, control channel).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        self.run_with_clipboard_event(id, params, false)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn run_clipboard_paste_event(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        self.run_with_clipboard_event(id, params, true)
+    }
+
+    fn run_with_clipboard_event(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
         if let Some(r) = menus::run_ui(self, id, &params) {
             return r;
         }
@@ -14,7 +23,7 @@ impl DesignApp {
         let use_svg = params
             .get("plainText")
             .is_none_or(|flag| flag.as_bool().is_some_and(|plain| !plain || params.get("text").and_then(Value::as_str).is_none_or(str::is_empty)));
-        let (mut params, dropped) = match self.paste_input(id, params, system_clipboard) {
+        let (mut params, dropped) = match self.paste_input(id, params, system_clipboard, clipboard_event) {
             Ok(input) => input,
             Err(done) => return done,
         };

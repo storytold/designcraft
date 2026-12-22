@@ -588,8 +588,12 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
                 if let Some(id) = chord
                     && crate::menus::enabled(app, id)
                 {
-                    let params = if wants_text && !t.is_empty() { json!({"text": t}) } else { serde_json::Value::Null };
-                    crate::menus::activate(app, id, &params);
+                    if id == "edit.pasteInPlace" && wants_text && !t.is_empty() {
+                        let _ = app.run_clipboard_paste_event(id, json!({"text": t}));
+                    } else {
+                        let params = if wants_text && !t.is_empty() { json!({"text": t}) } else { serde_json::Value::Null };
+                        crate::menus::activate(app, id, &params);
+                    }
                 }
             }
             egui::Event::Paste(t) if wants_text => {

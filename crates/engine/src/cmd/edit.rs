@@ -557,8 +557,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 let text = p
                     .get("text")
                     .map(|value| value.as_str().ok_or_else(|| super::bad("edit.paste", "clipboard text must be a string")))
-                    .transpose()?
-                    .filter(|t| !t.is_empty());
+                    .transpose()?;
+                if plain && text == Some("") {
+                    return Err(super::bad("edit.paste", "clipboard text must not be empty"));
+                }
+                let text = text.filter(|text| !text.is_empty());
                 if s.doc()?.selection.text.is_some() {
                     return paste_text(s, text.map(str::to_string), !plain || text.is_none());
                 }

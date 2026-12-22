@@ -69,9 +69,7 @@ impl DesignApp {
         let text = params.get("text");
         if matches!(id, "edit.paste" | "edit.pasteInPlace")
             && (text.is_some_and(|value| !value.is_string())
-                || params.get("plainText").is_some_and(|flag| {
-                    !flag.is_boolean() || (flag.as_bool() == Some(true) && text.and_then(Value::as_str).is_some_and(|text| !text.is_empty()))
-                }))
+                || params.get("plainText").is_some_and(|flag| !flag.is_boolean() || (flag.as_bool() == Some(true) && text.is_some())))
         {
             if !typing {
                 self.text_paste_view(&mut params);
@@ -219,7 +217,7 @@ impl DesignApp {
     /// Whether the clipboard still holds the session's text clipboard as this process copied it.
     /// A paste at the insertion point then takes it, with everything it keeps, rather than the
     /// objects the copy adds for other apps (a table's).
-    fn own_text_copy(&mut self) -> bool {
+    pub(super) fn own_text_copy(&mut self) -> bool {
         let Some(slice) = self.session.text_clipboard.as_ref().map(|(slice, _, _)| slice.clone()) else { return false };
         self.clipboard_holds(&OwnCopy::Text(slice))
     }
@@ -707,6 +705,7 @@ mod tests {
             }
         }
         assert!(app.run("edit.pasteInto", json!({"id": frame["id"], "text": null})).unwrap_err().contains("Paste Into requires clipboard objects"));
+        assert!(app.run("edit.paste", json!({"plainText": true, "text": ""})).unwrap_err().contains("clipboard text must not be empty"));
 
         assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), count);
         assert_eq!(clip.borrow().object_reads, reads);
@@ -719,11 +718,13 @@ mod tests {
         let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
         app.session.execute("tool.select", &json!({"tool": "type"})).unwrap();
         app.session.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        app.run("edit.pasteInPlace", json!({"text": "Explicit "})).unwrap();
+        app.session.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
         crate::test_clipboard::copy_elsewhere(&clip, Some("New "), None);
         assert!(app.run("edit.pasteInPlace", json!({"text": ""})).unwrap_err().contains("clipboard text must not be empty"));
         app.run("edit.pasteInPlace", json!({})).unwrap();
         let story = app.session.active().unwrap().doc.story(target).unwrap();
-        assert_eq!(story.text, "New target");
+        assert_eq!(story.text, "New Explicit target");
         assert!(story.objects.is_empty());
     }
 
@@ -741,9 +742,15 @@ mod tests {
         crate::test_clipboard::copy_elsewhere(&clip, Some("Copied"), None);
 
         app.run("text.select", json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
-        app.run("edit.pasteInPlace", json!({})).unwrap();
+        app.run("edit.pasteInPlace", json!({"text": "Copied"})).unwrap();
         let story = app.session.doc().unwrap().doc.story(target).unwrap();
         assert_eq!(story.text, "CopiedTarget");
+        assert_eq!(story.char_format_at(0).over.font_style, None);
+
+        app.run("text.select", json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        app.run("edit.pasteInPlace", json!({})).unwrap();
+        let story = app.session.doc().unwrap().doc.story(target).unwrap();
+        assert_eq!(story.text, "CopiedCopiedTarget");
         assert_eq!(story.char_format_at(0).over.font_style, None);
     }
 

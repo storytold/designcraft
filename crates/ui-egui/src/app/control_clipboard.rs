@@ -69,7 +69,23 @@ impl DesignApp {
     /// person's runs, the control clipboard for control's once a script set it, none otherwise.
     /// A paste that brings its own text (`ui.paste`, not empty) pastes that text. `Err` is the
     /// finished result of a paste that became another command or found nothing.
-    pub(super) fn paste_input(&mut self, id: &str, params: Value, system_clipboard: bool) -> Result<(Value, Vec<String>), Result<Value, String>> {
+    pub(super) fn paste_input(
+        &mut self,
+        id: &str,
+        mut params: Value,
+        system_clipboard: bool,
+        clipboard_event: bool,
+    ) -> Result<(Value, Vec<String>), Result<Value, String>> {
+        if id == "edit.pasteInPlace" && !clipboard_event && params.get("text").is_some() {
+            if self.session.active().is_some_and(|doc| doc.selection.text.is_some())
+                && params.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty())
+                && params.get("plainText").is_none_or(|flag| flag.as_bool() == Some(false))
+                && !self.explicit_paste_has_rich_copy(system_clipboard)
+            {
+                params["plainText"] = Value::Bool(true);
+            }
+            return Ok((params, Vec::new()));
+        }
         let pasted = if system_clipboard {
             self.with_system_clipboard(id, params)
         } else if self.control_clipboard.routed && !params.get("text").and_then(Value::as_str).is_some_and(|t| !t.is_empty()) {
@@ -82,6 +98,14 @@ impl DesignApp {
             Pasted::Image(image) => Err(self.paste_clipboard_image(image)),
             Pasted::Nothing => Err(self.nothing_to_paste()),
         }
+    }
+
+    fn explicit_paste_has_rich_copy(&mut self, system_clipboard: bool) -> bool {
+        if system_clipboard {
+            return self.own_text_copy();
+        }
+        let Some((slice, _, _)) = self.session.text_clipboard.as_ref() else { return false };
+        self.control_clipboard.clip.borrow().own.as_ref().is_some_and(|own| own.is(&OwnCopy::Text(slice.clone())))
     }
 
     /// [`Self::with_system_clipboard`] over the control clipboard.
