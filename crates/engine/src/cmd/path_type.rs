@@ -115,7 +115,10 @@ fn path_options(s: &mut Session, p: &Value) -> Result<Value> {
         {
             if p.get("end").is_some() {
                 pt.end = Some(pt.start);
+            } else if p.get("start").is_some() {
+                pt.start = e;
             } else {
+                pt.end = Some(pt.start);
                 pt.start = e;
             }
         }
@@ -300,5 +303,18 @@ mod tests {
         let r = s.execute("type.pathOptions", &json!({"id": open_id, "start": 120, "end": 50})).unwrap();
         assert_eq!(r["start"], 120.0);
         assert_eq!(r["end"], 120.0);
+
+        // An open path with leftover wrapped brackets (from closing -> opening) normalizes on flip/align edit.
+        s.edit(|d, _| {
+            let it = d.item_mut(designcraft_doc::ItemId(open_id)).unwrap();
+            let pt = it.text_frame_mut().unwrap().options.path.as_mut().unwrap();
+            pt.start = 150.0;
+            pt.end = Some(40.0);
+            Ok(())
+        })
+        .unwrap();
+        let r = s.execute("type.pathOptions", &json!({"id": open_id, "flip": true})).unwrap();
+        assert_eq!(r["start"], 40.0);
+        assert_eq!(r["end"], 150.0);
     }
 }

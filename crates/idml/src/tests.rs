@@ -5864,6 +5864,41 @@ fn flipped_text_path_converts_unflipped_idml_brackets_and_round_trips() {
 }
 
 #[test]
+fn legacy_flipped_open_path_zero_to_len_brackets_normalize_on_import() {
+    // Pre-fix DesignCraft exported a default flipped open path as StartBracket="0" EndBracket="<len>".
+    // On an open path, flipped distance mapping produces start=len, end=0, which must normalize to
+    // start=0, end=None rather than collapsing to a zero-length span.
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_s1.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <GraphicLine Self="line" ContentType="Unassigned">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 200"/><PathPointType Anchor="300 200"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="s1" PathAlignment="BaselinePathAlignment" FlipPathEffect="Flipped" StartBracket="0" EndBracket="300"/>
+    </GraphicLine>
+  </Spread>
+</idPkg:Spread>"#;
+    let story = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="s1"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Flipped</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let d = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread), ("Stories/Story_s1.xml", story)])).unwrap();
+    let pt = d.spreads[0].items[0].text_frame().unwrap().options.path.as_ref().unwrap();
+    assert!(pt.flip);
+    assert_eq!(pt.start, 0.0);
+    assert!(pt.end.is_none(), "expected full-path end=None after normalizing 0/300 legacy flipped brackets: {pt:?}");
+}
+
+#[test]
 fn flipped_text_path_with_nan_length_does_not_panic_on_import_or_export() {
     let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
 <Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">

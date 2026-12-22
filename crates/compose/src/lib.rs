@@ -1587,7 +1587,7 @@ fn frame_wrap_exclusions(doc: &Document, sp: &designcraft_doc::Spread, item: &It
 fn frame_text_area(doc: &Document, st: &Story, item: &Item, tf: &designcraft_doc::TextFrame) -> (Rect, TextFrameOptions) {
     match &tf.options.path {
         Some(pt) => {
-            let len = designcraft_geom::warp::PathWarp::new(&item.path.to_bezpath(), false).length();
+            let warp = designcraft_geom::warp::PathWarp::new(&item.path.to_bezpath(), false);
             let size = st
                 .paras
                 .first()
@@ -1601,9 +1601,7 @@ fn frame_text_area(doc: &Document, st: &Story, item: &Item, tf: &designcraft_doc
                 // Keep the path identity: its synthetic area uses full line extents.
                 ..tf.options.clone()
             };
-            let start = pt.start.max(0.0).min(len);
-            let end = pt.end.map_or(len, |e| e.max(0.0).min(len));
-            let span = if item.path.is_closed() && end < start { (len - start) + end } else { (end - start).max(0.0) };
+            let (_, span) = path_span(pt, warp.length(), warp.is_closed());
             (Rect::new(0.0, 0.0, span, size * 1.6), opts)
         }
         None => (item.text_area(), tf.options.clone()),
@@ -3188,14 +3186,15 @@ fn place_sub_objects(
     }
 }
 
-/// First glyph byte hidden outside a path frame's `start..end` span, if any.
+/// First glyph byte hidden past a path frame's span end, if any.
 fn path_line_overflow_byte(f: &FrameSpec, col: Rect, placed: &[PlacedGlyph], db: &ScopedFonts<'_>) -> Option<usize> {
     f.opts.path.as_ref()?;
     placed
         .iter()
         .filter(|g| g.visible && !db.outline(&g.face, g.gid).elements().is_empty())
-        .find(|g| !(col.x0..=col.x1).contains(&(g.x + g.adv / 2.0)))
+        .filter(|g| col.x1 <= col.x0 || g.x + g.adv / 2.0 > col.x1)
         .map(|g| g.byte)
+        .min()
 }
 
 struct CandidatePathOverflowInput<'a, 'font> {
@@ -3266,10 +3265,17 @@ fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) 
         list_align,
         direction,
     } = input;
-    let initial_overflow = path_line_overflow_byte(frame, column, placed, db)?;
+    let initial_overflow = path_line_overflow_byte(frame, column, placed, db);
     let shown = opts.page_name.as_deref().or(frame.page_name.as_deref());
     if !line_glyphs.iter().any(|g| is_page_marker(story, g) && subst.page_name_at(g.byte) != shown) {
-        return Some(initial_overflow);
+        return initial_overflow;
+    }
+    let can_rebreak = line_glyphs
+        .iter()
+        .take(line_glyphs.len().saturating_sub(1))
+        .any(|g| !g.no_break && g.break_after != Some(false) && (g.is_space() || g.break_after == Some(true)));
+    if initial_overflow.is_none() && can_rebreak {
+        return None;
     }
     let mut candidate_subst = subst.clone();
     if let Some(start) = lead.iter().chain(line_glyphs).map(|g| g.byte).min() {
@@ -9139,6 +9145,19 @@ pub struct PathTextMap {
     baseline: f64,
 }
 
+/// Normalized `(start, span)` for a path frame of length `len`. Closed paths wrap when `end < start`;
+/// open paths swap `start` and `end` if `end < start` so opening a wrapped closed path never collapses
+/// the span to zero.
+fn path_span(pt: &designcraft_doc::PathType, len: f64, closed: bool) -> (f64, f64) {
+    let mut start = pt.start.max(0.0).min(len);
+    let mut end = pt.end.map_or(len, |e| e.max(0.0).min(len));
+    if !closed && end < start {
+        std::mem::swap(&mut start, &mut end);
+    }
+    let span = if closed && end < start { (len - start) + end } else { (end - start).max(0.0) };
+    (start, span)
+}
+
 impl PathTextMap {
     /// The map of `item` (type on a path) for its composed frame `ft`; None for other frames.
     pub fn new(item: &designcraft_doc::Item, ft: &FrameText) -> Option<Self> {
@@ -9161,10 +9180,7 @@ impl PathTextMap {
             ),
             None => (0.0, 0.0),
         };
-        let len = warp.length();
-        let start = pt.start.max(0.0).min(len);
-        let end = pt.end.map_or(len, |e| e.max(0.0).min(len));
-        let span = if warp.is_closed() && end < start { (len - start) + end } else { (end - start).max(0.0) };
+        let (start, span) = path_span(pt, warp.length(), warp.is_closed());
         PathTextMap { warp, start, span, on, baseline }
     }
 
@@ -9214,10 +9230,7 @@ pub fn path_glyphs(
 ) -> Vec<(u32, designcraft_geom::BezPath)> {
     let db = designcraft_fonts::FontDb::global();
     let warp = designcraft_geom::warp::PathWarp::new(path, pt.flip);
-    let len = warp.length();
-    let start = pt.start.max(0.0).min(len);
-    let end = pt.end.map_or(len, |e| e.max(0.0).min(len));
-    let span = if warp.is_closed() && end < start { (len - start) + end } else { (end - start).max(0.0) };
+    let (start, span) = path_span(pt, warp.length(), warp.is_closed());
     let mut runs: Vec<(u32, designcraft_geom::BezPath)> = Vec::new();
     for l in &ft.lines {
         // The part of the type that sits on the path.
@@ -9234,7 +9247,7 @@ pub fn path_glyphs(
             }
             let style = &cs.styles[g.style as usize];
             let mid = g.x + g.adv / 2.0;
-            if warp.is_closed() && !(0.0..=span).contains(&mid) {
+            if span <= 0.0 || !(0.0..=span).contains(&mid) {
                 continue;
             }
             let Some((p, a)) = warp.at(start + mid) else { continue };
