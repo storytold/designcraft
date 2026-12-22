@@ -330,7 +330,8 @@ fn gradient_feather_midpoint(raw: &El) -> f32 {
         return 0.5;
     }
     let last = valid.into_iter().max_by(|(a, _), (b, _)| a.total_cmp(b)).map(|(_, e)| e);
-    last.and_then(|e| e.num("Midpoint")).map_or(0.5, |m| (m / 100.0).clamp(0.01, 0.99) as f32)
+    last.and_then(|e| e.num("Midpoint"))
+        .map_or(0.5, |m| GradientFeather { midpoint: (m / 100.0) as f32, ..Default::default() }.effective_midpoint() as f32)
 }
 
 /// A `GradientFeatherSetting`. The model holds two opacity stops at the ends of the gradient: the

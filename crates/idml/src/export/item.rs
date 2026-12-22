@@ -329,7 +329,7 @@ impl<'a> Ex<'a> {
                     })
                     .last()
             {
-                let m = if gf.midpoint.is_finite() { f64::from(gf.midpoint).clamp(0.01, 0.99) } else { 0.5 };
+                let m = gf.effective_midpoint();
                 let pct = ((m * 100.0) * 1e6).round() / 1e6;
                 last_stop.set("Midpoint", craft_idml::value::num(pct));
             }

@@ -7390,6 +7390,7 @@ fn gradient_feather_export_writes_midpoint_attribute() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(10.0, 10.0, 110.0, 110.0)));
+    let id = it.id;
     it.effects.gradient_feather = GradientFeather { on: true, midpoint: 0.87, ..Default::default() };
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     let (bytes, warnings) = export_idml_report(&d, &ExportOptions::default());
@@ -7399,6 +7400,16 @@ fn gradient_feather_export_writes_midpoint_attribute() {
     let spread_name = zip.file_names().filter_map(|n| n.ok()).find(|n| n.starts_with("Spreads/")).unwrap().to_string();
     zip.by_name(&spread_name).unwrap().read_to_string(&mut spread_xml).unwrap();
     assert!(spread_xml.contains(r#"Midpoint="87""#), "{spread_xml}");
+
+    // Out-of-range midpoints clamp to InDesign's 13–87% range on export.
+    d.item_mut(id).unwrap().effects.gradient_feather.midpoint = 0.05;
+    let (clamped_bytes, clamped_warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(clamped_warnings.is_empty(), "{clamped_warnings:?}");
+    let mut clamped_zip = zip::ZipArchive::new(std::io::Cursor::new(clamped_bytes)).unwrap();
+    let mut clamped_xml = String::new();
+    let clamped_spread = clamped_zip.file_names().filter_map(|n| n.ok()).find(|n| n.starts_with("Spreads/")).unwrap().to_string();
+    clamped_zip.by_name(&clamped_spread).unwrap().read_to_string(&mut clamped_xml).unwrap();
+    assert!(clamped_xml.contains(r#"Midpoint="13""#), "{clamped_xml}");
 
     // An object style carrying a gradient feather warns on IDML export (styles write only shadow/feather).
     d.styles_mut().object.push(ObjectStyle {
@@ -7450,5 +7461,7 @@ fn object_style_import_warns_when_gradient_feather_is_dropped_from_reusable_styl
     let zip = zip_files(&[("designmap.xml", dm), ("Resources/Styles.xml", styles), ("Spreads/Spread_ub6.xml", spread)]);
     let report = import_idml_report(&zip, &|_| None).unwrap();
     assert!(report.warnings.iter().any(|w| w.contains("FeatherBox") && w.contains("Gradient Feather")), "{:?}", report.warnings);
-    assert!(report.document.spreads[0].items[0].effects.gradient_feather.on);
+    let gf = &report.document.spreads[0].items[0].effects.gradient_feather;
+    assert!(gf.on);
+    assert!((gf.midpoint - 0.87).abs() < 1e-6, "{gf:?}");
 }

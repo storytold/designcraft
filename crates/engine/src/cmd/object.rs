@@ -3107,7 +3107,10 @@ fn sanitize_effects(e: &mut designcraft_doc::Effects) -> Result<()> {
     ang(&mut gf.angle)?;
     op(&mut gf.start)?;
     op(&mut gf.end)?;
-    op(&mut gf.midpoint)?;
+    if !gf.midpoint.is_finite() {
+        return Err(bad(ID, "values must be finite"));
+    }
+    gf.midpoint = gf.effective_midpoint() as f32;
     Ok(())
 }
 
@@ -9294,9 +9297,9 @@ mod effects_command_tests {
         s.execute("object.effects", &json!({"ids": [id], "effects": {"gradientFeather": {"on": true, "midpoint": 0.87}}})).unwrap();
         assert!((s.doc().unwrap().doc.item(ItemId(id)).unwrap().effects.gradient_feather.midpoint - 0.87).abs() < 1e-6);
         s.execute("object.effects", &json!({"ids": [id], "effects": {"gradientFeather": {"midpoint": 2.5}}})).unwrap();
-        assert_eq!(s.doc().unwrap().doc.item(ItemId(id)).unwrap().effects.gradient_feather.midpoint, 1.0);
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(id)).unwrap().effects.gradient_feather.midpoint, 0.87);
         s.execute("object.effects", &json!({"ids": [id], "effects": {"gradientFeather": {"midpoint": -0.5}}})).unwrap();
-        assert_eq!(s.doc().unwrap().doc.item(ItemId(id)).unwrap().effects.gradient_feather.midpoint, 0.0);
+        assert_eq!(s.doc().unwrap().doc.item(ItemId(id)).unwrap().effects.gradient_feather.midpoint, 0.13);
         let before = s.doc().unwrap().doc.clone();
         for bad in [
             json!({"effects": {"dropShadow": {"distance": "far"}}}),
