@@ -135,6 +135,20 @@ fn primary_content_and_frame_changes_resume_reflow_in_one_undo_step() {
 }
 
 #[test]
+fn screen_only_condition_color_keeps_the_removal_hold() {
+    let (mut s, sid, last) = primary_chain();
+    s.execute("condition.new", &json!({"name": "C", "visible": true})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let pages = before.page_count() - 1;
+    remove(&mut s, last, Removal::Page);
+    assert_removed(&s, &before, sid, last, pages);
+    // A colour change draws differently but does not change the layout: the removed page stays
+    // removed even though the story is still overset.
+    s.execute("condition.options", &json!({"name": "C", "color": [255, 0, 0]})).unwrap();
+    assert_removed(&s, &before, sid, last, pages);
+}
+
+#[test]
 fn undoing_a_later_removal_keeps_the_earlier_one() {
     let (mut s, sid, last) = primary_chain();
     let before = s.doc().unwrap().doc.clone();

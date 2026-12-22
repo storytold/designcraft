@@ -175,12 +175,17 @@ fn doc_signature(doc: &Document) -> u64 {
 
 /// Document-wide inputs composition reads directly: hidden conditions, note options, and the
 /// advanced type settings. Hashes the fields themselves, so an unchanged lookup allocates nothing.
+///
+/// Conditions count only while hidden: composition reads the names of `!visible` conditions and
+/// nothing else of them. The indicator colour is screen-only, and a visible condition's name
+/// reaches the layout only through the text that names it (whose story revision then changes).
+/// So a colour-only edit does not invalidate compositions, nor release a Smart Text Reflow hold.
 fn composition_inputs_hash(doc: &Document) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    doc.conditions.len().hash(&mut h);
-    for c in &doc.conditions {
-        (&c.name, c.color, c.visible).hash(&mut h);
+    doc.conditions.iter().filter(|c| !c.visible).count().hash(&mut h);
+    for c in doc.conditions.iter().filter(|c| !c.visible) {
+        c.name.hash(&mut h);
     }
     hash_footnote_options(&doc.footnote_options, &mut h);
     hash_endnote_options(&doc.endnote_options, &mut h);
