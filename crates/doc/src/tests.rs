@@ -1045,3 +1045,51 @@ fn file_paths_that_name_a_host_or_device_are_refused() {
         assert!(is_safe_file_path(path), "{path} is refused");
     }
 }
+
+#[test]
+fn a_member_of_a_moved_group_is_on_the_groups_page() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let (left, right) = (d.spreads[1].pages[0].x, d.spreads[1].pages[1].x);
+    let r = Rect::new(left + 36.0, 36.0, left + 136.0, 136.0);
+    let (a, _) = d.add_text_frame(SpreadRef::Doc(1), r, lid, "", ParaFormat::default()).unwrap();
+    let member = d.take_item(a).unwrap();
+    let mut group = crate::item::Item::new(ItemId(d.alloc()), lid, crate::item::Shape::Group, Default::default());
+    group.content = crate::item::Content::Group { items: vec![member] };
+    let gid = d.insert_item(SpreadRef::Doc(1), group, None).unwrap();
+    assert_eq!(d.page_of_item(a), Some(1));
+
+    // Moving a group changes only the group's transform.
+    d.item_mut(gid).unwrap().xf = designcraft_geom::Affine::translate((right - left, 0.0));
+    assert_eq!(d.page_of_item(a), Some(2));
+    assert_eq!(d.pages_of_items(&[a].into_iter().collect()).get(&a), Some(&2));
+}
+
+#[test]
+fn tagged_objects_in_moved_groups_are_ordered_by_their_place_on_the_page() {
+    use designcraft_geom::Affine;
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let (left, right) = (d.spreads[1].pages[0].x, d.spreads[1].pages[1].x);
+    let mut frame = |y: f64| {
+        let r = Rect::new(left + 36.0, y, left + 136.0, y + 50.0);
+        let (id, _) = d.add_text_frame(SpreadRef::Doc(1), r, lid, "", ParaFormat::default()).unwrap();
+        d.item_mut(id).unwrap().xml_tag = "Story".into();
+        id
+    };
+    let (alone, member) = (frame(200.0), frame(300.0));
+    // The member sits in a group in a group; both groups are moved up.
+    let up = Affine::translate((0.0, -60.0));
+    let mut item = d.take_item(member).unwrap();
+    for _ in 0..2 {
+        let mut group = crate::item::Item::new(ItemId(d.alloc()), lid, crate::item::Shape::Group, Default::default());
+        group.content = crate::item::Content::Group { items: vec![item] };
+        group.xf = up;
+        item = std::sync::Arc::new(group);
+    }
+    let outer = d.insert_item(SpreadRef::Doc(1), std::sync::Arc::unwrap_or_clone(item), None).unwrap();
+    assert_eq!(d.tagged_items(), [member, alone], "300 - 60 - 60 is above 200");
+
+    d.item_mut(outer).unwrap().xf = Affine::translate((right - left, -60.0));
+    assert_eq!(d.tagged_items(), [alone, member], "the member is on the next page");
+}

@@ -324,7 +324,8 @@ impl crate::Document {
         let loc = self.find(id)?;
         let crate::SpreadRef::Doc(si) = loc.spread else { return None };
         let sp = self.spread(loc.spread)?;
-        let c = self.item_at(&loc)?.bounds().center();
+        // A group's transform moves its members, so measure under the parent groups.
+        let c = self.item_at(&loc)?.bounds_under(self.parent_xf(&loc)).unwrap_or_default().center();
         Some(self.first_page_of_spread(si) + sp.page_at_x(c.x).unwrap_or(0))
     }
 }
