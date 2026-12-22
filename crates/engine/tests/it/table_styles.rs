@@ -637,3 +637,21 @@ fn deleting_a_region_cell_style_without_preserve_formatting_keeps_the_paragraph_
     s.execute("style.cell.delete", &json!({"name": "Head", "preserveFormatting": false})).unwrap();
     assert_eq!(styles(&header(&s)), before, "stripping the region style keeps the cell's paragraph style");
 }
+
+#[test]
+fn deleting_a_region_cell_style_without_preserve_formatting_gives_its_cells_the_body_style() {
+    let (mut s, sid, table) = table_session();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 6})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Left", "insets": 12})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "leftColumn": "Left"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    // One left column cell holds the style from its region, the other also applied it itself.
+    s.execute("style.cell.apply", &json!({"name": "Left", "table": table, "row": 1, "col": 0})).unwrap();
+
+    s.execute("style.cell.delete", &json!({"name": "Left", "preserveFormatting": false})).unwrap();
+    let t = &s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table];
+    for r in 0..2 {
+        let cell = t.cell(r, 0).unwrap();
+        assert_eq!((cell.style.as_str(), cell.style_direct, cell.fill.as_str(), cell.insets), ("Body", false, "[Black]", [6.0; 4]), "row {r}");
+    }
+}

@@ -369,7 +369,8 @@ pub(crate) fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> 
 }
 
 /// What a change of the style catalogs does to the uses of a deleted style: `Some(replacement)`
-/// moves them to it, `None` leaves them to the command.
+/// moves them to it, `None` leaves them to the command, but for the cells that lose the deleted
+/// style's look and have a region style left: those move to it.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Follow<'a> {
     /// A deleted cell style and what happens to the cells holding it as their `style`.
@@ -396,8 +397,8 @@ impl Follow<'_> {
         }
     }
 
-    /// Whether the cells holding `style` are left to the command.
-    fn leaves_cell(&self, style: &str) -> bool {
+    /// Whether `style` is a deleted cell style that nothing replaces.
+    fn drops(&self, style: &str) -> bool {
         matches!(self.cell, Some((gone, None)) if gone == style)
     }
 
@@ -459,7 +460,12 @@ fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles,
     if cells_changed || old_ts != new_ts {
         // Covered cells too: merging keeps their formatting for an unmerge to show.
         for (r, c) in t.positions() {
-            let Some(cell) = t.cell(r, c).filter(|cell| !cell.unlinked && !f.leaves_cell(&cell.style)) else { continue };
+            let Some(cell) = t.cell(r, c).filter(|cell| !cell.unlinked) else { continue };
+            // A cell on a style nothing replaces is left to the command when it keeps its look or
+            // no region style takes over.
+            if f.drops(&cell.style) && (f.keep_cell_look || new_ts.region_styles(t, r, c).is_empty()) {
+                continue;
+            }
             let mut old = CellChain::build(&pinned.cell, &old_ts, t, r, c, cell.direct_style(), false);
             // A pinned style below the deleted style shows its real old look there, so what the
             // replacement sets reaches the cell as it would without the pinning.
@@ -471,7 +477,7 @@ fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles,
                     *layer = real;
                 }
             }
-            let direct = old.direct.as_deref().map(|d| f.cell_after(d));
+            let direct = old.direct.as_deref().filter(|d| !f.drops(d)).map(|d| f.cell_after(d));
             let new = CellChain::build(&after.cell, &new_ts, t, r, c, direct.as_deref(), false);
             if old != new {
                 let (restyle, keep_paragraphs) = (!f.keeps_look(&old), f.keeps_paragraphs(&old));
@@ -1110,8 +1116,9 @@ fn with_pinned(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles
 
 /// `style.cell.delete`: the cells using the style, the table styles naming it and the styles
 /// based on it take `replaceWith` (default [None], which keeps the cells' look unless
-/// `preserveFormatting` is false). The styles based on it, and a replacement based on it, keep
-/// their look ([`pin_cell_style`]), and the cells on them stay as they are ([`with_pinned`]).
+/// `preserveFormatting` is false: they then take the region styles their table style still gives
+/// them). The styles based on it, and a replacement based on it, keep their look
+/// ([`pin_cell_style`]), and the cells on them stay as they are ([`with_pinned`]).
 pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.cell.delete";
     let (name, repl, strip) = delete_params(p, ID, designcraft_doc::NO_CELL_STYLE)?;
