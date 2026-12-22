@@ -663,56 +663,98 @@ fn separators_in_outside_text_are_the_same_in_a_cell_as_in_a_story() {
     }
 }
 
-/// A header row or a footer row copied alone keeps its kind and the look its table style gives it,
-/// pasted at a caret as a table without a body row, which saves and reopens and keeps its look
-/// through IDML; pasted over cells, the rows there keep their kinds.
+/// A header row or a footer row copied alone pastes at a caret as a body row with the look its table
+/// had there: the region style as a direct style, no alternating fill or stroke. It keeps that look
+/// through a save, through IDML, next to a row added on the body's side of it, and as a header or
+/// footer row again. Pasted over cells, the rows there keep their kinds.
 #[test]
-fn a_header_or_footer_row_copied_alone_keeps_its_kind_and_look() {
+fn a_header_or_footer_row_copied_alone_pastes_as_a_body_row_with_its_look() {
     use designcraft_doc::RowKind;
-    for (row, kind, fill) in [(0, RowKind::Header, "[Black]"), (3, RowKind::Footer, "[Registration]")] {
+    // Without `styled` the header and footer rows are on the body style alone.
+    for (row, style, fill, styled) in [(0, "Head", "[None]", true), (3, "Foot", "[None]", true), (0, "Body", "[Black]", false)] {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 1})).unwrap();
         let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 400], "content": "text"})).unwrap();
         let sid = StoryId(r["story"].as_u64().unwrap());
         let made = s.execute("table.insert", &json!({"rows": 2, "cols": 2, "headerRows": 1, "footerRows": 1})).unwrap();
         let tid = made["table"].as_u64().unwrap();
-        s.execute("style.cell.create", &json!({"name": "Head", "fill": "[Black]"})).unwrap();
-        s.execute("style.cell.create", &json!({"name": "Foot", "fill": "[Registration]"})).unwrap();
-        s.execute("style.table.create", &json!({"name": "Data", "header": "Head", "footer": "Foot"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 3})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Head", "fill": "[None]", "insets": 9})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Foot", "fill": "[None]"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+        if styled {
+            s.execute("style.table.edit", &json!({"name": "Data", "header": "Head", "footer": "Foot"})).unwrap();
+        }
         s.execute("style.table.apply", &json!({"name": "Data", "table": tid})).unwrap();
+        s.edit(|d, _| {
+            let t = d.story_mut(sid).unwrap().find_table_mut(tid).unwrap();
+            let paper = designcraft_doc::AltFills { first: 1, next: 1, first_color: "[Paper]".into(), ..Default::default() };
+            t.options.alt_rows = Some(paper);
+            t.options.row_strokes = Some(designcraft_doc::AltStrokes { first: 1, next: 1, ..Default::default() });
+            Ok(())
+        })
+        .unwrap();
         s.execute("table.setCell", &json!({"table": tid, "row": row, "col": 0, "text": "Name"})).unwrap();
+        s.execute("table.setCell", &json!({"table": tid, "row": row, "col": 1, "insets": 7})).unwrap();
+        let source = tbl(&s, sid, tid);
         s.execute("table.select", &json!({"table": tid, "rows": [row, row], "cols": [0, 1]})).unwrap();
         let copied = json!({"text": s.execute("edit.copy", &json!({})).unwrap()["text"]});
-        let look = |t: &Table| t.cells.iter().map(|c| (c.fill.clone(), c.text.text.clone())).collect::<Vec<_>>();
-        let want = vec![(fill.to_string(), "Name".to_string()), (fill.to_string(), String::new())];
+        let look = |t: &Table, r: usize| {
+            let cell = |c: usize| t.cell(r, c).unwrap();
+            let drawn = |c| t.drawn_fill(r, c).map(|(name, tint)| (name.to_string(), tint));
+            [0, 1].map(|c| (cell(c).fill.clone(), cell(c).insets, cell(c).text.text.clone(), drawn(c)))
+        };
+        let want = look(&source, row);
+        assert_eq!((want[0].0.as_str(), want[1].1), (fill, [7.0; 4]), "the source row");
 
         let r = s.execute("frame.create", &json!({"rect": [36, 420, 336, 600], "content": "text"})).unwrap();
         let to = StoryId(r["story"].as_u64().unwrap());
         s.execute("text.select", &json!({"story": to.0, "anchor": 0, "focus": 0})).unwrap();
         let before = s.doc().unwrap().doc.stories.clone();
         s.execute("edit.paste", &copied).unwrap();
-        let only = |d: &designcraft_doc::Document, story: StoryId| (**d.story(story).unwrap().tables.values().next().unwrap()).clone();
+        let only = |d: &designcraft_doc::Document| (**d.story(to).unwrap().tables.values().next().unwrap()).clone();
         let holds = |t: &Table, what: &str| {
-            assert_eq!(t.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [kind], "{what}");
-            assert_eq!(look(t), want, "{kind:?} {what}");
+            assert_eq!(t.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [RowKind::Body], "{what}");
+            assert_eq!(look(t, 0), want, "{style} {what}");
+            for cell in &t.cells {
+                assert_eq!((cell.style.as_str(), cell.style_direct), (style, styled), "{style} {what}");
+            }
         };
         let d = &s.doc().unwrap().doc;
         d.check().unwrap();
-        holds(&only(d, to), "pasted at a caret");
-        holds(&only(&designcraft_format::load(&designcraft_format::save(d).unwrap()).unwrap(), to), "saved and opened");
+        holds(&only(d), "pasted at a caret");
+        holds(&only(&designcraft_format::load(&designcraft_format::save(d).unwrap()).unwrap()), "saved and opened");
         let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(d)).unwrap();
         back.check().unwrap();
         let tables = back.stories.values().flat_map(|st| st.tables.values()).filter(|t| t.nrows() == 1).collect::<Vec<_>>();
         assert_eq!(tables.len(), 1, "one through IDML");
-        // IDML import makes the rows of a table without a body row body rows.
-        assert_eq!(look(tables[0]), want, "{kind:?} through IDML");
-        s.execute("edit.undo", &json!({})).unwrap();
+        holds(tables[0], "through IDML");
+
+        // Another row on the side where the source has its body rows.
+        let pasted = only(d).id;
+        let (side, at, convert, kinds) = if row == 0 {
+            ("below", 0, "table.convertRowsToHeader", [RowKind::Header, RowKind::Body])
+        } else {
+            ("above", 1, "table.convertRowsToFooter", [RowKind::Body, RowKind::Footer])
+        };
+        s.execute("table.insertRow", &json!({"story": to.0, "table": pasted, "rows": [0, 0], "where": side})).unwrap();
+        let t = only(&s.doc().unwrap().doc);
+        assert_eq!(look(&t, at), want, "{style} beside another row");
+        assert_eq!(t.options.alt_rows.as_ref().unwrap().fill_for(1 - at, 2), Some(("[Paper]", 0.2)), "{style}: the pattern goes on with that row");
+        s.execute(convert, &json!({"story": to.0, "table": pasted, "rows": [at, at]})).unwrap();
+        let t = only(&s.doc().unwrap().doc);
+        assert_eq!(t.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), kinds, "{style}");
+        assert_eq!(look(&t, at), want, "{style} with its old kind again");
+        for _ in 0..3 {
+            s.execute("edit.undo", &json!({})).unwrap();
+        }
         assert_eq!(s.doc().unwrap().doc.stories, before, "undone");
 
         s.execute("table.select", &json!({"story": sid.0, "table": tid, "rows": [1, 1], "cols": [0, 1]})).unwrap();
         s.execute("edit.paste", &copied).unwrap();
         let t = tbl(&s, sid, tid);
         assert_eq!(t.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [RowKind::Header, RowKind::Body, RowKind::Body, RowKind::Footer]);
-        assert_eq!(t.cell(1, 0).unwrap().text.text, "Name");
+        let landed = t.cell(1, 0).unwrap();
+        assert_eq!((landed.text.text.as_str(), landed.style.as_str(), landed.style_direct), ("Name", "Body", false), "the body style applies there");
     }
 }
