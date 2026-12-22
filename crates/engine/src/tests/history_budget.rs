@@ -584,3 +584,75 @@ fn nested_rollback_discards_a_successful_childs_push_at_each_level() {
         assert_pair_unchanged(&mut s, sid, &before);
     }
 }
+
+fn fail_script(s: &mut Session, prefix: &str) {
+    let err = s.execute("script.run", &json!({"text": format!("{prefix}\nnope.command")})).unwrap_err();
+    assert!(matches!(err, crate::EngineError::BadParams { ref msg, .. } if msg.contains("nope.command")), "{err}");
+}
+
+#[test]
+fn failed_script_preserves_undo_and_redo_across_documents() {
+    for count in [0, 3, 1] {
+        let mut s = Session::new();
+        let mut stories = Vec::new();
+        for _ in 0..count {
+            let sid = open(&mut s, 5);
+            type_keys(&mut s, 4);
+            let after = text(&s, sid);
+            s.execute("edit.undo", &json!({})).unwrap();
+            stories.push((sid, text(&s, sid), after));
+        }
+        s.history_budget = 1;
+        let prefix = match count {
+            0 => "file.new\nframe.create {\"rect\":[72,72,200,200]}\nfile.close",
+            1 => "edit.redo\ntext.insert {\"text\":\"Q\"}\nedit.undo",
+            _ => r#"text.insert {"text":"Q"}"#,
+        };
+        fail_script(&mut s, prefix);
+        let depths: Vec<_> = s.docs.iter().map(|d| (d.history.undo.len(), d.history.redo.len())).collect();
+        assert_eq!(depths, vec![(3, 1); count]);
+        assert!(!s.take_history_trimmed());
+        for (i, (sid, before, after)) in stories.into_iter().enumerate() {
+            s.set_active(i);
+            assert_eq!(text(&s, sid), before);
+            s.execute("edit.redo", &json!({})).unwrap();
+            assert_eq!(text(&s, sid), after);
+        }
+    }
+}
+
+#[test]
+fn failed_script_keeps_only_pending_checks_for_surviving_edits() {
+    for (parent, other) in [(true, false), (false, true), (true, true), (false, false)] {
+        let (mut s, sid) = over_budget_pair();
+        let before = text(&s, sid);
+        s.guarded("test.outer", |s| {
+            if parent {
+                type_keys(s, 1);
+            }
+            let prefix = if other {
+                "file.activate {\"index\":0}\ntext.insert {\"text\":\"Q\"}\nfile.activate {\"index\":1}\ntext.insert {\"text\":\"Z\"}"
+            } else {
+                r#"script.run {"text":"text.insert {\"text\":\"Z\"}"}"#
+            };
+            fail_script(s, prefix);
+            assert_eq!(s.docs[0].history.undo.len(), if other { 4 } else { 3 });
+            assert!(!s.take_history_trimmed());
+            Ok(Value::Null)
+        })
+        .unwrap();
+        assert_eq!(text(&s, sid), if parent { format!("x{before}") } else { before });
+        assert_eq!(undo_depth(&s), usize::from(parent));
+        assert_eq!(s.docs[0].history.undo.len(), if parent || other { 1 } else { 3 });
+        assert_eq!(s.take_history_trimmed(), parent || other);
+    }
+}
+
+#[test]
+fn failed_script_with_a_temporary_document_does_not_trim_after_close() {
+    let (mut s, sid) = over_budget_pair();
+    let before = text(&s, sid);
+    fail_script(&mut s, "file.new\nframe.create {\"rect\":[72,72,200,200]}\nfile.close");
+    assert_eq!(s.docs.len(), 2);
+    assert_pair_unchanged(&mut s, sid, &before);
+}

@@ -185,9 +185,6 @@ impl Session {
         let active = self.active;
         let journal = self.journal.len();
         let in_undo_step = self.in_undo_step;
-        // A successful child leaves its pushes pending for the outermost commit.
-        // On rollback only the pushes pending before this frame survive.
-        let history_pushed = self.history_pushed;
         self.guard_history.push(GuardFrame::new(&self.docs));
         match catch_unwind(AssertUnwindSafe(|| f(self))) {
             Ok(r) => {
@@ -196,7 +193,9 @@ impl Session {
                 {
                     parent.merge_from(frame);
                 }
-                if self.guard_history.is_empty() && std::mem::take(&mut self.history_pushed) {
+                // The document snapshots restore pending pushes on panic. Only the
+                // outermost return consumes them, including edits retained on Err.
+                if self.guard_history.is_empty() && self.docs.iter().any(|d| d.history_pushed) {
                     self.enforce_history_budget();
                 }
                 r
@@ -204,7 +203,6 @@ impl Session {
             Err(payload) => {
                 let msg = panic_message(payload.as_ref());
                 let frame = self.guard_history.pop();
-                self.history_pushed = history_pushed;
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(frame) = &frame {
                     for doc in &mut docs {

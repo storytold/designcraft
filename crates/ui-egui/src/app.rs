@@ -212,15 +212,14 @@ impl DesignApp {
     }
 
     pub fn status(&mut self, s: impl Into<String>) {
-        self.ui.status = s.into();
         self.ui.status_since_ms = now_ms();
+        self.ui.status = s.into();
     }
 
     /// "<feature>: <error>" in the status bar: the feature name is translated, the engine's own
     /// error text stays as the engine wrote it.
     pub fn status_error(&mut self, feature: &str, error: impl std::fmt::Display) {
-        self.ui.status = format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature));
-        self.ui.status_since_ms = now_ms();
+        self.status(format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature)));
     }
 
     /// First frame only: load the saved colour profiles and make the saved Color Settings active.

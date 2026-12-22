@@ -125,6 +125,9 @@ pub struct DocState {
     pub doc: Arc<Document>,
     pub selection: Selection,
     pub history: History,
+    /// A guarded push is pending for this document. A script may restore just this
+    /// history while leaving another document's edits committed.
+    history_pushed: bool,
     /// Running byte count of `history` for the session's history budget.
     pub(crate) history_acct: history_acct::HistoryAcct,
     pub path: Option<String>,
@@ -235,6 +238,7 @@ impl DocState {
             doc,
             selection: Selection::default(),
             history: History { limit: 1000, ..Default::default() },
+            history_pushed: false,
             history_acct: Default::default(),
             path,
             #[cfg(not(target_arch = "wasm32"))]
@@ -268,6 +272,7 @@ impl DocState {
             doc: self.doc.clone(),
             selection: self.selection.clone(),
             history: History { limit: self.history.limit, ..Default::default() },
+            history_pushed: self.history_pushed,
             history_acct: Default::default(),
             path: self.path.clone(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -676,9 +681,6 @@ pub struct Session {
     /// The budget dropped an undo step since [`Self::take_history_trimmed`] last asked. One flag,
     /// not a count: the UI shows one notice per session and nothing is kept per step.
     history_trimmed: bool,
-    /// A step was recorded since the outermost guarded command began: check the budget when it
-    /// commits.
-    pub(crate) history_pushed: bool,
     /// The background image loads [`Session::refresh_outlines`] last saw
     /// (`designcraft_render::images::generation`).
     outline_images: u64,
@@ -727,7 +729,6 @@ impl Session {
             guard_history: Vec::new(),
             history_budget: HISTORY_BUDGET,
             history_trimmed: false,
-            history_pushed: false,
             outline_images: 0,
             outlines_deferred: false,
             ui_requests: vec![],
@@ -1139,19 +1140,20 @@ impl Session {
     /// Push one undo entry on the active document and record an O(1) rollback delta if
     /// [`Self::guarded`] is active.
     pub(crate) fn record_undo_entry(&mut self, entry: HistoryEntry) {
+        let guarded = !self.guard_history.is_empty();
         let Some(st) = self.active_mut() else { return };
         let uid = st.uid;
         st.acct_validate();
         let live_before = st.acct_live();
         let pushed = push_undo(st, entry);
         st.acct_after_push(!pushed.evicted.is_empty(), live_before);
-        self.guard_record_push(uid, pushed);
         // Inside a guarded command the budget waits for the commit: a rollback can give back
         // the step the count limit evicted, but not steps the budget dropped.
-        if self.guard_history.is_empty() {
-            self.enforce_history_budget();
+        if guarded {
+            st.history_pushed = true;
+            self.guard_record_push(uid, pushed);
         } else {
-            self.history_pushed = true;
+            self.enforce_history_budget();
         }
     }
 
@@ -1164,6 +1166,7 @@ impl Session {
     fn enforce_history_budget(&mut self) {
         let mut total = 0;
         for d in &mut self.docs {
+            d.history_pushed = false;
             d.acct_sync();
             total += d.acct_total();
         }
