@@ -170,6 +170,11 @@ fn split(size: f64, pct: f64) -> (f64, f64) {
 /// finite size would overflow to infinity there and never finish.
 const MAX_SIGMA: f64 = 1.0e6;
 
+/// How many silhouette passes of frames with pasted-in items one render lets keep those items'
+/// own effects (see [`Renderer::draw_silhouette`]). A page that is not built to multiply them
+/// uses a handful.
+pub(crate) const MAX_NESTED_SILHOUETTES: u32 = 128;
+
 /// Largest effect extent (size, distance, feather width) used for geometry, in points: twice the
 /// largest blur, so a size of any finite value, or infinity, cannot overflow later arithmetic
 /// (`sigma * 3.0`, padding, reach). NaN is 0.
@@ -308,6 +313,18 @@ impl Renderer {
             // A knockout group's objects clear those behind them here as they do in the group.
             let was = std::mem::replace(&mut self.bare, true);
             self.draw_children(c, fr, it, xf, page);
+            self.bare = was;
+        } else if it.has_nested_items() {
+            // A frame with items pasted into it draws them, effects and all, in every one of its
+            // own effect passes and again in its body, and each of them does the same for what is
+            // pasted into it: the work multiplies with every level of nesting. The first
+            // MAX_NESTED_SILHOUETTES passes in a render keep the pasted items' effects; after
+            // that the silhouettes are cast without them, which costs a pass what its subtree
+            // costs and not a multiple of it.
+            self.nested_silhouettes = self.nested_silhouettes.saturating_add(1);
+            let over = self.bare || self.nested_silhouettes > MAX_NESTED_SILHOUETTES;
+            let was = std::mem::replace(&mut self.bare, over);
+            self.draw_body(c, fr, it, bp, xf, page);
             self.bare = was;
         } else {
             self.draw_body(c, fr, it, bp, xf, page);
@@ -1399,6 +1416,48 @@ mod tests {
     }
 
     use super::*;
+
+    /// Frames pasted into frames, each with a drop shadow: every level's shadow passes redraw the
+    /// levels inside, so the passes multiply with the depth unless the render caps them.
+    #[test]
+    fn nested_frames_with_shadows_cast_a_bounded_number_of_nested_silhouettes() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{Content, SpreadRef};
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        let layer = doc.default_layer();
+        let mut inner: Option<Arc<Item>> = None;
+        for depth in 0..14 {
+            let mut it = Item::new(
+                ItemId(doc.alloc()),
+                layer,
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(Rect::new(10.0, 10.0, 150.0, 150.0)),
+            );
+            it.effects.drop_shadow.on = true;
+            it.effects.drop_shadow.size = 3.0;
+            it.effects.drop_shadow.distance = 2.0;
+            if let Some(child) = inner.take() {
+                it.content = Content::Group { items: vec![child] };
+            }
+            let _ = depth;
+            inner = Some(Arc::new(it));
+        }
+        let top = Arc::try_unwrap(inner.unwrap()).ok().unwrap();
+        doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        // Unbounded, 14 levels of two-sided redraws would be millions of passes.
+        assert!(renderer.nested_silhouettes <= MAX_NESTED_SILHOUETTES + 64, "{}", renderer.nested_silhouettes);
+        assert!(renderer.nested_silhouettes > 0);
+    }
 
     /// Spread grows a half-transparent shape as a half-transparent shape and an opaque one opaque;
     /// the antialiased edge of an opaque shape still counts as its edge.
