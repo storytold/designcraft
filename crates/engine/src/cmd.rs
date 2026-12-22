@@ -436,7 +436,7 @@ pub use file::{ReadDocument, read_document};
 pub use layout::chapter_numbering;
 pub use paste_image::{
     IMAGE_EXTENSIONS, MAX_PASTED_BYTES, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, VECTOR_EXTENSIONS, check_pasted_base64, check_pasted_size,
-    is_readable_vector, pasted_pixels, pasted_png,
+    has_paste_png_resolution, is_readable_vector, pasted_pixels, pasted_png,
 };
 pub use paste_svg::is_svg_markup;
 pub(crate) use place_text::autoflow as place_text_autoflow;
