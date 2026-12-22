@@ -360,7 +360,7 @@ impl crate::Document {
         let loc = self.find(id)?;
         let crate::SpreadRef::Doc(si) = loc.spread else { return None };
         let sp = self.spread(loc.spread)?;
-        let c = self.item_at(&loc)?.bounds().center();
+        let c = self.item_at(&loc)?.bounds_under(self.parent_xf(&loc)).unwrap_or(designcraft_geom::Rect::ZERO).center();
         Some(self.first_page_of_spread(si) + sp.page_at_x(c.x).unwrap_or(0))
     }
 }

@@ -8,6 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use designcraft_geom::{Affine, Rect};
+
 use crate::attrs::ListCounter;
 use crate::ids::{ItemId, StoryId};
 use crate::item::Item;
@@ -78,13 +80,14 @@ impl crate::Document {
         let mut first_page = 0usize;
         for sp in &self.spreads {
             // Pre-order, like `find`: the first item with an id wins.
-            let mut stack: Vec<&Arc<Item>> = sp.items.iter().rev().collect();
-            while let Some(it) = stack.pop() {
+            let mut stack: Vec<(&Arc<Item>, Affine)> = sp.items.iter().rev().map(|it| (it, Affine::IDENTITY)).collect();
+            while let Some((it, parent)) = stack.pop() {
                 if ids.contains(&it.id) && !out.contains_key(&it.id) {
-                    let c = it.bounds().center();
+                    let c = it.bounds_under(parent).unwrap_or(Rect::ZERO).center();
                     out.insert(it.id, first_page.saturating_add(sp.page_at_x(c.x).unwrap_or(0)));
                 }
-                stack.extend(it.children().iter().rev());
+                let xf = parent * it.xf;
+                stack.extend(it.children().iter().rev().map(|c| (c, xf)));
             }
             first_page = first_page.saturating_add(sp.pages.len());
         }
