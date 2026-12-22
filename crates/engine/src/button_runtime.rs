@@ -29,6 +29,7 @@ pub enum Effect {
         page: usize,
         zoom: Zoom,
     },
+    /// Open this address, which passes [`designcraft_doc::is_safe_link_url`].
     OpenUrl {
         url: String,
     },
@@ -46,9 +47,9 @@ pub enum Effect {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SkipReason {
-    /// The preview can't carry the action or its event (`ExportTarget::Preview`).
+    /// The preview can't carry the action or its event (`ExportTarget::Preview`), or the action's address is unsafe.
     Unsupported,
-    /// What the action names is gone: an object, a text anchor or a state.
+    /// What the action names is gone: an object, a text anchor, a state or an address.
     Broken,
     /// The page it goes to doesn't exist: next page on the last page, previous on the first.
     NoPage,
@@ -141,7 +142,9 @@ impl ButtonRuntime {
                 ButtonAction::GoToLastPage { zoom, .. } => self.go(page_in(pages.checked_sub(1)), *zoom).ok_or(SkipReason::NoPage),
                 ButtonAction::GoToNextPage { zoom, .. } => self.go(page_in(own_page.checked_add(1)), *zoom).ok_or(SkipReason::NoPage),
                 ButtonAction::GoToPreviousPage { zoom, .. } => self.go(page_in(own_page.checked_sub(1)), *zoom).ok_or(SkipReason::NoPage),
-                ButtonAction::GoToUrl { url, .. } => Ok(Some(Effect::OpenUrl { url: url.clone() })),
+                // `supported(Preview)` is false for an unsafe address, so only an empty one is refused here.
+                ButtonAction::GoToUrl { url } if !designcraft_doc::is_safe_link_url(url) => Err(SkipReason::Broken),
+                ButtonAction::GoToUrl { url } => Ok(Some(Effect::OpenUrl { url: url.clone() })),
                 ButtonAction::GoToDestination { anchor, anchor_name, zoom, .. } => {
                     // Other documents are unsupported here (above), so the anchor is this document's.
                     match doc.destination_anchor(*anchor, anchor_name).and_then(|a| cache.xref_index(doc).page_index(a.id)) {

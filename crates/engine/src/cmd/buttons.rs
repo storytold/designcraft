@@ -2,7 +2,8 @@
 //! …) in an interactive PDF, each event with an ordered list of actions that can be switched off,
 //! reordered and deleted.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use designcraft_doc::{
     ActionEntry, Button, ButtonAction, ButtonEvent, Document, ExportTarget, IssueReason, Item, ItemId, ViewZoom, VisibilityTarget, Zoom,
@@ -126,13 +127,31 @@ pub(super) fn document_ref(document: &str, this_doc: Option<&str>) -> String {
     if cfg!(windows) { relative.replace('\\', "/") } else { relative }
 }
 
+/// Whether `path` names its file in full, whatever folder the document is in: an absolute path, or one that is
+/// absolute on Windows (`C:\a`, `\a`) read on another system.
+fn names_in_full(path: &str) -> bool {
+    let drive = path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && path.as_bytes().get(1) == Some(&b':');
+    std::path::Path::new(path).is_absolute() || (!cfg!(windows) && (drive || path.starts_with('\\')))
+}
+
+/// `path`, a file that an action of a button coming into the document saved at `to_doc` names, as that document
+/// stores it when the file is chosen there ([`document_ref`]). `from_dir` is the folder that a relative path names it
+/// from; with none known, such a path stays as it is, and so does one an export won't write.
+pub(super) fn incoming_file_ref(path: &str, from_dir: Option<&std::path::Path>, to_doc: Option<&str>) -> String {
+    if !designcraft_doc::is_safe_file_path(path) || !names_in_full(path) {
+        return from_dir.map_or_else(|| path.to_string(), |dir| rebase_file_ref(path, dir, to_doc));
+    }
+    let stored = document_ref(path, to_doc);
+    if designcraft_doc::is_safe_file_path(&stored) { stored } else { path.to_string() }
+}
+
 /// `path`, a file an action names relative to the folder `from_dir`, as the document saved at
 /// `to_doc` names the same file ([`document_ref`]). An absolute path, or one an export won't write,
 /// stays as it is, and so does one whose rebased path an export won't write (`from_dir` on a
 /// network share): stored paths pass [`designcraft_doc::is_safe_file_path`].
 pub(super) fn rebase_file_ref(path: &str, from_dir: &std::path::Path, to_doc: Option<&str>) -> String {
     use std::path::{Component, PathBuf};
-    if path.is_empty() || std::path::Path::new(path).is_absolute() || !designcraft_doc::is_safe_file_path(path) {
+    if path.is_empty() || names_in_full(path) || !designcraft_doc::is_safe_file_path(path) {
         return path.to_string();
     }
     // `document_ref` compares the paths component by component, so the leading `..` steps are taken
@@ -163,6 +182,112 @@ pub(super) fn rebase_file_ref(path: &str, from_dir: &std::path::Path, to_doc: Op
     }
     let rebased = document_ref(&full.to_string_lossy(), to_doc);
     if designcraft_doc::is_safe_file_path(&rebased) { rebased } else { path.to_string() }
+}
+
+/// The folder of the file `from`, when the file `to` is in another one: relative paths that name files from it need
+/// [`rebase_file_ref`] in a document saved to `to`.
+pub(super) fn folder_left(from: &std::path::Path, to: &std::path::Path) -> Option<std::path::PathBuf> {
+    let folder = |file: &std::path::Path| std::path::absolute(file).ok()?.parent().map(std::path::Path::to_path_buf);
+    let left = folder(from)?;
+    (folder(to)? != left).then_some(left)
+}
+
+/// `d`, whose button actions name files relative to the folder `from_dir`, with actions that name the same files from
+/// the document file `to_doc` (`None`: by their absolute paths, for a document with no folder of its own). `None` when
+/// that changes nothing.
+pub(super) fn rebase_files(d: &Document, from_dir: &std::path::Path, to_doc: Option<&str>) -> Option<Document> {
+    let rebased =
+        |a: &ButtonAction| {
+            let path = |p: &String| Some(rebase_file_ref(p, from_dir, to_doc)).filter(|new| new != p);
+            match a {
+                ButtonAction::GoToDestination { anchor, document, anchor_name, zoom } => path(document)
+                    .map(|document| ButtonAction::GoToDestination { anchor: *anchor, document, anchor_name: anchor_name.clone(), zoom: *zoom }),
+                ButtonAction::OpenFile { path: file } => path(file).map(|path| ButtonAction::OpenFile { path }),
+                _ => None,
+            }
+        };
+    let names_files = |it: &Item| it.button.iter().flat_map(|b| &b.events).flat_map(|e| &e.actions).any(|e| rebased(&e.action).is_some());
+    if !d.placed_items().into_iter().any(names_files) {
+        return None;
+    }
+    let mut out = d.clone();
+    out.update_placed_items(names_files, |it| {
+        for entry in it.button.iter_mut().flat_map(|b| &mut b.events).flat_map(|e| &mut e.actions) {
+            if let Some(action) = rebased(&entry.action) {
+                entry.action = action;
+            }
+        }
+    });
+    Some(out)
+}
+
+/// After `st`, whose file was in the folder `from_dir`, was saved to `to_doc`: the states that Undo, Redo and
+/// cancelling an open change bring back name the same files from there too. A spread or story that several states
+/// share is rewritten once, and they share it still.
+pub(super) fn rebase_history(st: &mut DocState, from_dir: &std::path::Path, to_doc: &str) {
+    let mut spreads = Rewritten::default();
+    let mut stories = Rewritten::default();
+    let steps = st.history.undo.iter_mut().chain(&mut st.history.redo).map(|e| &mut e.doc);
+    for doc in steps.chain(st.interaction.iter_mut().map(|i| &mut i.doc)) {
+        // The spreads and stories no earlier state had, rewritten in a document of their own.
+        let mut fresh = (**doc).clone();
+        fresh.spreads.retain(|sp| !spreads.has(sp));
+        fresh.parents.retain(|sp| !spreads.has(sp));
+        fresh.stories.retain(|_, story| !stories.has(story));
+        let rebased = rebase_files(&fresh, from_dir, Some(to_doc));
+        let now = rebased.as_ref().unwrap_or(&fresh);
+        for (old, new) in fresh.spreads.iter().zip(&now.spreads).chain(fresh.parents.iter().zip(&now.parents)) {
+            spreads.add(old, new);
+        }
+        for (old, new) in fresh.stories.values().zip(now.stories.values()) {
+            stories.add(old, new);
+        }
+        let mut whole = (**doc).clone();
+        let mut changed = false;
+        for sp in whole.spreads.iter_mut().chain(&mut whole.parents) {
+            changed |= spreads.put(sp);
+        }
+        for sid in doc.stories.iter().filter(|(_, story)| stories.changes(story)).map(|(sid, _)| *sid) {
+            changed |= whole.stories.get_mut(&sid).is_some_and(|story| stories.put(story));
+        }
+        if changed {
+            *doc = Arc::new(whole);
+        }
+    }
+}
+
+/// The parts of a document's states already looked at, each with what it became. Holding both keeps their addresses
+/// from being used again.
+struct Rewritten<T>(HashMap<*const T, (Arc<T>, Arc<T>)>);
+
+impl<T> Default for Rewritten<T> {
+    fn default() -> Self {
+        Rewritten(HashMap::new())
+    }
+}
+
+impl<T> Rewritten<T> {
+    fn has(&self, part: &Arc<T>) -> bool {
+        self.0.contains_key(&Arc::as_ptr(part))
+    }
+
+    fn add(&mut self, old: &Arc<T>, new: &Arc<T>) {
+        self.0.insert(Arc::as_ptr(old), (old.clone(), new.clone()));
+    }
+
+    /// Whether `part` became another one.
+    fn changes(&self, part: &Arc<T>) -> bool {
+        self.0.get(&Arc::as_ptr(part)).is_some_and(|(old, new)| !Arc::ptr_eq(old, new))
+    }
+
+    /// Put what `part` became in its place. False when it stayed as it was.
+    fn put(&self, part: &mut Arc<T>) -> bool {
+        let changes = self.changes(part);
+        if let Some((_, new)) = self.0.get(&Arc::as_ptr(part)).filter(|_| changes) {
+            *part = new.clone();
+        }
+        changes
+    }
 }
 
 /// What an action's params are read against.
@@ -956,6 +1081,35 @@ mod tests {
         assert_eq!(named.canonicalize().ok(), original.canonicalize().ok(), "{rebased}");
         assert!(named.exists(), "{rebased}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The paths of a button that comes in from a file made on Windows, read on another system: each names its file in
+    /// full, so none is taken as relative to a folder here.
+    #[cfg(not(windows))]
+    #[test]
+    fn windows_paths_stay_as_they_are_on_another_system() {
+        for path in [r"C:\docs\x.pdf", "C:/docs/x.pdf", r"\docs\x.pdf", r"\\host\share\x.pdf", "//host/share/x.pdf"] {
+            for from in [None, Some(std::path::Path::new("/home/a"))] {
+                assert_eq!(super::incoming_file_ref(path, from, Some("/home/b/b.designcraft")), path, "from {from:?}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_that_comes_in_is_relative_on_the_same_drive_and_full_on_another() {
+        let to = Some(r"C:\work\b\b.designcraft");
+        for (path, from, stored) in [
+            (r"C:\work\a\x.pdf", None, "../a/x.pdf"),
+            (r"C:\work\b\docs\x.pdf", None, "docs/x.pdf"),
+            (r"D:\a\x.pdf", None, r"D:\a\x.pdf"),
+            ("x.pdf", None, "x.pdf"),
+            ("x.pdf", Some(r"C:\work\a"), "../a/x.pdf"),
+        ] {
+            assert_eq!(super::incoming_file_ref(path, from.map(std::path::Path::new), to), stored, "{path} from {from:?}");
+        }
+        let other = super::incoming_file_ref("x.pdf", Some(std::path::Path::new(r"D:\a")), to);
+        assert_eq!(std::path::Path::new(&other), std::path::Path::new(r"D:\a\x.pdf"));
     }
 
     /// A relative path pasted from a document saved on a network share keeps its relative form:

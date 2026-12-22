@@ -337,41 +337,81 @@ fn a_reported_page_step_is_not_kept_as_a_link() {
     assert!(report.warnings.iter().any(|w| w.contains("button actions were left out")), "the Show/Hide is counted: {:?}", report.warnings);
 }
 
-/// The sheet (in page-tree order) the first link annotation of an uncompressed PDF goes to.
-fn first_link_target(text: &str) -> Option<usize> {
-    let after =
-        |t: &'_ str, key: &str| -> Option<String> { Some(t.split(key).nth(1)?.trim_start().strip_prefix('[')?.split(']').next()?.to_string()) };
-    let refs = |list: &str| -> Vec<String> { list.split('R').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect() };
-    let pages = refs(&after(text, "/Kids")?);
-    let link = text.split("/Link").nth(1)?;
-    // `/Dest [page …]`, or `/Dest n 0 R` naming an object that holds that array.
-    let dest = after(link, "/Dest").or_else(|| {
-        let obj = link.split("/Dest").nth(1)?.split('R').next()?.trim().to_string();
-        after(text, &format!("\n{obj} obj"))
-    })?;
-    let target = refs(&dest).into_iter().next()?;
-    pages.iter().position(|p| *p == target)
+/// The sheet (in page-tree order) that the file's first link or button field goes to on release.
+fn release_target(bytes: &[u8]) -> Option<usize> {
+    use craft_pdf::cos::{Dict, Document, ObjRef, Object};
+    fn sheets(file: &Document, node: ObjRef, out: &mut Vec<ObjRef>) {
+        match file.dict(&Object::Ref(node)).and_then(|d| d.get(b"Kids").map(|kids| file.resolve(kids))) {
+            Some(kids) => kids.as_array().unwrap().iter().for_each(|k| sheets(file, k.as_ref().unwrap(), out)),
+            None => out.push(node),
+        }
+    }
+    let file = Document::open(std::sync::Arc::new(bytes.to_vec())).unwrap();
+    let catalog = file.dict(&Object::Ref(file.root().unwrap())).unwrap();
+    let mut pages = Vec::new();
+    sheets(&file, catalog.reference(b"Pages").unwrap(), &mut pages);
+    let annotations = pages.iter().flat_map(|p| {
+        let page = file.dict(&Object::Ref(*p)).unwrap();
+        page.get(b"Annots").and_then(|a| file.resolve(a).as_array().cloned()).unwrap_or_default()
+    });
+    let to = |annotation: &Dict| {
+        let action = annotation.get(b"A").and_then(|a| file.dict(a));
+        let dest = annotation.get(b"Dest").or_else(|| action.as_ref()?.get(b"D"))?;
+        let target = file.resolve(dest).as_array()?.first()?.as_ref()?;
+        pages.iter().position(|p| *p == target)
+    };
+    annotations.filter_map(|a| file.dict(&a)).find_map(|a| to(&a))
 }
 
-/// In a PDF of spreads, Next and Previous Page count from the page the button is on, not from the
-/// sheet's first page.
+/// Next and Previous Page count from the page the button is on, wherever it sits on its spread and
+/// however the pages are exported: as a field action or as a link, in spreads, single pages or a
+/// range of pages. A page that isn't there or isn't exported gets no action.
 #[test]
-fn a_page_step_on_the_right_page_of_a_spread_counts_from_that_page() {
-    let mut d = Document::new(&NewDocument { pages: 4, ..NewDocument::default() });
-    let lid = d.default_layer();
-    assert_eq!(d.spreads.len(), 3, "facing pages: page 1, pages 2 and 3, page 4");
-    let right = d.spreads[1].pages[1].bounds();
-    let go = ItemId(d.alloc());
-    let mut it =
-        Item::new(go, lid, Shape::Rectangle, shapes::rectangle(Rect::new(right.x0 + 72.0, right.y0 + 72.0, right.x0 + 200.0, right.y0 + 120.0)));
-    it.name = "Go".into();
-    let actions = vec![ActionEntry::new(ButtonAction::GoToNextPage { zoom: Zoom::Inherit })];
-    it.button = Some(Button { events: vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions }] });
-    d.insert_item(SpreadRef::Doc(1), it, None).unwrap();
-    assert_eq!(d.page_of_item(go), Some(2), "Go is on page 3, the right page of the middle spread");
-
-    let (_, text) = export(&d, PdfOptions { standard: Standard::PdfX4, spreads: true, media: true, ..PdfOptions::default() });
-    assert_eq!(first_link_target(&text), Some(2), "Next Page from page 3 goes to page 4, on the last sheet");
+fn page_steps_count_from_the_buttons_own_page_in_every_export() {
+    // A button on page `page`, `dx` from the page's left edge.
+    let case = |page: usize, dx: f64, action: ButtonAction| {
+        let mut d = Document::new(&NewDocument { pages: 4, ..NewDocument::default() });
+        let lid = d.default_layer();
+        assert_eq!(d.spreads.iter().map(|s| s.pages.len()).collect::<Vec<_>>(), [1, 2, 1], "facing pages: 1, 2-3, 4");
+        let (spread, on) = d.page_loc(page).unwrap();
+        let bounds = d.spreads[spread].pages[on].bounds();
+        let r = Rect::new(bounds.x0 + dx, bounds.y0 + 72.0, bounds.x0 + dx + 128.0, bounds.y0 + 120.0);
+        let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(r));
+        it.name = "Go".into();
+        it.button = Some(Button { events: vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions: vec![ActionEntry::new(action)] }] });
+        let id = it.id;
+        d.insert_item(SpreadRef::Doc(spread), it, None).unwrap();
+        assert_eq!(d.page_of_item(id), Some(page));
+        d
+    };
+    let zoom = Zoom::Inherit;
+    let next = || ButtonAction::GoToNextPage { zoom };
+    let previous = || ButtonAction::GoToPreviousPage { zoom };
+    // The spread of each page.
+    let sheet = |p: usize| [0, 1, 1, 2][p];
+    for standard in [Standard::None, Standard::PdfX4] {
+        let target = |d: &Document, spreads: bool, pages: Option<Vec<usize>>| {
+            let (report, _) = export(d, PdfOptions { standard, spreads, pages, media: true, ..PdfOptions::default() });
+            release_target(&report.bytes)
+        };
+        for page in 0..4usize {
+            let (to_next, to_previous) = ((page < 3).then(|| page + 1), page.checked_sub(1));
+            for (action, to) in [(next(), to_next), (previous(), to_previous)] {
+                let label = format!("{} on page {}, {standard:?}", action.kind(), page + 1);
+                let d = case(page, 72.0, action);
+                assert_eq!(target(&d, true, None), to.map(sheet), "spreads: {label}");
+                assert_eq!(target(&d, false, None), to, "single pages: {label}");
+            }
+        }
+        // Mostly on the pasteboard beside page 3: that is its page.
+        let beside = case(2, 72.0, next()).spreads[1].pages[1].bounds().width() - 40.0;
+        assert_eq!(target(&case(2, beside, next()), true, None), Some(sheet(3)), "{standard:?}");
+        // The pages of the middle spread only: a step inside it stays on its sheet, one out of it goes nowhere.
+        let middle = |d: &Document| target(d, true, Some(vec![1, 2]));
+        assert_eq!(middle(&case(1, 72.0, next())), Some(0), "{standard:?}");
+        assert_eq!(middle(&case(2, 72.0, previous())), Some(0), "{standard:?}");
+        assert_eq!(middle(&case(2, 72.0, next())), None, "{standard:?}");
+    }
 }
 
 /// A PDF file specification `/a/b` names volume `a`, which a viewer may take as a network host: a stored path

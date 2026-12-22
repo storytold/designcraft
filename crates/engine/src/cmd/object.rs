@@ -1444,11 +1444,14 @@ pub(in crate::cmd) enum CopySource {
     /// The document they are copied into: an object or anchor an action names that wasn't copied stays named.
     #[default]
     SameDocument,
+    /// The document they are copied into, saved in another folder since: as [`CopySource::SameDocument`], with the
+    /// relative paths to other files, which name them from `from_dir`, rewritten as from another document.
+    SavedElsewhere { from_dir: std::path::PathBuf, to_doc: Option<String> },
     /// Another document: an object an action names that wasn't copied is left out of the copy, and a destination
     /// in it becomes one in `document` (the source as a Go To Destination action names it; `None` when it was
-    /// never saved), by the name `anchors` gives its anchor. A relative path to another file, which names it from
-    /// `from_dir` (the source's folder; `None` when it was never saved), is rewritten to name the same file from
-    /// `to_doc`, the file copied into.
+    /// never saved), by the name `anchors` gives its anchor. A path to another file, which a relative one names from
+    /// `from_dir` (the source's folder; `None` when it was never saved), becomes the one `to_doc`, the file copied
+    /// into, stores for that file.
     OtherDocument { document: Option<String>, anchors: HashMap<u64, String>, from_dir: Option<std::path::PathBuf>, to_doc: Option<String> },
 }
 
@@ -1504,19 +1507,24 @@ pub(super) fn duplicate_from_other_with_story_map(
 }
 
 /// Where the objects on the session's clipboard came from. Only the document a copy made in this session was made
-/// in, still open and not reverted, is [`CopySource::SameDocument`]; any other, its file opened again or open twice
-/// included, is another document, as its ids may have been given to other objects. A copy made in this session
-/// names its source by the source's file and anchors as they were at the copy, also when it comes back from the
-/// system clipboard ([`ClipOrigin::is_of`](crate::clipboard::ClipOrigin::is_of)). A clipping from another process
-/// keeps its document's creation time and title, and an open document with both (the active one first: a file open
-/// twice has two) gives its file and anchors; with none, it is a document that was never saved.
+/// in, still open and not reverted, is [`CopySource::SameDocument`] ([`CopySource::SavedElsewhere`] after a Save As to
+/// another folder); any other, its file opened again or open twice included, is another document, as its ids may have
+/// been given to other objects. A copy made in this session names its source by the source's file and anchors as they
+/// were at the copy, also when it comes back from the system clipboard
+/// ([`ClipOrigin::is_of`](crate::clipboard::ClipOrigin::is_of)). A clipping from another process keeps its document's
+/// creation time and title, and an open document with both (the active one first: a file open twice has two) gives its
+/// file and anchors; with none, it is a document that was never saved.
 pub(in crate::cmd) fn clip_source(s: &Session) -> CopySource {
-    let unknown = || CopySource::OtherDocument { document: None, anchors: HashMap::new(), from_dir: None, to_doc: None };
-    let Some(clip) = &s.clipboard else { return unknown() };
     let to_doc = s.active().and_then(|a| a.path.as_deref());
+    let unknown = || CopySource::other_with_anchors(HashMap::new(), None, to_doc);
+    let Some(clip) = &s.clipboard else { return unknown() };
     if let Some(origin) = s.clip_origin.as_ref().filter(|o| o.is_of(clip)) {
         if s.active().is_some_and(|st| st.uid == origin.uid && st.identity_epoch == origin.epoch) {
-            return CopySource::SameDocument;
+            let moved = origin.path.as_deref().zip(to_doc).and_then(|(from, to)| super::buttons::folder_left(from.as_ref(), to.as_ref()));
+            return match moved {
+                Some(from_dir) => CopySource::SavedElsewhere { from_dir, to_doc: to_doc.map(str::to_string) },
+                None => CopySource::SameDocument,
+            };
         }
         // The clipping's relative paths and anchors are as they were at the copy, even if the source has been saved
         // elsewhere since.
@@ -1602,13 +1610,14 @@ fn retarget_copied_buttons(
 /// `a` as its copy holds it ([`retarget_copied_buttons`]); `None` when the copy loses it.
 fn retarget_action(a: &designcraft_doc::ButtonAction, op: &CopiedButtons) -> Option<designcraft_doc::ButtonAction> {
     use designcraft_doc::{ButtonAction, VisibilityTarget};
-    let same_document = matches!(op.source, CopySource::SameDocument);
+    let same_document = matches!(op.source, CopySource::SameDocument | CopySource::SavedElsewhere { .. });
     // An object the action names: its copy, else itself within one document.
     let object = |id: &ItemId| op.items.get(id).copied().or(same_document.then_some(*id));
-    // A path relative to the source's folder, as the file copied into names the same file.
+    // A path to another file, as the file copied into names that file.
     let rebased = |path: &str| match &op.source {
-        CopySource::OtherDocument { from_dir: Some(dir), to_doc, .. } => super::buttons::rebase_file_ref(path, dir, to_doc.as_deref()),
-        _ => path.to_string(),
+        CopySource::SameDocument => path.to_string(),
+        CopySource::OtherDocument { from_dir, to_doc, .. } => super::buttons::incoming_file_ref(path, from_dir.as_deref(), to_doc.as_deref()),
+        CopySource::SavedElsewhere { from_dir, to_doc } => super::buttons::incoming_file_ref(path, Some(from_dir), to_doc.as_deref()),
     };
     Some(match a {
         ButtonAction::ShowHide { targets } => {
@@ -1626,7 +1635,7 @@ fn retarget_action(a: &designcraft_doc::ButtonAction, op: &CopiedButtons) -> Opt
                 ButtonAction::GoToDestination { anchor: *copy, document: String::new(), anchor_name: anchor_name.clone(), zoom: *zoom }
             } else {
                 match &op.source {
-                    CopySource::SameDocument => a.clone(),
+                    CopySource::SameDocument | CopySource::SavedElsewhere { .. } => a.clone(),
                     CopySource::OtherDocument { document, anchors, .. } => {
                         let name = anchors.get(anchor).filter(|n| !n.is_empty()).or(Some(anchor_name).filter(|n| !n.is_empty()))?;
                         ButtonAction::GoToDestination { anchor: 0, document: document.clone()?, anchor_name: name.clone(), zoom: *zoom }
@@ -1759,6 +1768,42 @@ pub(in crate::cmd) fn retarget_buttons_of_copies(
     let found: Vec<_> = dst.placed_items().into_iter().filter(|i| copies.contains(&i.id)).filter_map(|i| Some((i.id, i.button.clone()?))).collect();
     let mut op = CopiedButtons { anchors: anchors.clone(), ..CopiedButtons::default() };
     retarget_copied_buttons(dst, src, ids, stories, found, &mut op);
+}
+
+/// Point the actions of the buttons `on` at the objects that stand in for the ones they name: `now` maps an object
+/// to the one to name instead. An object `now` lacks stays named. A Show/Hide action lists each object once (the
+/// later entry wins) and never its own button.
+pub(in crate::cmd) fn retarget_buttons(dst: &mut Document, on: &HashSet<ItemId>, now: &HashMap<ItemId, ItemId>) {
+    use designcraft_doc::{ButtonAction, VisibilityTarget};
+    let op = CopiedButtons { items: now.clone(), ..CopiedButtons::default() };
+    let stale = |it: &Item| {
+        on.contains(&it.id) && it.button.iter().flat_map(|b| &b.events).flat_map(|e| &e.actions).any(|entry| names_any(&entry.action, now))
+    };
+    dst.update_placed_items(stale, |it| {
+        let own = it.id;
+        for entry in it.button.iter_mut().flat_map(|b| &mut b.events).flat_map(|e| &mut e.actions) {
+            let Some(mut action) = names_any(&entry.action, now).then(|| retarget_action(&entry.action, &op)).flatten() else { continue };
+            if let ButtonAction::ShowHide { targets } = &mut action {
+                let mut once: Vec<VisibilityTarget> = Vec::with_capacity(targets.len());
+                for t in targets.iter().filter(|t| t.id != own) {
+                    once.retain(|o| o.id != t.id);
+                    once.push(*t);
+                }
+                *targets = once;
+            }
+            entry.action = action;
+        }
+    });
+}
+
+/// Whether `a` names one of the objects `ids` maps.
+fn names_any(a: &designcraft_doc::ButtonAction, ids: &HashMap<ItemId, ItemId>) -> bool {
+    use designcraft_doc::ButtonAction as A;
+    match a {
+        A::ShowHide { targets } => targets.iter().any(|t| ids.contains_key(&t.id)),
+        A::GoToState { object, .. } | A::GoToNextState { object, .. } | A::GoToPreviousState { object, .. } => ids.contains_key(object),
+        _ => false,
+    }
 }
 
 /// [`renumber`] for an item `depth` groups deep. `adopt` is false inside a story copy, whose asset references the copy
