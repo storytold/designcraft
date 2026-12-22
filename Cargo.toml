@@ -11,6 +11,7 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/designcraft"
 
 [workspace.dependencies]
+craft-ai-agents = { git = "https://github.com/storytold/craft-ai-integrations", rev = "d94a3593adcff504eaaad9e5aee4c84fd2f07a72", default-features = false }
 # Shared proofing: spelling and suggestions from each language's dictionary.
 craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "48083dd36e06fd27bea8f64c15627e7e7fa20ffc", version = "=0.1.0" }
 # Shared RFC 4648 encoding; document decoding policies remain local.
@@ -24,6 +25,7 @@ craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "48083dd36e
 # feature; crates/fonts enables `system` only on Windows, so other builds link no font service.
 craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "48083dd36e06fd27bea8f64c15627e7e7fa20ffc", version = "=0.1.0", default-features = false }
 craft-designcraft-format = { git = "https://github.com/storytold/craft-libs", rev = "48083dd36e06fd27bea8f64c15627e7e7fa20ffc", version = "=0.1.0" }
+craft-document-bundle = { git = "https://github.com/storytold/craft-libs", rev = "48083dd36e06fd27bea8f64c15627e7e7fa20ffc", version = "=0.1.0" }
 craft-eps = { git = "https://github.com/storytold/craft-libs", rev = "48083dd36e06fd27bea8f64c15627e7e7fa20ffc", version = "=0.1.0" }
 craft-ps = { git = "https://github.com/storytold/craft-libs", rev = "48083dd36e06fd27bea8f64c15627e7e7fa20ffc", version = "=0.1.0", features = ["read"] }
 craft-epub = { git = "https://github.com/storytold/craft-libs", rev = "48083dd36e06fd27bea8f64c15627e7e7fa20ffc", version = "=0.1.0" }

@@ -16,3 +16,6 @@ designcraft-color = { workspace = true }
 
 [dev-dependencies]
 zip = { workspace = true }
+
+[features]
+wingman = ["designcraft-doc/wingman"]

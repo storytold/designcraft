@@ -95,7 +95,7 @@ impl FrameOutline {
                 && edges.iter().enumerate().any(|(j, &(c, d))| j != i && ((meet(a, d) && meet(b, c)) || (meet(a, c) && meet(b, d))))
         };
         let rect = edges.iter().enumerate().all(|(i, &(a, b))| on_side(a, b) || shared(i, a, b)) && runs_are_straight(&edges, slant_limit);
-        if rect {
+        if rect && rectangular_or_empty(&edges, designcraft_geom::Rect::new(x0, y0, x1, y1), eps) {
             return None;
         }
         let inset = if inset.is_finite() { inset.max(0.0) } else { 0.0 };
@@ -223,6 +223,33 @@ fn inside_at(edges: &[(Point, Point)], y: f64, above: bool) -> Vec<(f64, f64)> {
         }
     }
     out
+}
+
+fn rectangular_or_empty(edges: &[(Point, Point)], bounds: designcraft_geom::Rect, eps: f64) -> bool {
+    let core = bounds.inflate(-eps, -eps);
+    if core.width() <= 0.0 || core.height() <= 0.0 {
+        return true;
+    }
+    // Check the margins too: an empty core can be a thin border around a genuine
+    // hole. Only a path with no filled band at all gets the zero-area fallback.
+    let mut heights: Vec<_> = edges.iter().map(|(a, _)| a.y).collect();
+    heights.extend([core.y0, core.y1]);
+    heights.sort_by(f64::total_cmp);
+    heights.dedup();
+    let mut empty = true;
+    let mut filled = true;
+    for ys in heights.windows(2) {
+        let y = ys[0] + (ys[1] - ys[0]) / 2.0;
+        let spans = union(&inside_at(edges, y, false), &[]);
+        empty &= spans.is_empty();
+        if y >= core.y0 && y < core.y1 {
+            filled &= spans.iter().any(|&(a, b)| a <= core.x0 && b >= core.x1);
+        }
+        if !empty && !filled {
+            return false;
+        }
+    }
+    true
 }
 
 /// Intersection of two sorted lists of disjoint intervals.
@@ -451,6 +478,38 @@ mod tests {
             }
             assert!(FrameOutline::new(&bp, 0.0).is_none(), "{parts:?}");
         }
+    }
+
+    #[test]
+    fn opposite_windings_that_cancel_have_no_frame_area() {
+        let mut bp = BezPath::new();
+        for (left, right) in [(0.0, 100.0), (100.0, 0.0)] {
+            bp.move_to((left, 0.0));
+            bp.line_to((right, 0.0));
+            bp.line_to((right, 100.0));
+            bp.line_to((left, 100.0));
+            bp.close_path();
+        }
+        assert!(FrameOutline::new(&bp, 0.0).is_none());
+    }
+
+    #[test]
+    fn a_compound_hole_within_the_rectangle_tolerance_stays_empty() {
+        let mut bp = BezPath::new();
+        bp.move_to((0.0, 0.0));
+        bp.line_to((100.0, 0.0));
+        bp.line_to((100.0, 100.0));
+        bp.line_to((0.0, 100.0));
+        bp.close_path();
+        bp.move_to((0.2, 0.2));
+        bp.line_to((0.2, 99.8));
+        bp.line_to((99.8, 99.8));
+        bp.line_to((99.8, 0.2));
+        bp.close_path();
+        let outline = FrameOutline::new(&bp, 0.0).expect("the compound hole is not a filled rectangle");
+        let spans = outline.intervals(0.0, 100.0, 49.0, 51.0);
+        assert_eq!(spans.len(), 2, "the two borders remain usable around the hole");
+        assert!(spans.iter().all(|&(a, b)| b <= 0.2 || a >= 99.8));
     }
 
     /// A slant a person can see still makes a shape.

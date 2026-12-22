@@ -9,6 +9,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod anchored;
 pub mod arabic;
 pub mod arrow;
@@ -1893,3 +1894,4 @@ impl Document {
         Arc::make_mut(&mut self.styles)
     }
 }
+}} // wingman:host

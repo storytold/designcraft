@@ -9,6 +9,7 @@ description = "DesignCraft document model: spreads, pages, parents, layers, fram
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
 serde = { workspace = true }
@@ -18,3 +19,7 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+[features]
+default = []
+wingman = []

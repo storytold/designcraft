@@ -482,6 +482,9 @@ impl Session {
             let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection, pasteboard_bounds: it.pasteboard_bounds };
             st.remap_pasteboards(&prev_doc);
             st.shrink_pasteboards();
+            if self.prefs.smart_text_reflow {
+                self.record_reflow_removal(Some(&prev_doc));
+            }
             self.record_undo_entry(entry);
         }
         if let Some((c, p)) = it.preview {

@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod asset_io;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod atomic;
@@ -1310,16 +1311,13 @@ impl Session {
         self.guard_record_push(uid, pushed);
     }
 
-    /// Smart Text Reflow for the primary story: add threaded pages while it oversets; remove
-    /// trailing pages whose only object is an empty frame of it. After a command removes a
-    /// primary frame or a page, do neither until one of the story's layout inputs changes.
-    fn smart_reflow(&mut self, before: Option<&Document>) {
-        let Some(st) = self.active() else { return };
+    fn record_reflow_removal(&mut self, before: Option<&Document>) -> bool {
+        let Some(st) = self.active() else { return false };
         if st.interaction.is_some() {
-            return;
+            return false;
         }
-        let Some(sid) = st.doc.settings.primary_story else { return };
-        let Some(story) = st.doc.story(sid) else { return };
+        let Some(sid) = st.doc.settings.primary_story else { return false };
+        let Some(story) = st.doc.story(sid) else { return false };
         // Removing a page or a primary frame is deliberate, even when the remaining text
         // becomes overset: remember this reduced document.
         let removed = before.filter(|doc| doc.settings.primary_story == Some(sid)).is_some_and(|old| {
@@ -1335,31 +1333,40 @@ impl Session {
             let held = st.doc.clone();
             // Drop the holds no state shows any more (the document before this command is not in
             // the history yet): a redo branch an edit threw away, steps that fell off the history.
-            let reachable: Vec<_> = st
+            let mut reachable: std::collections::BTreeSet<_> = st
                 .history
                 .undo
                 .iter()
                 .chain(&st.history.redo)
                 .map(|e| &*e.doc)
-                .chain([&*st.doc])
                 .chain(before)
                 .filter_map(|d| Some((d.settings.primary_story?, Cache::inputs_of(d, d.settings.primary_story?)?)))
                 .collect();
-            let keep: Vec<bool> = st
-                .reflow_holds
-                .iter()
-                .map(|h| h.settings.primary_story.and_then(|p| Some((p, Cache::inputs_of(h, p)?))).is_some_and(|inputs| reachable.contains(&inputs)))
-                .collect();
-            if let Some(st) = self.active_mut() {
-                let mut keep = keep.into_iter();
-                st.reflow_holds.retain(|_| keep.next().unwrap_or(true));
-                st.reflow_holds.push(held);
-                if st.reflow_holds.len() > st.history.limit.max(1) {
-                    st.reflow_holds.remove(0);
-                }
+            // Only one snapshot per reachable layout. The newest one owns the current inputs.
+            if let Some(inputs) = Cache::inputs_of(&held, sid) {
+                reachable.remove(&(sid, inputs));
             }
+            if let Some(st) = self.active_mut() {
+                st.reflow_holds.retain(|h| {
+                    h.settings.primary_story.and_then(|p| Some((p, Cache::inputs_of(h, p)?))).is_some_and(|inputs| reachable.remove(&inputs))
+                });
+                st.reflow_holds.push(held);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Smart Text Reflow for the primary story: add threaded pages while it oversets; remove
+    /// trailing pages whose only object is an empty frame of it. After a command removes a
+    /// primary frame or a page, do neither until one of the story's layout inputs changes.
+    fn smart_reflow(&mut self, before: Option<&Document>) {
+        if self.record_reflow_removal(before) {
             return;
         }
+        let Some(st) = self.active().filter(|st| st.interaction.is_none()) else { return };
+        let Some(sid) = st.doc.settings.primary_story else { return };
+        let Some(story) = st.doc.story(sid) else { return };
         // Use the renderer's existing dependency policy, including when its cache is cold.
         // No composition or independent document comparison is needed.
         if !st.reflow_holds.is_empty()
@@ -1492,6 +1499,14 @@ impl Session {
 
     /// Mutate the active document (copy-on-write) and bump the revision.
     pub fn edit<T>(&mut self, f: impl FnOnce(&mut Document, &mut Selection) -> Result<T>) -> Result<T> {
+        self.edit_with_endnote_copyback(true, f)
+    }
+
+    pub(crate) fn edit_with_endnote_copyback<T>(
+        &mut self,
+        copy_back: bool,
+        f: impl FnOnce(&mut Document, &mut Selection) -> Result<T>,
+    ) -> Result<T> {
         let defer_shrink = self.in_undo_step;
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
@@ -1512,7 +1527,9 @@ impl Session {
         crate::cmd::alpha_wrap::sync(&mut doc);
         // The generated endnote story first: it replaces its text, anchored frames pasted into it
         // included. Formatting applied to endnote text in the frame goes into the endnotes first.
-        doc.keep_endnote_frame_formatting(&st.doc);
+        if copy_back {
+            doc.keep_endnote_frame_formatting(&st.doc);
+        }
         doc.sync_endnote_story();
         // Text and frames copied or deleted: anchored items keep ids and stories of their own. The
         // repair copies and removes stories with their endnotes, so the endnotes follow it.
@@ -1569,3 +1586,4 @@ pub(crate) struct PushedUndo {
 
 #[cfg(test)]
 mod tests;
+}} // wingman:host

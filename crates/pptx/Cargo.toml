@@ -27,3 +27,6 @@ zip = { workspace = true }
 image = { workspace = true, features = ["png"] }
 designcraft-fonts = { workspace = true, features = ["testing"] }
 quick-xml = { workspace = true }
+
+[features]
+wingman = ["designcraft-compose/wingman", "designcraft-doc/wingman"]

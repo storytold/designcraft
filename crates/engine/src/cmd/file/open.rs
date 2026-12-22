@@ -16,6 +16,7 @@ pub struct RecentPreview {
 
 /// The most pixels a recent file's preview may have to be shown (its PNG is bounded by
 /// `designcraft_format::MAX_PREVIEW_BYTES`, but a small PNG can claim a huge picture).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_PREVIEW_PIXELS: u64 = 1 << 24;
 
 /// The picture a `.designcraft` file saved of its first page; None when the file is gone, isn't

@@ -47,9 +47,10 @@ invalidation. Font listing, replacement and preflight resolve component fonts.
   push-out-only leaves no compression at the line end, and adjustment-amount rates every
   candidate by its adjustment alone. Push-in-first is a preference within the composer's other
   costs, not a hard "always 追い込み before 追い出し" rule. Push-out-first is a rule in the total-fit
-  composer too: a line that would have to be closed up is taken only when the paragraph cannot
-  be set without one (InDesign, observed black-box: the line ends before the character, however
-  much of its punctuation could close up). Preflight reports only values it does not
+  composer too: a non-forced line that would have to be closed up is taken only when the non-emergency
+  passes cannot produce an acceptable layout. Forced breaks, including the paragraph end, remain
+  candidates in every pass (InDesign, observed black-box: the line ends before
+  the character, however much of its punctuation could close up). Preflight reports only values it does not
   know: the four JIS X 4051 modes are not reported as unapplied. Boundary prohibition, hanging
   punctuation and the named sets are unchanged.
 - Named kinsoku defaults are clean-room common punctuation rules, not verified

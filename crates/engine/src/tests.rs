@@ -11,6 +11,19 @@ mod params;
 mod roots;
 mod table;
 
+#[test]
+fn repeated_removal_of_the_same_primary_layout_holds_one_snapshot() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "primaryTextFrame": true})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    s.execute("layout.pages.delete", &json!({"pages": [1]})).unwrap();
+    assert_eq!(s.doc().unwrap().reflow_holds.len(), 1);
+    for _ in 0..4 {
+        assert!(s.record_reflow_removal(Some(&before)));
+        assert_eq!(s.doc().unwrap().reflow_holds.len(), 1);
+    }
+}
+
 fn session() -> Session {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 2})).unwrap();
