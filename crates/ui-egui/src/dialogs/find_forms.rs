@@ -1189,11 +1189,14 @@ mod tests {
     /// Find/Change keeps its count messages in English and shows them in the interface language.
     #[test]
     fn find_change_counts_are_shown_in_the_interface_language() {
-        for (lang, template) in
-            [("de", "{count} found"), ("cs", "{count} match(es)"), ("sv", "{count} replacement(s) made"), ("ru", "{count} changed")]
-        {
-            let shown = find_change_status(lang, &template.replace("{count}", "5"));
-            assert_eq!(shown, crate::i18n::tr(lang, template).replace("{count}", "5"), "{lang}: {template}");
+        for (lang, template, count) in [
+            ("de", "{count} found", "2"),
+            ("cs", "{count} match(es)", "3"),
+            ("sv", "{count} replacement(s) made", "4"),
+            ("ru", "{count} changed", "5"),
+        ] {
+            let shown = find_change_status(lang, &template.replace("{count}", count));
+            assert_eq!(shown, crate::i18n::tr(lang, template).replace("{count}", count), "{lang}: {template}");
         }
         assert_eq!(find_change_status("fr", "No matches"), crate::i18n::tr("fr", "No matches"));
         assert_eq!(find_change_status("", "2 found"), "2 found");
