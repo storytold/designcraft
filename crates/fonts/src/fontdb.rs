@@ -1946,19 +1946,30 @@ impl ScopedFonts<'_> {
         None
     }
 
-    /// The code points `family`'s Regular face (else its first) maps to a glyph, as sorted, merged
-    /// inclusive ranges, without loading the family: a loaded face is asked; an installed family
-    /// that isn't loaded is read from its file (of any size, as loading it would), which is then let
-    /// go (as [`ScopedFonts::family_kind`] does). `None` for an unknown family or a file that can't
-    /// be read (a later call may succeed); `Some` of an empty list for a face without a map.
+    /// The code points of the face [`ScopedFonts::face`] picks for `family` + `Regular` (the nearest
+    /// weight when no style is Regular) maps to a glyph, as sorted, merged inclusive ranges,
+    /// without loading the family: a loaded face is asked; an installed family that isn't loaded is
+    /// read from its file (of any size, as loading it would), which is then let go (as
+    /// [`ScopedFonts::family_kind`] does). `None` for an unknown family or a file that can't be
+    /// read (a later call may succeed); `Some` of an empty list for a face without a map.
     pub fn family_coverage(&self, family: &str) -> Option<Vec<(u32, u32)>> {
-        let styles = self.styles(family);
-        let style = styles.iter().find(|s| *s == "Regular").or(styles.first()).cloned()?;
         if self.own().iter().chain(self.db.read_faces().iter()).any(|f| f.family.eq_ignore_ascii_case(family)) {
-            return Some(self.find(family, &style).and_then(|f| f.skrifa().map(|s| coverage_of(&s))).unwrap_or_default());
+            return Some(self.find(family, "Regular").and_then(|f| f.skrifa().map(|s| coverage_of(&s))).unwrap_or_default());
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            // The style `find` would pick for Regular among the family's styles: its own Regular,
+            // else the nearest weight, upright first (the weights of styles not loaded come from
+            // their names).
+            let style = {
+                let traits = self.style_traits(family);
+                let distance = |t: &(bool, f32, String)| (t.1 - 400.0).abs() + if t.0 { 1000.0 } else { 0.0 };
+                traits
+                    .iter()
+                    .find(|t| norm(&t.2) == "regular")
+                    .or_else(|| traits.iter().min_by(|a, b| distance(a).total_cmp(&distance(b))))
+                    .map(|t| t.2.clone())?
+            };
             let path = {
                 let cat = self.db.read_catalog();
                 let of_family = |c: &&CatalogEntry| c.family.eq_ignore_ascii_case(family);
@@ -2320,5 +2331,32 @@ mod family_coverage_tests {
         assert!(ranges.windows(2).all(|w| w[0].1.saturating_add(1) < w[1].0), "sorted and merged: {ranges:?}");
         assert!(!db.read_faces().iter().any(|f| f.family == "DC Coverage Test"), "the family stays unloaded");
         assert!(db.scoped(0).family_coverage("DC No Such Family").is_none());
+    }
+
+    /// With no Regular style, the face asked is the one `face(family, "Regular")` picks (the
+    /// nearest weight), not the family's lightest.
+    #[test]
+    fn family_coverage_asks_the_face_regular_selects() {
+        let dir = std::env::temp_dir().join(format!("dc-family-coverage-weights-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let family = "DC Coverage Weights";
+        let weighted = |style: &str, weight: u16, chars: &[char]| {
+            let font = crate::testing::font_with_names(&[(1, family), (2, style)], chars).unwrap();
+            crate::testing::with_table_u16(font, b"OS/2", 4, weight).unwrap()
+        };
+        std::fs::write(dir.join("thin.ttf"), weighted("Thin", 100, &['a'])).unwrap();
+        std::fs::write(dir.join("medium.ttf"), weighted("Medium", 500, &['a', '⇢'])).unwrap();
+        let db = FontDb::with_font_dirs(vec![dir.clone()]);
+        db.load_system_fonts();
+        let ranges = db.scoped(0).family_coverage(family).unwrap();
+        let has = |c: char| ranges.iter().any(|&(a, b)| (a..=b).contains(&u32::from(c)));
+        let unloaded = !db.read_faces().iter().any(|f| f.family == family);
+        let selected = db.face(family, "Regular").style.clone();
+        let loaded_ranges = db.scoped(0).family_coverage(family).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(unloaded, "the family stays unloaded");
+        assert_eq!(selected, "Medium");
+        assert!(has('a') && has('⇢'), "the Medium face's map: {ranges:?}");
+        assert_eq!(ranges, loaded_ranges, "loaded or not, the same face is asked");
     }
 }

@@ -8,7 +8,9 @@
 //! pass painted: when a character is in the script of a face that hasn't been read, and the fonts
 //! installed so far can't draw it (or draw it only with a face that comes later in the fallback
 //! order), the face is read, the fonts are installed again and egui redoes the pass before
-//! anything is shown. The first frame that shows the text already has its glyphs.
+//! anything is shown. The first frame that shows the text already has its glyphs, unless egui has
+//! no pass left to redo in that frame (a frame that already used the passes it allows): then the
+//! next frame, which is requested, shows them.
 //!
 //! A character in no fallback's script that nothing can draw (an arrow or a math sign only an
 //! installed face has) is looked up in the faces not read yet, whose character maps are read once
@@ -60,33 +62,27 @@ struct Drawn {
 /// - Nothing is read when a face ahead of the fallbacks draws `c`.
 /// - Otherwise the first fallback that has `c` draws it: one already read, or one whose script has
 ///   `c`, which is read (in order, until one has `c`).
-/// - A character no face draws reads the fallbacks not read yet whose character map has it (a
-///   symbol only an installed face has), in order, until one that is read draws it, and nothing
-///   when none has (a newer emoji).
+/// - A character in no fallback's script (a symbol only an installed face has) is drawn by the
+///   first fallback whose character map has it, so the fallbacks not read yet that come before the
+///   one already read are looked up in their character maps: the one that has it is read (in
+///   order, until one that is read draws it). Nothing is read when none has it (a newer emoji).
 fn plan(c: char, drawn: Drawn, fallbacks: &[&dyn Candidate]) -> bool {
     if drawn.early {
         return false;
     }
+    let scripted = fallbacks.iter().any(|f| f.in_script(c));
     let mut read_any = false;
+    // (a character map looked at may not be that of the face that is read: go on to the next face
+    // when the one read doesn't draw `c`)
     for f in fallbacks {
         if f.is_read() {
             if f.covers(c) {
                 return read_any;
             }
-        } else if f.in_script(c) {
+        } else if f.in_script(c) || (!scripted && f.might_cover(c)) {
             read_any |= f.read();
             if f.covers(c) {
                 return read_any;
-            }
-        }
-    }
-    if !drawn.any {
-        // The character map looked at may not be the face's that is read: go on to the next face
-        // when the one read doesn't draw `c`.
-        for f in fallbacks.iter().filter(|f| !f.is_read() && !f.in_script(c) && f.might_cover(c)) {
-            read_any |= f.read();
-            if f.covers(c) {
-                break;
             }
         }
     }
@@ -267,7 +263,9 @@ impl egui::Plugin for Watch {
             return;
         }
         let (chars, more) = new_characters(&output.shapes, &self.settled);
-        if chars.is_empty() {
+        // A face another egui context read still needs installing here, for text this context
+        // already looked at (its characters are settled, so none are new).
+        if chars.is_empty() && !not_installed(ctx, fallbacks) {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -449,6 +447,25 @@ mod tests {
             assert!(!plan(c, NONE, &[&hant, &korean, &tamil]), "{c:?}: no face has it");
         }
         assert_eq!((hant.reads.get(), korean.reads.get(), tamil.reads.get()), (0, 1, 0));
+    }
+
+    /// A symbol in no script that a face read for another script draws is still drawn by the
+    /// earlier fallback that has it, as when every face was read at start-up (the Korean face comes
+    /// before the Tamil one, however the scripts appeared).
+    #[test]
+    fn an_earlier_unread_face_with_the_symbol_draws_it_before_a_face_read() {
+        let korean = Fake::new(HANGUL, "한⇢");
+        let tamil = Fake::new(TAMIL, "த⇢").read_already();
+        assert!(plan('⇢', LATE, &[&korean, &tamil]));
+        assert_eq!(korean.reads.get(), 1);
+        // no earlier face has it: the face read draws it, nothing is read
+        let korean = Fake::new(HANGUL, "한");
+        assert!(!plan('⇢', LATE, &[&korean, &tamil]));
+        assert_eq!(korean.reads.get(), 0);
+        // an earlier face that isn't installed doesn't keep the face read from drawing it
+        let mut missing = Fake::new(HANGUL, "한⇢");
+        missing.installed = false;
+        assert!(!plan('⇢', LATE, &[&missing, &tamil]));
     }
 
     #[test]
