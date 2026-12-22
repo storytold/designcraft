@@ -168,6 +168,67 @@ fn a_stored_destination_on_a_network_share_is_broken_and_never_read() {
     assert!(s.execute("anchor.list", &json!({"path": share})).is_err(), "the share's anchors are not read");
 }
 
+/// An address a file holds, in the event lists or in the single-action field older files have, is opened and
+/// exported only when a command would take it; the rest are named as actions the output leaves out, and saving keeps
+/// them as they were.
+#[test]
+fn a_stored_unsafe_address_is_never_opened_and_is_reported() {
+    let stored: [(&str, Option<&str>); 9] = [
+        ("https://example.com/a", None),
+        ("MAILTO:a@example.com", None),
+        ("javascript:alert(1)", Some("unsupported")),
+        ("JavaScript:alert(1)", Some("unsupported")),
+        ("file:///etc/passwd", Some("unsupported")),
+        ("//host/share", Some("unsupported")),
+        (" https://example.com/b", Some("unsupported")),
+        ("https:", Some("unsupported")),
+        ("", Some("broken")),
+    ];
+    for legacy in [false, true] {
+        for (url, reason) in stored {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1})).unwrap();
+            let b = frame(&mut s, 72.0);
+            s.execute("button.set", &json!({"ids": [b], "action": "url", "url": "https://placeholder.example/"})).unwrap();
+            // The document as a file that holds `url` gives it, read back through the format.
+            let mut file = serde_json::to_value(&*s.doc().unwrap().doc).unwrap();
+            let item = file.pointer_mut("/spreads/0/items/0").unwrap().as_object_mut().unwrap();
+            assert_eq!(item["id"], b);
+            if legacy {
+                item.remove("buttonEvents").unwrap();
+                item.insert("button".into(), json!({"kind": "goToUrl", "url": url}));
+            } else {
+                *item["buttonEvents"].pointer_mut("/events/0/actions/0/action/url").unwrap() = json!(url);
+            }
+            let mut read: designcraft_doc::Document = serde_json::from_value(file).unwrap();
+            read.migrate_legacy_buttons();
+            s.doc_mut().unwrap().doc = std::sync::Arc::new(read);
+
+            let press = s.execute("button.press", &json!({"id": b})).unwrap();
+            let effect = &press["effects"][0];
+            let context = format!("{url:?}, legacy {legacy}: {press}");
+            for target in ["pdf", "preview"] {
+                let issues = s.execute("button.issues", &json!({"target": target})).unwrap();
+                let reasons: Vec<&str> = issues.as_array().unwrap().iter().map(|i| i["reason"].as_str().unwrap()).collect();
+                assert_eq!(reasons, reason.into_iter().collect::<Vec<_>>(), "{target}, {context}");
+            }
+            for standard in ["none", "x4"] {
+                let export = s.execute("file.exportPdf", &json!({"standard": standard})).unwrap();
+                let named = export["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains("\"Button 1\"")));
+                assert_eq!(named, reason.is_some(), "{standard}, {context}, {}", export["warnings"]);
+            }
+            match reason {
+                None => assert_eq!(effect["openUrl"]["url"], url, "{context}"),
+                Some(reason) => {
+                    assert_eq!(effect["skipped"]["reason"], reason, "{context}");
+                    assert!(!press.to_string().contains("openUrl"), "{context}");
+                }
+            }
+            assert_eq!(button(&mut s, b)["action"]["url"], url, "the stored value stays: {context}");
+        }
+    }
+}
+
 /// A deleted anchor's id can go to the next anchor made in its story; the destination named the
 /// deleted one, so it stays broken instead of jumping to the newcomer.
 #[test]
