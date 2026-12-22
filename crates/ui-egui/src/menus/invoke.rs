@@ -181,7 +181,7 @@ pub(super) fn guide_spread(app: &DesignApp) -> Option<Value> {
     let st = app.session.active()?;
     let page = crate::canvas::current_page(app).unwrap_or(0);
     Some(if st.editing_parents {
-        let layout = designcraft_tools::CanvasLayout::new(&st.doc, true);
+        let layout = st.canvas_layout_for(true);
         let shown = crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i)).map(|s| s.spread);
         json!(shown.unwrap_or(designcraft_doc::SpreadRef::Parent(0)))
     } else {
@@ -202,6 +202,10 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
         return;
     }
     if params.is_null() && ctx.text_edit_focused() && forward_to_text_edit(app, ctx, id) {
+        return;
+    }
+    // A key equivalent of an item greyed for Presentation, or a pick that raced the greying.
+    if !super::state::presentation_allows(app, id) {
         return;
     }
     // The menu bar takes ⇧⌘M before the window: with a field focused (Story Editor, Find/Change,

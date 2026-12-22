@@ -827,6 +827,15 @@ pub(crate) fn object_edit_target(app: &DesignApp) -> Option<egui::Id> {
     })
 }
 
+/// Text fields keep a draft only while the same text stays selected: a new selection, caret, story, frame or table
+/// cell drops an unfinished edit instead of committing it to the new target.
+pub(crate) fn text_edit_target(app: &DesignApp) -> Option<egui::Id> {
+    app.session.active().map(|st| {
+        let sel = &st.selection;
+        egui::Id::unique(("text-edit", st.uid, st.identity_epoch, &sel.items, format!("{:?}{:?}", sel.text, sel.cells)))
+    })
+}
+
 /// Guide fields are tied to the guide's document incarnation and the locator used by `guide.move`, not its position.
 pub(crate) fn guide_edit_target(app: &DesignApp, guide: crate::panels::GuideField) -> Option<egui::Id> {
     app.session.active().map(|st| egui::Id::unique(("guide-edit", st.uid, st.identity_epoch, guide.guide, guide.row())))

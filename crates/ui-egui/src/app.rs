@@ -10,9 +10,10 @@ use super::{
     updates_ui,
 };
 
-mod clipboard;
+pub(crate) mod clipboard;
 mod commands;
 mod control;
+pub(crate) mod control_clipboard;
 pub(crate) mod file_dialogs;
 mod files;
 mod frame;
@@ -90,11 +91,24 @@ impl DesignApp {
         let now = now_ms() / 1000.0;
         #[cfg(not(target_arch = "wasm32"))]
         let dialog_wake = std::sync::Arc::new(std::sync::OnceLock::new());
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_panels = {
+            let wake = dialog_wake.clone();
+            let (service, panels) = craft_dialogs::service::FileService::new(craft_dialogs::Wake::new(move || {
+                if let Some(ctx) = wake.get() {
+                    egui::Context::request_repaint(ctx);
+                }
+            }));
+            crate::framework_host::set_files(std::sync::Arc::new(service));
+            panels
+        };
         DesignApp {
             pending_pdf: None,
             pending_pdf_rest: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             file_dialogs: file_dialogs::new_dialogs(dialog_wake.clone()),
+            #[cfg(not(target_arch = "wasm32"))]
+            file_panels,
             #[cfg(not(target_arch = "wasm32"))]
             asked: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -131,6 +145,7 @@ impl DesignApp {
             host_order_frame: None,
             control_input_frame: Default::default(),
             clipboard_guard_installed: false,
+            control_clipboard: Default::default(),
             story_editor: None,
             spelling_context: None,
             control_rx: None,
@@ -184,8 +199,10 @@ impl DesignApp {
             recovery_writing: false,
             egui_ctx: None,
             in_control: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            copying: None,
+            #[cfg(target_arch = "wasm32")]
             object_clip_text: None,
-            object_clip_change: None,
             ime_marked: None,
             input_source: None,
             ime_discard: false,
@@ -208,17 +225,19 @@ impl DesignApp {
             live_preview: LivePreview::default(),
             updates_rt: updates_ui::Runtime::default(),
             data_merge_notice: None,
+            clipboard_size_status: None,
         }
     }
 
     pub fn status(&mut self, s: impl Into<String>) {
         self.ui.status = s.into();
+        self.clipboard_size_status = None;
     }
 
     /// "<feature>: <error>" in the status bar: the feature name is translated, the engine's own
     /// error text stays as the engine wrote it.
     pub fn status_error(&mut self, feature: &str, error: impl std::fmt::Display) {
-        self.ui.status = format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature));
+        self.status(format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature)));
     }
 
     /// First frame only: load the saved colour profiles and make the saved Color Settings active.
@@ -281,6 +300,11 @@ impl DesignApp {
             self.input_ticks += 1;
         }
         let ctx = ui.ctx().clone();
+        // The dock asks for the Paragraph panel menu's rows again in this window's passes; a frame with no pass (a
+        // minimized window) keeps what the last one asked.
+        if ctx.current_pass_index() == 0 {
+            self.ui.paragraph_menu_asked = false;
+        }
         // The Transform pilot's field rects are this frame's only: a frame that draws no pilot field
         // (bespoke units, no selection, Properties hidden) reports none rather than the last ones.
         self.framework_fields.clear();

@@ -1899,6 +1899,117 @@ fn special_characters_panel_menu_has_list_and_grid() {
     crate::menus::run_ui(&mut h.state_mut().app, "window.specialCharactersView", &json!({"view": "grid"})).unwrap().unwrap();
     assert!(h.state().app.ui.special_characters_grid);
 }
+/// A window driven as the shipping one is: the app's input hook runs before each pass (it runs what the framework
+/// fired and sets the framework's frame input from the app), and nothing runs after the pass.
+struct Shipping {
+    app: DesignApp,
+    ready: bool,
+}
+
+fn shipping_window(mut app: DesignApp) -> Harness<'static, Shipping> {
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(true);
+    app.install_framework(&ctx);
+    let mut h = Harness::builder().with_context(ctx).with_size(vec2(1280.0, 800.0)).build_ui_state(
+        |ui, w: &mut Shipping| {
+            // The builder runs a frame before the texture size can be raised: skip it.
+            if w.ready {
+                let ctx = ui.ctx().clone();
+                w.app.logic(&ctx);
+                w.app.ui(ui);
+            }
+        },
+        Shipping { app, ready: false },
+    );
+    h.input_mut().max_texture_side = Some(8192);
+    h.state_mut().ready = true;
+    shipping_steps(&mut h, 6);
+    h
+}
+
+fn shipping_steps(h: &mut Harness<'static, Shipping>, count: usize) {
+    for _ in 0..count {
+        let mut raw = std::mem::take(h.input_mut());
+        let ctx = h.ctx.clone();
+        h.state_mut().app.raw_input_hook(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+    }
+}
+
+/// The node named `name` that is shown (see [`shown`]).
+fn shown_node<'a, S>(h: &'a Harness<'static, S>, name: &'a str) -> Option<egui_kittest::Node<'a>> {
+    h.query_all_by_label(name).find(|node| {
+        if node.accesskit_node().is_hidden() {
+            return false;
+        }
+        let mut at = node.parent();
+        while let Some(node) = at {
+            if node.accesskit_node().is_hidden() {
+                return false;
+            }
+            at = node.parent();
+        }
+        true
+    })
+}
+
+/// The Paragraph panel's menu is the one on its group's tab strip, open or minimized: it lists the panel menu's rows
+/// under their own names with their checks, a row picked there sets the paragraph, and the panel's content has no menu
+/// button of its own.
+#[test]
+fn paragraph_panel_menu_is_on_its_tab_strip() {
+    use egui::accesskit::Toggled;
+    let mut app = app();
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
+    app.run("window.panel.float", json!({"panel": "paragraph", "x": 150, "y": 170, "width": 300, "height": 380})).unwrap();
+    let mut h = shipping_window(app);
+    let window = floating_windows(&h.state().app)
+        .into_iter()
+        .find(|(groups, _)| groups.iter().any(|(panels, _)| panels.iter().any(|p| p == "paragraph")))
+        .expect("the Paragraph window")
+        .1;
+    let composer =
+        |h: &mut Harness<'static, Shipping>| crate::panels::text_attrs(&mut h.state_mut().app).expect("text is selected")["para"]["composer"].clone();
+    assert_ne!(composer(&mut h), json!("singleLine"));
+    let in_window = |h: &Harness<'static, Shipping>, role: Role, name: &str| {
+        h.query_all_by_role_and_label(role, name).map(|node| node.rect()).find(|r| window.contains(r.center()))
+    };
+    assert!(in_window(&h, Role::Button, "Align left").is_some(), "the panel's content is drawn: {:?}", named_nodes(&h, "Align left"));
+    assert!(in_window(&h, Role::Button, "Paragraph").is_none(), "no menu button in the panel: {:?}", named_nodes(&h, "Paragraph"));
+    let click = |h: &mut Harness<'static, Shipping>, at: Pos2| {
+        h.event(Event::PointerMoved(at));
+        shipping_steps(h, 1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            shipping_steps(h, 1);
+        }
+        shipping_steps(h, 2);
+    };
+    let open_menu = |h: &mut Harness<'static, Shipping>| {
+        let opener = in_window(h, Role::Button, "Panel Menu").unwrap_or_else(|| panic!("a Panel Menu button: {:?}", named_nodes(h, "Panel Menu")));
+        click(h, opener.center());
+    };
+    open_menu(&mut h);
+    let row = shown_node(&h, "Single-line Composer")
+        .unwrap_or_else(|| panic!("the menu lists the composers: {:?}", named_nodes(&h, "Single-line Composer")));
+    assert_eq!(row.accesskit_node().toggled(), Some(Toggled::False));
+    let at = row.rect().center();
+    click(&mut h, at);
+    assert_eq!(composer(&mut h), json!("singleLine"), "the row set the paragraph's composer");
+    // A minimized group keeps its menu: the rows keep their names and the composer picked is checked.
+    h.state_mut().app.run("window.panel.layout", json!({"action": Action::set_minimized("paragraph".to_string(), true)})).unwrap();
+    shipping_steps(&mut h, 4);
+    open_menu(&mut h);
+    let row = shown_node(&h, "Single-line Composer")
+        .unwrap_or_else(|| panic!("the minimized group's menu lists the composers: {:?}", named_nodes(&h, "Single-line Composer")));
+    assert_eq!(row.accesskit_node().toggled(), Some(Toggled::True), "the composer in use is checked");
+    let convert = shown_node(&h, "Convert Bullets and Numbering to Text").expect("the menu lists Convert Bullets and Numbering to Text");
+    assert!(convert.accesskit_node().is_disabled(), "a row the app does not do yet is disabled");
+}
+
 /// A column of named icon groups is wide enough to show its longest panel name in full, in a language whose names are
 /// longer than English's.
 #[test]

@@ -495,11 +495,18 @@ pub(crate) fn place_table(
         Some(b) => b + if cur.after_table { 0.0 } else { cur.pending } + o.space_before,
         None => col.y0,
     };
+    // Table rows do not add story footnotes; cell-local notes are composed separately.
+    let column_reserve = |notes: &mut crate::notes::Notes, cur: &Cursor, col: Rect| {
+        let note_w = notes.area(&cols[cur.fi], cur.col).map_or(col.width(), |a| a.width());
+        let column = crate::notes::NoteColumn { frame_index: cur.fi, column_index: cur.col, width: note_w, frame: &frames[cur.fi] };
+        notes.reserve(doc, column, &[], opts)
+    };
+    let mut reserve = column_reserve(notes, cur, col);
     // A keep-all anchor makes a table atomic: it moves to the first following column (in any
     // frame) that holds it whole, at the widths composed for this column (a narrower column
     // would need the table recomposed). When none does, it splits from here, as other tables do.
     let whole_height: f64 = heights.iter().sum();
-    if pp.keep_all_lines && y + whole_height > col.y1 + 0.01 {
+    if pp.keep_all_lines && y + whole_height > col.y1 - reserve + 0.01 {
         let here = cur.clone();
         let mut found = None;
         while found.is_none() {
@@ -508,13 +515,15 @@ pub(crate) fn place_table(
                 break;
             }
             let c = col_rect(cur);
-            if c.y0 + whole_height <= c.y1 + 0.01 && pp.left_indent + total_w + pp.right_indent <= c.width() + 0.01 {
-                found = Some(c);
+            let c_reserve = column_reserve(notes, cur, c);
+            if c.y0 + whole_height <= c.y1 - c_reserve + 0.01 && pp.left_indent + total_w + pp.right_indent <= c.width() + 0.01 {
+                found = Some((c, c_reserve));
             }
         }
         match found {
-            Some(c) => {
+            Some((c, c_reserve)) => {
                 col = c;
+                reserve = c_reserve;
                 y = c.y0;
                 // The table sits in this column: its offset is this column's, and its cells are
                 // set for the page (and side of the spine) of the frame it landed in.
@@ -551,13 +560,6 @@ pub(crate) fn place_table(
         }
     };
     place_rows(0..header, &mut y, false, &mut frag_rows);
-    // Table rows do not add story footnotes; cell-local notes are composed separately.
-    let column_reserve = |notes: &mut crate::notes::Notes, cur: &Cursor, col: Rect| {
-        let note_w = notes.area(&cols[cur.fi], cur.col).map_or(col.width(), |a| a.width());
-        let column = crate::notes::NoteColumn { frame_index: cur.fi, column_index: cur.col, width: note_w, frame: &frames[cur.fi] };
-        notes.reserve(doc, column, &[], opts)
-    };
-    let mut reserve = column_reserve(notes, cur, col);
     let mut r = header;
     loop {
         let bottom = col.y1 - reserve;
@@ -704,11 +706,7 @@ fn emit(
         row_top.entry(r).or_insert(y);
     }
     let ry = |r: usize| row_top.get(&r).copied();
-    let header = table.header_rows();
-    let body = table.body_rows();
-    let nbody = body.len();
     let mut cells = Vec::new();
-    let o = &table.options;
     let right = x0 + colx[nc];
     for &(r, y, repeated) in rows {
         for c in 0..nc {
@@ -725,18 +723,7 @@ fn emit(
             } else {
                 Rect::new(x0 + colx[c], y, x0 + colx[c + cs], y1)
             };
-            let fill = if cell.has_fill() {
-                Some((cell.fill.clone(), cell.fill_tint))
-            } else if body.contains(&r) {
-                let i = r - header;
-                o.alt_rows
-                    .as_ref()
-                    .and_then(|a| a.fill_for(i, nbody))
-                    .or_else(|| o.alt_cols.as_ref().and_then(|a| a.fill_for(c, nc)))
-                    .map(|(s, t)| (s.to_string(), t))
-            } else {
-                None
-            };
+            let fill = table.drawn_fill(r, c).map(|(s, t)| (s.to_string(), t));
             let Some(lay) = relaid.get(&(r * nc + c)).or_else(|| layouts.get(r * nc + c).and_then(Option::as_ref)) else { continue };
             let clip = Rect::new(rect.x0 + cell.insets[1], rect.y0 + cell.insets[0], rect.x1 - cell.insets[3], rect.y1 - cell.insets[2]);
             let space = clip.height() - lay.content_h;

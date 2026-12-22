@@ -127,7 +127,7 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
     let mut count = 0;
     Stack::new().id_salt("glyphs").fill_width().show(ui, |ui, _| {
         Row::new().id_salt("glyph_font").show(ui, |ui, _| {
-            if let Some(f) = super::font_combo(app, ui, "glyph_family", &st.family, 140.0) {
+            if let Some(f) = super::font_combo(app, ui, "glyph_family", &st.family, egui::vec2(140.0, 24.0)) {
                 st.style = f.style.clone().or_else(|| db.styles(&f.family).into_iter().next()).unwrap_or_else(|| "Regular".into());
                 st.family = f.family;
             }

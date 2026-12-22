@@ -424,7 +424,7 @@ pub(crate) mod framework {
                 paper: Stateful::new(StyleColor(paper.fill)),
                 // A chosen line is the saturated accent of a check mark; a line not chosen is faint ink, so the two tell
                 // apart at a glance on the dark cells as on light ones.
-                on: look(cx.color(colors.accent.solid)),
+                on: look(cx.color(colors.accent.indicator)),
                 off: look(cx.color(colors.text.faint)),
             }
         }
@@ -1129,8 +1129,12 @@ mod type_style_sdk_tests {
         assert!(Arc::ptr_eq(&now.saved_doc, &before.docs[active].saved_doc));
         let mut expected_undo = before.docs[active].clone();
         expected_undo.revision = now.revision;
-        expected_undo.history.redo =
-            vec![HistoryEntry { label: "Cell Options".into(), doc: after.docs[active].doc.clone(), selection: after.docs[active].selection.clone() }];
+        expected_undo.history.redo = vec![HistoryEntry {
+            label: "Cell Options".into(),
+            doc: after.docs[active].doc.clone(),
+            selection: after.docs[active].selection.clone(),
+            pasteboard_bounds: after.docs[active].pasteboard_bounds.clone(),
+        }];
         assert_eq!(format!("{now:?}"), format!("{expected_undo:?}"), "complete Undo state, including unrelated metadata and exact redo contents");
         h.state_mut().app.run("edit.redo", json!({})).unwrap();
         idle(h, 2);

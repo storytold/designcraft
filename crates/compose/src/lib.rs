@@ -3015,21 +3015,23 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
     let note_column = NoteColumn { frame_index: cur.fi, column_index: cur.col, width: col_w, frame: f };
     let reserve = notes.reserve(doc, note_column, &line_notes, opts);
     let reserve = if cur.last_baseline.is_none() { notes.reserve(doc, note_column, &[], opts) } else { reserve };
+    // A line's text descenders may hang below the frame; an inline object on it may not. Only the
+    // part of an inline object below the baseline counts, so an inline graphic as tall as its
+    // frame sits on the bottom edge instead of oversetting the whole story (#2369). An above-line
+    // object lies wholly above the text, so it adds nothing below the baseline.
+    // Generated list-label glyphs share the object's byte offset but have `len == 0`; skip them.
+    let objects = line_glyphs.iter().filter(|g| g.len > 0).filter_map(|g| sub_objects.get(&g.byte).filter(|o| !o.custom).map(|o| (g, o)));
+    let object_descent = objects.fold(None, |d: Option<f64>, (g, o)| {
+        let below = if o.y_offset.is_some() { g.descent - g.shift.min(0.0) } else { 0.0 };
+        Some(d.map_or(below, |d| d.max(below)))
+    });
     // A line on a vertical frame grid's row fits when its em box does, so a frame as wide as its
     // rows holds a line on every one: the face's descender may pass the last row's edge.
-    let row_fit = row_bottom.filter(|_| {
-        f.vertical && f.opts.path.is_none() && reserve <= 0.0 && !line_glyphs.iter().any(|g| sub_objects.get(&g.byte).is_some_and(|o| !o.custom))
-    });
+    let row_fit = row_bottom.filter(|_| f.vertical && f.opts.path.is_none() && reserve <= 0.0 && object_descent.is_none());
     let fit_descent = match row_fit {
         Some(bottom) => bottom,
-        None if f.opts.path.is_some()
-            || f.vertical
-            || reserve > 0.0
-            || line_glyphs.iter().any(|g| sub_objects.get(&g.byte).is_some_and(|o| !o.custom)) =>
-        {
-            desc
-        }
-        None => 0.0,
+        None if f.opts.path.is_some() || f.vertical || reserve > 0.0 => desc,
+        None => object_descent.unwrap_or(0.0),
     };
     // A text area with no height (insets that fill the frame) holds no line, even one whose first
     // baseline is on its top.
@@ -8078,8 +8080,9 @@ fn vertical_justify(
         let inside = f.vertical || note_top <= f.area.y1;
         let space = if inside { limit - ink_bottom } else { limit - last_baseline };
         // Lines that move by a frame grid's rows end on the last row that holds their em box, as
-        // InDesign's do (observed): the descenders of that row may hang below the frame.
-        let on_rows = rows_step.is_some() && step.is_some();
+        // InDesign's do (observed): the descenders of that row may hang below the frame. A last
+        // line that is off the rows keeps its descenders inside, whatever the lines above it.
+        let on_rows = rows_step.is_some() && step.is_some() && idx.iter().zip(&rows).any(|(&i, &k)| k == n && on_grid(i));
         let last_inside = !inside && !on_rows && f.opts.vertical_justification != VerticalJustification::Center;
         let bare = f.outline.as_ref().filter(|_| last_inside).map(|o| o.without_inset());
         // Center and Bottom move the lines together: the nearest text wrap under them is the

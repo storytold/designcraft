@@ -15,7 +15,7 @@ use craft_theme::variant::Tone;
 use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui_widgets::contract::{Bind, Politeness, Props as _, Show as _, ShowContainer as _, Sizing, announce};
+use craft_ui_widgets::contract::{Bind, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, announce};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::FieldGroup;
 use craft_ui_widgets::layout_components::{Row, Stack};
@@ -100,7 +100,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     // The fields as they were, to see a manual edit after the controls ran.
     let before = d.fields.clone();
     let mut preset_clicked = false;
-    Stack::new().id_salt("pdf_export").fill_width().show(ui, |ui, _| {
+    Stack::new().id_salt("pdf_export").fill_width().scroll(Scroll::vertical()).room_height(super::framework::body_room(ui)).show(ui, |ui, _| {
         GroupBox::new(tr("General"), None).id_salt("pdf_export_general").show(ui, |ui, _| {
             if merges {
                 note(ui, &tr(MERGE_NOTE));
@@ -399,7 +399,7 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     // Alternate layouts: the ones to print, all unless chosen.
     let chosen: Vec<String> = d.fields.get("layouts").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_else(|| layouts.clone());
     let mut next_chosen = chosen.clone();
-    Stack::new().id_salt("print").fill_width().show(ui, |ui, _| {
+    Stack::new().id_salt("print").fill_width().scroll(Scroll::vertical()).room_height(super::framework::body_room(ui)).show(ui, |ui, _| {
         // The shared print panel: destination, copies, collation, two-sided, grayscale and paper.
         #[cfg(not(target_arch = "wasm32"))]
         super::print_controls::show(app, ui, d);

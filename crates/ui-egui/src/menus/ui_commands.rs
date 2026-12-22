@@ -260,6 +260,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.characterPanel", "Character", Some("Cmd+T"), "{} — the Character panel"),
     ("app.paragraphPanel", "Paragraph", Some("Cmd+Alt+T"), "{} — the Paragraph panel"),
     (
+        "window.paragraphMenu",
+        "Paragraph Panel Menu",
+        None,
+        "{row: \"<row>\"} — the row of the Paragraph panel menu with this English label, for the selected text (\"Balance Ragged Lines\", \"Hyphenation…\")",
+    ),
+    (
         "window.specialCharactersView",
         "Special Characters View",
         None,
@@ -285,10 +291,16 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("view.screenMode", "Screen Mode", None, "{mode: normal|preview|bleed|slug|presentation}"),
     ("view.togglePreview", "Toggle Normal/Preview", Some("W"), "{}"),
     (
+        "view.presentationBackground",
+        "Presentation Background",
+        None,
+        "{color?: black|white|gray} — the colour around the spread in Presentation, for this session (B, W and G set it while presenting); returns the colour in effect",
+    ),
+    (
         "view.togglePresentation",
         "Toggle Presentation",
         Some("Shift+W"),
-        "{} — enters Presentation, or returns to the mode it was entered from; Esc also leaves it",
+        "{} — enters Presentation, or returns to the mode it was entered from; Esc also leaves it. While presenting, a click, Right Arrow, Down Arrow or Page Down shows the next spread; Shift-click, right-click, Left Arrow, Up Arrow or Page Up the previous one; Home and End the first and last",
     ),
     (
         "app.formattingAffectsText",
@@ -548,13 +560,13 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "window.brightness",
         "Interface Brightness Level",
         None,
-        "{brightness: dark|mediumDark|mediumLight|light|highContrast, scope?: suite|app (default as window.theme)} — the earlier interface levels: each picks its theme and mode, and the suite's contrast",
+        "{brightness: dark|mediumDark|mediumLight|light|highContrast, scope?: suite|app (default as window.theme)} — the earlier interface levels: each picks its theme, mode and contrast",
     ),
     (
         "window.theme",
         "Interface Color Theme",
         None,
-        "{theme: id|null, slot?: light|dark|both (default: both for a theme with both variants, else its own, and the mode switches to that variant when the other one shows), mode?: light|dark|system (set in the same pick, as an Appearance menu row does), scope?: suite|app (default: app while DesignCraft has its own choice, else suite)} — picks a theme from window.appearance's themes, for every Craft app or for DesignCraft alone; {theme: null, scope: \"app\"} turns DesignCraft's own choice off",
+        "{theme: id|null, slot?: light|dark|both (default: both for a theme with both variants, else its own, and the mode switches to that variant when the other one shows), mode?: light|dark|system (set in the same pick, as an Appearance menu row does), scope?: suite|app (default: app while DesignCraft has its own choice, else suite)} — picks a theme from window.appearance's themes, for every Craft app or for DesignCraft alone; {theme: null, scope: \"app\"} clears DesignCraft's own choice",
     ),
     (
         "window.appearanceMode",
@@ -566,9 +578,14 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "window.contrast",
         "Interface Contrast",
         None,
-        "{contrast: standard|high|system|toggle} — for every Craft app (no app scope); toggle: high, or standard while high is chosen",
+        "{contrast: standard|high|system|toggle, scope?: suite|app (default: app while DesignCraft sets its own contrast, else suite)} — for every Craft app or DesignCraft alone; toggle: high, or standard while high is chosen",
     ),
-    ("window.motion", "Interface Motion", None, "{motion: full|reduced|system} — for every Craft app"),
+    (
+        "window.motion",
+        "Interface Motion",
+        None,
+        "{motion: full|reduced|system, scope?: suite|app (default: app while DesignCraft sets its own motion, else suite)} — for every Craft app or DesignCraft alone",
+    ),
     (
         "window.appearance",
         "Interface Appearance",

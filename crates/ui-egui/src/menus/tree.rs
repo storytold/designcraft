@@ -72,40 +72,49 @@ pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
 /// The Appearance submenu's title: in Window on Windows and Linux, in the app menu on macOS.
 pub const APPEARANCE: &str = "Appearance";
 
-/// The Appearance submenu's rows, the suite's shared ones (`craft_menu::ThemeMenu`): Sync with System, the built-in
-/// themes that have a light variant, those that have a dark variant, and the mode toggle. A theme row sets its slot
-/// and the mode in one pick (`window.theme {theme, slot, mode}`); the toggle is `window.appearanceMode {mode: next}`.
-/// The check marks come from `checked`, so the rows don't depend on the current choice.
+/// The Appearance submenu's rows, the suite's shared ones (`craft_menu::ThemeMenu`): the mode radios (Sync with
+/// System, Light, Dark), a Light Theme and a Dark Theme submenu with the built-in themes that have that variant, and
+/// the mode toggle. Every row writes DesignCraft's own choice (`scope: app`); All Apps is Preferences' to choose. A
+/// theme row sets its slot and the mode in one pick (`window.theme {theme, slot, mode}`); a mode row and the toggle are
+/// `window.appearanceMode {mode}`. The check marks come from `checked`, so the rows don't depend on the current choice. The shared menu's Import Theme… and Appearance Settings… rows are left out: Preferences ›
+/// Interface has both.
 pub fn appearance_items() -> Vec<Item> {
-    use craft_menu::{Node, ThemeChoice, ThemeLabels, ThemeMenu, ThemeRow};
-    use craft_theme::Mode;
-    let mut rows = Vec::new();
-    for (mode, dark) in [(Mode::Light, false), (Mode::Dark, true)] {
-        for t in craft_theme::builtins().iter().filter(|t| t.variants.mode_for(mode) == mode) {
-            rows.push(ThemeRow::new(t.id.clone(), dark, t.name.as_str()));
+    use craft_menu::{Node, ThemeChoice, ThemeLabels, ThemeMenu};
+    fn item(node: Node) -> Option<Item> {
+        match node {
+            Node::Separator => Some(Item::Sep),
+            Node::Item(it) => {
+                let (id, params) = match ThemeChoice::from_command(&it.command)? {
+                    ThemeChoice::Mode(mode) => ("window.appearanceMode", json!({ "mode": mode, "scope": "app" })),
+                    ThemeChoice::NextMode => ("window.appearanceMode", json!({"mode": "next", "scope": "app"})),
+                    ThemeChoice::Theme { id, dark, .. } => {
+                        let mode = if dark { "dark" } else { "light" };
+                        ("window.theme", json!({"theme": id.as_str(), "slot": mode, "mode": mode, "scope": "app"}))
+                    }
+                    _ => return None,
+                };
+                Some(Item::Cmd { label: it.label, id: id.into(), params, shortcut: None })
+            }
+            Node::Submenu { label, children, .. } => Some(Item::Sub(label, tidy(children.into_iter().filter_map(item).collect()))),
+            _ => None,
         }
     }
-    let row = |label: String, choice: Option<ThemeChoice>| {
-        let (id, params) = match choice? {
-            ThemeChoice::System => ("window.appearanceMode", json!({"mode": "system"})),
-            ThemeChoice::NextMode => ("window.appearanceMode", json!({"mode": "next"})),
-            ThemeChoice::Theme { id, dark, .. } => {
-                let mode = if dark { "dark" } else { "light" };
-                ("window.theme", json!({"theme": id.as_str(), "slot": mode, "mode": mode}))
+    /// No separator first, last or next to another.
+    fn tidy(items: Vec<Item>) -> Vec<Item> {
+        let mut out: Vec<Item> = Vec::new();
+        for it in items {
+            if matches!(it, Item::Sep) && matches!(out.last(), None | Some(Item::Sep)) {
+                continue;
             }
-            _ => return None,
-        };
-        Some(Item::Cmd { label, id: id.into(), params, shortcut: None })
-    };
-    ThemeMenu::new(rows, ThemeChoice::System)
-        .items(&ThemeLabels::default())
-        .into_iter()
-        .filter_map(|node| match node {
-            Node::Separator => Some(Item::Sep),
-            Node::Item(it) => row(it.label, ThemeChoice::from_command(&it.command)),
-            _ => None,
-        })
-        .collect()
+            out.push(it);
+        }
+        if matches!(out.last(), Some(Item::Sep)) {
+            out.pop();
+        }
+        out
+    }
+    let shown = craft_theme::SuiteChoice::default().with_defaults(&crate::appearance::defaults());
+    tidy(ThemeMenu::of(craft_theme::builtins(), &shown).items(&ThemeLabels::default()).into_iter().filter_map(item).collect())
 }
 
 /// The whole menu tree (InDesign order).

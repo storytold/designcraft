@@ -362,20 +362,38 @@ pub(super) fn inverse_under(mask: &[u8], under: &[u8], back: [u8; 3]) -> Vec<u8>
 /// View → Show Hidden Characters (the marks: [`compose::hidden`]). As InDesign, every table cell
 /// shows its own marks, and a table's paragraph end sits after the table's bottom right corner.
 pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
-    for m in hidden_character_marks(app, xf, doc, layout) {
-        super::hidden_marks::paint(painter, &m);
-    }
+    let clip = painter.clip_rect();
+    collect_hidden_character_marks(app, xf, doc, layout, Some(clip), |slot_clip, m| {
+        super::hidden_marks::paint(&painter.with_clip_rect(slot_clip), &m);
+    });
 }
 
 /// The hidden-character marks of every visible frame on a laid-out spread, on screen.
+#[cfg(test)]
 pub(super) fn hidden_character_marks(app: &DesignApp, xf: &Xf, doc: &Document, layout: &CanvasLayout) -> Vec<ScreenMark> {
     let mut out = Vec::new();
+    collect_hidden_character_marks(app, xf, doc, layout, None, |_, m| out.push(m));
+    out
+}
+
+fn collect_hidden_character_marks(
+    app: &DesignApp,
+    xf: &Xf,
+    doc: &Document,
+    layout: &CanvasLayout,
+    clip: Option<Rect>,
+    mut emit: impl FnMut(Rect, ScreenMark),
+) {
     for story in doc.stories.values() {
         let cs = app.session.cache.get(doc, story.id, None);
         for ft in &cs.frames {
             let Some((loc, it)) = hidden_characters_frame(doc, ft.frame) else { continue };
             // Parent editing and viewport culling can leave this spread off the canvas.
             let Some(slot) = layout.slot(loc.spread) else { continue };
+            let slot_clip = clip.map_or_else(|| xf.rect(slot.pasteboard), |c| xf.rect(slot.pasteboard).intersect(c));
+            if clip.is_some() && !slot_clip.is_positive() {
+                continue;
+            }
             let a = slot.xf * doc.parent_xf(&loc);
             let m = a * doc.text_xf(it);
             let col = layer_color(doc, it);
@@ -385,10 +403,11 @@ pub(super) fn hidden_character_marks(app: &DesignApp, xf: &Xf, doc: &Document, l
                 let p = Point::new(x, y);
                 xf.to_screen(m * path.as_ref().map_or(p, |map| map.to_path(p)))
             };
-            out.extend(compose::hidden::frame_marks(&story.text, ft).into_iter().map(|mark| ScreenMark::new(mark, col, to)));
+            for mark in compose::hidden::frame_marks(&story.text, ft) {
+                emit(slot_clip, ScreenMark::new(mark, col, to));
+            }
         }
     }
-    out
 }
 
 /// Resolve a visible frame once for both the visibility check and painting, including its groups.
@@ -478,6 +497,7 @@ pub(super) fn dynamic_misspellings(
 /// Edit › Spelling › Dynamic Spelling: red squiggles under misspelled words, each word checked in
 /// its run's language.
 pub(super) fn draw_dynamic_spelling(app: &DesignApp, ctx: &egui::Context, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
+    let clip = painter.clip_rect();
     // Generated text (contents, index, endnote list) is left out of the check.
     let scope = ProofScope::new(app.session.active().map_or(0, |st| st.uid), doc);
     for story in doc.stories.values().filter(|story| !designcraft_engine::cmd::spelling::generated(doc, story.id)) {
@@ -488,7 +508,14 @@ pub(super) fn draw_dynamic_spelling(app: &DesignApp, ctx: &egui::Context, painte
         let cs = app.session.cache.get(doc, story.id, None);
         let red = Stroke::new(1.0, super::marks::MISSPELLING);
         for ft in &cs.frames {
-            let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { continue };
+            let (Some(loc), Some(it)) = (doc.find(ft.frame), doc.item(ft.frame)) else { continue };
+            let Some(slot) = layout.slot(loc.spread) else { continue };
+            let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+            if !slot_clip.is_positive() {
+                continue;
+            }
+            let painter = painter.with_clip_rect(slot_clip);
+            let a = slot.xf * doc.parent_xf(&loc);
             let m = a * doc.text_xf(it);
             for l in &ft.lines {
                 for r in bad.iter().filter(|r| r.start < l.range.end && r.end > l.range.start) {

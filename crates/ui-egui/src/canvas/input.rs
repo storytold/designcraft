@@ -7,17 +7,17 @@ use super::rulers::zero_point_drag;
 use super::scroll::{mods, navigation_space, pan, spring_zoom_input, spring_zoom_mode, wheel_alt};
 use super::view::zoom_at;
 use super::{
-    CanvasLayout, Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, Stroke, StrokeKind,
-    ToolKey, Xf, json, pos2, vec2,
+    Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, Stroke, StrokeKind, ToolKey, Xf, json,
+    pos2, vec2,
 };
 
 /// Whether the pointer this canvas's window last saw is in another of the app's windows: a
-/// floating panel's OS window, or the other window of New Window.
+/// dialog's or a floating panel's OS window, or the other window of New Window. Every window the
+/// integration reports counts, and the floating windows the dock drew in the last pass before it
+/// reports them.
 pub(super) fn pointer_elsewhere(app: &DesignApp, ctx: &egui::Context) -> bool {
     let mut others = crate::panel_docking::native_viewports(app, ctx);
-    if app.second_window && !ctx.embed_viewports() {
-        others.extend([egui::ViewportId::ROOT, crate::second_window_viewport()]);
-    }
+    others.extend(ctx.input(|i| i.raw.viewports.keys().copied().collect::<Vec<_>>()));
     crate::cursors::pointer_elsewhere(ctx, &others)
 }
 
@@ -183,16 +183,18 @@ fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::Con
 /// and that point in its spread.
 fn pick_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
     let st = app.session.active()?;
-    let (sr, sp) = CanvasLayout::new(&st.doc, st.editing_parents).spread_at(p)?;
-    let id = st.doc.pick_stack(sr, sp, 4.0 / zoom.max(1e-6), &st.selection.items).next()?;
+    let tol = 4.0 / zoom.max(1e-6);
+    let (sr, sp) = st.canvas_layout().spread_containing(p, tol)?;
+    let id = st.doc.pick_stack(sr, sp, tol, &st.selection.items).next()?;
     Some((id, sp))
 }
 
 /// [`item_at`] with the point in spread space.
 fn hit_point_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
     let st = app.session.active()?;
-    let (sr, sp) = CanvasLayout::new(&st.doc, st.editing_parents).spread_at(p)?;
-    let id = st.doc.hit_stack(sr, sp, 4.0 / zoom.max(1e-6)).next()?;
+    let tol = 4.0 / zoom.max(1e-6);
+    let (sr, sp) = st.canvas_layout().spread_containing(p, tol)?;
+    let id = st.doc.hit_stack(sr, sp, tol).next()?;
     Some((id, sp))
 }
 
@@ -374,9 +376,12 @@ fn note_release(ui: &egui::Ui, clicks_id: egui::Id, latest: Option<Pos2>, now: f
     }
 }
 
-/// Text typed with no composition: into the story the caret is in now.
+/// Text typed with no composition: into the story the caret is in now. Text an automation step
+/// injected is what the script sent: no key was pressed, so the input method the user has
+/// selected says nothing about it.
 fn insert_typed(app: &mut DesignApp, t: &str, shift: bool) {
-    let japanese = app.input_source.as_deref().is_some_and(japanese_input_source);
+    let injected = app.synthetic_injected && app.injected_events.iter().any(|e| matches!(e, egui::Event::Text(sent) if sent == t));
+    let japanese = !injected && app.input_source.as_deref().is_some_and(japanese_input_source);
     let _ = app.run("text.insert", json!({"text": typed_text(t, japanese, shift)}));
 }
 
@@ -578,6 +583,19 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
             | egui::Event::Cut
             | egui::Event::Key { .. }
                 if composing => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            egui::Event::Paste(t) if chord.is_some() => {
+                if let Some(id) = chord
+                    && crate::menus::enabled(app, id)
+                {
+                    if id == "edit.pasteInPlace" && wants_text && !t.is_empty() {
+                        let _ = app.run_clipboard_paste_event(id, json!({"text": t}));
+                    } else {
+                        let params = if wants_text && !t.is_empty() { json!({"text": t}) } else { serde_json::Value::Null };
+                        crate::menus::activate(app, id, &params);
+                    }
+                }
+            }
             egui::Event::Paste(t) if wants_text => {
                 // Formatted when the system clipboard still holds what was copied here;
                 // Shift (⇧⌘V) pastes without formatting.
@@ -593,15 +611,6 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
                 // `run` puts the copied text on the system clipboard.
                 let id = if matches!(e, egui::Event::Cut) { "edit.cut" } else { "edit.copy" };
                 let _ = app.run(id, json!({}));
-            }
-            // Paste in Place's chord (⌘⌥⇧V unless rebound) arrives as a paste too.
-            #[cfg(not(target_arch = "wasm32"))]
-            egui::Event::Paste(_) if chord.is_some() => {
-                if let Some(id) = chord
-                    && crate::menus::enabled(app, id)
-                {
-                    crate::menus::activate(app, id, &serde_json::Value::Null);
-                }
             }
             // Without a native menu bar the copy and paste keys arrive only as these events.
             egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) if !app.native_menu => {
@@ -653,7 +662,13 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
 /// `modifiers` are those held in that window; egui-winit sends ⌘C, ⌘X and ⌘V as `Copy`, `Cut`
 /// and `Paste` without their key press.
 pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
-    if !keyboard_pane(app) || modal_open(app) || app.session.wants_text() || app.session.tool_composing() {
+    // Presentation is for viewing: the canvas takes no keys there.
+    if !keyboard_pane(app)
+        || modal_open(app)
+        || app.session.wants_text()
+        || app.session.tool_composing()
+        || app.ui.screen_mode == ScreenMode::Presentation
+    {
         return;
     }
     let vi = app.view_info();

@@ -315,6 +315,10 @@ call passes `table` (the id that `table.insert` and `table.get` return) and, opt
 in the document, or not in the given `story`, is an error, and so is a `story` that is not a non-negative integer. The
 Table menu items stay disabled while nothing in a table is selected.
 
+`table.get` returns the table model. `table.layout` returns where the table is drawn: each row and cell placed in a
+frame, with its page, its rect on that page, the fill and edge strokes as drawn, whether a cell's content doesn't fit,
+and the rows that didn't fit in any frame.
+
 ## Text and image fitting
 
 Hyphenation is on by default for new text (`hyphenate: true`). To turn it off, select the text or a text frame,
@@ -387,6 +391,11 @@ Every tool carries all four MCP hints. The read-only tools (`list_commands`, `in
 `dialog_set` and `dialog_cancel` are idempotent. A panic that escapes outside a command (rendering, inspection,
 the connection to the app) is reported as a tool error and the server keeps running. Exports complete
 synchronously, so there is no progress or cancellation to report.
+
+At a text insertion point, `edit.pasteInPlace` accepts a nonempty `text` string. Omit `text` to use the
+session's clipboard in MCP. Pass `plainText: true` to insert supplied text using the destination formatting.
+The desktop app's Paste in Place menu item and shortcut keep the formatting of a DesignCraft copy
+still on the system clipboard.
 
 ## Example
 
