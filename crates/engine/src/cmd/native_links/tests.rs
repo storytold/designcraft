@@ -156,7 +156,7 @@ fn saving_before_the_checks_of_a_moved_folder_keeps_its_links() {
 }
 
 #[test]
-fn saving_under_[SEKRET-e49940a4]() {
+fn saving_confined_leaves_recorded_paths() {
     let dir = Dir::new("save-confined");
     let (doc, id) = saved_linked(&dir);
     let elsewhere = Dir::new("save-confined-root");
