@@ -139,7 +139,8 @@ impl<'a> Ex<'a> {
         }
         // The document's own hyperlinks (#1446): a destination element, a source element for a
         // page item (a text source is already in its story) and a `Hyperlink` joining them.
-        // Stories are written before this, so `link_text_sources` is complete.
+        // Stories and spreads are written before this, so `link_text_sources` and `written_items`
+        // are complete.
         let text_sources: Vec<(String, usize)> = std::mem::take(&mut self.link_text_sources);
         for (i, h) in d.hyperlinks.iter().enumerate() {
             use designcraft_doc::{HyperlinkDest as De, HyperlinkSource as So};
@@ -168,7 +169,7 @@ impl<'a> Ex<'a> {
             // One `Hyperlink` per source element: a link whose text crosses a paragraph has one
             // source per paragraph, so each piece stays clickable.
             let sources: Vec<String> = match &h.source {
-                So::Item { id } if d.item(*id).is_some() || d.anchored_item(*id).is_some() => {
+                So::Item { id } if self.written_items.contains(&id.0) => {
                     // The link's index as well as the item's: InDesign joins one source to one
                     // destination, so three links on one frame are three source elements, and
                     // naming them all `i{item}` gave three elements one `Self` (noted in review).
@@ -176,7 +177,17 @@ impl<'a> Ex<'a> {
                     root.push(crate::xml::from_craft(craft_idml::model::hyperlink_page_item_source_el(&me, &h.name, &uid(id.0))));
                     vec![me]
                 }
-                So::Item { .. } => vec![],
+                So::Item { id } => {
+                    // The object is in the document but not in the package (endnote structures are
+                    // not written): a source naming it would name nothing.
+                    if d.anchored_item(*id).is_some() {
+                        self.warnings.push(format!(
+                            "hyperlink {}: its object is not written to IDML (objects anchored in endnotes are not), so the link is left out",
+                            h.name
+                        ));
+                    }
+                    vec![]
+                }
                 So::Text { .. } => text_sources.iter().filter(|(_, k)| *k == i).map(|(me, _)| me.clone()).collect(),
             };
             for src in sources {

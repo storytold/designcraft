@@ -69,9 +69,9 @@ pub fn export_idml_with(doc: &Document, opts: &ExportOptions) -> Vec<u8> {
 }
 
 /// [`export_idml_with`] and its warnings: an image written as a link only because the export's
-/// embedded-image limit was reached is named in one, and so is a document with hyphenation
-/// exceptions or broken cell style links (not written to IDML), so the package is not silently
-/// incomplete.
+/// embedded-image limit was reached is named in one, and so is a hyperlink on an object that is
+/// not written (one anchored in an endnote) and a document with hyphenation exceptions or broken
+/// cell style links (not written to IDML), so the package is not silently incomplete.
 pub fn export_idml_report(doc: &Document, opts: &ExportOptions) -> (Vec<u8>, Vec<String>) {
     export_with_limit(doc, opts, MAX_EMBEDDED_BYTES)
 }
@@ -106,6 +106,9 @@ struct Ex<'a> {
     fonts: BTreeMap<String, BTreeSet<String>>,
     /// Item id → (prev frame, next frame) for threaded text frames.
     threads: HashMap<u64, (Option<u64>, Option<u64>)>,
+    /// Ids of the items written so far, on spreads and in stories: what a hyperlink on an object
+    /// can name.
+    written_items: HashSet<u64>,
     /// Cross-reference sources written so far: (Self, target anchor).
     xref_sources: Vec<(String, u64)>,
     /// `HyperlinkTextSource`s written into the stories: (Self, index in `Document::hyperlinks`).
@@ -140,6 +143,7 @@ impl<'a> Ex<'a> {
             swatch_ids: HashMap::new(),
             fonts: BTreeMap::new(),
             threads: HashMap::new(),
+            written_items: HashSet::new(),
             xref_sources: Vec::new(),
             link_text_sources: Vec::new(),
             index_topics: BTreeMap::new(),

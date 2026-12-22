@@ -20,6 +20,9 @@ impl<'a> Ex<'a> {
             _ => "Rectangle",
         };
         let mut el = El::new(tag).attr("Self", uid(it.id.0));
+        // Id 0 is never given to an item: a table cell's graphic frame is built with it here and
+        // then written under a fresh `Self`.
+        self.written_items.extend((it.id.0 != 0).then_some(it.id.0));
         if let Some(o) = it.overrides {
             el.set("OverriddenPageItem", uid(o.0));
         }

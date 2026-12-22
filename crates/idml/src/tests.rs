@@ -2415,6 +2415,36 @@ fn a_link_on_an_anchored_frame_survives_export() {
     assert_eq!(back.hyperlinks[0].dest, HyperlinkDest::Url("https://example.com/".into()));
 }
 
+/// Endnote structures are not written, nor the objects anchored in them: a link on one is left out
+/// and named in the export's warnings, not written as a source that names nothing.
+#[test]
+fn a_link_on_an_object_in_an_endnote_is_left_out_and_reported() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, Hyperlink, HyperlinkDest, HyperlinkSource};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "See here.", ParaFormat::default()).unwrap();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let frame = designcraft_doc::Item::new(id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 16.0)));
+    let story = d.story_mut(sid).unwrap();
+    story.insert_endnote(4, "Note.", ParaFormat::default()).unwrap();
+    std::sync::Arc::make_mut(&mut story.endnotes[0]).text.insert_object(0, AnchoredObject::new(frame, AnchorPosition::Inline { y_offset: 0.0 }));
+    let link = d.alloc();
+    d.hyperlinks.push(Hyperlink {
+        id: link,
+        name: "Thumbnail link".into(),
+        source: HyperlinkSource::Item { id },
+        dest: HyperlinkDest::Url("https://example.com/".into()),
+        visible: false,
+    });
+    d.check().unwrap();
+    let (bytes, warnings) = export_idml_report(&d, &ExportOptions::default());
+    assert!(warnings.iter().any(|w| w.contains("hyperlink Thumbnail link")), "{warnings:?}");
+    // A source naming a missing element would be reported by the import.
+    let back = import_idml_report(&bytes, &|_| None).unwrap();
+    assert!(!back.warnings.iter().any(|w| w.contains("Thumbnail link")), "{:?}", back.warnings);
+    assert!(back.document.hyperlinks.is_empty(), "{:?}", back.document.hyperlinks);
+}
+
 /// Anchored settings an item leaves unset come from its object style chain, attribute by attribute.
 #[test]
 fn anchored_objects_take_unset_settings_from_object_styles() {
