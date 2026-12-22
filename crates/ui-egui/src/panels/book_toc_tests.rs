@@ -296,9 +296,16 @@ fn book_panel_refresh_is_offered_only_for_a_book_with_an_entire_book_table() {
 
 /// Clicks Export PDF… and confirms the dialog, with the save dialog answered by `destination` (None cancels it).
 fn click_book_export(h: &mut Harness<'_, DesignApp>, destination: Option<String>) {
+    export_book_pages(h, "all", destination);
+}
+
+/// [`click_book_export`] with `pages` in the dialog's page range.
+fn export_book_pages(h: &mut Harness<'_, DesignApp>, pages: &str, destination: Option<String>) {
     h.state_mut().answer_dialogs(crate::app::file_dialogs::testing::answer_with(destination));
     kit::click(h, &[Role::Button], "Export PDF…", 0);
-    assert_eq!(h.state().ui.dialog.as_ref().expect("the Export PDF dialog opens").id, "pdfExport");
+    let d = h.state_mut().ui.dialog.as_mut().expect("the Export PDF dialog opens");
+    assert_eq!(d.id, "pdfExport");
+    d.fields.insert("pages".into(), json!(pages));
     crate::dialogs::confirm(h.state_mut()).unwrap();
     h.state_mut().settle_dialogs();
     kit::steps(h, 3);
@@ -436,19 +443,86 @@ fn close_book_leaves_focus_on_open() {
     assert!(h.get_by_role_and_label(Role::Button, "Open…").is_focused(), "Open… holds the focus");
 }
 
+/// A book of two documents of one page: `clean`, and `faulty` with one error.
+fn book_with_an_error(dir: &Path) -> DesignApp {
+    let mut app = new_app();
+    save_empty(&mut app, dir, "clean.designcraft");
+    app.run("file.new", json!({})).unwrap();
+    app.run("frame.create", json!({"rect": [72, 72, 200, 100], "content": "text", "text": "more words than fit ".repeat(20)})).unwrap();
+    app.run("file.saveAs", json!({"path": dir.join("faulty.designcraft")})).unwrap();
+    app.run("file.close", json!({})).unwrap();
+    app.run("book.new", json!({"path": dir.join("book.dcbook")})).unwrap();
+    app.run("book.add", json!({"paths": [dir.join("clean.designcraft"), dir.join("faulty.designcraft")]})).unwrap();
+    app
+}
+
+/// The errors the alert before output tells of, while it is open.
+fn asked_about(h: &Harness<'_, DesignApp>) -> Option<u64> {
+    h.state().ui.dialog.as_ref().filter(|d| d.id == crate::preflight_output::ALERT)?.fields["errors"].as_u64()
+}
+
+/// Export PDF… tells of the errors the book's preflight found in the files it exports, before it asks for a file, and only
+/// while they are what was checked. Show Preflight, the default, writes nothing and shows the Book panel.
+#[test]
+fn book_export_asks_about_the_errors_found_in_what_it_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(book_with_an_error(dir.path()), panel);
+    let export = |h: &mut Harness<'_, DesignApp>, pages: &str, name: &str| {
+        let pdf = dir.path().join(name);
+        export_book_pages(h, pages, Some(pdf.to_string_lossy().into_owned()));
+        let asked = asked_about(h);
+        assert_eq!(pdf.exists(), asked.is_none(), "{name}: {}", h.state().ui.status);
+        asked
+    };
+    assert_eq!(export(&mut h, "all", "never checked.pdf"), None);
+
+    h.state_mut().run("book.preflight", json!({})).unwrap();
+    assert_eq!(export(&mut h, "1", "clean page.pdf"), None);
+    let _ = h.state_mut().run("window.panel.close", json!({"panel": "book"}));
+    assert_eq!(export(&mut h, "all", "held.pdf"), Some(1));
+    crate::dialogs::confirm(h.state_mut()).unwrap();
+    h.state_mut().settle_dialogs();
+    assert!(h.state().ui.dialog.is_none() && !dir.path().join("held.pdf").exists());
+    assert!(h.state().ui.docking.as_ref().is_some_and(|l| l.contains(&"book".into())));
+
+    h.state_mut().run("preflight.options", json!({"checkBeforeOutput": false})).unwrap();
+    assert_eq!(export(&mut h, "all", "preference off.pdf"), None);
+    h.state_mut().run("preflight.options", json!({"checkBeforeOutput": true})).unwrap();
+
+    // An edit that isn't saved is not in the file the export reads; a saved one is.
+    h.state_mut().run("book.openDocument", json!({"index": 1})).unwrap();
+    h.state_mut().run("frame.create", json!({"rect": [72, 300, 200, 400], "content": "text", "text": "Fits"})).unwrap();
+    assert_eq!(export(&mut h, "all", "unsaved.pdf"), Some(1));
+    h.state_mut().ui.dialog = None;
+    h.state_mut().link_open.held_output = None;
+    h.state_mut().run("file.save", json!({})).unwrap();
+    assert_eq!(export(&mut h, "all", "changed since.pdf"), None);
+}
+
+/// Continue in the alert goes on to the file and the export; the next export asks again.
+#[test]
+fn continue_exports_a_book_with_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(book_with_an_error(dir.path()), panel);
+    h.state_mut().run("book.preflight", json!({})).unwrap();
+    let pdf = dir.path().join("book.pdf");
+    let path = pdf.to_string_lossy().into_owned();
+    click_book_export(&mut h, Some(path.clone()));
+    assert_eq!(asked_about(&h), Some(1));
+    h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("action".into(), json!("continue"));
+    crate::dialogs::confirm(h.state_mut()).unwrap();
+    h.state_mut().settle_dialogs();
+    assert!(h.state().ui.dialog.is_none() && pdf.exists(), "{}", h.state().ui.status);
+    click_book_export(&mut h, Some(path));
+    assert_eq!(asked_about(&h), Some(1));
+}
+
 /// Preflight Book… checks the documents and the rows say what was found, to a screen reader too. Opening a document with
 /// errors shows the Preflight panel; opening one without doesn't.
 #[test]
 fn preflight_book_marks_the_rows_and_leads_to_the_errors() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = new_app();
-    save_empty(&mut app, dir.path(), "clean.designcraft");
-    app.run("file.new", json!({})).unwrap();
-    app.run("frame.create", json!({"rect": [72, 72, 200, 100], "content": "text", "text": "more words than fit ".repeat(20)})).unwrap();
-    app.run("file.saveAs", json!({"path": dir.path().join("faulty.designcraft")})).unwrap();
-    app.run("file.close", json!({})).unwrap();
-    app.run("book.new", json!({"path": dir.path().join("book.dcbook")})).unwrap();
-    app.run("book.add", json!({"paths": [dir.path().join("clean.designcraft"), dir.path().join("faulty.designcraft")]})).unwrap();
+    let mut app = book_with_an_error(dir.path());
     let _ = app.run("window.panel.close", json!({"panel": "preflight"}));
     let mut h = harness(app, panel);
     let spoken = |h: &Harness<'_, DesignApp>, file: &str| row_node(h, file).accesskit_node().label().unwrap();

@@ -5222,6 +5222,10 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     app.ui.dialog = Some(held);
                     return Err(message);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Err(held) = crate::preflight_output::hold_book(app, d, &params) {
+                    return held;
+                }
                 return app.ask_save("Book.pdf", Bound::App, move |app, path| {
                     app.run("book.exportPdf", with_path(&params, "path", path))
                         .inspect(|result| {

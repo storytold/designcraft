@@ -829,19 +829,53 @@ pub(crate) fn book_preflight_gate(s: &mut Session, cmd: &str, p: &Value, documen
     }
 }
 
-/// [`book_preflight_gate`] of `book.exportPdf`: the documents that the pages of `p` come from.
+/// The documents (indices) that the pages of a `book.exportPdf` with parameters `p` come from.
+fn exported(s: &mut Session, p: &Value) -> Result<Vec<usize>> {
+    let all: Vec<usize> = (0..s.book.as_ref().ok_or_else(no_book)?.documents.len()).collect();
+    let counts = all.iter().map(|i| member_status(s, *i).map(|status| status.info().map(|m| m.pages))).collect::<Result<Option<Vec<_>>>>()?;
+    // Without every page count the range can't be placed: all of them, so that a check names the document at fault.
+    Ok(match counts {
+        Some(counts) => super::export_parts(&counts, p)?.into_iter().map(|(i, _)| i).collect(),
+        None => all,
+    })
+}
+
+/// [`book_preflight_gate`] of `book.exportPdf`.
 pub(super) fn export_gate(s: &mut Session, p: &Value) -> Result<Option<String>> {
     const CMD: &str = "book.exportPdf";
     if Gate::read(CMD, p)? == Gate::Off {
         return Ok(None);
     }
-    let all: Vec<usize> = (0..s.book.as_ref().ok_or_else(no_book)?.documents.len()).collect();
-    let counts = all.iter().map(|i| member_status(s, *i).map(|status| status.info().map(|m| m.pages))).collect::<Result<Option<Vec<_>>>>()?;
-    // Without every page count the range can't be placed: the check names the document at fault.
-    let documents = match counts {
-        Some(counts) => super::export_parts(&counts, p)?.into_iter().map(|(i, _)| i).collect(),
-        None => all,
-    };
+    let documents = exported(s, p)?;
     // The export reads the files.
     book_preflight_gate(s, CMD, p, &documents, false)
+}
+
+/// The errors the book's latest preflight found in what a `book.exportPdf` with parameters `p` exports, and the names
+/// of the profiles that found them. The export reads the files, so a result counts while it is about what the file
+/// holds now, whatever an open window shows. Checks nothing: a document without such a result adds no errors.
+pub fn known_export_errors(s: &mut Session, p: &Value) -> Result<(usize, String)> {
+    if latest(s).is_none() {
+        return Ok((0, String::new()));
+    }
+    let documents = exported(s, p)?;
+    let b = s.book.as_ref().ok_or_else(no_book)?;
+    let (mut errors, mut names, mut seen) = (0, Vec::new(), HashSet::new());
+    for stored in documents.iter().filter_map(|i| b.documents.get(*i)) {
+        let Ok(file) = chapter(b, stored) else { continue };
+        let Some(checked) = b.preflight.as_deref().and_then(|record| record.of(&file)) else { continue };
+        let Ok((found @ 1.., _)) = checked.found else { continue };
+        let holds = checked.content.as_ref().is_some_and(|content| content.is(&Content::closed(OnDisk::of(&file))));
+        // A file listed twice counts once.
+        if !holds || !seen.insert(checked.at) {
+            continue;
+        }
+        errors += found;
+        if let Some(used) = checked.profile.as_ref().map(|r| r.name.as_str())
+            && !names.contains(&used)
+        {
+            names.push(used);
+        }
+    }
+    Ok((errors, listed(&names)))
 }
