@@ -17931,6 +17931,83 @@ fn a_kept_heading_stands_where_the_first_row_of_a_kept_table_does() {
     }
 }
 
+/// A heading and its kept table go on together past a frame that holds only the table, whether the
+/// first row's start option or a lack of room moves the table. A second table can then no longer fit.
+#[test]
+fn a_kept_table_that_takes_its_heading_along_can_leave_a_later_table_no_room() {
+    let layout = |first_frame: f64, start: StartParagraph| {
+        let (mut d, sid, _, i) = text_then_table("Text\nOne\nTwo\nHeading", &[first_frame, 50.0, 70.0], &[20.0]);
+        let st = d.story_mut(sid).unwrap();
+        let mut second = designcraft_doc::Table::new(78, 2, 2, 0, 0, 90.0);
+        for row in &mut second.rows {
+            row.mode = designcraft_doc::RowHeightMode::Exactly;
+            row.height = 20.0;
+        }
+        let end = st.len();
+        st.insert_table(end, second);
+        let j = st.paras.iter().rposition(|p| p.table.is_some()).unwrap();
+        for p in 1..i {
+            st.paras[p].para.keep_with_next = Some(1);
+        }
+        st.paras[i].para.keep_all_lines = Some(true);
+        st.paras[j].para.keep_all_lines = Some(true);
+        st.table_mut(77).unwrap().rows[0].start = start;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let second_placed = cs.frames.iter().any(|f| f.tables.iter().any(|t| t.table == 78));
+        (last_line_frame(&cs, 0), last_line_frame(&cs, i - 1), first_fragment_frame(&cs), second_placed, cs.is_overset())
+    };
+    let moved = layout(130.0, StartParagraph::NextColumn);
+    assert_eq!(moved, (0, 2, 2, false, true));
+    assert_eq!(moved, layout(60.0, StartParagraph::Anywhere), "as when the first frame has no room for the table");
+}
+
+/// A heading that spans the columns goes on from the top of its frame with a table kept whole,
+/// which stands below it in a later column of the same frame.
+#[test]
+fn a_spanning_heading_at_the_top_of_a_frame_moves_with_a_kept_table() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[50.0, 130.0, 200.0], &[16.0; 8]);
+    for id in ids {
+        d.item_mut(id).unwrap().text_frame_mut().unwrap().options.columns = 3;
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.paras[i - 1].para.span_columns = Some(SpanColumns::Span(0));
+    st.paras[i].para.keep_all_lines = Some(true);
+    let t = st.table_mut(77).unwrap();
+    for column in &mut t.columns {
+        column.width = 25.0;
+    }
+    t.set_header_footer(1, 0);
+    t.rows[1].start = StartParagraph::NextColumn;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (2, 2));
+    assert_eq!(cs.frames[2].tables[0].rows.len(), 8, "the table is whole");
+}
+
+/// Balancing the columns doesn't split a kept table that its first row's start option moved to the
+/// column after the heading.
+#[test]
+fn a_kept_table_that_starts_in_the_next_balanced_column_stays_whole() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[130.0, 50.0, 200.0], &[16.0; 4]);
+    for id in ids {
+        let options = &mut d.item_mut(id).unwrap().text_frame_mut().unwrap().options;
+        options.columns = 3;
+        options.balance_columns = true;
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.paras[i].para.keep_all_lines = Some(true);
+    let t = st.table_mut(77).unwrap();
+    for column in &mut t.columns {
+        column.width = 25.0;
+    }
+    t.rows[0].start = StartParagraph::NextColumn;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (0, 0));
+    let first = &cs.frames[0].tables[0];
+    assert_eq!((first.column, first.rows.len()), (1, 4), "whole, in the column after the heading");
+}
+
 /// Two tables kept with a heading, each kept whole and with a start option: the first stands in the
 /// heading's frame, and the second one's start doesn't take it from there.
 #[test]
