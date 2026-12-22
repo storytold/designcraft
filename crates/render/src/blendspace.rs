@@ -125,6 +125,8 @@ fn same_document(old: &Document, new: &Document) -> bool {
         created,
         modified,
         next_id,
+        // How the cells of a file just read say how they got their styles: it draws nothing.
+        cell_style_direct: _,
         font_scope,
         alpha_outlines,
     } = new;

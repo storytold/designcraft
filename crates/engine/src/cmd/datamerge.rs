@@ -617,7 +617,7 @@ fn add_placeholder(d: &mut Document, sel: &mut Selection, p: &Value, name: &str)
                 ));
             }
             // A position a merged cell covers is the merged cell's: the field goes where it shows.
-            let cell = d.story(t.story).and_then(|st| st.tables.get(&pressed.table)).map_or(pressed, |tab| {
+            let cell = d.story(t.story).and_then(|st| st.find_table(pressed.table)).map_or(pressed, |tab| {
                 let (row, col) = tab.owner(pressed.row, pressed.col);
                 designcraft_doc::CellAddr { row, col, ..pressed }
             });

@@ -487,7 +487,8 @@ impl Document {
         Ok(())
     }
 
-    /// Can a user thread `from` → `to`? Both are text frames or empty frames (not lines), on
+    /// Can a user thread `from` → `to`? Both are text frames or empty frames (a line only with
+    /// text on it), on
     /// document spreads or on the same parent spread, not in one story already, and no frame
     /// threads into `to` yet. [`Document::thread`] itself is less strict (import and autoflow).
     pub fn check_thread(&self, from: ItemId, to: ItemId) -> Result<()> {
@@ -496,7 +497,8 @@ impl Document {
         }
         for id in [from, to] {
             let it = self.item(id).ok_or(DocError::NoItem(id))?;
-            if !matches!(it.content, Content::Text(_) | Content::Unassigned) || it.shape == Shape::GraphicLine {
+            let path_text = it.text_frame().is_some_and(|t| t.options.path.is_some());
+            if !matches!(it.content, Content::Text(_) | Content::Unassigned) || (it.shape == Shape::GraphicLine && !path_text) {
                 return Err(DocError::Invalid(format!("{id} is not a text frame or an empty frame")));
             }
             if it.locked || self.layer(it.layer).is_some_and(|l| l.locked) {
@@ -863,7 +865,7 @@ impl Document {
     /// Replace a story's text and formatting wholesale (agents / import).
     pub fn set_story_text(&mut self, sid: StoryId, text: &str) -> Result<()> {
         let st = self.story_mut(sid).ok_or(DocError::NoStory(sid))?;
-        let para = st.paras.first().cloned().map(|p| ParaFormat { table: None, ..p }).unwrap_or_default();
+        let para = st.paras.first().cloned().map(|p| ParaFormat { table: None, caption_of: None, ..p }).unwrap_or_default();
         let fmt = st.chars.first().map(|r| r.format.clone()).unwrap_or_default();
         let n = text.matches('\n').count() + 1;
         st.text = text.to_string();

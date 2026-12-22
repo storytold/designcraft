@@ -153,12 +153,15 @@ fn outlines(w: &mut Writer, it: &Item) -> Vec<co::Node> {
 /// Frame `ft` of `cs` as nodes of the format's 1.0 kinds: its tables, then its glyph outlines.
 /// `xf` maps the frame's text space into the nodes' space.
 pub(super) fn text_nodes(w: &mut Writer, cs: &ComposedStory, ft: &FrameText, xf: Affine) -> Vec<co::Node> {
-    let mut nodes = Vec::new();
-    for t in &ft.tables {
-        nodes.extend(super::table::drawn(w, t, xf));
-    }
-    nodes.extend(glyph_nodes(w, crate::cmd::paths::line_outlines(cs, ft), xf));
+    let (mut nodes, glyphs) = text_parts(w, cs, ft, xf);
+    nodes.extend(glyphs);
     nodes
+}
+
+/// [`text_nodes`] in two parts: the tables' nodes and the glyph outlines.
+pub(super) fn text_parts(w: &mut Writer, cs: &ComposedStory, ft: &FrameText, xf: Affine) -> (Vec<co::Node>, Vec<co::Node>) {
+    let tables = ft.tables.iter().flat_map(|t| super::table::drawn(w, t, xf)).collect();
+    (tables, glyph_nodes(w, crate::cmd::paths::line_outlines(cs, ft), xf))
 }
 
 /// Glyph outlines in text space as filled (and stroked) paths, mapped by `xf`.

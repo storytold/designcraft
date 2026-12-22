@@ -106,6 +106,9 @@ impl DesignApp {
             let variant = crate::i18n::tr(lang, if mode == craft_theme::Mode::Dark { "Dark" } else { "Light" });
             announce(ctx, format!("{theme}: {name}, {variant}"), Politeness::Polite);
         }
+        if let Some(message) = self.ui.status_announce.take() {
+            craft_ui::runtime::access::announce(ctx, message, craft_ui::runtime::access::Politeness::Polite);
+        }
         if self.restyle {
             self.ui.brightness = self.appearance.look().level();
             theme::apply(ctx, &self.appearance.look().tokens);

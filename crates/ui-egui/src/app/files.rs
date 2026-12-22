@@ -162,27 +162,53 @@ impl DesignApp {
         self.open_named_file("place.load", json!({"files": files, "append": append}), String::new())
     }
 
-    /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`,
-    /// `character` or empty for both. A native dialog's answer opens the dialog that chooses
-    /// among the file's styles; in a browser they all load when the file arrives.
+    /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`, `character`, `cell`,
+    /// `table`, `tableAndCell`, or empty for paragraph and character styles. A native dialog's answer opens the
+    /// dialog that chooses among the file's styles of those kinds; in a browser they all load when the file arrives.
     #[track_caller]
     pub fn pick_styles(&mut self, kind: &str) -> Result<Value, String> {
         designcraft_engine::cmd::has_doc(&self.session)?;
+        let kinds: &'static [&'static str] = match kind {
+            "" => &["paragraph", "character"],
+            "paragraph" => &["paragraph"],
+            "character" => &["character"],
+            "cell" => &["cell"],
+            "table" => &["table"],
+            "tableAndCell" => &["table", "cell"],
+            _ => return Err(format!("unknown kind of style `{kind}`")),
+        };
         if let Some(open) = self.services.open_async.as_mut() {
             let purpose = if kind.is_empty() { "styles".to_string() } else { format!("styles:{kind}") };
             open(ImportRequest { purpose, target: self.session.active().map(|d| d.uid), ..Default::default() });
             return Ok(Value::Null);
         }
-        let kind = kind.to_string();
         self.ask_open("styles", file_dialogs::Bound::Document, move |app, path| {
             let found = app.run("style.load.list", json!({"path": path}))?;
-            let of = |k: &str| if kind.is_empty() || kind == k { found[k].clone() } else { json!([]) };
-            app.ui.dialog = Some(dialogs::Dialog::new(
-                "loadStyles",
-                json!({"path": path, "paragraph": of("paragraph"), "character": of("character"), "conflicts": "redefine"}),
-            ));
+            let mut fields = json!({"path": path, "conflicts": "redefine"});
+            for k in ["paragraph", "character", "table", "cell"] {
+                fields[k] = if kinds.contains(&k) { found[k].clone() } else { json!([]) };
+            }
+            // The styles load into the document active now; OK in another one is refused.
+            let mut d = dialogs::Dialog::new("loadStyles", fields);
+            d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            app.ui.dialog = Some(d);
             Ok(Value::Null)
         })
+    }
+
+    /// Says in the status bar how many styles the `style.load` result `done` brought in: they land
+    /// in panels away from the dialog or file request that loaded them.
+    pub(crate) fn status_loaded_styles(&mut self, done: &Value) {
+        let n: usize = ["paragraph", "character", "cell", "table"]
+            .iter()
+            .map(|kind| {
+                let r = &done[*kind];
+                let len = |k: &str| r[k].as_array().map_or(0, Vec::len) + r[k].as_object().map_or(0, |o| o.len());
+                len("added") + len("replaced") + len("renamed")
+            })
+            .sum();
+        let text = crate::i18n::tr(&self.ui.language, "Loaded {n} styles").replace("{n}", &n.to_string());
+        self.status(text);
     }
 
     /// Ask an asynchronous host (web) for files for `purpose`; they arrive through the inbox.
@@ -460,9 +486,26 @@ impl DesignApp {
             match kind {
                 ":paragraph" => params["character"] = json!([]),
                 ":character" => params["paragraph"] = json!([]),
+                ":cell" | ":table" | ":tableAndCell" => {
+                    // Cell and table styles load by name only: every one of the kinds asked for.
+                    let found = self.run("style.load.list", params.clone())?;
+                    let names = |k: &str| -> Vec<String> {
+                        found[k].as_array().into_iter().flatten().filter_map(|row| row["name"].as_str()).map(str::to_string).collect()
+                    };
+                    params["paragraph"] = json!([]);
+                    params["character"] = json!([]);
+                    if kind != ":table" {
+                        params["cell"] = json!(names("cell"));
+                    }
+                    if kind != ":cell" {
+                        params["table"] = json!(names("table"));
+                    }
+                }
                 _ => {}
             }
-            return self.run("style.load", params);
+            let done = self.run("style.load", params)?;
+            self.status_loaded_styles(&done);
+            return Ok(done);
         }
         // A zipped package (a document with its Document Fonts) opens like the document.
         let layout = opens_as_document(&file.name)
@@ -1714,7 +1757,7 @@ pub(crate) mod browser_import_tests {
             app.services.inbox.as_ref().unwrap().lock().unwrap().push(ImportedFile { request: request.clone(), name: name.into(), bytes: png(200) });
         }
         app.drain_inbox();
-        assert_eq!(app.ui.status, "Bildimport bei geöffnetem Dialog abgebrochen");
+        assert_eq!(app.ui.status, crate::i18n::tr("de", "Image import cancelled while a dialog is open"));
         assert!(app.ui.dialog.is_some());
         assert!(app.session.loaded.is_none());
     }
@@ -2024,6 +2067,22 @@ mod load_styles_tests {
         assert_eq!(app.session.active_index(), Some(0));
         assert_eq!(names(&app), (vec![], vec!["Lead".to_string()]));
         assert!(app.session.documents()[1].doc.styles.char_style("Lead").is_none());
+    }
+
+    /// OK with another document in front keeps the dialog open and says why inside it, read out to
+    /// a screen reader, so a user whose focus stays in the dialog learns why nothing loaded.
+    #[test]
+    fn ok_in_another_document_says_why_inside_the_dialog() {
+        let (mut app, path) = app_and_file("other-document");
+        app.run("app.loadCharacterStyles", json!({})).unwrap();
+        app.settle_dialogs();
+        app.run("file.new", json!({})).unwrap();
+        assert!(dialogs::confirm(&mut app).is_err());
+        std::fs::remove_file(&path).unwrap();
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert_eq!(d.id, "loadStyles");
+        assert!(d.fields.get("status").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()), "the dialog's status line says why");
+        assert!(d.announce_status, "and the status is read out");
     }
 }
 

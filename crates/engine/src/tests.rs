@@ -10,6 +10,7 @@ mod linked_paths;
 mod params;
 mod roots;
 mod table;
+mod table_nesting;
 
 fn session() -> Session {
     let mut s = Session::new();

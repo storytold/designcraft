@@ -1501,6 +1501,8 @@ fn round_trips_tables() {
     t.cell_mut(2, 1).unwrap().vj = designcraft_doc::VerticalJustification::Center;
     t.rows[2].mode = designcraft_doc::RowHeightMode::Exactly;
     t.rows[2].height = 30.0;
+    t.rows[1].keep_with_next = true;
+    t.rows[2].start = designcraft_doc::StartParagraph::NextColumn;
     t.columns[0].width = 50.0;
     t.merge(designcraft_doc::CellRange::new(2, 1, 3, 2)).unwrap();
     t.options.alt_rows = Some(designcraft_doc::AltFills { first: 1, first_color: "Brand".into(), first_tint: 0.2, ..Default::default() });
@@ -1519,8 +1521,122 @@ fn round_trips_tables() {
     assert_eq!((bt.cell(2, 1).unwrap().row_span, bt.cell(2, 1).unwrap().col_span), (2, 2));
     assert_eq!(bt.rows[2].mode, designcraft_doc::RowHeightMode::Exactly);
     assert!((bt.rows[2].height - 30.0).abs() < 1e-6);
+    assert!(bt.rows[1].keep_with_next && !bt.rows[2].keep_with_next);
+    assert_eq!((bt.rows[1].start, bt.rows[2].start), (designcraft_doc::StartParagraph::Anywhere, designcraft_doc::StartParagraph::NextColumn));
     assert!((bt.columns[0].width - 50.0).abs() < 1e-6);
     assert_eq!(bt.options.alt_rows.as_ref().map(|a| a.first_color.as_str()), Some("Brand"));
+}
+
+/// Cell Options: overprints, clipping, graphic insets, diagonal lines and a row's maximum
+/// survive export and import, and cells and rows that set none come back with the defaults.
+#[test]
+fn cell_options_round_trip() {
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch::color("Brand", Color::rgb(1.0, 0.0, 0.0)));
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), d.default_layer(), "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(d.alloc(), 2, 2, 0, 0, 200.0);
+    {
+        let c = t.cell_mut(0, 0).unwrap();
+        c.text.insert(0, "Set");
+        c.fill = "Brand".into();
+        c.fill_overprint = true;
+        c.clip_text = true;
+        c.clip_graphic = false;
+        c.graphic_insets = Some([1.0, 2.0, 3.0, 4.0]);
+        c.strokes[0] = designcraft_doc::CellStroke {
+            weight: 2.0,
+            kind: designcraft_doc::StrokeType::ThickThin,
+            gap_color: "Brand".into(),
+            overprint: true,
+            gap_overprint: true,
+            ..Default::default()
+        };
+        c.strokes[2].overprint = true;
+        c.diagonal = designcraft_doc::CellDiagonal {
+            lines: designcraft_doc::DiagonalLines::Crossed,
+            stroke: designcraft_doc::CellStroke {
+                weight: 1.5,
+                color: "Brand".into(),
+                tint: 0.5,
+                kind: designcraft_doc::StrokeType::Dotted,
+                overprint: true,
+                ..Default::default()
+            },
+            in_front: false,
+        };
+    }
+    t.cell_mut(1, 0).unwrap().diagonal.lines = designcraft_doc::DiagonalLines::TopRight;
+    t.rows[0].max_height = 120.0;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let get = |doc: &Document| doc.stories.values().flat_map(|s| s.tables.values()).next().unwrap().clone();
+    let (sent, got) = (get(&d), get(&back));
+    let options = |c: &designcraft_doc::Cell| {
+        let overprints = c.strokes.clone().map(|s| (s.overprint, s.gap_overprint));
+        (c.fill_overprint, c.clip_text, c.clip_graphic, c.graphic_insets, overprints, c.diagonal.clone())
+    };
+    for (r, c) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        assert_eq!(options(got.cell(r, c).unwrap()), options(sent.cell(r, c).unwrap()), "cell {r},{c}");
+    }
+    assert_eq!(got.rows.iter().map(|r| r.max_height).collect::<Vec<_>>(), sent.rows.iter().map(|r| r.max_height).collect::<Vec<_>>());
+}
+
+/// A cell's gradient angle survives export and import; a cell without one gets none.
+#[test]
+fn a_cell_gradient_angle_round_trips() {
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch {
+        name: "Ramp".into(),
+        value: SwatchValue::Gradient { gradient: designcraft_color::Gradient::default() },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), d.default_layer(), "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 200.0);
+    for c in &mut t.cells {
+        c.fill = "Ramp".into();
+    }
+    t.cell_mut(0, 0).unwrap().gradient_angle = Some(90.0);
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let angles = |doc: &Document| {
+        let t = doc.stories.values().flat_map(|s| s.tables.values()).next().unwrap();
+        [t.cell(0, 0).unwrap().gradient_angle, t.cell(0, 1).unwrap().gradient_angle]
+    };
+    assert_eq!(angles(&back), angles(&d));
+}
+
+/// Hostile values for the Cell Options attributes come in as the defaults or inside their ranges.
+#[test]
+fn cell_option_attributes_clamp_or_default() {
+    let row = |name: usize, max: &str| format!(r#"<Row Name="{name}" MinimumHeight="12" MaximumHeight="{max}"/>"#);
+    let maxima = ["inf", "-5", "1e300", "abc"];
+    let story = format!(
+        r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+<Story Self="s1"><ParagraphStyleRange><CharacterStyleRange>
+<Table HeaderRowCount="0" FooterRowCount="0">
+  {}
+  <Column Name="0" SingleColumnWidth="60"/>
+  <Cell Name="0:0" ParagraphSpacingLimit="NaN" GraphicTopInset="-1" GraphicLeftInset="1e300" TextBottomInset="5">
+    <ParagraphStyleRange><CharacterStyleRange><Content>A</Content></CharacterStyleRange></ParagraphStyleRange>
+  </Cell>
+</Table></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#,
+        maxima.iter().enumerate().map(|(i, m)| row(i, m)).collect::<String>()
+    );
+    let d = import_idml(&fixture_with_story(&story)).unwrap();
+    d.check().unwrap();
+    let t = d.stories.values().flat_map(|s| s.tables.values()).next().unwrap();
+    for (row, given) in t.rows.iter().zip(maxima) {
+        assert!((0.0..=10_000.0).contains(&row.max_height), "MaximumHeight={given} gave {}", row.max_height);
+    }
+    assert_eq!(t.rows[0].max_height, designcraft_doc::DEFAULT_MAX_ROW_HEIGHT, "inf");
+    assert_eq!(t.rows[3].max_height, designcraft_doc::DEFAULT_MAX_ROW_HEIGHT, "abc");
+    let cell = t.cell(0, 0).unwrap();
+    assert_eq!(cell.paragraph_spacing_limit, designcraft_doc::Cell::default().paragraph_spacing_limit, "NaN");
+    let insets = cell.graphic_insets.expect("graphic insets given");
+    assert!(insets.iter().all(|v| (0.0..=8640.0).contains(v)), "{insets:?}");
+    assert_eq!(insets[2], cell.insets[2], "a side the file leaves out follows the text inset");
 }
 
 #[test]
@@ -3569,7 +3685,8 @@ fn assert_cascade_table_options(table: &designcraft_doc::Table) {
 fn assert_cascade_header_cell(table: &designcraft_doc::Table) {
     let header = table.cell(0, 0).unwrap();
     assert_eq!(header.fill, designcraft_color::swatch::PAPER, "header takes precedence over left region");
-    assert!(header.style.is_empty(), "a table region does not become AppliedCellStyle");
+    assert!(header.direct_style().is_none(), "a table region does not become AppliedCellStyle");
+    assert_eq!(header.style, "Header", "the cell has the name of its region's style");
     assert_eq!(header.insets, [2.0, 3.0, 4.0, 5.0]);
     assert_eq!(header.vj, designcraft_doc::VerticalJustification::Center);
     assert_eq!(header.text.paras[0].style, "CellParagraph");
@@ -3788,11 +3905,11 @@ fn alternating_table_strokes_inherit_and_roundtrip_without_flattening_cell_edges
     assert_eq!(row.first_stroke.tint, 0.25);
     assert_eq!(row.first_stroke.color, designcraft_color::swatch::PAPER);
     assert_eq!(row.next_stroke.color, designcraft_color::swatch::NONE);
-    assert!(!row.uniform_stroke().unwrap().is_visible(), "zero patterns are uniform even when their colors differ");
+    assert!(!row.stroke_for(0, 2).unwrap().is_visible() && !row.stroke_for(1, 2).unwrap().is_visible(), "both runs import as invisible strokes");
     let column = before.options.column_strokes.as_ref().unwrap();
     assert_eq!((column.first, column.next, column.skip_first), (2, 1, 1));
     assert_eq!(column.next_stroke.kind, designcraft_doc::StrokeType::Dotted);
-    assert!(column.uniform_stroke().is_none(), "nonuniform/skipped patterns are preserved without guessing their phase");
+    assert!(column.stroke_for(0, 4).is_none() && column.stroke_for(3, 4).is_some(), "the skipped first column line is left to the cells");
     assert_eq!(before.cell(0, 0).unwrap().strokes[2].weight, 6.0, "cell styles remain higher-precedence edges");
     let back = import_idml(&export_idml(&document)).unwrap();
     let after = back.stories.values().flat_map(|s| s.tables.values()).next().unwrap();
@@ -3819,8 +3936,7 @@ fn alternating_table_strokes_local_off_overrides_named_style_on_roundtrip() {
         let row = table.options.row_strokes.as_ref().unwrap();
         let column = table.options.column_strokes.as_ref().unwrap();
         assert_eq!((row.first, row.next, column.first, column.next), (0, 0, 0, 0));
-        assert!(row.uniform_stroke().is_none());
-        assert!(column.uniform_stroke().is_none());
+        assert!(row.stroke_for(0, 4).is_none() && column.stroke_for(3, 4).is_none(), "zero-count patterns govern no line");
         assert_eq!(row.first_stroke.weight, 4.0);
         assert_eq!(row.next_stroke.color, "Brand");
         assert_eq!(column.skip_first, 3);
@@ -3847,6 +3963,83 @@ fn complete_uniform_native_style_fields_keep_legacy_identity_on_idml_roundtrip()
     let table = back.styles.table.iter().find(|s| s.name == "Uniform").unwrap();
     assert_eq!(table.border.as_ref(), Some(&stroke));
     assert!(table.borders.iter().all(designcraft_doc::CellStrokeAttrs::is_empty));
+}
+
+/// Cell style edges, table style borders and table style alternating strokes keep their overprint flags.
+#[test]
+fn style_stroke_overprints_round_trip() {
+    use designcraft_doc::CellStrokeAttrs;
+    let mut document = import_idml(&fixture()).unwrap();
+    let mut cell = designcraft_doc::CellStyle { name: "EdgeOverprint".into(), ..Default::default() };
+    cell.strokes[0] = CellStrokeAttrs { weight: Some(2.0), overprint: Some(true), ..Default::default() };
+    document.styles_mut().cell.push(cell);
+    let mut table = designcraft_doc::TableStyle { name: "BorderOverprint".into(), ..Default::default() };
+    table.borders[3] = CellStrokeAttrs { weight: Some(1.0), gap_overprint: Some(true), ..Default::default() };
+    table.row_strokes.first = Some(1);
+    table.row_strokes.first_stroke = CellStrokeAttrs { weight: Some(1.0), overprint: Some(true), ..Default::default() };
+    document.styles_mut().table.push(table);
+    let back = import_idml(&export_idml(&document)).unwrap();
+    let cell = back.styles.cell.iter().find(|s| s.name == "EdgeOverprint").unwrap();
+    assert_eq!((cell.strokes[0].overprint, cell.strokes[1].overprint), (Some(true), None));
+    let table = back.styles.table.iter().find(|s| s.name == "BorderOverprint").unwrap();
+    assert_eq!((table.borders[3].gap_overprint, table.borders[0].gap_overprint), (Some(true), None));
+    assert_eq!((table.row_strokes.first_stroke.overprint, table.column_strokes.first_stroke.overprint), (Some(true), None));
+}
+
+/// A style's own uniform stroke with overprint off still turns off an overprint its parent sets, when one side
+/// differs so import can't rebuild the uniform stroke.
+#[test]
+fn uniform_stroke_overprint_off_overrides_the_parent_style() {
+    use designcraft_doc::{CellStroke, CellStrokeAttrs};
+    let mut document = import_idml(&fixture()).unwrap();
+    let on = CellStrokeAttrs { weight: Some(1.0), overprint: Some(true), gap_overprint: Some(true), ..Default::default() };
+    let thick = CellStrokeAttrs { weight: Some(4.0), ..Default::default() };
+    let mut parent = designcraft_doc::CellStyle { name: "OverprintParent".into(), ..Default::default() };
+    parent.strokes[2] = on.clone();
+    let mut child = designcraft_doc::CellStyle {
+        name: "OverprintChild".into(),
+        based_on: Some("OverprintParent".into()),
+        stroke: Some(CellStroke::default()),
+        ..Default::default()
+    };
+    child.strokes[0] = thick.clone();
+    document.styles_mut().cell.extend([parent, child]);
+    let mut parent = designcraft_doc::TableStyle { name: "BorderParent".into(), ..Default::default() };
+    parent.borders[2] = on;
+    let mut child = designcraft_doc::TableStyle {
+        name: "BorderChild".into(),
+        based_on: Some("BorderParent".into()),
+        border: Some(CellStroke::default()),
+        ..Default::default()
+    };
+    child.borders[0] = thick;
+    document.styles_mut().table.extend([parent, child]);
+    let back = import_idml(&export_idml(&document)).unwrap();
+    let cell = designcraft_doc::resolve_cell_style(&back.styles.cell, "OverprintChild");
+    assert_eq!((cell.strokes[2].overprint, cell.strokes[2].gap_overprint), (Some(false), Some(false)));
+    let table = back.styles.resolve_table_style("BorderChild");
+    assert_eq!((table.borders[2].overprint, table.borders[2].gap_overprint), (Some(false), Some(false)));
+}
+
+/// A cell's own edge with overprint off keeps it off after a round trip, though its cell style turns it on.
+#[test]
+fn a_cell_edge_s_overprint_off_overrides_its_cell_style() {
+    use designcraft_doc::{CellStroke, CellStrokeAttrs};
+    let mut d = Document::new(&NewDocument::default());
+    let mut style = designcraft_doc::CellStyle { name: "Overprinting".into(), ..Default::default() };
+    style.strokes[0] = CellStrokeAttrs { weight: Some(2.0), overprint: Some(true), gap_overprint: Some(true), ..Default::default() };
+    d.styles_mut().cell.push(style);
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), d.default_layer(), "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 200.0);
+    let c = t.cell_mut(0, 0).unwrap();
+    c.set_style("Overprinting", true);
+    c.strokes[0] = CellStroke { weight: 2.0, ..Default::default() };
+    c.stroke_defined[0] = true;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let cell = back.stories.values().flat_map(|s| s.tables.values()).next().unwrap().cell(0, 0).unwrap().clone();
+    assert_eq!(cell.style, "Overprinting", "the cell keeps its style");
+    assert!(!cell.strokes[0].overprint && !cell.strokes[0].gap_overprint, "{:?}", cell.strokes[0]);
 }
 
 #[test]
@@ -6903,11 +7096,10 @@ fn non_finite_number_lists_never_reach_the_model() {
     assert_eq!(doc.non_finite_item(), None);
 }
 
-/// Cell Options › Text › Rotation: the angle survives the round trip, and the import says it is
-/// not composed — narrow header columns of vertical labels come in horizontal and wrap mid-word,
-/// and nothing said so (#1468).
+/// Cell Options › Text › Rotation: quarter turns survive the round trip without a word, and an
+/// angle between them is set to the nearest quarter turn, said once for the file (#1468).
 #[test]
-fn rotated_cell_text_round_trips_and_the_import_says_it_is_not_composed() {
+fn rotated_cell_text_round_trips_and_other_angles_snap_to_a_quarter_turn() {
     let mut d = Document::new(&NewDocument::default());
     let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 300.0), d.default_layer(), "", ParaFormat::default()).unwrap();
     let mut t = designcraft_doc::Table::new(7, 1, 3, 0, 0, 300.0);
@@ -6921,18 +7113,22 @@ fn rotated_cell_text_round_trips_and_the_import_says_it_is_not_composed() {
     let back = import_idml_report(&bytes, &|_| None).unwrap();
     let t = back.document.stories.values().find(|st| !st.tables.is_empty()).unwrap().tables.values().next().unwrap().clone();
     assert_eq!((t.cell(0, 0).unwrap().rotation, t.cell(0, 1).unwrap().rotation, t.cell(0, 2).unwrap().rotation), (90.0, 270.0, 0.0));
-    let about: Vec<&String> = back.warnings.iter().filter(|w| w.contains("rotated text")).collect();
-    assert_eq!(about.len(), 1, "one line for the file, not one per cell: {:?}", back.warnings);
-    assert!(about[0].starts_with("2 table cell(s)"), "{}", about[0]);
-    assert!(about[0].contains("composed horizontally"), "{}", about[0]);
+    assert!(back.warnings.iter().all(|w| !w.contains("quarter turn")), "{:?}", back.warnings);
 
-    // A file with no rotated cell says nothing.
-    let mut plain = Document::new(&NewDocument::default());
-    let (_, sid) =
-        plain.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 300.0), plain.default_layer(), "", ParaFormat::default()).unwrap();
-    plain.story_mut(sid).unwrap().insert_table(0, designcraft_doc::Table::new(8, 1, 2, 0, 0, 200.0));
-    let quiet = import_idml_report(&export_idml(&plain), &|_| None).unwrap();
-    assert!(quiet.warnings.iter().all(|w| !w.contains("rotated text")), "{:?}", quiet.warnings);
+    // Angles between quarter turns: each goes to the nearest one, and one line says so.
+    let mut odd = Document::new(&NewDocument::default());
+    let (_, sid) = odd.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 300.0), odd.default_layer(), "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(8, 1, 3, 0, 0, 300.0);
+    for (c, angle) in [100.0, 200.0, -100.0].into_iter().enumerate() {
+        t.cell_mut(0, c).unwrap().rotation = angle;
+    }
+    odd.story_mut(sid).unwrap().insert_table(0, t);
+    let back = import_idml_report(&export_idml(&odd), &|_| None).unwrap();
+    let t = back.document.stories.values().find(|st| !st.tables.is_empty()).unwrap().tables.values().next().unwrap().clone();
+    assert_eq!([0, 1, 2].map(|c| t.cell(0, c).unwrap().rotation), [90.0, 180.0, 270.0]);
+    let about: Vec<&String> = back.warnings.iter().filter(|w| w.contains("quarter turn")).collect();
+    assert_eq!(about.len(), 1, "one line for the file, not one per cell: {:?}", back.warnings);
+    assert!(about[0].starts_with("3 table cell(s)"), "{}", about[0]);
 }
 
 #[test]
@@ -7331,5 +7527,185 @@ fn toc_import_reads_the_book_preference_in_either_xsd_boolean_spelling() {
         let styles = TOC_STYLES.replace("<TOCStyle Self=", &format!("<TOCStyle IncludeBookDocuments=\"{written}\" Self="));
         let doc = import_idml(&fixture_with_table_styles(&styles, TOC_STORY)).unwrap();
         assert_eq!(doc.tocs[0].idml_include_book_documents, Some(expected), "{written}");
+    }
+}
+
+#[test]
+fn table_options_round_trip() {
+    let story = r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+<Story Self="s1"><ParagraphStyleRange><CharacterStyleRange><Content>Table 1</Content><Br/></CharacterStyleRange></ParagraphStyleRange>
+<ParagraphStyleRange><CharacterStyleRange>
+<Table HeaderRowCount="1" FooterRowCount="0" BreakHeaders="OncePerPage" SkipFirstHeader="true" StrokeOrder="RowOnTop"
+  NumHeaderColumns="1" CaptionParagraphCount="1" CaptionPosition="BeforeTable">
+  <Row Name="0" MinimumHeight="24"/><Row Name="1" MinimumHeight="24"/>
+  <Column Name="0" SingleColumnWidth="60"/><Column Name="1" SingleColumnWidth="60"/>
+  <Cell Name="0:0"><ParagraphStyleRange><CharacterStyleRange><Content>Head</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+  <Cell Name="1:0"><ParagraphStyleRange><CharacterStyleRange><Content>Value</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+  <Cell Name="0:1"><ParagraphStyleRange><CharacterStyleRange><Content>Row</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+  <Cell Name="1:1"><ParagraphStyleRange><CharacterStyleRange><Content>1</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+</Table></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#;
+    // The options this file sets, and the caption paragraph's text, for one imported document.
+    let read = |d: &Document| {
+        d.check().unwrap();
+        let s = d.stories.values().find(|s| !s.tables.is_empty()).unwrap();
+        let (id, t) = s.tables.iter().next().unwrap();
+        let o = &t.options;
+        let ranges = s.para_ranges();
+        let captions: Vec<String> = s
+            .paras
+            .iter()
+            .zip(&ranges)
+            .filter(|(p, _)| p.caption_of == Some(*id))
+            .map(|(_, r)| s.text[r.clone()].trim_end_matches('\n').to_string())
+            .collect();
+        let options = (o.header_break, o.footer_break, o.skip_first_header, o.skip_last_footer, o.stroke_order, o.header_cols, o.header_cols_side);
+        (options, o.caption_position, captions)
+    };
+    let d = import_idml(&fixture_with_story(story)).unwrap();
+    let (options, position, captions) = read(&d);
+    assert_eq!(
+        options,
+        (
+            designcraft_doc::Break::OncePerPage,
+            designcraft_doc::Break::EveryColumn,
+            true,
+            false,
+            designcraft_doc::StrokeOrder::RowsInFront,
+            1,
+            designcraft_doc::HeaderSide::Left
+        )
+    );
+    assert_eq!(position, designcraft_doc::CaptionPosition::Before);
+    assert_eq!(captions, ["Table 1"], "the paragraph before the table is its caption");
+
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(read(&back), (options, position, captions), "export then import keeps the options and the caption");
+}
+
+#[test]
+fn a_table_in_a_path_story_imports_as_text() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 100.0), lid, "Along", ParaFormat::default()).unwrap();
+    let it = d.item_mut(fid).unwrap();
+    it.shape = Shape::Path;
+    it.path = shapes::line(designcraft_geom::Point::new(40.0, 80.0), designcraft_geom::Point::new(400.0, 80.0));
+    it.text_frame_mut().unwrap().options.path = Some(designcraft_doc::PathType::default());
+    // A cell holding an anchored text frame: the frame stays anchored in the text.
+    let (inner, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 60.0, 30.0), lid, "Inside", ParaFormat::default()).unwrap();
+    let child = d.item(inner).unwrap().clone();
+    d.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != inner);
+    let mut t = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 100.0);
+    t.cell_mut(0, 0).unwrap().text.insert(0, "Left");
+    t.cell_mut(0, 0)
+        .unwrap()
+        .text
+        .insert_object(4, designcraft_doc::AnchoredObject::new(child, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 }));
+    t.cell_mut(0, 1).unwrap().text.insert(0, "Right");
+    // A footnote in a cell keeps its text.
+    t.cell_mut(0, 1).unwrap().text.insert_note(5, "Cell note", ParaFormat::default());
+    d.story_mut(sid).unwrap().insert_table(5, t);
+    d.check().unwrap();
+    let r = import_idml_report(&export_idml(&d), &|_| None).unwrap();
+    r.document.check().unwrap();
+    let path_story = r
+        .document
+        .spreads
+        .iter()
+        .flat_map(|sp| sp.items.iter())
+        .find_map(|it| it.text_frame().filter(|tf| tf.options.path.is_some()).map(|tf| tf.story))
+        .expect("type on a path");
+    let story = r.document.story(path_story).unwrap();
+    assert!(story.tables.is_empty() && !story.text.contains(st::TABLE_ANCHOR), "{:?}", story.text);
+    assert!(story.text.contains("Left") && story.text.contains("Right"), "{:?}", story.text);
+    let shows = |o: &std::sync::Arc<designcraft_doc::AnchoredObject>| {
+        o.item.text_frame().and_then(|tf| r.document.story(tf.story)).is_some_and(|s| s.text.contains("Inside"))
+    };
+    assert!(story.objects.iter().any(shows), "{:?}", story.objects);
+    assert!(story.notes.iter().any(|n| n.text.text.contains("Cell note")), "{:?}", story.notes);
+    let name = r.story_ids.iter().find(|(_, v)| **v == path_story).map(|(k, _)| k.as_str()).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains(name) && w.contains("on a path")), "{:?}", r.warnings);
+}
+
+/// Only a story whose every frame is a path has its tables read as text. A link after the table
+/// covers the same words either way.
+#[test]
+fn a_path_storys_tables_stay_when_another_frame_holds_them() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource};
+    // Each frame of the thread: whether it is a path.
+    for (thread, stays) in
+        [(&[true][..], false), (&[true, true], false), (&[true, false], true), (&[false, true], true), (&[true, false, true], true), (&[false], true)]
+    {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let mut frames = Vec::new();
+        for (i, path) in thread.iter().enumerate() {
+            let y = 40.0 + 200.0 * i as f64;
+            let text = if i == 0 { "Before\nafter" } else { "" };
+            let (id, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, y, 400.0, y + 150.0), lid, text, ParaFormat::default()).unwrap();
+            if *path {
+                let it = d.item_mut(id).unwrap();
+                it.shape = Shape::Path;
+                it.path = shapes::line(designcraft_geom::Point::new(40.0, y), designcraft_geom::Point::new(400.0, y));
+                it.text_frame_mut().unwrap().options.path = Some(designcraft_doc::PathType::default());
+            }
+            if let Some(from) = frames.last() {
+                d.thread(*from, id).unwrap();
+            }
+            frames.push(id);
+        }
+        let sid = d.item(frames[0]).unwrap().text_frame().unwrap().story;
+        let mut inner = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 40.0);
+        inner.cell_mut(0, 0).unwrap().text.insert(0, "Nested");
+        let mut t = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 100.0);
+        t.cell_mut(0, 0).unwrap().text.insert(0, "Cell");
+        t.cell_mut(0, 1).unwrap().text.insert_table(0, inner);
+        d.story_mut(sid).unwrap().insert_table("Before\n".len(), t);
+        let start = d.story(sid).unwrap().text.find("after").unwrap();
+        let id = d.alloc();
+        let source = HyperlinkSource::Text { story: sid, start, end: start + "after".len() };
+        d.hyperlinks.push(Hyperlink { id, name: "Link".into(), source, dest: HyperlinkDest::Url("https://example.com/".into()), visible: false });
+        d.check().unwrap();
+
+        let r = import_idml_report(&export_idml(&d), &|_| None).unwrap();
+        r.document.check().unwrap();
+        let HyperlinkSource::Text { story, start, end } = r.document.hyperlinks[0].source else { panic!("a text link") };
+        let story = r.document.story(story).unwrap();
+        assert_eq!(&story.text[start..end], "after", "{thread:?}");
+        assert_eq!(story.frames.len(), thread.len(), "{thread:?}");
+        let nested = story.tables.values().next().map(|t| t.cell(0, 1).unwrap().text.tables.len());
+        assert_eq!(nested, stays.then_some(1), "{thread:?}: {:?}", story.text);
+        assert_eq!(r.warnings.iter().any(|w| w.contains("on a path")), !stays, "{thread:?}: {:?}", r.warnings);
+        assert!(stays || story.text.contains("Cell") && story.text.contains("Nested"), "{thread:?}: {:?}", story.text);
+    }
+}
+
+#[test]
+fn table_caption_import_is_bounded_by_the_story_not_the_command_limit() {
+    // Editing a caption's text can make it longer than `table.options` makes one.
+    let paras: String = (0..25).map(|i| format!("<Content>P{i}</Content><Br/>")).collect();
+    for count in ["22", "1e9"] {
+        let story = format!(
+            r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+<Story Self="s1"><ParagraphStyleRange><CharacterStyleRange>{paras}</CharacterStyleRange></ParagraphStyleRange>
+<ParagraphStyleRange><CharacterStyleRange>
+<Table HeaderRowCount="0" FooterRowCount="0" CaptionParagraphCount="{count}" CaptionPosition="BeforeTable">
+  <Row Name="0" MinimumHeight="24"/>
+  <Column Name="0" SingleColumnWidth="60"/>
+  <Cell Name="0:0"><ParagraphStyleRange><CharacterStyleRange><Content>A</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+</Table></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#
+        );
+        let d = import_idml(&fixture_with_story(&story)).unwrap();
+        d.check().unwrap();
+        let s = d.stories.values().find(|s| !s.tables.is_empty()).unwrap();
+        let id = *s.tables.keys().next().unwrap();
+        let anchor = s.paras.iter().position(|p| p.table == Some(id)).unwrap();
+        let caption = s.caption_paras(id);
+        if count == "22" {
+            assert!(anchor > 22, "the story has more paragraphs before the table than the caption");
+            assert_eq!(caption.len(), 22, "every caption paragraph the file names");
+        } else {
+            assert_eq!(caption, (0..anchor).collect::<Vec<_>>(), "a count past the story's edge claims the paragraphs there are");
+        }
     }
 }

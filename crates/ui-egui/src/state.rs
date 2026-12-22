@@ -95,6 +95,31 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// The set of controls the Control panel shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlBarMode {
+    /// The Page tool's page controls.
+    Page,
+    /// The Character or Paragraph Formatting Controls.
+    Text,
+    /// The Table Formatting Controls (cells selected, or chosen in a table).
+    Table,
+    /// The object controls.
+    Object,
+}
+
+impl ControlBarMode {
+    /// The name `ui.inspect` reports.
+    pub fn id(self) -> &'static str {
+        match self {
+            ControlBarMode::Page => "page",
+            ControlBarMode::Text => "text",
+            ControlBarMode::Table => "table",
+            ControlBarMode::Object => "object",
+        }
+    }
+}
+
 /// The colour around the spread in Presentation: B, W and G pick it while presenting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PresentationBackground {
@@ -435,6 +460,15 @@ pub struct UiState {
     /// That view's Go Back / Go Forward history; leaving puts it back with one jump added.
     #[serde(skip)]
     pub(crate) presentation_history: Option<page_history::PageHistory>,
+    /// The text and cell selection before a menu command or a key forwarded from a floating panel
+    /// changed it; the canvas announces the change on its next frame.
+    #[serde(skip)]
+    pub(crate) table_announce_from: Option<crate::canvas::TableSelection>,
+    /// A status line message said aloud on the next frame through the polite live region: one
+    /// that comes away from the keyboard focus, such as a refused or partial paste or a table note
+    /// on the canvas.
+    #[serde(skip)]
+    pub(crate) status_announce: Option<String>,
     /// Presentation's background, kept for the session only.
     #[serde(skip)]
     pub presentation_background: PresentationBackground,
@@ -560,6 +594,17 @@ pub struct UiState {
     /// Set by Control Panel Focus: the Control panel moves keyboard focus to its first focusable control on its next pass.
     #[serde(skip)]
     pub control_bar_focus_pending: bool,
+    /// The mode the user chose with the mode strip for one table: ((document uid, epoch), story, table) and true for
+    /// the Table Formatting Controls, false for the text controls. Session state; cleared when the selection leaves
+    /// that table.
+    #[serde(skip)]
+    pub control_bar_table_choice: Option<(((u64, u64), designcraft_doc::StoryId, u64), bool)>,
+    /// The mode the Control panel showed on its last pass, so a change made by the selection is announced once.
+    #[serde(skip)]
+    pub control_bar_last_mode: Option<ControlBarMode>,
+    /// Set by `window.controlBarMode`: the next mode change came from the user's choice and is not announced.
+    #[serde(skip)]
+    pub control_bar_mode_chosen: bool,
     pub tools_double_column: bool,
     /// The front tab of the default layout's Properties · Pages · Layers · Links group. `dock_tab`,
     /// `open_panel`, `floating`, `dock_expanded`, `icon_groups` and `rail` describe a workspace's
@@ -698,6 +743,9 @@ pub struct UiState {
     pub status: String,
     #[serde(skip)]
     pub dialog: Option<dialogs::Dialog>,
+    /// Table › Create Table's armed table cursor: the next drag on the canvas draws the table's frame.
+    #[serde(skip)]
+    pub table_cursor: Option<crate::canvas::table_cursor::TableCursor>,
     #[serde(skip)]
     pub palette: Option<String>,
     #[serde(skip)]
@@ -727,6 +775,8 @@ impl Default for UiState {
             presentation_view: None,
             presentation_page: None,
             presentation_history: None,
+            table_announce_from: None,
+            status_announce: None,
             presentation_background: PresentationBackground::Black,
             frame_edges: true,
             rulers: true,
@@ -783,6 +833,9 @@ impl Default for UiState {
             control_bar_dock: ControlBarDock::Top,
             control_bar_para_mode: false,
             control_bar_focus_pending: false,
+            control_bar_table_choice: None,
+            control_bar_last_mode: None,
+            control_bar_mode_chosen: false,
             tools_double_column: false,
             dock_tab: "properties".into(),
             open_panel: None,
@@ -837,6 +890,7 @@ impl Default for UiState {
             pending_urls: Vec::new(),
             status: String::new(),
             dialog: None,
+            table_cursor: None,
             palette: None,
             flyout: None,
             tabs_panel: Default::default(),

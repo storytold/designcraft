@@ -147,6 +147,7 @@ impl DesignApp {
             clipboard_guard_installed: false,
             control_clipboard: Default::default(),
             story_editor: None,
+            story_editor_view: Default::default(),
             spelling_context: None,
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -199,6 +200,7 @@ impl DesignApp {
             recovery_writing: false,
             egui_ctx: None,
             in_control: false,
+            copy_from_elsewhere: false,
             #[cfg(not(target_arch = "wasm32"))]
             copying: None,
             #[cfg(target_arch = "wasm32")]
@@ -232,6 +234,13 @@ impl DesignApp {
     pub fn status(&mut self, s: impl Into<String>) {
         self.ui.status = s.into();
         self.clipboard_size_status = None;
+    }
+
+    /// [`DesignApp::status`] for a message that comes away from the keyboard focus: the status
+    /// line shows it and the polite live region says it on the next frame.
+    pub fn status_announced(&mut self, s: impl Into<String>) {
+        self.status(s);
+        self.ui.status_announce = Some(self.ui.status.clone());
     }
 
     /// "<feature>: <error>" in the status bar: the feature name is translated, the engine's own
@@ -353,6 +362,14 @@ impl DesignApp {
         // Presentation began first) lapses instead of taking focus later, unasked.
         if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
             self.ui.control_bar_focus_pending = false;
+        }
+        // Settled every frame, drawn or not, so a hidden Control panel doesn't bring back a stale choice.
+        crate::selection_context::settle_table_choice(self);
+        // A hidden Control panel announces nothing on its return, and a choice made meanwhile doesn't silence the
+        // next change.
+        if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
+            self.ui.control_bar_last_mode = None;
+            self.ui.control_bar_mode_chosen = false;
         }
         if !presenting {
             chrome::app_bar(self, ui);

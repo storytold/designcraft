@@ -75,12 +75,13 @@ pub fn text_from_objects_bundle(bytes: &[u8]) -> Option<TextClip> {
 pub type TextClip = (Arc<designcraft_doc::Story>, String, Arc<Document>);
 
 /// What a copy made in this process leaves with the system clipboard, by which Paste knows the
-/// clipboard still holds that copy: an object copy's snapshot, or a text copy's slice (the
-/// [`TextClip`]'s).
+/// clipboard still holds that copy: an object copy's snapshot, a text copy's slice (the
+/// [`TextClip`]'s), or a copy of whole rows or columns (the [`TrackCopy`]'s table).
 #[derive(Clone, Debug)]
 pub enum OwnCopy {
     Objects(Arc<ClipSnapshot>),
     Text(Arc<designcraft_doc::Story>),
+    Tracks(Arc<designcraft_doc::Table>),
 }
 
 impl OwnCopy {
@@ -89,6 +90,7 @@ impl OwnCopy {
         match (self, other) {
             (OwnCopy::Objects(a), OwnCopy::Objects(b)) => Arc::ptr_eq(a, b),
             (OwnCopy::Text(a), OwnCopy::Text(b)) => Arc::ptr_eq(a, b),
+            (OwnCopy::Tracks(a), OwnCopy::Tracks(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -97,11 +99,38 @@ impl OwnCopy {
 /// A text copy that is exactly one table of a document story: the copied slice (the
 /// [`TextClip`]'s, which the copy is of while that clip is the session's), the document as it was
 /// at the copy, the story and the table.
+#[derive(Clone)]
 pub(crate) struct TableCopy {
     pub(crate) slice: Arc<designcraft_doc::Story>,
     pub(crate) doc: Arc<Document>,
     pub(crate) story: designcraft_doc::StoryId,
     pub(crate) table: Arc<designcraft_doc::Table>,
+    /// `table` is a selected cell range cut out of the story's table of the same id, not that table.
+    pub(crate) cut_out: bool,
+    /// The region style names each cell of `table` had where it was copied from, row by row
+    /// ([`designcraft_doc::Styles::region_names`]).
+    pub(crate) regions: Arc<Vec<Vec<String>>>,
+}
+
+/// Whether a [`TrackCopy`] holds rows or columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackKind {
+    Rows,
+    Columns,
+}
+
+/// A copy of whole rows or columns of a table, for Table › Paste Before / Paste After: a table
+/// holding only the copied tracks (merged areas cut to them), and what pasting their cells needs
+/// from the document they came from (its stories shown by anchored text frames, its graphics,
+/// styles and swatches; nothing on spreads).
+#[derive(Clone, Debug)]
+pub struct TrackCopy {
+    pub kind: TrackKind,
+    pub table: Arc<designcraft_doc::Table>,
+    pub source: Arc<Document>,
+    /// The region style names each cell of `table` had where it was copied from, row by row
+    /// ([`designcraft_doc::Styles::region_names`]).
+    pub regions: Arc<Vec<Vec<String>>>,
 }
 
 #[cfg(test)]

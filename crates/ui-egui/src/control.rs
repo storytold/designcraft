@@ -184,6 +184,8 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
     json!({
         "tool": app.session.tool_id(),
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
+        // The set of controls the Control panel shows: page, text, table or object.
+        "controlBar": {"mode": crate::selection_context::control_bar_mode(app).id()},
         "view": app.view().map(|v| serde_json::to_value(v).unwrap_or_default()),
         "canvasRect": app.canvas_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
         "docking": crate::panel_docking::inspect(app, ctx),
@@ -656,7 +658,11 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             let fields = p.get("fields").cloned().unwrap_or(Value::Null);
             let d = match id {
                 "frameSize" => crate::dialogs::frame_size_dialog(app, fields),
-                // Bound to the target cells and document, as Table › Cell Options › Diagonal Lines… opens it.
+                // Bound to the target cells and document, as Table › Cell Options opens it.
+                "cellOptions" => match crate::dialogs::cell_options_dialog(app, fields) {
+                    Ok(d) => d,
+                    Err(e) => return err(e),
+                },
                 "diagonalLines" => match crate::dialogs::diagonal_lines_dialog(app, fields) {
                     Ok(d) => d,
                     Err(e) => return err(e),
@@ -671,6 +677,8 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     d.vertical_unit = Some(d.unit);
                     d
                 }
+                // The Table Style starts on the document's default table style, as the menu opens them.
+                "insertTable" | "convertTextToTable" => crate::dialogs::default_style_dialog(app, id, &fields),
                 "deleteObjectStyle" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));
