@@ -69,7 +69,7 @@ impl DesignApp {
         let into = id == "edit.pasteInto";
         let caret_paste = typing && !into;
         let objects_only = into || (id == "edit.pasteInPlace" && !typing);
-        if id == "edit.pasteInPlace" && !typing && params.get("text").is_some_and(|text| !text.is_null()) {
+        if id == "edit.pasteInPlace" && params.get("text").is_some_and(|text| !text.is_null() && (!typing || !text.is_string())) {
             return Pasted::Params { params, dropped: Vec::new() };
         }
         let into_target = || {

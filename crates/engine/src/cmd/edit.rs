@@ -593,6 +593,9 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             |s, p| {
                 let text = p.get("text").filter(|value| !value.is_null());
+                if text.is_some_and(|value| !value.is_string()) {
+                    return Err(super::bad("edit.pasteInPlace", "clipboard text must be a string"));
+                }
                 if text.is_some() && s.doc()?.selection.text.is_none() {
                     return Err(super::bad("edit.pasteInPlace", "clipboard text requires a text insertion point"));
                 }
