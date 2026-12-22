@@ -6536,6 +6536,13 @@ fn path_line_overflow_rtl_reports_earliest_byte_and_negative_indent_does_not_ove
         Some(designcraft_doc::PathType { start: 20.0, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline });
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert_eq!(cs.overset_at, None, "negative left indent within span must not false-report overset");
+    let it = d.item(fid).unwrap();
+    use designcraft_geom::Shape as _;
+    let glyphs = path_glyphs(&cs, cs.frame(fid).unwrap(), &it.path.to_bezpath(), it.text_frame().unwrap().options.path.as_ref().unwrap());
+    assert!(
+        !glyphs.is_empty() && glyphs[0].1.bounding_box().x0 < 20.0,
+        "negative left indent glyphs within open path must still render before start=20: {glyphs:?}"
+    );
 }
 
 #[test]

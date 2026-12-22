@@ -9247,7 +9247,7 @@ pub fn path_glyphs(
             }
             let style = &cs.styles[g.style as usize];
             let mid = g.x + g.adv / 2.0;
-            if span <= 0.0 || !(0.0..=span).contains(&mid) {
+            if span <= 0.0 || mid > span || (warp.is_closed() && mid < 0.0) || (!warp.is_closed() && start + mid < 0.0) {
                 continue;
             }
             let Some((p, a)) = warp.at(start + mid) else { continue };
