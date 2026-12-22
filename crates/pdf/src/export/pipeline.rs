@@ -530,4 +530,61 @@ mod second_pass_tests {
         assert!(text.contains("my private text"), "the frame's text is drawn: {text:?}");
         assert!(report.warnings.iter().any(|w| w.contains("couldn't be added") && w.contains("frame text")), "{:?}", report.warnings);
     }
+
+    /// Through the public export path: the first form-field insertion fails, so the export runs
+    /// again with the frame text drawn and no widget. The retry still adds the media (#3659).
+    #[test]
+    fn the_second_pass_keeps_the_media_when_the_first_insertion_fails() {
+        use designcraft_doc::{Asset, AssetData, AssetId, Content, Graphic, Item, ItemId, MediaOptions, Shape};
+
+        let mut d = Document::new(&NewDocument { pages: 1, ..NewDocument::default() });
+        let lid = d.default_layer();
+        let (id, _) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 100.0, 300.0, 140.0), lid, "my private text", ParaFormat::default()).unwrap();
+        d.item_mut(id).unwrap().form_field = Some(designcraft_doc::FormField {
+            kind: designcraft_doc::FieldKind::TextField,
+            name: "name".into(),
+            value: String::new(),
+            options: Vec::new(),
+            multiline: false,
+            required: false,
+            font_size: 0.0,
+        });
+        let fresh = AssetId(d.alloc());
+        let aid = d.add_asset(Asset {
+            id: fresh,
+            name: "clip.mp4".into(),
+            mime: "video/mp4".into(),
+            data: AssetData::embedded(vec![7u8; 64]),
+            ..Default::default()
+        });
+        let mid = ItemId(d.alloc());
+        let mut media = Item::new(mid, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(36.0, 300.0, 200.0, 380.0)));
+        media.content = Content::Graphic(Graphic {
+            layer_options: None,
+            asset: aid,
+            size: (164.0, 80.0),
+            xf: Affine::translate((36.0, 300.0)),
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+        });
+        media.media = Some(MediaOptions::default());
+        d.insert_item(SpreadRef::Doc(0), media, None).unwrap();
+
+        let opts = PdfOptions { media: true, ..Default::default() };
+        let report = {
+            let _fail_once = crate::forms::unreadable_tests::fail_next();
+            export_pdf_with_report(&d, &Cache::new(), &opts).unwrap()
+        };
+        let bytes = String::from_utf8_lossy(&report.bytes);
+        assert!(bytes.contains("/EmbeddedFile"), "the retry adds the media");
+        assert!(!bytes.contains("/AcroForm"), "no widget over the drawn frame text");
+        let text = crate::tests::extract_text(&report.bytes).concat();
+        assert!(text.contains("my private text"), "the frame's text is drawn: {text:?}");
+        assert!(report.warnings.iter().any(|w| w.contains("couldn't be added") && w.contains("frame text")), "{:?}", report.warnings);
+    }
 }
