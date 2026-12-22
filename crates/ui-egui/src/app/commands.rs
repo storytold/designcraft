@@ -53,6 +53,7 @@ impl DesignApp {
         }
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
+        self.announce_place_command(id, r.is_ok());
         // Where a save or an open gave the document its file, that path is resolved once here, in
         // the I/O path that just ran (#2712): resolving can block on an unreachable share, and the
         // export-name proposal reads the cache alone rather than paying that on the UI thread. A
@@ -168,5 +169,11 @@ impl DesignApp {
     pub fn select_tool(&mut self, id: &str) {
         let _ = self.run("tool.select", json!({"tool": id}));
         self.ui.flyout = None;
+    }
+
+    fn announce_place_command(&self, id: &str, ok: bool) {
+        if ok && matches!(id, "place.cycle" | "place.skip" | "place.cancel") {
+            canvas::announce_loaded_cursor(self);
+        }
     }
 }

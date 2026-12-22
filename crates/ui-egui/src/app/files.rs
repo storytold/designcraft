@@ -121,9 +121,9 @@ impl DesignApp {
     /// returned, so automation doesn't carry on as if the batch had loaded.
     pub(crate) fn place_paths(&mut self, paths: Vec<String>) -> Result<(), String> {
         let mut images = Vec::new();
-        // Several files go to the place cursor, even a PDF first with a frame selected.
+        // Several files go to the place cursor, even a PDF or text file first with a frame selected.
         let batch = paths.len() > 1;
-        // Images already in the place cursor stay: the batch queues after them.
+        // Items already in the place cursor stay: the batch queues after them.
         let mut loaded = self.session.loaded.is_some();
         let mut paths = paths.into_iter();
         loop {
@@ -147,6 +147,10 @@ impl DesignApp {
                 loaded |= r.get("loaded").and_then(Value::as_bool) == Some(true);
             }
             let Some(p) = path else { return Ok(()) };
+            if self.ui.dialog.is_some() {
+                self.status(crate::i18n::tr(&self.ui.language, "Place cancelled while a dialog is open"));
+                return Ok(());
+            }
             let r = self.place_path(&p, batch || loaded)?;
             loaded |= r.get("loaded").and_then(Value::as_bool) == Some(true);
             if let Some(d) = self.ui.dialog.as_mut().filter(|d| d.id == "pdfImport") {
@@ -156,10 +160,17 @@ impl DesignApp {
         }
     }
 
-    /// `place.load` of `files` (`{path}` or `{name, base64}` each), queued after the images
-    /// already loaded when `append`. An image that can't be read gets an alert, as a placed one does.
+    /// `place.load` of `files` (`{path}` or `{name, base64}` each), queued after the items
+    /// already loaded when `append`. An item that can't be read gets an alert, as a placed one does.
     fn load_place_cursor(&mut self, files: Vec<Value>, append: bool) -> Result<Value, String> {
-        self.open_named_file("place.load", json!({"files": files, "append": append}), String::new())
+        let file = match files.as_slice() {
+            [only] => match only.get("path").and_then(Value::as_str) {
+                Some(path) => std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string()),
+                None => only.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
+            },
+            _ => String::new(),
+        };
+        self.open_named_file("place.load", json!({"files": files, "append": append}), file)
     }
 
     /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`,
@@ -392,7 +403,7 @@ impl DesignApp {
                 && !file.name.to_ascii_lowercase().ends_with(".pdf")
                 && (is_cursor_image(&file.name) || designcraft_render::image_size(&file.bytes).is_some())
         };
-        // Consecutive images for the same document load the place cursor together.
+        // Consecutive place-cursor images for the same document load the place cursor together.
         let mut files = files.into_iter().peekable();
         while let Some(file) = files.next() {
             if file.request.purpose == "shortcuts" {
@@ -408,8 +419,8 @@ impl DesignApp {
                     group.push(next);
                 }
             }
-            // Several images, or one dropped (a browser drop has no position to place it at or
-            // frame to fill): into the place cursor.
+            // Several images, or one dropped image (a browser drop has no position to place
+            // it at or frame to fill): into the place cursor.
             if !group.is_empty() || (file.request.purpose == "drop" && cursor_image(&file)) {
                 if self.ui.dialog.is_some() {
                     self.status(crate::i18n::tr(&self.ui.language, "Image import cancelled while a dialog is open"));
@@ -422,7 +433,7 @@ impl DesignApp {
                     .chain(group)
                     .map(|f| json!({"name": f.name, "base64": designcraft_engine::cmd::base64_encode(&f.bytes)}))
                     .collect();
-                // They queue after images already in the cursor, as a native batch's do.
+                // They queue after items already in the cursor, as a native batch's do.
                 let queue_after = append || self.session.loaded.is_some();
                 if self.load_place_cursor(sources, queue_after).is_ok() {
                     append = true;
@@ -438,7 +449,9 @@ impl DesignApp {
             }
             let name = file.name.clone();
             let target = file.request.target;
-            match self.import_file(file, append) {
+            let more_placed =
+                file.request.purpose == "place" && files.peek().is_some_and(|n| n.request.purpose == "place" && n.request.target == target);
+            match self.import_file(file, append || more_placed) {
                 Ok(_) if placing => append = true,
                 Ok(_) => {}
                 Err(e) => self.status(format!("{name}: {e}")),
@@ -677,7 +690,8 @@ impl DesignApp {
         if warnings.is_empty() {
             return;
         }
-        self.status(format!("{file}: {}", warnings.join("; ")));
+        let summary = warnings.join("; ");
+        self.status(if file.is_empty() { summary } else { format!("{file}: {summary}") });
         // Find Font, offered for the document's missing fonts, stays up: the status line keeps
         // the warnings.
         if self.ui.dialog.as_ref().is_none_or(|d| d.id != "findFont") {
@@ -1433,10 +1447,10 @@ pub(crate) mod browser_import_tests {
         designcraft_render::Rendered { width: 10, height: 10, pixels: vec![v; 400] }.to_png()
     }
 
-    /// The names of the images in the place cursor, the one a click places first.
+    /// The names of the items in the place cursor, the one a click places first.
     fn loaded_names(app: &DesignApp) -> Vec<String> {
         let doc = &app.session.doc().unwrap().doc;
-        app.session.loaded.iter().chain(app.session.loaded_queue.iter()).map(|g| doc.assets[&g.asset].name.clone()).collect()
+        app.session.loaded.iter().chain(app.session.loaded_queue.iter()).map(|item| item.name(doc).to_string()).collect()
     }
 
     #[test]
@@ -1729,13 +1743,139 @@ pub(crate) mod browser_import_tests {
         app.ui.dialog = None;
         let b64 = designcraft_engine::cmd::base64_encode(&image());
         app.run("place.load", json!({"base64": b64, "name": "a.svg"})).unwrap();
-        let first = app.session.loaded.as_ref().unwrap().asset;
+        let first = app.session.loaded.as_ref().unwrap().as_graphic().unwrap().asset;
         let files = json!([{"base64": b64, "name": "b.svg"}, {"base64": b64, "name": "c.svg"}]);
         app.run("place.load", json!({"files": files, "append": true})).unwrap();
-        assert_eq!(app.session.loaded.as_ref().unwrap().asset, first);
+        assert_eq!(app.session.loaded.as_ref().unwrap().as_graphic().unwrap().asset, first);
         assert_eq!(app.session.loaded_queue.len(), 2);
         app.run("place.load", json!({"files": files})).unwrap();
         assert_eq!(app.session.loaded_queue.len(), 1);
+    }
+
+    /// File › Place of a text file loads the place cursor when nothing is selected, or inserts at
+    /// an active text insertion point without touching the place cursor.
+    #[test]
+    fn place_dialog_with_text_loads_cursor_when_empty_and_inserts_at_caret() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("intro.txt");
+        std::fs::write(&path, "Loaded via place dialog").unwrap();
+        let path_str = path.to_string_lossy().to_string();
+
+        let mut app = app();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        app.run("app.placeDialog", json!({"path": path_str})).unwrap();
+        assert!(matches!(app.session.loaded, Some(designcraft_engine::LoadedPlace::Text(_))));
+        assert_eq!(loaded_names(&app), ["intro.txt"]);
+        assert_eq!(app.session.tool_id(), "placeGun");
+        assert_eq!(items(&app), 0, "no frame created before clicking");
+
+        app.run("place.cancel", json!({})).unwrap();
+        let tf = app.run("frame.create", json!({"rect": [100, 100, 260, 200], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+        let sid = match &app.session.doc().unwrap().doc.item(designcraft_doc::ItemId(tf)).unwrap().content {
+            designcraft_doc::Content::Text(t) => t.story.0,
+            _ => panic!("expected text frame"),
+        };
+        app.run("text.select", json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+        app.run("app.placeDialog", json!({"path": path_str})).unwrap();
+        assert!(app.session.loaded.is_none());
+        let story = &app.session.doc().unwrap().doc.stories[&designcraft_doc::StoryId(sid)];
+        assert_eq!(story.text, "Loaded via place dialog");
+    }
+
+    /// Confirming File › Place with Import Options loads the place cursor when nothing is
+    /// selected, or places directly into a selected text frame.
+    #[test]
+    fn place_with_options_loads_text_cursor_or_fills_selected_text_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.rtf");
+        std::fs::write(&path, r"{\rtf1\ansi From options}").unwrap();
+        let path_str = path.to_string_lossy().to_string();
+
+        let mut app = app();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        app.run("app.placeWithOptions", json!({"path": path_str})).unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("importOptions"));
+        dialogs::confirm(&mut app).unwrap();
+        assert!(matches!(app.session.loaded, Some(designcraft_engine::LoadedPlace::Text(_))));
+        assert_eq!(loaded_names(&app), ["note.rtf"]);
+
+        app.run("place.cancel", json!({})).unwrap();
+        let tf = app.run("frame.create", json!({"rect": [100, 100, 260, 200], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+        app.run("app.placeWithOptions", json!({"path": path_str})).unwrap();
+        dialogs::confirm(&mut app).unwrap();
+        assert!(app.session.loaded.is_none());
+        let doc = &app.session.doc().unwrap().doc;
+        let designcraft_doc::Content::Text(t) = &doc.item(designcraft_doc::ItemId(tf)).unwrap().content else {
+            panic!("expected text frame");
+        };
+        assert_eq!(doc.stories[&t.story].text, "From options");
+    }
+
+    /// Multi-text and mixed image/text/PDF Place batches preserve the chosen order in both the
+    /// native multi-select dialog flow and the browser inbox flow.
+    #[test]
+    fn multi_text_and_mixed_place_batches_preserve_order_in_native_and_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |n: &str| dir.path().join(n).to_string_lossy().to_string();
+        std::fs::write(path("one.txt"), "First story").unwrap();
+        std::fs::write(path("pic.svg"), image()).unwrap();
+        std::fs::write(path("two.pdf"), pdf_pages(2)).unwrap();
+        std::fs::write(path("two.txt"), "Second story").unwrap();
+
+        let mut app = app();
+        app.services.read = Some(Box::new(|p| std::fs::read(p).map_err(|e| e.to_string())));
+        app.run("app.placeDialog", json!({"paths": [path("one.txt"), path("pic.svg"), path("two.pdf"), path("two.txt")]})).unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("pdfImport"));
+        assert_eq!(loaded_names(&app), ["one.txt", "pic.svg"]);
+        dialogs::confirm(&mut app).unwrap();
+        assert!(app.ui.dialog.is_none());
+        assert_eq!(loaded_names(&app), ["one.txt", "pic.svg", "two.pdf", "two.txt"]);
+
+        let mut app = self::app();
+        let request = app.import_request("place");
+        for (name, bytes) in
+            [("one.txt", b"First story".to_vec()), ("pic.png", png(200)), ("two.pdf", pdf_pages(2)), ("two.txt", b"Second story".to_vec())]
+        {
+            app.services.inbox.as_ref().unwrap().lock().unwrap().push(ImportedFile { request: request.clone(), name: name.into(), bytes });
+        }
+        app.drain_inbox();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("pdfImport"));
+        assert_eq!(loaded_names(&app), ["one.txt", "pic.png"]);
+        dialogs::confirm(&mut app).unwrap();
+        assert!(app.ui.dialog.is_none());
+        assert_eq!(loaded_names(&app), ["one.txt", "pic.png", "two.pdf", "two.txt"]);
+    }
+
+    /// A failing text file in a mixed Place batch keeps earlier images loaded and names itself in
+    /// the error alert; a text file with import warnings names itself and stops the batch so a
+    /// following file's dialog cannot overwrite the warning alert.
+    #[test]
+    fn mixed_place_batch_preserves_prior_images_on_text_error_and_keeps_warning_alert() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |n: &str| dir.path().join(n).to_string_lossy().to_string();
+        std::fs::write(path("a.svg"), image()).unwrap();
+        std::fs::write(path("bad.docx"), b"not a zip archive").unwrap();
+        std::fs::write(path("warn.md"), b"See [example](https://example.com)").unwrap();
+        std::fs::write(path("two.pdf"), pdf_pages(2)).unwrap();
+        std::fs::write(path("c.svg"), image()).unwrap();
+
+        let mut app = app();
+        app.services.read = Some(Box::new(|p| std::fs::read(p).map_err(|e| e.to_string())));
+        assert!(app.place_paths(vec![path("a.svg"), path("bad.docx"), path("c.svg")]).is_err());
+        assert_eq!(loaded_names(&app), ["a.svg"], "earlier images survive a failing text file");
+        let alert = app.ui.dialog.as_ref().expect("failing text file opens an alert");
+        assert_eq!(alert.id, "alert");
+        assert_eq!(alert.s("file"), "bad.docx");
+
+        let mut app = self::app();
+        app.services.read = Some(Box::new(|p| std::fs::read(p).map_err(|e| e.to_string())));
+        app.place_paths(vec![path("a.svg"), path("warn.md"), path("two.pdf")]).unwrap();
+        assert_eq!(loaded_names(&app), ["a.svg", "warn.md"]);
+        let alert = app.ui.dialog.as_ref().expect("warning alert stays open");
+        assert_eq!(alert.id, "alert");
+        assert_eq!(alert.s("title"), "Import Warnings");
+        assert_eq!(alert.s("file"), "warn.md");
+        assert!(!alert.s("message").is_empty());
     }
 
     /// Images around a single-page PDF load into the cursor in the order they were chosen.

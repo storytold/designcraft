@@ -51,6 +51,7 @@ use input::{press_count, release_clicks};
 #[cfg(test)]
 use page_decor::{MAX_BASELINES, baseline_grid_lines};
 use page_decor::{dashed, draw_flattener_preview, draw_guides, shown_area};
+pub(crate) use place_cursor::announce_loaded_cursor;
 use render::render_texture;
 pub use render::{DisplayKey, color_at};
 #[cfg(test)]
@@ -349,6 +350,11 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         swatch_drop::take(app, ui, rect, screen);
         view::follow_caret(app, ui.ctx(), rect);
     }
+    if let Some(status) = place_cursor::loaded_cursor_status(app) {
+        ui.ctx().accesskit_node_builder(resp.id, |node| {
+            node.set_label(status);
+        });
+    }
     if bars {
         scrollbars(app, ui, outer, screen, rect, &t);
     }
@@ -460,9 +466,10 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         let c = pointer_cursor(app, ui, &xf, p);
         let icon = crate::cursors::show(ui.ctx(), &mut app.cursors, c, p);
         ui.ctx().set_cursor_icon(icon);
-        draw_cursor_badge(&painter, p, c);
-        if c == Cursor::LoadedGraphic {
-            draw_loaded_thumbnail(app, &painter, p);
+        if c == Cursor::LoadedGraphic || (c == Cursor::LoadedText && app.session.loaded.is_some()) {
+            draw_loaded_preview(app, &painter, p, &t);
+        } else {
+            draw_cursor_badge(&painter, p, c);
         }
     }
     // A second viewport has no panels, dialogs or Quick Apply after its canvas: observe here,
@@ -518,10 +525,20 @@ fn pointer_cursor(app: &mut DesignApp, ui: &egui::Ui, xf: &Xf, p: Pos2) -> Curso
 /// Longest side of the loaded place cursor's thumbnail, in points.
 const LOADED_THUMB: f32 = 128.0;
 
+/// The loaded place cursor's preview under the pointer: a thumbnail for graphics, or a preview
+/// card for text.
+fn draw_loaded_preview(app: &DesignApp, painter: &egui::Painter, p: Pos2, t: &Tokens) {
+    match app.session.loaded.as_ref() {
+        Some(designcraft_engine::LoadedPlace::Graphic(l)) => draw_loaded_thumbnail(app, painter, p, l),
+        Some(designcraft_engine::LoadedPlace::Text(lt)) => place_cursor::draw_loaded_text_preview(app, painter, p, lt, t),
+        None => {}
+    }
+}
+
 /// The loaded place cursor's thumbnail, as InDesign shows it: the graphic, at most 128 pt on its
 /// longer side, hanging from the pointer, with an image badge in its corner.
-fn draw_loaded_thumbnail(app: &DesignApp, painter: &egui::Painter, p: Pos2) {
-    let (Some(l), Ok(st)) = (app.session.loaded.as_ref(), app.session.doc()) else { return };
+fn draw_loaded_thumbnail(app: &DesignApp, painter: &egui::Painter, p: Pos2, l: &designcraft_engine::LoadedGraphic) {
+    let Ok(st) = app.session.doc() else { return };
     let (w, h) = (l.size.0 as f32, l.size.1 as f32);
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return;

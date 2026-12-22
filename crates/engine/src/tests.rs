@@ -3051,7 +3051,7 @@ fn load_test_images(s: &mut Session, count: usize) {
 fn image_queue_places_in_order_and_retains_remainder() {
     let mut s = session();
     load_test_images(&mut s, 5);
-    let first = s.loaded.unwrap().asset;
+    let first = s.loaded.as_ref().and_then(crate::LoadedPlace::as_graphic).unwrap().asset;
     s.execute("place.drop", &json!({"x": 10, "y": 20})).unwrap();
     assert_eq!(s.tool_id(), "placeGun");
     let item = s.doc().unwrap().doc.spreads[0].items.last().unwrap();
@@ -3078,10 +3078,10 @@ fn image_grid_and_load_fail_atomically() {
     let mut s = session();
     load_test_images(&mut s, 3);
     let before = s.doc().unwrap().doc.clone();
-    let first = s.loaded.unwrap().asset;
+    let first = s.loaded.as_ref().and_then(crate::LoadedPlace::as_graphic).unwrap().asset;
     assert!(s.execute("place.load", &json!({"files": [{"base64": "bad"}]})).is_err());
     assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
-    assert_eq!(s.loaded.unwrap().asset, first);
+    assert_eq!(s.loaded.as_ref().and_then(crate::LoadedPlace::as_graphic).unwrap().asset, first);
     for params in [
         json!({"columns": 0}),
         json!({"columns": 101}),

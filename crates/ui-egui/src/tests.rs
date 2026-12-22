@@ -1514,10 +1514,10 @@ fn a_file_dropped_while_a_parent_is_open_lands_on_the_parent() {
     assert!(d.spreads.iter().all(|s| s.items.is_empty()), "no document page gets it");
 }
 
-/// The names of the images in the place cursor, the one a click places first.
+/// The names of the items in the place cursor, the one a click places first.
 fn loaded_names(app: &DesignApp) -> Vec<String> {
     let doc = &app.session.doc().unwrap().doc;
-    app.session.loaded.iter().chain(app.session.loaded_queue.iter()).map(|g| doc.assets[&g.asset].name.clone()).collect()
+    app.session.loaded.iter().chain(app.session.loaded_queue.iter()).map(|item| item.name(doc).to_string()).collect()
 }
 
 /// One image dropped where no frame can take it is placed at once where it lands; dropped while

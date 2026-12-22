@@ -396,6 +396,14 @@ impl FileLink {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned();
         FileLink { path, before }
     }
+
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub(crate) fn before(&self) -> Option<Fingerprint> {
+        self.before
+    }
 }
 
 /// The proxy a linked graphic is drawn with while its file can't be read: none for video and

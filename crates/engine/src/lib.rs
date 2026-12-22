@@ -203,6 +203,69 @@ pub struct LoadedGraphic {
     pub size: (f64, f64),
 }
 
+/// Link metadata captured when a text file is read from disk into the place cursor.
+#[derive(Clone, Debug)]
+pub struct LoadedTextLink {
+    pub path: String,
+    pub size: u64,
+    pub hash: String,
+    pub mtime: i64,
+}
+
+/// Text loaded in the place cursor (`place.load`, File › Place of a text file with no frame or
+/// insertion point to fill).
+#[derive(Clone, Debug)]
+pub struct LoadedText {
+    /// Owning `DocState::uid` at load time so deferred text cannot commit to a different document.
+    pub doc_uid: u64,
+    pub name: String,
+    pub imported: designcraft_textimport::Imported,
+    pub style_conflicts: String,
+    pub style_map: std::collections::HashMap<String, String>,
+    pub remove_styles: bool,
+    pub autoflow: bool,
+    pub link: Option<LoadedTextLink>,
+    /// Bounded visible text snippet shown beside the loaded text cursor.
+    pub preview: String,
+}
+
+/// An item waiting in the place cursor: a graphic or an imported text file.
+#[derive(Clone, Debug)]
+pub enum LoadedPlace {
+    Graphic(LoadedGraphic),
+    Text(Box<LoadedText>),
+}
+
+impl LoadedPlace {
+    pub fn as_graphic(&self) -> Option<LoadedGraphic> {
+        match self {
+            Self::Graphic(graphic) => Some(*graphic),
+            Self::Text(_) => None,
+        }
+    }
+
+    pub fn as_text(&self) -> Option<&LoadedText> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Graphic(_) => None,
+        }
+    }
+
+    pub fn cursor(&self) -> designcraft_tools::LoadedCursor {
+        match self {
+            Self::Graphic(graphic) => designcraft_tools::LoadedCursor::Graphic(graphic.size),
+            Self::Text(_) => designcraft_tools::LoadedCursor::Text,
+        }
+    }
+
+    pub fn name<'a>(&'a self, doc: &'a designcraft_doc::Document) -> &'a str {
+        match self {
+            Self::Graphic(graphic) => doc.assets.get(&graphic.asset).map_or("", |asset| asset.name.as_str()),
+            Self::Text(text) => text.name.as_str(),
+        }
+    }
+}
+
 impl Drop for FontScope {
     fn drop(&mut self) {
         designcraft_fonts::FontDb::global().close_scope(self.0);
@@ -753,10 +816,10 @@ pub struct Session {
     /// pasteboards (the oldest one until the UI takes it): a refresh can push later spreads down,
     /// so the UI uses it to keep each saved view on the same part of the canvas.
     pub view_shifts: Vec<(u64, designcraft_tools::CanvasLayout)>,
-    /// Graphic loaded in the place cursor.
-    pub loaded: Option<LoadedGraphic>,
-    /// Remaining graphics, in source-selection order, after `loaded`.
-    pub loaded_queue: std::collections::VecDeque<LoadedGraphic>,
+    /// Graphic or text loaded in the place cursor.
+    pub loaded: Option<LoadedPlace>,
+    /// Remaining items, in source-selection order, after `loaded`.
+    pub loaded_queue: std::collections::VecDeque<LoadedPlace>,
     pub(crate) untitled: u32,
     /// Transforms applied to the current selection, oldest first (Transform Again / Sequence
     /// Again), with the selection they were applied to and whether the last one came from a
@@ -990,20 +1053,25 @@ impl Session {
         }
         if i < self.docs.len() {
             let prev_uid = self.active().map(|d| d.uid);
-            // A background document's closing leaves the active document's place cursor alone.
-            if self.active == Some(i) {
-                self.unload_place_cursor();
-            }
             self.reset_find_scope();
             let removed = self.docs.remove(i);
             let removed_uid = removed.uid;
             self.guard_save_removed_history(removed.uid, removed.history);
-            self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
+            self.active = match self.active {
+                _ if self.docs.is_empty() => None,
+                Some(a) if a == i => Some(i.min(self.docs.len() - 1)),
+                Some(a) if a > i => Some(a - 1),
+                Some(a) => Some(a),
+                None => Some(i.min(self.docs.len() - 1)),
+            };
             self.view_shifts.retain(|(uid, _)| *uid != removed_uid);
-            if let Some(a) = self.active
-                && self.docs.get(a).is_some_and(|d| Some(d.uid) != prev_uid)
-            {
-                self.refresh_pasteboards_of(a);
+            if self.active().map(|d| d.uid) != prev_uid {
+                // A background close that keeps the active document leaves its place cursor alone; any
+                // active-document change unloads the cursor so pending items never leak across documents.
+                self.unload_place_cursor();
+                if let Some(a) = self.active {
+                    self.refresh_pasteboards_of(a);
+                }
             }
             self.sync_tool_doc();
             if self.docs.is_empty() {

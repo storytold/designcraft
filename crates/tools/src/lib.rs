@@ -220,6 +220,15 @@ pub struct SnapRequest<'a> {
     pub pointer: Point,
 }
 
+/// What the place cursor currently holds, as the tool needs to know it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LoadedCursor {
+    /// A graphic with its natural size in points.
+    Graphic((f64, f64)),
+    /// Imported text ready to flow into a text frame.
+    Text,
+}
+
 /// Read-only context a tool sees.
 pub struct ToolContext<'a> {
     pub doc: &'a Document,
@@ -234,8 +243,8 @@ pub struct ToolContext<'a> {
     pub unit: Unit,
     /// The toolbox's Stroke box is in front: sampled colours go to strokes (the Eyedropper).
     pub stroke_in_front: bool,
-    /// Natural size, in points, of the graphic loaded in the place cursor.
-    pub loaded: Option<(f64, f64)>,
+    /// What is loaded in the place cursor.
+    pub loaded: Option<LoadedCursor>,
 }
 
 impl ToolContext<'_> {

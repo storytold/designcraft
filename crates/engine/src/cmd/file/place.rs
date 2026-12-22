@@ -1,10 +1,9 @@
-#[cfg(not(target_arch = "wasm32"))]
-use super::EngineError;
 #[cfg(test)]
 use super::bytes::base64_encode;
 use super::bytes::{base64_decode, from_bytes};
 use super::{
-    Affine, Asset, AssetId, Content, Graphic, Item, ItemId, PdfCrop, Rect, Result, Selection, Session, Shape, Value, bad, json, ok, shapes, str_param,
+    Affine, Asset, AssetId, Content, EngineError, Graphic, Item, ItemId, PdfCrop, Rect, Result, Selection, Session, Shape, Value, bad, json, ok,
+    shapes, str_param,
 };
 use crate::cmd::links::{FileLink, give_placed};
 use crate::cmd::native_links::Pending;
@@ -370,6 +369,10 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    pub(crate) fn file_link(&self) -> Option<(&str, Option<designcraft_doc::Fingerprint>)> {
+        self.file.as_ref().map(|link| (link.path(), link.before()))
+    }
+
     /// Give `a` these bytes: linked to the file they were read from once the returned work is
     /// done, else embedded ([`give_placed`]). `a`'s `mime` and `page` are set.
     pub(crate) fn give(self, a: &mut Asset, document: Option<&std::path::Path>) -> Option<Pending> {
@@ -493,6 +496,13 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
     let document = document_of(s);
     if p.get("files").is_none() {
         let source = read_source(p)?;
+        if designcraft_textimport::is_text_file(&source.name) {
+            let link_path = source.file_link().map(|(path, _)| path.to_string());
+            let before = source.file_link().and_then(|(_, before)| before);
+            let (loaded_text, warnings) =
+                crate::cmd::place_text::prepare_loaded_text(s, p, &source.name, &source.bytes, link_path, before, "place.load")?;
+            return load_text_cursor(s, loaded_text, warnings, append);
+        }
         let bytes = &source.bytes;
         let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad("place.load", designcraft_render::unreadable_reason(bytes)))?;
         let natural = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
@@ -509,36 +519,76 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let sources = p.get("files").and_then(Value::as_array).ok_or_else(|| bad("place.load", "files must be an array"))?;
     if sources.is_empty() || sources.len() > MAX_LOADED_IMAGES {
-        return Err(bad("place.load", format!("select between 1 and {MAX_LOADED_IMAGES} images")));
+        return Err(bad("place.load", format!("select between 1 and {MAX_LOADED_IMAGES} items")));
     }
     check_cursor_room(s, sources.len(), append, "place.load")?;
-    let mut images = Vec::with_capacity(sources.len());
+    enum Prepared {
+        Graphic(Box<Asset>, (f64, f64)),
+        Text(Box<crate::LoadedText>),
+    }
+    let mut items = Vec::with_capacity(sources.len());
     let mut pending = Vec::new();
-    for source in sources {
-        let mut source = read_source(source)?;
+    let mut warnings = Vec::new();
+    for entry in sources {
+        let mut source = read_source(entry)?;
         source.embed |= embed;
+        if designcraft_textimport::is_text_file(&source.name) {
+            let link_path = source.file_link().map(|(path, _)| path.to_string());
+            let before = source.file_link().and_then(|(_, before)| before);
+            let options = merge_text_options(p, entry);
+            let (loaded_text, item_warnings) =
+                crate::cmd::place_text::prepare_loaded_text(s, &options, &source.name, &source.bytes, link_path, before, "place.load").map_err(
+                    |e| match e {
+                        EngineError::BadParams { cmd, msg } => EngineError::BadParams { cmd, msg: format!("{}: {msg}", source.name) },
+                        other => bad("place.load", format!("{}: {other}", source.name)),
+                    },
+                )?;
+            if sources.len() > 1 {
+                warnings.extend(item_warnings.into_iter().map(|w| format!("{}: {w}", source.name)));
+            } else {
+                warnings.extend(item_warnings);
+            }
+            items.push(Prepared::Text(Box::new(loaded_text)));
+            continue;
+        }
         let bytes = &source.bytes;
         let (pw, ph) = designcraft_render::image_size(bytes)
             .ok_or_else(|| bad("place.load", format!("{}: {}", designcraft_render::unreadable_reason(bytes), source.name)))?;
         let size = eps_size(bytes, "place.load")?.or_else(|| designcraft_render::natural_size(bytes, 0)).unwrap_or((pw as f64, ph as f64));
         validate_placement(size, Rect::new(0.0, 0.0, size.0, size.1), Affine::IDENTITY, "place.load")?;
-        let mut asset = Asset {
+        let mut asset = Box::new(Asset {
             name: source.name.clone(),
             mime: designcraft_render::image_mime(bytes).to_string(),
             pixels: Some((pw, ph)),
             ..Default::default()
-        };
+        });
         pending.extend(source.give(&mut asset, document.as_deref()));
-        images.push((asset, size));
+        items.push(Prepared::Graphic(asset, size));
     }
-    let queue = s.edit(|d, _| {
-        let mut queue = std::collections::VecDeque::with_capacity(images.len());
-        for (mut asset, size) in images {
-            asset.id = AssetId(d.alloc());
-            queue.push_back(crate::LoadedGraphic { asset: d.add_asset(asset), size });
-        }
-        Ok(queue)
-    })?;
+    let has_graphics = items.iter().any(|item| matches!(item, Prepared::Graphic(..)));
+    let queue = if has_graphics {
+        s.edit(|d, _| {
+            let mut queue = std::collections::VecDeque::with_capacity(items.len());
+            for item in items {
+                match item {
+                    Prepared::Graphic(mut asset, size) => {
+                        asset.id = AssetId(d.alloc());
+                        queue.push_back(crate::LoadedPlace::Graphic(crate::LoadedGraphic { asset: d.add_asset(*asset), size }));
+                    }
+                    Prepared::Text(text) => queue.push_back(crate::LoadedPlace::Text(text)),
+                }
+            }
+            Ok(queue)
+        })?
+    } else {
+        items
+            .into_iter()
+            .filter_map(|item| match item {
+                Prepared::Text(text) => Some(crate::LoadedPlace::Text(text)),
+                Prepared::Graphic(..) => None,
+            })
+            .collect()
+    };
     prepare_placed(s, pending);
     if append && s.loaded.is_some() {
         s.loaded_queue.extend(queue);
@@ -547,28 +597,49 @@ pub(super) fn place_load(s: &mut Session, p: &Value) -> Result<Value> {
         s.loaded = s.loaded_queue.pop_front();
     }
     s.set_tool("placeGun");
-    Ok(json!({"remaining": loaded_count(s), "loaded": true}))
+    let mut result = json!({"remaining": loaded_count(s), "loaded": true});
+    if !warnings.is_empty()
+        && let Some(o) = result.as_object_mut()
+    {
+        o.insert("warnings".into(), json!(warnings));
+    }
+    Ok(result)
 }
 
-/// Most images the place cursor holds, and so most one `place.load` takes.
+/// Most items the place cursor holds, and so most one `place.load` takes.
 const MAX_LOADED_IMAGES: usize = 1000;
 
-/// Whether `incoming` images fit in the place cursor: appended, they go after the ones it holds.
+/// Whether `incoming` items fit in the place cursor: appended, they go after the ones it holds.
 fn check_cursor_room(s: &Session, incoming: usize, append: bool, command: &str) -> Result<()> {
     let held = if append { loaded_count(s) } else { 0 };
     if held.saturating_add(incoming) > MAX_LOADED_IMAGES {
-        return Err(bad(command, format!("the place cursor holds at most {MAX_LOADED_IMAGES} images, and it has {held}")));
+        return Err(bad(command, format!("the place cursor holds at most {MAX_LOADED_IMAGES} items, and it has {held}")));
     }
     Ok(())
 }
 
-/// How many images the place cursor holds: the current one and those queued after it.
+/// How many items the place cursor holds: the current one and those queued after it.
 fn loaded_count(s: &Session) -> usize {
     s.loaded_queue.len().saturating_add(usize::from(s.loaded.is_some()))
 }
 
+/// Load a prepared text file into the place cursor, replacing the queue or appending after it.
+pub(crate) fn load_text_cursor(s: &mut Session, text: crate::LoadedText, warnings: Vec<String>, append: bool) -> Result<Value> {
+    check_cursor_room(s, 1, append, "place.load")?;
+    let name = text.name.clone();
+    let item = crate::LoadedPlace::Text(Box::new(text));
+    if append && s.loaded.is_some() {
+        s.loaded_queue.push_back(item);
+    } else {
+        s.loaded_queue.clear();
+        s.loaded = Some(item);
+    }
+    s.set_tool("placeGun");
+    Ok(json!({"name": name, "kind": "text", "loaded": true, "remaining": loaded_count(s), "warnings": warnings}))
+}
+
 /// Add a decoded asset with a fresh id, replacing the previous placement queue (or, with
-/// `append` and an image already loaded, queued after it).
+/// `append` and an item already loaded, queued after it).
 fn load_cursor(s: &mut Session, mut asset: Asset, size: (f64, f64), append: bool) -> Result<Value> {
     check_cursor_room(s, 1, append, "place.load")?;
     let name = asset.name.clone();
@@ -577,7 +648,7 @@ fn load_cursor(s: &mut Session, mut asset: Asset, size: (f64, f64), append: bool
         asset.id = AssetId(d.alloc());
         Ok(d.add_asset(asset))
     })?;
-    let image = crate::LoadedGraphic { asset: aid, size };
+    let image = crate::LoadedPlace::Graphic(crate::LoadedGraphic { asset: aid, size });
     if append && s.loaded.is_some() {
         s.loaded_queue.push_back(image);
     } else {
@@ -588,86 +659,144 @@ fn load_cursor(s: &mut Session, mut asset: Asset, size: (f64, f64), append: bool
     Ok(json!({"asset": aid.0, "name": name, "width": pw, "height": ph, "loaded": true}))
 }
 
-/// Cancel every pending image if Undo removed an asset used by the cursor.
+/// Merge only the text-import option fields (never file payloads) from top-level defaults and a batch entry.
+fn merge_text_options(defaults: &Value, entry: &Value) -> Value {
+    let mut merged = serde_json::Map::new();
+    for key in ["removeStyles", "styleConflicts", "styleMap", "link", "autoflow"] {
+        if let Some(v) = entry.get(key).or_else(|| defaults.get(key)) {
+            merged.insert(key.into(), v.clone());
+        }
+    }
+    Value::Object(merged)
+}
+
+/// Cancel every pending item if Undo removed an asset or the active document changed.
 fn validate_place_cursor(s: &mut Session, command: &str) -> Result<()> {
     // An empty cursor is its own error, and leaves the tool as it is.
     if s.loaded.is_none() {
         return Err(bad(command, "nothing loaded in the place cursor"));
     }
-    let valid = s.loaded.iter().chain(s.loaded_queue.iter()).all(|image| s.doc().is_ok_and(|d| d.doc.assets.contains_key(&image.asset)));
+    let valid = s.doc().is_ok_and(|d| {
+        s.loaded.iter().chain(s.loaded_queue.iter()).all(|item| match item {
+            crate::LoadedPlace::Graphic(image) => d.doc.assets.contains_key(&image.asset),
+            crate::LoadedPlace::Text(text) => text.doc_uid == d.uid,
+        })
+    });
     if !valid {
         s.unload_place_cursor();
-        return Err(bad(command, "the loaded graphic is no longer in the document"));
+        return Err(bad(command, "the loaded item is no longer valid for this document"));
     }
     Ok(())
 }
 
-/// Place the current image and advance the cursor only after success.
+/// Place the current item and advance the cursor only after success.
 pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
     validate_place_cursor(s, "place.drop")?;
-    let crate::LoadedGraphic { asset: aid, size: (nw, nh) } = s.loaded.ok_or_else(|| bad("place.drop", "nothing loaded in the place cursor"))?;
+    let loaded = s.loaded.clone().ok_or_else(|| bad("place.drop", "nothing loaded in the place cursor"))?;
     let sr = crate::cmd::spread_param(p, "place.drop")?;
     let lid = s.doc()?.active_layer;
     let frame = crate::cmd::id_param(p, "frame");
     let rect = crate::cmd::rect_param(p, "rect");
     let (x, y) = (crate::cmd::f64_or(p, "x", 0.0), crate::cmd::f64_or(p, "y", 0.0));
-    let d = &s.doc()?.doc;
-    let (frame_rect, xf, auto_fit) = if let Some(fid) = frame {
-        let it = d.item(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
-        let r = it.inner_bounds();
-        let k = (r.width() / nw).max(r.height() / nh);
-        let fill = Affine::translate((r.x0 + (r.width() - nw * k) / 2.0, r.y0 + (r.height() - nh * k) / 2.0)) * Affine::scale(k);
-        // Over the graphic it replaces (the frame's crop and zoom carry over), else fill the frame
-        // proportionally once. Auto-Fit stays off, so resizing the frame crops.
-        (r, in_place_of(it, (nw, nh)).unwrap_or(fill), Default::default())
-    } else {
-        if d.spread(sr).is_none() {
-            return Err(bad("place.drop", "no such spread"));
+    match loaded {
+        crate::LoadedPlace::Graphic(crate::LoadedGraphic { asset: aid, size: (nw, nh) }) => {
+            let d = &s.doc()?.doc;
+            let (frame_rect, xf, auto_fit) = if let Some(fid) = frame {
+                let it = d.item(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
+                let r = it.inner_bounds();
+                let k = (r.width() / nw).max(r.height() / nh);
+                let fill = Affine::translate((r.x0 + (r.width() - nw * k) / 2.0, r.y0 + (r.height() - nh * k) / 2.0)) * Affine::scale(k);
+                // Over the graphic it replaces (the frame's crop and zoom carry over), else fill the frame
+                // proportionally once. Auto-Fit stays off, so resizing the frame crops.
+                (r, in_place_of(it, (nw, nh)).unwrap_or(fill), Default::default())
+            } else {
+                if d.spread(sr).is_none() {
+                    return Err(bad("place.drop", "no such spread"));
+                }
+                // Drag: fit proportionally; click: actual size at the point.
+                let (r, k) = match rect {
+                    Some(r) if r.width() > designcraft_tools::PLACE_DRAG_MIN && r.height() > designcraft_tools::PLACE_DRAG_MIN => {
+                        let k = (r.width() / nw).min(r.height() / nh);
+                        (Rect::new(r.x0, r.y0, r.x0 + nw * k, r.y0 + nh * k), k)
+                    }
+                    _ => (Rect::new(x, y, x + nw, y + nh), 1.0),
+                };
+                (r, Affine::translate((r.x0, r.y0)) * Affine::scale(k), Default::default())
+            };
+            validate_placement((nw, nh), frame_rect, xf, "place.drop")?;
+            let r = s.edit(|d, sel| {
+                let graphic = Content::Graphic(Graphic {
+                    layer_options: None,
+                    asset: aid,
+                    size: (nw, nh),
+                    xf,
+                    clip: None,
+                    auto_fit,
+                    fit_align: 4,
+                    crop: [0.0; 4],
+                    wrap: Default::default(),
+                    fill: Default::default(),
+                });
+                let id = if let Some(fid) = frame {
+                    let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
+                    it.content = Content::Graphic(replacing_graphic(it, aid, (nw, nh), xf));
+                    fid
+                } else {
+                    let id = ItemId(d.alloc());
+                    let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(frame_rect));
+                    it.object_style = d.styles.default_graphic_frame.clone();
+                    if let Some(os) = d.styles.object_style(&it.object_style) {
+                        os.apply_to(&mut it);
+                    }
+                    it.content = graphic;
+                    d.insert_item(sr, it, None)?;
+                    id
+                };
+                *sel = Selection::items(vec![id]);
+                Ok(json!({"id": id.0}))
+            })?;
+            advance_place_cursor(s);
+            Ok(r)
         }
-        // Drag: fit proportionally; click: actual size at the point.
-        let (r, k) = match rect {
-            Some(r) if r.width() > designcraft_tools::PLACE_DRAG_MIN && r.height() > designcraft_tools::PLACE_DRAG_MIN => {
-                let k = (r.width() / nw).min(r.height() / nh);
-                (Rect::new(r.x0, r.y0, r.x0 + nw * k, r.y0 + nh * k), k)
-            }
-            _ => (Rect::new(x, y, x + nw, y + nh), 1.0),
-        };
-        (r, Affine::translate((r.x0, r.y0)) * Affine::scale(k), Default::default())
-    };
-    validate_placement((nw, nh), frame_rect, xf, "place.drop")?;
-    let r = s.edit(|d, sel| {
-        let graphic = Content::Graphic(Graphic {
-            layer_options: None,
-            asset: aid,
-            size: (nw, nh),
-            xf,
-            clip: None,
-            auto_fit,
-            fit_align: 4,
-            crop: [0.0; 4],
-            wrap: Default::default(),
-            fill: Default::default(),
-        });
-        let id = if let Some(fid) = frame {
-            let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
-            it.content = Content::Graphic(replacing_graphic(it, aid, (nw, nh), xf));
-            fid
-        } else {
-            let id = ItemId(d.alloc());
-            let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(frame_rect));
-            it.object_style = d.styles.default_graphic_frame.clone();
-            if let Some(os) = d.styles.object_style(&it.object_style) {
-                os.apply_to(&mut it);
-            }
-            it.content = graphic;
-            d.insert_item(sr, it, None)?;
-            id
-        };
-        *sel = Selection::items(vec![id]);
-        Ok(json!({"id": id.0}))
-    })?;
-    advance_place_cursor(s);
-    Ok(r)
+        crate::LoadedPlace::Text(lt) => {
+            let autoflow_override = p.get("autoflow").and_then(Value::as_bool).unwrap_or(false);
+            let target = {
+                let d = &s.doc()?.doc;
+                if let Some(fid) = frame {
+                    let it = d.item(fid).ok_or_else(|| bad("place.drop", "no such frame"))?;
+                    if crate::cmd::place_text::item_locked(d, fid) {
+                        return Err(bad("place.drop", "the frame is locked"));
+                    }
+                    if !(matches!(it.content, Content::Text(_)) || (matches!(it.content, Content::Unassigned) && it.path.encloses_area())) {
+                        return Err(bad("place.drop", "the frame cannot hold text"));
+                    }
+                    crate::cmd::place_text::TextTarget::Frame(fid)
+                } else {
+                    if d.spread(sr).is_none() {
+                        return Err(bad("place.drop", "no such spread"));
+                    }
+                    let frame_rect = match rect {
+                        Some(r) if r.width() > designcraft_tools::PLACE_DRAG_MIN && r.height() > designcraft_tools::PLACE_DRAG_MIN => {
+                            crate::cmd::finite_rect("place.drop", r)?
+                        }
+                        _ => {
+                            if !x.is_finite() || !y.is_finite() {
+                                return Err(bad("place.drop", "coordinates must be finite"));
+                            }
+                            let r = designcraft_tools::thread::click_frame_rect(d, sr, designcraft_geom::Point::new(x, y))
+                                .unwrap_or_else(|| Rect::new(x, y, x + 200.0, y + 100.0));
+                            crate::cmd::finite_rect("place.drop", r)?
+                        }
+                    };
+                    crate::cmd::place_text::TextTarget::NewFrame { spread: sr, layer: lid, rect: frame_rect }
+                }
+            };
+            let (fid, sid, pages, overset) =
+                s.edit(|d, sel| crate::cmd::place_text::drop_loaded_text(d, sel, &lt, target, lt.autoflow || autoflow_override, "place.drop"))?;
+            advance_place_cursor(s);
+            Ok(json!({"id": fid.0, "story": sid.0, "pagesAdded": pages, "overset": overset}))
+        }
+    }
 }
 
 /// Advance in file order, returning to selection when the queue is exhausted.
@@ -678,26 +807,28 @@ fn advance_place_cursor(s: &mut Session) {
     }
 }
 
-/// Drop the current loaded image without placing it and move to the next; the last one ends placing.
+/// Drop the current loaded item without placing it and move to the next; the last one ends placing.
 pub(super) fn place_skip(s: &mut Session, _p: &Value) -> Result<Value> {
     validate_place_cursor(s, "place.skip")?;
     advance_place_cursor(s);
     Ok(json!({"remaining": loaded_count(s)}))
 }
 
-/// Rotate the loaded images: `dir` 1 makes the next one current (the current one goes to the back),
+/// Rotate the loaded items: `dir` 1 makes the next one current (the current one goes to the back),
 /// -1 the previous one (the last goes to the front).
 pub(super) fn place_cycle(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "place.cycle";
     let dir = p.get("dir").and_then(Value::as_i64).filter(|d| matches!(d, 1 | -1)).ok_or_else(|| bad(ID, "dir must be 1 or -1"))?;
     validate_place_cursor(s, ID)?;
-    if let Some(current) = s.loaded {
+    if let Some(current) = s.loaded.take() {
         if dir == 1 {
             s.loaded_queue.push_back(current);
             s.loaded = s.loaded_queue.pop_front();
         } else if let Some(last) = s.loaded_queue.pop_back() {
             s.loaded_queue.push_front(current);
             s.loaded = Some(last);
+        } else {
+            s.loaded = Some(current);
         }
     }
     Ok(json!({"remaining": loaded_count(s)}))
@@ -788,6 +919,26 @@ fn insert_grid_image(
     Ok(id)
 }
 
+/// Insert a loaded graphic or text item into one grid cell.
+fn insert_grid_item(
+    d: &mut designcraft_doc::Document,
+    sel: &mut Selection,
+    spread: designcraft_doc::SpreadRef,
+    layer: designcraft_doc::LayerId,
+    item: &crate::LoadedPlace,
+    rect: Rect,
+    command: &str,
+) -> Result<ItemId> {
+    match item {
+        crate::LoadedPlace::Graphic(image) => insert_grid_image(d, spread, layer, *image, rect, command),
+        crate::LoadedPlace::Text(text) => {
+            let target = crate::cmd::place_text::TextTarget::NewFrame { spread, layer, rect };
+            let (fid, _, _, _) = crate::cmd::place_text::drop_loaded_text(d, sel, text, target, false, command)?;
+            Ok(fid)
+        }
+    }
+}
+
 /// Place a row-major grid as one undoable edit.
 pub(super) fn place_grid(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "place.grid";
@@ -795,16 +946,16 @@ pub(super) fn place_grid(s: &mut Session, p: &Value) -> Result<Value> {
     let (columns, rows, column_gutter, row_gutter) = grid_dimensions(p, ID, 1, 1)?;
     let rect = crate::cmd::rect_param(p, "rect").ok_or_else(|| bad(ID, "missing rect"))?;
     let cells = grid_cells(rect, columns, rows, column_gutter, row_gutter, ID)?;
-    let images: Vec<_> = s.loaded.iter().chain(s.loaded_queue.iter()).copied().take(cells.len()).collect();
-    if images.is_empty() {
+    let items: Vec<_> = s.loaded.iter().chain(s.loaded_queue.iter()).take(cells.len()).cloned().collect();
+    if items.is_empty() {
         return Err(bad(ID, "nothing loaded in the place cursor"));
     }
     let layer = s.doc()?.active_layer;
     let spread = crate::cmd::spread_param(p, ID)?;
     let ids = s.edit(|d, sel| {
-        let mut ids = Vec::with_capacity(images.len());
-        for (image, rect) in images.iter().zip(cells) {
-            ids.push(insert_grid_image(d, spread, layer, *image, rect, ID)?);
+        let mut ids = Vec::with_capacity(items.len());
+        for (item, rect) in items.iter().zip(cells) {
+            ids.push(insert_grid_item(d, sel, spread, layer, item, rect, ID)?);
         }
         *sel = Selection::items(ids.clone());
         Ok(ids)
@@ -815,7 +966,7 @@ pub(super) fn place_grid(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"ids": ids.iter().map(|id| id.0).collect::<Vec<_>>(), "remaining": loaded_count(s)}))
 }
 
-/// Place all queued images on new pages as one undoable edit.
+/// Place all queued items on new pages as one undoable edit.
 pub(super) fn place_contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "place.contactSheet";
     validate_place_cursor(s, ID)?;
@@ -824,25 +975,25 @@ pub(super) fn place_contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     if !margin.is_finite() || margin < 0.0 {
         return Err(bad(ID, "invalid margin"));
     }
-    let images: Vec<_> = s.loaded.iter().chain(s.loaded_queue.iter()).copied().collect();
-    if images.is_empty() {
+    let items: Vec<_> = s.loaded.iter().chain(s.loaded_queue.iter()).cloned().collect();
+    if items.is_empty() {
         return Err(bad(ID, "load images first using File > Place"));
     }
     let layer = s.doc()?.active_layer;
     let per_page = columns.saturating_mul(rows).max(1);
-    let count = images.len().div_ceil(per_page);
+    let count = items.len().div_ceil(per_page);
     let ids = s.edit(|d, sel| {
         let after = d.page_count().saturating_sub(1);
         d.insert_pages(Some(after), count, None)?;
-        let mut ids = Vec::with_capacity(images.len());
-        for (page_offset, chunk) in images.chunks(per_page).enumerate() {
+        let mut ids = Vec::with_capacity(items.len());
+        for (page_offset, chunk) in items.chunks(per_page).enumerate() {
             let index = after.saturating_add(1).saturating_add(page_offset);
             let (si, pi) = d.page_loc(index).ok_or_else(|| bad(ID, "missing page"))?;
             let b = d.spreads.get(si).and_then(|sp| sp.pages.get(pi)).ok_or_else(|| bad(ID, "missing page"))?.bounds();
             let cells =
                 grid_cells(Rect::new(b.x0 + margin, b.y0 + margin, b.x1 - margin, b.y1 - margin), columns, rows, column_gutter, row_gutter, ID)?;
-            for (image, rect) in chunk.iter().zip(cells) {
-                ids.push(insert_grid_image(d, designcraft_doc::SpreadRef::Doc(si), layer, *image, rect, ID)?);
+            for (item, rect) in chunk.iter().zip(cells) {
+                ids.push(insert_grid_item(d, sel, designcraft_doc::SpreadRef::Doc(si), layer, item, rect, ID)?);
             }
         }
         *sel = Selection::items(ids.clone());
@@ -977,7 +1128,7 @@ pub(super) mod image_place_tests {
     fn loaded_names(s: &Session) -> Vec<String> {
         let Ok(st) = s.doc() else { return Vec::new() };
         let d = &st.doc;
-        s.loaded.iter().chain(s.loaded_queue.iter()).map(|g| d.assets[&g.asset].name.clone()).collect()
+        s.loaded.iter().chain(s.loaded_queue.iter()).map(|item| item.name(d).to_string()).collect()
     }
 
     #[test]
@@ -1009,6 +1160,57 @@ pub(super) mod image_place_tests {
         assert_eq!(loaded_names(&s), ["2.png", "0.png", "1.png"]);
         assert!(s.execute("place.cycle", &json!({"dir": 2})).is_err());
         assert!(s.execute("place.cycle", &json!({})).is_err());
+    }
+
+    #[test]
+    fn place_load_text_and_mixed_queue_cycle_skip_grid_and_cancel() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let txt_a = crate::cmd::base64_encode(b"First file");
+        let txt_b = crate::cmd::base64_encode(b"Second file");
+        let r = s
+            .execute(
+                "place.load",
+                &json!({"files": [{"base64": test_png(10), "name": "pic.png"}, {"base64": txt_a, "name": "a.txt"}, {"base64": txt_b, "name": "b.txt"}]}),
+            )
+            .unwrap();
+        assert_eq!(r["remaining"], 3);
+        assert_eq!(s.tool_id(), "placeGun");
+        assert_eq!(loaded_names(&s), ["pic.png", "a.txt", "b.txt"]);
+
+        // Append another text file.
+        let txt_c = crate::cmd::base64_encode(b"Third file");
+        s.execute("place.load", &json!({"base64": txt_c, "name": "c.txt", "append": true})).unwrap();
+        assert_eq!(loaded_names(&s), ["pic.png", "a.txt", "b.txt", "c.txt"]);
+
+        // Cycle forward and backward.
+        s.execute("place.cycle", &json!({"dir": 1})).unwrap();
+        assert_eq!(loaded_names(&s), ["a.txt", "b.txt", "c.txt", "pic.png"]);
+        s.execute("place.cycle", &json!({"dir": -1})).unwrap();
+        assert_eq!(loaded_names(&s), ["pic.png", "a.txt", "b.txt", "c.txt"]);
+
+        // Grid places mixed graphic + text items as one undo step.
+        let grid = s.execute("place.grid", &json!({"rect": [36, 36, 242, 136], "columns": 2, "rows": 1})).unwrap();
+        assert_eq!(grid["remaining"], 2);
+        assert_eq!(loaded_names(&s), ["b.txt", "c.txt"]);
+        let d = &s.doc().unwrap().doc;
+        assert!(matches!(d.item(ItemId(grid["ids"][0].as_u64().unwrap())).unwrap().content, Content::Graphic(_)));
+        let text_id = ItemId(grid["ids"][1].as_u64().unwrap());
+        let Content::Text(tf) = &d.item(text_id).unwrap().content else { panic!("expected text frame") };
+        assert_eq!(d.story(tf.story).unwrap().text, "First file");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.item(text_id).is_none(), "grid undoes atomically");
+
+        // Skip drops one text item; cancel clears the rest without creating frames.
+        s.execute("place.skip", &json!({})).unwrap();
+        assert_eq!(loaded_names(&s), ["c.txt"]);
+        // Cycling backward on a single loaded item keeps it loaded.
+        s.execute("place.cycle", &json!({"dir": -1})).unwrap();
+        assert_eq!(loaded_names(&s), ["c.txt"]);
+        s.execute("place.cancel", &json!({})).unwrap();
+        assert!(s.loaded.is_none() && s.loaded_queue.is_empty());
+        assert_eq!(s.tool_id(), "selection");
+        assert!(s.doc().unwrap().doc.spreads[0].items.is_empty());
     }
 
     #[test]
@@ -1962,7 +2164,7 @@ mod cursor_cap_tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         s.execute("place.load", &json!({"base64": png(), "name": "first.png"})).unwrap();
-        let first = s.loaded.unwrap();
+        let first = s.loaded.clone().unwrap();
         s.loaded_queue = std::iter::repeat_n(first, held - 1).collect();
         s
     }
@@ -2019,5 +2221,29 @@ mod cursor_cap_tests {
         let mut s = holding(MAX_LOADED_IMAGES);
         s.execute("place.load", &json!({"files": [{"base64": image, "name": "a.png"}]})).unwrap();
         assert_eq!(count(&s), 1);
+    }
+
+    #[test]
+    fn merge_text_options_copies_only_option_keys_and_skips_payloads() {
+        let defaults = json!({
+            "files": [{"base64": "HUGE_PAYLOAD", "name": "a.txt"}],
+            "removeStyles": true,
+            "styleConflicts": "autoRename",
+            "autoflow": false
+        });
+        let entry = json!({
+            "base64": "ENTRY_PAYLOAD",
+            "name": "a.txt",
+            "autoflow": true,
+            "link": false
+        });
+        let merged = super::merge_text_options(&defaults, &entry);
+        assert_eq!(merged["removeStyles"], true);
+        assert_eq!(merged["styleConflicts"], "autoRename");
+        assert_eq!(merged["autoflow"], true);
+        assert_eq!(merged["link"], false);
+        assert!(merged.get("files").is_none(), "shared batch payloads must not be cloned");
+        assert!(merged.get("base64").is_none(), "entry payload must not be cloned");
+        assert!(merged.get("name").is_none());
     }
 }

@@ -3389,7 +3389,7 @@ fn place_gun_escape_skips_and_arrows_cycle_between_drags() {
     let d = Document::new(&NewDocument::default());
     let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
     let mut cx = ctx(&d, &s, &c, &l);
-    cx.loaded = Some((40.0, 20.0));
+    cx.loaded = Some(LoadedCursor::Graphic((40.0, 20.0)));
     let mut t = create("placeGun");
     let exec = |cmd: &str, p: serde_json::Value| vec![Action::Exec(cmd.into(), p)];
     assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), exec("place.skip", serde_json::json!({})));
@@ -3411,7 +3411,7 @@ fn place_gun_grid_too_small_for_its_cells_previews_and_places_one_frame() {
     let d = Document::new(&NewDocument::default());
     let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
     let mut cx = ctx(&d, &s, &c, &l);
-    cx.loaded = Some((40.0, 20.0));
+    cx.loaded = Some(LoadedCursor::Graphic((40.0, 20.0)));
     // Drag from (10, 10) to `to`, pressing ↑ (two rows) when `grid`: the overlay before release,
     // and the release.
     let drag = |to: (f64, f64), grid: bool| {
@@ -3682,6 +3682,100 @@ fn resize_handle_beats_overlapping_live_corner_widget_and_picks_closest_handle()
     let cx2 = ctx(&d, &s2, &c, &l);
     let right_mid = at(108.0, 204.0);
     assert_eq!(t.cursor(&cx2, right_mid, Mods::default()), Cursor::ResizeH);
+}
+
+#[test]
+fn place_gun_text_click_drag_frame_and_keys() {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let (tf, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(50.0, 50.0, 150.0, 150.0), layer, "", ParaFormat::default()).unwrap();
+    let unassigned = add_rect(&mut d, Rect::new(200.0, 50.0, 300.0, 150.0));
+    let graphic = add_rect(&mut d, Rect::new(350.0, 50.0, 450.0, 150.0));
+    d.item_mut(graphic).unwrap().content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        layer_options: None,
+        asset: designcraft_doc::AssetId(1),
+        size: (100.0, 100.0),
+        xf: designcraft_geom::Affine::IDENTITY,
+        clip: None,
+        auto_fit: Default::default(),
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Default::default(),
+    });
+    let line = ItemId(d.alloc());
+    let mut line_item = Item::new(line, layer, Shape::GraphicLine, shapes::line(Point::new(50.0, 220.0), Point::new(250.0, 220.0)));
+    line_item.stroke = Stroke::default();
+    d.insert_item(SpreadRef::Doc(0), line_item, None).unwrap();
+
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let mut cx = ctx(&d, &s, &c, &l);
+    cx.loaded = Some(LoadedCursor::Text);
+    let at = |x, y| spread_pt(&l, x, y);
+    let mut t = create("placeGun");
+
+    assert_eq!(t.cursor(&cx, at(100.0, 300.0), Mods::default()), Cursor::LoadedText);
+
+    let click = |t: &mut Box<dyn Tool>, x, y, mods| {
+        let p = at(x, y);
+        let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p.x, p.y).with_mods(mods));
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p.x, p.y).with_mods(mods))
+    };
+
+    // Clicking a text frame, unassigned frame, or incompatible item passes its id so the engine
+    // places into eligible targets and rejects graphic/non-enclosing targets without consuming the queue.
+    assert_eq!(click(&mut t, 100.0, 100.0, Mods::default()), vec![Action::Exec("place.drop".into(), serde_json::json!({"frame": tf.0}))]);
+    assert_eq!(
+        click(&mut t, 250.0, 100.0, Mods { shift: true, ..Mods::default() }),
+        vec![Action::Exec("place.drop".into(), serde_json::json!({"frame": unassigned.0, "autoflow": true}))]
+    );
+    assert_eq!(click(&mut t, 400.0, 100.0, Mods::default()), vec![Action::Exec("place.drop".into(), serde_json::json!({"frame": graphic.0}))]);
+    assert_eq!(click(&mut t, 150.0, 220.0, Mods::default()), vec![Action::Exec("place.drop".into(), serde_json::json!({"frame": line.0}))]);
+    // Clicking genuinely empty canvas places at the click point.
+    let spread = spread_json(SpreadRef::Doc(0));
+    let out = click(&mut t, 120.0, 320.0, Mods::default());
+    assert_eq!(out, vec![Action::Exec("place.drop".into(), serde_json::json!({"spread": spread, "x": 120.0, "y": 320.0}))]);
+    let out = click(&mut t, 120.0, 320.0, Mods { shift: true, ..Mods::default() });
+    assert_eq!(out, vec![Action::Exec("place.drop".into(), serde_json::json!({"spread": spread, "x": 120.0, "y": 320.0, "autoflow": true}))]);
+
+    // Free-form drag switches cursor to crosshair, shows W/H measure and drawn frame, and passes `rect`.
+    let (p0, p1) = (at(80.0, 280.0), at(280.0, 400.0));
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + 1.0, p0.y + 1.0));
+    assert_eq!(t.cursor(&cx, Point::new(p0.x + 1.0, p0.y + 1.0), Mods::default()), Cursor::LoadedText);
+    assert!(t.overlays(&cx).is_empty());
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p1.x, p1.y));
+    assert_eq!(t.cursor(&cx, p1, Mods::default()), Cursor::Crosshair);
+    let overlays = t.overlays(&cx);
+    assert!(overlays.iter().any(|o| matches!(o, Overlay::Marquee(r) if *r == Rect::from_points(p0, p1))), "{overlays:?}");
+    assert!(overlays.iter().any(|o| matches!(o, Overlay::Measure { text, .. } if text.contains("W:") && text.contains("H:"))), "{overlays:?}");
+    let out = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p1.x, p1.y));
+    assert_eq!(
+        out,
+        vec![Action::Exec("place.drop".into(), serde_json::json!({"spread": spread, "x": 80.0, "y": 280.0, "rect": [80.0, 280.0, 280.0, 400.0]}))]
+    );
+
+    // A thin drag past 3px but <= PLACE_DRAG_MIN previews the column click frame and omits `rect`.
+    let p_thin = at(120.0, 281.0);
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p_thin.x, p_thin.y));
+    let expected_click_rect = crate::thread::click_frame_rect(&d, SpreadRef::Doc(0), Point::new(80.0, 280.0)).unwrap();
+    let expected_canvas_rect = Rect::from_points(
+        l.to_canvas(SpreadRef::Doc(0), expected_click_rect.origin()),
+        l.to_canvas(SpreadRef::Doc(0), Point::new(expected_click_rect.x1, expected_click_rect.y1)),
+    );
+    assert!(t.overlays(&cx).iter().any(|o| matches!(o, Overlay::Marquee(r) if *r == expected_canvas_rect)));
+    let out = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p_thin.x, p_thin.y));
+    assert_eq!(out, vec![Action::Exec("place.drop".into(), serde_json::json!({"spread": spread, "x": 80.0, "y": 280.0}))]);
+
+    // Escape skips, arrows cycle between drags, and arrows during a drag create a place.grid.
+    assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Exec("place.skip".into(), serde_json::json!({}))]);
+    assert_eq!(t.key(&cx, ToolKey::Right, Mods::default()), vec![Action::Exec("place.cycle".into(), serde_json::json!({"dir": 1}))]);
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p1.x, p1.y));
+    assert_eq!(t.key(&cx, ToolKey::Right, Mods::default()), vec![Action::Handled]);
+    let out = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p1.x, p1.y));
+    assert!(matches!(out.as_slice(), [Action::Exec(cmd, p)] if cmd == "place.grid" && p["columns"] == 2), "{out:?}");
 }
 
 /// Marquee selection selects horizontal and vertical zero-thickness lines inside the pasteboard,

@@ -650,11 +650,15 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
     let m = Mods { shift: modifiers.shift, alt: modifiers.alt, cmd: modifiers.command, ctrl: modifiers.ctrl, space: false };
     // An Escape the tool did not take deselects, as everywhere else, only with no gesture in progress.
     let busy = app.session.tool_busy();
+    let place_gun_loaded = app.session.tool_id() == "placeGun" && app.session.loaded.is_some();
     let handled = app.session.tool_key(k, m, vi).unwrap_or(false);
     if !handled && k == ToolKey::Escape && !busy {
         let _ = app.run("edit.deselectAll", json!({}));
     }
     app.after_engine();
+    if place_gun_loaded && handled && (k == ToolKey::Escape || (!busy && matches!(k, ToolKey::Left | ToolKey::Right | ToolKey::Up | ToolKey::Down))) {
+        super::announce_loaded_cursor(app);
+    }
 }
 
 /// The keys a floating panel's own OS window left over once the shortcuts took theirs: the

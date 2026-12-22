@@ -732,6 +732,476 @@ fn word_item_with_a_page_break_inside_keeps_one_number() {
 }
 
 #[test]
+fn place_text_with_load_cursor_click_and_drag_placement() {
+    use designcraft_doc::Content;
+    use designcraft_tools::{Cursor, Mods, PointerEvent, PointerKind};
+
+    let dir = std::env::temp_dir().join(format!("dc-place-cursor-text-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let txt_path = dir.join("story.txt");
+    std::fs::write(&txt_path, "Loaded cursor text\nSecond line").unwrap();
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter", "pages": 1, "columns": 2, "gutter": 18, "margins": 36})).unwrap();
+    let v = crate::ViewInfo::at_zoom(1.0);
+
+    // 1. Nothing selected: loads cursor without creating a frame yet, and sets placeGun.
+    let res = s.execute("file.place", &json!({"path": txt_path.to_string_lossy(), "loadCursor": true, "link": true})).unwrap();
+    assert_eq!(res["loaded"], true);
+    assert_eq!(res["kind"], "text");
+    assert_eq!(s.tool_id(), "placeGun");
+    assert!(s.doc().unwrap().doc.spreads[0].items.is_empty());
+    assert_eq!(s.cursor(designcraft_geom::Point::new(100.0, 100.0), Mods::default(), v), Cursor::LoadedText);
+
+    // Click on page creates a column-width text frame and preserves link.
+    let col0 = s.doc().unwrap().doc.page(0).unwrap().column_rects()[0];
+    let pt = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(col0.x0 + 10.0, 120.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, pt.x, pt.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, pt.x, pt.y), v).unwrap();
+    assert!(s.loaded.is_none());
+    assert_eq!(s.tool_id(), "selection");
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.spreads[0].items.len(), 1);
+    let created = &d.spreads[0].items[0];
+    assert_eq!(created.bounds(), Rect::new(col0.x0, 120.0, col0.x1, col0.y1));
+    let Content::Text(tf) = &created.content else { panic!("expected text frame") };
+    let st = d.story(tf.story).unwrap();
+    assert_eq!(st.text, "Loaded cursor text\nSecond line");
+    assert!(st.file_link.is_some(), "link preserved through cursor drop");
+
+    // 2. Drag previews and creates a frame of the drawn size.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let b64 = crate::cmd::base64_encode(b"Dragged story");
+    s.execute("file.place", &json!({"base64": b64, "name": "drag.txt", "loadCursor": true})).unwrap();
+    let p0 = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(320.0, 100.0));
+    let p1 = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(500.0, 220.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    let preview = s
+        .overlays(v)
+        .into_iter()
+        .find_map(|o| match o {
+            designcraft_tools::Overlay::Marquee(r) => Some(r),
+            _ => None,
+        })
+        .expect("drag preview marquee");
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+    let dragged = s.doc().unwrap().doc.spreads[0].items.last().unwrap();
+    let shown = s.layout().xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(preview);
+    assert_eq!(dragged.bounds(), shown);
+
+    let v_nosnap = crate::ViewInfo { snap: designcraft_tools::SnapView::OFF, ..v };
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    s.execute("file.place", &json!({"base64": b64, "name": "drag2.txt", "loadCursor": true})).unwrap();
+    let p2 = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(320.0, 260.0));
+    let p3 = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(500.0, 380.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, p2.x, p2.y), v_nosnap).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p3.x, p3.y), v_nosnap).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, p3.x, p3.y), v_nosnap).unwrap();
+    let dragged2 = s.doc().unwrap().doc.spreads[0].items.last().unwrap();
+    assert_eq!(dragged2.bounds(), Rect::new(320.0, 260.0, 500.0, 380.0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn place_text_with_load_cursor_targets_and_docx_autoflow() {
+    use designcraft_doc::{Content, ItemId};
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter", "pages": 1, "columns": 2, "gutter": 18, "margins": 36})).unwrap();
+    let v = crate::ViewInfo::at_zoom(1.0);
+
+    // 1. Drop into an existing unassigned frame, and reject locked / graphic frames without advancing cursor.
+    let target = ItemId(s.execute("frame.create", &json!({"rect": [50, 500, 250, 620], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap());
+    let locked = ItemId(s.execute("frame.create", &json!({"rect": [300, 500, 450, 620], "content": "text"})).unwrap()["id"].as_u64().unwrap());
+    s.execute("object.lock", &json!({"ids": [locked.0]})).unwrap();
+    let graphic = ItemId(s.execute("frame.create", &json!({"rect": [50, 640, 150, 720], "content": "graphic"})).unwrap()["id"].as_u64().unwrap());
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png();
+    s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "g.png", "frame": graphic.0})).unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+
+    s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(b"Into existing"), "name": "in.txt", "loadCursor": true})).unwrap();
+    assert!(s.execute("place.drop", &json!({"frame": locked.0})).is_err());
+    assert!(s.execute("place.drop", &json!({"frame": graphic.0})).is_err());
+    assert!(s.loaded.is_some(), "failed drop does not advance cursor");
+
+    let click_target = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(100.0, 550.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, click_target.x, click_target.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, click_target.x, click_target.y), v).unwrap();
+    assert!(s.loaded.is_none());
+    let Content::Text(tf) = &s.doc().unwrap().doc.item(target).unwrap().content else { panic!("expected text") };
+    assert_eq!(s.doc().unwrap().doc.story(tf.story).unwrap().text, "Into existing");
+
+    // 2. Selected unassigned/text frame or caret still places immediately; selected graphic frame loads cursor.
+    s.execute("selection.set", &json!({"ids": [graphic.0]})).unwrap();
+    s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(b"Deferred"), "name": "g.txt", "loadCursor": true})).unwrap();
+    assert!(s.loaded.is_some(), "graphic frame selection defers text to cursor");
+    s.execute("place.cancel", &json!({})).unwrap();
+
+    s.execute("selection.set", &json!({"ids": [target.0]})).unwrap();
+    s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(b"Replaced selected"), "name": "s.txt", "loadCursor": true})).unwrap();
+    assert!(s.loaded.is_none(), "selected text frame fills immediately");
+    let target_story = match &s.doc().unwrap().doc.item(target).unwrap().content {
+        Content::Text(tf) => tf.story,
+        _ => panic!("expected text"),
+    };
+    assert_eq!(s.doc().unwrap().doc.story(target_story).unwrap().text, "Replaced selected");
+
+    s.execute("text.select", &json!({"story": target_story.0, "anchor": 8, "focus": 8})).unwrap();
+    s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(b" inside"), "name": "c.txt", "loadCursor": true})).unwrap();
+    assert!(s.loaded.is_none(), "caret inserts immediately");
+    assert_eq!(s.doc().unwrap().doc.story(target_story).unwrap().text, "Replaced inside selected");
+
+    // 3. DOCX styles, styleMap, styleConflicts, and Shift autoflow work across load/drop; Undo removes dropped items.
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/></w:style></w:styles>"#
+    );
+    let body_text = "Word body paragraph ".repeat(30);
+    let doc = format!(
+        r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Body"/></w:pPr><w:r><w:t>{body_text}</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let docx_b64 = crate::cmd::base64_encode(&super::word_package(&doc, &styles));
+    s.execute("style.paragraph.create", &json!({"name": "Body"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Headline"})).unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    s.execute(
+        "file.place",
+        &json!({"base64": docx_b64, "name": "doc.docx", "loadCursor": true, "styleMap": {"Title": "Headline"}, "styleConflicts": "autoRename"}),
+    )
+    .unwrap();
+    assert!(s.loaded.is_some());
+    assert!(s.doc().unwrap().doc.styles.para("Body_wrd_1").is_none(), "styles are not imported until drop");
+
+    let items_before = s.doc().unwrap().doc.spreads[0].items.len();
+    let drop_res = s.execute("place.drop", &json!({"rect": [36, 260, 180, 320], "autoflow": true})).unwrap();
+    assert_eq!(drop_res["overset"], false);
+    assert!(s.doc().unwrap().doc.styles.para("Body_wrd_1").is_some());
+    let sid = StoryId(drop_res["story"].as_u64().unwrap());
+    let st = s.doc().unwrap().doc.story(sid).unwrap();
+    assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Headline", "Body_wrd_1"]);
+    assert!(st.frames.len() >= 2, "Shift/autoflow threaded frames");
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), items_before);
+    assert!(s.doc().unwrap().doc.styles.para("Body_wrd_1").is_none());
+}
+
+#[test]
+fn loaded_text_preview_handles_unicode_markers_and_tables() {
+    let mut story = Story::with_text(StoryId(1), "\n\u{E000}\u{E001}\tHello\u{0007} world\n\n", Default::default());
+    assert_eq!(super::loaded_text_preview("a.txt", &story), "Hello world");
+
+    // Multi-byte UTF-8 boundary truncation does not panic and appends an ellipsis.
+    let long = "é".repeat(300);
+    story = Story::with_text(StoryId(1), &long, Default::default());
+    let snippet = super::loaded_text_preview("long.txt", &story);
+    assert!(snippet.ends_with('…'));
+    assert!(snippet.chars().count() <= 241);
+
+    // Exact 240-char line followed by another line checks capacity before pushing '\n'.
+    let exact_line = format!("{}\nb", "a".repeat(240));
+    story = Story::with_text(StoryId(1), &exact_line, Default::default());
+    let snippet = super::loaded_text_preview("exact.txt", &story);
+    assert!(snippet.ends_with('…'));
+    assert!(!snippet.contains('\n'));
+    assert_eq!(snippet.chars().count(), 241);
+
+    // Table-only story falls back to cell text; empty story falls back to file name.
+    let mut table_story = Story::new(StoryId(1));
+    let cell_story = Story::with_text(StoryId(2), "Cell A", Default::default());
+    let mut tbl = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    tbl.cells[0].text = cell_story;
+    table_story.tables.insert(1, std::sync::Arc::new(tbl));
+    assert_eq!(super::loaded_text_preview("book.xlsx", &table_story), "Cell A");
+    assert_eq!(super::loaded_text_preview("empty.txt", &Story::new(StoryId(1))), "empty.txt");
+}
+
+#[test]
+fn place_text_drop_rejects_locked_group_ancestor_but_allows_unlocked_group() {
+    use designcraft_doc::{Content, ItemId};
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter"})).unwrap();
+    let v = crate::ViewInfo::at_zoom(1.0);
+
+    let locked_tf = ItemId(
+        s.execute("frame.create", &json!({"rect": [50, 50, 200, 150], "content": "text", "text": "Keep me"})).unwrap()["id"].as_u64().unwrap(),
+    );
+    let sibling1 = ItemId(s.execute("frame.create", &json!({"rect": [220, 50, 260, 90]})).unwrap()["id"].as_u64().unwrap());
+    let locked_group = ItemId(s.execute("object.group", &json!({"ids": [locked_tf.0, sibling1.0]})).unwrap()["id"].as_u64().unwrap());
+    s.execute("object.lock", &json!({"ids": [locked_group.0]})).unwrap();
+    assert!(!s.doc().unwrap().doc.item(locked_tf).unwrap().locked, "child itself stays unlocked");
+
+    let open_tf =
+        ItemId(s.execute("frame.create", &json!({"rect": [50, 220, 200, 320], "content": "text", "text": "Old"})).unwrap()["id"].as_u64().unwrap());
+    let sibling2 = ItemId(s.execute("frame.create", &json!({"rect": [220, 220, 260, 260]})).unwrap()["id"].as_u64().unwrap());
+    let _open_group = s.execute("object.group", &json!({"ids": [open_tf.0, sibling2.0]})).unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+
+    s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(b"Replacement"), "name": "new.txt", "loadCursor": true})).unwrap();
+
+    // Direct command and canvas click on the text frame inside the locked group both fail without advancing.
+    assert!(s.execute("place.drop", &json!({"frame": locked_tf.0})).is_err());
+    let p_locked = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(100.0, 100.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, p_locked.x, p_locked.y), v).unwrap();
+    assert!(s.pointer(&PointerEvent::new(PointerKind::Up, p_locked.x, p_locked.y), v).is_err());
+    assert!(s.loaded.is_some(), "cursor stays loaded after locked-ancestor rejection");
+    let Content::Text(tf) = &s.doc().unwrap().doc.item(locked_tf).unwrap().content else { panic!("expected text") };
+    assert_eq!(s.doc().unwrap().doc.story(tf.story).unwrap().text, "Keep me");
+
+    // Clicking the text frame inside an unlocked group succeeds and advances the cursor.
+    let p_open = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(100.0, 270.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, p_open.x, p_open.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, p_open.x, p_open.y), v).unwrap();
+    assert!(s.loaded.is_none(), "cursor advances after placing into unlocked group");
+    let Content::Text(tf) = &s.doc().unwrap().doc.item(open_tf).unwrap().content else { panic!("expected text") };
+    assert_eq!(s.doc().unwrap().doc.story(tf.story).unwrap().text, "Replacement");
+}
+
+#[test]
+fn place_text_drop_drops_deleted_style_map_destination_and_keeps_valid_ones() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Headline"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "KeepBody"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "DropChar"})).unwrap();
+    s.execute("style.character.create", &json!({"name": "Headline"})).unwrap();
+    s.execute("style.character.create", &json!({"name": "DropChar"})).unwrap();
+
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/></w:style>
+        <w:style w:type="character" w:styleId="Emph"><w:name w:val="Emph"/></w:style>
+        <w:style w:type="character" w:styleId="Tag"><w:name w:val="Tag"/></w:style></w:styles>"#
+    );
+    let doc = format!(
+        r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:rPr><w:rStyle w:val="Emph"/></w:rPr><w:t>Heading</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Body"/></w:pPr><w:r><w:rPr><w:rStyle w:val="Tag"/></w:rPr><w:t>Copy</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let docx_b64 = crate::cmd::base64_encode(&super::word_package(&doc, &styles));
+    s.execute(
+        "file.place",
+        &json!({
+            "base64": docx_b64,
+            "name": "doc.docx",
+            "loadCursor": true,
+            "styleMap": {"Title": "Headline", "Body": "KeepBody", "Emph": "Headline", "Tag": "DropChar"}
+        }),
+    )
+    .unwrap();
+
+    // Delete paragraph Headline (while character Headline remains) and character DropChar (while paragraph DropChar remains).
+    s.execute("style.paragraph.delete", &json!({"name": "Headline"})).unwrap();
+    s.execute("style.character.delete", &json!({"name": "DropChar"})).unwrap();
+    let drop_res = s.execute("place.drop", &json!({"rect": [36, 36, 260, 200]})).unwrap();
+    let sid = StoryId(drop_res["story"].as_u64().unwrap());
+    let d = &s.doc().unwrap().doc;
+    let st = d.story(sid).unwrap();
+    assert!(d.styles.para("Title").is_some(), "dropped paragraph mapping imports Title instead of referencing deleted Headline");
+    assert!(d.styles.para("Headline").is_none());
+    assert!(d.styles.char_style("Headline").is_some(), "same-named character style remains intact");
+    assert!(d.styles.char_style("Emph").is_none(), "valid character mapping still maps Emph to character Headline");
+    assert!(d.styles.char_style("Tag").is_some(), "dropped character mapping imports Tag instead of referencing deleted DropChar");
+    assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Title", "KeepBody"]);
+    assert_eq!(st.format_after(0).style, "Headline");
+    let copy_pos = st.text.find("Copy").unwrap();
+    assert_eq!(st.format_after(copy_pos).style, "Tag");
+}
+
+#[test]
+fn place_text_linked_auto_rename_keeps_separate_para_and_char_choices_on_update() {
+    let dir = std::env::temp_dir().join(format!("dc-place-text-link-ns-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shared.docx");
+
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="SharedP"><w:name w:val="Shared"/></w:style>
+        <w:style w:type="character" w:styleId="SharedC"><w:name w:val="Shared"/></w:style></w:styles>"#
+    );
+    let make_docx = |body: &str| {
+        let doc = format!(
+            r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="SharedP"/></w:pPr><w:r><w:rPr><w:rStyle w:val="SharedC"/></w:rPr><w:t>{body}</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        super::word_package(&doc, &styles)
+    };
+    std::fs::write(&path, make_docx("First draft")).unwrap();
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter"})).unwrap();
+    // Pre-populate paragraph Shared and Shared_wrd_1 plus character Shared so Auto Rename picks
+    // Shared_wrd_2 for the paragraph style and Shared_wrd_1 for the character style.
+    s.execute("style.paragraph.create", &json!({"name": "Shared"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Shared_wrd_1"})).unwrap();
+    s.execute("style.character.create", &json!({"name": "Shared"})).unwrap();
+
+    s.execute(
+        "file.place",
+        &json!({
+            "path": path.to_string_lossy(),
+            "loadCursor": true,
+            "link": true,
+            "styleConflicts": "autoRename"
+        }),
+    )
+    .unwrap();
+    let drop_res = s.execute("place.drop", &json!({"rect": [36, 36, 260, 200]})).unwrap();
+    let sid = StoryId(drop_res["story"].as_u64().unwrap());
+    let placed = s.doc().unwrap().doc.story(sid).unwrap();
+    assert_eq!(placed.paras[0].style, "Shared_wrd_2");
+    assert_eq!(placed.format_after(0).style, "Shared_wrd_1");
+
+    // Updating the link must preserve both namespace-specific Auto Rename choices.
+    std::fs::write(&path, make_docx("Second draft")).unwrap();
+    s.execute("links.update", &json!({})).unwrap();
+    let updated = s.doc().unwrap().doc.story(sid).unwrap();
+    assert_eq!(updated.text, "Second draft");
+    assert_eq!(updated.paras[0].style, "Shared_wrd_2", "paragraph style stays on its own Auto Rename choice");
+    assert_eq!(updated.format_after(0).style, "Shared_wrd_1", "character style stays on its own Auto Rename choice");
+
+    // Temporarily removing character Shared while keeping paragraph Shared must not drop the saved character mapping.
+    let para_only_styles = format!(r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="SharedP"><w:name w:val="Shared"/></w:style></w:styles>"#);
+    let para_only_doc = format!(
+        r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="SharedP"/></w:pPr><w:r><w:t>No char style</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    std::fs::write(&path, super::word_package(&para_only_doc, &para_only_styles)).unwrap();
+    s.execute("links.update", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().paras[0].style, "Shared_wrd_2");
+
+    // When character Shared returns, reimport reuses Shared_wrd_1 instead of auto-renaming to Shared_wrd_2.
+    std::fs::write(&path, make_docx("Third draft")).unwrap();
+    s.execute("links.update", &json!({})).unwrap();
+    let restored = s.doc().unwrap().doc.story(sid).unwrap();
+    assert_eq!(restored.text, "Third draft");
+    assert_eq!(restored.paras[0].style, "Shared_wrd_2");
+    assert_eq!(restored.format_after(0).style, "Shared_wrd_1");
+    assert!(s.doc().unwrap().doc.styles.char_style("Shared_wrd_2").is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn place_text_cursor_tracks_document_owner_across_background_close() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    let doc2_uid = s.doc().unwrap().uid;
+    let b64 = crate::cmd::base64_encode(b"Doc 2 text");
+    s.execute("file.place", &json!({"base64": b64, "name": "doc2.txt", "loadCursor": true})).unwrap();
+
+    // Closing a background tab preserves doc2 as active and keeps its loaded text cursor usable.
+    s.close_document(0);
+    assert_eq!(s.doc().unwrap().uid, doc2_uid, "closing a background tab keeps the active document");
+    assert!(s.loaded.is_some());
+    let res = s.execute("place.drop", &json!({"rect": [36, 36, 200, 120]})).unwrap();
+    let sid = StoryId(res["story"].as_u64().unwrap());
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "Doc 2 text");
+
+    // Even if a LoadedText with another document's uid is present, placement refuses and unloads it.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    s.execute("file.place", &json!({"base64": b64, "name": "stale.txt", "loadCursor": true})).unwrap();
+    let Some(crate::LoadedPlace::Text(lt)) = s.loaded.as_mut() else {
+        panic!("expected loaded text cursor");
+    };
+    lt.doc_uid = doc2_uid.wrapping_add(999);
+    let items_before = s.doc().unwrap().doc.spreads[0].items.len();
+    let err = s.execute("place.drop", &json!({"rect": [36, 150, 200, 240]})).unwrap_err().to_string();
+    assert!(err.contains("valid for this document"), "{err}");
+    assert!(s.loaded.is_none());
+    assert_eq!(s.tool_id(), "selection");
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), items_before);
+}
+
+#[test]
+fn place_text_honors_explicit_spread_and_coordinates() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter", "pages": 2, "facingPages": false, "margins": 36})).unwrap();
+    let selected =
+        s.execute("frame.create", &json!({"rect": [50, 50, 200, 150], "content": "text", "text": "Keep"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [selected]})).unwrap();
+
+    let b64 = crate::cmd::base64_encode(b"Placed at coordinates");
+    let res = s.execute("file.place", &json!({"base64": b64, "name": "pos.txt", "spread": 1, "x": 120.0, "y": 240.0})).unwrap();
+    let sid = StoryId(res["story"].as_u64().unwrap());
+    let d = &s.doc().unwrap().doc;
+    // Selected frame on spread 0 is untouched; new frame lands on spread 1 starting at y = 240.
+    let kept_story = match &d.item(designcraft_doc::ItemId(selected)).unwrap().content {
+        designcraft_doc::Content::Text(tf) => tf.story,
+        _ => panic!("expected text frame"),
+    };
+    assert_eq!(d.story(kept_story).unwrap().text, "Keep");
+    assert_eq!(d.spreads[1].items.len(), 1);
+    let placed = &d.spreads[1].items[0];
+    assert_eq!(placed.bounds().y0, 240.0);
+    assert_eq!(d.story(sid).unwrap().text, "Placed at coordinates");
+
+    // Explicit `rect` with a text frame selected also creates a new frame at that rect.
+    s.execute("selection.set", &json!({"ids": [selected]})).unwrap();
+    let b64_rect = crate::cmd::base64_encode(b"Placed at rect");
+    let res = s.execute("file.place", &json!({"base64": b64_rect, "name": "rect.txt", "rect": [220.0, 200.0, 420.0, 320.0]})).unwrap();
+    let rect_sid = StoryId(res["story"].as_u64().unwrap());
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.story(kept_story).unwrap().text, "Keep");
+    assert_eq!(d.spreads[0].items.len(), 2);
+    assert_eq!(d.spreads[0].items[1].bounds(), Rect::new(220.0, 200.0, 420.0, 320.0));
+    assert_eq!(d.story(rect_sid).unwrap().text, "Placed at rect");
+}
+
+#[test]
+fn place_gun_click_on_graphic_frame_keeps_loaded_text_queue_intact() {
+    use designcraft_doc::{Content, ItemId};
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter", "pages": 1, "margins": 36})).unwrap();
+    let v = crate::ViewInfo::at_zoom(1.0);
+
+    let graphic = ItemId(s.execute("frame.create", &json!({"rect": [50, 50, 200, 150], "content": "graphic"})).unwrap()["id"].as_u64().unwrap());
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![180; 64] }.to_png();
+    s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "photo.png", "frame": graphic.0})).unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+
+    let files = json!([
+        {"base64": crate::cmd::base64_encode(b"First story"), "name": "first.txt"},
+        {"base64": crate::cmd::base64_encode(b"Second story"), "name": "second.txt"}
+    ]);
+    s.execute("place.load", &json!({"files": files})).unwrap();
+    assert_eq!(s.tool_id(), "placeGun");
+
+    // Clicking the graphic frame through PlaceGun rejects without creating a frame or advancing the queue.
+    let on_graphic = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(120.0, 100.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, on_graphic.x, on_graphic.y), v).unwrap();
+    let err = s.pointer(&PointerEvent::new(PointerKind::Up, on_graphic.x, on_graphic.y), v).unwrap_err();
+    assert!(err.to_string().contains("cannot hold text"), "{err}");
+    assert_eq!(s.tool_id(), "placeGun");
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 1);
+    assert!(matches!(s.doc().unwrap().doc.item(graphic).unwrap().content, Content::Graphic(_)));
+    assert_eq!(s.loaded.as_ref().and_then(crate::LoadedPlace::as_text).map(|t| t.name.as_str()), Some("first.txt"));
+    assert_eq!(s.loaded_queue.len(), 1);
+
+    // Clicking genuinely empty space afterwards places the queued story and advances to the next item.
+    let on_empty = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(120.0, 300.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, on_empty.x, on_empty.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, on_empty.x, on_empty.y), v).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.spreads[0].items.len(), 2);
+    let Content::Text(tf) = &d.spreads[0].items[1].content else { panic!("expected placed text frame") };
+    assert_eq!(d.story(tf.story).unwrap().text, "First story");
+    assert_eq!(s.loaded.as_ref().and_then(crate::LoadedPlace::as_text).map(|t| t.name.as_str()), Some("second.txt"));
+    assert!(s.loaded_queue.is_empty());
+}
+
+#[test]
 fn autoflow_keeps_odd_and_even_page_starts_on_their_parity_past_pages_too_short() {
     // A start option (or a page break character) puts a huge paragraph on an odd (even) page. That
     // page, a short one, can't hold it, so it moves on: to the next page of that parity, not to

@@ -26,7 +26,9 @@ pub use open::{RecentPreview, recent_preview};
 pub(crate) use open::{document_fonts, load_document_fonts};
 pub use package::is_zipped_package;
 pub(crate) use package::keep_font_scope;
-pub(crate) use place::{crop_pdf, crop_pdf_from, document_of, pdf_page, pdf_page_info, prepare_placed, read_source, validate_placement};
+pub(crate) use place::{
+    crop_pdf, crop_pdf_from, document_of, load_text_cursor, pdf_page, pdf_page_info, prepare_placed, read_source, validate_placement,
+};
 pub use registry::specs;
 pub(crate) use save::keep_title;
 pub(crate) use snippets::{snippet_bytes, snippet_place};
