@@ -31,7 +31,11 @@ impl<'a> Ex<'a> {
             root.push(crate::xml::from_craft(lang));
         }
         let mut sets = std::collections::BTreeMap::new();
-        for a in d.styles.paragraph.iter().map(|p| &p.para).chain(d.stories.values().flat_map(|s| s.paras.iter().map(|p| &p.para))) {
+        let mut paras: Vec<_> = d.styles.paragraph.iter().map(|p| &p.para).collect();
+        for s in d.stories.values() {
+            s.for_each_text(&mut |t| paras.extend(t.paras.iter().map(|p| &p.para)));
+        }
+        for a in paras {
             if let Some(Some(k)) = &a.kinsoku
                 && !k.name.is_empty()
             {

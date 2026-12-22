@@ -1761,6 +1761,28 @@ fn exports_endnote_reference_numbers() {
     assert_eq!(s.char_format_at(0).over.position, None);
 }
 
+/// A custom kinsoku set is written even when only a table cell or a footnote uses it.
+#[test]
+fn round_trips_kinsoku_sets_used_only_in_cells_and_footnotes() {
+    let set = |name: &str| designcraft_doc::cjk::Kinsoku { name: name.into(), no_start: "乙".into(), ..Default::default() };
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Body text here.", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 100.0);
+    let cell = &mut t.cell_mut(0, 0).unwrap().text;
+    cell.insert(0, "Cell");
+    cell.paras[0].para.kinsoku = Some(Some(set("CellSet")));
+    let s = d.story_mut(sid).unwrap();
+    s.insert_note(4, "Note.", ParaFormat::default());
+    std::sync::Arc::make_mut(&mut s.notes[0]).text.paras[0].para.kinsoku = Some(Some(set("NoteSet")));
+    s.insert_table(0, t);
+    d.check().unwrap();
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let s = back.stories.values().next().unwrap();
+    assert_eq!(s.tables.values().next().unwrap().cell(0, 0).unwrap().text.paras[0].para.kinsoku, Some(Some(set("CellSet"))));
+    assert_eq!(s.notes[0].text.paras[0].para.kinsoku, Some(Some(set("NoteSet"))));
+}
+
 /// The structure InDesign writes: the footnote in its own superscript range, its text starting
 /// with the number marker and the separator.
 #[test]
