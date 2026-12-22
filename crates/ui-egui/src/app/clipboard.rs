@@ -485,7 +485,7 @@ mod tests {
     use designcraft_doc::ItemId;
     use serde_json::json;
 
-    use super::{ClipboardImage, DesignApp, Pasted, Value};
+    use super::{DesignApp, Value};
     use crate::test_clipboard::{FakeClipboard, fake_clipboard};
 
     const SVG: &str =
@@ -543,8 +543,8 @@ mod tests {
         let address = "https://example.com/image.png";
         crate::test_clipboard::copy_elsewhere(&clip, Some(address), None);
         for dimensions in [None, Some((8_001, 8_000))] {
-            app.services.clipboard_image = Some(Box::new(move |_| Some(ClipboardImage::BitmapTooLarge { dimensions })));
-            let Pasted::Params { params, .. } = app.with_system_clipboard("edit.paste", json!({})) else {
+            app.services.clipboard_image = Some(Box::new(move |_| Some(crate::ClipboardImage::BitmapTooLarge { dimensions })));
+            let super::Pasted::Params { params, .. } = app.with_system_clipboard("edit.paste", json!({})) else {
                 panic!("Paste should keep the clipboard address");
             };
             assert_eq!(params["text"], address);
