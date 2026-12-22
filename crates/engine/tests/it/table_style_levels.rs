@@ -796,3 +796,21 @@ fn table_get_reports_unlinked_cells() {
     assert_eq!(at(0, 0)["unlinked"], json!(true));
     assert_eq!(at(1, 1)["unlinked"], serde_json::Value::Null, "a cell without a style is not unlinked");
 }
+
+/// `table.get` and `table.styleOverrides` tell a style applied to a cell from the same style given
+/// by its region, which behave differently when the region changes.
+#[test]
+fn queries_tell_a_direct_style_from_the_same_region_style() {
+    let (mut s, _, table) = with_table(2);
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Body", "table": table, "row": 0, "col": 0})).unwrap();
+    let cells = s.execute("table.get", &json!({"table": table})).unwrap()["cells"].clone();
+    let told: Vec<bool> = cells.as_array().unwrap().iter().map(|c| c["direct"] == true).collect();
+    assert_eq!(told, [true, false, false, false]);
+    for (rows, direct) in [([0, 0], json!(true)), ([1, 1], json!(false)), ([0, 1], json!("(Mixed)"))] {
+        let found = s.execute("table.styleOverrides", &json!({"table": table, "rows": rows, "cols": [0, 0]})).unwrap();
+        assert_eq!((&found["cells"]["style"], &found["cells"]["direct"]), (&json!("Body"), &direct), "rows {rows:?}");
+    }
+}

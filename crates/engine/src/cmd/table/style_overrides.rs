@@ -175,8 +175,8 @@ pub(super) fn table_break_link(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `table.styleOverrides`: the target table's style and the options in which it differs from it,
-/// and for the target owner cells their style ("(Mixed)" when they differ), their winning region
-/// style (null when none or when they differ) and the union of their overrides, both lists in
+/// and for the target owner cells their style ("(Mixed)" when they differ), whether it is direct
+/// (true, false, or "(Mixed)"), their winning region style (null when none or when they differ) and the union of their overrides, both lists in
 /// vocabulary order.
 pub(super) fn style_overrides(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, QUERY)?;
@@ -186,12 +186,14 @@ pub(super) fn style_overrides(s: &mut Session, p: &Value) -> Result<Value> {
     let table_attrs: Vec<&str> = table_overrides(&ts, t).into_iter().map(TableAttr::name).collect();
 
     let mut names = Vec::new();
+    let mut directs = Vec::new();
     let mut regions = Vec::new();
     let mut overridden = Vec::new();
     for (r, c) in t.selected_owners(g.range) {
         let Some(cell) = t.cell(r, c) else { continue };
         let chain = CellChain::of_cell(&d.styles, t, r, c);
         names.push(if cell.style.is_empty() { NO_CELL_STYLE } else { cell.style.as_str() });
+        directs.push(chain.direct.is_some());
         regions.push(chain.region().map(str::to_string));
         overridden.extend(chain.overrides(cell));
     }
@@ -200,10 +202,15 @@ pub(super) fn style_overrides(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => "(Mixed)",
         None => NO_CELL_STYLE,
     };
+    let direct = match directs.first() {
+        Some(first) if directs.iter().all(|d| d == first) => json!(first),
+        Some(_) => json!("(Mixed)"),
+        None => json!(false),
+    };
     let region = regions.first().filter(|first| regions.iter().all(|r| r == *first)).cloned().flatten();
     let cell_attrs: Vec<&str> = CellAttr::ALL.into_iter().filter(|a| overridden.contains(a)).map(CellAttr::name).collect();
     Ok(json!({
         "table": {"style": table_style_name(t), "overrides": table_attrs},
-        "cells": {"style": cell_style, "region": region, "overrides": cell_attrs},
+        "cells": {"style": cell_style, "direct": direct, "region": region, "overrides": cell_attrs},
     }))
 }
