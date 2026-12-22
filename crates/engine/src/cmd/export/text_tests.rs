@@ -680,6 +680,32 @@ fn linked_effect_frame() -> (Session, designcraft_doc::ItemId) {
 }
 
 #[test]
+fn nonprinting_objects_export_no_link() {
+    for (text_link, feather) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 72, "height": 72})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [10, 10, 60, 60], "content": "text", "text": "Link", "caret": false})).unwrap();
+        let id = r["id"].as_u64().unwrap();
+        if text_link {
+            s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 4})).unwrap();
+            s.execute("hyperlink.create", &json!({"url": "https://example.com"})).unwrap();
+        } else {
+            s.execute("hyperlink.create", &json!({"url": "https://example.com", "ids": [id]})).unwrap();
+        }
+        if feather {
+            s.execute("object.feather", &json!({"ids": [id], "width": 2})).unwrap();
+        }
+        let linked = |s: &mut Session| {
+            let r = s.execute("file.exportPdf", &json!({})).unwrap();
+            String::from_utf8_lossy(&super::super::file::base64_decode(r["base64"].as_str().unwrap())).contains("/Subtype/Link")
+        };
+        assert!(linked(&mut s), "text_link={text_link} feather={feather}");
+        s.execute("object.attributes", &json!({"ids": [id], "nonprinting": true})).unwrap();
+        assert!(!linked(&mut s), "text_link={text_link} feather={feather}");
+    }
+}
+
+#[test]
 fn rasterized_links_leave_no_stand_in_for_other_formats() {
     let (s, _) = linked_effect_frame();
     let d = &s.doc().unwrap().doc;

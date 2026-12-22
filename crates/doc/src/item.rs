@@ -75,6 +75,10 @@ pub struct Item {
     pub hidden: bool,
     #[serde(default)]
     pub nonprinting: bool,
+    /// A nonprinting copy PDF export leaves behind for an object it drew as an image, which still
+    /// carries that object's links. Never saved.
+    #[serde(skip)]
+    pub link_stand_in: bool,
     #[serde(default)]
     pub object_style: String,
     #[serde(default)]
@@ -172,6 +176,7 @@ impl Item {
             locked: false,
             hidden: false,
             nonprinting: false,
+            link_stand_in: false,
             object_style: crate::styles::NO_OBJECT_STYLE.into(),
             content: Content::Unassigned,
             overrides: None,
