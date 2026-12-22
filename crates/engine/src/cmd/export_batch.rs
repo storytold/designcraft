@@ -380,7 +380,7 @@ fn render(s: &Session, v: &ExportVersion, f: &Planned) -> Result<(Vec<u8>, Vec<S
         ExportFormat::Pdf => {
             let mut r = super::export::pdf_report(d, &s.cache, &pdf_params(v, &f.pages, &d.title))?;
             // Text the pages have no room for is not in the file: report it as `file.exportPdf` does (#3939).
-            let warn_pages = if v.spreads { super::export::with_their_spreads(s, &f.pages) } else { f.pages.clone() };
+            let warn_pages = if v.spreads { super::export::with_their_spreads(d, &f.pages) } else { f.pages.clone() };
             r.warnings.extend(super::preflight::overset_warnings(s, Some(&warn_pages)));
             Ok((r.bytes, r.warnings))
         }

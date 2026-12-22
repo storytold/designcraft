@@ -47,7 +47,7 @@ pub(super) fn open(mut app: DesignApp, panel: fn(&mut DesignApp, &mut egui::Ui))
         move |ui, app: &mut DesignApp| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }
@@ -115,9 +115,14 @@ pub(super) fn pick(h: &mut Window, label: &str, option: &str) {
 
 /// Types `text` over what the field named `label` holds (a number field or a measure's text field), then Enter.
 pub(super) fn type_into(h: &mut Window, label: &str, text: &str) {
+    type_into_nth(h, label, 0, text);
+}
+
+/// [`type_into`] the `n`th field named `label`, counting from 0.
+pub(super) fn type_into_nth(h: &mut Window, label: &str, n: usize, text: &str) {
     let node = h
         .query_all_by(|n| matches!(n.role(), Role::SpinButton | Role::TextInput) && n.label().as_deref() == Some(label))
-        .next()
+        .nth(n)
         .unwrap_or_else(|| panic!("no field named {label}"));
     let at = node.rect().center();
     click_at(h, at);

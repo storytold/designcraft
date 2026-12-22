@@ -49,6 +49,7 @@ fn composer_choices_set_the_composer_and_world_ready_together() {
 #[test]
 fn a_panel_link_keeps_its_open_flyout() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("window.workspace", serde_json::json!({"name": "Advanced"})).unwrap();
     show_panel(&mut app, "stroke");
     assert_eq!(app.ui.docking_flyout.as_deref(), Some("stroke"));
     show_panel(&mut app, "stroke");
@@ -65,6 +66,15 @@ fn last_line_indent_may_be_negative() {
     for key in ["leftIndent", "rightIndent", "spaceBefore", "spaceAfter"] {
         assert_eq!(super::para_field_min(key), 0.0, "{key}");
     }
+}
+
+/// Lines alone set no drop cap: the drop cap fields bring one character with the lines, and leave
+/// characters already set alone.
+#[test]
+fn drop_cap_lines_bring_a_character_only_when_there_is_none() {
+    assert_eq!(super::drop_cap_attrs("dropCapLines", 3, true)["dropCapChars"], 1);
+    assert!(super::drop_cap_attrs("dropCapLines", 3, false).get("dropCapChars").is_none());
+    assert!(super::drop_cap_attrs("dropCapLines", 0, true).get("dropCapChars").is_none());
 }
 
 /// As InDesign's: Edit Page takes the Page tool to the page in view, and Properties sets that
@@ -284,4 +294,15 @@ fn relink_to_folder_asks_for_a_folder_and_relinks() {
     let rows = app.session.execute("links.list", &json!({})).unwrap();
     assert_eq!(rows[0]["status"], "ok", "{rows:?}");
     assert!(app.ui.status.contains("Relinked 1"), "status line says what happened: {:?}", app.ui.status);
+}
+
+#[test]
+fn direction_attrs_mirrors_left_right_and_justified_alignments() {
+    use designcraft_doc::Align;
+    assert_eq!(super::mirrored_align(Align::Left), Align::Right);
+    assert_eq!(super::mirrored_align(Align::Right), Align::Left);
+    assert_eq!(super::mirrored_align(Align::LeftJustified), Align::RightJustified);
+    assert_eq!(super::mirrored_align(Align::RightJustified), Align::LeftJustified);
+    assert_eq!(super::mirrored_align(Align::Center), Align::Center);
+    assert_eq!(super::mirrored_align(Align::FullyJustified), Align::FullyJustified);
 }

@@ -128,6 +128,8 @@ fn panel_options_size_and_arrange_the_panel() {
     app.run("file.new", json!({"pages": 6, "facingPages": true})).unwrap();
     app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
     app.ui.dock_tab = "pages".into();
+    // The whole column, so the panel has an empty part below the pages.
+    app.run("window.panel.close", json!({"panel": "layers"})).unwrap();
     let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
     let page = |h: &Harness<'_, crate::test_window::Window>| h.get_by_label("Page 1").rect();
     let medium = page(&h).height();
@@ -1426,6 +1428,27 @@ mod framework_path {
         click(&mut h, "Move Pages…");
         let d = h.state().ui.dialog.as_ref().expect("fallback cur Move Pages dialog from empty menu");
         assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(0)), Some(&json!(0)), None));
+    }
+
+    /// Move Pages to Document… opens on the page and the other open document, and OK moves the page there.
+    #[test]
+    fn move_pages_to_document_from_the_page_menu_moves_the_page_into_the_other_document() {
+        let mut h = open(app_with(4, false), vec2(300.0, 760.0));
+        h.state_mut().run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+        h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+        steps(&mut h, 2);
+        let moving = document(&h).page(1).unwrap().id;
+        right_click(&mut h, "Page 2");
+        click(&mut h, "Move Pages to Document…");
+        let d = h.state().ui.dialog.as_ref().expect("Move Pages to Document dialog");
+        assert_eq!(d.id, "cmd:layout.pages.moveToDocument");
+        let other = h.state().session.documents()[1].uid;
+        assert_eq!((d.s("pages"), d.fields.get(crate::dialogs::DOCUMENT_UID)), ("2".to_owned(), Some(&json!(other))));
+        crate::dialogs::confirm(h.state_mut()).unwrap();
+        steps(&mut h, 3);
+        let docs = h.state().session.documents();
+        assert_eq!((docs[0].doc.page_count(), docs[1].doc.page_count()), (3, 3));
+        assert!(docs[0].doc.pages().all(|(_, _, p)| p.id != moving), "the page left this document");
     }
 
     /// Grouped Move Pages… rejects confirmation without mutating any document or Undo/Redo history when another

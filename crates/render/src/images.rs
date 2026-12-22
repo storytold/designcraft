@@ -2028,63 +2028,94 @@ pub(crate) mod tests {
         assert_eq!(mip(&data, 0, 8.0, 1.0).map(|pm| pm.width()), Some(8));
     }
 
-    /// The page draws a missing linked image from its proxy, at the graphic's place.
-    #[test]
-    fn a_missing_linked_image_draws_its_proxy() {
+    /// A page with linked image `data` (64 × 64 pixels, `proxy` its preview) drawn 100 points wide
+    /// at (100, 100).
+    fn page_with_linked_image(path: &str, data: AssetData, proxy: designcraft_doc::Proxy) -> designcraft_doc::Document {
         use designcraft_doc::build::NewDocument;
         use designcraft_doc::{Document, Item, SpreadRef};
         use designcraft_geom::kurbo::{Affine, Rect};
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let aid = designcraft_doc::AssetId(d.alloc());
+        d.assets.insert(
+            aid,
+            Arc::new(designcraft_doc::Asset {
+                id: aid,
+                name: "photo.png".into(),
+                mime: "image/png".into(),
+                link: Some(path.into()),
+                storage: designcraft_doc::Storage::Linked,
+                data,
+                proxy: Some(proxy),
+                pixels: Some((64, 64)),
+                ..Default::default()
+            }),
+        );
+        let id = designcraft_doc::ItemId(d.alloc());
+        let mut it =
+            Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
+        it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            layer_options: None,
+            asset: aid,
+            size: (100.0, 100.0),
+            xf: Affine::translate((100.0, 100.0)),
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+        });
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        d
+    }
+
+    /// The colour at page point (150, 150), the middle of the image, once a render at `scale`
+    /// shows `want` (or the last one tried).
+    fn settled_colour(d: &designcraft_doc::Document, scale: f64, opts: &crate::RenderOptions, want: [u8; 3]) -> [u8; 3] {
+        let cache = crate::Cache::new();
+        let mut r = crate::Renderer::new();
+        r.threads = 0;
+        let at = (150.0 * scale) as u32;
+        let mut px = [0; 4];
+        for _ in 0..500 {
+            px = r.render_page(d, &cache, 0, scale, false, opts).unwrap().pixel(at, at);
+            if px[..3] == want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        [px[0], px[1], px[2]]
+    }
+
+    /// The page draws a missing linked image from its proxy, at the graphic's place.
+    #[test]
+    fn a_missing_linked_image_draws_its_proxy() {
         let original = png_bytes(64, 64, [0, 0, 255, 255]);
         for defer in [false, true] {
             let path = format!("mem:/missing-{defer}.png");
-            let mut d = Document::new(&NewDocument::default());
-            let lid = d.default_layer();
-            let aid = designcraft_doc::AssetId(d.alloc());
             let proxy =
                 designcraft_doc::Proxy { mime: "image/png".into(), pixels: (4, 4), data: AssetData::embedded(png_bytes(4, 4, [255, 0, 0, 255])) };
-            d.assets.insert(
-                aid,
-                Arc::new(designcraft_doc::Asset {
-                    id: aid,
-                    name: "photo.png".into(),
-                    mime: "image/png".into(),
-                    link: Some(path.clone()),
-                    storage: designcraft_doc::Storage::Linked,
-                    data: linked::file(&path, None, original.len() as u64),
-                    proxy: Some(proxy),
-                    pixels: Some((64, 64)),
-                    ..Default::default()
-                }),
-            );
-            let id = designcraft_doc::ItemId(d.alloc());
-            let mut it =
-                Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
-            it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
-                layer_options: None,
-                asset: aid,
-                size: (100.0, 100.0),
-                xf: Affine::translate((100.0, 100.0)),
-                clip: None,
-                auto_fit: Default::default(),
-                fit_align: 4,
-                crop: [0.0; 4],
-                wrap: Default::default(),
-                fill: Default::default(),
-            });
-            d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
-            let cache = crate::Cache::new();
-            let mut r = crate::Renderer::new();
-            r.threads = 0;
+            let d = page_with_linked_image(&path, linked::file(&path, None, original.len() as u64), proxy);
             let opts = crate::RenderOptions { defer_images: defer, ..Default::default() };
-            let mut px = [0; 4];
-            for _ in 0..500 {
-                px = r.render_page(&d, &cache, 0, 1.0, false, &opts).unwrap().pixel(150, 150);
-                if px[..3] == [255, 0, 0] {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            assert_eq!(px[..3], [255, 0, 0], "defer {defer}: the proxy stands in");
+            assert_eq!(settled_colour(&d, 1.0, &opts, [255, 0, 0]), [255, 0, 0], "defer {defer}: the proxy stands in");
+        }
+    }
+
+    /// With `proxies` (the Pages panel's thumbnails), a linked image drawn no larger than its
+    /// proxy is drawn from the proxy and its file isn't read; drawn larger, from the file.
+    #[test]
+    fn proxies_draw_small_linked_images_without_reading_the_file() {
+        let original = png_bytes(64, 64, [0, 0, 255, 255]);
+        for defer in [false, true] {
+            let path = format!("mem:/proxied-{defer}.png");
+            let proxy =
+                designcraft_doc::Proxy { mime: "image/png".into(), pixels: (16, 16), data: AssetData::embedded(png_bytes(16, 16, [255, 0, 0, 255])) };
+            let d = page_with_linked_image(&path, linked::file(&path, Some(original.clone()), original.len() as u64), proxy);
+            let opts = crate::RenderOptions { defer_images: defer, proxies: true, ..Default::default() };
+            assert_eq!(settled_colour(&d, 0.1, &opts, [255, 0, 0]), [255, 0, 0], "defer {defer}: 10 pixels wide, the proxy's 16 do");
+            assert_eq!(linked::reads(&path), 0, "defer {defer}: the file isn't read");
+            assert_eq!(settled_colour(&d, 1.0, &opts, [0, 0, 255]), [0, 0, 255], "defer {defer}: 100 pixels wide, the file's");
         }
     }
 }

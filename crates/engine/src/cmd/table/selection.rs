@@ -132,7 +132,7 @@ pub(super) fn go_to_row(s: &mut Session, p: &Value) -> Result<Value> {
 /// The spread (a document or parent spread) that text frame `frame` of story `sid` is on, and the
 /// transform from the frame's inner space to that spread's coordinates. An anchored frame is where
 /// its host story places it.
-fn frame_on_spread(
+pub(super) fn frame_on_spread(
     doc: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
     sid: StoryId,

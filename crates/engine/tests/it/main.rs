@@ -1,4 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
+mod book_export;
+#[cfg(not(target_arch = "wasm32"))]
 mod book_safety;
 #[cfg(target_arch = "wasm32")]
 mod browser_print;
@@ -8,6 +10,7 @@ mod close_retention;
 #[cfg(not(target_arch = "wasm32"))]
 mod collection_state_atomicity;
 mod combined_close_glyph;
+#[cfg(not(target_arch = "wasm32"))]
 mod distribute_locks;
 mod export_page_input;
 mod find_footnotes;
@@ -28,7 +31,10 @@ mod primary_frame_columns;
 mod save_readability;
 #[cfg(not(target_arch = "wasm32"))]
 mod save_state_atomicity;
+#[cfg(not(target_arch = "wasm32"))]
+mod scripting_guide;
 mod stroke_tint_range;
+mod table_layout;
 mod text_decorations;
 mod text_frame_options_enabled;
 mod text_insert_memory;

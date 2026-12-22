@@ -19,6 +19,7 @@ use crate::{Result, Session};
 
 mod cell;
 mod content;
+mod layout;
 mod options;
 mod registry;
 mod selection;
@@ -29,4 +30,6 @@ mod target;
 
 pub use registry::specs;
 pub(crate) use selection::{one_selected_cell_to_text, step_cell};
+pub(crate) use sizing::composed_row_heights;
+pub use sizing::{MAX_TRACK, MIN_TRACK};
 pub use structure::{MAX_BODY_ROWS, MAX_COLUMNS, MAX_CONVERTED_CELLS, MAX_HEADER_FOOTER_ROWS};

@@ -16,7 +16,10 @@ use designcraft_doc::{ItemId, SpreadRef, StoryId, TextSel};
 use designcraft_geom::{Affine, Point, Rect, Vec2};
 use serde_json::json;
 
-use crate::{Action, Cursor, Mods, Overlay, PointerEvent, PointerKind, Tool, ToolContext, ToolKey, frame::snapped_drag_rect, rect_json, spread_json};
+use crate::{
+    Action, Cursor, Mods, Overlay, OverlayRole, PointerEvent, PointerKind, Tool, ToolContext, ToolKey, frame::snapped_drag_rect, rect_json,
+    spread_json,
+};
 
 /// IME marked text shown at the caret through a preview of `text.insert`, not yet typed.
 #[derive(Clone, Debug, PartialEq)]
@@ -693,11 +696,19 @@ impl Tool for TypeTool {
             let steps = if mods.cmd || mods.ctrl { 5.0 } else { 1.0 };
             vec![Action::Exec("type.kernStep".into(), json!({"steps": sign * steps}))]
         };
+        // Option/Alt+Up/Down: the leading of the selection (at a caret, of the next typing); with Cmd
+        // (Ctrl elsewhere), five times the increment, as the kerning/tracking step above.
+        let lead = |sign: f64| {
+            let amount = if mods.cmd || mods.ctrl { 10.0 } else { 2.0 };
+            vec![Action::Exec("type.leadingStep".into(), json!({"amount": sign * amount}))]
+        };
         // A table cell's text, not a footnote's (which is addressed as a cell too).
         let in_cell = cx.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none()));
         match key {
             ToolKey::Left if mods.alt && !mods.shift => kern(-1.0),
             ToolKey::Right if mods.alt && !mods.shift => kern(1.0),
+            ToolKey::Up if mods.alt && !mods.shift => lead(-1.0),
+            ToolKey::Down if mods.alt && !mods.shift => lead(1.0),
             ToolKey::Left => mv("left"),
             ToolKey::Right => mv("right"),
             ToolKey::Up => mv("up"),
@@ -724,7 +735,7 @@ impl Tool for TypeTool {
         let (Some(p), Some(ts)) = (&self.preedit, cx.selection.text) else { return vec![] };
         // Marked text: a thin underline, a thick one under the clause being converted.
         let start = marked_start(cx, ts, p);
-        let line = |(a, b): (Point, Point)| Overlay::Line { a, b, color: [0, 0, 0], dashed: false };
+        let line = |(a, b): (Point, Point)| Overlay::Line { a, b, role: OverlayRole::MarkedText, dashed: false };
         let mut o: Vec<Overlay> = underlines(cx, ts, start..start + p.text.len()).into_iter().map(line).collect();
         match &p.active {
             Some(r) if !r.is_empty() => {
