@@ -1229,3 +1229,27 @@ fn change_goes_on_past_a_return_the_story_keeps_between_two_tables() {
         scope_hit(&mut s, &p, sid, next, next + 1);
     }
 }
+
+#[test]
+fn a_return_kept_right_at_the_end_of_a_selection_search_stays_outside_it() {
+    use designcraft_doc::TABLE_ANCHOR;
+    let (mut s, sid) = scope_session("Host\nAfter");
+    for _ in 0..2 {
+        scope_select(&mut s, sid, 4, 4);
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+    }
+    let between = "Host\n".len() + TABLE_ANCHOR.len_utf8();
+    scope_select(&mut s, sid, between + 1, between + 1);
+    s.execute("text.insert", &json!({"text": "mid"})).unwrap();
+    s.execute("find.change", &json!({"find": r"(?<=mid)\r", "change": "", "grep": true})).unwrap();
+    let story = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+    assert_eq!(story(&s), format!("Host\n{TABLE_ANCHOR}\nmid{TABLE_ANCHOR}\nAfter"));
+    scope_select(&mut s, sid, between, between + "\nmid".len());
+    let mut p = json!({"find": r"\r", "change": "", "grep": true, "scope": "selection"});
+    scope_hit(&mut s, &p, sid, between, between + 1);
+    p["found"] = json!(true);
+    assert_eq!(s.execute("find.change", &p).unwrap()["count"], 1);
+    assert_eq!(story(&s), format!("Host\n{TABLE_ANCHOR}mid\n{TABLE_ANCHOR}\nAfter"));
+    assert_eq!(s.execute("find.next", &p).unwrap(), json!(null));
+    assert_eq!(s.execute("find.find", &p).unwrap(), json!([]));
+}

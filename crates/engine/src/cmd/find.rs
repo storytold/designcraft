@@ -522,16 +522,14 @@ impl FindContext {
     /// changed text and the search goes on after it, and after a return the story kept there
     /// (`returns`, as [`designcraft_doc::Story::replace_returns`] gives them).
     fn after_change(&mut self, st: &DocState, sid: StoryId, cell: Option<CellAddr>, old: &Range<usize>, new_len: usize, returns: &[usize]) {
-        let past_returns = |x: usize| returns.iter().fold(x, |x, &at| if at <= x { x + 1 } else { x });
-        let moved = |x: usize| if x >= old.end { past_returns(x - old.len() + new_len) } else { x };
+        let moved = |x: usize| if x >= old.end { text_end(x - old.len() + new_len, returns) } else { x };
         for (tid, tcell, r) in &mut self.targets {
             if *tid == sid && *tcell == cell {
                 *r = moved(r.start)..moved(r.end);
             }
         }
-        self.offset = past_returns(old.start + new_len);
-        self.last_match_end = Some(self.offset);
-        let at = self.offset;
+        self.offset = returns.iter().fold(old.start + new_len, |x, &at| if at <= x { x + 1 } else { x });
+        let at = text_end(old.start + new_len, returns);
         if let Some(i) = self
             .order
             .iter()
@@ -539,6 +537,11 @@ impl FindContext {
         {
             self.target = i;
         }
+        // A return kept right at the domain's end is outside it.
+        if let Some((_, _, r)) = self.order.get(self.target).and_then(|i| self.targets.get(*i)) {
+            self.offset = self.offset.min(r.end);
+        }
+        self.last_match_end = Some(self.offset);
         self.document = Arc::downgrade(&st.doc);
         self.acknowledge(st);
     }
