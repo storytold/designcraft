@@ -1288,8 +1288,9 @@ pub(super) fn duplicate_from_sharing_names(
     duplicate_placed_with_story_map(dst, src, &entries, Some(names)).map(|(items, _)| items)
 }
 
-/// Deep-copy parent-page items for an override: the copy keeps its form fields' names, because the
-/// overridden parent item is hidden on the page and is not exported.
+/// Deep-copy parent-page items for an override: the copy keeps its form fields' names when no other
+/// field in the document holds them, because the overridden parent item is hidden on the page and
+/// is not exported. Names held by any other item stay taken, so the override is renamed then.
 pub(super) fn duplicate_from_keeping_field_names(
     dst: &mut Document,
     src: &Document,
@@ -1298,7 +1299,8 @@ pub(super) fn duplicate_from_keeping_field_names(
     off: Vec2,
 ) -> Result<Vec<ItemId>> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, None).map(|(items, _)| items)
+    let mut names = CopiedFieldNames::excluding(ids);
+    duplicate_placed_with_story_map(dst, src, &entries, Some(&mut names)).map(|(items, _)| items)
 }
 
 fn duplicate_placed_with_story_map(
@@ -1365,9 +1367,13 @@ pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names:
         return;
     }
     let taken = names.taken.get_or_insert_with(|| {
+        let excluded = &names.excluded;
         let mut names = HashSet::new();
         for sp in dst.spreads.iter().chain(dst.parents.iter()) {
             for item in &sp.items {
+                if excluded.contains(&item.id) {
+                    continue;
+                }
                 item.walk(&mut |i| names.extend(i.form_field.as_ref().map(|f| f.name.clone())));
             }
         }
@@ -1382,6 +1388,15 @@ pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names:
 pub(in crate::cmd) struct CopiedFieldNames {
     taken: Option<HashSet<String>>,
     renamed: HashMap<String, String>,
+    /// Items in `dst` whose field names do not count as taken (the parent items an override hides).
+    excluded: HashSet<ItemId>,
+}
+
+impl CopiedFieldNames {
+    /// Names from `dst` except those of the top-level items `excluded`.
+    fn excluding(excluded: &[ItemId]) -> Self {
+        Self { excluded: excluded.iter().copied().collect(), ..Self::default() }
+    }
 }
 
 /// `name` when `taken` lacks it, else the next free name that counts on from its trailing number

@@ -219,8 +219,8 @@ mod tests {
     /// Export of a parent form field used on two pages with one page overridden: PDF export writes
     /// no widget for the parent item, so only the override is a field. It keeps the name the user
     /// set, and editing it changes only that page's copy, not the parent item. When both pages
-    /// override the field, both copies keep the name: viewers treat one field name as one field,
-    /// so the two pages share a value (#4228).
+    /// override the field, each page is its own field: the first copy keeps the name and the
+    /// second copy gets a fresh name (#4228).
     #[test]
     fn overriding_a_parent_form_field_exports_one_widget_with_its_name() {
         let mut s = Session::new();
@@ -251,12 +251,48 @@ mod tests {
         assert_eq!(pdf.matches("/Subtype/Widget").count(), 1, "the parent's field is still not a widget");
         assert!(pdf.contains("/V(override@example.com)"), "the exported field has the override's value");
 
-        // Both pages overriding the field: both copies keep the name, so viewers see one field.
-        s.execute("layout.overrideParentItems", &json!({"page": 0})).unwrap();
+        // Both pages overriding the field: the second copy gets a fresh name, so the two pages
+        // are separate fields with their own values.
+        let r = s.execute("layout.overrideParentItems", &json!({"page": 0})).unwrap();
+        let other = ItemId(r["ids"][0].as_u64().unwrap());
+        let d = s.doc().unwrap().doc.clone();
+        let field_name = |id| d.item(id).and_then(|it| it.form_field.as_ref()).map(|f| f.name.clone());
+        assert_eq!(field_name(copy).as_deref(), Some("Email"));
+        assert_eq!(field_name(other).as_deref(), Some("Email 2"), "the second override gets its own name");
         let pdf = export(&mut s);
         assert_eq!(pdf.matches("/Subtype/Widget").count(), 2, "each override is a widget");
-        assert_eq!(pdf.matches("/T(Email)").count(), 2, "both overrides keep the field name");
-        assert!(!pdf.contains("Email 2") && !pdf.contains("Email 3"), "no override is renamed");
+        assert_eq!(pdf.matches("/T(Email)").count(), 1, "the first override keeps the field name");
+        assert_eq!(pdf.matches("/T(Email 2)").count(), 1, "the second override has its own name");
+        assert!(pdf.contains("/V(override@example.com)"), "the first override keeps its value");
+        assert!(pdf.contains("/V(parent@example.com)"), "the second override keeps the parent value");
+    }
+
+    /// An override keeps the parent's name only when no unrelated field in the document holds it.
+    #[test]
+    fn overriding_a_parent_form_field_keeps_an_unrelated_field_name() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+        let r = s
+            .execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [72.0, 72.0, 200.0, 120.0], "content": "unassigned"}))
+            .unwrap();
+        let parent = ItemId(r["id"].as_u64().unwrap());
+        s.execute("form.set", &json!({"ids": [parent.0], "kind": "textField", "name": "Email", "value": "parent@example.com"})).unwrap();
+        // An ordinary page field already uses the name `Email`.
+        let r = s.execute("frame.create", &json!({"rect": [72.0, 300.0, 200.0, 420.0], "content": "unassigned"})).unwrap();
+        let page_field = ItemId(r["id"].as_u64().unwrap());
+        s.execute("form.set", &json!({"ids": [page_field.0], "kind": "textField", "name": "Email", "value": "page@example.com"})).unwrap();
+        let r = s.execute("layout.overrideParentItems", &json!({"page": 1})).unwrap();
+        let copy = ItemId(r["ids"][0].as_u64().unwrap());
+        let d = s.doc().unwrap().doc.clone();
+        let name = |id| d.item(id).and_then(|it| it.form_field.as_ref()).map(|f| f.name.clone());
+        assert_eq!(name(page_field).as_deref(), Some("Email"), "the page field keeps its name");
+        assert_eq!(name(copy).as_deref(), Some("Email 2"), "the override does not share the page field's name");
+        let r = s.execute("file.exportPdf", &json!({})).unwrap();
+        let pdf = String::from_utf8_lossy(&super::super::file::base64_decode(r["base64"].as_str().unwrap())).into_owned();
+        assert_eq!(pdf.matches("/T(Email)").count(), 1);
+        assert_eq!(pdf.matches("/T(Email 2)").count(), 1);
+        assert!(pdf.contains("/V(page@example.com)"));
+        assert!(pdf.contains("/V(parent@example.com)"));
     }
 
     /// On a page whose parent B is based on A, A's items can be overridden too.
