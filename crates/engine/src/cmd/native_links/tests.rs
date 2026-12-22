@@ -139,6 +139,23 @@ fn a_moved_folder_finds_its_files_by_relative_path() {
 }
 
 #[test]
+fn saving_before_the_checks_of_a_moved_folder_keeps_its_links() {
+    let dir = Dir::new("save-moved");
+    let (_, id) = saved_linked(&dir);
+    let moved = Dir(dir.0.with_file_name(format!("{}-after", dir.0.file_name().unwrap().to_string_lossy())));
+    let _ = std::fs::remove_dir_all(&moved.0);
+    std::fs::rename(&dir.0, &moved.0).unwrap();
+    let doc = moved.0.join("doc.designcraft");
+    let mut s = opened(&doc);
+    s.execute("file.save", &json!({})).unwrap();
+    let s = open(&doc);
+    let a = asset(&s, id);
+    assert_eq!(status(&s, id), Some(LinkStatus::Ok));
+    assert_eq!(a.link_relative.as_deref(), Some("links/art.png"));
+    assert_eq!(a.link.as_deref(), Some(moved.0.join("links/art.png").to_string_lossy().as_ref()));
+}
+
+#[test]
 fn the_absolute_file_wins_and_otherwise_the_one_with_the_bytes() {
     let dir = Dir::new("both");
     let (_, id) = saved_linked(&dir);

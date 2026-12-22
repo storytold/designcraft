@@ -812,7 +812,18 @@ fn rewrite(d: &Document, from: Option<&Path>, destination: &Path, recovery: bool
     let mut changes: Vec<(AssetId, Option<String>, Option<String>, bool)> = Vec::new();
     for a in d.assets.values() {
         let Some(link) = a.link.as_deref() else { continue };
-        let absolute = crate::io::document_path(link, from).ok();
+        // The file opening this link would find: a path with no file at it never replaces the
+        // other recorded one (the folder may have moved, leaving only the relative path right).
+        let found = [Some(link), a.link_relative.as_deref().filter(|_| from.is_some())]
+            .into_iter()
+            .flatten()
+            .filter_map(|p| crate::io::document_path(p, from).ok())
+            .find(|p| p.is_file());
+        let absolute = match found {
+            Some(p) => Some(p),
+            None if a.link_relative.is_some() => None,
+            None => crate::io::document_path(link, from).ok(),
+        };
         let new_link = absolute.as_ref().map(|p| p.to_string_lossy().into_owned()).filter(|p| p != link);
         let relative = absolute.as_deref().and_then(|p| relative_to(destination, p)).filter(|r| a.link_relative.as_ref() != Some(r));
         let embed = a.storage == Storage::Linked && !a.data.is_linked() && (recovery || !still_there(a, from));
