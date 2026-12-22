@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::fontdb::{Arc, DOCUMENT_FONTS_FOLDER, FALLBACK_FAMILY, FontDb, FontSource, MAX_DOCUMENT_FONT_BYTES, MAX_DOCUMENT_FONT_FILES};
-use crate::testing::{font_with, font_with_names, font_with_wws, with_fs_type, with_table_u16};
+use crate::testing::{font_with, font_with_names, font_with_wws, with_fs_type, with_names, with_table_u16};
 
 /// An empty temporary folder unique to `name` and this process.
 fn temp_dir(name: &str) -> PathBuf {
@@ -343,6 +343,61 @@ fn typographic_subfamily_is_preferred_over_legacy_ribbi_style() {
 }
 
 #[test]
+fn a_translated_legacy_style_name_still_finds_its_face() {
+    const FAMILY: &str = "DocFont Gras";
+    const MEDIUM: &str = "DocFont Moyen";
+    let db = FontDb::with_font_dirs(vec![]);
+    let english = |family: &'static str, legacy: &'static str, typographic: &'static str| {
+        vec![(3, 1, 0x409, 1, family), (3, 1, 0x409, 2, legacy), (3, 1, 0x409, 16, family), (3, 1, 0x409, 17, typographic)]
+    };
+    let localized = |family: &'static str, legacy: &'static str, typographic: &'static str, french: &'static str, c: char| {
+        // A French legacy subfamily (name ID 2) and no French typographic one (name ID 17).
+        let mut records = english(family, legacy, typographic);
+        records.push((3, 1, 0x40C, 2, french));
+        with_names(&font_with(family, &[c]).unwrap(), &records).unwrap()
+    };
+    assert_eq!(db.add_font(with_names(&font_with(FAMILY, &['r']).unwrap(), &english(FAMILY, "Regular", "Regular")).unwrap()), 1);
+    assert_eq!(db.add_font(localized(FAMILY, "Bold", "Bold", "Gras", 'b')), 1);
+    let fonts = db.scoped(0);
+    // English keywords can't read "Gras", but it translates the legacy "Bold" this face is.
+    assert!(fonts.has_style(FAMILY, "Gras"));
+    assert!(fonts.face(FAMILY, "Gras").covers('b'));
+
+    // The legacy "Regular" of a Medium face is not its name, and neither is its translation.
+    assert_eq!(db.add_font(localized(MEDIUM, "Regular", "Medium", "Normal", 'm')), 1);
+    assert!(fonts.has_style(MEDIUM, "Medium"));
+    assert!(!fonts.has_style(MEDIUM, "Regular") && !fonts.has_style(MEDIUM, "Normal"));
+}
+
+#[test]
+fn a_subsetted_document_font_with_a_family_name_of_its_own_is_kept() {
+    const OWN: &str = "DocFont SubsetOwnName";
+    let root = temp_dir("pdf-subset-own-name");
+    let system = root.join("system");
+    let folder = root.join(DOCUMENT_FONTS_FOLDER);
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+
+    // The installed font has the subset's PostScript name, under another family name.
+    std::fs::write(
+        system.join("Installed-Regular.ttf"),
+        font_with_names(&[(1, "DocFont SubsetInstalled"), (2, "Regular"), (6, "DocFontSubsetInstalled-Regular")], &['a', 'b']).unwrap(),
+    )
+    .unwrap();
+    let subset = font_with_names(&[(1, OWN), (2, "Regular"), (6, "ZNIBYE+DocFontSubsetInstalled-Regular")], &['a']).unwrap();
+    std::fs::write(folder.join("Subset.ttf"), &subset).unwrap();
+
+    let db = FontDb::with_font_dirs(vec![system]);
+    // Skipping it would leave the family the document names without a face, in either loader.
+    for r in [db.load_document_fonts(&folder, &|_| Ok(())), db.load_document_font_files(vec![("Subset.ttf".to_string(), subset.clone())])] {
+        assert_eq!(r.faces, 1, "{:?}", r.skipped);
+        let face = db.scoped(r.scope).face(OWN, "Regular");
+        assert!(face.family == OWN && matches!(face.source, FontSource::Document(_) | FontSource::DocumentContents(_)));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn pdf_subsetted_document_fonts_are_skipped_when_system_font_exists() {
     const FAMILY: &str = "DocFont Subset";
     let root = temp_dir("pdf-subset");
@@ -401,8 +456,12 @@ fn color_bitmap_fonts_and_default_ignorable_chars_remain_covered_with_empty_glyf
     let blank_chars = [
         '\u{00AD}',
         '\u{034F}',
+        '\u{061C}',
         '\u{115F}',
+        '\u{17B4}',
+        '\u{180B}',
         '\u{180E}',
+        '\u{180F}',
         '\u{200B}',
         '\u{200C}',
         '\u{200D}',
@@ -410,10 +469,15 @@ fn color_bitmap_fonts_and_default_ignorable_chars_remain_covered_with_empty_glyf
         '\u{202A}',
         '\u{2060}',
         '\u{2066}',
+        '\u{206A}',
         '\u{2800}',
         '\u{3164}',
         '\u{FE0F}',
         '\u{FEFF}',
+        '\u{FFA0}',
+        '\u{1BCA0}',
+        '\u{1D173}',
+        '\u{E0001}',
         '\u{E0100}',
     ];
     let mut mapping: Vec<(char, char)> = blank_chars.iter().map(|&c| (c, ' ')).collect();

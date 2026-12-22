@@ -1,5 +1,5 @@
 use super::db::NEXT_ID;
-use super::names::{aliases, face_names, legacy_family_differs, name, norm, style_italic, style_weight, wws_names};
+use super::names::{aliases, face_names, legacy_family_differs, legacy_style_aliases, name, norm, style_italic, style_weight, wws_names};
 use super::outline::has_serifs;
 use super::{Arc, DrawSettings, FileRef, FontGroup, GlyphId, Location, LocationRef, MetadataProvider, Ordering, OutlinePen, Size, StringId};
 
@@ -471,21 +471,14 @@ pub(super) fn make_face(
     // A legacy subfamily (name ID 2) names the face within its RIBBI family (ID 1). When that
     // family isn't the typographic one ("Legacy Sans Black" in "Legacy Sans"), its "Regular" is
     // no style of this family: a document asking for a Regular the family lacks must see it missing.
-    // Even when the family names match, a legacy RIBBI subfamily is only kept as an alias when its
-    // weight and italic traits match the typographic subfamily (e.g. "Regular" for "Roman"/"Book",
-    // "Italic" for "Oblique", but not "Regular" for "Medium").
+    // Even when the family names match, a legacy RIBBI subfamily is only kept as an alias when it
+    // names the same style as the typographic subfamily ([`legacy_style_aliases`]).
     let ribbi_family_differs = legacy_family_differs(&f);
     let has_typographic_subfamily = name(&f, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME]).is_some();
     let style_aliases = if has_typographic_subfamily {
         let mut out = aliases(&f, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME]);
         if !ribbi_family_differs {
-            let style_norm = norm(&style);
-            let (tw, ti) = (style_weight(&style), style_italic(&style));
-            out.extend(
-                aliases(&f, &[StringId::SUBFAMILY_NAME])
-                    .into_iter()
-                    .filter(|s| norm(s) == style_norm || ((style_weight(s) - tw).abs() < 1.0 && style_italic(s) == ti)),
-            );
+            out.extend(legacy_style_aliases(&f, &style));
             out.sort();
             out.dedup();
         }
@@ -547,6 +540,9 @@ fn glyf_tables<'a>(f: &skrifa::FontRef<'a>) -> Option<(skrifa::raw::tables::loca
     f.loca(None).ok().zip(f.glyf().ok())
 }
 
+/// Whether `c` draws nothing by design: whitespace, a control, the Braille blank, or one of
+/// Unicode's Default_Ignorable_Code_Point characters (DerivedCoreProperties.txt), in code point
+/// order.
 fn is_intentionally_blank(c: char) -> bool {
     c.is_whitespace()
         || c.is_control()
@@ -554,16 +550,22 @@ fn is_intentionally_blank(c: char) -> bool {
             c as u32,
             0x00AD
                 | 0x034F
+                | 0x061C
                 | 0x115F..=0x1160
-                | 0x180E
+                | 0x17B4..=0x17B5
+                | 0x180B..=0x180F
                 | 0x200B..=0x200F
                 | 0x202A..=0x202E
-                | 0x2060..=0x2069
+                | 0x2060..=0x206F
                 | 0x2800
                 | 0x3164
                 | 0xFE00..=0xFE0F
                 | 0xFEFF
-                | 0xE0100..=0xE01EF
+                | 0xFFA0
+                | 0xFFF0..=0xFFF8
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0000..=0xE0FFF
         )
 }
 

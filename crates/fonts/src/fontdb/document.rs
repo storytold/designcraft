@@ -21,13 +21,12 @@ pub fn is_document_font_name(name: &str) -> bool {
 
 impl FontDb {
     /// Whether a `Document Fonts` face should be skipped because it is a PDF-subsetted font
-    /// (`^[A-Z]{6}\+`) and a matching shared/installed font exists.
+    /// (`^[A-Z]{6}\+`) and a shared/installed font has its family and style. The names decide,
+    /// not the PostScript name behind the prefix: an installed font that has that name under
+    /// another family or style does not answer to the names the document uses, so skipping the
+    /// subset for it would leave them without a face.
     pub(super) fn should_skip_document_face(&self, f: &FontFace) -> bool {
-        let Some(unprefixed) = f.postscript_name().and_then(pdf_subset_unprefixed) else {
-            return false;
-        };
-        let shared = self.scoped(0);
-        shared.has_style(&f.family, &f.style) || shared.postscript_face(unprefixed).is_some()
+        f.postscript_name().is_some_and(|ps| pdf_subset_unprefixed(ps).is_some()) && self.scoped(0).has_style(&f.family, &f.style)
     }
 
     /// [`FontDb::load_document_fonts`] for fonts given as (file name, contents) instead of a folder
