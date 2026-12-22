@@ -958,21 +958,27 @@ fn a_style_keeps_one_entry_when_others_move_into_it() {
     fn shown(list: &[designcraft_doc::TocEntry]) -> Vec<String> {
         list.iter().map(|e| format!("{}={}", e.style, e.level)).collect()
     }
-    let lists: [(&str, Set, Get); 3] = [
-        (
-            "XML map",
-            |d, list| d.xml.style_map = list.iter().map(|(s, n)| (s.to_string(), n.to_string())).collect(),
-            |d| d.xml.style_map.iter().map(|(s, n)| format!("{s}={n}")).collect(),
-        ),
-        ("table of contents", |d, list| d.tocs[0].entries = entries(list), |d| shown(&d.tocs[0].entries)),
-        ("TOC style", |d, list| d.toc_styles[0].entries = entries(list), |d| shown(&d.toc_styles[0].entries)),
+    let placed: (Set, Get) = (|d, list| d.tocs[0].entries = entries(list), |d| shown(&d.tocs[0].entries));
+    let saved: (Set, Get) = (|d, list| d.toc_styles[0].entries = entries(list), |d| shown(&d.toc_styles[0].entries));
+    let xml: (Set, Get) = (
+        |d, list| d.xml.style_map = list.iter().map(|(s, n)| (s.to_string(), n.to_string())).collect(),
+        |d| d.xml.style_map.iter().map(|(s, n)| format!("{s}={n}")).collect(),
+    );
+    // The third value: the list covers the whole book, so it can list styles only other documents have.
+    let lists = [
+        ("XML map", xml, false),
+        ("table of contents", placed, false),
+        ("TOC style", saved, false),
+        ("Entire Book table of contents", placed, true),
+        ("Entire Book TOC style", saved, true),
     ];
     let one = json!({"kind": "paragraph", "name": "G/A", "replaceWith": "R"});
     let group = json!({"kind": "paragraph", "group": "G", "replaceWith": "R"});
     let rename = json!({"name": "G/A", "rename": "Old"});
+    let regroup = json!({"kind": "paragraph", "group": "G", "to": "H"});
     // G/B is based on G/A, so it is deleted first.
     type List<'a> = &'a [(&'a str, u8)];
-    let cases: [(&str, &str, &Value, List, &[&str]); 8] = [
+    let cases: [(&str, &str, &Value, List, &[&str]); 7] = [
         ("own entry last", "style.delete", &one, &[("G/A", 1), ("R", 2)], &["R=2"]),
         ("own entry first", "style.delete", &one, &[("R", 2), ("G/A", 1)], &["R=2"]),
         ("no own entry", "style.delete", &one, &[("G/A", 1), ("Body", 3)], &["R=1", "Body=3"]),
@@ -980,12 +986,18 @@ fn a_style_keeps_one_entry_when_others_move_into_it() {
         ("group, parent first", "style.group.delete", &group, &[("G/A", 1), ("G/B", 3)], &["R=1"]),
         ("group, child first", "style.group.delete", &group, &[("G/B", 3), ("G/A", 1)], &["R=3"]),
         ("rename", "style.paragraph.edit", &rename, &[("G/A", 1), ("R", 2)], &["Old=1", "R=2"]),
-        // A document can hold an entry for a style that is gone.
-        ("rename to a leftover's name", "style.paragraph.edit", &rename, &[("Old", 4), ("G/A", 1)], &["Old=1"]),
+    ];
+    // An entry for a style this document doesn't have, and what is left of it: in a list for this document, in one for
+    // the book.
+    let absent: [(&str, &str, &Value, List, [&[&str]; 2]); 3] = [
+        ("rename to an absent style's name", "style.paragraph.edit", &rename, &[("Old", 4), ("G/A", 1)], [&["Old=1"], &["Old=4"]]),
+        ("the same, its entry last", "style.paragraph.edit", &rename, &[("G/A", 1), ("Old", 4)], [&["Old=1"], &["Old=4"]]),
+        ("group rename", "style.group.rename", &regroup, &[("H/A", 4), ("G/A", 1), ("G/B", 3)], [&["H/A=1", "H/B=3"], &["H/A=4", "H/B=3"]]),
     ];
     let mut failed = Vec::new();
-    for (list, set, get) in lists {
-        for (case, cmd, params, before, after) in &cases {
+    for (list, (set, get), book) in lists {
+        let absent = absent.iter().map(|(case, cmd, params, before, after)| (*case, *cmd, *params, *before, after[usize::from(book)]));
+        for (case, cmd, params, before, after) in cases.into_iter().chain(absent) {
             let mut s = new_doc();
             text(&mut s, "Alpha\nBeta");
             for name in ["G/A", "G/B", "R", "Body"] {
@@ -995,13 +1007,17 @@ fn a_style_keeps_one_entry_when_others_move_into_it() {
             place_toc(&mut s, json!({"style": "Body"}), None);
             s.edit(|d, _| {
                 toc(d, json!({"style": "Body"}));
+                if book {
+                    d.tocs[0].scope = designcraft_doc::TocScope::EntireBook;
+                    d.toc_styles[0].scope = designcraft_doc::TocScope::EntireBook;
+                }
                 set(d, before);
                 Ok(())
             })
             .unwrap();
             s.execute(cmd, params).unwrap();
             let left = get(&s.doc().unwrap().doc);
-            if left != *after {
+            if left != after {
                 failed.push(format!("{list}, {case}: {left:?}, not {after:?}"));
             }
             s.execute("edit.undo", &json!({})).unwrap();

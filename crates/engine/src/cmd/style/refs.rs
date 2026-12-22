@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use designcraft_doc::{BASIC_TABLE, Document, NO_CHAR_STYLE, ParaAttrs, Story, StoryId, StyleKind, Styles, TextFileLink, TocEntry};
+use designcraft_doc::{BASIC_TABLE, Document, NO_CHAR_STYLE, ParaAttrs, Story, StoryId, StyleKind, Styles, TextFileLink, TocEntry, TocScope};
 
 /// Where a reference to a style sits.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,7 +161,7 @@ pub(crate) fn walk(d: &mut Document, kind: StyleKind, name: &str, f: &mut dyn Fn
         }
     }
     if para || chars {
-        for (story, entries, title) in tocs(d) {
+        for (story, _, entries, title) in tocs(d) {
             let site = || Site::TocFormat(story);
             if para {
                 v.or(site, title, "TOC Title");
@@ -292,16 +292,18 @@ fn catalog(st: &mut Styles, kind: StyleKind, v: &mut Visit) {
     }
 }
 
-/// Every table of contents and TOC style: the table's story, the entries and the title style.
-fn tocs(d: &mut Document) -> impl Iterator<Item = (Option<StoryId>, &mut Vec<TocEntry>, &mut Option<String>)> {
-    let made = d.tocs.iter_mut().map(|t| (Some(t.story), &mut t.entries, &mut t.title_style));
-    made.chain(d.toc_styles.iter_mut().map(|t| (None, &mut t.entries, &mut t.title_style)))
+/// Every table of contents and TOC style: the table's story, what it covers, the entries and the title style.
+fn tocs(d: &mut Document) -> impl Iterator<Item = (Option<StoryId>, TocScope, &mut Vec<TocEntry>, &mut Option<String>)> {
+    let made = d.tocs.iter_mut().map(|t| (Some(t.story), t.scope, &mut t.entries, &mut t.title_style));
+    made.chain(d.toc_styles.iter_mut().map(|t| (None, t.scope, &mut t.entries, &mut t.title_style)))
 }
 
 /// Before `moves` (a style's name → the name its references take) go through [`walk`]: in each list that holds one entry
 /// per style, drop the entries that would be a second one for the new name, since readers take the first. An entry
-/// already under the new name stays when that style is in the document (`keep_own`, a deletion's replacement); a rename's
-/// new name is no style yet, so an entry under it is a leftover. Of several entries moving to one name, the first stays.
+/// already under the new name stays when that style is in the document (`keep_own`, a deletion's replacement). A rename's
+/// new name is no style of this document yet, so an entry under it is a leftover, except in an Entire Book table of
+/// contents or TOC style, which also lists styles only other documents of the book have. Of several entries moving to
+/// one name, the first stays.
 pub(crate) fn one_entry_each(d: &mut Document, kind: StyleKind, moves: &HashMap<&str, &str>, keep_own: bool) {
     fn thin<T>(list: &mut Vec<T>, name: impl Fn(&T) -> &str, moves: &HashMap<&str, &str>, keep_own: bool) {
         let new: HashSet<&str> = moves.values().copied().collect();
@@ -315,8 +317,8 @@ pub(crate) fn one_entry_each(d: &mut Document, kind: StyleKind, moves: &HashMap<
         return;
     }
     thin(&mut d.xml.style_map, |(style, _)| style, moves, keep_own);
-    for (_, entries, _) in tocs(d) {
-        thin(entries, |e| &e.style, moves, keep_own);
+    for (_, scope, entries, _) in tocs(d) {
+        thin(entries, |e| &e.style, moves, keep_own || scope == TocScope::EntireBook);
     }
 }
 
