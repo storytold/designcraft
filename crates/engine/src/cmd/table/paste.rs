@@ -37,7 +37,7 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     let copied_cols = copy.kind == TrackKind::Columns;
     // A caret (no cell selection and no target named in the params) is no track selection, even
     // in a one-row or one-column table where its cell spans the table.
-    let named = ["rows", "row", "cols", "col"].iter().any(|k| p.get(*k).is_some());
+    let named = ["rows", "row", "cols", "col"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
     let caret = !named && s.doc()?.selection.cells.is_none();
     let cols = match (r.c0 == 0 && r.c1 + 1 == nc, r.r0 == 0 && r.r1 + 1 == nr) {
         _ if caret => copied_cols,
