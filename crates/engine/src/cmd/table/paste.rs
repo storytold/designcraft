@@ -50,10 +50,10 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     let (at, nb) = if after { (last + 1, last) } else { (first, first) };
     let (story, table) = (g.story, g.table);
     let frame = s.doc()?.selection.text.filter(|t| t.story == story).and_then(|t| t.frame);
-    // The copied cells' chains where they were copied from, in the document they came from.
-    let chains = copy.source.styles.copied_chains(&copy.regions, &copy.table.cells);
     s.edit(|d, sel| {
-        let mut src = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source);
+        let (mut src, from) = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source);
+        // The copied cells' chains where they were copied from.
+        let chains = from.copied_chains(&copy.regions, &src.cells);
         d.fresh_cell_table_ids(story, &mut src);
         let styles = std::sync::Arc::clone(&d.styles);
         let t = d.story_mut(story).and_then(|st| st.find_table_mut(table)).ok_or_else(|| bad(id, "no table"))?;

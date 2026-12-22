@@ -24,6 +24,27 @@ pub struct AdoptedStyles {
     pub swatches: std::collections::BTreeMap<String, String>,
 }
 
+impl AdoptedStyles {
+    /// The styles `styles` of the source, their cell and table styles naming the hidden swatches
+    /// that came in under new names by those: what copied tables, which name them so too, are
+    /// compared with.
+    pub fn source_styles(&self, styles: &Arc<crate::styles::Styles>) -> Arc<crate::styles::Styles> {
+        let mut out = Arc::clone(styles);
+        if !self.swatches.is_empty() {
+            let rename = |v: &mut String| {
+                if let Some(new) = self.swatches.get(v.as_str()) {
+                    *v = new.clone();
+                }
+            };
+            let n = Names { visit: &rename };
+            let own = Arc::make_mut(&mut out);
+            own.cell.iter_mut().for_each(|c| n.cell_style(c));
+            own.table.iter_mut().for_each(|t| n.table_style(t));
+        }
+        out
+    }
+}
+
 /// How deep into groups the walks here go: past it a hostile document's nesting is left alone
 /// rather than exhausting the stack.
 const MAX_ITEM_DEPTH: u32 = 64;
@@ -513,16 +534,10 @@ impl Document {
     }
 
     /// Bring from `src` the swatches that the styles added since `before` name (styles brought
-    /// from `src` after the paste's own swatches came), and give those styles the new names of
-    /// the hidden swatches that came under one: the paste's (`renamed`, name there → name here)
-    /// and those only the styles name. So the styles name the copied swatches, never this
-    /// document's of the same name.
-    pub fn adopt_swatches_of_styles_since(
-        &mut self,
-        src: &Document,
-        before: &crate::styles::Styles,
-        renamed: &std::collections::BTreeMap<String, String>,
-    ) {
+    /// from `src` for a paste), and give those styles the new names of the hidden swatches that
+    /// came under one: the paste's (`adopted`) and those only the styles name, which are added to
+    /// `adopted`. So the styles name the copied swatches, never this document's of the same name.
+    pub fn adopt_swatches_of_styles_since(&mut self, src: &Document, before: &crate::styles::Styles, adopted: &mut AdoptedStyles) {
         let mut since = (*self.styles).clone();
         since.paragraph.retain(|s| before.para(&s.name).is_none());
         since.character.retain(|s| before.char_style(&s.name).is_none());
@@ -535,8 +550,8 @@ impl Document {
         };
         // Collecting changes nothing, but the walk takes what it visits mutably.
         Names { visit: &collect }.styles(&mut since);
-        let mut renamed = renamed.clone();
-        let added = self.take_swatches(src, used.into_inner(), &mut renamed);
+        let renamed = &mut adopted.swatches;
+        let added = self.take_swatches(src, used.into_inner(), renamed);
         if !renamed.is_empty() {
             let rename = |v: &mut String| {
                 if let Some(new) = renamed.get(v.as_str()) {

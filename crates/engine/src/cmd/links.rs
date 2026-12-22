@@ -336,6 +336,22 @@ fn story_edited(st: &Arc<Story>, stored: &str) -> bool {
     }
 }
 
+/// Loading gave cells of stories of `d` other style names; `before` holds those stories as they
+/// were. A story placed from a file that nobody had edited in the layout keeps reading as
+/// unedited: its link takes the fingerprint of the story as it is now.
+pub(crate) fn keep_unedited(d: &mut Document, before: &[Arc<Story>]) {
+    for old in before {
+        if old.file_link.as_ref().is_some_and(|l| !story_edited(old, &l.story_hash))
+            && let Some(st) = d.story_mut(old.id)
+        {
+            let hash = story_hash(st);
+            if let Some(link) = &mut st.file_link {
+                link.story_hash = hash;
+            }
+        }
+    }
+}
+
 /// Frames (graphic content) showing an asset, top-level or in groups.
 fn uses(d: &Document, aid: AssetId) -> Vec<ItemId> {
     let mut out = Vec::new();
@@ -2739,6 +2755,34 @@ mod text_link_tests {
         assert_eq!(text_rows(&mut s)[0]["edited"], false);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Opening a file gives cells the name of their region's style. That is no edit of a placed
+    /// story in the layout; one made before the save still reads as an edit.
+    #[test]
+    fn naming_region_cells_at_open_does_not_mark_a_placed_story_as_edited() {
+        for edited in [false, true] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let made = s.execute("frame.create", &json!({"rect": [36, 36, 336, 300], "content": "text", "text": ""})).unwrap();
+            let sid = StoryId(made["story"].as_u64().unwrap());
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+            let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+            s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
+            s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+            s.execute("style.table.apply", &json!({"name": "Data", "table": tid})).unwrap();
+            let mut d = (*s.doc().unwrap().doc).clone();
+            let st = d.story_mut(sid).unwrap();
+            std::sync::Arc::make_mut(st.tables.get_mut(&tid).unwrap()).cells[0].style.clear();
+            st.file_link = Some(designcraft_doc::TextFileLink { path: "prices.ods".into(), story_hash: super::story_hash(st), ..Default::default() });
+            if edited {
+                std::sync::Arc::make_mut(st.tables.get_mut(&tid).unwrap()).cells[0].fill = "[Paper]".into();
+            }
+            let back = crate::cmd::from_bytes(&crate::cmd::to_bytes(&d).unwrap()).unwrap();
+            let st = &back.stories[&sid];
+            assert_eq!(st.tables[&tid].cells[0].style, "Body");
+            assert_eq!(super::story_edited(st, &st.file_link.as_ref().unwrap().story_hash), edited);
+        }
     }
 }
 

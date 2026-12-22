@@ -218,6 +218,7 @@ impl Document {
             created: crate::vars::now(),
             modified: 0,
             next_id: 0,
+            cell_style_direct: true,
             font_scope: 0,
             alpha_outlines: Vec::new(),
         };

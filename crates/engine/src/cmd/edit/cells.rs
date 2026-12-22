@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use designcraft_doc::{Cell, CellAddr, CellChain, CellRange, Document, Selection, Story, StoryId, Table, TableSel, TextSel, restyle_cell};
+use designcraft_doc::{
+    Cell, CellAddr, CellChain, CellRange, CopiedTables, Document, Selection, Story, StoryId, Table, TableSel, TextSel, restyle_cell,
+};
 use serde_json::{Value, json};
 
 use crate::{Result, Session};
@@ -261,11 +263,9 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
         return Err(refuse(TOO_DEEP));
     }
     let (rows, cols) = (copy.nrows(), copy.ncols());
-    // The copied cells' chains where they were copied from: a cut-out range's cells had the
-    // regions of their place in the table it was cut from; a whole table's cells have its own.
+    // The copied cells' regions where they were copied from: a cut-out range's cells had those of their place in the table it was cut from; a whole table's cells have its own.
     let own = s.copied_table.as_ref().filter(|c| Arc::ptr_eq(&c.slice, slice) && c.regions.len() == copy.cells.len());
     let regions = own.map_or_else(|| source.styles.region_names(&copy, copy.track_range(false, 0, rows)), |c| (*c.regions).clone());
-    let chains = source.styles.copied_chains(&regions, &copy.cells);
     let (mut slice, source) = ((**slice).clone(), source.clone());
     let story = target.story;
     paste_over_with(
@@ -283,12 +283,13 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
                     Arc::make_mut(t).style.clear();
                 }
             }
-            super::adopt_text(d, &mut slice, &source);
+            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells);
             let mut copy = super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))?;
             d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
-            Ok(copy)
+            let chains = from.copied_chains(&regions, &copy.cells);
+            Ok((copy, chains))
         },
-        |pasted: &Arc<Table>, cell, i, j, landing: &Landing| write_copied(cell, pasted, &chains, i, j, landing),
+        |(pasted, chains): &(Arc<Table>, Vec<CellChain>), cell, i, j, landing: &Landing| write_copied(cell, pasted, chains, i, j, landing),
     )
     .map(Some)
 }

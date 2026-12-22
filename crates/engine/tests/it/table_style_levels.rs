@@ -1,6 +1,8 @@
 //! Table style levels: style edits keep cell overrides and directly applied cell styles.
 
-use designcraft_doc::{AltFillsAttrs, Cell, StoryId, TableStyle};
+use std::sync::Arc;
+
+use designcraft_doc::{AltFillsAttrs, Cell, CellAttr, CellChain, Document, Story, StoryId, Table, TableStyle};
 use designcraft_engine::Session;
 use serde_json::json;
 
@@ -346,9 +348,366 @@ fn a_cell_style_is_direct_only_when_applied_through_every_region_change() {
     }
 }
 
+/// How a table comes to where the test reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Landing {
+    /// The whole table, pasted at a caret in another document.
+    Caret,
+    /// The same with no caret: the paste makes a frame.
+    NoCaret,
+    /// Its text frame, pasted as an object.
+    Object,
+    /// The same into a document without the styles, which come along.
+    ObjectWithStyles,
+    /// Its text frame, kept in a library and placed.
+    Library,
+    /// File › Place of the document.
+    PlacedDocument,
+    /// Its page, copied from the other document.
+    Page,
+    /// Nested in a cell that is pasted over a cell.
+    InPastedCell,
+    /// Nested in a cell of a row that Paste After inserts.
+    InPastedRow,
+    /// In the story of a text frame anchored in pasted text.
+    InAnchoredFrame,
+    /// In a footnote and in an endnote of pasted text.
+    InFootnote,
+    InEndnote,
+    /// The middle column cut out and pasted as a table in the same document, whose table style has
+    /// a left or a right column style.
+    CutOutUnderLeft,
+    CutOutUnderRight,
+    CutOutUnderRightInRightToLeft,
+    /// The same, pasted with no caret.
+    CutOutNoCaret,
+    /// The whole table and its frame, pasted after an edit of the table style and of a cell style.
+    AfterStyleEdit,
+    ObjectAfterStyleEdit,
+}
+
+const MAGENTA: &str = "C=0 M=100 Y=0 K=0";
+const YELLOW: &str = "C=0 M=0 Y=100 K=0";
+const RED: &str = "C=15 M=100 Y=100 K=0";
+
+const HIDDEN: &str = "Unnamed";
+
+/// Gives the document an unnamed swatch, as a pasted colour makes, of colour `rgb`.
+fn hidden_swatch(s: &mut Session, rgb: [u8; 3]) {
+    use designcraft_doc::color::{Color, ColorType, Swatch, SwatchValue};
+    let [r, g, b] = rgb.map(|v| f32::from(v) / 255.0);
+    s.edit(|d, _| {
+        let value = SwatchValue::Color { color: Color::rgb(r.into(), g.into(), b.into()), color_type: ColorType::Process };
+        d.swatches.push(Swatch { name: HIDDEN.into(), value, locked: false, named: false, hidden: true });
+        Ok(())
+    })
+    .unwrap();
+}
+
+impl Landing {
+    const ALL: [Landing; 18] = [
+        Landing::Caret,
+        Landing::NoCaret,
+        Landing::Object,
+        Landing::ObjectWithStyles,
+        Landing::Library,
+        Landing::PlacedDocument,
+        Landing::Page,
+        Landing::InPastedCell,
+        Landing::InPastedRow,
+        Landing::InAnchoredFrame,
+        Landing::InFootnote,
+        Landing::InEndnote,
+        Landing::CutOutUnderLeft,
+        Landing::CutOutUnderRight,
+        Landing::CutOutUnderRightInRightToLeft,
+        Landing::CutOutNoCaret,
+        Landing::AfterStyleEdit,
+        Landing::ObjectAfterStyleEdit,
+    ];
+
+    fn is_cut_out(self) -> bool {
+        use Landing::{CutOutNoCaret, CutOutUnderLeft, CutOutUnderRight, CutOutUnderRightInRightToLeft};
+        matches!(self, CutOutUnderLeft | CutOutUnderRight | CutOutUnderRightInRightToLeft | CutOutNoCaret)
+    }
+
+    /// The session with the table where it landed, by one undo step, and the document before that
+    /// step.
+    fn run(self) -> (Session, Arc<Document>) {
+        let mut s = Session::new();
+        let run = |s: &mut Session, id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{self:?}: {id} {p}: {e}"));
+        let new_frame = |s: &mut Session, rect: [u32; 4]| {
+            let made = run(s, "frame.create", json!({"rect": rect, "content": "text", "text": "AB"}));
+            (made["id"].as_u64().unwrap(), made["story"].as_u64().unwrap())
+        };
+        let caret = |s: &mut Session, sid: u64, at: usize| run(s, "text.select", json!({"story": sid, "anchor": at, "focus": at}));
+        let cells = |s: &mut Session, sid: u64, table: u64, rows: [usize; 2], cols: [usize; 2]| {
+            run(s, "table.select", json!({"story": sid, "table": table, "rows": rows, "cols": cols}))
+        };
+        let style = |s: &mut Session, name: &str, fill: &str, insets: u32| {
+            run(s, "style.cell.create", json!({"name": name, "fill": fill, "insets": insets}));
+        };
+
+        // The table: a header row and four body rows, a direct style, a fill of a cell's own, and
+        // a merge in the middle column. The body fill is an unnamed swatch, whose name the other
+        // document gives another colour.
+        run(&mut s, "file.new", json!({}));
+        hidden_swatch(&mut s, [255, 0, 0]);
+        let (frame, sid) = new_frame(&mut s, [72, 72, 500, 400]);
+        caret(&mut s, sid, 1);
+        let table = run(&mut s, "table.insert", json!({"rows": 5, "cols": 3}))["table"].as_u64().unwrap();
+        style(&mut s, "Body", HIDDEN, 6);
+        style(&mut s, "Head", "[Paper]", 9);
+        style(&mut s, "Side", CYAN, 3);
+        style(&mut s, "Note", YELLOW, 12);
+        style(&mut s, "Top", MAGENTA, 2);
+        let mut data = json!({"name": "Data", "body": "Body", "header": "Head", "spaceBefore": 5, "spaceAfter": 5});
+        match self {
+            Landing::CutOutUnderLeft => data["leftColumn"] = json!("Side"),
+            Landing::CutOutUnderRight | Landing::CutOutUnderRightInRightToLeft | Landing::CutOutNoCaret => data["rightColumn"] = json!("Side"),
+            _ => {}
+        }
+        run(&mut s, "style.table.create", data);
+        run(&mut s, "table.options", json!({"table": table, "headerRows": 1}));
+        if self == Landing::CutOutUnderRightInRightToLeft {
+            run(&mut s, "table.options", json!({"table": table, "direction": "rightToLeft"}));
+        }
+        run(&mut s, "style.table.apply", json!({"name": "Data", "table": table}));
+        run(&mut s, "table.options", json!({"table": table, "spaceAfter": 8}));
+        run(&mut s, "style.cell.apply", json!({"name": "Note", "table": table, "row": 1, "col": 1}));
+        run(&mut s, "table.setCell", json!({"table": table, "row": 2, "col": 1, "fill": RED}));
+        run(&mut s, "table.merge", json!({"table": table, "rows": [3, 4], "cols": [1, 1]}));
+
+        // What goes round the table, and the copy.
+        let whole = |s: &mut Session| cells(s, sid, table, [0, 4], [0, 2]);
+        let mut nested_in = (0, 0);
+        match self {
+            Landing::InPastedCell | Landing::InPastedRow => {
+                whole(&mut s);
+                run(&mut s, "edit.copy", json!({}));
+                let (_, outer) = new_frame(&mut s, [72, 420, 500, 700]);
+                caret(&mut s, outer, 1);
+                let host = run(&mut s, "table.insert", json!({"rows": 2, "cols": 2}))["table"].as_u64().unwrap();
+                // The caret is in the new table's first cell.
+                run(&mut s, "edit.paste", json!({}));
+                nested_in = (outer, host);
+            }
+            Landing::InAnchoredFrame => {
+                let (_, host) = new_frame(&mut s, [72, 420, 500, 700]);
+                run(&mut s, "anchored.insert", json!({"ids": [frame], "story": host, "pos": 1}));
+                nested_in.0 = host;
+            }
+            Landing::InFootnote | Landing::InEndnote => {
+                let (_, host) = new_frame(&mut s, [72, 420, 500, 700]);
+                caret(&mut s, host, 1);
+                let note = if self == Landing::InFootnote { "footnote.insert" } else { "endnote.insert" };
+                run(&mut s, note, json!({}));
+                s.edit(|d, _| {
+                    let st = d.story(StoryId(sid)).unwrap();
+                    let slice = st.extract(0..st.len());
+                    let st = d.story_mut(StoryId(host)).unwrap();
+                    let note = st.notes.iter_mut().chain(&mut st.endnotes).next().unwrap();
+                    Arc::make_mut(note).text.insert_story(0, &slice);
+                    Ok(())
+                })
+                .unwrap();
+                nested_in.0 = host;
+            }
+            _ => {}
+        }
+        let text_of = |s: &mut Session, sid: u64| {
+            let len = s.doc().unwrap().doc.story(StoryId(sid)).unwrap().len();
+            run(s, "text.select", json!({"story": sid, "anchor": 0, "focus": len}))
+        };
+        let mut file = String::new();
+        match self {
+            Landing::InPastedCell => cells(&mut s, nested_in.0, nested_in.1, [0, 0], [0, 0]),
+            Landing::InPastedRow => cells(&mut s, nested_in.0, nested_in.1, [0, 0], [0, 1]),
+            Landing::InAnchoredFrame | Landing::InFootnote | Landing::InEndnote => text_of(&mut s, nested_in.0),
+            Landing::Object | Landing::ObjectWithStyles | Landing::ObjectAfterStyleEdit | Landing::Library => {
+                run(&mut s, "selection.set", json!({"ids": [frame]}))
+            }
+            Landing::PlacedDocument => {
+                let bytes = designcraft_format::save(&s.doc().unwrap().doc).unwrap();
+                file = designcraft_engine::cmd::base64_encode(&bytes);
+                json!({})
+            }
+            _ if self.is_cut_out() => cells(&mut s, sid, table, [1, 4], [1, 1]),
+            _ => whole(&mut s),
+        };
+        let mut copied = String::new();
+        match self {
+            Landing::PlacedDocument | Landing::Page => {}
+            Landing::Library => {
+                run(&mut s, "library.new", json!({}));
+                run(&mut s, "library.add", json!({}));
+            }
+            _ => copied = run(&mut s, "edit.copy", json!({}))["text"].as_str().unwrap_or_default().to_string(),
+        }
+
+        // Where it goes: other definitions of the styles, or another document that has them.
+        let same_document = self.is_cut_out() || matches!(self, Landing::AfterStyleEdit | Landing::ObjectAfterStyleEdit);
+        if matches!(self, Landing::AfterStyleEdit | Landing::ObjectAfterStyleEdit) {
+            run(&mut s, "style.table.edit", json!({"name": "Data", "header": "Top", "spaceBefore": 11}));
+            run(&mut s, "style.cell.edit", json!({"name": "Body", "fill": "[Paper]", "insets": 7}));
+        }
+        if !same_document {
+            run(&mut s, "file.new", json!({}));
+            hidden_swatch(&mut s, [0, 0, 255]);
+        }
+        if !same_document && self != Landing::ObjectWithStyles {
+            style(&mut s, "Body", MAGENTA, 7);
+            style(&mut s, "Top", YELLOW, 4);
+            style(&mut s, "Edge", CYAN, 1);
+            style(&mut s, "Note", "[Black]", 13);
+            run(
+                &mut s,
+                "style.table.create",
+                json!({"name": "Data", "body": "Body", "header": "Top", "rightColumn": "Edge", "spaceBefore": 11, "spaceAfter": 11}),
+            );
+        }
+        let (_, to) = new_frame(&mut s, [72, 420, 500, 700]);
+        let target = matches!(self, Landing::InPastedCell | Landing::InPastedRow).then(|| {
+            caret(&mut s, to, 1);
+            run(&mut s, "table.insert", json!({"rows": 2, "cols": 2}))["table"].as_u64().unwrap()
+        });
+        match (self, target) {
+            (Landing::InPastedCell, Some(target)) => cells(&mut s, to, target, [1, 1], [1, 1]),
+            (Landing::InPastedRow, Some(target)) => cells(&mut s, to, target, [1, 1], [0, 1]),
+            (Landing::NoCaret | Landing::CutOutNoCaret | Landing::Object | Landing::ObjectWithStyles | Landing::ObjectAfterStyleEdit, _) => {
+                run(&mut s, "selection.set", json!({"ids": []}))
+            }
+            _ => caret(&mut s, to, 1),
+        };
+
+        let before = s.doc().unwrap().doc.clone();
+        match self {
+            Landing::Library => run(&mut s, "library.place", json!({"index": 0})),
+            Landing::PlacedDocument => run(&mut s, "file.place", json!({"base64": file, "name": "Source.designcraft"})),
+            Landing::Page => run(&mut s, "layout.pages.copyFromDocument", json!({"document": 0, "pages": [0]})),
+            Landing::InPastedRow => run(&mut s, "table.pasteAfter", json!({})),
+            Landing::NoCaret | Landing::CutOutNoCaret => run(&mut s, "edit.paste", json!({"text": copied})),
+            _ => run(&mut s, "edit.paste", json!({})),
+        };
+        (s, before)
+    }
+}
+
+/// The tables of `d` with a cell in `Note`, nested and noted ones included, by id.
+fn noted_tables(d: &Document) -> Vec<Table> {
+    fn walk(st: &Story, out: &mut Vec<Table>) {
+        for t in st.tables.values() {
+            if t.cells.iter().any(|c| c.style == "Note") {
+                out.push((**t).clone());
+            }
+            t.cells.iter().for_each(|c| walk(&c.text, out));
+        }
+        st.notes.iter().chain(&st.endnotes).for_each(|n| walk(&n.text, out));
+    }
+    let mut out = Vec::new();
+    d.stories.values().for_each(|st| walk(st, &mut out));
+    out.sort_by_key(|t| t.id);
+    out
+}
+
+/// The rule for copied tables: wherever a table lands, its cells and options are on the styles of
+/// that place. A cell without a direct style has its winning region style there and that style's
+/// values; a direct style stays direct, with the definition it has there; what a cell or the table
+/// set itself stays. The file says the same, an edit of a region style reaches the cells it styles,
+/// and one Undo takes the whole copy back.
+#[test]
+fn a_copied_table_takes_the_styles_of_where_it_lands() {
+    let mut failed = Vec::new();
+    for landing in Landing::ALL {
+        if let Err(e) = std::panic::catch_unwind(|| check_landing(landing)) {
+            let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+            failed.push(format!("{landing:?}: {}", why.unwrap_or_default()));
+        }
+    }
+    assert!(failed.is_empty(), "{} of {} ways failed:\n{}", failed.len(), Landing::ALL.len(), failed.join("\n"));
+}
+
+fn check_landing(landing: Landing) {
+    let (mut s, before) = landing.run();
+    let after = s.doc().unwrap().doc.clone();
+    let there: Vec<u64> = noted_tables(&before).iter().map(|t| t.id).collect();
+    let landed = |d: &Document| noted_tables(d).into_iter().find(|t| !there.contains(&t.id)).expect("the landed table");
+    let t = landed(&after);
+    // The cell with the direct style, and the one with a fill of its own.
+    let (direct, own) = if landing.is_cut_out() { ((0, 0), (1, 0)) } else { ((1, 1), (2, 1)) };
+    let ts = after.styles.table_style_of(&t);
+    let mut regions = std::collections::BTreeSet::new();
+    for (r, c) in t.positions() {
+        let cell = t.cell(r, c).unwrap();
+        let region = ts.region_styles(&t, r, c).pop().unwrap_or_default();
+        let (style, is_direct) = if (r, c) == direct { ("Note", true) } else { (region.as_str(), false) };
+        assert_eq!((cell.style.as_str(), cell.style_direct), (style, is_direct), "({r}, {c}): style and whether it is direct");
+        let own_values = CellChain::of_cell(&after.styles, &t, r, c).overrides(cell);
+        assert_eq!(own_values, if (r, c) == own { vec![CellAttr::Fill] } else { vec![] }, "({r}, {c}): values of its own");
+        regions.insert(region);
+    }
+    assert_eq!(t.cell(own.0, own.1).unwrap().fill, RED, "the cell's own fill");
+    let expected: &[&str] = match landing {
+        Landing::ObjectWithStyles => &["Body", "Head"],
+        Landing::AfterStyleEdit | Landing::ObjectAfterStyleEdit => &["Body", "Top"],
+        _ if landing.is_cut_out() => &["Side"],
+        _ => &["Body", "Edge", "Top"],
+    };
+    assert_eq!(regions.iter().map(String::as_str).collect::<Vec<_>>(), expected, "the regions the table landed on");
+    assert_eq!(Some(t.options.space_before), ts.space_before, "the table option follows the table style here");
+    assert_eq!(t.options.space_after, 8.0, "the table's own option stays");
+
+    let reopened = designcraft_format::load(&designcraft_format::save(&after).unwrap()).unwrap();
+    assert_eq!(landed(&reopened), t, "the same table after save and open");
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc, before, "one Undo takes the copy back");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(landed(&s.doc().unwrap().doc), t, "Redo makes it again");
+
+    for region in &regions {
+        s.execute("style.cell.edit", &json!({"name": region, "insets": 15})).unwrap();
+    }
+    let edited = landed(&s.doc().unwrap().doc);
+    for (r, c) in t.positions() {
+        let reached = edited.cell(r, c).unwrap().insets == [15.0; 4];
+        assert_eq!(reached, (r, c) != direct, "({r}, {c}): an edit of its region style reaches the cell");
+    }
+}
+
+/// Cells pasted over cells, and rows inserted with Paste After, from another document: a cell on
+/// the values of its region style there has no values of its own here, also when the style's fill
+/// is an unnamed swatch that comes in under another name.
+#[test]
+fn cells_pasted_from_another_document_take_no_values_of_their_own() {
+    for row in [false, true] {
+        let (mut s, _, table) = with_table(3);
+        hidden_swatch(&mut s, [255, 0, 0]);
+        s.execute("style.cell.create", &json!({"name": "Body", "fill": HIDDEN, "insets": 6})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+        s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+        s.execute("table.select", &json!({"table": table, "rows": [1, 1], "cols": [0, if row { 1 } else { 0 }]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+
+        let (other, sid, table) = with_table(3);
+        s.add_document(designcraft_engine::DocState::new((*other.doc().unwrap().doc).clone(), None));
+        hidden_swatch(&mut s, [0, 0, 255]);
+        s.execute("style.cell.create", &json!({"name": "Plain", "fill": CYAN, "insets": 3})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Other", "body": "Plain"})).unwrap();
+        s.execute("style.table.apply", &json!({"name": "Other", "table": table, "story": sid})).unwrap();
+        s.execute("table.select", &json!({"story": sid, "table": table, "rows": [1, 1], "cols": [0, if row { 1 } else { 0 }]})).unwrap();
+        s.execute(if row { "table.pasteAfter" } else { "edit.paste" }, &json!({})).unwrap();
+        let landed = cell(&s, sid, table, if row { 2 } else { 1 }, 0);
+        assert_eq!((landed.style.as_str(), landed.style_direct), ("Plain", false), "row {row}");
+        assert_eq!((landed.fill.as_str(), landed.insets), (CYAN, [3.0; 4]), "row {row}: the values of the region style here");
+    }
+}
+
 /// A file written before cells said whether their style is direct reads with it inferred from the
 /// names: a style other than the winning region style is direct; the region's own name, or none,
-/// is not. A flag the file carries stays, and saving writes it.
+/// is not. A flag the file carries stays. A file that says its cells tell reads with the flags it
+/// has, whatever the names. Either way a cell without a direct style reads with the name of its
+/// region's style, its values as they were, and saving again changes nothing.
 #[test]
 fn a_file_without_direct_flags_reads_with_them_inferred() {
     let (mut s, sid, table) = with_table(3);
@@ -357,25 +716,35 @@ fn a_file_without_direct_flags_reads_with_them_inferred() {
     s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "header": "Head"})).unwrap();
     s.execute("table.options", &json!({"table": table, "headerRows": 1})).unwrap();
     s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
-    // (cell, style, flag as written): a direct style the old file tells only by its name, the
-    // region's name, no name (as IDML import leaves region cells), and a flag the file carries.
+    // (cell, style, flag as written): another style than the region's, the region's name, no name
+    // (as IDML import leaves region cells), and a flag the file carries.
     let written = [((1, 0), "Head", false), ((2, 0), "Body", false), ((2, 1), "", false), ((1, 1), "Body", true), ((0, 0), "Head", false)];
-    s.edit(|d, _| {
-        let story = d.story_mut(StoryId(sid)).unwrap();
-        let t = std::sync::Arc::make_mut(story.tables.get_mut(&table).unwrap());
+    let inferred = [("Head", true), ("Body", false), ("Body", false), ("Body", true), ("Head", false)];
+    let told = [("Body", false), ("Body", false), ("Body", false), ("Body", true), ("Head", false)];
+    for (tells, expected) in [(false, inferred), (true, told)] {
+        let mut d = (*s.doc().unwrap().doc).clone();
+        let t = Arc::make_mut(d.story_mut(StoryId(sid)).unwrap().tables.get_mut(&table).unwrap());
         for ((r, c), style, direct) in written {
             let cell = t.cell_mut(r, c).unwrap();
-            (cell.style, cell.style_direct) = (style.to_string(), direct);
+            (cell.style, cell.style_direct, cell.fill) = (style.to_string(), direct, RED.to_string());
         }
-        Ok(())
-    })
-    .unwrap();
-    let back = designcraft_format::load(&designcraft_format::save(&s.doc().unwrap().doc).unwrap()).unwrap();
-    let t = &back.story(StoryId(sid)).unwrap().tables[&table];
-    let read: Vec<bool> = written.iter().map(|&((r, c), _, _)| t.cell(r, c).unwrap().style_direct).collect();
-    assert_eq!(read, [true, false, false, true, false]);
-    let again = designcraft_format::load(&designcraft_format::save(&back).unwrap()).unwrap();
-    assert_eq!(again.story(StoryId(sid)).unwrap().tables[&table], *t, "a second save and read changes nothing");
+        d.cell_style_direct = tells;
+        let bytes = designcraft_format::save(&d).unwrap();
+        let back = designcraft_format::load(&bytes).unwrap();
+        let t = &back.story(StoryId(sid)).unwrap().tables[&table];
+        for (((r, c), ..), expected) in written.into_iter().zip(expected) {
+            let cell = t.cell(r, c).unwrap();
+            assert_eq!(
+                (cell.style.as_str(), cell.style_direct),
+                expected,
+                "({r}, {c}) of a file that {}",
+                if tells { "tells" } else { "does not tell" }
+            );
+            assert_eq!(cell.fill, RED, "({r}, {c}): the value stays");
+        }
+        let again = designcraft_format::load(&designcraft_format::save(&back).unwrap()).unwrap();
+        assert_eq!(again.story(StoryId(sid)).unwrap().tables[&table], *t, "a second save and read changes nothing");
+    }
 }
 
 /// Applying the style a cell or table already has changes nothing, so it makes no undo step: one

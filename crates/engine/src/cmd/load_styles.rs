@@ -425,7 +425,7 @@ pub(crate) fn adopt_used(
     cell: &[String],
     table: &[String],
     command: &str,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let paragraph: Vec<String> = paragraph.iter().filter(|n| *n != NO_PARA_STYLE && src.styles.para(n).is_some()).cloned().collect();
     let character: Vec<String> = character.iter().filter(|n| *n != NO_CHAR_STYLE && src.styles.char_style(n).is_some()).cloned().collect();
     let cell: Vec<String> = cell.iter().filter(|n| *n != NO_CELL_STYLE && src.styles.cell.iter().any(|c| &c.name == *n)).cloned().collect();
@@ -435,10 +435,11 @@ pub(crate) fn adopt_used(
     if let Some(looped) = &loaded.looped {
         return Err(bad(command, format!("{looped} would be based on itself here: change what it is based on in the document it comes from first")));
     }
+    let dropped = loaded.dropped.clone();
     if loaded.changed {
         loaded.apply(doc);
     }
-    Ok(())
+    Ok(dropped)
 }
 
 /// What loading styles from another document makes of a document's styles.
@@ -451,6 +452,8 @@ struct Loaded {
     changed: bool,
     /// A cell or table style is added or replaced, so tables using it may have to take it.
     restyle: bool,
+    /// A sentence for each shortcut of a loaded style that was not kept.
+    dropped: Vec<String>,
     /// A loaded style that would be based on itself, such as "paragraph style `A`".
     looped: Option<String>,
 }
@@ -644,7 +647,7 @@ fn merge(doc: &Document, src: &Document, asked: Asked, conflict: Conflict, style
     }
     let restyle = cells.changes() || tables.changes();
     let changed = para.changes() || chars.changes() || restyle;
-    Ok(Loaded { styles, swatches, lists, report, changed, restyle, looped })
+    Ok(Loaded { styles, swatches, lists, report, changed, restyle, dropped, looped })
 }
 
 /// The swatches of the file that the loaded styles name and the document lacks, in the file's

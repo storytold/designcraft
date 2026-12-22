@@ -79,12 +79,13 @@ fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, 
         return Err(bad(ID, "unmerge the cells that cross the selection's edge first"));
     }
     let part = t.extract_tracks(!rows, lo, hi);
-    let chains = doc.styles.copied_chains(&doc.styles.region_names(t, t.track_range(!rows, lo, hi - lo + 1)), &part.cells);
+    let regions = doc.styles.region_names(t, t.track_range(!rows, lo, hi - lo + 1));
     let source = crate::cmd::edit::track_source(&doc, &part);
     let at = if target < lo { target } else { target + 1 };
     let frame = s.doc()?.selection.text.filter(|t| t.story == ts.story).and_then(|t| t.frame);
     s.edit(|d, selm| {
-        let mut part = crate::cmd::edit::adopt_tracks(d, part, &source);
+        let (mut part, from) = crate::cmd::edit::adopt_tracks(d, part, &source);
+        let chains = from.copied_chains(&regions, &part.cells);
         d.fresh_cell_table_ids(ts.story, &mut part);
         let styles = std::sync::Arc::clone(&d.styles);
         let t = d.story_mut(ts.story).and_then(|st| st.find_table_mut(ts.table)).ok_or_else(|| bad(ID, "no table"))?;
