@@ -322,7 +322,10 @@ fn build_catalog() -> (Vec<CommandDef>, HashSet<&'static str>) {
         if id == "app.insertPageBreak"
             && let Some(text) = Scope::new(TEXT_CONTEXT)
         {
-            b.scope = text;
+            // Text is an editing context, not a panel or the command's home area.
+            for binding in &mut b.defaults {
+                binding.scope = Some(text.clone());
+            }
         }
         if (b.label.starts_with("Show/Hide ") || TOGGLES.contains(&id)) && b.kind == CommandKind::Command {
             b.kind = CommandKind::Toggle;
@@ -375,6 +378,10 @@ fn shown_binding(keymap: &Keymap, cmd: &CommandRef) -> Option<Binding> {
 pub fn shortcut(keymap: &Keymap, cmd: &CommandRef) -> Option<String> {
     let b = shown_binding(keymap, cmd)?;
     let home = keymap.bindable(cmd).map_or_else(Scope::app, |c| c.scope.clone());
+    // Page Break uses Text as its default binding scope, while its command is listed in the Type menu.
+    if cmd.id == "app.insertPageBreak" && b.scope.as_ref().is_some_and(|scope| scope.as_str() == TEXT_CONTEXT) {
+        return Some(b.trigger.to_string());
+    }
     Some(b.text(&home))
 }
 
@@ -432,7 +439,10 @@ pub fn set(app: &mut DesignApp, cmd: &CommandRef, shortcut: Option<&str>, policy
             }
         }
         Some(sc) => {
-            let binding = Binding::parse(sc).map_err(|e| format!("can't read shortcut `{sc}`: {e}"))?;
+            let mut binding = Binding::parse(sc).map_err(|e| format!("can't read shortcut `{sc}`: {e}"))?;
+            if cmd.id == "app.insertPageBreak" && binding.scope.is_none() {
+                binding.scope = Scope::new(TEXT_CONTEXT);
+            }
             let done = app.keymap.set_bindings(cmd, vec![binding], policy).map_err(|e| assign_error(&app.keymap, sc, &e))?;
             taken = done.taken_from.into_iter().map(|h| h.command).collect();
         }

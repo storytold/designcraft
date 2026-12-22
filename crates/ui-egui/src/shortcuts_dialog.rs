@@ -407,6 +407,9 @@ mod tests {
         let mut h = opened();
         let page_break = row(&mut h, "Page Break");
         assert!(has_part(&h, &page_break));
+        // Text is a shortcut context, not a Show-list panel.
+        let page_break_command = h.state().keymap.bindable(&CommandRef::new("app.insertPageBreak")).unwrap();
+        assert!(page_break_command.scope.is_app());
     }
 
     #[test]

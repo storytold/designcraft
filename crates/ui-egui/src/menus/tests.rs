@@ -3089,6 +3089,38 @@ fn page_break_shortcut_is_text_only_and_remappable() {
 }
 
 #[test]
+fn holding_page_break_does_not_edit_the_story_again() {
+    use egui::{Key, Modifiers};
+
+    // Both the default Return chord and a remapping to another text-editing key must be single-shot.
+    for (key, mods, shortcut) in [
+        (Key::Enter, Modifiers::COMMAND | Modifiers::SHIFT, None),
+        (Key::Backspace, Modifiers::COMMAND | Modifiers::SHIFT, Some("Cmd+Shift+Backspace")),
+    ] {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let ctx = crate::test_window::context();
+        app.run("file.new", json!({})).unwrap();
+        let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "ab"})).unwrap();
+        let story = &frame["story"];
+        app.select_tool("type");
+        app.run("text.select", json!({"story": story, "anchor": 1, "focus": 2})).unwrap();
+        if let Some(shortcut) = shortcut {
+            app.run("window.setShortcut", json!({"id": "app.insertPageBreak", "shortcut": shortcut})).unwrap();
+        }
+        native_frame(&mut app, &ctx, vec![], None);
+        let event = |pressed, repeat| egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers: mods };
+        native_frame(&mut app, &ctx, vec![event(true, false)], None);
+        let broken = format!("a{}\n", designcraft_doc::PAGE_BREAK);
+        assert_eq!(story_text(&app, story), broken);
+        native_frame(&mut app, &ctx, vec![event(true, true), event(true, true)], None);
+        native_frame(&mut app, &ctx, vec![event(true, true), event(false, false)], None);
+        assert_eq!(story_text(&app, story), broken, "holding {key:?} must not type or delete");
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(story_text(&app, story), "ab", "a single insertion is undoable");
+    }
+}
+
+#[test]
 fn type_shortcuts_insert_spaces_justify_all_lines_and_open_paragraph_rules() {
     use egui::{Key, Modifiers};
     let ctx = egui::Context::default();

@@ -212,8 +212,12 @@ fn board_defs(
         let mut def = def.clone();
         def.defaults = keymap.bindings(&def.command);
         if def.command.id == "app.insertPageBreak" {
-            // The board accepts only app-scoped definitions. The real binding stays text-scoped in the app keymap.
-            def.scope = craft_keymap::Scope::app();
+            // The board displays the shortcut but the app handles its Text-scoped dispatch.
+            for binding in &mut def.defaults {
+                if binding.scope.as_ref().is_some_and(|scope| scope.as_str() == crate::keys::TEXT_CONTEXT) {
+                    binding.scope = None;
+                }
+            }
         }
         def.label = crate::i18n::tr(lang, &def.label).to_owned();
         if let Some(icon) = designcraft_tools::TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| Some(t.id) == tool).map(|t| t.icon) {
