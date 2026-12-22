@@ -941,14 +941,15 @@ fn break_demerits(n: Node, r: f64, pp: f64, flagged: bool, priority: u8, cjk: bo
     };
     // A justified forced-break line with only one word and no stretch rates `INF` (`10000.0`).
     // Computing `(100 * INF^3)^2` gives `1e28`, whose `f64` ULP (~2e12) wipes out all other lines'
-    // demerits. Bound finite `r` at Pass 2's tolerance (12.0, keeping `d < 5e11`) and give `INF`
-    // a fixed `1e12` (ULP ~2e-4): still worse than any multi-word line, while preserving
-    // Knuth–Plass optimization across the rest of the paragraph.
+    // demerits. Bound finite `r` at 50.0 (keeping `(10 + 100 * 50^3)^2 ~ 1.56e14 < 1e15` so loose
+    // lines in the final pass still balance) and give `INF` a fixed `1e15`: still worse than any
+    // clamped finite line and `< f64::INFINITY`, while preserving Knuth–Plass optimization across
+    // the rest of the paragraph.
     let mut d = if r.abs() >= INF {
-        1e12
+        1e15
     } else {
         let r_abs = r.abs();
-        let bad = preference * 100.0 * r_abs.min(12.0).powi(3);
+        let bad = preference * 100.0 * r_abs.min(50.0).powi(3);
         let lp = 10.0 + bad;
         let base = if pp >= 0.0 {
             lp * lp + pp * pp
@@ -957,7 +958,7 @@ fn break_demerits(n: Node, r: f64, pp: f64, flagged: bool, priority: u8, cjk: bo
         } else {
             lp * lp
         };
-        if r_abs > 12.0 { base + r_abs } else { base }
+        if r_abs > 50.0 { base + r_abs } else { base }
     };
     if flagged && n.flagged {
         d += 3000.0;
@@ -1792,5 +1793,30 @@ mod tests {
         // A ragged line never closes up past the minimum.
         assert_eq!(Spacing { justify: false, ..sp }.space_underflow(5.0), (0.0, 0.0));
         assert_eq!(Spacing { close_up_past_min: false, ..sp }.space_underflow(5.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn balanced_loose_lines_beat_one_extreme_gappy_line_in_final_pass() {
+        let zero = Node {
+            pos: 0,
+            line: 0,
+            fitness: 1,
+            tw: 0.0,
+            ty: [0.0; 3],
+            tz: [0.0; 3],
+            tq: 0.0,
+            to: 0.0,
+            demerits: 0.0,
+            prev: None,
+            hyphens: 0,
+            flagged: false,
+        };
+        let d_13 = break_demerits(zero, 13.0, 0.0, false, 1, false).1;
+        let d_40 = break_demerits(zero, 40.0, 0.0, false, 1, false).1;
+        let d_3 = break_demerits(zero, 3.0, 0.0, false, 1, false).1;
+        let d_50 = break_demerits(zero, 50.0, 0.0, false, 1, false).1;
+        let d_inf = break_demerits(zero, INF, 0.0, false, 1, false).1;
+        assert!(2.0 * d_13 < d_40 + d_3, "two r=13 lines ({}) must beat r=40 + r=3 ({})", 2.0 * d_13, d_40 + d_3);
+        assert!(d_50 < d_inf && d_inf < f64::INFINITY, "INF sentinel ({d_inf}) must exceed r=50 ({d_50})");
     }
 }
