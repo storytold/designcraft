@@ -17899,6 +17899,38 @@ fn a_kept_heading_moves_with_a_first_row_that_starts_in_the_next_column() {
     assert!(heading.baseline <= first.rect.y0 + 1e-6, "the heading is above the table");
 }
 
+/// The heading stands with the first row whether or not the table's paragraph keeps its lines
+/// together, where a frame holds the heading and the whole table.
+#[test]
+fn a_kept_heading_stands_where_the_first_row_of_a_kept_table_does() {
+    let started = StartParagraph::NextFrame;
+    // (text, frame heights, header rows, first body row's start, whether heading and first row meet)
+    for (text, heights, header, start, together) in [
+        ("One\nHeading", &[90.0, 69.0, 120.0][..], 0, started, true),
+        ("One\nHeading", &[90.0, 69.0, 120.0], 1, started, true),
+        // The first frame would be left empty.
+        ("Heading", &[90.0, 69.0, 120.0], 0, started, false),
+        // No frame holds the heading and a row.
+        ("One\nHeading", &[90.0, 30.0, 30.0, 30.0], 0, started, false),
+    ] {
+        let layout = |kept: bool| {
+            let (mut d, sid, _, i) = text_then_table(text, heights, &[25.0; 2]);
+            let st = d.story_mut(sid).unwrap();
+            st.paras[i - 1].para.keep_with_next = Some(1);
+            st.paras[i].para.keep_all_lines = Some(kept);
+            let t = st.table_mut(77).unwrap();
+            t.set_header_footer(header, 0);
+            t.rows[header].start = start;
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            assert!(!cs.is_overset(), "{text:?} {heights:?}");
+            (last_line_frame(&cs, i - 1), first_fragment_frame(&cs))
+        };
+        let (heading, first) = layout(true);
+        assert_eq!(heading == first, together, "{text:?} {heights:?} header {header}: heading in {heading}, first row in {first}");
+        assert_eq!((heading, first), layout(false), "{text:?} {heights:?} header {header}: as without Keep All Lines");
+    }
+}
+
 /// Frames of 48, 48 and 48 pt and a last one that only takes the empty paragraph after the table:
 /// a 45 pt row fits a frame alone, never below a heading moved to its top.
 const NO_ROOM_FOR_HEADING_AND_ROW: [f64; 4] = [48.0, 48.0, 48.0, 20.0];
