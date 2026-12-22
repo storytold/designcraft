@@ -217,7 +217,13 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
         let d = &s.doc()?.doc;
         let st = d.story(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         let text = d.text_story(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
-        // Text in a cell or a footnote is on the page of its table's or note's anchor.
+        // Check for instances before any placement or composition work.
+        let at = instances(&text.text, range.clone(), None);
+        if at.is_empty() {
+            return Err(bad(ID, "no text variable selected"));
+        }
+        // A cell's text is on the page the cell is placed on (the table's anchor page for a cell
+        // not placed in a frame); a footnote's text is on the page of its reference.
         let anchor = match t.cell {
             None => None,
             Some(c) if c.table == designcraft_doc::FOOTNOTE_TABLE => st.note_anchor(c.row as u64),
@@ -225,14 +231,27 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
         };
         let cs = s.cache.get(d, t.story, None);
         let mut pv = PageValues { doc: d, running: s.cache.running_index(d), pages: Default::default() };
-        let at = instances(&text.text, range.clone(), None);
-        let values: std::collections::HashMap<usize, String> =
-            at.iter().map(|&(pos, i)| (pos, pv.get(i, shown_page(d, &cs, anchor.unwrap_or(pos))))).collect();
+        // The selected frame's copy of a table cell (a repeated footer row shows a copy on each
+        // page) is what the user sees selected, and is the same page for the whole selection.
+        let cell = t.cell.filter(|c| c.table != designcraft_doc::FOOTNOTE_TABLE);
+        let cell_page = cell.map(|c| {
+            selected_cell_page(d, &s.cache, t.story, &cs, t.frame, c).or_else(|| {
+                let placed = placed_cell_pages(d, &s.cache, t.story, &cs, Some(c.table));
+                placed.get(&(c.table, c.row, c.col)).copied()
+            })
+        });
+        let values: std::collections::HashMap<usize, String> = at
+            .iter()
+            .map(|&(pos, i)| {
+                let page = match cell {
+                    Some(_) => cell_page.flatten().unwrap_or_else(|| shown_page(d, &cs, anchor.unwrap_or(pos))),
+                    None => shown_page(d, &cs, anchor.unwrap_or(pos)),
+                };
+                (pos, pv.get(i, page))
+            })
+            .collect();
         (at, values)
     };
-    if at.is_empty() {
-        return Err(bad(ID, "no text variable selected"));
-    }
     s.edit(|d, sel| {
         let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         let grown = replace_instances(st, &at, &|pos| values.get(&pos).cloned().unwrap_or_default());
@@ -243,14 +262,117 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 /// What converting one story's instances of a variable writes: the value for each instance in
-/// its own text, and for the text of each table (by id), footnote and endnote, the value on the
-/// page of its anchor.
+/// its own text; for each table cell, the value on the page the cell is placed on; and for each
+/// footnote and endnote, the value on the page of its anchor.
 struct StoryPlan {
     sid: designcraft_doc::StoryId,
     own: Vec<(usize, String)>,
-    tables: Vec<(u64, String)>,
+    tables: Vec<TablePlan>,
     notes: Vec<String>,
     endnotes: Vec<String>,
+}
+
+struct TablePlan {
+    id: u64,
+    /// For each cell in the table's `cells` order: its row, column and the value it shows.
+    cells: Vec<(usize, usize, String)>,
+}
+
+/// The page composition sets frame `frame` on: the page under the frame's center.
+fn frame_page(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    sid: designcraft_doc::StoryId,
+    frame: designcraft_doc::ItemId,
+) -> Option<usize> {
+    let (spread, parent, item) = match d.find(frame) {
+        Some(loc) => (loc.spread, d.parent_xf(&loc), d.item_at(&loc)?),
+        None => {
+            let p = cache.placement(d, sid, frame)?;
+            (p.spread, p.xf, d.anchored_item(frame)?)
+        }
+    };
+    let designcraft_doc::SpreadRef::Doc(si) = spread else { return None };
+    let x = parent.transform_rect_bbox(item.bounds()).center().x;
+    let sp = d.spread(spread)?;
+    Some(d.first_page_of_spread(si) + sp.page_at_x(x).unwrap_or(0))
+}
+
+/// The page the cell `c` is shown on in `frame`, when `cs` places that cell in a fragment of
+/// that frame: the copy the user selected (a repeated header or footer row shows a copy on each
+/// page). `None` when the frame does not hold that cell.
+fn selected_cell_page(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    sid: designcraft_doc::StoryId,
+    cs: &designcraft_compose::ComposedStory,
+    frame: Option<designcraft_doc::ItemId>,
+    c: designcraft_doc::CellAddr,
+) -> Option<Option<usize>> {
+    let frame = frame?;
+    let ft = cs.frames.iter().find(|ft| ft.frame == frame)?;
+    let shows = ft.tables.iter().any(|frag| frag.table == c.table && frag.cells.iter().any(|cell| cell.row == c.row && cell.col == c.col));
+    if !shows {
+        return None;
+    }
+    Some(frame_page(d, cache, sid, frame))
+}
+
+/// The page each cell of every table in `cs` (or of table `only_table`, when given) is shown on,
+/// by `(table id, row, col)`.
+/// A cell's page is that of its first non-repeated placement: a repeated header or footer row
+/// shows the cell again on later pages, but the cell text holds one value, for the page the
+/// cell is set on in its own right (a footer row's is in the last fragment). A cell hidden
+/// under a merged owner takes the owner's page. A cell that is not placed has no entry. A cell
+/// shows the page composition sets its frame on, also in a frame across two facing pages.
+fn placed_cell_pages(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    sid: designcraft_doc::StoryId,
+    cs: &designcraft_compose::ComposedStory,
+    only_table: Option<u64>,
+) -> std::collections::HashMap<(u64, usize, usize), Option<usize>> {
+    let mut found: std::collections::HashMap<(u64, usize, usize), (Option<usize>, bool)> = std::collections::HashMap::new();
+    for ft in &cs.frames {
+        let page = frame_page(d, cache, sid, ft.frame);
+        for frag in &ft.tables {
+            if only_table.is_some_and(|id| id != frag.table) {
+                continue;
+            }
+            for cell in &frag.cells {
+                let e = found.entry((frag.table, cell.row, cell.col)).or_insert((page, cell.repeated));
+                if e.1 && !cell.repeated {
+                    *e = (page, false);
+                }
+            }
+        }
+    }
+    let mut pages: std::collections::HashMap<(u64, usize, usize), Option<usize>> = found.into_iter().map(|(k, (page, _))| (k, page)).collect();
+    // A cell merged under an owner is not placed: it shows nothing, and takes the page of the
+    // owner whose text and fill cover it.
+    if let Some(st) = d.story(sid) {
+        for (&id, table) in &st.tables {
+            if only_table.is_some_and(|t| t != id) {
+                continue;
+            }
+            let (nr, nc) = (table.nrows(), table.ncols());
+            if nr == 0 || nc == 0 {
+                continue;
+            }
+            let owners = table.owners();
+            for r in 0..nr {
+                for c in 0..nc {
+                    let (or, oc) = owners[r * nc + c];
+                    if (or, oc) != (r, c)
+                        && let Some(&page) = pages.get(&(id, or, oc))
+                    {
+                        pages.insert((id, r, c), page);
+                    }
+                }
+            }
+        }
+    }
+    pages
 }
 
 fn convert_all(s: &mut Session, p: &Value) -> Result<Value> {
@@ -266,11 +388,32 @@ fn convert_all(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
             let cs = s.cache.get(d, *sid, None);
-            let mut value = |pos: usize| pv.get(i, shown_page(d, &cs, pos));
-            let own = instances(&st.text, 0..st.text.len(), Some(i)).into_iter().map(|(pos, _)| (pos, value(pos))).collect();
-            let tables = st.tables.keys().map(|id| (*id, table_anchor(st, *id).map(&mut value).unwrap_or_default())).collect();
-            let notes = st.text.match_indices(designcraft_doc::FOOTNOTE_REF).map(|(k, _)| value(k)).collect();
-            let endnotes = st.text.match_indices(designcraft_doc::ENDNOTE_REF).map(|(k, _)| value(k)).collect();
+            let placed = placed_cell_pages(d, &s.cache, *sid, &cs, None);
+            let own = instances(&st.text, 0..st.text.len(), Some(i)).into_iter().map(|(pos, _)| (pos, pv.get(i, shown_page(d, &cs, pos)))).collect();
+            let tables = st
+                .tables
+                .iter()
+                .map(|(&id, table)| {
+                    let anchor = table_anchor(st, id).and_then(|a| shown_page(d, &cs, a));
+                    let nc = table.ncols().max(1);
+                    let cells = table
+                        .cells
+                        .iter()
+                        .enumerate()
+                        .map(|(k, _)| {
+                            let (row, col) = (k / nc, k % nc);
+                            let page = match placed.get(&(id, row, col)) {
+                                Some(page) => *page,
+                                None => anchor,
+                            };
+                            (row, col, pv.get(i, page))
+                        })
+                        .collect();
+                    TablePlan { id, cells }
+                })
+                .collect();
+            let notes = st.text.match_indices(designcraft_doc::FOOTNOTE_REF).map(|(k, _)| pv.get(i, shown_page(d, &cs, k))).collect();
+            let endnotes = st.text.match_indices(designcraft_doc::ENDNOTE_REF).map(|(k, _)| pv.get(i, shown_page(d, &cs, k))).collect();
             plans.push(StoryPlan { sid: *sid, own, tables, notes, endnotes });
         }
         (i, plans)
@@ -292,7 +435,12 @@ fn convert_plan(d: &mut designcraft_doc::Document, sel: &mut designcraft_doc::Se
     {
         let value = match c.footnote_id() {
             Some(id) => d.story(plan.sid).and_then(|st| st.notes.iter().position(|n| n.id == id)).and_then(|k| plan.notes.get(k)),
-            None => plan.tables.iter().find(|(id, _)| *id == c.table).map(|(_, v)| v),
+            None => plan
+                .tables
+                .iter()
+                .find(|tp| tp.id == c.table)
+                .and_then(|tp| tp.cells.iter().find(|(row, col, _)| *row == c.row && *col == c.col))
+                .map(|(_, _, v)| v),
         };
         if let Some(v) = value
             && let Some(text) = d.text_story_mut(plan.sid, Some(c))
@@ -319,11 +467,11 @@ fn convert_plan(d: &mut designcraft_doc::Document, sel: &mut designcraft_doc::Se
 /// Replaces variable `i` in the tables and foot/endnotes of `st` that hold it. Returns whether any did.
 fn replace_in_tables_and_notes(st: &mut designcraft_doc::Story, i: usize, plan: &StoryPlan) -> bool {
     let mut nested = false;
-    for (id, v) in &plan.tables {
-        if let Some(t) = st.tables.get_mut(id)
+    for tp in &plan.tables {
+        if let Some(t) = st.tables.get_mut(&tp.id)
             && t.cells.iter().any(|c| holds(&c.text, i, 1))
         {
-            for c in &mut std::sync::Arc::make_mut(t).cells {
+            for (c, (_, _, v)) in std::sync::Arc::make_mut(t).cells.iter_mut().zip(&tp.cells) {
                 replace_nested(&mut c.text, i, v, 1);
             }
             nested = true;
