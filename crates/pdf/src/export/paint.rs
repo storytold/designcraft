@@ -15,6 +15,9 @@ fn dotted_straight_segments(bp: &BezPath, weight: f64) -> Option<Vec<(Path, f32)
         if len <= 1e-9 {
             return true;
         }
+        if len < 3.0 * weight {
+            return false;
+        }
         let n = (len / (3.0 * weight)).round().max(1.0);
         let pitch = len / n;
         if !StrokeType::expandable_dashes(&[0.0, pitch], len) {
@@ -26,7 +29,8 @@ fn dotted_straight_segments(bp: &BezPath, weight: f64) -> Option<Vec<(Path, f32)
         let Some(kp) = to_path(&p) else {
             return false;
         };
-        segs.push((kp, pitch as f32));
+        // Nudge slightly down so f32 rounding never pushes n * pitch past len on open endpoints.
+        segs.push((kp, (pitch * (1.0 - 1e-5)) as f32));
         true
     };
     for el in bp.elements() {
@@ -292,7 +296,7 @@ impl Exporter<'_> {
             designcraft_doc::Join::Bevel => krilla::paint::LineJoin::Bevel,
         };
         let pushed = self.push_overprint(s, stroke_op, stroke_op);
-        let dotted_segs = (dash.is_some() && matches!(kind, StrokeType::Dotted))
+        let dotted_segs = (!aligned && dash.is_some() && matches!(kind, StrokeType::Dotted))
             .then(|| dotted_straight_segments(arrows.as_ref().map_or(bp, |a| &a.0), st.weight))
             .flatten();
         if let Some(segs) = dotted_segs {

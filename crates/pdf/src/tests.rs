@@ -3159,10 +3159,10 @@ fn converting_exports_warn_about_placed_vectors_and_convert_the_media_placeholde
 
 #[test]
 fn dotted_stroke_uses_three_weight_pitch_and_corner_fit() {
-    use designcraft_doc::{Shape, Stroke, StrokeType};
-    use designcraft_geom::shapes::{ellipse, rectangle};
+    use designcraft_doc::{Shape, Stroke, StrokeAlign, StrokeType};
+    use designcraft_geom::shapes::{ellipse, line, rectangle};
 
-    // Curved path: uniform 3 * weight pitch (2 pt -> [0 6] 0 d, round cap 1 J).
+    // Curved path: uniform 3 * weight pitch (2 pt -> [0 6]0 d, round cap 1 J).
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let mut oval = Item::new(ItemId(d.alloc()), lid, Shape::Oval, ellipse(Rect::new(50.0, 50.0, 150.0, 150.0)));
@@ -3174,13 +3174,63 @@ fn dotted_stroke_uses_three_weight_pitch_and_corner_fit() {
     assert!(!s.contains("[0 4]0 d"), "unexpected 2*weight pitch in:\n{s}");
 
     // Straight-edged closed rectangle (100 x 40 pt, 3 pt stroke -> base pitch 9 pt):
-    // horizontal edges fit 11 intervals (100/11 ~= 9.0909), vertical edges fit 4 intervals (40/4 = 10).
+    // horizontal edges fit 11 intervals (100/11 ~= 9.0909, nudged slightly down), vertical edges fit 4 intervals (40/4 = 10).
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let mut box_item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, rectangle(Rect::new(50.0, 50.0, 150.0, 90.0)));
     box_item.stroke = Stroke { weight: 3.0, kind: StrokeType::Dotted, ..Default::default() };
     d.insert_item(SpreadRef::Doc(0), box_item, None).unwrap();
     let s = uncompressed(&d, PdfOptions::default());
-    assert!(s.contains("[0 10]0 d"), "expected corner-fitted vertical pitch [0 10]0 d in:\n{s}");
-    assert!(s.contains("[0 9.0909"), "expected corner-fitted horizontal pitch [0 9.0909...]0 d in:\n{s}");
+    assert!(s.contains("[0 9.9999"), "expected corner-fitted vertical pitch [0 9.9999...]0 d in:\n{s}");
+    assert!(s.contains("[0 9.0908"), "expected corner-fitted horizontal pitch [0 9.0908...]0 d in:\n{s}");
+
+    // Open 100 pt line at 3 pt weight: pitch is nudged slightly below 100/11 so 11 * pitch <= 100
+    // and the end dot is always emitted.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut open_line = Item::new(
+        ItemId(d.alloc()),
+        lid,
+        Shape::GraphicLine,
+        line(designcraft_geom::Point::new(50.0, 100.0), designcraft_geom::Point::new(150.0, 100.0)),
+    );
+    open_line.stroke = Stroke { weight: 3.0, kind: StrokeType::Dotted, ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), open_line, None).unwrap();
+    let s = uncompressed(&d, PdfOptions::default());
+    let pitch_str = s.split("1 J[0 ").nth(1).and_then(|rest| rest.split(']').next()).expect("expected dash array on open dotted line");
+    let pitch: f64 = pitch_str.parse().expect("numeric pitch");
+    assert!(pitch * 11.0 <= 100.0, "end dot must not be dropped by rounding: 11 * {pitch} > 100");
+
+    // Multi-segment flattened curve (segments < 1.5 * weight): falls back to uniform 3 * weight ([0 9]0 d).
+    let mut poly = designcraft_geom::BezPath::new();
+    let n = 64;
+    let r = 20.0;
+    for i in 0..n {
+        let a = std::f64::consts::TAU * (i as f64) / (n as f64);
+        let p = (100.0 + r * a.cos(), 100.0 + r * a.sin());
+        if i == 0 {
+            poly.move_to(p);
+        } else {
+            poly.line_to(p);
+        }
+    }
+    poly.close_path();
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut poly_item = Item::new(ItemId(d.alloc()), lid, Shape::Path, designcraft_geom::PathData::from_bezpath(&poly));
+    poly_item.stroke = Stroke { weight: 3.0, kind: StrokeType::Dotted, ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), poly_item, None).unwrap();
+    let s = uncompressed(&d, PdfOptions::default());
+    assert!(s.contains("[0 9]0 d"), "flattened curve should keep uniform [0 9]0 d in:\n{s}");
+
+    // Inside/Outside aligned closed rectangle: skips per-segment corner fit and uses uniform [0 9]0 d.
+    for align in [StrokeAlign::Inside, StrokeAlign::Outside] {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let mut aligned_box = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, rectangle(Rect::new(50.0, 50.0, 150.0, 90.0)));
+        aligned_box.stroke = Stroke { weight: 3.0, kind: StrokeType::Dotted, align, ..Default::default() };
+        d.insert_item(SpreadRef::Doc(0), aligned_box, None).unwrap();
+        let s = uncompressed(&d, PdfOptions::default());
+        assert!(s.contains("[0 9]0 d"), "{align:?} dotted rectangle should use uniform [0 9]0 d in:\n{s}");
+    }
 }

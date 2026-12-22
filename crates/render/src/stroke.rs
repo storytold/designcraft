@@ -134,6 +134,9 @@ pub(crate) fn dotted_straight_segments(bp: &BezPath, weight: f64) -> Option<Vec<
         if len <= 1e-9 {
             return true;
         }
+        if len < 3.0 * weight {
+            return false;
+        }
         let n = (len / (3.0 * weight)).round().max(1.0);
         let pitch = len / n;
         if !designcraft_doc::StrokeType::expandable_dashes(&[0.0, pitch], len) || pitch <= weight * 2e-3 {
@@ -277,12 +280,14 @@ fn bands_along(
         bands.push(StrokeBand { region, side: None });
         return bands;
     }
+    let aligned = closed && st.align != StrokeAlign::Center;
     let (band, side) = match (st.align, closed) {
         (StrokeAlign::Inside, true) => (kurbo::Stroke { width: st.weight * 2.0, ..stroke }, Some(true)),
         (StrokeAlign::Outside, true) => (kurbo::Stroke { width: st.weight * 2.0, ..stroke }, Some(false)),
         _ => (stroke, None),
     };
-    if matches!(kind, StrokeType::Dotted)
+    if !aligned
+        && matches!(kind, StrokeType::Dotted)
         && StrokeType::expandable_dashes(&[0.0, st.weight * 3.0], length)
         && let Some(segs) = dotted_straight_segments(bp, st.weight)
     {
@@ -360,7 +365,8 @@ impl Renderer {
             }
             return;
         }
-        let dotted_segs = (matches!(kind, StrokeType::Dotted) && StrokeType::expandable_dashes(&[0.0, st.weight * 3.0], length))
+        let aligned = closed && st.align != StrokeAlign::Center;
+        let dotted_segs = (!aligned && matches!(kind, StrokeType::Dotted) && StrokeType::expandable_dashes(&[0.0, st.weight * 3.0], length))
             .then(|| dotted_straight_segments(bp, st.weight))
             .flatten();
         let draw_with_stroke = |ctx: &mut RenderContext, base: kurbo::Stroke| {
