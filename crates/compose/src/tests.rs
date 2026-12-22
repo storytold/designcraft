@@ -17496,3 +17496,21 @@ fn japanese_composer_does_not_close_up_past_minimum_word_spacing() {
         assert_ne!(first, format!("{head}\u{2028}"), "{composer:?} should not close up past minimum");
     }
 }
+
+#[test]
+fn narrow_justified_column_balances_loose_lines_instead_of_one_gappy_line() {
+    // In a narrow justified column, two balanced loose lines (r > 12) must beat setting one
+    // extreme gappy line plus a tight line.
+    let (w_two, space) = natural_width_and_space("aa bb");
+    let (w_three, _) = natural_width_and_space("aa bb cc");
+    // Width just under "aa bb cc", so "aa bb" has ~12*0.33*space stretch (r ~ 13), while
+    // "aa" alone + "bb cc" would force a much gappier first line (r >> 13).
+    let measure = w_three - 0.5 * space;
+    assert!(measure > w_two + 4.0 * space);
+    let text = "aa bb cc dd\u{2028}ee";
+    let para = ParaAttrs { align: Some(Align::LeftJustified), hyphenate: Some(false), world_ready: Some(false), ..Default::default() };
+    let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, measure, 500.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert_eq!(text[lines[0].range.clone()].trim_end(), "aa bb", "expected balanced 2+2 lines, got {lines:?}");
+}
