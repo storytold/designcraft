@@ -4,10 +4,13 @@ use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, P
 /// Compute IDML `StartBracket`/`EndBracket` (always measured along the unflipped path).
 fn text_path_brackets(path: &PathData, pt: &designcraft_doc::PathType) -> (f64, f64) {
     let len = designcraft_geom::warp::PathWarp::new(&path.to_bezpath(), false).length();
+    if !len.is_finite() || len <= 0.0 {
+        return (0.0, 0.0);
+    }
     if pt.flip {
-        ((len - pt.start).clamp(0.0, len), (len - pt.end.unwrap_or(len)).clamp(0.0, len))
+        ((len - pt.start.max(0.0).min(len)).max(0.0), (len - pt.end.unwrap_or(len).max(0.0).min(len)).max(0.0))
     } else {
-        (pt.start, pt.end.map_or(len, |end| end.min(len)))
+        (pt.start.max(0.0), pt.end.map_or(len, |end| end.max(0.0).min(len)))
     }
 }
 

@@ -50,16 +50,17 @@ fn svg_viewbox_size(data: &[u8]) -> Option<(f64, f64)> {
 fn path_type_from_text_path(tp: &craft_idml::model::TextPath, path: &PathData) -> designcraft_doc::PathType {
     let len = designcraft_geom::warp::PathWarp::new(&path.to_bezpath(), false).length();
     let flip = tp.flipped();
+    let flip_dist = |s: f64| if len.is_finite() && len > 0.0 { (len - s.max(0.0).min(len)).max(0.0) } else { 0.0 };
     let start = match tp.start_bracket().filter(|s| s.is_finite()) {
-        Some(s) if flip => (len - s.clamp(0.0, len)).max(0.0),
+        Some(s) if flip => flip_dist(s),
         Some(s) => s.max(0.0),
         None => 0.0,
     };
     let end = tp
         .end_bracket()
         .filter(|e| e.is_finite() && *e >= 0.0)
-        .map(|e| if flip { (len - e.clamp(0.0, len)).max(0.0) } else { e })
-        .filter(|e| *e < len - 0.01 || (path.is_closed() && *e < start));
+        .map(|e| if flip { flip_dist(e) } else { e })
+        .filter(|e| len.is_finite() && (*e < len - 0.01 || (path.is_closed() && *e < start)));
     designcraft_doc::PathType { start, end, flip, align: names::path_align_in(tp.alignment().unwrap_or("")) }
 }
 

@@ -1601,8 +1601,9 @@ fn frame_text_area(doc: &Document, st: &Story, item: &Item, tf: &designcraft_doc
                 // Keep the path identity: its synthetic area uses full line extents.
                 ..tf.options.clone()
             };
+            let start = pt.start.max(0.0).min(len);
             let end = pt.end.map_or(len, |e| e.max(0.0).min(len));
-            let span = if item.path.is_closed() && end < pt.start { (len - pt.start) + end } else { end - pt.start };
+            let span = if item.path.is_closed() && end < start { (len - start) + end } else { end - start };
             (Rect::new(0.0, 0.0, span.max(1.0), size * 1.6), opts)
         }
         None => (item.text_area(), tf.options.clone()),

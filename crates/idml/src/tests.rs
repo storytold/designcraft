@@ -5856,6 +5856,51 @@ fn flipped_text_path_converts_unflipped_idml_brackets_and_round_trips() {
     assert!(back_closed.flip);
     assert!((back_closed.start - 295.0).abs() < 1e-4, "{back_closed:?}");
     assert!(back_closed.end.is_some_and(|e| (e - 5.0).abs() < 1e-4), "{back_closed:?}");
+
+    let back_open = back.spreads[0].items[1].text_frame().unwrap().options.path.as_ref().unwrap();
+    assert!(back_open.flip);
+    assert!((back_open.start - 50.0).abs() < 1e-4, "{back_open:?}");
+    assert!(back_open.end.is_some_and(|e| (e - 250.0).abs() < 1e-4), "{back_open:?}");
+}
+
+#[test]
+fn flipped_text_path_with_nan_length_does_not_panic_on_import_or_export() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_s1.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <GraphicLine Self="line" ContentType="Unassigned">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="NaN 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="s1" FlipPathEffect="Flipped" StartBracket="10" EndBracket="20"/>
+    </GraphicLine>
+  </Spread>
+</idPkg:Spread>"#;
+    let story = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="s1"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Hi</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let mut d = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread), ("Stories/Story_s1.xml", story)])).unwrap();
+    let pt = d.spreads[0].items[0].text_frame().unwrap().options.path.as_ref().unwrap();
+    assert!(pt.flip);
+    assert_eq!(pt.start, 0.0);
+    assert!(pt.end.is_none());
+
+    // Also test export directly when a document item has a NaN path and flipped PathType.
+    let id = d.spreads[0].items[0].id;
+    let it = d.item_mut(id).unwrap();
+    it.path = designcraft_geom::shapes::line(designcraft_geom::Point::ZERO, designcraft_geom::Point::new(f64::NAN, 0.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 10.0, end: Some(20.0), flip: true, align: designcraft_doc::PathAlign::Baseline });
+    let _ = export_idml(&d);
 }
 
 /// Based on Parent travels as the parent pages' `AppliedMaster`; a cycle in a file is broken on
