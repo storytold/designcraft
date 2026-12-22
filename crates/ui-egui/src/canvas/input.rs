@@ -811,9 +811,9 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
 /// `modifiers` are those held in that window; egui-winit sends ⌘C, ⌘X and ⌘V as `Copy`, `Cut`
 /// and `Paste` without their key press.
 ///
-/// At a canvas text caret, and while the current pane is the other window's, only the clipboard acts, and only with the
-/// macOS menu bar: the bar takes ⌘C, ⌘X and ⌘V from every window and hands them to the one that has the keys, though they
-/// are for the caret or the selection.
+/// A window's canvas also hands its events here while the current pane is the other window's. Then, and at a canvas text
+/// caret, only the clipboard acts, and only with the macOS menu bar: the bar takes ⌘C, ⌘X and ⌘V from every window and
+/// hands them to the one that has the keys, though they are for the caret or the selection.
 pub(crate) fn forwarded_keys(app: &mut DesignApp, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) {
     if !keyboard_pane(app) {
         events.retain(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_)));

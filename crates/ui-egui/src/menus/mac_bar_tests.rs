@@ -305,28 +305,106 @@ fn select_new_frame(app: &mut DesignApp) {
     app.run("selection.set", serde_json::json!({"ids": [frame["id"]]})).unwrap();
 }
 
-/// ⌘X acts once on the selected object whichever window has the keyboard and whichever pane was clicked last: in New
-/// Window's window before any click in it, and in the main window while the other window's pane is current.
+/// The zoom of each pane's view.
+fn zooms(app: &mut DesignApp) -> [f64; 2] {
+    let pane = app.pane;
+    let zooms = [0, 1].map(|k| {
+        app.switch_pane(k);
+        app.view().map_or(0.0, |v| v.zoom)
+    });
+    app.switch_pane(pane);
+    zooms
+}
+
+/// The rule for a menu key with New Window open: whichever window has the keyboard (the main one, New Window's or a floating
+/// panel's), it acts once, on the current pane, which it leaves current. The current pane is the one clicked last or whose
+/// window got the keyboard last, so with the keyboard in New Window's window it is that window's.
 #[test]
-fn cmd_x_cuts_the_selection_from_either_window() {
+fn a_menu_key_acts_once_on_the_current_pane_whichever_window_has_the_keyboard() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Keyboard {
+        Main,
+        Second,
+        FloatingPanel,
+    }
+    use egui::{Event, Key as EguiKey, Modifiers};
     let ctx = context_with_windows();
     let (mut app, bar, mut menu) = with_bar(&ctx);
     app.second_window = true;
     for _ in 0..3 {
         mac_frame(&mut app, &mut menu, &ctx);
     }
-    for focused in [crate::state::second_window_viewport(), egui::ViewportId::ROOT] {
+    let ctrl_cmd = Modifiers { ctrl: true, ..Modifiers::MAC_CMD };
+    let press = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    for (keyboard, pane) in
+        [(Keyboard::Main, 0), (Keyboard::Main, 1), (Keyboard::Second, 1), (Keyboard::FloatingPanel, 0), (Keyboard::FloatingPanel, 1)]
+    {
+        let case = format!("keyboard in {keyboard:?}, pane {pane} current");
+        let focused = if keyboard == Keyboard::Second { crate::state::second_window_viewport() } else { egui::ViewportId::ROOT };
+        let settle = |app: &mut DesignApp, menu: &mut MacMenu| {
+            for _ in 0..3 {
+                mac_frame_with(app, menu, &ctx, focused, Vec::new());
+            }
+        };
+        let run = |app: &mut DesignApp, menu: &mut MacMenu, id: &str, event: Event, modifiers: Modifiers| {
+            if keyboard == Keyboard::FloatingPanel {
+                // The dock forwards the panel's keys in the main window's pass, which draws pane 0.
+                app.switch_pane(0);
+                crate::menus::forwarded_shortcuts(app, &ctx, vec![event], modifiers);
+                assert_eq!(app.pane, 0, "{case}: {id} leaves the pane being drawn");
+                app.switch_pane(app.focus_pane);
+            } else {
+                assert!(bar.press(id), "{case}: {id}");
+            }
+            settle(app, menu);
+            assert_eq!(app.focus_pane, pane, "{case}: {id} leaves the pane current");
+        };
+        settle(&mut app, &mut menu);
+        app.focus_pane = pane;
+        app.switch_pane(pane);
+
+        let before = zooms(&mut app);
+        run(&mut app, &mut menu, "view.zoomIn", press(EguiKey::Equals, Modifiers::MAC_CMD), Modifiers::MAC_CMD);
+        let after = zooms(&mut app);
+        let (current, other) = (usize::from(pane), usize::from(1 - pane));
+        assert!(after[current] > before[current], "{case}: the current pane zooms: {before:?} {after:?}");
+        assert_eq!(after[other], before[other], "{case}: the other pane stays");
+
+        let edges = app.ui.frame_edges;
+        run(&mut app, &mut menu, "view.frameEdges", press(EguiKey::H, ctrl_cmd), ctrl_cmd);
+        assert_ne!(app.ui.frame_edges, edges, "{case}: Frame Edges toggles once");
+
         select_new_frame(&mut app);
-        select_new_frame(&mut app);
-        mac_frame_with(&mut app, &mut menu, &ctx, focused, Vec::new());
-        assert_eq!(app.focus_pane, 1, "the new window's pane is current");
+        settle(&mut app, &mut menu);
         let before = frames(&app);
-        assert!(bar.press("edit.cut"));
-        for _ in 0..3 {
-            mac_frame_with(&mut app, &mut menu, &ctx, focused, Vec::new());
-        }
-        assert_eq!(frames(&app), before - 1, "with the keyboard in {focused:?}");
+        run(&mut app, &mut menu, "edit.cut", Event::Cut, Modifiers::MAC_CMD);
+        assert_eq!(frames(&app), before - 1, "{case}: ⌘X cuts the selected frame");
+
+        let story =
+            app.run("frame.create", serde_json::json!({"rect": [36, 36, 300, 300], "content": "text", "text": "abcd"})).unwrap()["story"].clone();
+        app.run("text.select", serde_json::json!({"story": story, "anchor": 0, "focus": 2})).unwrap();
+        settle(&mut app, &mut menu);
+        run(&mut app, &mut menu, "edit.cut", Event::Cut, Modifiers::MAC_CMD);
+        let id = designcraft_doc::StoryId(story.as_u64().unwrap());
+        assert_eq!(app.session.active().unwrap().doc.story(id).unwrap().text, "cd", "{case}: ⌘X cuts the selected text");
+        app.run("edit.deselectAll", serde_json::json!({})).unwrap();
     }
+}
+
+/// ⌘X acts in New Window's window as it opens, with no click in it: getting the keyboard makes its pane current.
+#[test]
+fn cmd_x_cuts_the_selection_in_a_new_window_before_any_click() {
+    let ctx = context_with_windows();
+    let (mut app, bar, mut menu) = with_bar(&ctx);
+    select_new_frame(&mut app);
+    app.second_window = true;
+    mac_frame(&mut app, &mut menu, &ctx);
+    assert_eq!(app.focus_pane, 1, "the new window's pane is current");
+    assert!(bar.press("edit.cut"));
+    for _ in 0..3 {
+        mac_frame(&mut app, &mut menu, &ctx);
+    }
+    assert_eq!(frames(&app), 0);
 }
 
 /// A click in the main window makes its pane current, also when New Window's window still reports the keyboard in that

@@ -79,13 +79,16 @@ fn quit_key_through_dialog(app: &mut DesignApp, ctx: &egui::Context) -> bool {
 /// Keys that a floating panel in its own OS window left over (craft-ui's
 /// `DockOutput::forwarded_events`, with the modifiers held in that window): they run the main
 /// window's shortcuts, clipboard and tool keys in the frame they arrive, so the keyboard works
-/// while a floating window has focus. craft-ui forwards nothing while one of that window's
-/// widgets has keyboard focus.
+/// while a floating window has focus. They act on the current pane, as in the main window. craft-ui
+/// forwards nothing while one of that window's widgets has keyboard focus.
 pub fn forwarded_shortcuts(app: &mut DesignApp, ctx: &egui::Context, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
     if events.is_empty() || keys_taken(app, ctx) {
         return;
     }
     app.sync_keymap();
+    // The panels are drawn with the main window's pane; the keys act on the current one, which can be New Window's.
+    let drawn = (app.pane != app.focus_pane).then_some(app.pane);
+    app.switch_pane(app.focus_pane);
     // Nothing is typed in Presentation, so a text caret left from before doesn't keep letters from their shortcuts.
     let typing = app.session.wants_text() && app.ui.screen_mode != ScreenMode::Presentation;
     // The keymap dispatches from an input state: the main window's, with the floating window's
@@ -96,6 +99,9 @@ pub fn forwarded_shortcuts(app: &mut DesignApp, ctx: &egui::Context, events: Vec
     let keys = take_keys(app, &mut input, typing);
     run_keys(app, ctx, keys, typing);
     crate::canvas::forwarded_keys(app, input.events, modifiers);
+    if let Some(pane) = drawn {
+        app.switch_pane(pane);
+    }
 }
 
 /// The Escape the craft UI runtime kept from egui for itself and no component took this pass (read last in the UI, as the
