@@ -568,9 +568,9 @@ impl PresetKind for PreflightProfile {
 
     fn summary(&self) -> Vec<(&'static str, String)> {
         let (on, all) = self.rules_on();
-        let mut out = vec![("Rules", format!("{on}/{all}"))];
+        let mut out = vec![("Rules", format!("{on} of {all} rules on"))];
         if self.on(Rule::LowResolution) {
-            out.push(("Low image resolution", format!("< {} ppi", self.number(Rule::LowResolution, MIN_PPI))));
+            out.push(("Low image resolution", format!("images below {} ppi", self.number(Rule::LowResolution, MIN_PPI))));
         }
         if !self.description.is_empty() {
             out.push(("Description", self.description.clone()));
