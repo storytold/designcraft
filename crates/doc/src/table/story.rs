@@ -882,7 +882,7 @@ impl Story {
 
     /// Clear `caption_of` on every paragraph outside its table's caption run (the table is gone, or
     /// the paragraph was moved or cut away from the anchor paragraph).
-    fn fix_captions(&mut self) {
+    pub(crate) fn fix_captions(&mut self) {
         if self.paras.iter().all(|p| p.caption_of.is_none()) {
             return;
         }
