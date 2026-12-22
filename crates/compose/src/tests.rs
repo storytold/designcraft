@@ -17639,6 +17639,82 @@ fn single_line_composer_compares_terminal_eof_and_forced_break_against_last_ok()
 }
 
 #[test]
+fn single_line_composer_handles_non_left_tabs_nbsp_and_zero_range_close_up() {
+    use designcraft_doc::{TabAlign, TabStop};
+    let post = "xxxx yyyy";
+    let (w_post, space) = natural_width_and_space(post);
+    // 1) A right-aligned ordinary tab disables close-up past 80%, while a later left tab re-enables it.
+    let (w_a, _) = natural_width_and_space("a");
+    let measure = w_a + w_post - 0.3 * space;
+    let right_tab_text = format!("a\t{post} zzzz");
+    let para_right = ParaAttrs {
+        align: Some(Align::LeftJustified),
+        hyphenate: Some(false),
+        composer: Some(Composer::SingleLine),
+        world_ready: Some(false),
+        tabs: Some(vec![TabStop { position: w_a + 1.0, align: TabAlign::Right, leader: String::new(), align_on: String::new() }]),
+        ..Default::default()
+    };
+    let (d, sid, _) = doc_with(&right_tab_text, Rect::new(0.0, 0.0, measure, 500.0), para_right);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(right_tab_text[all_lines(&cs)[0].range.clone()].trim_end(), "a\txxxx", "right tab must not close up past 80%");
+
+    let right_then_left = format!("a\tb\t{post} zzzz");
+    let measure_rl = 120.0 + w_post - 0.3 * space;
+    let para_rl = ParaAttrs {
+        align: Some(Align::LeftJustified),
+        hyphenate: Some(false),
+        composer: Some(Composer::SingleLine),
+        world_ready: Some(false),
+        tabs: Some(vec![
+            TabStop { position: 60.0, align: TabAlign::Right, leader: String::new(), align_on: String::new() },
+            TabStop { position: 120.0, align: TabAlign::Left, leader: String::new(), align_on: String::new() },
+        ]),
+        ..Default::default()
+    };
+    let (d, sid, _) = doc_with(&right_then_left, Rect::new(0.0, 0.0, measure_rl, 500.0), para_rl);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(
+        right_then_left[all_lines(&cs)[0].range.clone()].trim_end(),
+        format!("a\tb\t{post}"),
+        "left tab after right tab must re-enable close-up"
+    );
+
+    // 2) NBSP's own underflow room is counted in the overflow guard.
+    let nbsp_text = "alpha\u{00a0}beta gamma";
+    let (w_head, _) = natural_width_and_space("alpha\u{00a0}beta");
+    let nbsp_measure = w_head - 0.45 * space;
+    let para_nbsp = ParaAttrs {
+        align: Some(Align::LeftJustified),
+        hyphenate: Some(false),
+        composer: Some(Composer::SingleLine),
+        world_ready: Some(false),
+        ..Default::default()
+    };
+    let (d, sid, _) = doc_with(nbsp_text, Rect::new(0.0, 0.0, nbsp_measure, 500.0), para_nbsp);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let nbsp_lines = all_lines(&cs);
+    assert_eq!(nbsp_lines.len(), 2, "NBSP line should fit on line 0: {nbsp_lines:?}");
+
+    // 3) Zero word-space range (word_space_min == word_space_desired) does not compress spaces in distribute().
+    let para_zero = ParaAttrs {
+        align: Some(Align::LeftJustified),
+        hyphenate: Some(false),
+        composer: Some(Composer::SingleLine),
+        world_ready: Some(false),
+        word_space_min: Some(1.0),
+        word_space_desired: Some(1.0),
+        ..Default::default()
+    };
+    let zero_text = "aaaaaaaaaaaa bbbbbbbbbbbb";
+    let (w_first, _) = natural_width_and_space("aaaaaaaaaaaa");
+    let (d, sid, _) = doc_with(zero_text, Rect::new(0.0, 0.0, w_first - 2.0, 500.0), para_zero);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line0 = &all_lines(&cs)[0];
+    assert_eq!(line0.spacing, 1.0, "zero word-space range must not compress word spaces");
+}
+
+#[test]
 fn narrow_justified_column_balances_loose_lines_instead_of_one_gappy_line() {
     // In a narrow justified column, two balanced loose lines (r > 12) must beat setting one
     // extreme gappy line plus a tight line.

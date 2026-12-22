@@ -2425,9 +2425,10 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
             let breaks = if pp.composer.single_line() || gl.iter().any(|g| g.ch == '\t') || gl.len() > 4000 {
                 let tab = |j: usize, x: f64, i: usize| {
                     let ind = pp.left_indent + if j == 0 { pp.first_line_indent } else { 0.0 };
-                    tab_advance(&pp.tabs, pp.left_indent, ind + x, gl.get(i + 1..).unwrap_or_default()).0
+                    let (w, stop) = tab_advance(&pp.tabs, pp.left_indent, ind + x, gl.get(i + 1..).unwrap_or_default());
+                    (w, stop.is_none_or(|t| t.align == TabAlign::Left))
                 };
-                breaker::greedy(&story.text, &gl, &hy, &spacing, &width, &tab)
+                breaker::greedy_with_tab_align(&story.text, &gl, &hy, &spacing, &width, &tab)
             } else if pp.balance_ragged && !spacing.justify {
                 breaker::balanced(&story.text, &gl, &hy, &spacing, &width)
             } else {
@@ -2875,9 +2876,10 @@ fn choose_paragraph_breaks(input: BreakInput<'_>) -> Vec<Break> {
                     _ if line_no + j == 0 => pp.first_line_indent,
                     _ => 0.0,
                 };
-            tab_advance(&pp.tabs, pp.left_indent, x0 + indent + x - col.x0, glyphs.get(i + 1..).unwrap_or_default()).0
+            let (w, stop) = tab_advance(&pp.tabs, pp.left_indent, x0 + indent + x - col.x0, glyphs.get(i + 1..).unwrap_or_default());
+            (w, stop.is_none_or(|t| t.align == TabAlign::Left))
         };
-        breaker::greedy(text, glyphs, hyphens, spacing, &width, &tab)
+        breaker::greedy_with_tab_align(text, glyphs, hyphens, spacing, &width, &tab)
     } else if pp.balance_ragged && !spacing.justify {
         breaker::balanced(text, glyphs, hyphens, spacing, &width)
     } else {
@@ -7138,7 +7140,7 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
     // minimum, in proportion to their width, down to [`breaker::UNDERFLOW_FLOOR`] of it (the
     // breaker took such a line, see [`breaker::tiered_ratio`]); letter gaps and glyphs never shrink
     // past theirs (that would overlap glyphs), so a line still overfull stays overfull.
-    if !stretch && rem > 1e-9 && sp.justify && sp.close_up_past_min {
+    if !stretch && rem > 1e-9 && sp.justify && sp.close_up_past_min && sp.word_desired - sp.word_min > 1e-9 {
         let room: Vec<f64> = spaces
             .iter()
             .map(|&i| if line[i].is_word_space() { line[i].space * (sp.word_min - breaker::UNDERFLOW_FLOOR).max(0.0) } else { 0.0 })

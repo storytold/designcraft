@@ -1409,7 +1409,7 @@ struct GreedyElastic {
     ws_shrink: f64,
     under: (f64, f64),
     last_ok_ratio: f64,
-    disabled_after_rit: bool,
+    disabled_after_tab: bool,
 }
 
 impl GreedyElastic {
@@ -1424,16 +1424,16 @@ impl GreedyElastic {
             ws_shrink: 0.0,
             under: (0.0, 0.0),
             last_ok_ratio: INF,
-            disabled_after_rit: false,
+            disabled_after_tab: false,
         }
     }
 
     fn active(&self) -> bool {
-        self.sp.justify && self.sp.close_up_past_min && !self.disabled_after_rit
+        self.sp.justify && self.sp.close_up_past_min && !self.disabled_after_tab
     }
 
-    fn reset_at_tab(&mut self, is_right_indent_tab: bool, shrink: &mut f64) {
-        self.disabled_after_rit = is_right_indent_tab;
+    fn reset_at_tab(&mut self, disable_close_up: bool, shrink: &mut f64) {
+        self.disabled_after_tab = disable_close_up;
         if self.active() {
             *shrink = 0.0;
         }
@@ -1459,9 +1459,9 @@ impl GreedyElastic {
         self.under = self.sp.space_underflow(self.ws_shrink);
     }
 
-    fn add_box(&mut self, g: &Glyph, box_st: [f64; 3], box_sh: [f64; 3], shrink: &mut f64) {
-        if g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB {
-            self.reset_at_tab(g.ch == designcraft_doc::story::RIGHT_INDENT_TAB, shrink);
+    fn add_box(&mut self, g: &Glyph, box_st: [f64; 3], box_sh: [f64; 3], tab_left: Option<bool>, shrink: &mut f64) {
+        if let Some(left) = tab_left {
+            self.reset_at_tab(!left, shrink);
             return;
         }
         if !self.active() {
@@ -1537,6 +1537,14 @@ impl GreedyElastic {
         None
     }
 
+    fn under_room(&self, g: &Glyph) -> f64 {
+        if !self.active() {
+            return 0.0;
+        }
+        let pending_ws = if g.is_justify_space() { self.sp.space_elastic(g).1 } else { 0.0 };
+        self.sp.space_underflow(self.ws_shrink + pending_ws).1
+    }
+
     fn consider_hyphen(&mut self, w: f64, x_hy: f64, shrink: f64, pos: usize, last_ok: &mut Option<(usize, bool)>) {
         if x_hy <= w + shrink + FIT_EPS || (self.active() && x_hy <= w + shrink + self.under.1 + FIT_EPS) {
             self.consider_break(GreedyCandidate { w, x_line: x_hy, shrink_avail: shrink, eps: FIT_EPS, edge: [0.0; 2], pos, hyphen: true }, last_ok);
@@ -1563,6 +1571,17 @@ fn greedy_overflow_break(
     }
 }
 
+fn greedy_tab_step(g: &Glyph, line: usize, x: f64, i: usize, tab: &dyn Fn(usize, f64, usize) -> (f64, bool)) -> (f64, Option<bool>) {
+    if g.ch == '\t' {
+        let (w_tab, left) = tab(line, x, i);
+        (w_tab, Some(left))
+    } else if g.ch == designcraft_doc::story::RIGHT_INDENT_TAB {
+        (g.adv, Some(false))
+    } else {
+        (g.adv, None)
+    }
+}
+
 /// Greedy first-fit breaking (single-line composer; also used for paragraphs with tabs).
 ///
 /// `tab(line, x, i)` is the advance of the tab glyph `i` when it starts `x` from the start of
@@ -1574,6 +1593,17 @@ pub fn greedy(
     sp: &Spacing,
     width: &dyn Fn(usize) -> f64,
     tab: &dyn Fn(usize, f64, usize) -> f64,
+) -> Vec<Break> {
+    greedy_with_tab_align(text, glyphs, hyph_after, sp, width, &|line, x, i| (tab(line, x, i), true))
+}
+
+pub(crate) fn greedy_with_tab_align(
+    text: &str,
+    glyphs: &[Glyph],
+    hyph_after: &[bool],
+    sp: &Spacing,
+    width: &dyn Fn(usize) -> f64,
+    tab: &dyn Fn(usize, f64, usize) -> (f64, bool),
 ) -> Vec<Break> {
     let n = glyphs.len();
     let mut out = Vec::new();
@@ -1654,7 +1684,7 @@ pub fn greedy(
                 last_visible = Some(g);
             }
             let hang_r = right_hang(g, track_hang(last_visible, sp, i + 1 == n), sp);
-            let adv = if g.ch == '\t' { tab(line, x, i) } else { g.adv };
+            let (adv, tab_left) = greedy_tab_step(g, line, x, i, tab);
             let end_el = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
             let end_shrink = end_el[1];
             let (box_st, box_sh) = sp.box_elastic(g, glyphs.get(i + 1));
@@ -1677,7 +1707,7 @@ pub fn greedy(
                 brk = Some((end, hyphen, false));
                 break;
             }
-            let under_room = if el.active() { el.under.1 } else { 0.0 };
+            let under_room = el.under_room(g);
             if x + adv - hang_r > w + (available + under_room).max(0.0) + fit_eps
                 && i > start
                 && (last_ok.is_some() || glyphs.get(i - 1).is_none_or(|p| p.break_after != Some(false) && !p.no_break))
@@ -1688,7 +1718,7 @@ pub fn greedy(
             }
             x += adv;
             shrink += box_sh.iter().sum::<f64>();
-            el.add_box(g, box_st, box_sh, &mut shrink);
+            el.add_box(g, box_st, box_sh, tab_left, &mut shrink);
             if i + 1 < n && !glyphs[i + 1].is_space() && !g.no_break && g.break_after != Some(false) {
                 if g.ch == SOFT_HYPHEN {
                     if may_hyphenate(hyphens) {
