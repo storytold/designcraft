@@ -597,3 +597,32 @@ fn empty_anchored_object_setting_stays_distinct_from_an_absent_setting() {
     assert_eq!(options.enabled, None);
     assert_eq!(options.settings.as_ref().map(|settings| settings.len()), Some(0));
 }
+
+#[test]
+fn based_on_drop_shadow_partial_override_without_category_settings_inherits_mode() {
+    let styles = r#"
+      <ObjectStyle Self="ObjectStyle/Base" Name="Base">
+        <TransparencySetting>
+          <DropShadowSetting Mode="Drop" Noise="25"/>
+        </TransparencySetting>
+      </ObjectStyle>
+      <ObjectStyle Self="ObjectStyle/Child" Name="Child">
+        <Properties><BasedOn type="object">ObjectStyle/Base</BasedOn></Properties>
+        <TransparencySetting>
+          <DropShadowSetting KnockedOut="false"/>
+        </TransparencySetting>
+      </ObjectStyle>
+      <ObjectStyle Self="ObjectStyle/Disabled" Name="Disabled">
+        <Properties><BasedOn type="object">ObjectStyle/Base</BasedOn></Properties>
+        <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="false"/>
+        <TransparencySetting>
+          <DropShadowSetting KnockedOut="false"/>
+        </TransparencySetting>
+      </ObjectStyle>"#;
+    let d = fixture(styles, &[]);
+    let child_ds = &d.styles.object_style("Child").and_then(|s| s.effects.as_ref()).expect("child keeps inherited drop shadow").drop_shadow;
+    assert!(child_ds.on);
+    assert!((child_ds.noise - 25.0).abs() < 1e-6);
+    assert!(!child_ds.knocked_out);
+    assert!(d.styles.object_style("Disabled").is_some_and(|s| s.effects.is_none()));
+}
