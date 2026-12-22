@@ -210,6 +210,9 @@ impl Names<'_> {
         self.fill(&mut it.fill);
         self.stroke(&mut it.stroke);
         self.effects(&mut it.effects);
+        for level in [&mut it.levels.fill, &mut it.levels.stroke, &mut it.levels.text] {
+            self.effects(&mut level.effects);
+        }
         self.item_rest(it, depth);
     }
 
@@ -227,14 +230,19 @@ impl Names<'_> {
         }
     }
 
-    /// What [`Self::item`] visits after its fill, stroke and effects.
+    /// The swatch a greyscale or bitmap image is coloured with (#2306), and its level's effects.
+    fn graphic(&self, g: &mut crate::item::Graphic) {
+        self.fill(&mut g.fill);
+        self.effects(&mut g.transparency.effects);
+    }
+
+    /// What [`Self::item`] visits after its fill, stroke and the effects of its own levels.
     fn item_rest(&self, it: &mut Item, depth: u32) {
         if let Some(tf) = it.text_frame_mut() {
             self.frame(&mut tf.options);
         }
-        // The swatch a greyscale or bitmap image is coloured with (#2306).
         if let crate::item::Content::Graphic(g) = &mut it.content {
-            self.fill(&mut g.fill);
+            self.graphic(g);
         }
         if let Some(kids) = it.children_mut() {
             for k in kids {
@@ -269,7 +277,7 @@ impl Names<'_> {
         }
         self.cell_stroke(&mut c.diagonal.stroke);
         if let Some(g) = &mut c.graphic {
-            self.fill(&mut g.fill);
+            self.graphic(g);
         }
     }
     /// One story's own text, objects and tables (cell and note text are visited separately).
@@ -333,8 +341,8 @@ impl Document {
     }
 
     /// Point every reference to swatch `from` at `to`: tints based on it, colour groups, inks,
-    /// styles, new-object defaults, page items (fills, strokes, gaps, effects, column rules, the
-    /// swatch an image is coloured with), text, kenten and ruby colours, rules, shading, borders
+    /// styles, new-object defaults, page items (fills, strokes, gaps, effects on every level, column
+    /// rules, the swatch an image is coloured with), text, kenten and ruby colours, rules, shading, borders
     /// and border gaps, tables (with stroke gaps, diagonal lines and cell images), footnotes,
     /// gradient stops, endnotes and the footnote rule. The swatch itself is renamed by the caller.
     pub fn rename_swatch_refs(&mut self, from: &str, to: &str) {
@@ -404,14 +412,14 @@ impl Document {
     }
 
     /// Copy from `src` what `items` of this document (pasted from `src`) name and this document
-    /// lacks: the paragraph and character styles of the text in their frames (with the styles
-    /// those are based on), and the swatches named in their fills, strokes and effects, in the
-    /// text, tables and anchored objects of their frames, in the adopted styles, and the swatches
-    /// those are built from (a tint's base, a gradient's stop swatches). A style or a visible
-    /// swatch whose name this document has keeps this document's definition. A hidden swatch (an
-    /// unnamed colour or gradient a paste made) whose name this document has with another
-    /// definition comes in under a free name, and the pasted references follow it, so the pasted
-    /// objects keep their own colours. Returns the names of the paragraph and character styles
+    /// lacks: the paragraph and character styles of the text in their frames (with the styles those
+    /// are based on), and the swatches named in their fills, strokes and effects (on every level), as
+    /// their images' colour, in the text, tables and anchored objects of their frames, in the adopted
+    /// styles, and the swatches those are built from (a tint's base, a gradient's stop swatches). A
+    /// style or a visible swatch whose name this document has keeps this document's definition. A
+    /// hidden swatch (an unnamed colour or gradient a paste made) whose name this document has with
+    /// another definition comes in under a free name, and the pasted references follow it, so the
+    /// pasted objects keep their own colours. Returns the names of the paragraph and character styles
     /// that came in, whose shortcuts are as `src` had them.
     pub fn adopt_styles_and_swatches(&mut self, src: &Document, items: &[ItemId]) -> AdoptedStyles {
         let ids: Vec<ItemId> = items.iter().copied().filter(|id| self.item(*id).is_some()).collect();
@@ -766,5 +774,88 @@ mod tests {
         assert_eq!(d.settings.new_object.fill, "Renamed Gap");
         assert_eq!(d.settings.new_object.stroke, "Keep");
         assert_eq!(d.settings.new_object.gap_swatch, "Renamed Gap");
+    }
+
+    /// An effect names its swatch on the object, fill, stroke, text or graphic level, and on the
+    /// graphic level of an image in a table cell: a rename reaches it, and a paste into another
+    /// document brings the swatch.
+    #[test]
+    fn effect_swatches_on_every_level_follow_a_rename_and_a_paste() {
+        use crate::item::{Content, Graphic, Level, Transparency};
+        use crate::{AssetId, LayerId, Shape, SpreadRef};
+        use designcraft_geom::{Affine, Rect, shapes};
+
+        let glow = |name: &str| {
+            let mut t = Transparency::default();
+            t.effects.outer_glow.on = true;
+            t.effects.outer_glow.color = name.into();
+            t
+        };
+        let image = || Graphic {
+            transparency: Default::default(),
+            layer_options: None,
+            asset: AssetId(1),
+            size: (10.0, 10.0),
+            xf: Affine::IDENTITY,
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+            color: None,
+        };
+        let with_varnish = || {
+            let mut d = Document::new(&Default::default());
+            let w = Swatch { name: "Varnish".into(), ..d.swatch("[Black]").unwrap().clone() };
+            d.swatches.push(w);
+            d
+        };
+        let rect = Rect::new(0.0, 0.0, 50.0, 50.0);
+
+        for level in Level::ALL {
+            let mut d = with_varnish();
+            let id = if level == Level::Text {
+                d.add_text_frame(SpreadRef::Doc(0), rect, LayerId(1), "Text", Default::default()).unwrap().0
+            } else {
+                let mut it = Item::new(ItemId(900), LayerId(1), Shape::Rectangle, shapes::rectangle(rect));
+                it.content = Content::Graphic(image());
+                d.insert_item(SpreadRef::Doc(0), it, None).unwrap()
+            };
+            assert!(d.item_mut(id).unwrap().set_transparency(level, glow("Varnish")), "{level:?}");
+
+            let mut pasted = [d.item(id).unwrap().clone()];
+            let mut other = Document::new(&Default::default());
+            other.adopt_item_styles_and_swatches(&d, &mut pasted);
+            assert!(other.swatch("Varnish").is_some(), "{level:?}: the paste brings the swatch");
+
+            // Where the name is taken by another swatch, a hidden one comes in under a free name.
+            let mut source = d.clone();
+            source.swatches.iter_mut().find(|w| w.name == "Varnish").unwrap().hidden = true;
+            let mut taken = Document::new(&Default::default());
+            let paper = Swatch { name: "Varnish".into(), ..taken.swatch("[Paper]").unwrap().clone() };
+            taken.swatches.push(paper);
+            let mut pasted = [d.item(id).unwrap().clone()];
+            let adopted = taken.adopt_item_styles_and_swatches(&source, &mut pasted);
+            let color = pasted[0].transparency(level).unwrap().effects.outer_glow.color;
+            assert_eq!(Some(&color), adopted.swatches.get("Varnish"), "{level:?}: the pasted effect takes the new name");
+
+            d.rename_swatch_refs("Varnish", "Gloss");
+            let after = d.item(id).unwrap().transparency(level).unwrap();
+            assert_eq!(after.effects.outer_glow.color, "Gloss", "{level:?}: the effect follows the rename");
+        }
+
+        let mut d = with_varnish();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, LayerId(1), "Text", Default::default()).unwrap();
+        let mut table = Table::new(1, 1, 1, 0, 0, 20.0);
+        table.cells[0].graphic = Some(Graphic { transparency: Box::new(glow("Varnish")), ..image() });
+        d.story_mut(sid).unwrap().insert_table(0, table);
+        let mut other = Document::new(&Default::default());
+        other.adopt_text_styles_and_swatches(&d, &mut d.story(sid).unwrap().clone());
+        assert!(other.swatch("Varnish").is_some(), "cell image: the paste brings the swatch");
+        d.rename_swatch_refs("Varnish", "Gloss");
+        let cell = &d.story(sid).unwrap().tables.values().next().unwrap().cells[0];
+        let glow = &cell.graphic.as_ref().unwrap().transparency.effects.outer_glow;
+        assert_eq!(glow.color, "Gloss", "cell image: the effect follows the rename");
     }
 }
