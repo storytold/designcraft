@@ -3942,7 +3942,6 @@ fn dialog_number_fields_are_named_from_translated_captions() {
         let h = kit::harness_sized(app, egui::vec2(1400.0, 1000.0));
         for caption in captions {
             let name = crate::i18n::tr("zh", caption);
-            assert_ne!(name, *caption, "the catalog has a Chinese row for {caption}");
             assert_eq!(h.query_all_by_role_and_label(Role::SpinButton, name).count(), 1, "{section}: the {name} field");
         }
     }

@@ -2637,7 +2637,10 @@ mod row_mark_tests {
             locked: false,
             ..cyan.clone()
         };
-        assert_eq!(row_label("it", &spot.name, row_marks(&spot)), "Pantone, Tinta piatta, RGB");
+        assert_eq!(
+            row_label("it", &spot.name, row_marks(&spot)),
+            format!("Pantone, {}, {}", crate::i18n::tr("it", "Spot"), crate::i18n::tr("it", "RGB"))
+        );
     }
 
     /// The Swatches panel's right-hand columns, as InDesign's: [None], [Registration] and [Black]

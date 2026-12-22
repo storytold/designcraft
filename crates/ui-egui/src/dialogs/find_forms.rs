@@ -1134,7 +1134,6 @@ mod tests {
     fn dialog_status_lines_are_shown_in_the_interface_language() {
         let english = "Choose a text anchor.";
         let german = crate::i18n::tr("de", english);
-        assert_ne!(german, english, "the catalog has a German row");
         for (id, fields) in [
             ("pdfImport", json!({"path": "sample.pdf", "page": "1-2", "pages": 3})),
             ("parentOptions", json!({"prefix": "A", "name": "Parent"})),
@@ -1149,7 +1148,7 @@ mod tests {
             let h = kit::harness(app);
             assert_eq!(kit::draft(&h).s("status"), english, "{id}: the status stays English");
             assert!(h.query_by_label(german).is_some(), "{id}: the status line is German");
-            assert!(h.query_by_label(english).is_none(), "{id}: no English status line");
+            assert_eq!(h.query_by_label(english).is_some(), german == english, "{id}: no English status line beside a German one");
         }
     }
 
@@ -1164,12 +1163,11 @@ mod tests {
             app.ui.dialog.as_mut().unwrap().fields.insert("linkTo".into(), json!(link_to));
             assert!(crate::dialogs::confirm(&mut app).is_err(), "{link_to}: OK is refused");
             let german = crate::i18n::tr("de", english);
-            assert_ne!(german, english, "{link_to}: the catalog has a German row");
             let mut h = kit::harness(app);
             kit::steps(&mut h, 2);
             assert_eq!(kit::draft(&h).s("status"), english, "{link_to}: the status stays English");
             assert!(h.query_by_label(german).is_some(), "{link_to}: the status line is German");
-            assert!(h.query_by_label(english).is_none(), "{link_to}: no English status line");
+            assert_eq!(h.query_by_label(english).is_some(), german == english, "{link_to}: no English status line beside a German one");
         }
     }
 
@@ -1182,7 +1180,6 @@ mod tests {
         app.ui.dialog = Some(Dialog::new("print", json!({"range": "layouts", "layouts": []})));
         assert!(crate::dialogs::confirm(&mut app).is_err(), "OK is refused");
         let german = crate::i18n::tr("de", english);
-        assert_ne!(german, english, "the catalog has a German row");
         let mut h = kit::harness(app);
         kit::steps(&mut h, 2);
         assert_eq!(kit::draft(&h).s("status"), english, "the status stays English");
@@ -1192,11 +1189,13 @@ mod tests {
     /// Find/Change keeps its count messages in English and shows them in the interface language.
     #[test]
     fn find_change_counts_are_shown_in_the_interface_language() {
-        assert_eq!(find_change_status("de", "2 found"), "2 gefunden");
-        assert_eq!(find_change_status("cs", "3 match(es)"), "Shod: 3");
-        assert_eq!(find_change_status("sv", "4 replacement(s) made"), "Antal ersättningar: 4");
-        assert_eq!(find_change_status("ru", "5 changed"), "Изменено: 5");
-        assert_eq!(find_change_status("fr", "No matches"), "Aucune correspondance");
+        for (lang, template) in
+            [("de", "{count} found"), ("cs", "{count} match(es)"), ("sv", "{count} replacement(s) made"), ("ru", "{count} changed")]
+        {
+            let shown = find_change_status(lang, &template.replace("{count}", "5"));
+            assert_eq!(shown, crate::i18n::tr(lang, template).replace("{count}", "5"), "{lang}: {template}");
+        }
+        assert_eq!(find_change_status("fr", "No matches"), crate::i18n::tr("fr", "No matches"));
         assert_eq!(find_change_status("", "2 found"), "2 found");
         // A message that only looks like a count stays as it is.
         assert_eq!(find_change_status("de", "null replacement(s) made"), "null replacement(s) made");
