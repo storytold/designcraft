@@ -168,7 +168,7 @@ impl<'a> Ex<'a> {
             // One `Hyperlink` per source element: a link whose text crosses a paragraph has one
             // source per paragraph, so each piece stays clickable.
             let sources: Vec<String> = match &h.source {
-                So::Item { id } if d.item(*id).is_some() => {
+                So::Item { id } if d.item(*id).is_some() || d.anchored_item(*id).is_some() => {
                     // The link's index as well as the item's: InDesign joins one source to one
                     // destination, so three links on one frame are three source elements, and
                     // naming them all `i{item}` gave three elements one `Self` (noted in review).
