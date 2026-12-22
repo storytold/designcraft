@@ -186,6 +186,14 @@ fn read_image(clipboard: &mut Clipboard, report_rejection: impl FnOnce(Option<(u
             Ok(None) => break,
         }
     }
+    // Keep a PNG with physical resolution encoded so Place can use its density. If the encoded
+    // image is unavailable or unreadable, the existing bitmap and file fallbacks still apply.
+    if has_time()
+        && let Ok(Some(flavor)) = read(&[PNG])
+        && designcraft_engine::cmd::has_paste_png_resolution(&flavor.data)
+    {
+        return Some(ClipboardImage::File { name: designcraft_engine::cmd::PASTED_IMAGE_NAME.to_string(), bytes: flavor.data });
+    }
     let rejected_bitmap = match read(&[BITMAP]) {
         Ok(Some(flavor)) => match flavor.rgba8_image().filter(craft_platform::clipboard::ClipboardImage::is_whole) {
             Some(image) => {
@@ -394,6 +402,24 @@ mod tests {
         fn has(&mut self, mimes: &[&str]) -> bool {
             (!self.pdf.is_empty() && mimes.contains(&PDF)) || ((self.bitmap || !self.files.is_empty()) && mimes.contains(&BITMAP))
         }
+    }
+
+    #[test]
+    fn the_clipboard_keeps_the_pngs_physical_resolution_for_paste() {
+        use serde_json::json;
+
+        let mut session = designcraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        let frame = session.execute("frame.create", &json!({"rect": [0.0, 0.0, 44.0, 26.0]})).unwrap();
+        session.execute("object.fill", &json!({"ids": [frame["id"]], "swatch": "[Black]"})).unwrap();
+        session.execute("edit.copy", &json!({})).unwrap();
+        let formats = designcraft_engine::cmd::copied_objects(&session).unwrap().formats(&AtomicBool::new(false));
+        let png = formats.png.expect("the copied PNG");
+
+        let mut backend = MemoryClipboard::default();
+        backend.write(&[Flavor::new(PNG, png.clone())]).unwrap();
+        let pasted = read_image(&mut clipboard(backend), |_| {}, || true);
+        assert!(matches!(pasted, Some(ClipboardImage::File { bytes, .. }) if bytes == png));
     }
 
     #[test]
