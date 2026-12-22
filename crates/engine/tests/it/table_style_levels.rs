@@ -397,7 +397,7 @@ fn hidden_swatch(s: &mut Session, rgb: [u8; 3]) {
     use designcraft_doc::color::{Color, ColorType, Swatch, SwatchValue};
     let [r, g, b] = rgb.map(|v| f32::from(v) / 255.0);
     s.edit(|d, _| {
-        let value = SwatchValue::Color { color: Color::rgb(r.into(), g.into(), b.into()), color_type: ColorType::Process };
+        let value = SwatchValue::Color { color: Color::rgb(r, g, b), color_type: ColorType::Process };
         d.swatches.push(Swatch { name: HIDDEN.into(), value, locked: false, named: false, hidden: true });
         Ok(())
     })
