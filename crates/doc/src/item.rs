@@ -476,6 +476,9 @@ mod tests {
             serde_json::from_str(r#"{"on": true, "color": "[Black]", "opacity": 0.75, "angle": 120, "distance": 7, "size": 5, "spread": 0}"#)
                 .unwrap();
         assert_eq!(old.mode, BlendMode::Normal);
+        assert!(old.knocked_out);
+        assert_eq!(old.noise, 0.0);
+        assert!(!old.honor_other_effects);
         let old: OuterGlow = serde_json::from_str(r#"{"on": true, "color": "[Black]", "opacity": 0.75, "size": 7, "spread": 0}"#).unwrap();
         assert_eq!(old.mode, BlendMode::Normal);
         assert_eq!(DropShadow::default().mode, BlendMode::Multiply);
