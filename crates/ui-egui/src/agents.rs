@@ -97,6 +97,14 @@ impl Agents {
         self
     }
 
+    /// The link does its file work inside [`Self::sync`], so a test reads the result at once. Off the UI thread, as in
+    /// the app, a later sync takes it in.
+    #[cfg(test)]
+    fn inline(mut self) -> Self {
+        self.link = self.link.take().map(|link| link.jobs(Arc::new(craft_host::InlineJobs)));
+        self
+    }
+
     /// The saved agent settings.
     pub fn settings(&self) -> &AgentSettings {
         &self.settings
@@ -243,6 +251,7 @@ mod tests {
         settings.control_port = 0;
         Agents::new(Some(dir.to_path_buf()), "DesignCraft test".into(), switch, settings, Box::new(|_, _| Ok(())), Box::new(scope))
             .with_default_folder(Some(dir.join("Agents")))
+            .inline()
     }
 
     #[test]
@@ -330,7 +339,8 @@ mod tests {
             Box::new(|_, _| Ok(())),
             scope_for,
         )
-        .with_default_folder(Some(inside.clone()));
+        .with_default_folder(Some(inside.clone()))
+        .inline();
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default()).with_agents(agents);
         app.run("file.new", json!({})).unwrap();
         app.logic(&ctx);
@@ -450,5 +460,58 @@ mod tests {
         app.control_synthetic.clear();
         app.release_agent_input();
         assert!(app.agent_input_roots.is_none(), "the person's input stays confined after the agent's was applied");
+    }
+
+    /// One frame of the window: the input hook, which runs the commands the last frame's menu rows fired, then the pass,
+    /// which fires `row` as a menu row chosen in it does.
+    fn frame(app: &mut crate::DesignApp, ctx: &egui::Context, row: Option<craft_keymap::CommandRef>) {
+        use craft_ui::runtime::commands::{FireSource, fire};
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+        let mut input = egui::RawInput { screen_rect: Some(screen), max_texture_side: Some(8192), ..Default::default() };
+        app.raw_input_hook(ctx, &mut input);
+        let mut row = row;
+        let mut out = ctx.run_ui(input, |ui| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+            if let Some(row) = row.take() {
+                assert!(fire(ui.ctx(), row, FireSource::Menu), "the menu row fired nothing");
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_menu_row_an_agent_chooses_stays_in_its_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::test_window::context();
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        for _ in 0..3 {
+            frame(&mut app, &ctx, None);
+        }
+        let save = |path: &std::path::Path| craft_keymap::CommandRef::with_params("file.save", json!({"path": path}));
+
+        let agents = dir.path().join("agent.designcraft");
+        let scope = Arc::new(AgentScope { roots: designcraft_engine::file_access::AutomationRoots::none(), folders: json!({}) });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.handle_control(&ctx, &ControlRequest::for_agent("ui.key".into(), json!({"key": "a"}), tx, scope));
+        frame(&mut app, &ctx, Some(save(&agents)));
+        assert!(app.agent_input_roots.is_none(), "the agent's input was applied in that frame");
+        frame(&mut app, &ctx, None);
+        assert!(!agents.exists(), "the row the agent chose saved outside its folders");
+
+        // A menu can run a row one pass after the key that chose it.
+        let scope = Arc::new(AgentScope { roots: designcraft_engine::file_access::AutomationRoots::none(), folders: json!({}) });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.handle_control(&ctx, &ControlRequest::for_agent("ui.key".into(), json!({"key": "a"}), tx, scope));
+        frame(&mut app, &ctx, None);
+        frame(&mut app, &ctx, Some(save(&agents)));
+        frame(&mut app, &ctx, None);
+        assert!(!agents.exists(), "the row that ran one pass late saved outside the agent's folders");
+
+        let persons = dir.path().join("person.designcraft");
+        frame(&mut app, &ctx, Some(save(&persons)));
+        frame(&mut app, &ctx, None);
+        assert!(persons.exists(), "a row the person chose later was held to the agent's folders");
     }
 }

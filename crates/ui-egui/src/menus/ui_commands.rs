@@ -399,7 +399,8 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         Some("."),
         "{} — the gradient applied last (else the document's first, else white to black) to the fill or stroke in front of the proxy",
     ),
-    ("view.frameEdges", "Show/Hide Frame Edges", Some("Cmd+H"), "{}"),
+    // ⌃⌘H on macOS, where ⌘H is the system's Hide; the keymap reads Ctrl as Cmd elsewhere, so it is Ctrl+H there.
+    ("view.frameEdges", "Show/Hide Frame Edges", Some("Cmd+Ctrl+H"), "{}"),
     ("view.rulers", "Show/Hide Rulers", Some("Cmd+R"), "{}"),
     ("view.guides", "Show/Hide Guides", Some("Cmd+;"), "{}"),
     ("view.lockGuides", "Lock Guides", Some("Cmd+Alt+;"), "{on?: bool} — ruler guides can't be dragged; toggles without `on`"),

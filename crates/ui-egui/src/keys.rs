@@ -362,7 +362,7 @@ fn menu_paths() -> HashMap<String, Vec<Vec<String>>> {
 }
 
 /// The binding a command shows: the first in its home scope, else its first.
-fn shown_binding(keymap: &Keymap, cmd: &CommandRef) -> Option<Binding> {
+pub(crate) fn shown_binding(keymap: &Keymap, cmd: &CommandRef) -> Option<Binding> {
     let bindings = keymap.bindings(cmd);
     bindings.iter().find(|b| b.scope.is_none()).or_else(|| bindings.first()).cloned()
 }

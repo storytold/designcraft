@@ -2457,23 +2457,17 @@ fn design_host_order_stale_preview_waits_for_the_input_batch() {
     assert_eq!(app.session.active().unwrap().uid, original);
 }
 
-/// Revert waits for Select All's forwarded text input to settle.
+/// A menu click on Revert waits for the synthetic input queued before it to settle.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn design_host_order_native_choices_wait_for_forwarded_text_input() {
+fn design_host_order_native_choices_wait_for_queued_synthetic_input() {
     let (mut app, ctx, _writes) = screenshot_app();
     let _dir = prepare_revert(&mut app);
-    let mut text = String::from("native field");
-    ctx.run_ui(visible_raw(), |ui| {
-        ui.text_edit_singleline(&mut text).request_focus();
-    })
-    .textures_delta
-    .clear();
-    assert!(ctx.text_edit_focused(), "the native edit command must forward to an actual text field");
-    let mut actions = std::collections::VecDeque::from([("edit.selectAll".to_owned(), Value::Null), ("file.revert".to_owned(), json!({}))]);
+    app.synthetic.push(egui::Event::PointerMoved(egui::pos2(10.0, 10.0)));
+    let mut actions = std::collections::VecDeque::from([("file.revert".to_owned(), json!({}))]);
     app.poll_native_actions(&ctx, || actions.pop_front());
     run_host_frame(&mut app, &ctx, visible_raw());
-    assert!(app.session.active().unwrap().is_dirty(), "Revert waits for Select All's forwarded input");
+    assert!(app.session.active().unwrap().is_dirty(), "Revert waits for the queued input");
     run_host_frame(&mut app, &ctx, visible_raw());
     assert!(!app.session.active().unwrap().is_dirty());
 }

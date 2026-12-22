@@ -9,6 +9,8 @@ mod context;
 mod export;
 mod invoke;
 mod keys;
+mod mac_bar;
+mod model;
 mod quick_apply;
 pub(crate) mod run;
 pub(crate) mod spelling;
@@ -16,13 +18,12 @@ mod state;
 mod tables;
 mod tree;
 mod ui_commands;
-pub(crate) mod window_fields;
 
+#[cfg(test)]
+use bar::menu_bar_submenu;
 /// A label as a framework menu row takes it: `&` doubled, since a single one marks the row's mnemonic.
 pub(crate) use bar::row_label;
 pub use bar::{menu_bar, menu_button};
-#[cfg(test)]
-use bar::{menu_bar_submenu, menu_column};
 #[cfg(test)]
 use context::{CONTEXT_CANVAS, CONTEXT_FITTING, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse};
 pub use context::{ContextMenu, ContextPlace, context_menu};
@@ -31,6 +32,9 @@ pub use invoke::{activate, activate_native, close_document};
 #[cfg(not(target_arch = "wasm32"))]
 pub use keys::paste_chord_command;
 pub use keys::{forwarded_shortcuts, shortcuts, window_escape};
+pub use mac_bar::MacMenu;
+pub(crate) use model::{MenuModel, edit_menu_commands, with_menu_commands};
+pub use model::{SHOW_ALL_MENU_ITEMS, is_menu_command, item_state, refresh_model, run_menu_command};
 #[cfg(test)]
 use quick_apply::palette_entries;
 #[cfg(not(target_arch = "wasm32"))]
@@ -43,18 +47,13 @@ pub(crate) use run::{LossyAnswer, LossySave, answer_idml_loss, save_then};
 pub use spelling::SpellingContext;
 pub(crate) use spelling::prepare_context as prepare_spelling_context;
 pub use state::{
-    checked, default_shortcut, enabled, menu_enabled, menu_item_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of,
-    shortcut_text, tool_shortcut_label,
+    checked, default_shortcut, enabled, menu_enabled, menu_item_enabled, shortcut_label, shortcut_of, shortcut_text, tool_shortcut_label,
 };
 pub use tables::{CLASSIC_GROUPS, MENUS, TYPOGRAPHY_GROUPS, WORKSPACES, workspace_groups};
-pub(crate) use tree::shared_menu_tree;
-pub use tree::{
-    APPEARANCE, AppMenuItem, MAC_APP_MENU, OPEN_RECENT, all_menu_items, appearance_items, has_shown_item, menu_key, menu_tree, native_label,
-    native_menu_tree, recent_items, recent_label,
-};
+pub use tree::{APPEARANCE, OPEN_RECENT, all_menu_items, appearance_items, menu_key, menu_tree, recent_items, recent_label};
 pub use ui_commands::{CJK_ONLY, UI_COMMANDS, shown, ui_label};
 
-/// A menu entry, shared by the in-window menu bar and the native macOS menu.
+/// A menu entry of the menu tables, which the menu model ([`model`]) is built from.
 #[derive(Clone, Debug)]
 pub enum Item {
     Sep,

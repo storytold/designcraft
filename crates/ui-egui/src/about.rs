@@ -341,12 +341,9 @@ mod tests {
             "dragging selected a prefix slice of the version line: {dragged:?}"
         );
 
-        // macOS native menu bar Select All and Copy also forward to the focused version text.
+        // A click on the macOS menu bar's Select All while About is open runs nothing behind it.
         run_frame(&mut app, &ctx, vec![], Some("edit.selectAll"));
         run_frame(&mut app, &ctx, vec![], None);
-        run_frame(&mut app, &ctx, vec![], Some("edit.copy"));
-        let native_out = run_frame(&mut app, &ctx, vec![], None);
-        assert_eq!(copied_texts(&native_out), vec![expected]);
         assert!(app.session.active().unwrap().selection.items.is_empty(), "native Select All must not select canvas items behind About");
     }
 
@@ -367,10 +364,10 @@ mod tests {
         all
     }
 
-    /// The menu bar's Select All and Copy act on the focused Version text of About in an OS window of its own, whose
-    /// focus and input are that window's, and they and Insert Em Space leave the document behind it alone.
+    /// A click on the macOS menu bar's Select All or Insert Em Space while About is open in an OS window of its own, with
+    /// its Version text focused, leaves the document behind it alone.
     #[test]
-    fn menu_bar_select_all_and_copy_reach_a_field_in_a_dialogs_own_window() {
+    fn menu_bar_clicks_leave_the_document_behind_about_alone() {
         let ctx = crate::test_window::context();
         ctx.set_embed_viewports(false);
         ctx.enable_accesskit();
@@ -441,9 +438,6 @@ mod tests {
 
         frame(&mut app, Some("edit.selectAll"));
         frame(&mut app, None);
-        frame(&mut app, Some("edit.copy"));
-        frame(&mut app, None);
-        assert_eq!(WINDOW.with(|w| w.borrow().2.clone()), vec![expected], "Copy copies the whole Version text");
         assert!(app.session.active().unwrap().selection.items.is_empty(), "Select All leaves the canvas behind About alone");
 
         let story = app.run("frame.create", json!({"rect": [36, 260, 300, 400], "content": "text", "text": "ab"})).unwrap()["story"].clone();

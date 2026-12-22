@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::bar::{Pick, row_label};
+use super::bar::row_label;
 use crate::DesignApp;
 use crate::i18n::tr;
 
@@ -70,9 +70,9 @@ pub(super) fn current(app: &mut DesignApp) -> Option<(SpellingContext, bool)> {
     Some((context, active))
 }
 
-/// The section's rows, then a divider before the menu's own rows; the row picked, if any. Away
-/// from the word's document (`active` false) only Ignore All, which is session-wide, is offered.
-pub(super) fn context_section(ui: &mut egui::Ui, context: &SpellingContext, active: bool, lang: &str) -> Option<Pick> {
+/// The section's rows, then a divider before the menu's own rows; the command of the row picked, with its parameters,
+/// if any. Away from the word's document (`active` false) only Ignore All, which is session-wide, is offered.
+pub(super) fn context_section(ui: &mut egui::Ui, context: &SpellingContext, active: bool, lang: &str) -> Option<(String, Value)> {
     use craft_ui::contract::{Props as _, Show as _};
     use craft_ui::display::Divider;
     use craft_ui::menu::MenuItem;
@@ -82,7 +82,7 @@ pub(super) fn context_section(ui: &mut egui::Ui, context: &SpellingContext, acti
             let suggestions = if active { suggestions.as_slice() } else { &[] };
             for to in suggestions {
                 if MenuItem::new(row_label(to)).show(ui).ran {
-                    pick = Some(Pick::Run("spelling.change".into(), json!({"story": story, "start": start, "end": end, "to": to, "word": word})));
+                    pick = Some(("spelling.change".into(), json!({"story": story, "start": start, "end": end, "to": to, "word": word})));
                 }
             }
             if active && suggestions.is_empty() {
@@ -92,7 +92,7 @@ pub(super) fn context_section(ui: &mut egui::Ui, context: &SpellingContext, acti
             for &id in ids {
                 let label = designcraft_engine::find_command(id).map_or(id, |c| c.label);
                 if MenuItem::new(row_label(tr(lang, label))).show(ui).ran {
-                    pick = Some(Pick::Run(id.into(), json!({"word": word})));
+                    pick = Some((id.into(), json!({"word": word})));
                 }
             }
         }

@@ -1,10 +1,9 @@
-use super::invoke::TEXT_FIELD_COMMANDS;
 use super::ui_commands::ui_label;
 use super::{DesignApp, Value};
 
 /// Commands that act on the text being typed wait while an IME composes at the caret (its marked
-/// text isn't typed yet): Undo and Redo (the native menu takes ⌘Z ahead of the IME), the clipboard
-/// and the selection.
+/// text isn't typed yet): Undo and Redo, the clipboard and the selection. A menu click can arrive
+/// while the IME composes (the macOS menu bar's Undo, or ⌘Z there when the IME leaves it to the menu).
 pub(crate) fn waits_for_ime(app: &DesignApp, id: &str) -> bool {
     app.session.tool_composing()
         && (matches!(
@@ -65,26 +64,16 @@ pub fn shortcut_of(app: &DesignApp, id: &str) -> Option<String> {
     crate::keys::shortcut(&app.keymap, &craft_keymap::CommandRef::new(id))
 }
 
-/// Whether the macOS menu bar can carry a shortcut ("Cmd+Shift+]") as an item's key equivalent.
-/// It needs Cmd, Ctrl or Option; modifier-less shortcuts stay in the app so typing works. Option
-/// (with or without Shift) on a letter, digit, symbol or Space types a character on macOS, so the
-/// window takes that key before the bar sees it: such a shortcut stays in the app too, or it would
-/// run nowhere (#2710).
-pub fn native_key_equivalent(sc: &str) -> bool {
-    let Ok(binding) = craft_keymap::Binding::parse(sc) else { return false };
-    let Some(chord) = binding.trigger.chord() else { return false };
-    let (mods, key) = (chord.mods, chord.key);
-    if mods.cmd || mods.ctrl {
-        return true;
-    }
-    mods.alt && !(key.is_letter() || key.is_digit() || key.is_symbol() || key == craft_keymap::Key::Space)
-}
-
 /// The shortcut a menu row shows: its own binding (a panel's), else its command's.
 pub fn shortcut_label(app: &DesignApp, id: &str, params: &Value) -> Option<String> {
+    crate::keys::shortcut_display(&app.keymap, &shortcut_command(app, id, params))
+}
+
+/// The keymap command whose shortcut a menu row shows: the row's own (a panel's) when the keymap can bind it, else its
+/// command's.
+pub(super) fn shortcut_command(app: &DesignApp, id: &str, params: &Value) -> craft_keymap::CommandRef {
     let cmd = crate::keys::command_ref(id, params);
-    let cmd = if app.keymap.bindable(&cmd).is_some() { cmd } else { craft_keymap::CommandRef::new(id) };
-    crate::keys::shortcut_display(&app.keymap, &cmd)
+    if app.keymap.bindable(&cmd).is_some() { cmd } else { craft_keymap::CommandRef::new(id) }
 }
 
 /// The shortcut of a tool, for its button's tooltip.
@@ -223,13 +212,12 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             params.get("mode").is_some_and(|m| Some(m) == mode.as_ref())
         }
         "type.storyDirection" => {
-            let st = app.session.active()?;
-            let sid = st
-                .selection
-                .text
-                .map(|t| t.story)
-                .or_else(|| st.selection.items.iter().find_map(|i| st.doc.item(*i)?.text_frame().map(|t| t.story)))?;
-            st.doc.story(sid)?.vertical == params.get("vertical").and_then(Value::as_bool)?
+            let vertical = params.get("vertical").and_then(Value::as_bool)?;
+            // No story selected: a check row all the same, so the native menu bar builds it as one.
+            let Some(st) = app.session.active() else { return Some(false) };
+            let sid =
+                st.selection.text.map(|t| t.story).or_else(|| st.selection.items.iter().find_map(|i| st.doc.item(*i)?.text_frame().map(|t| t.story)));
+            sid.and_then(|sid| st.doc.story(sid)).is_some_and(|story| story.vertical == vertical)
         }
         // The rows that set a direction show the one the selection has.
         "type.para" => {
@@ -359,12 +347,6 @@ pub fn menu_item_enabled(app: &DesignApp, id: &str, params: &Value) -> bool {
     menu_enabled(app, id)
 }
 
-/// Whether a native menu bar item can be chosen: as in the in-window menus, but the editing
-/// commands a focused text field takes are always available to it.
-pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
-    (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || (presentation_allows(app, id) && menu_enabled(app, id))
-}
-
 /// The commands keys and the macOS menu bar run while presenting: screen modes and Presentation's own, zoom and fit,
 /// pages and spreads, the display quality, Save and Quit. None of them changes the document; Go to Page, Save and Quit
 /// may open their dialogs.
@@ -396,9 +378,10 @@ const PRESENTATION_COMMANDS: &[&str] = &[
     "app.quit",
 ];
 
-/// Whether a key or the macOS menu bar may run command `id` now. Presentation is for viewing: there they run only
-/// [`PRESENTATION_COMMANDS`] and the window controls; editing, tools, panels and the other View commands wait until it
-/// ends. Automation (`DesignApp::run`, the control channel) is not limited.
+/// Whether a key or the macOS menu bar may run command `id` now; the menus grey a row it refuses
+/// ([`super::item_state`]). Presentation is for viewing: there they run only [`PRESENTATION_COMMANDS`] and the window
+/// controls; editing, tools, panels and the other View commands wait until it ends. Automation (`DesignApp::run`, the
+/// control channel) is not limited.
 pub fn presentation_allows(app: &DesignApp, id: &str) -> bool {
     app.ui.screen_mode != crate::ScreenMode::Presentation || PRESENTATION_COMMANDS.contains(&id) || is_window_control(id)
 }

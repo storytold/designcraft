@@ -56,7 +56,7 @@ impl DesignApp {
     /// labels (which the Keyboard Shortcuts dialog shows) and the command catalog. The tools are commands on the board, with
     /// the app keymap's chords shown only, so the Tools rail resolves, fires and shows them while the app's keymap dispatches
     /// their keys; while Quick Apply is open, its commands and the document's styles are too, so its palette resolves and
-    /// picks them.
+    /// picks them. The menu rows' commands are always on it, without chords (`menus::with_menu_commands`).
     pub(crate) fn frame_input(&self) -> craft_ui_widgets::runtime::frame::FrameInput {
         use craft_ui_widgets::runtime::commands::CommandInput;
         use craft_ui_widgets::runtime::frame::FrameInput;
@@ -65,24 +65,38 @@ impl DesignApp {
         let quick_apply = menus::quick_apply_catalog(self);
         #[cfg(target_arch = "wasm32")]
         let quick_apply = None;
-        let catalog = quick_apply.or_else(|| crate::toolbar::tool_catalog(&self.ui.language, &self.keymap));
+        let catalog = menus::with_menu_commands(quick_apply.or_else(|| crate::toolbar::tool_catalog(&self.ui.language, &self.keymap)));
         let commands = match catalog {
             Some(catalog) => CommandInput::new().catalog(catalog),
             // The board refused both catalogs: the frame has no app commands, and the UI's own controls still work.
             None => CommandInput::new(),
         };
-        let commands = with_framework_command_states(&self.ui, |states| commands.states(states));
+        let commands = with_framework_command_states(self, |states| commands.states(states));
         FrameInput::new(self.root_env()).host(crate::framework_host::host(&self.ui.language)).commands(commands)
     }
 
-    /// Runs the commands the framework fired that the app dispatches: those of [`APP_DISPATCHED`], by their UI command.
-    /// Every other fired command is dropped, as before: the app's keymap and the tools' own controls run those.
-    fn run_fired(&mut self, fired: Vec<craft_ui_widgets::runtime::commands::Fired>) {
+    /// Runs the commands the framework fired that the app dispatches: a menu row's command chosen in a menu and routed to
+    /// no component, as the menus run it (`menus::run_menu_command`), and those of [`APP_DISPATCHED`], by their UI command. Every other fired command
+    /// is dropped: the app's keymap and the tools' own controls run those. The fires are all those since the last call, so a
+    /// row a canvas context menu ran since then (`context_menu_ran`) is among them. Those of a frame that applied an agent's
+    /// input stay inside the agent's folders, as the rest of what that input ran does.
+    pub(crate) fn run_fired(&mut self, fired: Vec<craft_ui_widgets::runtime::commands::Fired>) {
+        let roots = self.fired_roots.take();
+        designcraft_engine::file_access::confine(roots.as_ref(), || self.run_fired_commands(fired));
+    }
+
+    fn run_fired_commands(&mut self, fired: Vec<craft_ui_widgets::runtime::commands::Fired>) {
         use craft_ui_widgets::runtime::commands::{FirePhase, FireSource};
+        let from_context = std::mem::take(&mut self.context_menu_ran);
         for f in fired {
-            let Some((_, feature)) = APP_DISPATCHED.iter().find(|(id, _)| *id == f.command.id) else { continue };
-            if f.phase == FirePhase::Press
-                && f.source != FireSource::Key
+            if f.phase != FirePhase::Press {
+                continue;
+            }
+            // A command routed to a component (Copy in a focused text field) is the component's to run.
+            if f.source == FireSource::Menu && f.target.is_none() && menus::is_menu_command(&f.command.id) {
+                menus::run_menu_command(self, &f.command.id, &f.command.params, from_context);
+            } else if f.source != FireSource::Key
+                && let Some((_, feature)) = APP_DISPATCHED.iter().find(|(id, _)| *id == f.command.id)
                 && let Some(Err(e)) = crate::menus::run_ui(self, &f.command.id, &f.command.params)
             {
                 self.status_error(feature, e);
@@ -106,8 +120,8 @@ impl DesignApp {
         // for the coming pass. Without it `install` still takes the window's keys (docs, "Host the runtime from
         // your own eframe `App`"), but the services have no frame to route them in.
         //
-        // The app keeps every native authority: of the framework's fired commands only those of `APP_DISPATCHED` are
-        // run (by `run_fired`), and neither the close path nor window fitting is taken over.
+        // The app keeps every native authority: of the framework's fired commands only menu rows' and those of
+        // `APP_DISPATCHED` are run (by `run_fired`), and neither the close path nor window fitting is taken over.
         // Only a context the runtime is installed on has the services to route the frame in.
         if crate::panel_docking::runtime_on(ctx) {
             use craft_ui_widgets::runtime::frame::{set_input, take_output};
@@ -391,10 +405,11 @@ const APP_DISPATCHED: &[(&str, &str)] = &[
 ];
 
 /// Runs `with` on the state of the board's commands for this frame: the Special Characters view that is on is checked,
-/// and the Paragraph panel menu's rows have their labels, checks and enabled states. The same `Tracked` every frame
-/// while these hold, so the framework reads the states again only when one changes.
+/// the Paragraph panel menu's rows have their labels, checks and enabled states, and each editing command a menu row
+/// runs (`menus::edit_menu_commands`) is enabled when the menus would run it. The same `Tracked` every frame while
+/// those hold, so the framework reads the states again only when one changes.
 fn with_framework_command_states<R>(
-    ui: &crate::state::UiState,
+    app: &DesignApp,
     with: impl FnOnce(&craft_ui_widgets::contract::Tracked<craft_ui_widgets::runtime::commands::CommandStates>) -> R,
 ) -> R {
     use craft_keymap::CommandRef;
@@ -402,22 +417,28 @@ fn with_framework_command_states<R>(
     use craft_ui_widgets::runtime::commands::{CommandState, CommandStates};
     use std::sync::{Mutex, PoisonError};
     type Paragraph = Option<Vec<Vec<crate::panels::properties::paragraph_menu::MenuEntry>>>;
-    static HELD: Mutex<Option<(bool, Paragraph, Tracked<CommandStates>)>> = Mutex::new(None);
+    type Key = (bool, Paragraph, Vec<bool>);
+    static HELD: Mutex<Option<(Key, Tracked<CommandStates>)>> = Mutex::new(None);
+    let grid = app.ui.special_characters_grid;
+    let edits = menus::edit_menu_commands();
+    let key: Key = (grid, app.ui.paragraph_menu.clone(), edits.iter().map(|command| menus::menu_enabled(app, &command.id)).collect());
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((grid, paragraph, states)) = held.as_ref()
-        && *grid == ui.special_characters_grid
-        && *paragraph == ui.paragraph_menu
+    if let Some((held_key, states)) = held.as_ref()
+        && *held_key == key
     {
         return with(states);
     }
     let mut states = CommandStates::new();
-    for (view, grid) in [("list", false), ("grid", true)] {
+    for (view, on) in [("list", false), ("grid", true)] {
         let command = CommandRef::with_params(crate::panels::special_characters::VIEW_COMMAND, serde_json::json!({ "view": view }));
-        states.set(command, CommandState::new().checked(ui.special_characters_grid == grid));
+        states.set(command, CommandState::new().checked(grid == on));
     }
-    if let Some(menu) = &ui.paragraph_menu {
+    if let Some(menu) = &key.1 {
         crate::panels::properties::paragraph_menu::set_menu_states(menu, &mut states);
     }
-    let (_, _, states) = held.insert((ui.special_characters_grid, ui.paragraph_menu.clone(), Tracked::new(states)));
+    for (command, enabled) in edits.iter().zip(&key.2) {
+        states.set(command.clone(), CommandState::new().enabled(*enabled));
+    }
+    let (_, states) = held.insert((key, Tracked::new(states)));
     with(states)
 }

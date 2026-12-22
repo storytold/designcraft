@@ -25,8 +25,6 @@ mod gpu;
 mod gpu_limits;
 mod launch_profile;
 mod logging;
-#[cfg(target_os = "macos")]
-mod native_menu;
 mod nightly_session;
 #[cfg(target_os = "macos")]
 mod pointer;
@@ -40,8 +38,9 @@ use designcraft_ui_egui::{DesignApp, Services};
 
 struct App {
     app: DesignApp,
+    /// The macOS menu bar, unless `DESIGNCRAFT_NO_NATIVE_MENU` is set or AppKit refused it.
     #[cfg(target_os = "macos")]
-    menu: Option<native_menu::NativeMenu>,
+    menu: Option<designcraft_ui_egui::menus::MacMenu>,
     /// The window's start: the adapter and backend chosen for it; see `gpu`.
     startup: std::sync::Arc<gpu::Startup>,
     /// Documents and quit requests from Finder, the Dock and Open With.
@@ -67,17 +66,23 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.startup.enter();
         // Queue/deadline work only. A hidden `run_logic` tick also reports pass index zero, so
-        // startup counters and native-menu polling must not live here.
+        // startup counters and native-menu clicks must not live here. The menu's events are read in
+        // `raw_input_hook`, which a hidden tick also calls: there they are only queued.
         self.app.logic(ctx);
         self.startup.leave();
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.app.raw_input_hook(ctx, raw);
+        // Before the input is taken: the menu's key equivalents join this frame's input.
+        #[cfg(target_os = "macos")]
+        if let Some(m) = &mut self.menu {
+            m.before_input(ctx);
+        }
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.startup.enter();
         // `App::ui` is the only signal that a real layout pass ran. A discarded multipass first
-        // pass reports index 0 once, so these once-per-frame counters/menu polls still run once.
+        // pass reports index 0 once, so these once-per-frame counters and menu clicks still run once.
         if ui.ctx().current_pass_index() == 0 {
             if let Some(note) = self.startup.take_notice() {
                 self.app.status(note);
@@ -99,11 +104,8 @@ impl eframe::App for App {
             }
             #[cfg(target_os = "macos")]
             {
-                if self.menu.is_none() && std::env::var_os("DESIGNCRAFT_NO_NATIVE_MENU").is_none() {
-                    self.menu = Some(native_menu::NativeMenu::install(&mut self.app, ui.ctx()));
-                }
                 if let Some(m) = &mut self.menu {
-                    m.poll(&mut self.app, ui.ctx());
+                    m.run_clicks(&mut self.app, ui.ctx());
                 }
                 // Noted for a start again after a graphics failure, which reopens them (`gpu::restart`).
                 self.startup.opening(apple_events::poll(&self.apple_events, &mut self.app, ui.ctx()));
@@ -112,6 +114,10 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         self.app.set_input_source(selected_input_source());
         self.app.ui(ui);
+        #[cfg(target_os = "macos")]
+        if let Some(m) = &mut self.menu {
+            m.sync(&mut self.app, ui.ctx());
+        }
         self.startup.leave();
         #[cfg(target_os = "macos")]
         if self.app.take_ime_discard() {
@@ -784,12 +790,19 @@ fn main() -> std::process::ExitCode {
                         log::warn!("{f}: {e}");
                     }
                 }
+                // The macOS menu bar replaces winit's default menu, so it is installed here, before the first frame.
+                #[cfg(target_os = "macos")]
+                let menu = if std::env::var_os("DESIGNCRAFT_NO_NATIVE_MENU").is_none() {
+                    designcraft_ui_egui::menus::MacMenu::install(&mut app, &cc.egui_ctx)
+                } else {
+                    None
+                };
                 // The first frame is due from now (`gpu::watch_first_frame`).
                 created.ready();
                 Ok(Box::new(App {
                     app,
                     #[cfg(target_os = "macos")]
-                    menu: None,
+                    menu,
                     startup: created,
                     #[cfg(target_os = "macos")]
                     apple_events: events.connect(&cc.egui_ctx),

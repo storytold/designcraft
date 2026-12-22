@@ -56,9 +56,8 @@ winit = { version = "0.30", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The same winit as eframe: the native termination opt-in, and the monitors in src/window.rs.
 winit = { version = "0.30", default-features = false }
-muda = { version = "0.21", default-features = false }
 # The input context, to drop the IME's marked text when the Type tool ends a composition. The
-# versions muda uses, through safe methods. `NSPasteboard`: the pasteboard's change count, which
+# versions craft-window uses, through safe methods. `NSPasteboard`: the pasteboard's change count, which
 # tells Paste whether anything was copied since an object Copy (src/clipboard_image.rs).
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSResponder", "NSScreen", "NSTextInputContext"] }

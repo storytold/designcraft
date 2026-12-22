@@ -445,8 +445,6 @@ mod tests {
         assert_eq!(shortcut_of(app, "file.print"), None, "the menus no longer show it on Print");
         let bindings: Vec<String> = app.keymap.bindings(&CommandRef::new("app.paragraphStylesPanel")).iter().map(|b| b.trigger.to_string()).collect();
         assert_eq!(bindings, ["Cmd+F11", "Cmd+P"]);
-        // The macOS menu bar holds Paragraph Styles' first shortcut; its new one runs in the app.
-        h.state_mut().native_shortcuts = [("app.paragraphStylesPanel".to_string(), "Cmd+F11".to_string())].into();
         assert!(!crate::panel_docking::showing(h.state(), "paragraphStyles"));
         press(&mut h, Modifiers::COMMAND, Key::P);
         assert!(crate::panel_docking::showing(h.state(), "paragraphStyles"), "Cmd+P opens Paragraph Styles");

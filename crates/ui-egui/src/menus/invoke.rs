@@ -200,30 +200,36 @@ pub(super) fn guide_spread(app: &DesignApp) -> Option<Value> {
     })
 }
 
-/// A native menu bar item was chosen (macOS): like [`activate`], except that the menu bar takes
-/// ⌘A, ⌘C, ⌘X, ⌘V, ⌘Z and ⇧⌘Z before the window sees them, so while a text field has keyboard
-/// focus, Select All, Copy, Cut, Paste, Undo and Redo act on that field, as in any Mac app.
+/// A macOS menu bar item was clicked: it runs as an in-window row does ([`super::run_menu_command`]) when its command can
+/// run now. The Mac menu shows the state of its last opening, so a click can name a command that can't run any more; it
+/// does nothing but say so in the status bar. A key equivalent comes here only while a text field has the keys (craft_menu turns it into a click
+/// then); otherwise the menu hands it back to egui as the key press it was, for the keymap. A click on Undo, Copy, Paste
+/// or another item whose key a text field handles itself also comes back as that key press while a field has the keys.
 pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, params: &Value) {
-    // A text field in a dialog's own window, when that window has the keyboard.
-    let field_window = super::window_fields::field_window(ctx);
-    if params.is_null()
-        && let Some(window) = field_window
-        && forward_to_window(ctx, window, id)
-    {
+    // The menu's gate drops a click while a dialog, About or Quick Apply is open; one queued before it opened goes too.
+    // Quit is the exception: it runs then as the window's close button does: with unsaved documents and a dialog open it
+    // keeps the dialog and does nothing (`mac_bar::modal_rules`).
+    if id != "app.quit" && crate::panel_docking::modal_open(app) {
         return;
     }
-    if params.is_null() && ctx.text_edit_focused() && forward_to_text_edit(app, ctx, id) {
-        return;
-    }
-    // A key equivalent of an item greyed for Presentation, or a pick that raced the greying.
+    // Presentation runs only its viewing commands from the menu bar, as from keys, and says nothing for the others.
     if !super::state::presentation_allows(app, id) {
         return;
     }
-    // The menu bar takes ⇧⌘M before the window: with a field focused (Story Editor, Find/Change,
-    // a field in a dialog's own window), a dialog or Quick Apply open, an input method composing
-    // or a context menu open, the character would land at the canvas caret behind it. The
-    // window's shortcuts stop for the same cases.
-    if params.is_null() && (ctx.text_edit_focused() || field_window.is_some() || super::keys::keys_taken(app, ctx)) && TEXT_INSERTS.contains(&id) {
+    if !super::item_state(app, &crate::keys::command_ref(id, params)).enabled {
+        // The row was enabled when the menu last showed it, or a key equivalent came back as a click: say why nothing
+        // happened.
+        let lang = app.ui.language.clone();
+        let label = crate::i18n::tr(&lang, super::model::menu_label(id).unwrap_or(id)).to_owned();
+        app.ui.status = crate::i18n::tr(&lang, "{command} isn't available right now.").replace("{command}", &label);
+        return;
+    }
+    // A key equivalent while a text field has the keys arrives as a click: with a field focused (Story Editor,
+    // Find/Change, a field in a dialog's own window), a dialog or Quick Apply open, an input method composing or a
+    // context menu open, ⇧⌘M's character would land at the canvas caret behind it. The window's shortcuts stop for the
+    // same cases.
+    let typing = ctx.text_edit_focused() || craft_ui::runtime::windows::WindowHost::of(ctx).typing();
+    if params.is_null() && (typing || super::keys::keys_taken(app, ctx)) && TEXT_INSERTS.contains(&id) {
         return;
     }
     // The canvas text editor is not an egui TextEdit, so its clipboard events must pass through
@@ -231,15 +237,7 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
     if params.is_null() && app.session.wants_text() && matches!(id, "edit.copy" | "edit.cut" | "edit.paste") && forward_to_text_edit(app, ctx, id) {
         return;
     }
-    // Zoom In/Out by key equivalent: the pointer is still in the window. A click in the menu bar
-    // takes it out, so that zooms around the centre.
-    if params.is_null()
-        && let Some(p) = pointer_zoom_params(ctx, id)
-    {
-        activate(app, id, &p);
-        return;
-    }
-    activate(app, id, params);
+    super::run_menu_command(app, id, params, false);
 }
 
 /// Menu items that type a character at the canvas insertion point.
@@ -252,54 +250,15 @@ pub(super) fn pointer_zoom_params(ctx: &egui::Context, id: &str) -> Option<Value
     matches!(id, "view.zoomIn" | "view.zoomOut").then(|| json!({"at": [at.x, at.y]}))
 }
 
-/// The editing commands a focused text field takes from the native menu bar.
-pub(super) const TEXT_FIELD_COMMANDS: [&str; 6] = ["edit.selectAll", "edit.copy", "edit.cut", "edit.paste", "edit.undo", "edit.redo"];
-
-/// The input a standard editing command stands for in a text field.
-enum FieldEdit {
-    Events(Vec<egui::Event>),
-    /// Only the integration reads the system clipboard: it answers a paste request with an `Event::Paste`.
-    Paste,
-}
-
-fn field_edit(id: &str) -> Option<FieldEdit> {
-    let key = |key: egui::Key, modifiers: egui::Modifiers| {
-        FieldEdit::Events([true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).into())
-    };
-    Some(match id {
-        "edit.selectAll" => key(egui::Key::A, egui::Modifiers::COMMAND),
-        "edit.undo" => key(egui::Key::Z, egui::Modifiers::COMMAND),
-        "edit.redo" => key(egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
-        "edit.copy" => FieldEdit::Events(vec![egui::Event::Copy]),
-        "edit.cut" => FieldEdit::Events(vec![egui::Event::Cut]),
-        "edit.paste" => FieldEdit::Paste,
-        _ => return None,
-    })
-}
-
-/// Hand a standard editing command to the focused text field as next frame's input; false when
-/// `id` isn't one of them.
+/// Hand Copy, Cut or Paste to the canvas text editor as next frame's input; false for any other command.
 fn forward_to_text_edit(app: &mut DesignApp, ctx: &egui::Context, id: &str) -> bool {
-    match field_edit(id) {
-        Some(FieldEdit::Events(events)) => app.synthetic.extend(events),
-        Some(FieldEdit::Paste) => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
-        None => return false,
+    match id {
+        "edit.copy" => app.synthetic.push(egui::Event::Copy),
+        "edit.cut" => app.synthetic.push(egui::Event::Cut),
+        // Only the integration reads the system clipboard: it answers a paste request with an `Event::Paste`.
+        "edit.paste" => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+        _ => return false,
     }
     ctx.request_repaint();
-    true
-}
-
-/// [`forward_to_text_edit`] for the focused text field of `window`, a dialog's own window: its next pass gets the
-/// input. The main window runs that pass, as it runs the dialog.
-fn forward_to_window(ctx: &egui::Context, window: egui::ViewportId, id: &str) -> bool {
-    match field_edit(id) {
-        Some(FieldEdit::Events(events)) => super::window_fields::send(ctx, window, events),
-        Some(FieldEdit::Paste) => {
-            super::window_fields::paste_to(ctx, window);
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
-        }
-        None => return false,
-    }
-    ctx.request_repaint_of(egui::ViewportId::ROOT);
     true
 }

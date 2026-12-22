@@ -1,7 +1,4 @@
-use super::bar::{Pick, row_label};
-use super::state::{checked, menu_item_enabled, shortcut_label};
 use super::tables::{MENUS, WORKSPACES};
-use super::ui_commands::shown;
 use super::{DesignApp, Item, Value, cmd_item, json};
 
 pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
@@ -38,7 +35,7 @@ pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
                 .collect();
             out.push(Item::Sub("Panels".into(), items));
         } else if e == "ui:window.workspace" {
-            // Shown as InDesign's "[Essentials]"; Reset names the current workspace (see `menu_items`).
+            // Shown as InDesign's "[Essentials]"; Reset names the current workspace (see `model::command_item`).
             let mut items: Vec<Item> = WORKSPACES
                 .iter()
                 .map(|w| Item::Cmd { label: w.to_string(), id: "window.workspace".into(), params: json!({"name": w}), shortcut: None })
@@ -75,7 +72,7 @@ pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
     out
 }
 
-/// The Appearance submenu's title: in Window on Windows and Linux, in the app menu on macOS.
+/// The Appearance submenu's title: in Window on Windows and Linux; the macOS layout moves it to the app menu.
 pub const APPEARANCE: &str = "Appearance";
 
 /// The Appearance submenu's rows, the suite's shared ones (`craft_menu::ThemeMenu`): the mode radios (Sync with
@@ -128,9 +125,9 @@ pub fn menu_tree() -> Vec<(&'static str, Vec<Item>)> {
     shared_menu_tree().to_vec()
 }
 
-/// [`menu_tree`], parsed once for the whole run, for the menus drawn every frame. The tree comes only
+/// [`menu_tree`], parsed once for the whole run, for the menu model and the context menus. The tree comes only
 /// from static tables: labels are translated, enabled and checked states read and the rows that
-/// change (Open Recent, the current workspace) added where the rows are shown (`menu_items`), so it
+/// change (Open Recent, the current workspace) added where the menu model is built (`super::model`), so it
 /// holds for every language, document and preference.
 pub(crate) fn shared_menu_tree() -> &'static [(&'static str, Vec<Item>)] {
     static TREE: std::sync::LazyLock<Vec<(&'static str, Vec<Item>)>> =
@@ -138,173 +135,9 @@ pub(crate) fn shared_menu_tree() -> &'static [(&'static str, Vec<Item>)] {
     &TREE
 }
 
-/// A row of the macOS application menu (the menu named after the app).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppMenuItem {
-    /// Runs `command` (no parameters); `id` is the native menu item id, `label` goes through `i18n::tr`.
-    Cmd {
-        id: &'static str,
-        label: &'static str,
-        command: &'static str,
-    },
-    Sep,
-    /// Interface language: a submenu with each UI language in its own name, the current one
-    /// checked (`app.language {lang}`).
-    Language,
-    /// The Appearance submenu (`appearance_items`), which `native_menu_tree` leaves out of Window.
-    Appearance,
-    Services,
-    Hide,
-    HideOthers,
-    ShowAll,
-}
-
-/// The macOS application menu. Settings… is `app.preferences`, which `native_menu_tree` leaves out of Edit.
-pub const MAC_APP_MENU: &[AppMenuItem] = &[
-    AppMenuItem::Cmd { id: "dc-about", label: "About DesignCraft", command: "help.about" },
-    AppMenuItem::Cmd { id: "dc-updates", label: "Check for Updates…", command: "help.checkForUpdates" },
-    AppMenuItem::Cmd { id: "dc-discord", label: "Join the ArtCraft Discord…", command: "help.discord" },
-    AppMenuItem::Sep,
-    AppMenuItem::Cmd { id: "dc-settings", label: "Settings…", command: "app.preferences" },
-    AppMenuItem::Language,
-    AppMenuItem::Appearance,
-    AppMenuItem::Sep,
-    AppMenuItem::Services,
-    AppMenuItem::Sep,
-    AppMenuItem::Hide,
-    AppMenuItem::HideOthers,
-    AppMenuItem::ShowAll,
-    AppMenuItem::Sep,
-    // Not the predefined Quit: it terminates the app at once, past the unsaved-changes prompt.
-    AppMenuItem::Cmd { id: "dc-quit", label: "Quit DesignCraft", command: "app.quit" },
-];
-
-/// A label as the macOS menu bar library takes it: it reads "&" as a mnemonic marker and drops
-/// it, and shows "&&" as one "&".
-pub fn native_label(label: &str) -> String {
-    label.replace('&', "&&")
-}
-
-/// The menu tree for the macOS menu bar: `menu_tree` without the commands and the Appearance submenu `MAC_APP_MENU`
-/// holds, so each command (and its shortcut) appears once, and with the standard Window › Minimize (⌘M) at the top of
-/// the Window menu.
-pub fn native_menu_tree() -> Vec<(&'static str, Vec<Item>)> {
-    let in_app_menu = |id: &str| MAC_APP_MENU.iter().any(|m| matches!(m, AppMenuItem::Cmd { command, .. } if *command == id));
-    let mut tree = menu_tree();
-    for (title, entries) in &mut tree {
-        without_commands(entries, &in_app_menu);
-        if *title == "Window" {
-            entries.retain(|e| !matches!(e, Item::Sub(name, _) if name == APPEARANCE));
-            tidy_separators(entries);
-            let minimize = Item::Cmd { label: "Minimize".into(), id: "window.minimize".into(), params: Value::Null, shortcut: Some("Cmd+M") };
-            entries.splice(0..0, [minimize, Item::Sep]);
-        }
-    }
-    tree
-}
-
-/// Drops the parameterless commands `drop` matches from `entries` (recursively), then any separator
-/// the removal left at an end or next to another.
-fn without_commands(entries: &mut Vec<Item>, drop: &dyn Fn(&str) -> bool) {
-    let before = entries.len();
-    entries.retain(|e| !matches!(e, Item::Cmd { id, params, .. } if params.is_null() && drop(id)));
-    for e in entries.iter_mut() {
-        if let Item::Sub(_, children) = e {
-            without_commands(children, drop);
-        }
-    }
-    if entries.len() != before {
-        tidy_separators(entries);
-    }
-}
-
-/// Drops the separators at an end of `entries` or next to another.
-fn tidy_separators(entries: &mut Vec<Item>) {
-    let mut tidy: Vec<Item> = Vec::with_capacity(entries.len());
-    for e in entries.drain(..) {
-        if matches!(e, Item::Sep) && tidy.last().is_none_or(|l| matches!(l, Item::Sep)) {
-            continue;
-        }
-        tidy.push(e);
-    }
-    if matches!(tidy.last(), Some(Item::Sep)) {
-        tidy.pop();
-    }
-    *entries = tidy;
-}
-
 /// The key a menu item is hidden by (Edit › Menus).
 pub fn menu_key(menu: &str, label: &str) -> String {
     format!("{menu}/{label}")
-}
-
-/// Whether any shown item is in `rest`, the entries after a separator: the separator is drawn only then, so hidden
-/// CJK commands leave no separator at the end of a menu (in the window and in the native macOS menu bar).
-pub fn has_shown_item(app: &DesignApp, rest: &[Item]) -> bool {
-    rest.iter().any(|e| match e {
-        Item::Cmd { id, .. } => shown(app, id),
-        Item::Sep => false,
-        Item::Sub(..) => true,
-    })
-}
-
-/// Shows a menu's items as framework rows: commands as `MenuItem`s with their shortcut text, check mark and enabled
-/// state, submenus as submenu rows, separators as dividers. The row that ran goes in `pick`; returns how many items
-/// Edit › Menus hid.
-pub(super) fn menu_items(app: &DesignApp, ui: &mut egui::Ui, items: &[Item], path: &str, pick: &mut Option<Pick>) -> usize {
-    use craft_ui::contract::Show as _;
-    use craft_ui::display::Divider;
-    use craft_ui::menu::Menu;
-    let mut hidden = 0;
-    for (i, it) in items.iter().enumerate() {
-        match it {
-            Item::Sep => {
-                if has_shown_item(app, &items[i + 1..]) {
-                    Divider::horizontal().show(ui);
-                }
-            }
-            Item::Sub(name, children) => {
-                let sub = format!("{path}/{name}");
-                let label = row_label(crate::i18n::tr(&app.ui.language, name));
-                let _ = Menu::submenu_row_enabled(ui, label, true, |ui, _| {
-                    if sub == OPEN_RECENT {
-                        recent_menu_items(app, ui, pick);
-                    }
-                    hidden += menu_items(app, ui, children, &sub, pick);
-                });
-            }
-            Item::Cmd { id, .. } if !shown(app, id) => {}
-            Item::Cmd { label, .. } if !app.ui.show_full_menus && app.ui.hidden_menu_items.contains(&menu_key(path, label)) => hidden += 1,
-            Item::Cmd { label, id, params, shortcut: _ } => {
-                if command_row(app, ui, label, id, params) {
-                    *pick = Some(Pick::Run(id.clone(), params.clone()));
-                }
-            }
-        }
-    }
-    hidden
-}
-
-/// A command's row: its label in the interface language, its shortcut in effect, its check mark, greyed when it can't
-/// run. Whether it ran this pass.
-fn command_row(app: &DesignApp, ui: &mut egui::Ui, label: &str, id: &str, params: &Value) -> bool {
-    use craft_ui::contract::{Props as _, Show as _};
-    use craft_ui::menu::MenuItem;
-    let lang = &app.ui.language;
-    let label = match id {
-        "window.workspace" => format!("[{}]", crate::i18n::workspace_name(lang, label)),
-        "window.resetWorkspace" => format!("{} {}", crate::i18n::tr(lang, "Reset"), crate::i18n::workspace_name(lang, &app.ui.workspace)),
-        _ => crate::i18n::tr(lang, label).to_owned(),
-    };
-    let mut row = MenuItem::new(row_label(&label)).enabled(menu_item_enabled(app, id, params));
-    if let Some(on) = checked(app, id, params) {
-        // The Appearance rows are one choice, shown as radio rows as in the suite's other apps.
-        row = if matches!(id, "window.theme" | "window.appearanceMode") { row.radio_mark(on) } else { row.check(on) };
-    }
-    if let Some(sc) = shortcut_label(app, id, params) {
-        row = row.shortcut(sc);
-    }
-    row.show(ui).ran
 }
 
 /// The File › Open Recent submenu, whose files come before its fixed items.
@@ -331,33 +164,6 @@ pub fn recent_items(app: &DesignApp) -> Vec<Item> {
     out
 }
 
-/// The recent files at the top of File › Open Recent: file names (not translated), the full path as tooltip. A file that
-/// is gone says so in a muted line under its name (a framework row has no dimmed label of its own), and choosing it
-/// says so too.
-fn recent_menu_items(app: &DesignApp, ui: &mut egui::Ui, pick: &mut Option<Pick>) {
-    use craft_ui::contract::{Props as _, Show as _};
-    use craft_ui::display::Divider;
-    use craft_ui::menu::MenuItem;
-    for it in recent_items(app) {
-        match it {
-            Item::Cmd { label, id, params, .. } => {
-                let path = params["index"].as_u64().and_then(|i| app.session.prefs.recent_files.get(i as usize)).cloned().unwrap_or_default();
-                let mut row = MenuItem::new(row_label(&label));
-                if !crate::chrome::recent_file_stat(ui.ctx(), &path).exists {
-                    row = row.detail(crate::i18n::tr(&app.ui.language, "Missing").to_owned());
-                }
-                if row.tooltip(path).show(ui).ran {
-                    *pick = Some(Pick::Run(id, params));
-                }
-            }
-            Item::Sep => {
-                Divider::horizontal().show(ui);
-            }
-            Item::Sub(..) => {}
-        }
-    }
-}
-
 /// Every menu item as (menu path, label), for Edit › Menus. Rows with the same path and label (a theme in Appearance's
 /// light and dark groups) are one item: a hidden item is keyed by both, so it hides them together.
 pub fn all_menu_items() -> Vec<(String, String)> {
@@ -365,6 +171,8 @@ pub fn all_menu_items() -> Vec<(String, String)> {
         for it in items {
             match it {
                 Item::Sub(name, children) => walk(children, &format!("{path}/{name}"), out),
+                // Quit always shows (`model::nodes`).
+                Item::Cmd { id, .. } if id == super::model::QUIT => {}
                 Item::Cmd { label, .. } if out.iter().any(|(p, l)| p == path && l == label) => {}
                 Item::Cmd { label, .. } => out.push((path.to_string(), label.clone())),
                 Item::Sep => {}

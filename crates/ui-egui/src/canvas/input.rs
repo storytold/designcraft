@@ -599,7 +599,17 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     let field_id = field_focused_id(ui.ctx());
     let field = ui.ctx().text_edit_focused() || ui.data(|d| d.get_temp::<bool>(field_id)).unwrap_or(false);
     let panel_cell = crate::panels::special_characters::cell_has_focus(ui.ctx());
-    if menu_open || modal_open(app) || (field && !resp.has_focus()) || panel_cell || !keyboard_pane(app) {
+    if menu_open || modal_open(app) || (field && !resp.has_focus()) || panel_cell {
+        return;
+    }
+    if !keyboard_pane(app) {
+        // The macOS menu bar hands ⌘C, ⌘X and ⌘V to the window that has the keys. After New Window that can be this one
+        // while the other window's pane is current (a panel here was clicked): they act there, as the menu's rows do.
+        // Split panes, and a second window drawn inside this one, see the same events themselves.
+        if app.native_menu && app.second_window && !ui.ctx().embed_viewports() {
+            let (events, modifiers) = ui.input(|i| (i.events.clone(), i.modifiers));
+            forwarded_keys(app, events, modifiers);
+        }
         return;
     }
     canvas_events(app, ui, wants_text, vi);
@@ -641,35 +651,19 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
                 if composing => {}
             #[cfg(not(target_arch = "wasm32"))]
             egui::Event::Paste(t) if chord.is_some() => {
-                if let Some(id) = chord
-                    && crate::menus::enabled(app, id)
-                {
-                    if id == "edit.pasteInPlace" && wants_text && !t.is_empty() {
-                        let _ = app.run_clipboard_paste_event(id, json!({"text": t}));
-                    } else {
-                        let params = if wants_text && !t.is_empty() { json!({"text": t}) } else { serde_json::Value::Null };
-                        crate::menus::activate(app, id, &params);
-                    }
+                if let Some(id) = chord {
+                    paste_chord(app, id, t, wants_text);
                 }
             }
-            egui::Event::Paste(t) if wants_text => {
-                // Formatted when the system clipboard still holds what was copied here;
-                // Shift (⇧⌘V) pastes without formatting.
-                let plain = ui.input(|i| i.modifiers.shift);
-                let id = if plain { "edit.pasteWithoutFormatting" } else { "edit.paste" };
-                let _ = app.run(id, json!({"text": t}));
+            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) if wants_text => {
+                caret_clipboard(app, &e, ui.input(|i| i.modifiers.shift));
             }
             // A clipboard image with no text (a screenshot, an image copied in a browser).
             egui::Event::PasteImage(image) => {
                 let _ = app.paste_clipboard_image(crate::ClipboardImage::from_color_image(&image));
             }
-            egui::Event::Copy | egui::Event::Cut if wants_text => {
-                // `run` puts the copied text on the system clipboard.
-                let id = if matches!(e, egui::Event::Cut) { "edit.cut" } else { "edit.copy" };
-                let _ = app.run(id, json!({}));
-            }
-            // Without a native menu bar the copy and paste keys arrive only as these events.
-            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) if !app.native_menu => {
+            // The copy and paste keys arrive only as these events, also from the macOS menu bar.
+            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => {
                 let (id, params) = match e {
                     egui::Event::Copy => ("edit.copy", serde_json::Value::Null),
                     egui::Event::Cut => ("edit.cut", serde_json::Value::Null),
@@ -688,6 +682,33 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
             _ => {}
         }
     }
+}
+
+/// A paste of `text` by the chord of the paste command `id`, with the canvas text caret or not (`wants_text`).
+#[cfg(not(target_arch = "wasm32"))]
+fn paste_chord(app: &mut DesignApp, id: &str, text: String, wants_text: bool) {
+    if !crate::menus::enabled(app, id) {
+        return;
+    }
+    if id == "edit.pasteInPlace" && wants_text && !text.is_empty() {
+        let _ = app.run_clipboard_paste_event(id, json!({"text": text}));
+    } else {
+        let params = if wants_text && !text.is_empty() { json!({"text": text}) } else { serde_json::Value::Null };
+        crate::menus::activate(app, id, &params);
+    }
+}
+
+/// Copy, Cut or Paste at the canvas text caret, with Shift held or not; other events do nothing.
+fn caret_clipboard(app: &mut DesignApp, event: &egui::Event, shift: bool) {
+    let (id, params) = match event {
+        // `run` puts the copied text on the system clipboard.
+        egui::Event::Copy => ("edit.copy", json!({})),
+        egui::Event::Cut => ("edit.cut", json!({})),
+        // Formatted when the system clipboard still holds what was copied here; Shift (⇧⌘V) pastes without formatting.
+        egui::Event::Paste(t) => (if shift { "edit.pasteWithoutFormatting" } else { "edit.paste" }, json!({"text": t})),
+        _ => return,
+    };
+    let _ = app.run(id, params);
 }
 
 /// The text and cell selection, for comparing before and after a key or a command, with the
@@ -789,36 +810,49 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
 /// clipboard and the active tool's keys, as the canvas handles them while no text is edited.
 /// `modifiers` are those held in that window; egui-winit sends ⌘C, ⌘X and ⌘V as `Copy`, `Cut`
 /// and `Paste` without their key press.
-pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
+///
+/// A window's canvas also hands its events here while the current pane is the other window's. Then, and at a canvas text
+/// caret, only the clipboard acts, and only with the macOS menu bar: the bar takes ⌘C, ⌘X and ⌘V from every window and
+/// hands them to the one that has the keys, though they are for the caret or the selection.
+pub(crate) fn forwarded_keys(app: &mut DesignApp, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) {
+    if !keyboard_pane(app) {
+        events.retain(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_)));
+        if app.native_menu && !events.is_empty() {
+            let pane = app.pane;
+            app.switch_pane(app.focus_pane);
+            forwarded_keys(app, events, modifiers);
+            app.switch_pane(pane);
+        }
+        return;
+    }
+    let typing = app.session.wants_text();
     // Presentation is for viewing: the canvas takes no keys there.
-    if !keyboard_pane(app)
-        || modal_open(app)
-        || app.session.wants_text()
-        || app.session.tool_composing()
-        || app.ui.screen_mode == ScreenMode::Presentation
-    {
+    if modal_open(app) || (typing && !app.native_menu) || app.session.tool_composing() || app.ui.screen_mode == ScreenMode::Presentation {
         return;
     }
     let vi = app.view_info();
     for e in events {
-        #[cfg(not(target_arch = "wasm32"))]
-        let chord = if matches!(e, egui::Event::Paste(_)) { crate::menus::paste_chord_command(app, modifiers) } else { None };
         // The web keeps floating panels in the page, so nothing is forwarded there.
-        #[cfg(target_arch = "wasm32")]
-        let chord: Option<&str> = {
-            let _ = modifiers;
-            None
-        };
-        let (id, params) = match (e, chord) {
-            (egui::Event::Paste(_), Some(id)) => (id, serde_json::Value::Null),
-            (egui::Event::Copy, _) if !app.native_menu => ("edit.copy", serde_json::Value::Null),
-            (egui::Event::Cut, _) if !app.native_menu => ("edit.cut", serde_json::Value::Null),
-            (egui::Event::Paste(t), _) if !app.native_menu => ("edit.paste", json!({"text": t})),
-            (egui::Event::PasteImage(image), _) => {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let egui::Event::Paste(text) = &e
+            && let Some(id) = crate::menus::paste_chord_command(app, modifiers)
+        {
+            paste_chord(app, id, text.clone(), typing);
+            continue;
+        }
+        if typing && !matches!(e, egui::Event::PasteImage(_)) {
+            caret_clipboard(app, &e, modifiers.shift);
+            continue;
+        }
+        let (id, params) = match e {
+            egui::Event::Copy => ("edit.copy", serde_json::Value::Null),
+            egui::Event::Cut => ("edit.cut", serde_json::Value::Null),
+            egui::Event::Paste(t) => ("edit.paste", json!({"text": t})),
+            egui::Event::PasteImage(image) => {
                 let _ = app.paste_clipboard_image(crate::ClipboardImage::from_color_image(&image));
                 continue;
             }
-            (egui::Event::Key { key, pressed: true, modifiers, .. }, _) => {
+            egui::Event::Key { key, pressed: true, modifiers, .. } => {
                 let before = table_selection(app);
                 tool_key(app, key, modifiers, vi);
                 announce_table_change_later(app, before);
