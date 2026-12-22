@@ -59,19 +59,39 @@ pub(super) fn flatten(
         let plan = crate::flattener::plan_spread(d, si, ppi);
         if plan.whole {
             // Parent items involve transparency: every page of the spread as one image.
-            let first = d.first_page_of_spread(si);
             // The page image must survive the PDF layer filter. Layers are listed top first, so
             // this is the default (top) layer when it prints, else the top-most printing one.
             // The spread's own items and parent items are all removed below, so the layer's
             // stacking order can't change what composites. If nothing can print, leave the
             // spread alone: the normal export pipeline already emits an empty page.
             let Some(lid) = out.layers.iter().find(|layer| designcraft_pdf::layer_exported(layer)).map(|layer| layer.id) else { continue };
-            let opts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
+            let opts = designcraft_render::RenderOptions { printing_only: true, background: Some([255, 255, 255, 255]), ..Default::default() };
+            // Each image takes in the document bleed, so what shows there survives; not across
+            // the spine, where the neighbouring page's image is.
+            let outer = sp.outer_page_indices();
+            let bleed = sp.bleed_rect(d.settings.bleed.map(|v| v.max(0.0)));
             let mut images = Vec::new();
             for (pi, pg) in sp.pages.iter().enumerate() {
-                if let Some(img) = rr.render_page(d, cache, first + pi, k, false, &opts) {
-                    images.push((pg.bounds(), img));
+                let page = pg.bounds();
+                let mut r = page;
+                if let (Some(b), Some((left, right))) = (bleed, outer) {
+                    let top = d.settings.bleed[0].max(0.0);
+                    let bottom = d.settings.bleed[1].max(0.0);
+                    r.y0 -= top;
+                    r.y1 += bottom;
+                    if pi == left {
+                        r.x0 = b.x0;
+                    }
+                    if pi == right {
+                        r.x1 = b.x1;
+                    }
                 }
+                // A page too large to render with its bleed still gets its trim area.
+                let img = rr
+                    .render_area(d, cache, si, r, k, &opts)
+                    .map(|img| (r, img))
+                    .or_else(|| rr.render_area(d, cache, si, page, k, &opts).map(|img| (page, img)));
+                images.extend(img);
             }
             let osp = std::sync::Arc::make_mut(&mut out.spreads[si]);
             osp.items.clear();

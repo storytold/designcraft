@@ -244,7 +244,7 @@ impl Renderer {
     }
 
     /// Spread `si` as seen through `r` (document points), at `scale` px/pt rounded to whole pixels.
-    fn render_area(&mut self, doc: &Document, cache: &Cache, si: usize, r: Rect, scale: f64, opts: &RenderOptions) -> Option<Rendered> {
+    pub fn render_area(&mut self, doc: &Document, cache: &Cache, si: usize, r: Rect, scale: f64, opts: &RenderOptions) -> Option<Rendered> {
         let w = (r.width() * scale).round().max(1.0) as u32;
         let h = (r.height() * scale).round().max(1.0) as u32;
         if w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PAGE_PIXELS {

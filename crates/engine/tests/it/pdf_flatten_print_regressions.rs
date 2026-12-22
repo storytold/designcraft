@@ -120,6 +120,20 @@ fn a_document_without_an_exportable_layer_stays_blank_with_or_without_flattening
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn whole_page_flattening_keeps_artwork_in_the_bleed() {
+    let mut s = artwork(true);
+    s.execute("layout.documentSetup", &json!({"bleed": 12})).unwrap();
+    rectangle(&mut s, false, [200, 100, 252, 140]);
+    let out = s.execute("file.exportPdf", &json!({"flatten": "low", "bleed": true})).unwrap();
+    let bytes = base64_decode(out["base64"].as_str().unwrap());
+    let image = designcraft_render::render_pdf_page(&bytes, 0, 264).expect("read back the actual exported PDF");
+    // The sheet is the page plus 12 pt of bleed; this point is in the right bleed, inside the frame.
+    let p = image.data()[132 * 264 + 258];
+    assert!(p.a > 200 && p.r < 100 && p.g < 100 && p.b < 100, "the frame must fill the bleed: {} {} {} {}", p.r, p.g, p.b, p.a);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn ordinary_printable_artwork_keeps_its_pdf_appearance_when_flattening_is_requested() {
     let mut s = artwork(false);
     let ordinary = exported(&mut s, false);
