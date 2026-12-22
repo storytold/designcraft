@@ -818,7 +818,7 @@ fn rewrite(d: &Document, from: Option<&Path>, destination: &Path, recovery: bool
             .into_iter()
             .flatten()
             .filter_map(|p| crate::io::document_path(p, from).ok())
-            .find(|p| p.is_file());
+            .find(|p| crate::io::is_file(p));
         let absolute = match found {
             Some(p) => Some(p),
             None if a.link_relative.is_some() => None,

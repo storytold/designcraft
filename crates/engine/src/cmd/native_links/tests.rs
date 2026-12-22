@@ -156,6 +156,20 @@ fn saving_before_the_checks_of_a_moved_folder_keeps_its_links() {
 }
 
 #[test]
+fn saving_under_[SEKRET-e49940a4]() {
+    let dir = Dir::new("save-confined");
+    let (doc, id) = saved_linked(&dir);
+    let elsewhere = Dir::new("save-confined-root");
+    let roots = crate::file_access::AutomationRoots::new(&[elsewhere.0.as_path()], &[]).unwrap().unwrap();
+    let mut d = (*open(&doc).doc().unwrap().doc).clone();
+    Arc::make_mut(d.assets.get_mut(&id).unwrap()).link_relative = Some("old/art.png".into());
+    let save = || super::for_destination(&d, Some(&doc), &doc);
+    // The file at the absolute path corrects the relative one, unless automation may not look at it.
+    assert!(save().is_some());
+    assert!(crate::file_access::confine(Some(&roots), save).is_none());
+}
+
+#[test]
 fn the_absolute_file_wins_and_otherwise_the_one_with_the_bytes() {
     let dir = Dir::new("both");
     let (_, id) = saved_linked(&dir);
