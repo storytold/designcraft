@@ -12,6 +12,8 @@ use crate::app::file_dialogs::{Bound, with_path};
 mod cell_options_form;
 pub(crate) mod char_sections;
 mod color_forms;
+#[cfg(test)]
+pub(crate) use color_forms::COLOR_SETTINGS_LOCK;
 mod command_form;
 pub(crate) mod document_forms;
 pub(crate) mod export_forms;
