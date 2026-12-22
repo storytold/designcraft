@@ -172,8 +172,8 @@ fn form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         });
         GroupBox::new(tr("Include"), None).id_salt("preflight_book_include").show(ui, |ui, _| {
             select(ui, d, LAYERS, tr("Layers:"), &layers);
-            flag(ui, d, PASTEBOARD, &tr("Objects On Pasteboard"));
             flag(ui, d, NON_PRINTING, &tr("Non-Printing Objects"));
+            flag(ui, d, PASTEBOARD, &tr("Objects On Pasteboard"));
         });
         flag(ui, d, REPORT, &tr("Generate Report"));
         let label = tr("Report Format:");
