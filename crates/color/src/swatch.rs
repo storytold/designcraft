@@ -106,23 +106,53 @@ pub fn value_name(c: Color) -> String {
 /// Resolve a swatch name + tint into a display colour. `None` for `[None]` or unknown names.
 /// Gradients resolve to their first stop (callers that render gradients use [`resolve_gradient`]).
 pub fn resolve(swatches: &[Swatch], name: &str, tint: f32) -> Option<Color> {
-    resolve_depth(swatches, name, tint, 0)
+    resolve_depth(&|n| swatches.iter().find(|s| s.name == n), name, tint, 0)
 }
 
-fn resolve_depth(swatches: &[Swatch], name: &str, tint: f32, depth: u8) -> Option<Color> {
+fn resolve_depth<'a>(find: &dyn Fn(&str) -> Option<&'a Swatch>, name: &str, tint: f32, depth: u8) -> Option<Color> {
     if depth > 8 {
         return None;
     }
-    let s = swatches.iter().find(|s| s.name == name)?;
+    let s = find(name)?;
     let base = match &s.value {
         SwatchValue::None => return None,
         SwatchValue::Paper { color } => return Some(*color),
         SwatchValue::Registration => Color::cmyk(1.0, 1.0, 1.0, 1.0),
         SwatchValue::Color { color, .. } => *color,
-        SwatchValue::Tint { base, tint: t } => return resolve_depth(swatches, base, t * tint, depth + 1),
+        SwatchValue::Tint { base, tint: t } => return resolve_depth(find, base, t * tint, depth + 1),
         SwatchValue::Gradient { gradient } => gradient.stops.first().map(|s| s.color)?,
     };
     Some(apply_tint(base, tint))
+}
+
+/// Swatches by name, built once, for a caller that resolves many names against one list (a panel
+/// listing every swatch): each lookup is a hash probe instead of a search of the whole list. The
+/// first swatch of a name wins, as in [`resolve`].
+pub struct SwatchIndex<'a> {
+    by_name: std::collections::HashMap<&'a str, &'a Swatch>,
+}
+
+impl<'a> SwatchIndex<'a> {
+    pub fn new(swatches: &'a [Swatch]) -> Self {
+        let mut by_name = std::collections::HashMap::with_capacity(swatches.len());
+        for s in swatches {
+            by_name.entry(s.name.as_str()).or_insert(s);
+        }
+        SwatchIndex { by_name }
+    }
+
+    /// [`resolve`] through the index.
+    pub fn resolve(&self, name: &str, tint: f32) -> Option<Color> {
+        resolve_depth(&|n| self.by_name.get(n).copied(), name, tint, 0)
+    }
+
+    /// [`resolve_gradient`] through the index.
+    pub fn gradient(&self, name: &str) -> Option<&'a Gradient> {
+        match &self.by_name.get(name)?.value {
+            SwatchValue::Gradient { gradient } => Some(gradient),
+            _ => None,
+        }
+    }
 }
 
 pub fn resolve_gradient<'a>(swatches: &'a [Swatch], name: &str) -> Option<&'a Gradient> {
@@ -167,6 +197,26 @@ pub fn default_swatches() -> Vec<Swatch> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_index_resolves_as_the_list_does_first_swatch_of_a_name_winning() {
+        let mut list = default_swatches();
+        list.push(Swatch::color("Brand", Color::rgb(1.0, 0.0, 0.0)));
+        list.push(Swatch::color("Brand", Color::rgb(0.0, 1.0, 0.0)));
+        list.push(Swatch {
+            name: "Brand 50".into(),
+            value: SwatchValue::Tint { base: "Brand".into(), tint: 0.5 },
+            locked: false,
+            named: true,
+            hidden: false,
+        });
+        let index = SwatchIndex::new(&list);
+        for s in &list {
+            assert_eq!(index.resolve(&s.name, 0.8), resolve(&list, &s.name, 0.8), "{}", s.name);
+            assert_eq!(index.gradient(&s.name).is_some(), resolve_gradient(&list, &s.name).is_some());
+        }
+        assert_eq!(index.resolve("Missing", 1.0), None);
+    }
 
     #[test]
     fn value_name_has_no_negative_zero() {
