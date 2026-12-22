@@ -733,6 +733,49 @@ mod ui_preflight_navigation_tests {
         one_row(&h, &row);
     }
 
+    /// The line under a cut kind can't be the current row, so the key that reaches the issue above it brings it into view.
+    /// The kind's own row describes itself with the same words.
+    #[test]
+    fn ui_preflight_keys_bring_the_more_not_shown_line_into_view() {
+        const LIMIT: u32 = 20;
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 1})).unwrap();
+        for n in 0..LIMIT + 3 {
+            let (x, y) = (40 + n % 5 * 100, 40 + n / 5 * 100);
+            app.run("frame.create", json!({"rect": [x, y, x + 60, y + 60], "content": "text", "text": ""})).unwrap();
+        }
+        app.session.prefs.preflight.row_limit = Some(LIMIT);
+        let mut h = harness(app);
+        let words = "3 more not shown. Raise the limit or filter pages to see them.";
+        let in_view = |h: &Harness<'_, DesignApp>| {
+            let list = h.get_by_role_and_label(Role::List, "Preflight issues").rect().expand(0.5);
+            h.query_by_role_and_label(Role::TreeItem, words).is_some_and(|line| list.contains_rect(line.rect()))
+        };
+        let current = |h: &Harness<'_, DesignApp>| {
+            let row = h.query_all_by_role(Role::TreeItem).find(|n| n.is_focused()).expect("a current row");
+            row.accesskit_node().label().unwrap_or_default()
+        };
+        keys_to(&mut h, "Text (20+)");
+        assert!(!in_view(&h));
+        assert!(h.query_all_by_role(Role::TreeItem).any(|n| n.accesskit_node().description().as_deref() == Some(words)));
+
+        key(&mut h, Key::End);
+        assert!(in_view(&h), "End");
+        let last = current(&h);
+        assert_ne!(last, words);
+        key(&mut h, Key::ArrowUp);
+        assert!(![last.as_str(), words].contains(&current(&h).as_str()), "Up goes on from the last issue");
+
+        key(&mut h, Key::Home);
+        assert!(!in_view(&h));
+        // Past the category's and the kind's rows.
+        for _ in 0..LIMIT + 1 {
+            key(&mut h, Key::ArrowDown);
+        }
+        assert_eq!(current(&h), last);
+        assert!(in_view(&h), "Down");
+    }
+
     /// The Pages field limits the rows; text that names no page keeps the last range and says so.
     #[test]
     fn ui_preflight_page_range_limits_the_rows_and_survives_a_bad_one() {

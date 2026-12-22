@@ -7,7 +7,10 @@ use std::sync::Arc;
 
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Selection, SelectionChange};
 use craft_theme::variant::Tone;
-use craft_ui_widgets::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing, Validity};
+use craft_ui_widgets::contract::{
+    ActivateOn, Bind, CollectionEvent, CollectionResponse, LeadSource, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing, Validity,
+    scroll_step,
+};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::list::{List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart};
 use craft_ui_widgets::primitives::IconSpec;
@@ -70,6 +73,8 @@ struct Line {
     issue: Option<usize>,
     /// Its page or parent page, for an issue that has one.
     place: Option<String>,
+    /// What the line under its issues says, for a kind the row limit cuts.
+    more: Option<String>,
 }
 
 /// What the tree was made from: it is made again when one of these changes.
@@ -125,6 +130,7 @@ impl Tree {
         let tr = |s: &str| tr(&of.language, s).to_owned();
         let limit = of.limit.map_or(usize::MAX, |n| n.max(1) as usize);
         let heading = |label: &str, n: usize, more: bool| format!("{} ({n}{})", tr(label), if more { "+" } else { "" });
+        let not_shown = |n: usize| tr("{n} more not shown. Raise the limit or filter pages to see them.").replace("{n}", &n.to_string());
         let mut lines = Vec::new();
         for category in grouped(&issues) {
             let shown = |rows: &[usize]| rows.len().min(limit);
@@ -132,24 +138,25 @@ impl Tree {
             let more = category.kinds.iter().any(|k| k.rows.len() > limit);
             let key = RowKey::Category(category.label);
             let open = !of.closed.contains(&key);
-            lines.push(Line { key, depth: 0, text: heading(category.label, n, more), open: Some(open), issue: None, place: None });
+            lines.push(Line { key, depth: 0, text: heading(category.label, n, more), open: Some(open), issue: None, place: None, more: None });
             for kind in category.kinds.iter().filter(|_| open) {
-                let more = kind.rows.len().saturating_sub(limit);
+                let left_out = kind.rows.len().saturating_sub(limit);
+                let more = (left_out > 0).then(|| not_shown(left_out));
                 let key = RowKey::Kind(kind.kind);
                 let open = !of.closed.contains(&key);
-                let text = heading(label_of(kind.kind), shown(&kind.rows), more > 0);
-                lines.push(Line { key, depth: 1, text, open: Some(open), issue: None, place: None });
+                let text = heading(label_of(kind.kind), shown(&kind.rows), more.is_some());
+                lines.push(Line { key, depth: 1, text, open: Some(open), issue: None, place: None, more: more.clone() });
                 if !open {
                     continue;
                 }
                 for at in kind.rows.iter().take(limit).filter_map(|r| places.get(*r)) {
                     let (Some(issue), Some(key)) = (of.issues.get(*at), all.get(*at)) else { continue };
                     let place = place_name(&st.doc, issue, |page| app.session.page_label(page));
-                    lines.push(Line { key: RowKey::Issue(*key), depth: 2, text: issue.message.clone(), open: None, issue: Some(*at), place });
+                    let text = issue.message.clone();
+                    lines.push(Line { key: RowKey::Issue(*key), depth: 2, text, open: None, issue: Some(*at), place, more: None });
                 }
-                if more > 0 {
-                    let text = tr("{n} more not shown. Raise the limit or filter pages to see them.").replace("{n}", &more.to_string());
-                    lines.push(Line { key: RowKey::More(kind.kind), depth: 2, text, open: None, issue: None, place: None });
+                if let Some(text) = more {
+                    lines.push(Line { key: RowKey::More(kind.kind), depth: 2, text, open: None, issue: None, place: None, more: None });
                 }
             }
         }
@@ -547,7 +554,11 @@ fn rows(app: &DesignApp, ui: &mut Ui, state: &mut PanelState, doc: DocKey, tree:
             let Some(line) = tree.lines.get(icx.at) else { return ListRow::spacer() };
             let row = ListRow::new(line.text.clone()).depth(line.depth).state(icx.row.clone());
             let Some(issue) = line.issue.and_then(|at| tree.of.issues.get(at)) else {
-                return if line.open.is_some() { row.group(line.open == Some(true)) } else { row.ink(RowInk::Dimmed) };
+                let row = if line.open.is_some() { row.group(line.open == Some(true)) } else { row.ink(RowInk::Dimmed) };
+                return match &line.more {
+                    Some(more) => row.description(more.clone()),
+                    None => row,
+                };
             };
             let (icon, tone) = if issue.is_error() { ("error", Tone::Bad) } else { ("warning", Tone::Warn) };
             let mut row = row.icon(IconSpec::svg(IconId::new(icon))).tone(tone).accessible_name(row_name(lang, issue, line.place.as_deref()));
@@ -562,6 +573,7 @@ fn rows(app: &DesignApp, ui: &mut Ui, state: &mut PanelState, doc: DocKey, tree:
                 place => row.trailing(place.clone().unwrap_or_else(|| "-".into())),
             }
         });
+    show_more_line(ui, tree, &out);
     let mut ask = None;
     let go = |key: u64| tree.issue(key).filter(|i| target_exists(app, i)).cloned().map(Ask::Go);
     for event in out.events {
@@ -588,6 +600,26 @@ fn rows(app: &DesignApp, ui: &mut Ui, state: &mut PanelState, doc: DocKey, tree:
         }
     }
     ask
+}
+
+/// Scrolls the line that says how many issues are left out into view when a key moves the current row to the issue
+/// above it: the line is no row the keys can reach.
+fn show_more_line(ui: &Ui, tree: &Tree, list: &CollectionResponse<RowKey, RowEvent>) {
+    let moved = list.events.iter().rev().find_map(|event| match event {
+        CollectionEvent::LeadMoved { key, by } => Some((*key, *by)),
+        _ => None,
+    });
+    let Some((current @ RowKey::Issue(_), LeadSource::Keys)) = moved else { return };
+    let under = tree.index_of(&current).and_then(|at| tree.lines.get(at + 1));
+    if !under.is_some_and(|line| matches!(line.key, RowKey::More(_))) {
+        return;
+    }
+    let Some(row) = list.shown.iter().find(|row| row.key == current).map(|row| row.rect) else { return };
+    let line = row.translate(egui::vec2(0.0, row.height()));
+    // `scroll_step` takes only what lies past the view sideways, so the view it gets is the rows' left edge. The list
+    // then scrolls by its own height, up or down, and its current row stays (`List::reveal` would move it to the line).
+    let edge = egui::Rect::from_min_max(line.left_top(), line.left_bottom());
+    scroll_step(ui.ctx(), list.response.id, edge, &[line], true);
 }
 
 /// Info: what the selected issue means, why it is reported and how to fix it.
