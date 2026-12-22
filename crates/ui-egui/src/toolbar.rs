@@ -135,6 +135,7 @@ pub(crate) fn tool_catalog(lang: &str, keymap: &craft_keymap::Keymap) -> Option<
             Some(def.with_dispatch(Dispatch::App))
         })
         .chain(crate::panels::special_characters::view_defs(lang))
+        .chain([crate::panels::properties::paragraph_menu::menu_command_def(lang)])
         .collect();
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     let catalog = match AppCatalog::new(defs, generation) {

@@ -453,7 +453,7 @@ mod framework {
             cell(ui, rect, 0.0, 0, 114.0, true, |ui, at| {
                 kit::icon(ui, Rect::from_min_size(at.min + vec2(0.0, 1.5), vec2(18.0, 18.0)), "kerning", Some(kerning.as_str()), true);
                 let field = Rect::from_min_size(at.min + vec2(22.0, 0.0), vec2(92.0, at.height()));
-                panels::properties::kerning_field(app, ui, Some(field), id("kerning"), &chars["kerning"]);
+                panels::properties::kerning_field(app, ui, Some(field), id("kerning"), &chars["kerning"], None);
             });
             let tracking_label = tr("Tracking");
             let tracking = Number::new(&tracking_label, chars["tracking"].as_f64(), Quantity::Plain { decimals: 0 })
@@ -1135,6 +1135,27 @@ mod framework_tests {
         let bounds = h.state().app.session.active().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
         assert!((bounds.width() - 120.0).abs() < 1e-6, "{bounds:?}");
         assert_eq!(undo_depth(&h), before + 1);
+    }
+
+    #[test]
+    fn installed_object_control_panel_moves_only_selected_anchor_points() {
+        let mut session = designcraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        let id = session.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].as_u64().unwrap();
+        session.execute("selection.set", &json!({"anchors": [[id, 0, 0]]})).unwrap();
+        let mut h = harness(DesignApp::new_for_panel_tests(session, crate::Services::default()));
+        let at = control(&h, "Y", FIELDS, 0).center();
+        click_at(&mut h, at);
+        let start = h.state().app.session.journal.len();
+        type_text(&mut h, "10p");
+        let ran = h.state().app.session.journal[start..].to_vec();
+        assert_eq!(ran.len(), 1, "one anchor move: {ran:?}");
+        assert_eq!(ran[0].0, "path.moveAnchors", "the selected point moves, not the frame");
+        let frame = h.state().app.session.active().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap();
+        let p0 = frame.xf * frame.path.subpaths[0].anchors[0].p;
+        let p2 = frame.xf * frame.path.subpaths[0].anchors[2].p;
+        assert!((p0.y - 120.0).abs() < 1e-6, "the selected corner moved: {p0:?}");
+        assert_eq!((p2.x, p2.y), (172.0, 172.0), "the opposite corner stayed");
     }
 
     /// A new document with one frame selected (and the Selection tool): the object Control panel.

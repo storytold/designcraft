@@ -225,17 +225,19 @@ impl DesignApp {
             live_preview: LivePreview::default(),
             updates_rt: updates_ui::Runtime::default(),
             data_merge_notice: None,
+            clipboard_size_status: None,
         }
     }
 
     pub fn status(&mut self, s: impl Into<String>) {
         self.ui.status = s.into();
+        self.clipboard_size_status = None;
     }
 
     /// "<feature>: <error>" in the status bar: the feature name is translated, the engine's own
     /// error text stays as the engine wrote it.
     pub fn status_error(&mut self, feature: &str, error: impl std::fmt::Display) {
-        self.ui.status = format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature));
+        self.status(format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature)));
     }
 
     /// First frame only: load the saved colour profiles and make the saved Color Settings active.
@@ -298,6 +300,11 @@ impl DesignApp {
             self.input_ticks += 1;
         }
         let ctx = ui.ctx().clone();
+        // The dock asks for the Paragraph panel menu's rows again in this window's passes; a frame with no pass (a
+        // minimized window) keeps what the last one asked.
+        if ctx.current_pass_index() == 0 {
+            self.ui.paragraph_menu_asked = false;
+        }
         // The Transform pilot's field rects are this frame's only: a frame that draws no pilot field
         // (bespoke units, no selection, Properties hidden) reports none rather than the last ones.
         self.framework_fields.clear();

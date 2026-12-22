@@ -392,6 +392,11 @@ Every tool carries all four MCP hints. The read-only tools (`list_commands`, `in
 the connection to the app) is reported as a tool error and the server keeps running. Exports complete
 synchronously, so there is no progress or cancellation to report.
 
+At a text insertion point, `edit.pasteInPlace` accepts a nonempty `text` string. Omit `text` to use the
+session's clipboard in MCP. Pass `plainText: true` to insert supplied text using the destination formatting.
+The desktop app's Paste in Place menu item and shortcut keep the formatting of a DesignCraft copy
+still on the system clipboard.
+
 ## Example
 
 ```text

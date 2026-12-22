@@ -95,6 +95,36 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// The colour around the spread in Presentation: B, W and G pick it while presenting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PresentationBackground {
+    #[default]
+    Black,
+    White,
+    Gray,
+}
+
+impl PresentationBackground {
+    pub const ALL: [Self; 3] = [Self::Black, Self::White, Self::Gray];
+
+    /// The name `view.presentationBackground` takes and returns.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Black => "black",
+            Self::White => "white",
+            Self::Gray => "gray",
+        }
+    }
+
+    pub fn color(self) -> egui::Color32 {
+        match self {
+            Self::Black => egui::Color32::BLACK,
+            Self::White => egui::Color32::WHITE,
+            Self::Gray => egui::Color32::from_gray(128),
+        }
+    }
+}
+
 /// Where the Control panel docks in the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -405,6 +435,9 @@ pub struct UiState {
     /// That view's Go Back / Go Forward history; leaving puts it back with one jump added.
     #[serde(skip)]
     pub(crate) presentation_history: Option<page_history::PageHistory>,
+    /// Presentation's background, kept for the session only.
+    #[serde(skip)]
+    pub presentation_background: PresentationBackground,
     pub frame_edges: bool,
     pub rulers: bool,
     pub guides: bool,
@@ -452,6 +485,16 @@ pub struct UiState {
     pub pages_panel: panels::pages::PanelOptions,
     /// The Special Characters panel shows a grid of cells, not a list with a description per row.
     pub special_characters_grid: bool,
+    /// The Paragraph panel menu for the selection: the rows its group's menu lists and their states on the framework's
+    /// board. Read at the start of each frame when the dock asked for the rows in the last frame that drew the window,
+    /// else `None`; when the dock asks for them in a frame that began with `None`, they are read in the pass, and their
+    /// states reach the board the frame after.
+    #[serde(skip)]
+    pub paragraph_menu: Option<Vec<Vec<crate::panels::properties::paragraph_menu::MenuEntry>>>,
+    /// The dock asked for the Paragraph panel's menu rows in the last frame that drew the window (cleared as a frame's
+    /// first pass starts).
+    #[serde(skip)]
+    pub paragraph_menu_asked: bool,
     /// Edit › Color Settings (re-applied at start).
     pub color_settings: Option<designcraft_color::cms::ColorSettings>,
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
@@ -684,6 +727,7 @@ impl Default for UiState {
             presentation_view: None,
             presentation_page: None,
             presentation_history: None,
+            presentation_background: PresentationBackground::Black,
             frame_edges: true,
             rulers: true,
             guides: true,
@@ -716,6 +760,8 @@ impl Default for UiState {
             pages_selection: None,
             pages_panel: Default::default(),
             special_characters_grid: false,
+            paragraph_menu: None,
+            paragraph_menu_asked: false,
             color_settings: None,
             color_profiles: Vec::new(),
             proof_colors: false,
@@ -807,7 +853,8 @@ impl UiState {
         SnapView {
             snap_to_guides: self.snap_to_guides,
             snap_to_document_grid: self.snap_to_document_grid,
-            show_guides: self.guides,
+            // Ruler guides are drawn only in the normal view; the preview modes hide them (#4263).
+            show_guides: self.guides && self.screen_mode == ScreenMode::Normal,
             smart_guides: self.smart_guides,
             align_edges: self.align_edges,
             align_centers: self.align_centers,

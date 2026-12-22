@@ -204,6 +204,10 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
     if params.is_null() && ctx.text_edit_focused() && forward_to_text_edit(app, ctx, id) {
         return;
     }
+    // A key equivalent of an item greyed for Presentation, or a pick that raced the greying.
+    if !super::state::presentation_allows(app, id) {
+        return;
+    }
     // The menu bar takes ⇧⌘M before the window: with a field focused (Story Editor, Find/Change,
     // a field in a dialog's own window), a dialog or Quick Apply open, an input method composing
     // or a context menu open, the character would land at the canvas caret behind it. The
