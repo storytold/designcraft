@@ -514,6 +514,77 @@ fn a_style_with_legacy_all_corner_attributes_keeps_its_corners() {
     assert!(c.iter().all(|c| c.shape == CornerShape::Rounded && c.size == 9.0), "{c:?}");
 }
 
+/// An object style's Story Options (`EnableStoryOptions` and its `StoryPreference`): Story
+/// Direction, Optical Margin Alignment and its size round-trip; a style that sets none keeps none.
+#[test]
+fn object_style_story_direction_round_trips() {
+    use designcraft_doc::TextDirection;
+    let mut d = small_doc();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    for (name, dir) in [("Hebrew Frame", Some(TextDirection::RightToLeft)), ("English Frame", Some(TextDirection::LeftToRight)), ("Plain", None)] {
+        styles.object.push(designcraft_doc::ObjectStyle { name: name.into(), story_direction: dir, ..Default::default() });
+    }
+    let hung = designcraft_doc::OpticalMargin { on: true, size: 18.0 };
+    styles.object.push(designcraft_doc::ObjectStyle {
+        name: "Hung".into(),
+        optical_margin: Some(hung),
+        story_direction: Some(TextDirection::RightToLeft),
+        ..Default::default()
+    });
+    // Optical margin only: the direction stays unset (`UnknownDirection`, as InDesign writes it).
+    styles.object.push(designcraft_doc::ObjectStyle { name: "Hung Only".into(), optical_margin: Some(hung), ..Default::default() });
+    let bytes = export_idml(&d);
+    // Object styles set no orientation: `Unknown`, so InDesign leaves a vertical story vertical.
+    let xml = zip_text(&bytes, "Resources/Styles.xml");
+    assert!(xml.contains(r#"StoryOrientation="Unknown""#) && !xml.contains(r#"StoryOrientation="Horizontal""#), "{xml}");
+    let back = import_idml(&bytes).unwrap();
+    let os = back.styles.object_style("Hung Only").unwrap();
+    assert_eq!((os.optical_margin, os.story_direction), (Some(hung), None));
+    for (name, dir) in [("Hebrew Frame", Some(TextDirection::RightToLeft)), ("English Frame", Some(TextDirection::LeftToRight)), ("Plain", None)] {
+        let os = back.styles.object_style(name).unwrap();
+        assert_eq!(os.story_direction, dir, "{name}");
+        // A direction-only style comes back setting Optical Margin off at the default size: with
+        // Story Options on, InDesign always defines it (only Story Direction can be unset).
+        let om = dir.map(|_| designcraft_doc::OpticalMargin::default());
+        assert_eq!(os.optical_margin, om, "{name}");
+    }
+    // Optical Margin Alignment and its size come along in the same StoryPreference.
+    let os = back.styles.object_style("Hung").unwrap();
+    assert_eq!((os.optical_margin, os.story_direction), (Some(hung), Some(TextDirection::RightToLeft)));
+    assert_eq!(back.styles.object_style("Plain").unwrap().optical_margin, None);
+}
+
+/// Story Options in a synthetic fixture, written for this test from the IDML `EnableStoryOptions`
+/// and `StoryPreference` attributes (names and values are ours): a style with the category on
+/// takes its `StoryPreference` (here right to left, optical margin off), a style based on it takes
+/// its own (optical margin only: `UnknownDirection` sets no direction), and a style with the
+/// category off sets none.
+#[test]
+fn object_style_story_options_import_with_an_unknown_direction() {
+    let styles = r#"<ObjectStyle Self="ObjectStyle/Off" Name="Off" EnableStoryOptions="false">
+      <Properties><BasedOn type="string">$ID/[None]</BasedOn></Properties>
+      <StoryPreference OpticalMarginAlignment="true" OpticalMarginSize="9" FrameType="TextFrameType" StoryOrientation="Unknown" StoryDirection="RightToLeftDirection"/>
+    </ObjectStyle>
+    <ObjectStyle Self="ObjectStyle/Columns" Name="Columns" EnableStoryOptions="true">
+      <Properties><BasedOn type="string">$ID/[None]</BasedOn></Properties>
+      <StoryPreference OpticalMarginAlignment="false" OpticalMarginSize="10" FrameType="TextFrameType" StoryOrientation="Horizontal" StoryDirection="RightToLeftDirection"/>
+    </ObjectStyle>
+    <ObjectStyle Self="ObjectStyle/Hanging" Name="Hanging" EnableStoryOptions="true">
+      <Properties><BasedOn type="object">ObjectStyle/Columns</BasedOn></Properties>
+      <StoryPreference OpticalMarginAlignment="true" OpticalMarginSize="14" FrameType="TextFrameType" StoryOrientation="Unknown" StoryDirection="UnknownDirection"/>
+    </ObjectStyle>"#;
+    let d = fixture(styles, &[]);
+    let os = |n: &str| d.styles.object_style(n).cloned().unwrap();
+    let columns = os("Columns");
+    assert_eq!(columns.story_direction, Some(designcraft_doc::TextDirection::RightToLeft));
+    assert_eq!(columns.optical_margin, Some(designcraft_doc::OpticalMargin { on: false, size: 10.0 }));
+    let hanging = os("Hanging");
+    assert_eq!(hanging.optical_margin, Some(designcraft_doc::OpticalMargin { on: true, size: 14.0 }));
+    assert_eq!(hanging.story_direction, None, "UnknownDirection sets none");
+    let off = os("Off");
+    assert_eq!((off.story_direction, off.optical_margin), (None, None), "the category is off");
+}
+
 #[test]
 fn anchored_object_style_settings_survive_idml_round_trip() {
     let style = r#"<ObjectStyle Self="ObjectStyle/Anchored" Name="Anchored" EnableAnchoredObjectOptions="true">

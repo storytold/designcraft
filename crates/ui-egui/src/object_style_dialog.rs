@@ -16,14 +16,21 @@ pub const ID: &str = "objectStyle";
 
 /// Basic Attributes: (key, label), in InDesign's order. General isn't an attribute: it sums the
 /// style up.
-const ATTRIBUTES: [(&str, &str); 6] = [
+const ATTRIBUTES: [(&str, &str); 7] = [
     ("general", "General"),
     ("fill", "Fill"),
     ("stroke", "Stroke"),
     ("corners", "Stroke & Corner Options"),
     ("paragraph", "Paragraph Styles"),
     ("textFrame", "Text Frame General Options"),
+    ("story", "Story Options"),
 ];
+
+/// Whether Story Options shows Story Direction: under Show Right-to-Left Features, or for a style
+/// that sets a right-to-left Story Direction. Optical Margin Alignment shows either way.
+fn story_direction_shown(app: &DesignApp, d: &Dialog) -> bool {
+    crate::show_rtl_control(app, d.b("storyWasRtl"))
+}
 
 /// The fields of the Paragraph Styles and Text Frame General Options pages: the style's paragraph
 /// style (`""`: none), Apply Next Style, and text frame options `tf` as the Text Frame Options
@@ -78,6 +85,11 @@ pub fn open_new(app: &mut DesignApp) {
     let from = it.is_some();
     // A text frame's options come along; its paragraph style is left to choose, as in InDesign.
     let frame = it.as_ref().and_then(|i| i.text_frame()).map(|t| t.options.clone());
+    // Story Options start as the selected frame's story's; the style sets them only when they
+    // are included.
+    let story = it.as_ref().and_then(|i| i.text_frame()).and_then(|t| st.doc.story(t.story));
+    let story_dir = story.map_or(designcraft_doc::TextDirection::LeftToRight, |s| s.direction);
+    let om = story.map(|s| s.optical_margin).unwrap_or_default();
     let mut fields = json!({
         "new": true,
         "doc": doc,
@@ -90,7 +102,12 @@ pub fn open_new(app: &mut DesignApp) {
         "corners": it.as_ref().map(|i| i.corners.path_to_named(&i.path)).unwrap_or_default(),
         "fx": crate::effects_dialog::effects_json(&it.map(|i| i.effects).unwrap_or_default()),
         "hadEffects": from,
-        "inc": {"fill": from, "stroke": from, "corners": from, "paragraph": from, "textFrame": frame.is_some()},
+        "inc": {"fill": from, "stroke": from, "corners": from, "paragraph": from, "textFrame": frame.is_some(), "story": false},
+        "storyDirection": story_dir,
+        // A right-to-left selected story shows Story Direction, as a right-to-left style does.
+        "storyWasRtl": story_dir == designcraft_doc::TextDirection::RightToLeft,
+        "omOn": om.on,
+        "omSize": om.size,
         "page": "general",
         "apply": from,
     });
@@ -121,7 +138,14 @@ pub fn open_edit(app: &mut DesignApp, name: &str) -> Result<(), String> {
         "inc": {
             "fill": os.fill.is_some(), "stroke": os.stroke.is_some(), "corners": os.corners.is_some(),
             "paragraph": os.paragraph_style.is_some(), "textFrame": os.text_frame.is_some(),
+            "story": os.story_direction.is_some() || os.optical_margin.is_some(),
         },
+        // null: the style sets no direction (no button pressed), as InDesign's UnknownDirection;
+        // it stays so until a direction is chosen.
+        "storyDirection": os.story_direction,
+        "storyWasRtl": os.story_direction == Some(designcraft_doc::TextDirection::RightToLeft),
+        "omOn": os.optical_margin.unwrap_or_default().on,
+        "omSize": os.optical_margin.unwrap_or_default().size,
         "page": "general",
         "apply": false,
     });
@@ -156,6 +180,18 @@ fn attrs(d: &Dialog) -> serde_json::Map<String, Value> {
     let paragraph = d.s("paragraphStyle");
     p.insert("paragraphStyle".into(), if included(d, "paragraph") && !paragraph.is_empty() { json!(paragraph) } else { Value::Null });
     p.insert("applyNextStyle".into(), json!(d.b("applyNext")));
+    p.insert(
+        "storyDirection".into(),
+        if included(d, "story") { d.fields.get("storyDirection").cloned().unwrap_or(Value::Null) } else { Value::Null },
+    );
+    p.insert(
+        "opticalMargin".into(),
+        if included(d, "story") {
+            json!({"on": d.b("omOn"), "size": d.n("omSize").unwrap_or(designcraft_doc::OpticalMargin::DEFAULT_SIZE)})
+        } else {
+            Value::Null
+        },
+    );
     p
 }
 
@@ -214,6 +250,11 @@ pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
         return Err(crate::i18n::tr(&app.ui.language, "Enter a style name.").to_string());
     }
     let mut p = attrs(d);
+    // Story Direction not shown (left to right setup, the preference off): a new style sets none
+    // (an edited one keeps the direction it had, which the dialog can't change).
+    if included(d, "story") && !story_direction_shown(app, d) && d.b("new") {
+        p.insert("storyDirection".into(), Value::Null);
+    }
     p.insert("textFrame".into(), frame_options(d)?.map_or(Value::Null, |o| general_json(&o)));
     if d.b("new") {
         // A name another style has is refused, as Object Style Options refuses it.
@@ -317,6 +358,22 @@ fn settings(app: &DesignApp, d: &Dialog) -> Vec<String> {
             d.s("gutter"),
             tr("Inset Spacing")
         ));
+    }
+    if included(d, "story") {
+        // Optical Margin Alignment when it is on, and Story Direction where it shows.
+        let mut parts = Vec::new();
+        if d.b("omOn") {
+            let size = d.n("omSize").unwrap_or(designcraft_doc::OpticalMargin::DEFAULT_SIZE);
+            parts.push(format!("{} {size} pt", tr("Optical Margin Alignment")));
+        }
+        // A style that sets no direction (null) shows none.
+        if story_direction_shown(app, d) && d.fields.get("storyDirection").is_some_and(Value::is_string) {
+            let rtl = d.s("storyDirection") == "rightToLeft";
+            parts.push(format!("{} {}", tr("Story Direction:"), tr(if rtl { "Right to Left" } else { "Left to Right" })));
+        }
+        if !parts.is_empty() {
+            out.push(format!("{}: {}", tr("Story Options"), parts.join(", ")));
+        }
     }
     if sets_effects(d) {
         let fx = d.fields.get("fx").cloned().unwrap_or(Value::Null);
@@ -624,6 +681,43 @@ mod framework {
                 // (wave2/dialogs-frame), merged together with this dialog.
                 ui.add_enabled_ui(included(d, "textFrame"), |ui| crate::dialogs::frame_forms::general(app, ui, d));
             }
+            // Story Options: Optical Margin Alignment and its size, and Story Direction under Show
+            // Right-to-Left Features (or for a right-to-left style), as the Story panel sets them.
+            "story" => {
+                let direction = super::story_direction_shown(app, d);
+                ui.add_enabled_ui(included(d, "story"), |ui| {
+                    Row::new().id_salt("os_story_optical_margin").show(ui, |ui, _| {
+                        if let Some(on) = check(ui, "os_optical_margin", &tr("Optical Margin Alignment"), d.b("omOn")) {
+                            d.fields.insert("omOn".into(), json!(on));
+                        }
+                        let size = d.n("omSize").unwrap_or(designcraft_doc::OpticalMargin::DEFAULT_SIZE);
+                        let range = designcraft_doc::OpticalMargin::MIN_SIZE..=designcraft_doc::OpticalMargin::MAX_SIZE;
+                        if let Some(v) = number(ui, "os_optical_margin_size", &tr("Optical Margin Size"), size, UnitKind::Points, range, 2) {
+                            d.fields.insert("omSize".into(), json!(v));
+                        }
+                    });
+                    if !direction {
+                        return;
+                    }
+                    Row::new().id_salt("os_story_direction").show(ui, |ui, _| {
+                        crate::framework_transform::caption(ui, None, &tr("Story Direction:"));
+                        // Neither pressed: the style sets no direction. Pressing the pressed one again
+                        // goes back to that.
+                        let set_to = d.s("storyDirection");
+                        for (direction, icon, tip) in [
+                            ("leftToRight", "story-dir-ltr", "Left-to-Right Story Direction"),
+                            ("rightToLeft", "story-dir-rtl", "Right-to-Left Story Direction"),
+                        ] {
+                            let on = set_to == direction;
+                            let (at, _) = ui.allocate_exact_size(egui::vec2(23.0, 21.0), egui::Sense::hover());
+                            let id = ui.make_persistent_id(("os_story_direction", direction));
+                            if crate::framework_transform::icon_toggle(ui, at, id, icon, &tr(tip), on) {
+                                d.fields.insert("storyDirection".into(), if on { Value::Null } else { json!(direction) });
+                            }
+                        }
+                    });
+                });
+            }
             p => crate::effects_dialog::form::page(app, ui, d, p),
         }
     }
@@ -872,6 +966,145 @@ mod tests {
         let style = |id: u64| app.session.active().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().object_style.clone();
         assert_eq!(style(a), "Picked");
         assert_ne!(style(b), "Picked");
+    }
+
+    /// The names and texts the dialog's form shows (its accessibility tree), after a few passes.
+    fn shown_texts(app: &mut DesignApp) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.install_framework(&ctx);
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1100.0))),
+            max_texture_side: Some(8192),
+            ..Default::default()
+        };
+        ctx.run_ui(input(), |ui| {
+            crate::theme::install_fonts(ui.ctx(), "");
+        })
+        .drop_without_applying_deltas();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(input(), |ui| {
+                let mut d = app.ui.dialog.clone().unwrap();
+                framework::show(app, ui, &mut d);
+                app.ui.dialog = Some(d);
+            });
+            if let Some(update) = out.platform_output.accesskit_update.take() {
+                texts = update.nodes.iter().flat_map(|(_, n)| [n.label(), n.value()]).flatten().map(str::to_owned).collect();
+            }
+            out.drop_without_applying_deltas();
+        }
+        texts
+    }
+
+    /// Story Options is listed in every interface with Optical Margin Alignment; its Story
+    /// Direction shows under Show Right-to-Left Features, or for a right-to-left style with the
+    /// preference off in an English interface. OK gives the style both, and the frame it is applied
+    /// to takes them.
+    #[test]
+    fn story_options_set_an_object_styles_optical_margin_and_story_direction() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+        let r = app.run("frame.create", json!({"rect": [36, 36, 336, 336], "content": "text", "text": "Hebrew", "caret": false})).unwrap();
+        let id = r["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": [id]})).unwrap();
+        open_new(&mut app);
+        if let Some(d) = app.ui.dialog.as_mut() {
+            d.fields.insert("page".into(), json!("story"));
+        }
+        let texts = shown_texts(&mut app);
+        assert!(texts.iter().any(|x| x.trim() == "Story Options"), "listed in every interface: {texts:?}");
+        assert!(texts.iter().any(|x| x.trim() == "Optical Margin Alignment"), "{texts:?}");
+        assert!(!texts.iter().any(|x| x.trim() == "Story Direction:"), "no direction while the preference is off: {texts:?}");
+        app.run("prefs.set", json!({"rtlFeatures": true})).unwrap();
+        if let Some(d) = app.ui.dialog.as_mut() {
+            d.fields.insert("name".into(), json!("Hebrew Frame"));
+            set(d, &["inc", "story"], json!(true));
+            d.fields.insert("omOn".into(), json!(true));
+            d.fields.insert("omSize".into(), json!(18.0));
+            d.fields.insert("storyDirection".into(), json!("rightToLeft"));
+        }
+        let texts = shown_texts(&mut app);
+        assert!(texts.iter().any(|x| x.trim() == "Story Direction:"), "{texts:?}");
+        crate::dialogs::confirm(&mut app).unwrap();
+        let doc = app.session.active().unwrap().doc.clone();
+        let os = doc.styles.object_style("Hebrew Frame").unwrap();
+        assert_eq!(os.story_direction, Some(designcraft_doc::TextDirection::RightToLeft));
+        assert_eq!(os.optical_margin, Some(designcraft_doc::OpticalMargin { on: true, size: 18.0 }));
+        let sid = doc.item(designcraft_doc::ItemId(id)).unwrap().text_frame().unwrap().story;
+        assert_eq!(doc.story(sid).unwrap().direction, designcraft_doc::TextDirection::RightToLeft, "applied to the selection");
+        assert!(doc.story(sid).unwrap().optical_margin.on);
+        // With the preference off in an English interface, a right-to-left style still shows its
+        // direction, and OK keeps it.
+        app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+        open_edit(&mut app, "Hebrew Frame").unwrap();
+        if let Some(d) = app.ui.dialog.as_mut() {
+            d.fields.insert("page".into(), json!("story"));
+        }
+        let texts = shown_texts(&mut app);
+        assert!(texts.iter().any(|x| x.trim() == "Story Direction:"), "{texts:?}");
+        crate::dialogs::confirm(&mut app).unwrap();
+        let os = app.session.active().unwrap().doc.styles.object_style("Hebrew Frame").cloned().unwrap();
+        assert_eq!(os.story_direction, Some(designcraft_doc::TextDirection::RightToLeft));
+    }
+
+    /// A Story Direction the style doesn't set stays unset through OK when no direction is chosen
+    /// (neither button pressed, as InDesign's UnknownDirection), so its frames' stories keep
+    /// theirs; optical margin is always set with Story Options, as in InDesign.
+    #[test]
+    fn an_unset_story_direction_stays_unset_through_ok() {
+        use designcraft_doc::TextDirection;
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("prefs.set", json!({"rtlFeatures": true})).unwrap();
+        let r = app.run("frame.create", json!({"rect": [36, 36, 336, 336], "content": "text", "text": "Hebrew", "caret": false})).unwrap();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        app.run("story.options", json!({"story": sid.0, "direction": "rightToLeft"})).unwrap();
+        app.run("style.object.create", json!({"name": "Hung", "opticalMargin": {"on": true, "size": 18}})).unwrap();
+        app.run("style.object.apply", json!({"name": "Hung", "ids": [r["id"]]})).unwrap();
+        open_edit(&mut app, "Hung").unwrap();
+        if let Some(d) = app.ui.dialog.as_mut() {
+            d.fields.insert("page".into(), json!("story"));
+        }
+        let texts = shown_texts(&mut app);
+        assert!(texts.iter().any(|x| x.trim() == "Story Direction:"), "{texts:?}");
+        crate::dialogs::confirm(&mut app).unwrap();
+        let st = app.session.active().unwrap().doc.clone();
+        assert_eq!(st.styles.object_style("Hung").unwrap().story_direction, None);
+        assert_eq!(st.story(sid).unwrap().direction, TextDirection::RightToLeft, "the story keeps its direction");
+    }
+
+    /// A new style from a right-to-left frame shows Story Direction with the preference off and
+    /// keeps the frame's direction; a style that sets no direction lists none in Style Settings.
+    #[test]
+    fn a_right_to_left_frame_gives_a_new_style_its_direction_and_an_unset_one_lists_none() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+        let r = app.run("frame.create", json!({"rect": [36, 36, 336, 336], "content": "text", "text": "Hebrew", "caret": false})).unwrap();
+        app.run("story.options", json!({"story": r["story"], "direction": "rightToLeft"})).unwrap();
+        app.run("selection.set", json!({"ids": [r["id"]]})).unwrap();
+        open_new(&mut app);
+        if let Some(d) = app.ui.dialog.as_mut() {
+            d.fields.insert("name".into(), json!("From Hebrew"));
+            d.fields.insert("page".into(), json!("story"));
+            set(d, &["inc", "story"], json!(true));
+        }
+        let texts = shown_texts(&mut app);
+        assert!(texts.iter().any(|x| x.trim() == "Story Direction:"), "{texts:?}");
+        crate::dialogs::confirm(&mut app).unwrap();
+        let os = app.session.active().unwrap().doc.styles.object_style("From Hebrew").cloned().unwrap();
+        assert_eq!(os.story_direction, Some(designcraft_doc::TextDirection::RightToLeft));
+        // An optical-margin style sets no direction: Style Settings lists none.
+        app.run("prefs.set", json!({"rtlFeatures": true})).unwrap();
+        app.run("style.object.create", json!({"name": "Hung", "opticalMargin": {"on": true, "size": 18}})).unwrap();
+        open_edit(&mut app, "Hung").unwrap();
+        let d = app.ui.dialog.clone().unwrap();
+        let lines = settings(&app, &d);
+        // The size shows with the setting (a number field, not a text one).
+        assert!(lines.iter().any(|l| l.contains("Optical Margin Alignment 18 pt")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("Story Direction")), "{lines:?}");
     }
 
     /// Real installed controls, fed through the shipping raw-input owner and dialog dispatcher.

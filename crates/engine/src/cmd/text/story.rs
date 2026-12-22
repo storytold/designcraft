@@ -10,7 +10,7 @@ pub(super) fn target_stories(s: &Session, p: &Value, cmd: &str) -> Result<Vec<St
     Ok(s.doc()?.selected_story_ids())
 }
 
-/// Type ▸ Story: the story-wide options (Optical Margin Alignment and its size).
+/// Type ▸ Story: the story-wide optical margin options and column direction.
 pub(super) fn story_options(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "story.options";
     let on = match p.get("opticalMargin") {
@@ -25,8 +25,12 @@ pub(super) fn story_options(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad(CMD, "`opticalMarginSize` must be a finite number of points"))?,
         ),
     };
-    if on.is_none() && size.is_none() {
-        return Err(bad(CMD, "nothing to set: give opticalMargin or opticalMarginSize"));
+    let direction: Option<designcraft_doc::TextDirection> = p
+        .get("direction")
+        .map(|v| serde_json::from_value(v.clone()).map_err(|_| bad(CMD, "`direction` must be leftToRight or rightToLeft")))
+        .transpose()?;
+    if on.is_none() && size.is_none() && direction.is_none() {
+        return Err(bad(CMD, "nothing to set: give opticalMargin, opticalMarginSize or direction"));
     }
     let stories = target_stories(s, p, CMD)?;
     if stories.is_empty() {
@@ -38,8 +42,18 @@ pub(super) fn story_options(s: &mut Session, p: &Value) -> Result<Value> {
             let mut om = st.optical_margin;
             om.on = on.unwrap_or(om.on);
             om.size = size.unwrap_or(om.size);
+            let mut changed = false;
             if om != st.optical_margin {
                 st.optical_margin = om;
+                changed = true;
+            }
+            if let Some(direction) = direction
+                && direction != st.direction
+            {
+                st.direction = direction;
+                changed = true;
+            }
+            if changed {
                 st.rev = st.rev.wrapping_add(1);
             }
         }
@@ -135,17 +149,21 @@ pub(super) fn selection_attrs(s: &mut Session, p: &Value) -> Result<Value> {
 fn story_options_of(doc: &designcraft_doc::Document, stories: &[StoryId]) -> Value {
     let mut values = stories.iter().filter_map(|sid| doc.story(*sid));
     let Some(first) = values.next() else {
-        return json!({"opticalMargin": null, "opticalMarginSize": null, "direction": null, "vertical": null});
+        return json!({"opticalMargin": null, "opticalMarginSize": null, "direction": null, "vertical": null, "anyRightToLeft": false});
     };
     let (mut on, mut size, mut dir, mut vert) =
         (Some(first.optical_margin.on), Some(first.optical_margin.size), Some(first.direction), Some(first.vertical));
+    let mut any_rtl = first.direction == designcraft_doc::TextDirection::RightToLeft;
     for st in values {
         on = on.filter(|v| *v == st.optical_margin.on);
         size = size.filter(|v| *v == st.optical_margin.size);
         dir = dir.filter(|v| *v == st.direction);
         vert = vert.filter(|v| *v == st.vertical);
+        any_rtl |= st.direction == designcraft_doc::TextDirection::RightToLeft;
     }
-    json!({"opticalMargin": on, "opticalMarginSize": size, "direction": dir, "vertical": vert})
+    // anyRightToLeft: one of the stories is right to left, so the Story panel shows the direction
+    // buttons even where they differ.
+    json!({"opticalMargin": on, "opticalMarginSize": size, "direction": dir, "vertical": vert, "anyRightToLeft": any_rtl})
 }
 
 /// The paragraph attributes whose resolved values differ across the paragraphs of `targets`.
@@ -297,23 +315,62 @@ mod story_options_tests {
     }
 
     #[test]
+    fn story_options_set_and_report_column_direction() {
+        use designcraft_doc::TextDirection;
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "One", "caret": true})).unwrap();
+        let sid = StoryId(a["story"].as_u64().unwrap());
+        s.execute("edit.selectAll", &json!({})).unwrap();
+        let options = |s: &mut Session| s.execute("type.selectionAttrs", &json!({})).unwrap()["storyOptions"].clone();
+        let revision = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().rev;
+        assert_eq!(options(&mut s)["direction"], "leftToRight");
+        let before = revision(&s);
+        s.execute("story.options", &json!({"direction": "rightToLeft", "opticalMargin": true})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().direction, TextDirection::RightToLeft);
+        assert_eq!(revision(&s), before.wrapping_add(1));
+        assert_eq!(options(&mut s)["direction"], "rightToLeft");
+        s.execute("story.options", &json!({"direction": "rightToLeft"})).unwrap();
+        assert_eq!(revision(&s), before.wrapping_add(1));
+        let error = s.execute("story.options", &json!({"direction": "upward"})).unwrap_err();
+        assert!(error.to_string().contains("`direction` must be leftToRight or rightToLeft"));
+        s.execute("text.exitToFrame", &json!({})).unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [0, 300, 300, 500], "content": "text", "text": "Two"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [a["id"], b["id"]]})).unwrap();
+        assert_eq!(options(&mut s)["direction"], Value::Null);
+        assert_eq!(options(&mut s)["anyRightToLeft"], true, "one of them is right to left");
+        s.execute("story.options", &json!({"direction": "rightToLeft"})).unwrap();
+        assert_eq!(options(&mut s)["direction"], "rightToLeft");
+    }
+
+    #[test]
     fn selection_attrs_report_the_story_options_with_differences_as_null() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         let a = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "One"})).unwrap();
         let b = s.execute("frame.create", &json!({"rect": [0, 300, 300, 500], "content": "text", "text": "Two"})).unwrap();
         let options = |s: &mut Session| s.execute("type.selectionAttrs", &json!({})).unwrap()["storyOptions"].clone();
-        assert_eq!(options(&mut s), json!({"opticalMargin": false, "opticalMarginSize": 12.0, "direction": "leftToRight", "vertical": false}));
+        assert_eq!(
+            options(&mut s),
+            json!({"opticalMargin": false, "opticalMarginSize": 12.0, "direction": "leftToRight", "vertical": false, "anyRightToLeft": false})
+        );
         s.execute("story.options", &json!({"story": b["story"], "opticalMargin": true, "opticalMarginSize": 18})).unwrap();
         assert_eq!(
             options(&mut s),
-            json!({"opticalMargin": true, "opticalMarginSize": 18.0, "direction": "leftToRight", "vertical": false}),
+            json!({"opticalMargin": true, "opticalMarginSize": 18.0, "direction": "leftToRight", "vertical": false, "anyRightToLeft": false}),
             "the selected frame's story"
         );
         s.execute("selection.set", &json!({"ids": [a["id"], b["id"]]})).unwrap();
-        assert_eq!(options(&mut s), json!({"opticalMargin": null, "opticalMarginSize": null, "direction": "leftToRight", "vertical": false}));
+        assert_eq!(
+            options(&mut s),
+            json!({"opticalMargin": null, "opticalMarginSize": null, "direction": "leftToRight", "vertical": false, "anyRightToLeft": false})
+        );
         s.execute("story.options", &json!({"opticalMarginSize": 18})).unwrap();
-        assert_eq!(options(&mut s), json!({"opticalMargin": null, "opticalMarginSize": 18.0, "direction": "leftToRight", "vertical": false}));
+        assert_eq!(
+            options(&mut s),
+            json!({"opticalMargin": null, "opticalMarginSize": 18.0, "direction": "leftToRight", "vertical": false, "anyRightToLeft": false})
+        );
     }
 
     #[test]
