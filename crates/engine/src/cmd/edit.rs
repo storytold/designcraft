@@ -546,7 +546,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: clipboard text or null, plainText?: bool (false; true uses destination formatting for supplied nonempty text), at?: [x, y] (spread coordinates of a new text frame's center)}. Omit text or pass null to paste objects.",
+            "{inPlace?: bool, spread?: index (0), text?: clipboard text, plainText?: bool (false; true uses destination formatting for supplied text), at?: [x, y] (spread coordinates of a new text frame's center)}. The desktop app can supply system clipboard text. If the engine receives no text, it pastes from the session clipboard according to the selection. With plainText false, null or an empty string supplies no text. With plainText true, supplied text must be a nonempty string.",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
