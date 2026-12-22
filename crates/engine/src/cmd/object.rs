@@ -1378,35 +1378,24 @@ pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names:
                 }
             }
         }
-        // An override reserves only names of parent pages that a document page shows: a parent
-        // page that no document page shows is never exported.
-        let shown = names.shown_parents_only.then(|| {
-            let mut shown: HashSet<(usize, usize)> = HashSet::new();
+        if names.shown_parents_only {
+            // An override reserves only names of parent items that a document page shows: an item
+            // hidden by a page's override, or on a parent page no document page shows, is never
+            // exported.
             for (si, sp) in dst.spreads.iter().enumerate() {
-                for (pi, pg) in sp.pages.iter().enumerate() {
-                    if pg.show_parent_items {
-                        shown.extend(dst.shown_parent_pages(SpreadRef::Doc(si), pi));
+                for pi in 0..sp.pages.len() {
+                    for shown in dst.shown_parent_items(SpreadRef::Doc(si), pi) {
+                        if !excluded.contains(&shown.item.id) {
+                            shown.item.walk(&mut |i| taken.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+                        }
                     }
                 }
             }
-            shown
-        });
-        for (ppi, sp) in dst.parents.iter().enumerate() {
-            let pages: Option<HashSet<usize>> = shown.as_ref().map(|shown| shown.iter().filter(|(i, _)| *i == ppi).map(|(_, j)| *j).collect());
-            if pages.as_ref().is_some_and(HashSet::is_empty) {
-                continue;
-            }
-            for item in &sp.items {
-                if excluded.contains(&item.id) {
-                    continue;
+        } else {
+            for sp in &dst.parents {
+                for item in &sp.items {
+                    item.walk(&mut |i| taken.extend(i.form_field.as_ref().map(|f| f.name.clone())));
                 }
-                if sp.pages.len() > 1 {
-                    let on_page = sp.page_at_x(item.bounds().center().x);
-                    if pages.as_ref().is_some_and(|pages| !on_page.is_some_and(|j| pages.contains(&j))) {
-                        continue;
-                    }
-                }
-                item.walk(&mut |i| taken.extend(i.form_field.as_ref().map(|f| f.name.clone())));
             }
         }
         taken

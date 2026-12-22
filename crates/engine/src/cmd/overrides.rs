@@ -372,6 +372,32 @@ mod tests {
         assert_eq!(name(copy).as_deref(), Some("Email"), "the unshown right-page field does not force a rename");
     }
 
+    /// A parent item that a page override hides does not reserve a field name (#4228).
+    #[test]
+    fn overriding_ignores_fields_on_a_hidden_parent_item() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        let on_parent = |s: &mut Session, rect: [f64; 4]| {
+            let r = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": rect, "content": "unassigned"})).unwrap();
+            let id = ItemId(r["id"].as_u64().unwrap());
+            s.execute("form.set", &json!({"ids": [id.0], "kind": "textField", "name": "Email"})).unwrap();
+            id
+        };
+        let a = on_parent(&mut s, [72.0, 72.0, 200.0, 120.0]);
+        let b = on_parent(&mut s, [72.0, 160.0, 200.0, 208.0]);
+        // Page 1 overrides A; the user renames its copy, so no visible field uses `Email`.
+        let r = s.execute("layout.overrideParentItems", &json!({"page": 0, "ids": [a.0]})).unwrap();
+        let copy_a = ItemId(r["ids"][0].as_u64().unwrap());
+        s.execute("form.set", &json!({"ids": [copy_a.0], "kind": "textField", "name": "Work"})).unwrap();
+        // Overriding B now: the hidden parent A does not reserve `Email`.
+        let r = s.execute("layout.overrideParentItems", &json!({"page": 0, "ids": [b.0]})).unwrap();
+        let copy_b = ItemId(r["ids"][0].as_u64().unwrap());
+        let d = s.doc().unwrap().doc.clone();
+        let name = |id| d.item(id).and_then(|it| it.form_field.as_ref()).map(|f| f.name.clone());
+        assert_eq!(name(copy_a).as_deref(), Some("Work"));
+        assert_eq!(name(copy_b).as_deref(), Some("Email"), "the hidden parent field does not force a rename");
+    }
+
     /// On a page whose parent B is based on A, A's items can be overridden too.
     #[test]
     fn override_items_from_a_base_parent() {
