@@ -298,14 +298,46 @@ impl Document {
         self.text_variables.iter().position(|v| v.name == name)
     }
 
+    /// The paragraph and character styles named by running-header variables that
+    /// [`Document::adopt_text_variables`] will copy from `src`. Style adoption runs before the
+    /// variable is added, so it uses this to bring the named style along with the definition. A
+    /// destination variable of the same name keeps its own definition and style.
+    pub(crate) fn running_header_styles_to_adopt(&self, src: &Document, slice: &Story) -> (BTreeSet<String>, BTreeSet<String>) {
+        let mut refs = BTreeSet::new();
+        collect_var_refs(slice, 0, &mut refs);
+        for id in self.anchored_stories(slice).keys() {
+            if let Some(st) = self.story(*id) {
+                collect_var_refs(st, 0, &mut refs);
+            }
+        }
+        let mut paras = BTreeSet::new();
+        let mut chars = BTreeSet::new();
+        for i in refs {
+            let Some(v) = src.text_variables.get(i) else { continue };
+            if self.variable(&v.name).is_some() {
+                continue;
+            }
+            if let VarKind::RunningHeader { style, character, .. } = &v.kind {
+                if *character {
+                    chars.insert(style.clone());
+                } else {
+                    paras.insert(style.clone());
+                }
+            }
+        }
+        (paras, chars)
+    }
+
     /// Adopt the text variables that pasted text `slice` names, from `src`: the variables in the
     /// slice's text, its table cells and notes, and the stories of its anchored text frames. A
     /// variable whose name this document already has keeps this document's definition; another
-    /// comes in as a copy of `src`'s. The instance markers in the pasted text follow. When no
-    /// variable index is free ([`VAR_MAX`]), or the next free index is named by a marker in
-    /// another story (which must stay unbound), an instance becomes plain text of the value
-    /// `src` gives it. A running header or a section's last page number has no value without its
-    /// composed page, so such an instance is an error instead of wrong text.
+    /// comes in as a copy of `src`'s. A running header also brings its named style from `src`
+    /// when this document lacks that style; if neither document defines it, the header shows no
+    /// text. The instance markers in the pasted text follow. When no variable index is free
+    /// ([`VAR_MAX`]), or the next free index is named by a marker in another story (which must
+    /// stay unbound), an instance becomes plain text of the value `src` gives it. A running
+    /// header or a section's last page number has no value without its composed page, so such an
+    /// instance is an error instead of wrong text.
     pub fn adopt_text_variables(&mut self, src: &Document, slice: &mut Story) -> Result<(), DocError> {
         let mut refs = BTreeSet::new();
         collect_var_refs(slice, 0, &mut refs);

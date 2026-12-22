@@ -457,6 +457,63 @@ fn pasted_text_variables_in_a_note_are_remapped() {
     assert_eq!(d.variable_value(ni, Some(0)).as_deref(), Some("Note value"));
 }
 
+/// A pasted running header uses the destination's style when it has one, brings the source's
+/// named style when it lacks it, and shows no text when neither document defines the style.
+#[test]
+fn pasted_running_header_adopts_or_uses_its_named_style() {
+    use designcraft_doc::vars::var_char;
+    for (dest_style, source_style, want_style, want_text) in [
+        (None, Some("Italic"), Some("Italic"), "[Destination]"),
+        (Some("Bold"), Some("Italic"), Some("Bold"), "[Destination]"),
+        (None, None, None, "[]"),
+    ] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        if let Some(f) = source_style {
+            s.execute("style.paragraph.create", &json!({"name": "Heading", "chars": {"fontStyle": f}})).unwrap();
+        }
+        s.execute("variables.define", &json!({"name": "Head", "type": "runningHeader", "style": "Heading"})).unwrap();
+        let i = s.doc().unwrap().doc.variable("Head").unwrap();
+        let source = frame(&mut s, &format!("[{}]", var_char(i).unwrap()));
+        let len = s.doc().unwrap().doc.story(source).unwrap().len();
+        s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+        let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+        s.execute("file.new", &json!({})).unwrap();
+        if let Some(f) = dest_style {
+            s.execute("style.paragraph.create", &json!({"name": "Heading", "chars": {"fontStyle": f}})).unwrap();
+        }
+        let target = frame(&mut s, "");
+        s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert!(d.variable("Head").is_some(), "the running header came along");
+        assert_eq!(d.styles.para("Heading").and_then(|st| st.chars.font_style.clone()).as_deref(), want_style);
+        if want_style.is_none() {
+            assert!(d.styles.para("Heading").is_none(), "no style is made up for a missing one");
+        }
+        // A paragraph in the named style on the target page gives the running header its text.
+        let heading = frame(&mut s, "Destination");
+        if s.doc().unwrap().doc.styles.para("Heading").is_some() {
+            let hlen = s.doc().unwrap().doc.story(heading).unwrap().len();
+            s.execute("text.select", &json!({"story": heading.0, "anchor": 0, "focus": hlen})).unwrap();
+            s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+        }
+        let d = s.doc().unwrap().doc.clone();
+        let shown: String = s
+            .cache
+            .get(&d, target, Some(0))
+            .frames
+            .iter()
+            .flat_map(|f| &f.lines)
+            .flat_map(|l| &l.glyphs)
+            .filter(|g| g.visible && g.adv > 0.0)
+            .map(|g| g.rendered_char)
+            .collect();
+        assert_eq!(shown, want_text, "style {want_style:?}");
+    }
+}
+
 /// When the target document has no free variable index, a pasted instance becomes plain text
 /// instead of naming an unrelated variable at the source index.
 #[test]
