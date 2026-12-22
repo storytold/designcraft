@@ -529,6 +529,7 @@ mod tests {
             });
             let id = app.canvas.separations.entries[0].texture.as_ref().expect("the sheet is painted").1.id();
             let egui::ImageData::Color(image) = output.textures_delta.set.remove(&id).and_then(|mut d| d.pop()).unwrap().image;
+            output.textures_delta.clear();
             image.pixels.clone()
         };
         let no_cyan = painted(false, &["Cyan"]);
