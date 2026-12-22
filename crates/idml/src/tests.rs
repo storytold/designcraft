@@ -5916,6 +5916,56 @@ fn text_frame_with_both_body_and_path_text_keeps_body() {
     assert!(warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "warns about dropped path text: {:?}", warnings);
 }
 
+#[test]
+fn type_on_a_path_alignment_names() {
+    use designcraft_doc::PathAlign as A;
+    for (align, name) in [
+        (A::Baseline, "BaselineTextAlignment"),
+        (A::Ascender, "AscenderTextAlignment"),
+        (A::Descender, "DescenderTextAlignment"),
+        (A::Center, "CenterTextAlignment"),
+    ] {
+        assert_eq!(crate::names::path_align_out(align), name);
+        assert_eq!(crate::names::path_align_in(name), Some(align));
+        // Older DesignCraft exports.
+        assert_eq!(crate::names::path_align_in(&name.replace("TextAlignment", "Alignment")), Some(align));
+    }
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_path.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <Polygon Self="f">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="path" TextAlignment="SomethingElse"/>
+    </Polygon>
+  </Spread>
+</idPkg:Spread>"#;
+    let path_text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="path"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    for (value, align, warns) in [("AscenderTextAlignment", A::Ascender, false), ("SomethingElse", A::Baseline, true)] {
+        let spread = spread.replace("SomethingElse", value);
+        let imported = import_idml_report(
+            &zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread.as_str()), ("Stories/Story_path.xml", path_text)]),
+            &|_| None,
+        )
+        .unwrap();
+        let tf = imported.document.spreads[0].items[0].text_frame().expect("the path is a text frame");
+        assert_eq!(tf.options.path.as_ref().map(|p| p.align), Some(align));
+        assert_eq!(imported.warnings.iter().any(|w| w.contains("unknown alignment")), warns, "{:?}", imported.warnings);
+    }
+}
+
 /// A TextFrame whose own story holds only a table, with a TextPath child naming another story:
 /// the table is body content, so the frame keeps it and the path text is dropped with a warning.
 #[test]
