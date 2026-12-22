@@ -3,6 +3,7 @@ use super::EngineError;
 use super::bytes::{base64_encode, from_bytes, to_bytes};
 use super::place::read_source;
 use super::{ItemId, Rect, Result, Selection, Session, Value, bad, json, str_param};
+use designcraft_doc::{AdoptedStyles, Document};
 
 /// The selection as `.designcraft` snippet bytes.
 pub(crate) fn snippet_bytes(s: &mut Session) -> Result<Vec<u8>> {
@@ -35,21 +36,106 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
         _ => designcraft_geom::Vec2::ZERO,
     };
     s.edit(|d, sel| {
-        // Bring over styles and swatches the snippet uses that this document lacks.
-        for sw in &src.swatches {
-            if d.swatch(&sw.name).is_none() {
-                d.swatches.push(sw.clone());
-            }
-        }
-        let missing_p: Vec<_> = src.styles.paragraph.iter().filter(|ps| d.styles.para(&ps.name).is_none()).cloned().collect();
-        let missing_c: Vec<_> = src.styles.character.iter().filter(|cs| d.styles.char_style(&cs.name).is_none()).cloned().collect();
-        if !missing_p.is_empty() || !missing_c.is_empty() {
-            let st = d.styles_mut();
-            st.paragraph.extend(missing_p);
-            st.character.extend(missing_c);
-        }
         let new = crate::cmd::object::duplicate_from(d, &src, &ids, sr, off)?;
+        add_missing_styles_and_swatches(d, &src);
         *sel = Selection::items(new.clone());
         Ok(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}))
     })
+}
+
+/// Bring from `src` the paragraph styles, character styles and swatches `d` still lacks. Called
+/// after the placed objects are copied, which adopts what they use (following renamed swatches and
+/// dropping taken shortcuts); the styles added here follow the same rules.
+pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document) {
+    let missing_p: Vec<_> = src.styles.paragraph.iter().filter(|ps| d.styles.para(&ps.name).is_none()).cloned().collect();
+    let missing_c: Vec<_> = src.styles.character.iter().filter(|cs| d.styles.char_style(&cs.name).is_none()).cloned().collect();
+    if !missing_p.is_empty() || !missing_c.is_empty() {
+        let mut adopted = AdoptedStyles {
+            paragraph: missing_p.iter().map(|ps| ps.name.clone()).collect(),
+            character: missing_c.iter().map(|cs| cs.name.clone()).collect(),
+            ..Default::default()
+        };
+        let before = d.styles.clone();
+        let st = d.styles_mut();
+        st.paragraph.extend(missing_p);
+        st.character.extend(missing_c);
+        d.adopt_swatches_of_styles_since(src, &before, &mut adopted);
+        crate::cmd::style::drop_adopted_taken_shortcuts(d, &adopted);
+    }
+    // After the styles: a tint or gradient they use has to follow the renamed swatches it is built from.
+    for sw in &src.swatches {
+        if d.swatch(&sw.name).is_none() {
+            d.swatches.push(sw.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use designcraft_doc::Document;
+    use designcraft_doc::color::{Color, ColorType, Swatch, SwatchValue};
+    use serde_json::{Value, json};
+
+    use crate::Session;
+
+    fn run(s: &mut Session, id: &str, p: Value) -> Value {
+        s.execute(id, &p).unwrap()
+    }
+
+    /// A new document whose unnamed colour `Unnamed` is `rgb`.
+    fn document(rgb: [f32; 3]) -> Session {
+        let mut s = Session::new();
+        run(&mut s, "file.new", json!({}));
+        let [r, g, b] = rgb;
+        s.edit(|d, _| {
+            let value = SwatchValue::Color { color: Color::rgb(r, g, b), color_type: ColorType::Process };
+            d.swatches.push(Swatch { name: "Unnamed".into(), value, locked: false, named: false, hidden: true });
+            Ok(())
+        })
+        .unwrap();
+        s
+    }
+
+    fn style(s: &mut Session, name: &str, shortcut: &str, fill: &str) {
+        run(s, "style.paragraph.create", json!({"name": name, "shortcut": shortcut, "chars": {"fill": fill}}));
+    }
+
+    #[test]
+    fn placed_styles_keep_their_colour_and_take_no_shortcut_in_use() {
+        let mut source = document([1.0, 0.0, 0.0]);
+        source
+            .edit(|d, _| {
+                let value = SwatchValue::Tint { base: "Unnamed".into(), tint: 0.5 };
+                d.swatches.push(Swatch { name: "Half".into(), value, locked: false, named: true, hidden: false });
+                Ok(())
+            })
+            .unwrap();
+        style(&mut source, "Used", "Cmd+Alt+4", "Unnamed");
+        style(&mut source, "Spare", "Cmd+Alt+5", "Unnamed");
+        style(&mut source, "Tinted", "Cmd+Alt+6", "Half");
+        let made = run(&mut source, "frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "AB"}));
+        run(&mut source, "text.select", json!({"story": made["story"], "anchor": 0, "focus": 2}));
+        run(&mut source, "style.paragraph.apply", json!({"name": "Used"}));
+        run(&mut source, "selection.set", json!({"ids": [made["id"]]}));
+        let snippet = run(&mut source, "snippet.export", json!({}))["base64"].clone();
+        let whole = crate::cmd::base64_encode(&designcraft_format::save(&source.doc().unwrap().doc).unwrap());
+
+        for (id, p) in [("snippet.place", json!({"base64": snippet})), ("file.place", json!({"base64": whole, "name": "A.designcraft"}))] {
+            let mut s = document([0.0, 0.0, 1.0]);
+            style(&mut s, "First", "Cmd+Alt+4", "Unnamed");
+            style(&mut s, "Second", "Cmd+Alt+5", "Unnamed");
+            style(&mut s, "Third", "Cmd+Alt+6", "Unnamed");
+            run(&mut s, id, p);
+            let d = &s.doc().unwrap().doc;
+            for (name, mine) in [("Used", "First"), ("Spare", "Second"), ("Tinted", "Third")] {
+                let arrived = d.styles.para(name).unwrap();
+                assert_eq!(arrived.shortcut, "", "{id} {name}");
+                assert_ne!(d.styles.para(mine).unwrap().shortcut, "", "{id} {mine}");
+                let colour = |d: &Document, name: &str| d.resolve_color(d.styles.para(name)?.chars.fill.as_deref()?, 1.0);
+                let there = colour(&source.doc().unwrap().doc, name);
+                assert!(there.is_some(), "{id} {name}");
+                assert_eq!(colour(d, name), there, "{id} {name}");
+            }
+        }
+    }
 }
