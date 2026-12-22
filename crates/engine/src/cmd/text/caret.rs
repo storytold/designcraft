@@ -838,9 +838,75 @@ mod multi_click_tests {
 
 #[cfg(test)]
 mod drag_text_tests {
+    use std::sync::Arc;
+
+    use designcraft_doc::{AssetId, Content, Graphic, ItemId, StoryId};
+    use designcraft_geom::Affine;
     use serde_json::json;
 
     use crate::Session;
+
+    #[test]
+    fn dragging_an_image_or_its_caption_keeps_the_link_and_a_copy_gets_none() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 200], "content": "text", "text": "Hello brave world"})).unwrap();
+        let (fid, sid) = (r["id"].as_u64().unwrap(), r["story"].as_u64().unwrap());
+        let caption = s.execute("frame.create", &json!({"rect": [0, 300, 30, 314], "content": "text", "text": "Cap"})).unwrap();
+        let caption = caption["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [caption], "story": sid, "pos": 17})).unwrap();
+        let image = s.execute("frame.create", &json!({"rect": [0, 340, 12, 350]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [image], "story": sid, "pos": 6})).unwrap();
+        s.edit(|d, _| {
+            let obj = Arc::make_mut(&mut d.story_mut(StoryId(sid)).unwrap().objects[0]);
+            obj.item.content = Content::Graphic(Graphic {
+                layer_options: None,
+                asset: AssetId(1),
+                size: (12.0, 10.0),
+                xf: Affine::IDENTITY,
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+            });
+            Ok(json!({}))
+        })
+        .unwrap();
+        s.execute("anchored.linkCaption", &json!({"image": image, "caption": caption})).unwrap();
+        // Select `range`, press on the glyph at byte `press` and release on the one at byte `drop`.
+        let drag = |s: &mut Session, range: (usize, usize), press: usize, drop: usize, copy: bool| {
+            let at = |s: &Session, b: usize| {
+                let d = &s.doc().unwrap().doc;
+                let cs = designcraft_compose::compose_story(d, StoryId(sid), &Default::default());
+                let l = &cs.frames[0].lines[0];
+                let g = l.glyphs.iter().find(|g| g.byte == b).unwrap();
+                json!([g.x + g.adv * 0.25, l.baseline - 3.0])
+            };
+            s.execute("text.select", &json!({"story": sid, "anchor": range.0, "focus": range.1})).unwrap();
+            let point = at(s, press);
+            let r = s.execute("text.placeCaret", &json!({"frame": fid, "point": point})).unwrap();
+            assert_eq!(r["dragging"], true);
+            let point = at(s, drop);
+            s.execute("text.release", &json!({"frame": fid, "point": point, "moved": true, "copy": copy})).unwrap();
+        };
+        let links = |s: &Session| {
+            let st = s.doc().unwrap().doc.story(StoryId(sid)).unwrap();
+            st.objects.iter().map(|o| o.caption_id).collect::<Vec<_>>()
+        };
+        let linked = vec![Some(ItemId(caption)), None];
+        // The image marker and "brave " move to the start.
+        drag(&mut s, (6, 15), 11, 0, false);
+        assert_eq!(links(&s), linked);
+        // "world" and the caption marker move before "Hello ".
+        drag(&mut s, (15, 23), 17, 9, false);
+        assert_eq!(links(&s), linked);
+        // A copy of the image marker does not link to the original caption.
+        drag(&mut s, (0, 9), 5, 17, true);
+        assert_eq!(links(&s), vec![Some(ItemId(caption)), None, None]);
+        s.doc().unwrap().doc.check().unwrap();
+    }
 
     #[test]
     fn drag_selected_text_to_move_or_copy_it() {

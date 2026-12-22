@@ -143,12 +143,16 @@ impl Story {
     /// Re-link objects that lost their caption while their text was moved inside this story: each
     /// pair from [`Story::caption_links`] is restored when both ends are still here.
     pub fn restore_caption_links(&mut self, links: &[(ItemId, ItemId)]) {
+        if links.is_empty() {
+            return;
+        }
+        let links: HashMap<ItemId, ItemId> = links.iter().copied().collect();
         let ids: HashSet<ItemId> = self.objects.iter().map(|o| o.item.id).collect();
         for obj in &mut self.objects {
             if obj.caption_id.is_some() {
                 continue;
             }
-            if let Some(&(_, caption)) = links.iter().find(|(id, c)| *id == obj.item.id && ids.contains(c)) {
+            if let Some(&caption) = links.get(&obj.item.id).filter(|c| ids.contains(c)) {
                 Arc::make_mut(obj).caption_id = Some(caption);
             }
         }
