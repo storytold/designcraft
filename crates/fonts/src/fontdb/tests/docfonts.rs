@@ -432,6 +432,62 @@ fn pdf_subsetted_document_fonts_are_skipped_when_system_font_exists() {
 }
 
 #[test]
+fn a_wws_distinct_subsetted_document_font_is_kept() {
+    const TYPO: &str = "DocFont SubsetWws";
+    const WWS_TEXT: &str = "DocFont SubsetWws Text";
+    const WWS_DISP: &str = "DocFont SubsetWws Display";
+    let root = temp_dir("pdf-subset-wws");
+    let system = root.join("system");
+    let folder = root.join(DOCUMENT_FONTS_FOLDER);
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+
+    // Installed face has the same typographic family/style and unprefixed PS name, but a different WWS family.
+    std::fs::write(
+        system.join("Installed-Text.ttf"),
+        font_with_names(
+            &[(1, WWS_TEXT), (2, "Regular"), (6, "DocFontSubsetWws-Regular"), (16, TYPO), (17, "Regular"), (21, WWS_TEXT), (22, "Regular")],
+            &['a', 'b'],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let subset = font_with_names(
+        &[(1, WWS_DISP), (2, "Regular"), (6, "ZNIBYE+DocFontSubsetWws-Regular"), (16, TYPO), (17, "Regular"), (21, WWS_DISP), (22, "Regular")],
+        &['a'],
+    )
+    .unwrap();
+    std::fs::write(folder.join("Subset-Display.ttf"), &subset).unwrap();
+
+    let db = FontDb::with_font_dirs(vec![system.clone()]);
+    for r in [db.load_document_fonts(&folder, &|_| Ok(())), db.load_document_font_files(vec![("Subset-Display.ttf".to_string(), subset.clone())])] {
+        assert_eq!(r.faces, 1, "WWS-distinct subset must be preserved: {:?}", r.skipped);
+        let face = db.scoped(r.scope).face(WWS_DISP, "Regular");
+        assert!(face.wws.as_ref().is_some_and(|(wf, _)| wf == WWS_DISP));
+        assert!(matches!(face.source, FontSource::Document(_) | FontSource::DocumentContents(_)));
+    }
+
+    // When the installed fonts also have the subset's WWS family/style pair, it is skipped.
+    std::fs::write(
+        system.join("Installed-Display.ttf"),
+        font_with_names(
+            &[(1, WWS_DISP), (2, "Regular"), (6, "DocFontSubsetWws-Display"), (16, TYPO), (17, "Regular"), (21, WWS_DISP), (22, "Regular")],
+            &['a', 'b'],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let db_with_display = FontDb::with_font_dirs(vec![system]);
+    for r in [
+        db_with_display.load_document_fonts(&folder, &|_| Ok(())),
+        db_with_display.load_document_font_files(vec![("Subset-Display.ttf".to_string(), subset)]),
+    ] {
+        assert_eq!((r.faces, r.scope), (0, 0), "subset skipped when WWS pair also matches installed font");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn empty_glyf_contours_are_uncovered_for_visible_chars_and_covered_for_whitespace() {
     let db = FontDb::with_font_dirs(vec![]);
     // 'A' is mapped to Source Sans 3's empty space glyph (numberOfContours == 0); 'B' to 'X';

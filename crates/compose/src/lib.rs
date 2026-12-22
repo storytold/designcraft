@@ -7235,6 +7235,8 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
 pub const MAX_DROP_CAP_LINES: u32 = 25;
 pub const MAX_DROP_CAP_CHARS: u32 = 150;
 
+pub use shape::overlay_bands;
+
 /// The character-style ranges composition lays over paragraph `prange` of `text` under the
 /// text's own formatting: its drop cap's, nested and GREP styles, in application order (a later
 /// range wins where two set the same attribute). Nested line styles are left out: they follow

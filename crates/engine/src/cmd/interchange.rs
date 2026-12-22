@@ -287,15 +287,29 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         }
     };
     // A bullet, ruby or kenten font is a pair of its own, outside the text font's cascade.
-    // `unnamed` is what an empty style name stands for: "Regular" for ruby and kenten, and
-    // nothing ("") for a bullet, which is then drawn in its paragraph's style, so only its
-    // family is resolved. A style left to inheritance (`None`) stays so.
-    let resolve_opt = |family: &mut Option<String>, style: &mut Option<String>, unnamed: &str| {
+    // For a bullet, an empty style ("") means the paragraph's own style, so only its family is
+    // resolved; a style left to inheritance (`None`) stays so.
+    let resolve_bullet = |family: &mut Option<String>, style: &mut Option<String>| {
         let Some(fam) = family.as_deref() else { return };
         let named = style.as_deref().filter(|s| !s.trim().is_empty());
-        let (rf, rs) = lookup_target(fam, named.unwrap_or(if style.is_some() { unnamed } else { "Regular" }));
-        // An empty name is kept while what it stands for still names the resolved face.
-        let keep_style = style.is_none() || (named.is_none() && rs.eq_ignore_ascii_case(unnamed));
+        let (rf, rs) = lookup_target(fam, named.unwrap_or(if style.is_some() { "" } else { "Regular" }));
+        let keep_style = style.is_none() || (named.is_none() && rs.is_empty());
+        *family = Some(rf);
+        if !keep_style {
+            *style = Some(rs);
+        }
+    };
+    // For ruby and kenten, an empty or absent style resolves as "Regular" when no inherited style
+    // supplies one. `None` is preserved only when the mapped style matches what auxiliary
+    // inheritance + default ("Regular") will supply after rewriting.
+    let resolve_aux = |family: &mut Option<String>, style: &mut Option<String>, orig_inherited: Option<&str>, new_inherited: Option<&str>| {
+        let Some(fam) = family.as_deref() else { return };
+        let named = style.as_deref().filter(|s| !s.trim().is_empty());
+        let orig_style =
+            named.or_else(|| if style.is_some() { Some("Regular") } else { orig_inherited.filter(|s| !s.trim().is_empty()) }).unwrap_or("Regular");
+        let (rf, rs) = lookup_target(fam, orig_style);
+        let after_style = if style.is_none() { new_inherited.filter(|s| !s.trim().is_empty()).unwrap_or("Regular") } else { "Regular" };
+        let keep_style = (style.is_none() || named.is_none()) && rs.eq_ignore_ascii_case(after_style);
         *family = Some(rf);
         if !keep_style {
             *style = Some(rs);
@@ -339,12 +353,13 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
             *style = rs;
         }
     };
-    let resolve_non_inherited_char_attrs = |c: &mut designcraft_doc::CharAttrs| {
-        resolve_opt(&mut c.kenten_font, &mut c.kenten_font_style, "Regular");
-        resolve_opt(&mut c.ruby_font, &mut c.ruby_font_style, "Regular");
-    };
+    let resolve_aux_char_attrs =
+        |c: &mut designcraft_doc::CharAttrs, orig_k: Option<&str>, new_k: Option<&str>, orig_r: Option<&str>, new_r: Option<&str>| {
+            resolve_aux(&mut c.kenten_font, &mut c.kenten_font_style, orig_k, new_k);
+            resolve_aux(&mut c.ruby_font, &mut c.ruby_font_style, orig_r, new_r);
+        };
     let resolve_para_attrs = |p: &mut designcraft_doc::ParaAttrs| {
-        resolve_opt(&mut p.bullet_font, &mut p.bullet_font_style, "");
+        resolve_bullet(&mut p.bullet_font, &mut p.bullet_font_style);
     };
 
     let styles = std::sync::Arc::make_mut(&mut doc.styles);
@@ -352,12 +367,26 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
     // from a parent style already rewritten.
     let orig_para = style_fonts(styles.paragraph.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)));
     let orig_char = style_fonts(styles.character.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)));
+    let orig_kenten_para = style_fonts_by(styles.paragraph.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)), |c| {
+        (&c.kenten_font, &c.kenten_font_style)
+    });
+    let orig_kenten_char = style_fonts_by(styles.character.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)), |c| {
+        (&c.kenten_font, &c.kenten_font_style)
+    });
+    let orig_ruby_para =
+        style_fonts_by(styles.paragraph.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)), |c| (&c.ruby_font, &c.ruby_font_style));
+    let orig_ruby_char =
+        style_fonts_by(styles.character.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)), |c| (&c.ruby_font, &c.ruby_font_style));
     for s in &mut styles.paragraph {
         // Text with no style named anywhere is Regular.
         let orig = based_on_fonts(&orig_para, s.based_on.as_deref());
         let new = rewritten(orig, Some("Regular"));
         rewrite_inherited(&mut s.chars.font_family, &mut s.chars.font_style, orig, (new.0.as_deref(), new.1.as_deref()), Some("Regular"));
-        resolve_non_inherited_char_attrs(&mut s.chars);
+        let orig_k = based_on_fonts(&orig_kenten_para, s.based_on.as_deref());
+        let new_k = rewritten(orig_k, Some("Regular"));
+        let orig_r = based_on_fonts(&orig_ruby_para, s.based_on.as_deref());
+        let new_r = rewritten(orig_r, Some("Regular"));
+        resolve_aux_char_attrs(&mut s.chars, orig_k.1, new_k.1.as_deref(), orig_r.1, new_r.1.as_deref());
         resolve_para_attrs(&mut s.para);
     }
     for s in &mut styles.character {
@@ -365,7 +394,11 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         let orig = based_on_fonts(&orig_char, s.based_on.as_deref());
         let new = rewritten(orig, None);
         rewrite_inherited(&mut s.chars.font_family, &mut s.chars.font_style, orig, (new.0.as_deref(), new.1.as_deref()), None);
-        resolve_non_inherited_char_attrs(&mut s.chars);
+        let orig_k = based_on_fonts(&orig_kenten_char, s.based_on.as_deref());
+        let new_k = rewritten(orig_k, None);
+        let orig_r = based_on_fonts(&orig_ruby_char, s.based_on.as_deref());
+        let new_r = rewritten(orig_r, None);
+        resolve_aux_char_attrs(&mut s.chars, orig_k.1, new_k.1.as_deref(), orig_r.1, new_r.1.as_deref());
     }
     for cf in &mut styles.composite_fonts {
         for e in &mut cf.entries {
@@ -375,27 +408,67 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
     // The chains as they are now: what a run inherits is read from them, not predicted.
     let new_para = style_fonts(styles.paragraph.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)));
     let new_char = style_fonts(styles.character.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)));
+    let new_kenten_para = style_fonts_by(styles.paragraph.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)), |c| {
+        (&c.kenten_font, &c.kenten_font_style)
+    });
+    let new_kenten_char = style_fonts_by(styles.character.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)), |c| {
+        (&c.kenten_font, &c.kenten_font_style)
+    });
+    let new_ruby_para =
+        style_fonts_by(styles.paragraph.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)), |c| (&c.ruby_font, &c.ruby_font_style));
+    let new_ruby_char =
+        style_fonts_by(styles.character.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)), |c| (&c.ruby_font, &c.ruby_font_style));
+    let styles = &doc.styles;
     let mut rewrite_story = |st: &mut designcraft_doc::Story| {
         // A paragraph runs to the start of the next, so its return is its own.
-        let starts: Vec<usize> = st.para_ranges().iter().map(|r| r.start).collect();
+        let para_ranges = st.para_ranges();
+        let para_overlays = |pi: usize| -> (Vec<(std::ops::Range<usize>, String)>, Vec<(usize, Vec<usize>)>) {
+            let Some(range) = para_ranges.get(pi) else { return (Vec::new(), Vec::new()) };
+            let Some(p) = st.paras.get(pi) else { return (Vec::new(), Vec::new()) };
+            let pp = styles.resolve_para(p).0;
+            if pp.nested_styles.is_empty() && pp.grep_styles.is_empty() && pp.drop_cap_style.is_empty() {
+                return (Vec::new(), Vec::new());
+            }
+            let overlays = designcraft_compose::paragraph_style_overlays(&st.text, range.clone(), &pp, st.vertical);
+            if overlays.is_empty() {
+                return (Vec::new(), Vec::new());
+            }
+            let bands = designcraft_compose::overlay_bands(&overlays);
+            (overlays, bands)
+        };
         let mut runs: Vec<designcraft_doc::CharRun> = Vec::with_capacity(st.chars.len());
         let (mut pos, mut pi) = (0usize, 0usize);
+        let (mut overlays, mut bands) = para_overlays(0);
         for mut run in std::mem::take(&mut st.chars) {
-            // A run is resolved paragraph by paragraph: a family written for one paragraph's
-            // font must not reach the next paragraph's text.
+            // A run is resolved paragraph by paragraph (and per automatic character-style overlay
+            // band): a family written for one stretch must not reach the next.
             let first = runs.len();
             let mut left = run.len;
             loop {
-                while starts.get(pi + 1).is_some_and(|next| pos >= *next) {
+                while para_ranges.get(pi + 1).is_some_and(|next| pos >= next.start) {
                     pi += 1;
+                    (overlays, bands) = para_overlays(pi);
                 }
-                let len = starts.get(pi + 1).map_or(left, |next| left.min(next - pos));
+                let para_end = para_ranges.get(pi + 1).map_or(pos + left, |next| next.start);
+                let (next_cut, covering) = if overlays.is_empty() {
+                    (para_end, &[][..])
+                } else {
+                    let k = bands.partition_point(|(at, _)| *at <= pos).saturating_sub(1);
+                    let to = bands.get(k + 1).map_or(para_end, |(next, _)| (*next).min(para_end));
+                    let cov = bands.get(k).map_or(&[][..], |(_, c)| &c[..]);
+                    (to, cov)
+                };
+                let len = left.min(next_cut - pos);
                 let mut format = if len == left { std::mem::take(&mut run.format) } else { run.format.clone() };
                 let para_style = st.paras.get(pi).map_or("", |p| p.style.as_str());
-                let orig = run_fonts(&orig_para, &orig_char, para_style, &format.style);
-                let new = run_fonts(&new_para, &new_char, para_style, &format.style);
+                let orig = overlay_run_fonts(&orig_para, &orig_char, para_style, &overlays, covering, &format.style);
+                let new = overlay_run_fonts(&new_para, &new_char, para_style, &overlays, covering, &format.style);
                 rewrite_inherited(&mut format.over.font_family, &mut format.over.font_style, orig, new, Some("Regular"));
-                resolve_non_inherited_char_attrs(&mut format.over);
+                let orig_k = overlay_run_fonts(&orig_kenten_para, &orig_kenten_char, para_style, &overlays, covering, &format.style);
+                let new_k = overlay_run_fonts(&new_kenten_para, &new_kenten_char, para_style, &overlays, covering, &format.style);
+                let orig_r = overlay_run_fonts(&orig_ruby_para, &orig_ruby_char, para_style, &overlays, covering, &format.style);
+                let new_r = overlay_run_fonts(&new_ruby_para, &new_ruby_char, para_style, &overlays, covering, &format.style);
+                resolve_aux_char_attrs(&mut format.over, orig_k.1, new_k.1, orig_r.1, new_r.1);
                 // The parts of a run that came out alike stay one run.
                 let same_run = runs.len() > first;
                 match runs.last_mut() {
@@ -412,7 +485,11 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         st.chars = runs;
         for p in &mut st.paras {
             resolve_para_attrs(&mut p.para);
-            resolve_non_inherited_char_attrs(&mut p.chars);
+            let orig_k = chain_fonts(&orig_kenten_para, &p.style, STYLE_CHAIN_DEPTH);
+            let new_k = chain_fonts(&new_kenten_para, &p.style, STYLE_CHAIN_DEPTH);
+            let orig_r = chain_fonts(&orig_ruby_para, &p.style, STYLE_CHAIN_DEPTH);
+            let new_r = chain_fonts(&new_ruby_para, &p.style, STYLE_CHAIN_DEPTH);
+            resolve_aux_char_attrs(&mut p.chars, orig_k.1, new_k.1, orig_r.1, new_r.1);
         }
     };
     for st in doc.stories.values_mut() {
@@ -438,9 +515,17 @@ const STYLE_CHAIN_DEPTH: usize = 32;
 /// The fonts of styles (name, Based On, character attributes) by name: the first of a name, as
 /// a chain finds it.
 fn style_fonts<'a>(styles: impl Iterator<Item = (&'a str, Option<&'a str>, &'a designcraft_doc::CharAttrs)>) -> StyleFonts {
+    style_fonts_by(styles, |c| (&c.font_family, &c.font_style))
+}
+
+fn style_fonts_by<'a>(
+    styles: impl Iterator<Item = (&'a str, Option<&'a str>, &'a designcraft_doc::CharAttrs)>,
+    pair: impl Fn(&designcraft_doc::CharAttrs) -> (&Option<String>, &Option<String>),
+) -> StyleFonts {
     let mut fonts = StyleFonts::new();
     for (name, based_on, chars) in styles {
-        fonts.entry(name.to_string()).or_insert_with(|| (based_on.map(str::to_string), chars.font_family.clone(), chars.font_style.clone()));
+        let (f, s) = pair(chars);
+        fonts.entry(name.to_string()).or_insert_with(|| (based_on.map(str::to_string), f.clone(), s.clone()));
     }
     fonts
 }
@@ -473,10 +558,25 @@ fn based_on_fonts<'a>(fonts: &'a StyleFonts, based_on: Option<&str>) -> FontPair
     based_on.map(|parent| chain_fonts(fonts, parent, STYLE_CHAIN_DEPTH - 1)).unwrap_or_default()
 }
 
-/// What a run inherits: its paragraph's style, under its character style.
-fn run_fonts<'a>(para: &'a StyleFonts, character: &'a StyleFonts, para_style: &str, char_style: &str) -> FontPair<'a> {
-    let (p, c) = (chain_fonts(para, para_style, STYLE_CHAIN_DEPTH), chain_fonts(character, char_style, STYLE_CHAIN_DEPTH));
-    (c.0.or(p.0), c.1.or(p.1))
+/// What a run inherits: its paragraph's style, under any covering automatic character-style
+/// overlays (in application order), under its own character style.
+fn overlay_run_fonts<'a>(
+    para: &'a StyleFonts,
+    character: &'a StyleFonts,
+    para_style: &str,
+    overlays: &[(std::ops::Range<usize>, String)],
+    covering: &[usize],
+    char_style: &str,
+) -> FontPair<'a> {
+    let mut pair = chain_fonts(para, para_style, STYLE_CHAIN_DEPTH);
+    for &i in covering {
+        if let Some((_, st)) = overlays.get(i) {
+            let ov = chain_fonts(character, st, STYLE_CHAIN_DEPTH);
+            pair = (ov.0.or(pair.0), ov.1.or(pair.1));
+        }
+    }
+    let ch = chain_fonts(character, char_style, STYLE_CHAIN_DEPTH);
+    (ch.0.or(pair.0), ch.1.or(pair.1))
 }
 
 /// [`glyph_char`] in the fonts of `scope` too: a package's Document Fonts, loaded before it is
@@ -2525,5 +2625,91 @@ mod nested_layer_tests {
         assert!(before.iter().any(reached) && !before.iter().all(reached));
         let expected: Vec<Pair> = before.iter().map(|p| if reached(p) { pair("DC Deep Real", "Regular") } else { p.clone() }).collect();
         assert_eq!(drawn_fonts(&doc), expected);
+    }
+
+    #[test]
+    fn idml_ruby_and_kenten_fonts_preserve_mapped_style_when_inherited_is_none() {
+        add_font(&[(1, "DC Aux2 Real"), (2, "Regular"), (16, "DC Aux2 Real"), (17, "Book"), (6, "DCAux2Real-Book")]);
+        add_font(&[(1, "DC Aux2 Real"), (2, "Regular"), (6, "DCAux2Real-Regular")]);
+        let fonts = fonts_xml(&[("DC Aux2 Alias", "Regular", "DCAux2Real-Book")]);
+        let mut parent = para_style("AuxParent", None, None, None);
+        parent.chars.kenten_font = Some("DC Aux2 Alias".into());
+        parent.chars.ruby_font = Some("DC Aux2 Alias".into());
+        let mut child = para_style("AuxChild", Some("AuxParent"), None, None);
+        child.chars.kenten_font = Some("DC Aux2 Alias".into());
+        child.chars.ruby_font = Some("DC Aux2 Alias".into());
+        let mut doc = font_doc(vec![parent, child], vec![], "a\nb", &["AuxParent", "AuxChild"], vec![run(3, "", None)]);
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+
+        let parent_style = doc.styles.paragraph.iter().find(|s| s.name == "AuxParent").unwrap();
+        assert_eq!(
+            (parent_style.chars.kenten_font.as_deref(), parent_style.chars.kenten_font_style.as_deref()),
+            (Some("DC Aux2 Real"), Some("Book"))
+        );
+        assert_eq!((parent_style.chars.ruby_font.as_deref(), parent_style.chars.ruby_font_style.as_deref()), (Some("DC Aux2 Real"), Some("Book")));
+
+        let child_style = doc.styles.paragraph.iter().find(|s| s.name == "AuxChild").unwrap();
+        assert_eq!(
+            (child_style.chars.kenten_font.as_deref(), child_style.chars.kenten_font_style.as_deref()),
+            (Some("DC Aux2 Real"), None),
+            "child genuinely inherits Book from AuxParent"
+        );
+        assert_eq!(
+            (child_style.chars.ruby_font.as_deref(), child_style.chars.ruby_font_style.as_deref()),
+            (Some("DC Aux2 Real"), None),
+            "child genuinely inherits Book from AuxParent"
+        );
+
+        for name in ["AuxParent", "AuxChild"] {
+            let (_, chars) = doc.styles.resolve_para_style(name);
+            assert_eq!((chars.kenten_font, chars.kenten_font_style), pair("DC Aux2 Real", "Book"), "{name}");
+            assert_eq!((chars.ruby_font, chars.ruby_font_style), pair("DC Aux2 Real", "Book"), "{name}");
+        }
+    }
+
+    #[test]
+    fn idml_automatic_character_styles_preserve_remapped_paragraph_family() {
+        let chars_needed = &['A', 'b', 'c', 'x', ' '];
+        designcraft_fonts::FontDb::global()
+            .add_font(designcraft_fonts::testing::font_with_names(&[(1, "DC Auto Fam"), (2, "Bold"), (6, "DCAutoFam-Bold")], chars_needed).unwrap());
+        designcraft_fonts::FontDb::global().add_font(
+            designcraft_fonts::testing::font_with_names(&[(1, "DC Auto Fam Book"), (2, "Regular"), (6, "DCAutoFamBook-Regular")], chars_needed)
+                .unwrap(),
+        );
+        let fonts = fonts_xml(&[("DC Auto Fam", "Book", "DCAutoFamBook-Regular"), ("DC Auto Fam", "Bold", "DCAutoFam-Bold")]);
+
+        let mut s = Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        let text = "A bb xx cc";
+        let r = s.execute("frame.create", &serde_json::json!({"rect": [72, 72, 400, 200], "content": "text", "text": text})).unwrap();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+
+        let mut lead = para_style("Lead", None, Some("DC Auto Fam"), Some("Book"));
+        lead.para.drop_cap_lines = Some(2);
+        lead.para.drop_cap_chars = Some(1);
+        lead.para.drop_cap_style = Some("AutoBold".into());
+        lead.para.nested_styles = Some(vec![
+            designcraft_doc::NestedStyle { style: "AutoBold".into(), until: designcraft_doc::NestedUntil::Dropcap, through: true, count: 1 },
+            designcraft_doc::NestedStyle { style: "AutoBold".into(), until: designcraft_doc::NestedUntil::Words, through: true, count: 1 },
+        ]);
+        lead.para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "AutoBold".into(), pattern: "cc".into() }]);
+
+        let mut doc = (*s.doc().unwrap().doc).clone();
+        let styles = Arc::make_mut(&mut doc.styles);
+        styles.paragraph.push(lead);
+        styles.character.push(char_style("AutoBold", None, Some("Bold")));
+        Arc::make_mut(doc.stories.get_mut(&sid).unwrap()).paras[0].style = "Lead".into();
+
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+
+        let cs = designcraft_compose::compose_story(&doc, sid, &Default::default());
+        let face_at = |byte: usize| -> Pair {
+            let g = cs.frames[0].lines.iter().flat_map(|l| &l.glyphs).find(|g| g.byte == byte).unwrap();
+            (g.face.family.clone(), g.face.style.clone())
+        };
+        assert_eq!(face_at(0), pair("DC Auto Fam", "Bold"), "drop cap");
+        assert_eq!(face_at(text.find("bb").unwrap()), pair("DC Auto Fam", "Bold"), "nested style");
+        assert_eq!(face_at(text.find("xx").unwrap()), pair("DC Auto Fam Book", "Regular"), "plain paragraph text");
+        assert_eq!(face_at(text.find("cc").unwrap()), pair("DC Auto Fam", "Bold"), "GREP style");
     }
 }

@@ -26,7 +26,10 @@ impl FontDb {
     /// another family or style does not answer to the names the document uses, so skipping the
     /// subset for it would leave them without a face.
     pub(super) fn should_skip_document_face(&self, f: &FontFace) -> bool {
-        f.postscript_name().is_some_and(|ps| pdf_subset_unprefixed(ps).is_some()) && self.scoped(0).has_style(&f.family, &f.style)
+        let base = self.scoped(0);
+        f.postscript_name().is_some_and(|ps| pdf_subset_unprefixed(ps).is_some())
+            && base.has_style(&f.family, &f.style)
+            && f.wws.as_ref().is_none_or(|(wf, ws)| base.has_style(wf, ws))
     }
 
     /// [`FontDb::load_document_fonts`] for fonts given as (file name, contents) instead of a folder
