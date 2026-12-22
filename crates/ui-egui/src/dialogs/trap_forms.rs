@@ -726,6 +726,7 @@ pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod tests {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use serde_json::{Value, json};
 
     use crate::dialogs::table_layout_kit as kit;
