@@ -5,7 +5,7 @@ use designcraft_doc::Document;
 use serde_json::{Value, json};
 
 use super::{
-    Domain, Search, bad, change_clipboard, change_request, check_document_change, document_targets, glyph, replacement, search, target_text,
+    Domain, Outcome, Search, bad, change_clipboard, change_request, check_document_change, document_targets, glyph, replacement, search, target_text,
 };
 use crate::{Result, Session};
 
@@ -90,10 +90,11 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("find.change", format!("`{}` has an unfinished edit; finish or cancel it first", st.title())));
             }
             change_request(&st.doc, p)?;
-            check_document_change(&st.doc, p, &clip)?;
+            let changes = check_document_change(&st.doc, p, &clip)?;
             todo.push(st.uid);
-            // `first` changes only this document, so the others needn't take the request.
-            if first_only {
+            // `first` changes only the first document with a match the Change doesn't pass over, so
+            // the others needn't take the request.
+            if first_only && changes {
                 break;
             }
         }
@@ -114,22 +115,15 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
     if ran.is_err() {
         s.journal.push(("find.change".to_string(), p.clone()));
     }
-    let (count, left_out, tables_as_text) = ran?;
-    let mut out = json!({"count": count});
-    if left_out {
-        out["clipboardObjectsLeftOut"] = json!(true);
-    }
-    super::super::edit::report_tables_as_text(&mut out, tables_as_text);
-    Ok(out)
+    Ok(ran?.json())
 }
 
 /// Run the Document-scope request `one` in each document of `todo` (uids), each active while it
 /// runs ([`Session::in_document`]), until the first with a change when `first_only`. The
 /// document `start` was active when the command began: its undo step is the command's own.
-/// Returns the count, whether clipboard objects were left out anywhere, and how many clipboard
-/// tables went into type on a path as their text.
-fn change_each(s: &mut Session, one: &Value, todo: Vec<u64>, start: u64, first_only: bool) -> Result<(u64, bool, usize)> {
-    let (mut count, mut left_out, mut tables_as_text) = (0u64, false, 0usize);
+/// Returns what they did in all.
+fn change_each(s: &mut Session, one: &Value, todo: Vec<u64>, start: u64, first_only: bool) -> Result<Outcome> {
+    let mut done = Outcome::default();
     for uid in todo {
         let Some(i) = s.documents().iter().position(|st| st.uid == uid) else { continue };
         let r = s.in_document(i, |s| {
@@ -143,16 +137,12 @@ fn change_each(s: &mut Session, one: &Value, todo: Vec<u64>, start: u64, first_o
                 r
             }
         })?;
-        let n = r.get("count").and_then(Value::as_u64).unwrap_or(0);
-        count += n;
-        left_out |= r.get("clipboardObjectsLeftOut").and_then(Value::as_bool).unwrap_or(false);
-        tables_as_text =
-            tables_as_text.saturating_add(r.get("tablesAsText").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
-        if first_only && n > 0 {
+        done.add(&r);
+        if first_only && done.count > 0 {
             break;
         }
     }
-    Ok((count, left_out, tables_as_text))
+    Ok(done)
 }
 
 /// Find Next past the end of the active document: the next document in the search's

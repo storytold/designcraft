@@ -173,11 +173,10 @@ fn table_edit_after_anchor_removal_floors_parent_caret() {
         assert_eq!((selected.anchor, selected.focus), (a, b));
         assert_eq!(selected.frame, Some(doc::ItemId(frame["id"].as_u64().unwrap())));
         assert_eq!(selected.cell, Some(doc::CellAddr { table: tid, row: 0, col: 0 }));
-        // Explicit parent replacement removes its anchor, leaving the child address stale.
-        assert_eq!(
-            s.execute("find.change", &json!({"story": sid, "find": doc::TABLE_ANCHOR.to_string(), "change": replacement})).unwrap()["count"],
-            1
-        );
+        // Explicit parent replacement removes its anchor, leaving the child address stale. The return
+        // after it is matched too: a match of the anchor alone is passed over.
+        let (find, change) = (format!("{}^p", doc::TABLE_ANCHOR), format!("{replacement}^p"));
+        assert_eq!(s.execute("find.change", &json!({"story": sid, "find": find, "change": change})).unwrap()["count"], 1);
         let parent = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
         assert_eq!(parent.text, format!("{replacement}\n"));
         assert!(!parent.tables.contains_key(&tid));

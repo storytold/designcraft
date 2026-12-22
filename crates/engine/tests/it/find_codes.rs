@@ -289,7 +289,7 @@ fn a_group_that_keeps_a_table_anchor_keeps_its_table() {
     s.execute("text.select", &json!({"story": sid.0, "anchor": 4})).unwrap();
     let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
     type_in_cell(&mut s, sid, table, 0, "cell");
-    let r = s.execute("find.change", &json!({"find": r"(\x{E009})", "grep": true, "change": "$1"})).unwrap();
+    let r = s.execute("find.change", &json!({"find": r"Host\r(\x{E009})", "grep": true, "change": "Guest\r$1"})).unwrap();
     assert_eq!(r["count"], 1);
     let st = story(&s, sid);
     assert_eq!(st.tables.len(), 1, "{:?}", st.text);
@@ -443,9 +443,11 @@ fn a_change_over_a_marker_keeps_the_text_drawn_its_object_and_the_next_find() {
     ];
     // (find with M for the marker's pattern, change, whether the marker is kept)
     let changes = [("M", "$0", true), ("(M)", "<$1>", true), (r"(M[\s\S])", r"\U$1", true), (r"M[\s\S]", "T", false)];
+    // A match that is only a table is passed over (find_tables.rs), so a table's have the return too.
+    let table = [(r"M\r", "$0", true), (r"(M)\r", "<$1>\r", true), changes[2], changes[3]];
     let mut failed = Vec::new();
     for (kind, pattern) in kinds {
-        for (find, change, kept) in changes {
+        for (find, change, kept) in if kind == "table" { table } else { changes } {
             let find = find.replace('M', pattern);
             for entry in ["change", "changeFind", "changeAll", "nextAfterChange"] {
                 for scope in ["story", "document"] {
@@ -472,27 +474,13 @@ fn change_all_skips_the_story_of_an_anchored_frame_it_deleted() {
     assert_eq!(s.execute("anchored.list", &json!({})).unwrap().as_array().map(Vec::len), Some(0));
 }
 
-/// Text a Change puts against a table anchor it didn't match (through a lookaround, or by
-/// replacing the return beside it) starts a paragraph of its own, so it is drawn.
-#[test]
-fn text_a_change_puts_beside_a_table_anchor_starts_a_paragraph() {
-    for (find, change) in [(r"(?<=\x{E009})", "x"), (r"\r(?=\x{E009})", "x"), (r"(?<=\x{E009})\r", "x")] {
-        let (mut s, sid) = body_with_marker("table");
-        let r = s.execute("find.change", &json!({"find": find, "grep": true, "change": change})).unwrap();
-        assert_eq!(r["count"], 1, "{find}: {r}");
-        drawn(&mut s, sid).unwrap_or_else(|e| panic!("{find}: {e}"));
-        let st = story(&s, sid);
-        assert!(st.tables.len() == 1 && st.text.contains('x'), "{find}: {:?}", st.text);
-    }
-}
-
 /// A Change that deletes a table and the returns on both sides of it joins the text around it:
 /// no return is kept for an anchor that the same Change deletes.
 #[test]
 fn a_change_that_deletes_a_table_and_its_returns_joins_the_text() {
     let (mut s, sid) = body_with_marker("table");
-    let r = s.execute("find.change", &json!({"find": r"\x{E009}|\r", "grep": true, "change": ""})).unwrap();
-    assert_eq!(r["count"], 3, "{r}");
+    let r = s.execute("find.change", &json!({"find": r"\r\x{E009}|\r", "grep": true, "change": ""})).unwrap();
+    assert_eq!(r["count"], 2, "{r}");
     let st = story(&s, sid);
     assert!(st.tables.is_empty() && !st.text.contains('\n'), "{:?}", st.text);
     s.doc().unwrap().doc.check().unwrap();

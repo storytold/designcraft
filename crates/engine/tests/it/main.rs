@@ -25,6 +25,7 @@ mod find_codes;
 mod find_footnotes;
 mod find_objects;
 mod find_scope;
+mod find_tables;
 mod hyperlink_cell_text;
 mod image_color_settings;
 mod insert_pages_bounds;

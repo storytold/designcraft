@@ -99,7 +99,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change All",
             ["Edit", "Find/Change"],
             None,
-            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), change (Text-tab ^ codes, or GREP \\r, \\n, \\t, ~ codes, $0–$9 and case modifiers \\u next character uppercase, \\l lowercase, \\U … \\E and \\L … \\E; ^c or ~c the clipboard with its formatting, ^C or ~C without; a code only Find what takes, such as ^9, ^v or ~F, is an error; a footnote reference, anchored object, note, table anchor or variable marker goes in only kept from the match through a group, once and in order, and stays where it is with what it carries (a table anchor in a paragraph of its own: text next to it starts a new one); one in change's own text or from a group outside the match is an error, and the clipboard text leaves markers out), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (Change All in every open document with a match, one undo step each; the active document stays active; first stops after the first document with a change; with found, the active document's selection), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), changeGlyph?: {family, style, char?|unicode?|gid?} (required with glyph: each match becomes this character set in this family and style; change, attrs, charStyle and paraStyle are then ignored; a story marker character in glyph or changeGlyph is an error), clipboard?: string (the system clipboard's text, empty when it holds none, as for edit.paste: ^c inserts the formatted copy made here while this is still its text, else this text; ^C inserts this text, else the copy's plain text)} → {count, clipboardObjectsLeftOut?: true (anchored objects, notes, tables or text anchors in the copy were left out), tablesAsText?: n and warnings (the copy went into type on a path with n tables as their text)} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
+            "{find (Text tab: ^p paragraph return, ^b standard return, ^n forced line break, ^t tab, ^^ literal caret, ^9 any digit, ^$ any letter, ^? any character but a paragraph end, ^w one space or tab, `\"` and `'` any double or single quote, `^\"` and `^'` only the straight one, ^s nonbreaking space, ^S fixed-width nonbreaking space, `^(` ideographic space, ^5 Japanese bullet, ^K any kanji, ^F footnote reference, ^I index marker, ^a anchored object, ^# any page number, ^v any text variable, ^Y ^Z running headers, ^u custom text, ^T last page number, ^H chapter number, ^l file name, ^O ^o ^D creation, modification and output date, ^ before another character is literal; GREP: regular expressions with \\r, \\n, \\t, the same letters after ~ (`~\"` and `~'` only the straight mark), POSIX classes including [[:control:]] and [[:unicode:]], and glyph sets [[=e=]]), change (Text-tab ^ codes, or GREP \\r, \\n, \\t, ~ codes, $0–$9 and case modifiers \\u next character uppercase, \\l lowercase, \\U … \\E and \\L … \\E; ^c or ~c the clipboard with its formatting, ^C or ~C without; a code only Find what takes, such as ^9, ^v or ~F, is an error; a footnote reference, anchored object, note, table anchor or variable marker goes in only kept from the match through a group, once and in order, and stays where it is with what it carries (a table anchor in a paragraph of its own: text next to it starts a new one, and a return that gives it its paragraph stays); a match that is only a table (its anchor, or an edge of its paragraph such as ^ or $) is skipped unless the Change only formats; one in change's own text or from a group outside the match is an error, and the clipboard text leaves markers out), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection|allDocuments (Change All in every open document with a match, one undo step each; the active document stays active; first stops after the first document with a change; with found, the active document's selection), story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs, glyph?: {family, style, char?|unicode? (\"U+20AC\", \"20AC\" or a number)|gid?} (Find/Change › Glyph: that one character, case-sensitive, set in that font family and style; find, grep, caseSensitive, wholeWord and findFormat are then ignored), changeGlyph?: {family, style, char?|unicode?|gid?} (required with glyph: each match becomes this character set in this family and style; change, attrs, charStyle and paraStyle are then ignored; a story marker character in glyph or changeGlyph is an error), clipboard?: string (the system clipboard's text, empty when it holds none, as for edit.paste: ^c inserts the formatted copy made here while this is still its text, else this text; ^C inserts this text, else the copy's plain text)} → {count, tablesSkipped?: n (matches skipped because they are only a table), returnsKept?: n (matches left as they were because their return gives a table its own paragraph; neither is in count), clipboardObjectsLeftOut?: true (anchored objects, notes, tables or text anchors in the copy were left out), tablesAsText?: n and warnings (the copy went into type on a path with n tables as their text)} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
             has_doc,
             change
         ),
@@ -371,7 +371,9 @@ impl Search {
     }
 
     /// The edits Change All makes in `text` (target `r` of story `sid`): `rep` expanded for each
-    /// GREP match, else the one expansion of `rep` for every match.
+    /// GREP match, else the one expansion of `rep` for every match. A match `skip` takes (offsets
+    /// in `text`) is passed over; with `first_only` the first other match is the one edit, and
+    /// `skip` sees no match after it.
     #[allow(clippy::too_many_arguments)]
     fn replacements(
         &self,
@@ -385,14 +387,17 @@ impl Search {
         grep: bool,
         first_only: bool,
         max_bytes: usize,
+        skip: &dyn Fn(&Range<usize>) -> bool,
     ) -> Result<Vec<(Range<usize>, Expanded)>> {
-        let limit = if first_only { 1 } else { usize::MAX };
         match (&self.re, self.spans(d, sid, cell, r)) {
             (Some(re), spans) if grep => re
-                .replacements(text, rep, clip, first_only, max_bytes, |m| spans.as_ref().is_none_or(|s| within(s, m)))
+                .replacements(text, rep, clip, first_only, max_bytes, |m| spans.as_ref().is_none_or(|s| within(s, m)) && !skip(m))
                 .map_err(|e| grep_change_err(e, max_bytes)),
             _ => {
-                let found = self.find_all(d, sid, cell, r, text, limit)?;
+                let most = if first_only { 1 } else { usize::MAX };
+                // Without tables nothing is skipped, so the first match is the one.
+                let limit = if d.text_story(sid, cell).is_some_and(|st| st.tables.is_empty()) { most } else { usize::MAX };
+                let found: Vec<_> = self.find_all(d, sid, cell, r, text, limit)?.into_iter().filter(|m| !skip(m)).take(most).collect();
                 if found.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -407,6 +412,20 @@ impl Search {
                 Ok(found.into_iter().map(|m| (m, one.clone())).collect())
             }
         }
+    }
+}
+
+/// Whether a match (a byte range of `st`) is only a table to a Change: it lies in a table's
+/// paragraph and covers no character but the table's anchor, as `^`, `$` and the anchor itself do.
+/// That paragraph holds no text, so a Change passes such a match over unless it only formats.
+fn only_a_table(st: &Story) -> impl Fn(&Range<usize>) -> bool {
+    use designcraft_doc::TABLE_ANCHOR;
+    let mut paras = if st.tables.is_empty() { Vec::new() } else { st.para_ranges() };
+    let mut table = st.paras.iter().map(|p| p.table.is_some());
+    paras.retain(|_| table.next() == Some(true));
+    move |m| {
+        paras.get(paras.partition_point(|p| p.end < m.start)).is_some_and(|p| p.start <= m.start && m.end <= p.end)
+            && st.text.get(m.clone()).is_some_and(|t| t.chars().all(|c| c == TABLE_ANCHOR))
     }
 }
 
@@ -821,6 +840,53 @@ impl ChangeClip {
     fn text(&self) -> ClipText<'_> {
         ClipText { plain: &self.plain, formatted_len: self.slice.as_ref().map(|(sl, _)| sl.text.len()) }
     }
+
+    /// The most bytes one formatted copy puts in: its text, and when it holds tables the return
+    /// [`isolate_table_anchors`] can add on each side of it.
+    fn formatted_cost(&self) -> usize {
+        self.slice.as_ref().map_or(0, |(sl, _)| sl.text.len() + if sl.tables.is_empty() { 0 } else { 2 })
+    }
+}
+
+/// What a Change did, as its result reports it.
+#[derive(Default)]
+struct Outcome {
+    /// Matches changed.
+    count: usize,
+    /// Matches passed over because they are only a table ([`only_a_table`]).
+    tables_skipped: usize,
+    /// Matches left as they were because their return gives a table its own paragraph.
+    returns_kept: usize,
+    /// A formatted clipboard copy went in without the objects it held.
+    left_out: bool,
+    /// Tables the clipboard copies brought into type on a path as their text.
+    tables_as_text: usize,
+}
+
+impl Outcome {
+    fn json(&self) -> Value {
+        let mut out = json!({"count": self.count});
+        for (key, n) in [("tablesSkipped", self.tables_skipped), ("returnsKept", self.returns_kept)] {
+            if n > 0 {
+                out[key] = json!(n);
+            }
+        }
+        if self.left_out {
+            out["clipboardObjectsLeftOut"] = json!(true);
+        }
+        super::edit::report_tables_as_text(&mut out, self.tables_as_text);
+        out
+    }
+
+    /// Add the result `r` of a Change in another document.
+    fn add(&mut self, r: &Value) {
+        let n = |key: &str| r.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+        self.count = self.count.saturating_add(n("count"));
+        self.tables_skipped = self.tables_skipped.saturating_add(n("tablesSkipped"));
+        self.returns_kept = self.returns_kept.saturating_add(n("returnsKept"));
+        self.left_out |= r.get("clipboardObjectsLeftOut").and_then(Value::as_bool).unwrap_or(false);
+        self.tables_as_text = self.tables_as_text.saturating_add(n("tablesAsText"));
+    }
 }
 
 /// The clipboard `rep` inserts: the copy made here (`Session::text_clipboard`) while the system
@@ -881,53 +947,40 @@ fn end_paragraphs(new: &str, next: Option<char>, clip_at: &mut [usize], kept: &m
 /// `new`, replacing a range between the story characters `prev` and `next`, with a paragraph
 /// return between each table anchor and anything the replacement puts next to it: its own text,
 /// a formatted clipboard copy (`clip`, going in at each of `clip_at`) or story text it brings up
-/// against the anchor. That covers the anchors it keeps (`kept`) and the ones just outside the
-/// range. A table anchor is alone in its paragraph, and typing next to one starts a paragraph the
-/// same way. The offsets in `clip_at` and `kept` move with the text after them; a return between
-/// a copy and an anchor stays on the anchor's side.
+/// against the anchor. That covers the anchors it keeps (`kept`), the ones just outside the range
+/// and the ones at the ends of a copy. A table anchor is alone in its paragraph, and typing next
+/// to one starts a paragraph the same way. The offsets in `clip_at` and `kept` move with the text
+/// after them; a return between a copy and the text before it goes before the copy.
 fn isolate_table_anchors(new: &str, prev: Option<char>, next: Option<char>, clip: Option<&str>, clip_at: &mut [usize], kept: &mut [Kept]) -> String {
     use designcraft_doc::TABLE_ANCHOR;
-    let n = TABLE_ANCHOR.len_utf8();
-    let clip_first = |at: usize| clip.and_then(|c| c.chars().next()).filter(|_| clip_at.contains(&at));
-    let clip_last = |at: usize| clip.and_then(|c| c.chars().next_back()).filter(|_| clip_at.contains(&at));
-    // (offset, the return goes after a clipboard copy at that offset)
-    let mut returns: Vec<(usize, bool)> = Vec::new();
-    // The anchors on either side of the range.
-    if prev == Some(TABLE_ANCHOR) && clip_first(0).or_else(|| new.chars().next()).or(next).is_some_and(|c| c != '\n') {
-        returns.push((0, false));
-    }
-    if next == Some(TABLE_ANCHOR) && clip_last(new.len()).or_else(|| new.chars().next_back()).or(prev).is_some_and(|c| c != '\n') {
-        returns.push((new.len(), true));
-    }
-    for a in kept.iter().map(|k| k.at).filter(|&a| new.get(a..).is_some_and(|t| t.starts_with(designcraft_doc::TABLE_ANCHOR))) {
-        let (before, after) = (new.get(..a).unwrap_or_default(), new.get(a + n..).unwrap_or_default());
-        if clip_last(a).or_else(|| before.chars().next_back()).or(prev).is_some_and(|c| c != '\n') {
-            returns.push((a, true));
+    let apart =
+        |a: Option<char>, b: Option<char>| a.zip(b).is_some_and(|(a, b)| (a == TABLE_ANCHOR && b != '\n') || (b == TABLE_ANCHOR && a != '\n'));
+    let (clip_first, clip_last) = clip.map_or((None, None), |c| (c.chars().next(), c.chars().next_back()));
+    let mut clips = clip_at.iter_mut().peekable();
+    let mut kept = kept.iter_mut().peekable();
+    let mut out = String::with_capacity(new.len() + 2);
+    let mut last = prev;
+    // Each character of `new` with its offset, then its end, where a copy may go too.
+    for (i, c) in new.char_indices().map(|(i, c)| (i, Some(c))).chain([(new.len(), None)]) {
+        while let Some(at) = clips.next_if(|at| **at == i) {
+            if apart(last, clip_first) {
+                out.push('\n');
+            }
+            *at = out.len();
+            last = clip_last.or(last);
         }
-        if clip_first(a + n).or_else(|| after.chars().next()).or(next).is_some_and(|c| c != '\n') {
-            returns.push((a + n, false));
+        let Some(c) = c else { break };
+        if apart(last, Some(c)) {
+            out.push('\n');
         }
+        if let Some(k) = kept.next_if(|k| k.at == i) {
+            k.at = out.len();
+        }
+        out.push(c);
+        last = Some(c);
     }
-    if returns.is_empty() {
-        return new.to_string();
-    }
-    returns.sort_unstable();
-    returns.dedup();
-    // One return where no clipboard copy goes between the two.
-    returns.dedup_by(|later, first| later.0 == first.0 && !clip_at.contains(&first.0));
-    let mut out = String::with_capacity(new.len() + returns.len());
-    let mut last = 0;
-    for &(at, _) in &returns {
-        out.push_str(new.get(last..at).unwrap_or_default());
+    if apart(last, next) {
         out.push('\n');
-        last = at;
-    }
-    out.push_str(new.get(last..).unwrap_or_default());
-    for o in clip_at.iter_mut() {
-        *o += returns.iter().filter(|&&(at, after_clip)| at < *o || (at == *o && !after_clip)).count();
-    }
-    for k in kept.iter_mut() {
-        k.at += returns.iter().filter(|&&(at, _)| at <= k.at).count();
     }
     out
 }
@@ -961,13 +1014,29 @@ fn in_story(mut e: Expanded, start: usize) -> Expanded {
     e
 }
 
-/// Replace `range` of `st` with `new`, leaving each kept marker (`kept`: offsets in `new` and in
-/// `st`, both increasing, inside `range`) where it is. Only the text between kept markers is
-/// replaced, back to front, so a kept marker keeps its object, note, table or variable; a marker
-/// in `range` that isn't kept goes with what it carries, as [`Story::replace`] removes it.
-fn replace_keeping(st: &mut Story, range: Range<usize>, new: &str, kept: &[Kept]) -> Result<()> {
+/// A formatted clipboard copy going into a story, and the ids of the tables its copies got there.
+struct ClipIn<'a> {
+    copy: &'a Story,
+    tables: std::collections::HashSet<u64>,
+}
+
+/// Replace `range` of `st` with `new` and a copy of `clip` at each of `clip_at` (increasing offsets
+/// in `new`), leaving each kept marker (`kept`: offsets in `new` and in `st`, both increasing,
+/// inside `range`) where it is. Only the text between kept markers is replaced, back to front, so a
+/// kept marker keeps its object, note, table or variable; a marker in `range` that isn't kept goes
+/// with what it carries, as [`Story::replace`] removes it. `trim`: see [`replace_gap`].
+fn replace_keeping(
+    st: &mut Story,
+    range: Range<usize>,
+    new: &str,
+    kept: &[Kept],
+    trim: bool,
+    clip_at: &[usize],
+    mut clip: Option<&mut ClipIn<'_>>,
+) -> Result<()> {
     let moved = || bad("find.change", "a marker the change keeps is no longer where it was found");
     let (mut old_end, mut new_end) = (range.end, new.len());
+    let mut clips = clip_at;
     for k in kept.iter().rev() {
         let n = st.text.get(k.from..).and_then(|t| t.chars().next()).map_or(0, char::len_utf8);
         let (old_at, new_at) = (k.from..k.from + n, k.at..k.at + n);
@@ -975,28 +1044,61 @@ fn replace_keeping(st: &mut Story, range: Range<usize>, new: &str, kept: &[Kept]
         if !inside || st.text.get(old_at.clone()) != new.get(new_at.clone()) {
             return Err(moved());
         }
-        replace_gap(st, old_at.end..old_end, new.get(new_at.end..new_end).ok_or_else(moved)?, true);
+        let here;
+        (clips, here) = clips.split_at(clips.partition_point(|&at| at < new_at.end));
+        let here: Vec<usize> = here.iter().map(|at| at - new_at.end).collect();
+        replace_gap(st, old_at.end..old_end, new.get(new_at.end..new_end).ok_or_else(moved)?, true, &here, clip.as_deref_mut());
         (old_end, new_end) = (old_at.start, new_at.start);
     }
-    replace_gap(st, range.start..old_end, new.get(..new_end).ok_or_else(moved)?, !kept.is_empty());
+    replace_gap(st, range.start..old_end, new.get(..new_end).ok_or_else(moved)?, trim, clips, clip);
     Ok(())
 }
 
-/// Replace `old` of `st` with `new`. Between kept markers (`between`) only what differs is
-/// replaced: a return that stays next to a kept table anchor is not deleted and put back, which
-/// would make the story's table fix-up add one of its own.
-fn replace_gap(st: &mut Story, old: Range<usize>, new: &str, between: bool) {
-    let (mut old, mut new) = (old, new);
-    if between && let Some(was) = st.text.get(old.clone()) {
+/// Replace `old` of `st` with `new` and a copy of `clip` at each of `clip_at` (offsets in `new`).
+/// With `trim` only what differs is replaced: a return that stays next to a table anchor is not
+/// deleted and put back, which would join the paragraphs beside it for a moment, so that the
+/// story's table fix-up adds a return of its own or a caption is lost. For the same reason the
+/// copies go in before the old text goes when one of them brings that return.
+fn replace_gap(st: &mut Story, old: Range<usize>, new: &str, trim: bool, clip_at: &[usize], clip: Option<&mut ClipIn<'_>>) {
+    use designcraft_doc::TABLE_ANCHOR;
+    let start = old.start;
+    let (mut old, mut text, mut same_before) = (old, new, 0);
+    if trim && let Some(was) = st.text.get(old.clone()) {
         let same = |pairs: &mut dyn Iterator<Item = (char, char)>| pairs.take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum::<usize>();
         let pre = same(&mut was.chars().zip(new.chars()));
         let (was, rest) = (was.get(pre..).unwrap_or_default(), new.get(pre..).unwrap_or_default());
         let suf = same(&mut was.chars().rev().zip(rest.chars().rev()));
         old = old.start + pre..old.end - suf;
-        new = rest.get(..rest.len() - suf).unwrap_or_default();
+        same_before = pre;
+        text = rest.get(..rest.len() - suf).unwrap_or_default();
     }
-    if !old.is_empty() || !new.is_empty() {
-        st.replace(old, new);
+    let clip = clip.filter(|_| !clip_at.is_empty());
+    let beside_table =
+        st.text.get(..old.start).is_some_and(|t| t.ends_with(TABLE_ANCHOR)) || st.text.get(old.end..).is_some_and(|t| t.starts_with(TABLE_ANCHOR));
+    let delete_last = clip.is_some() && trim && beside_table && !old.is_empty();
+    if delete_last {
+        let format = st.format_after(old.start).clone();
+        st.insert_with(old.start, text, format);
+    } else if !old.is_empty() || !text.is_empty() {
+        st.replace(old.clone(), text);
+    }
+    // What goes in before the old text still there: a copy inside the unchanged end goes after it.
+    let mut put_in = text.len();
+    if let Some(clip) = clip {
+        // Taken after the replace, which may free the id of a table it deletes.
+        let before = super::edit::anchored_table_ids(st);
+        for &at in clip_at.iter().rev() {
+            let after_old = at > same_before + text.len();
+            let len = st.len();
+            st.insert_story(start + at + if delete_last && after_old { old.len() } else { 0 }, clip.copy);
+            if !after_old {
+                put_in += st.len() - len;
+            }
+        }
+        clip.tables.extend(super::edit::anchored_table_ids(st).difference(&before).copied());
+    }
+    if delete_last {
+        st.delete(old.start + put_in..old.end + put_in);
     }
 }
 
@@ -1162,11 +1264,12 @@ fn change_request(d: &Document, p: &Value) -> Result<Option<Value>> {
 /// Refuses a Change All in `d` that [`change`] would refuse partway, before `d` is edited: one
 /// whose replacements pass the Change All limit, put in a marker they don't keep from the match
 /// (see [`Replacement::expand`]), or whose formatted clipboard copy would nest tables too deep in
-/// a target it goes into. Run for every document of an All Documents Change before the first one
+/// a target it goes into. Returns whether `d` has a match the Change doesn't pass over. Run for
+/// every document of an All Documents Change before the first one
 /// changes, with the same accounting as [`change`]. A target that an earlier edit removes (a
 /// footnote or anchored table whose marker a replacement deletes) is still checked, so this may
 /// refuse what [`change`] alone would make: near the limit, or for a match in that target.
-fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<()> {
+fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<bool> {
     let rewritten = glyph::params(d, p, true)?;
     let p = rewritten.as_ref().unwrap_or(p);
     let re = search(p, d)?;
@@ -1175,24 +1278,28 @@ fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<(
     let first_only = objects::bool_param(p, "first", "find.change")?.unwrap_or(false);
     let format_only = format_only(p)?;
     let deep = clip.slice.as_ref().map(|(sl, _)| sl).filter(|sl| sl.table_tree_depth() > 0);
-    let clip_len = clip.text().formatted_len.unwrap_or(0);
+    let clip_cost = clip.formatted_cost();
     let mut built = 0usize;
+    let mut any = false;
     for (sid, cell, r) in document_targets(d) {
         let text = target_text(d, sid, cell, &r)?;
         let budget = MAX_CHANGE_BYTES.saturating_sub(built);
-        let edits = re.replacements(d, sid, cell, &r, text, &rep, clip.text(), grep, first_only, budget)?;
+        let Some(story) = d.text_story(sid, cell) else { continue };
+        let table = only_a_table(story);
+        let skip = |m: &Range<usize>| !format_only && table(&(r.start + m.start..r.start + m.end));
+        let edits = re.replacements(d, sid, cell, &r, text, &rep, clip.text(), grep, first_only, budget, &skip)?;
         let clips = edits.iter().map(|(_, e)| e.clip_at.len()).sum::<usize>();
         let matched = !edits.is_empty();
+        any |= matched;
         if let Some(slice) = deep
             && clips > 0
         {
             super::edit::check_paste_depth(d, sid, cell, slice, "find.change")?;
         }
         if !format_only && !edits.is_empty() {
-            let Some(story) = d.text_story(sid, cell) else { continue };
             let mut shifted: Vec<(Range<usize>, String)> = edits.into_iter().map(|(m, e)| (r.start + m.start..r.start + m.end, e.text)).collect();
             shifted.sort_by_key(|(range, _)| range.start);
-            let clip_bytes = clips.saturating_mul(clip_len);
+            let clip_bytes = clips.saturating_mul(clip_cost);
             let room = budget.checked_sub(clip_bytes).ok_or_else(|| over_budget("the replacements", budget))?;
             built = built.saturating_add(check_normalized_budget(&story.text, &shifted, room)?).saturating_add(clip_bytes);
         }
@@ -1201,7 +1308,7 @@ fn check_document_change(d: &Document, p: &Value, clip: &ChangeClip) -> Result<(
             break;
         }
     }
-    Ok(())
+    Ok(any)
 }
 
 /// Whether a Change only formats the found text: a Change Format with nothing in Change to, as
@@ -1242,6 +1349,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let char_style = str_param(p, "charStyle").map(str::to_string);
     let para_style = str_param(p, "paraStyle").map(str::to_string);
     let format_only = format_only(p)?;
+    // Whether the new text gets a format, so that putting back the same text is still a change.
+    let formats = !over.is_empty() || !cleared.is_empty() || char_style.is_some() || para_style.is_some();
     let context = scope(s, p)?;
     let targets = context.targets.clone();
     // Change: only the text Find Next found, the selection, while it is still a match (as Find
@@ -1252,6 +1361,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         // A selection that is no longer a match changes nothing; a replacement that can't be made
         // (over the Change All limit, a failed search) is an error, not "no match".
         let mut hit = None;
+        let mut table = None;
         if let Some((sid, cell, range)) = selected {
             for (tid, tcell, r) in &targets {
                 if *tid != sid || *tcell != cell || range.start < r.start || r.end < range.end {
@@ -1259,11 +1369,25 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let Ok(text) = target_text(&st.doc, *tid, cell, r) else { continue };
                 let local = range.start - r.start..range.end - r.start;
+                if !format_only
+                    && st.doc.text_story(sid, cell).is_some_and(|story| only_a_table(story)(&range))
+                    && re.find_at(&st.doc, sid, cell, r, text, local.start)?.as_ref() == Some(&local)
+                {
+                    table = Some((sid, cell, range));
+                    break;
+                }
                 if let Some((m, out)) = re.found_edit(&st.doc, *tid, cell, r, text, &local, &rep, clip.text(), grep)? {
                     hit = Some(((sid, cell, r.start + m.start..r.start + m.end), in_story(out, r.start)));
                     break;
                 }
             }
+        }
+        if let Some((sid, cell, range)) = table {
+            // Nothing is edited, and Find Next goes on after the table.
+            let mut context = context;
+            context.after_change(s.doc()?, sid, cell, &range, range.len(), &Removed::default());
+            s.find_context = Some(context);
+            return Ok(Outcome { tables_skipped: 1, ..Outcome::default() }.json());
         }
         match hit {
             Some((hit, out)) => (Some(hit), Some(out)),
@@ -1272,15 +1396,14 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (None, None)
     };
-    let clip_len = clip.text().formatted_len.unwrap_or(0);
+    let clip_cost = clip.formatted_cost();
     let ChangeClip { plain, slice, mut left_out } = clip;
     let clip_text = ClipText { plain: &plain, formatted_len: slice.as_ref().map(|(sl, _)| sl.text.len()) };
     let whole = context.domain != Domain::Selection;
-    let (count, changed, clipped, tables_as_text, removed) = s.edit(|d, sel| {
+    let unedited = s.doc()?.doc.clone();
+    let (done, changed, removed) = s.edit(|d, sel| {
         let styles = d.styles.clone();
-        let mut count = 0usize;
-        // Tables the clipboard copies brought into type on a path as their text.
-        let mut tables_as_text = 0usize;
+        let mut done = Outcome::default();
         let mut built = 0usize;
         let mut changed = None;
         // The formatted clipboard copy, adopted into this document before its first insert.
@@ -1298,21 +1421,31 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             // Collect matches first (positions refer to the original text), apply back to front.
             let text = story.text.get(r.clone()).ok_or_else(|| bad("find", "invalid selection bounds or UTF-8 boundary"))?;
             let budget = MAX_CHANGE_BYTES.saturating_sub(built);
-            let mut found_edits: Vec<(std::ops::Range<usize>, Expanded)> = match (&found, &found_out) {
-                // Change: the found text alone, in the target it lies in.
-                (Some((_, _, range)), Some(out)) => {
-                    if r.start <= range.start && range.end <= r.end {
-                        vec![(range.clone(), out.clone())]
-                    } else {
-                        Vec::new()
+            let skipped = std::cell::Cell::new(0usize);
+            let mut found_edits: Vec<(Range<usize>, Expanded)> = {
+                let table = only_a_table(story);
+                let skip = |m: &Range<usize>| {
+                    let skip = !format_only && table(&(r.start + m.start..r.start + m.end));
+                    skipped.set(skipped.get() + usize::from(skip));
+                    skip
+                };
+                match (&found, &found_out) {
+                    // Change: the found text alone, in the target it lies in.
+                    (Some((_, _, range)), Some(out)) => {
+                        if r.start <= range.start && range.end <= r.end {
+                            vec![(range.clone(), out.clone())]
+                        } else {
+                            Vec::new()
+                        }
                     }
+                    _ => re
+                        .replacements(d, sid, cell, &r, text, &rep, clip_text, grep, first_only, budget, &skip)?
+                        .into_iter()
+                        .map(|(m, out)| (r.start + m.start..r.start + m.end, in_story(out, r.start)))
+                        .collect(),
                 }
-                _ => re
-                    .replacements(d, sid, cell, &r, text, &rep, clip_text, grep, first_only, budget)?
-                    .into_iter()
-                    .map(|(m, out)| (r.start + m.start..r.start + m.end, in_story(out, r.start)))
-                    .collect(),
             };
+            done.tables_skipped += skipped.get();
             found_edits.sort_by_key(|(range, _)| range.start);
             let mut edits: Vec<(Range<usize>, String)> = Vec::with_capacity(found_edits.len());
             let (mut clips, mut keeps) = (Vec::with_capacity(found_edits.len()), Vec::with_capacity(found_edits.len()));
@@ -1337,15 +1470,17 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             let held = (!format_only && !edits.is_empty()).then(|| Removed::held(d, sid, cell));
             let clip_text = fitted.as_ref().or(slice.as_ref().map(|(sl, _)| sl)).filter(|_| clips_here).map(|sl| sl.text.as_str());
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
-            // The tables the clipboard copies bring in, renumbered once the edits are made.
-            let mut inserted = std::collections::HashSet::new();
+            // The copy as it goes in here; its tables are renumbered once the edits are made.
+            let mut clip_in =
+                fitted.as_ref().or(slice.as_ref().map(|(sl, _)| sl)).filter(|_| clips_here).map(|copy| ClipIn { copy, tables: Default::default() });
             if !format_only {
-                let clip_bytes = clips.iter().map(Vec::len).sum::<usize>().saturating_mul(clip_len);
+                let clip_bytes = clips.iter().map(Vec::len).sum::<usize>().saturating_mul(clip_cost);
                 let room = budget.checked_sub(clip_bytes).ok_or_else(|| over_budget("the replacements", budget))?;
                 built = built.saturating_add(check_normalized_budget(&st.text, &edits, room)?).saturating_add(clip_bytes);
             }
-            // The length each edit's new text ends up with, clipboard copies included.
-            let mut new_lens = vec![0usize; edits.len()];
+            // The length each edit's new text ends up with, clipboard copies included; `None` for a
+            // match left as it was.
+            let mut new_lens: Vec<Option<usize>> = vec![None; edits.len()];
             let prevs = chars_before(&st.text, &edits, &clips, clip_text);
             for (k, (((range, new), clip_at), kept)) in edits.iter_mut().zip(clips.iter_mut()).zip(keeps.iter_mut()).enumerate().rev() {
                 let changed = if format_only {
@@ -1356,36 +1491,36 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                         *new = end_paragraphs(new, next, clip_at, kept);
                     }
                     let prev = prevs.get(k).copied().flatten();
-                    if !kept.is_empty() || prev == Some(designcraft_doc::TABLE_ANCHOR) || next == Some(designcraft_doc::TABLE_ANCHOR) {
-                        *new = isolate_table_anchors(new, prev, next, clip_text, clip_at, kept);
+                    let isolated = isolate_table_anchors(new, prev, next, clip_text, clip_at, kept);
+                    let returns = isolated.len() > new.len();
+                    *new = isolated;
+                    let old = st.text.get(range.clone()).unwrap_or_default();
+                    if returns && !formats && clip_at.is_empty() && old == new {
+                        // All it would take away is a return that gives a table its paragraph.
+                        done.returns_kept += 1;
+                        continue;
                     }
+                    // Beside a table (now, or once every edit is made) or over one, only what
+                    // differs is replaced; elsewhere the new text takes one format throughout.
+                    let table = |c: Option<char>| c == Some(designcraft_doc::TABLE_ANCHOR);
+                    let trim = !kept.is_empty()
+                        || table(prev)
+                        || table(next)
+                        || table(st.text.get(..range.start).and_then(|t| t.chars().next_back()))
+                        || old.contains(designcraft_doc::TABLE_ANCHOR);
+                    let len = st.len();
                     // Over a footnote reference or an anchored object the change doesn't keep,
                     // the note or object goes too.
-                    replace_keeping(st, range.clone(), new, kept)?;
-                    let mut len = new.len();
-                    if let Some((sl, _)) = &slice {
-                        let sl = match &fitted {
-                            Some(f) => {
-                                left_out |= in_note && !clip_at.is_empty() && f.text.len() < sl.text.len();
-                                f
-                            }
-                            None => sl,
-                        };
-                        tables_as_text = tables_as_text.saturating_add(as_text.saturating_mul(clip_at.len()));
-                        // Taken after the replace, which may free the id of a table it deletes.
-                        let pre = (!clip_at.is_empty()).then(|| super::edit::anchored_table_ids(st));
-                        for &off in clip_at.iter().rev() {
-                            let at = range.start + off;
-                            len += st.insert_story(at, sl).saturating_sub(at);
-                            clipped = true;
-                        }
-                        if let Some(pre) = pre {
-                            inserted.extend(super::edit::anchored_table_ids(st).difference(&pre).copied());
-                        }
+                    replace_keeping(st, range.clone(), new, kept, trim, clip_at, clip_in.as_mut())?;
+                    if !clip_at.is_empty() {
+                        clipped = true;
+                        left_out |= in_note && fitted.as_ref().zip(slice.as_ref()).is_some_and(|(f, (sl, _))| f.text.len() < sl.text.len());
+                        done.tables_as_text = done.tables_as_text.saturating_add(as_text.saturating_mul(clip_at.len()));
                     }
-                    range.start..range.start + len
+                    // From the story, which knows every return that went in.
+                    range.start..(range.end + st.len()).saturating_sub(len)
                 };
-                new_lens[k] = changed.len();
+                new_lens[k] = Some(changed.len());
                 // A paragraph style goes to the match's paragraphs, an empty match's (`^`) too;
                 // character formatting needs characters.
                 if let Some(n) = &para_style {
@@ -1404,8 +1539,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                         });
                     }
                 }
-                count += 1;
+                done.count += 1;
             }
+            let inserted = clip_in.map(|c| c.tables).unwrap_or_default();
             if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell == cell) {
                 repair_selection(t, st);
             }
@@ -1418,7 +1554,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if cell.is_none() && !format_only {
                 for ((range, _), len) in edits.iter().zip(&new_lens).rev() {
-                    d.adjust_text_ranges(sid, range.clone(), *len);
+                    if let Some(len) = *len {
+                        d.adjust_text_ranges(sid, range.clone(), len);
+                    }
                 }
             }
             // Change leaves the changed text selected.
@@ -1426,28 +1564,29 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 && let Some(&len) = new_lens.first()
                 && let Some(t) = sel.text.as_mut()
             {
+                let len = len.unwrap_or(range.len());
                 (t.anchor, t.focus) = (range.start, range.start + len);
                 changed = Some(len);
             }
             // `first` is the first match of the whole search, not of each story.
-            if first_only && count > 0 {
+            if first_only && !edits.is_empty() {
                 break;
             }
         }
-        Ok((count, changed, clipped, tables_as_text, removed))
+        done.left_out = clipped && left_out;
+        Ok((done, changed, removed))
     })?;
+    if done.count == 0 {
+        // Nothing was edited: no undo step.
+        s.doc_mut()?.doc = unedited;
+    }
     // Change: Find Next goes on after the changed text, in the search's domain.
     if let (Some((sid, cell, old)), Some(len)) = (&found, changed) {
         let mut context = context;
         context.after_change(s.doc()?, *sid, *cell, old, len, &removed);
         s.find_context = Some(context);
     }
-    let mut out = json!({"count": count});
-    if clipped && left_out {
-        out["clipboardObjectsLeftOut"] = json!(true);
-    }
-    super::edit::report_tables_as_text(&mut out, tables_as_text);
-    Ok(out)
+    Ok(done.json())
 }
 
 fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
