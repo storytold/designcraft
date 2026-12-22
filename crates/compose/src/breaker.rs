@@ -147,10 +147,6 @@ impl Spacing {
         }
         g.space * (self.word_max - self.word_desired).max(OVERFLOW_STRETCH)
     }
-    /// The unit in which a justified line without word spaces rates stretch past every tier, for
-    /// its CJK character `g`. Such a line is set by opening its characters evenly (追い出し), so a
-    /// line a little short of its measure is far better than one a few characters long; without a
-    /// unit both rated [`INF`], and the paragraph broke wherever its last line happened to fit.
     /// How the word spaces of a justified line close up past the minimum word spacing, from `shrink`,
     /// the word-space shrink they have down to the minimum: `(unit, room)`, the unit in which that
     /// closing up is rated (see [`tiered_ratio`]) and how far it may go. `(0, 0)` keeps shrink past
@@ -164,6 +160,10 @@ impl Spacing {
         let spaces = shrink / range;
         (spaces * range.max(UNDERFLOW_UNIT), spaces * (self.word_min - UNDERFLOW_FLOOR).max(0.0))
     }
+    /// The unit in which a justified line without word spaces rates stretch past every tier, for
+    /// its CJK character `g`. Such a line is set by opening its characters evenly (追い出し), so a
+    /// line a little short of its measure is far better than one a few characters long; without a
+    /// unit both rated [`INF`], and the paragraph broke wherever its last line happened to fit.
     fn cjk_overflow(&self, g: &Glyph) -> f64 {
         if self.justify && !g.locked_advance && is_cjk(g.ch) { g.adv.max(0.0) * CJK_OVERFLOW } else { 0.0 }
     }
@@ -642,17 +642,21 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
             // The fill glue is a break opportunity of its own: it carries the hang of the break after
             // it, or a line that only fits by hanging its last glyph would be given up here.
             let rated = line_end_is_justified(g.ch, sp);
-            let mut fill = Item::glue(0.0, if rated { 0.0 } else { INF }, 0.0);
-            fill.hang = prev_hang;
+            if !rated {
+                let mut fill = Item::glue(0.0, INF, 0.0);
+                fill.hang = prev_hang;
+                if let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) {
+                    fill.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
+                }
+                it.push(fill);
+                ig.push(i);
+            }
             let mut p = Item::penalty(0.0, -INF, false);
             p.hang = prev_hang;
             p.rated = rated;
             if let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) {
                 p.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
-                fill.edge_elastic = p.edge_elastic;
             }
-            it.push(fill);
-            ig.push(i);
             it.push(p);
             ig.push(i + 1);
             last_space = NONE;
@@ -759,11 +763,13 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
     let end_hang = last.map_or(0.0, |i| right_hang(&glyphs[i], track_hang(last_visible, sp, true), sp));
     let end_elastic = last.map_or([0.0; 2], |i| crate::mojikumi::end_elastic(&glyphs[i], sp.justify, !sp.push_out_only()));
     let end_rated = sp.justify_last;
-    let mut fill = Item::glue(0.0, if end_rated { 0.0 } else { INF }, 0.0);
-    fill.hang = end_hang;
-    fill.edge_elastic = end_elastic;
-    it.push(fill);
-    ig.push(n);
+    if !end_rated {
+        let mut fill = Item::glue(0.0, INF, 0.0);
+        fill.hang = end_hang;
+        fill.edge_elastic = end_elastic;
+        it.push(fill);
+        ig.push(n);
+    }
     let mut p = Item::penalty(0.0, -INF, false);
     p.hang = end_hang;
     p.rated = end_rated;
@@ -933,14 +939,25 @@ fn break_demerits(n: Node, r: f64, pp: f64, flagged: bool, priority: u8, cjk: bo
             _ => 1.0,
         }
     };
-    let bad = preference * 100.0 * r.abs().powi(3);
-    let lp = 10.0 + bad;
-    let mut d = if pp >= 0.0 {
-        lp * lp + pp * pp
-    } else if pp > -INF {
-        lp * lp - pp * pp
+    // A justified forced-break line with only one word and no stretch rates `INF` (`10000.0`).
+    // Computing `(100 * INF^3)^2` gives `1e28`, whose `f64` ULP (~2e12) wipes out all other lines'
+    // demerits. Bound finite `r` at Pass 2's tolerance (12.0, keeping `d < 5e11`) and give `INF`
+    // a fixed `1e12` (ULP ~2e-4): still worse than any multi-word line, while preserving
+    // Knuth–Plass optimization across the rest of the paragraph.
+    let mut d = if r.abs() >= INF {
+        1e12
     } else {
-        lp * lp
+        let r_abs = r.abs();
+        let bad = preference * 100.0 * r_abs.min(12.0).powi(3);
+        let lp = 10.0 + bad;
+        let base = if pp >= 0.0 {
+            lp * lp + pp * pp
+        } else if pp > -INF {
+            lp * lp - pp * pp
+        } else {
+            lp * lp
+        };
+        if r_abs > 12.0 { base + r_abs } else { base }
     };
     if flagged && n.flagged {
         d += 3000.0;
@@ -1203,7 +1220,8 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // right-indent tab) has no stretch to rate: it is never pushed to a later pass for it,
             // and costs nothing.
             let (r, feasible) = unjustified_line_rating((r, feasible), d, forced, items, glyphs, item_glyphs, (n.pos, b));
-            if !feasible || (r > tol && (!forced || it.rated)) {
+            let forced_start = n.pos == 0 || (items[n.pos].kind == Kind::Penalty && items[n.pos].p <= -INF);
+            if !feasible || (r.abs() > tol && (!forced || (it.rated && !forced_start))) {
                 continue;
             }
             // Push out first: a line that would have to be closed up is not taken while the

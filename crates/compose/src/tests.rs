@@ -17409,3 +17409,90 @@ fn a_right_indent_tab_line_with_no_other_option_is_still_set() {
         assert!(factor < 0.95 || lines.iter().any(|l| text[l.range.clone()].contains("beta")), "factor {factor}: text lost");
     }
 }
+
+#[test]
+fn a_one_word_fully_justified_last_line_keeps_preceding_breaks_optimal() {
+    // A single-word Fully Justified paragraph composes to one line without an emergency break.
+    let (d, sid, _) = doc_with("Hi", Rect::new(0.0, 0.0, 200.0, 200.0), ParaAttrs { align: Some(Align::FullyJustified), ..Default::default() });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let single = all_lines(&cs);
+    assert_eq!(single.len(), 1);
+    assert_eq!(&"Hi"[single[0].range.clone()], "Hi");
+
+    // Multi-line text followed by an unavoidable 1-word Fully Justified last line breaks its
+    // preceding lines identically to a multi-word tail (no 1e28 demerit overflow or pass escalation).
+    let measure = eight_word_measure();
+    let head = format!("{GREEK} {GREEK}");
+    let expected = justified_line_texts(&format!("{head}\u{2028}more words"), measure);
+    let full_text = format!("{head}\u{2028}Hi");
+    let para = ParaAttrs { align: Some(Align::FullyJustified), hyphenate: Some(false), ..Default::default() };
+    let (d, sid, _) = doc_with(&full_text, Rect::new(0.0, 0.0, measure, 800.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let actual: Vec<String> = all_lines(&cs).into_iter().map(|l| full_text[l.range.clone()].to_string()).collect();
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    assert_eq!(actual.last().unwrap(), "Hi");
+    assert_eq!(actual[..actual.len() - 1], expected[..expected.len() - 1]);
+}
+
+#[test]
+fn a_mid_paragraph_one_word_forced_line_keeps_other_lines_on_pass_one() {
+    let measure = eight_word_measure();
+    let base = justified_line_texts(&format!("{GREEK}\u{2028}{GREEK}"), measure);
+    let with_word = justified_line_texts(&format!("{GREEK}\u{2028}Word\u{2028}{GREEK}"), measure);
+    let idx = with_word.iter().position(|l| l == "Word\u{2028}").expect("Word line");
+    assert_eq!(with_word.len(), base.len() + 1, "{with_word:?}");
+    assert_eq!(with_word[..idx], base[..idx], "preceding lines changed");
+    assert_eq!(with_word[idx + 1..], base[idx..], "following lines changed");
+}
+
+#[test]
+fn heavy_close_up_past_min_is_checked_against_pass_tolerance() {
+    // Set word_min = 1.5, word_desired = 1.8 so close-up reaches r = -3.4 (exceeding Pass 1
+    // tolerance 2.5), while breaking one word earlier stretches by r ≈ 2.8 (also Pass 2, and
+    // lower |r| than closing up by -3.4).
+    let head = "alpha beta gamma delta epsilon zeta eta theta";
+    let (natural_100, space) = natural_width_and_space(head);
+    let theta_w = natural_width_and_space("theta").0;
+    // At word_desired = 1.8, the 7 spaces are 0.8 * space wider each.
+    let natural = natural_100 + 7.0 * 0.8 * space;
+    // Shrink needed for head on one line: 7 * (1.8 - 1.5) * space = 2.1 * space (r = -1.0),
+    // plus 2.40 * 7 * 0.5 * space = 8.40 * space -> total shrink 10.50 * space, r = -3.4.
+    let measure = natural - 10.50 * space;
+    let d_stretch = theta_w - 8.70 * space;
+    let stretch_delta = (d_stretch / (2.8 * 6.0 * space)).max(0.34);
+    let text = format!("{head} iota kappa lambda mu nu xi omicron pi");
+    let para = ParaAttrs {
+        align: Some(Align::LeftJustified),
+        hyphenate: Some(false),
+        word_space_min: Some(1.5),
+        word_space_desired: Some(1.8),
+        word_space_max: Some(1.8 + stretch_delta),
+        world_ready: Some(false),
+        ..Default::default()
+    };
+    let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let first = text[all_lines(&cs)[0].range.clone()].trim_end().to_string();
+    assert_eq!(first, "alpha beta gamma delta epsilon zeta eta", "Pass 2 stretched alternative should beat r = -3.4 close-up");
+}
+
+#[test]
+fn japanese_composer_does_not_close_up_past_minimum_word_spacing() {
+    let head = "alpha beta gamma delta epsilon zeta eta theta";
+    let (natural, space) = natural_width_and_space(head);
+    let measure = natural - 1.5 * 7.0 * 0.2 * space;
+    let text = format!("{head}\u{2028}iota kappa lambda");
+    for composer in [Composer::Japanese, Composer::JapaneseSingleLine] {
+        let para = ParaAttrs {
+            align: Some(Align::LeftJustified),
+            hyphenate: Some(false),
+            composer: Some(composer),
+            world_ready: Some(false),
+            ..Default::default()
+        };
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let first = &text[all_lines(&cs)[0].range.clone()];
+        assert_ne!(first, format!("{head}\u{2028}"), "{composer:?} should not close up past minimum");
+    }
+}
