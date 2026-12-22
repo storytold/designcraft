@@ -512,10 +512,10 @@ fn nested_levels_and_restarts() {
     ];
     let st = lists_docx(&numbering, "", &body).story;
     let start: Vec<Option<Option<u32>>> = st.paras.iter().map(|p| p.para.start_at).collect();
-    // Word's numbers: 1, a, b, 1.b.I, 2, –, 3, 1 (own counter), 4 (shares numId 1's). The
-    // model numbers each level on its own and carries on past the plain paragraph, as
-    // composition does, so only the restart and the return to numId 1's count need Start At.
-    assert_eq!(start, [None, None, None, None, None, None, None, Some(Some(1)), Some(Some(4))]);
+    // Expected numbers: 1, a, b, 1.b.I, 2, –, 3, 1 (restarted), 2 (the three nums of one list count together).
+    // The model numbers each level on its own and carries on past the plain paragraph, as
+    // composition does, so only the restart needs Start At.
+    assert_eq!(start, [None, None, None, None, None, None, None, Some(Some(1)), None]);
     let levels: Vec<Option<u32>> = st.paras.iter().map(|p| p.para.list_level).collect();
     assert_eq!(levels, [Some(1), Some(2), Some(2), Some(3), Some(1), None, Some(1), Some(1), Some(1)]);
     assert_eq!(label(&st, 1), "a) ");
@@ -523,9 +523,29 @@ fn nested_levels_and_restarts() {
     assert_eq!(st.paras[3].para.number_expression.as_deref(), Some("^1.^2.^#^t"));
     assert_eq!(label(&st, 3), "1.b.I\t");
     let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
-    assert_eq!(labels, ["1.\t", "a) ", "b) ", "1.b.I\t", "2.\t", "", "3.\t", "1.\t", "4.\t"]);
+    assert_eq!(labels, ["1.\t", "a) ", "b) ", "1.b.I\t", "2.\t", "", "3.\t", "1.\t", "2.\t"]);
     assert_eq!(st.paras[1].para.left_indent, Some(72.0));
     assert_eq!(st.paras[1].para.first_line_indent, Some(-18.0));
+}
+
+/// Regression (#4844): an instance with a start override counts with its abstract list, and
+/// the override restarts only its own level.
+#[test]
+fn a_start_override_instance_counts_with_its_list() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="1">
+                <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+                <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/><w:lvlRestart w:val="0"/></w:lvl>
+              </w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+              <w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="1"><w:startOverride w:val="5"/></w:lvlOverride></w:num>
+            </w:numbering>"#
+    );
+    let body = [list_p("1", Some("0"), "a"), list_p("2", Some("1"), "b"), list_p("2", Some("0"), "c"), list_p("2", Some("1"), "d")];
+    let st = lists_docx(&numbering, "", &body).story;
+    let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
+    assert_eq!(labels, ["1.\t", "5.\t", "2.\t", "6.\t"]);
 }
 
 /// Parent numbers the model's levels can't give are written as text: a list that starts at

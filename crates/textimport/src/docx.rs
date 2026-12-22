@@ -120,8 +120,18 @@ fn style_numbering(style_id: &str, doc: &craft_wordmodel::Document) -> Option<Nu
 
 #[derive(Clone, Default)]
 struct NumberingState {
-    counters: HashMap<String, [Option<u32>; 9]>,
+    /// Per abstract list: all its instances count together.
+    counters: HashMap<u32, [LevelCount; 9]>,
+    /// The (instance, level) pairs used so far: a start override applies on first use only.
+    used: HashSet<(u32, usize)>,
     model_counter: ListCounter,
+}
+
+#[derive(Clone, Copy, Default)]
+struct LevelCount {
+    value: Option<u32>,
+    /// The number the level takes next, when a start override sets it.
+    next: Option<u32>,
 }
 
 impl NumberingState {
@@ -137,16 +147,17 @@ impl NumberingState {
         if def.text.is_empty() && def.format != NumFormat::Bullet && def.format != NumFormat::None {
             return None;
         }
-        let own = !num.start_overrides.is_empty();
-        let key = if own { format!("n:{}", num.id) } else { format!("a:{}", abs.id) };
-        let start = |k: usize| {
-            let o = if own { num.start_overrides.iter().find(|(l, _)| *l as usize == k).map(|(_, s)| *s) } else { None };
-            o.or_else(|| level(k).map(|l| l.start)).unwrap_or(1)
-        };
-        let counters = self.counters.entry(key).or_default();
-        let n = counters.get(lv).copied().flatten().map_or_else(|| start(lv), |v| v.saturating_add(1));
+        let start_override = |k: usize| num.start_overrides.iter().find(|(l, _)| *l as usize == k).map(|(_, s)| *s);
+        let level_start = |k: usize| level(k).map_or(1, |l| l.start);
+        let counters = self.counters.entry(abs.id).or_default();
+        let first_use = self.used.insert((num.id, lv));
+        let mut count = counters.get(lv).copied().unwrap_or_default();
+        if first_use && let Some(s) = start_override(lv) {
+            count = LevelCount { value: None, next: Some(s) };
+        }
+        let n = count.value.map_or_else(|| count.next.unwrap_or_else(|| level_start(lv)), |v| v.saturating_add(1));
         if let Some(c) = counters.get_mut(lv) {
-            *c = Some(n);
+            *c = LevelCount { value: Some(n), next: None };
         }
         for (m, c) in counters.iter_mut().enumerate().skip(lv + 1) {
             let restart = match level(m) {
@@ -163,12 +174,15 @@ impl NumberingState {
                 }
             };
             if restart {
-                *c = None;
+                *c = LevelCount { value: None, next: start_override(m) };
             }
         }
 
+        let used = &self.used;
         let parent = |k: usize| -> String {
-            let v = counters.get(k).copied().flatten().unwrap_or_else(|| start(k));
+            let count = counters.get(k).copied().unwrap_or_default();
+            let pending = || start_override(k).filter(|_| !used.contains(&(num.id, k)));
+            let v = count.value.or(count.next).or_else(pending).unwrap_or_else(|| level_start(k));
             match level(k).map(|l| l.format) {
                 Some(fmt) if !def.legal => number_style(fmt).map_or_else(String::new, |s| s.format(v)),
                 Some(_) => v.to_string(),
