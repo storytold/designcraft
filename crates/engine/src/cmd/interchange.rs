@@ -254,10 +254,6 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
     let mut by_family: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
     for ((fam, style), ps) in font_postscript {
         let Some((resolved_fam, resolved_style)) = fonts.postscript_face(ps) else { continue };
-        if fam.eq_ignore_ascii_case(&resolved_fam) && style.eq_ignore_ascii_case(&resolved_style) {
-            continue;
-        }
-        by_pair.insert((fam.to_lowercase(), style.to_lowercase()), (resolved_fam.clone(), resolved_style));
         by_family
             .entry(fam.to_lowercase())
             .and_modify(|existing| {
@@ -265,7 +261,11 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
                     *existing = None;
                 }
             })
-            .or_insert(Some(resolved_fam));
+            .or_insert(Some(resolved_fam.clone()));
+        if fam.eq_ignore_ascii_case(&resolved_fam) && style.eq_ignore_ascii_case(&resolved_style) {
+            continue;
+        }
+        by_pair.insert((fam.to_lowercase(), style.to_lowercase()), (resolved_fam, resolved_style));
     }
     if by_pair.is_empty() {
         return;
@@ -276,7 +276,7 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         let style_key = style.as_deref().unwrap_or("Regular").to_lowercase();
         if let Some((rf, rs)) = by_pair.get(&(fam_lower.clone(), style_key)) {
             *family = Some(rf.clone());
-            if style.is_some() || !rs.eq_ignore_ascii_case("Regular") {
+            if style.is_some() {
                 *style = Some(rs.clone());
             }
         } else if let Some(Some(rf)) = by_family.get(&fam_lower) {
@@ -301,6 +301,7 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
     let resolve_char_attrs = |c: &mut designcraft_doc::CharAttrs| {
         resolve_opt(&mut c.font_family, &mut c.font_style);
         resolve_opt(&mut c.kenten_font, &mut c.kenten_font_style);
+        resolve_opt(&mut c.ruby_font, &mut c.ruby_font_style);
     };
     let resolve_para_attrs = |p: &mut designcraft_doc::ParaAttrs| {
         resolve_opt(&mut p.bullet_font, &mut p.bullet_font_style);
@@ -2030,5 +2031,162 @@ mod nested_layer_tests {
         assert_eq!(body.chars.font_family.as_deref(), Some(real_family));
         let st = doc.stories.values().next().unwrap();
         assert_eq!(st.chars[0].format.over.font_family.as_deref(), Some(real_family));
+
+        // Also verify import_within resolves Fonts.xml PostScriptName, and that a run with
+        // font_family = Some(...) and font_style = None preserves its inherited style.
+        let within = import_within(&buf, None, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES, false, 0).unwrap();
+        assert_eq!(within.document.styles.paragraph.iter().find(|s| s.name == "Body").unwrap().chars.font_family.as_deref(), Some(real_family));
+
+        // Inherited style preservation: Fonts.xml maps ("DCInheritSquashed", "Regular") -> ("DC Inherit Real", "Book"),
+        // while a child run has AppliedFont="DCInheritSquashed" without FontStyle (style = None).
+        let ps_book = "DCInheritReal-Book";
+        designcraft_fonts::FontDb::global().add_font(
+            designcraft_fonts::testing::font_with_names(
+                &[(1, "DC Inherit Real"), (2, "Regular"), (16, "DC Inherit Real"), (17, "Book"), (6, ps_book)],
+                &['A'],
+            )
+            .unwrap(),
+        );
+        let fonts_xml2 = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <FontFamily Self="di1" Name="DCInheritSquashed">
+    <Font Self="di1Font1" FontFamily="DCInheritSquashed" Name="DCInheritSquashed" PostScriptName="{ps_book}" FontStyleName="Regular"/>
+  </FontFamily>
+</idPkg:Fonts>"#
+        );
+        let styles_xml2 = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <RootParagraphStyleGroup Self="u1">
+    <ParagraphStyle Self="ParagraphStyle/Body" Name="Body" FontStyle="Bold"/>
+  </RootParagraphStyleGroup>
+  <RootCharacterStyleGroup Self="u2">
+    <CharacterStyle Self="CharacterStyle/$ID/[No character style]" Name="$ID/[No character style]"/>
+  </RootCharacterStyleGroup>
+</idPkg:Styles>"#;
+        let story_xml2 = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <Story Self="s1">
+    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+        <Properties><AppliedFont type="string">DCInheritSquashed</AppliedFont></Properties>
+        <Content>Hello</Content>
+      </CharacterStyleRange>
+    </ParagraphStyleRange>
+  </Story>
+</idPkg:Story>"#;
+        let mut buf2 = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf2));
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("mimetype", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"application/vnd.adobe.indesign-idml-package").unwrap();
+            for (name, data) in [
+                ("designmap.xml", designmap),
+                ("Resources/Fonts.xml", fonts_xml2.as_str()),
+                ("Resources/Styles.xml", styles_xml2),
+                ("Resources/Preferences.xml", prefs_xml),
+                ("Stories/Story_s1.xml", story_xml2),
+                ("Spreads/Spread_sp1.xml", spread_xml),
+            ] {
+                zip.start_file(name, opts).unwrap();
+                std::io::Write::write_all(&mut zip, data.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let doc2 = import_idml_confined(&buf2, None, 0).unwrap();
+        let st2 = doc2.stories.values().next().unwrap();
+        assert_eq!(st2.chars[0].format.over.font_family.as_deref(), Some("DC Inherit Real"));
+        assert_eq!(st2.chars[0].format.over.font_style, None, "inherited style from parent must not be clobbered");
+    }
+
+    #[test]
+    fn idml_fonts_xml_mixed_family_does_not_overwrite_untouched_styles() {
+        // Two pairs under "DC MixedFam": Bold stays "DC MixedFam" / "Bold", while Book resolves
+        // to "DC MixedFam Book" / "Regular". "DC MixedFam" + "Italic" (no Fonts.xml entry) must
+        // NOT be overwritten to "DC MixedFam Book".
+        let ps_bold = "DCMixedFam-Bold";
+        let ps_book = "DCMixedFamBook-Regular";
+        let db = designcraft_fonts::FontDb::global();
+        db.add_font(designcraft_fonts::testing::font_with_names(&[(1, "DC MixedFam"), (2, "Bold"), (6, ps_bold)], &['A']).unwrap());
+        db.add_font(designcraft_fonts::testing::font_with_names(&[(1, "DC MixedFam Book"), (2, "Regular"), (6, ps_book)], &['B']).unwrap());
+
+        let designmap = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <idPkg:Fonts src="Resources/Fonts.xml"/>
+  <idPkg:Styles src="Resources/Styles.xml"/>
+  <idPkg:Preferences src="Resources/Preferences.xml"/>
+  <idPkg:Story src="Stories/Story_s1.xml"/>
+  <idPkg:Spread src="Spreads/Spread_sp1.xml"/>
+</Document>"#;
+        let fonts_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <FontFamily Self="di1" Name="DC MixedFam">
+    <Font Self="di1Font1" FontFamily="DC MixedFam" Name="DC MixedFam Bold" PostScriptName="{ps_bold}" FontStyleName="Bold"/>
+    <Font Self="di1Font2" FontFamily="DC MixedFam" Name="DC MixedFam Book" PostScriptName="{ps_book}" FontStyleName="Book"/>
+  </FontFamily>
+</idPkg:Fonts>"#
+        );
+        let styles_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <RootParagraphStyleGroup Self="u1">
+    <ParagraphStyle Self="ParagraphStyle/Book" Name="Book" FontStyle="Book">
+      <Properties><AppliedFont type="string">DC MixedFam</AppliedFont></Properties>
+    </ParagraphStyle>
+    <ParagraphStyle Self="ParagraphStyle/Bold" Name="Bold" FontStyle="Bold">
+      <Properties><AppliedFont type="string">DC MixedFam</AppliedFont></Properties>
+    </ParagraphStyle>
+    <ParagraphStyle Self="ParagraphStyle/Italic" Name="Italic" FontStyle="Italic">
+      <Properties><AppliedFont type="string">DC MixedFam</AppliedFont></Properties>
+    </ParagraphStyle>
+  </RootParagraphStyleGroup>
+  <RootCharacterStyleGroup Self="u2">
+    <CharacterStyle Self="CharacterStyle/$ID/[No character style]" Name="$ID/[No character style]"/>
+  </RootCharacterStyleGroup>
+</idPkg:Styles>"#;
+        let prefs_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <DocumentPreference PageWidth="612" PageHeight="792" FacingPages="false"/>
+</idPkg:Preferences>"#;
+        let story_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <Story Self="s1">
+    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Book">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Hi</Content></CharacterStyleRange>
+    </ParagraphStyleRange>
+  </Story>
+</idPkg:Story>"#;
+        let spread_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <Spread Self="sp1"><Page Self="p1" GeometricBounds="0 0 792 612"/><TextFrame Self="tf1" ParentStory="s1" GeometricBounds="72 72 400 400"/></Spread>
+</idPkg:Spread>"#;
+
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("mimetype", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"application/vnd.adobe.indesign-idml-package").unwrap();
+            for (name, data) in [
+                ("designmap.xml", designmap),
+                ("Resources/Fonts.xml", fonts_xml.as_str()),
+                ("Resources/Styles.xml", styles_xml),
+                ("Resources/Preferences.xml", prefs_xml),
+                ("Stories/Story_s1.xml", story_xml),
+                ("Spreads/Spread_sp1.xml", spread_xml),
+            ] {
+                zip.start_file(name, opts).unwrap();
+                std::io::Write::write_all(&mut zip, data.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let doc = import_idml_confined(&buf, None, 0).unwrap();
+        let book = doc.styles.paragraph.iter().find(|s| s.name == "Book").unwrap();
+        assert_eq!((book.chars.font_family.as_deref(), book.chars.font_style.as_deref()), (Some("DC MixedFam Book"), Some("Regular")));
+        let bold = doc.styles.paragraph.iter().find(|s| s.name == "Bold").unwrap();
+        assert_eq!((bold.chars.font_family.as_deref(), bold.chars.font_style.as_deref()), (Some("DC MixedFam"), Some("Bold")));
+        let italic = doc.styles.paragraph.iter().find(|s| s.name == "Italic").unwrap();
+        assert_eq!((italic.chars.font_family.as_deref(), italic.chars.font_style.as_deref()), (Some("DC MixedFam"), Some("Italic")));
     }
 }

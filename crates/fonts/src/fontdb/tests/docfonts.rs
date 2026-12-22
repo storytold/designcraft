@@ -333,6 +333,12 @@ fn typographic_subfamily_is_preferred_over_legacy_ribbi_style() {
     assert!(medium.covers('m') && matches!(medium.source, FontSource::Document(_)));
     assert_eq!(fonts.postscript_face("DocFontOverpass-Medium"), Some((FAMILY.to_string(), "Medium".to_string())));
     assert_eq!(fonts.postscript_face("DocFontOverpass-Regular"), Some((FAMILY.to_string(), "Regular".to_string())));
+
+    // A "Roman" / "Book" face (weight 400, non-italic) keeps its legacy "Regular" alias.
+    let roman_db = FontDb::with_font_dirs(vec![]);
+    let roman = font_with_names(&[(1, "DocFont Roman"), (2, "Regular"), (16, "DocFont Roman"), (17, "Roman")], &['r']).unwrap();
+    assert_eq!(roman_db.add_font(roman), 1);
+    assert!(roman_db.scoped(0).has_style("DocFont Roman", "Regular"));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -373,14 +379,80 @@ fn pdf_subsetted_document_fonts_are_skipped_when_system_font_exists() {
 #[test]
 fn empty_glyf_contours_are_uncovered_for_visible_chars_and_covered_for_whitespace() {
     let db = FontDb::with_font_dirs(vec![]);
-    // 'A' is mapped to Source Sans 3's empty space glyph (numberOfContours == 0); 'B' to 'X'.
-    let bytes = crate::testing::font_mapping("DocFont EmptyGlyf", &[(' ', ' '), ('A', ' '), ('B', 'X')]).unwrap();
+    // 'A' is mapped to Source Sans 3's empty space glyph (numberOfContours == 0); 'B' to 'X';
+    // 'é' is a composite glyph (numberOfContours < 0) in Source Sans 3.
+    let bytes = crate::testing::font_mapping("DocFont EmptyGlyf", &[(' ', ' '), ('A', ' '), ('B', 'X'), ('é', 'é')]).unwrap();
     assert_eq!(db.add_font(bytes), 1);
     let face = db.face("DocFont EmptyGlyf", "Regular");
     assert!(face.covers(' '), "whitespace legitimately has empty glyf contours");
-    assert!(face.covers('B'), "non-empty glyf contour is covered");
+    assert!(face.covers('B'), "non-empty simple glyf contour is covered");
+    assert!(face.covers('é'), "composite glyf glyph is covered");
     assert!(!face.covers('A'), "visible char with empty glyf contour must trigger per-glyph fallback");
     let fallback = db.fallback_for('A', face.id(), None).expect("fallback covers 'A'");
     assert_ne!(fallback.id(), face.id());
     assert!(fallback.covers('A'));
+}
+
+#[test]
+fn color_bitmap_fonts_and_default_ignorable_chars_remain_covered_with_empty_glyf() {
+    let db = FontDb::with_font_dirs(vec![]);
+    // Table-driven check for intentionally blank / format / default-ignorable code points
+    // mapped to Source Sans 3's empty space glyph.
+    let blank_chars = [
+        '\u{00AD}',
+        '\u{034F}',
+        '\u{115F}',
+        '\u{180E}',
+        '\u{200B}',
+        '\u{200C}',
+        '\u{200D}',
+        '\u{200E}',
+        '\u{202A}',
+        '\u{2060}',
+        '\u{2066}',
+        '\u{2800}',
+        '\u{3164}',
+        '\u{FE0F}',
+        '\u{FEFF}',
+        '\u{E0100}',
+    ];
+    let mut mapping: Vec<(char, char)> = blank_chars.iter().map(|&c| (c, ' ')).collect();
+    mapping.push(('A', ' '));
+    let plain = crate::testing::font_mapping("DocFont BlankChars", &mapping).unwrap();
+    assert_eq!(db.add_font(plain.clone()), 1);
+    let face = db.face("DocFont BlankChars", "Regular");
+    for c in blank_chars {
+        assert!(face.covers(c), "intentionally blank U+{:04X} must stay covered", u32::from(c));
+    }
+    assert!(!face.covers('A'));
+
+    // With a COLR or sbix table, empty glyf outlines are legitimate (emoji/color/bitmap fonts).
+    for tag in [*b"COLR", *b"sbix"] {
+        let fam = format!("DocFont {}", std::str::from_utf8(&tag).unwrap());
+        let base = crate::testing::font_mapping(&fam, &[('A', ' ')]).unwrap();
+        let with_color = crate::testing::with_tables(&base, vec![(tag, vec![0; 16])]).unwrap();
+        assert_eq!(db.add_font(with_color), 1);
+        assert!(db.face(&fam, "Regular").covers('A'), "{fam} with empty glyf must remain covered");
+    }
+
+    // CFF/OTF font (no glyf/loca tables, CFF table present) remains covered.
+    let cff_base = crate::testing::font_mapping("DocFont CFF", &[('A', 'X')]).unwrap();
+    let no_glyf = crate::testing::without_table(&cff_base, *b"glyf").unwrap();
+    let no_loca = crate::testing::without_table(&no_glyf, *b"loca").unwrap();
+    let cff = crate::testing::with_tables(&no_loca, vec![(*b"CFF ", vec![1, 0, 4, 1])]).unwrap();
+    assert_eq!(db.add_font(cff), 1);
+    assert!(db.face("DocFont CFF", "Regular").covers('A'));
+}
+
+#[test]
+fn variable_font_instance_postscript_name_matches_postscript_face() {
+    let db = FontDb::with_font_dirs(vec![]);
+    let base = crate::testing::font_with_names(
+        &[(1, "DocFont VarPS"), (2, "Regular"), (6, "DocFontVarPS-Regular"), (256, "Weight"), (257, "Medium"), (258, "DocFontVarPS-Medium")],
+        &['A'],
+    )
+    .unwrap();
+    let var = crate::testing::with_fvar(&base, &[(*b"wght", 400.0, 400.0, 700.0, 256)], &[(257, Some(258), vec![500.0])]).unwrap();
+    assert_eq!(db.add_font(var), 1);
+    assert_eq!(db.postscript_face("DocFontVarPS-Medium"), Some(("DocFont VarPS".to_string(), "Medium".to_string())));
 }

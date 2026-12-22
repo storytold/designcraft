@@ -516,14 +516,16 @@ impl<'r> Importer<'r> {
         for e in top_els_of(top, TopKind::Other).filter(|e| e.local() == "FontFamily") {
             let group_family = e.get("Name").and_then(names::font_family_in);
             for font in e.find_all("Font") {
-                let ps = attr_or_prop(font, "PostScriptName").map(|s| s.trim_start_matches("$ID/").trim().to_string()).filter(|s| !s.is_empty());
+                let strip_id_prefix = |s: String| {
+                    let t = s.trim();
+                    t.strip_prefix("$ID/").map_or(t, str::trim).to_string()
+                };
+                let ps = attr_or_prop(font, "PostScriptName").map(strip_id_prefix).filter(|s| !s.is_empty());
                 let Some(ps) = ps else { continue };
                 let fam = attr_or_prop(font, "FontFamily").as_deref().and_then(names::font_family_in).or_else(|| group_family.clone());
                 let Some(fam) = fam else { continue };
-                let style = attr_or_prop(font, "FontStyleName")
-                    .map(|s| s.trim_start_matches("$ID/").trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "Regular".to_string());
+                let style =
+                    attr_or_prop(font, "FontStyleName").map(strip_id_prefix).filter(|s| !s.is_empty()).unwrap_or_else(|| "Regular".to_string());
                 self.font_postscript.entry((fam, style)).or_insert(ps);
             }
         }

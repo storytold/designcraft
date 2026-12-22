@@ -196,8 +196,9 @@ impl FontFace {
             let bits = self.bmp.get_or_init(|| {
                 let mut b = vec![0u64; 1024].into_boxed_slice();
                 if let Some(f) = self.skrifa() {
+                    let glyf = glyf_tables(&f);
                     for (cp, gid) in f.charmap().mappings() {
-                        if cp < 0x1_0000 && gid.to_u32() != 0 && has_non_empty_outline(&f, cp, gid) {
+                        if cp < 0x1_0000 && gid.to_u32() != 0 && has_non_empty_outline(glyf.as_ref(), cp, gid) {
                             b[(cp / 64) as usize] |= 1 << (cp % 64);
                         }
                     }
@@ -206,7 +207,15 @@ impl FontFace {
             });
             return bits[(cp / 64) as usize] & (1 << (cp % 64)) != 0;
         }
-        self.skrifa().is_some_and(|f| f.charmap().map(c).is_some_and(|gid| gid.to_u32() != 0 && has_non_empty_outline(&f, cp, gid)))
+        self.skrifa().is_some_and(|f| {
+            f.charmap().map(c).is_some_and(|gid| {
+                if gid.to_u32() == 0 {
+                    return false;
+                }
+                let glyf = glyf_tables(&f);
+                has_non_empty_outline(glyf.as_ref(), cp, gid)
+            })
+        })
     }
 
     /// Units per em.
@@ -462,18 +471,20 @@ pub(super) fn make_face(
     // A legacy subfamily (name ID 2) names the face within its RIBBI family (ID 1). When that
     // family isn't the typographic one ("Legacy Sans Black" in "Legacy Sans"), its "Regular" is
     // no style of this family: a document asking for a Regular the family lacks must see it missing.
-    // Even when the family names match, a legacy RIBBI subfamily ("Regular", "Bold", "Italic",
-    // "Bold Italic") must not alias a distinct typographic subfamily (e.g. "Medium").
+    // Even when the family names match, a legacy RIBBI subfamily is only kept as an alias when its
+    // weight and italic traits match the typographic subfamily (e.g. "Regular" for "Roman"/"Book",
+    // "Italic" for "Oblique", but not "Regular" for "Medium").
     let ribbi_family_differs = legacy_family_differs(&f);
     let has_typographic_subfamily = name(&f, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME]).is_some();
     let style_aliases = if has_typographic_subfamily {
         let mut out = aliases(&f, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME]);
         if !ribbi_family_differs {
             let style_norm = norm(&style);
+            let (tw, ti) = (style_weight(&style), style_italic(&style));
             out.extend(
                 aliases(&f, &[StringId::SUBFAMILY_NAME])
                     .into_iter()
-                    .filter(|s| norm(s) == style_norm || !matches!(norm(s).as_str(), "regular" | "bold" | "italic" | "bolditalic")),
+                    .filter(|s| norm(s) == style_norm || ((style_weight(s) - tw).abs() < 1.0 && style_italic(s) == ti)),
             );
             out.sort();
             out.dedup();
@@ -527,20 +538,52 @@ pub(super) fn pdf_subset_unprefixed(ps: &str) -> Option<&str> {
     (bytes.len() > 7 && bytes[6] == b'+' && bytes[..6].iter().all(u8::is_ascii_uppercase)).then(|| &ps[7..])
 }
 
-/// TrueType `glyf` subsetted fonts keep a full `cmap` where unembedded glyphs point to non-zero
-/// GIDs with empty outlines (`numberOfContours == 0`). Whitespace and control characters are
-/// legitimately empty; visible characters with an empty `glyf` outline are treated as uncovered so
-/// per-glyph fallback can supply a real glyph.
-fn has_non_empty_outline(f: &skrifa::FontRef<'_>, cp: u32, gid: GlyphId) -> bool {
+fn glyf_tables<'a>(f: &skrifa::FontRef<'a>) -> Option<(skrifa::raw::tables::loca::Loca<'a>, skrifa::raw::tables::glyf::Glyf<'a>)> {
     use skrifa::raw::TableProvider;
+    // Colour/bitmap fonts (sbix, CBDT, COLR, SVG) legitimately carry empty `glyf` outlines.
+    if f.sbix().is_ok() || f.cbdt().is_ok() || f.colr().is_ok() || f.svg().is_ok() {
+        return None;
+    }
+    f.loca(None).ok().zip(f.glyf().ok())
+}
+
+fn is_intentionally_blank(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c as u32,
+            0x00AD
+                | 0x034F
+                | 0x115F..=0x1160
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x202A..=0x202E
+                | 0x2060..=0x2069
+                | 0x2800
+                | 0x3164
+                | 0xFE00..=0xFE0F
+                | 0xFEFF
+                | 0xE0100..=0xE01EF
+        )
+}
+
+/// TrueType `glyf` subsetted fonts keep a full `cmap` where unembedded glyphs point to non-zero
+/// GIDs with empty outlines (`numberOfContours == 0`). Whitespace, control, and default-ignorable /
+/// format characters are legitimately empty; visible characters with an empty `glyf` outline are
+/// treated as uncovered so per-glyph fallback can supply a real glyph.
+fn has_non_empty_outline(
+    glyf_tables: Option<&(skrifa::raw::tables::loca::Loca<'_>, skrifa::raw::tables::glyf::Glyf<'_>)>,
+    cp: u32,
+    gid: GlyphId,
+) -> bool {
     use skrifa::raw::tables::glyf::Glyph;
-    if char::from_u32(cp).is_some_and(|c| c.is_whitespace() || c.is_control()) {
+    if char::from_u32(cp).is_some_and(is_intentionally_blank) {
         return true;
     }
-    let (Ok(loca), Ok(glyf)) = (f.loca(None), f.glyf()) else {
+    let Some((loca, glyf)) = glyf_tables else {
         return true;
     };
-    match loca.get_glyf(gid, &glyf) {
+    match loca.get_glyf(gid, glyf) {
         Ok(None) => false,
         Ok(Some(Glyph::Simple(s))) => s.number_of_contours() != 0,
         Ok(Some(Glyph::Composite(_))) => true,
