@@ -610,3 +610,55 @@ fn plain_text_pastes_no_formatting_into_or_as_a_table_and_invalid_text_pastes_no
         }
     }
 }
+
+/// Every line and paragraph separator lands in a cell, at a caret in a cell, and in a new frame as
+/// it does at a caret in a story; a vertical tab is a forced line break there.
+#[test]
+fn separators_in_outside_text_are_the_same_in_a_cell_as_in_a_story() {
+    for (outside, stored) in [
+        ("a\u{B}b", Some("a\u{2028}b")),
+        ("a\u{2028}b", Some("a\u{2028}b")),
+        ("a\u{C}b", None),
+        ("a\u{85}b", None),
+        ("a\u{2029}b", None),
+        ("a\u{B}\u{B}b\u{B}", Some("a\u{2028}\u{2028}b\u{2028}")),
+        ("a\r\nb", Some("a\nb")),
+        ("a\rb\u{B}c", Some("a\nb\u{2028}c")),
+    ] {
+        for command in ["edit.paste", "edit.pasteWithoutFormatting"] {
+            let (mut s, sid, tid) = table(2, 2);
+            let caret = |s: &mut Session| s.active_mut().unwrap().selection.cells = None;
+            let new_frame = |s: &mut Session| {
+                let r = s.execute(command, &json!({"text": outside})).unwrap();
+                let doc = &s.doc().unwrap().doc;
+                let story = doc.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+                doc.story(story).unwrap().text.clone()
+            };
+            // At a caret in a story without other text.
+            let r = s.execute("frame.create", &json!({"rect": [36, 520, 336, 600], "content": "text"})).unwrap();
+            let plain = StoryId(r["story"].as_u64().unwrap());
+            s.execute("text.select", &json!({"story": plain.0, "anchor": 0, "focus": 0})).unwrap();
+            s.execute(command, &json!({"text": outside})).unwrap();
+            let story = s.doc().unwrap().doc.story(plain).unwrap().text.clone();
+            if let Some(stored) = stored {
+                assert_eq!(story, stored, "{command} {outside:?}");
+            }
+            // A quoted field over the selected cells, with formatting and as plain text.
+            s.execute("table.select", &json!({"story": sid.0, "table": tid, "rows": [0, 0], "cols": [0, 0]})).unwrap();
+            let plain_text = command != "edit.paste";
+            s.execute("edit.paste", &json!({"plainText": plain_text, "text": format!("\"{outside}\"\tx")})).unwrap();
+            assert_eq!(tbl(&s, sid, tid).cell(0, 0).unwrap().text.text, story, "{command} quoted {outside:?}");
+            // At a caret in an empty cell.
+            select(&mut s, 1, 0);
+            s.execute("table.clearCells", &json!({})).unwrap();
+            select(&mut s, 1, 0);
+            caret(&mut s);
+            s.execute(command, &json!({"text": outside})).unwrap();
+            assert_eq!(tbl(&s, sid, tid).cell(1, 0).unwrap().text.text, story, "{command} caret in a cell {outside:?}");
+            // With no insertion point.
+            s.execute("edit.deselectAll", &json!({})).unwrap();
+            assert_eq!(new_frame(&mut s), story, "{command} new frame {outside:?}");
+            s.doc().unwrap().doc.check().unwrap();
+        }
+    }
+}

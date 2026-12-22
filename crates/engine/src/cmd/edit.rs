@@ -605,12 +605,12 @@ fn pad_end_tables(slice: &mut designcraft_doc::Story, caret: &designcraft_doc::P
 }
 
 /// Text from the system clipboard as story text: no leading byte-order mark (some applications
-/// put one first), Unix line ends, and none of the private-use characters (U+E000–U+E1FF) that
-/// stories use as markers for breaks, footnotes, tables and variables, since a stray one would be
-/// read as a marker without its payload.
+/// put one first), the line ends of [`super::story_line_ends`], and none of the private-use
+/// characters (U+E000–U+E1FF) that stories use as markers for breaks, footnotes, tables and
+/// variables, since a stray one would be read as a marker without its payload.
 fn outside_text(text: &str) -> Result<String> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let text: String = text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
+    let text: String = super::story_line_ends(text).chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
     if text.is_empty() { Err(super::bad("edit.paste", "the clipboard holds no text")) } else { Ok(text) }
 }
 
