@@ -1,6 +1,6 @@
 //! Deleting, duplicating and copying styles of every kind, and the junk the style commands refuse.
 
-use designcraft_doc::{BASIC_PARAGRAPH, NO_PARA_STYLE, StoryId, StyleKind, Styles, group_of};
+use designcraft_doc::{BASIC_PARAGRAPH, NO_PARA_STYLE, StoryId, StyleKind, Styles, TocScope, group_of};
 use designcraft_engine::Session;
 use designcraft_engine::cmd::{base64_encode, to_bytes};
 use serde_json::{Value, json};
@@ -964,13 +964,19 @@ fn a_style_keeps_one_entry_when_others_move_into_it() {
         |d, list| d.xml.style_map = list.iter().map(|(s, n)| (s.to_string(), n.to_string())).collect(),
         |d| d.xml.style_map.iter().map(|(s, n)| format!("{s}={n}")).collect(),
     );
-    // The third value: the list covers the whole book, so it can list styles only other documents have.
+    // The third value: what the list covers, the index of its expectation below. A book's list can have styles only
+    // other documents have. One imported with IDML's Include Book Documents on covers this document until it is switched.
+    const DOCUMENT: usize = 0;
+    const BOOK: usize = 1;
+    const IMPORTED: usize = 2;
     let lists = [
-        ("XML map", xml, false),
-        ("table of contents", placed, false),
-        ("TOC style", saved, false),
-        ("Entire Book table of contents", placed, true),
-        ("Entire Book TOC style", saved, true),
+        ("XML map", xml, DOCUMENT),
+        ("table of contents", placed, DOCUMENT),
+        ("TOC style", saved, DOCUMENT),
+        ("Entire Book table of contents", placed, BOOK),
+        ("Entire Book TOC style", saved, BOOK),
+        ("imported table of contents", placed, IMPORTED),
+        ("imported TOC style", saved, IMPORTED),
     ];
     let one = json!({"kind": "paragraph", "name": "G/A", "replaceWith": "R"});
     let group = json!({"kind": "paragraph", "group": "G", "replaceWith": "R"});
@@ -987,16 +993,27 @@ fn a_style_keeps_one_entry_when_others_move_into_it() {
         ("group, child first", "style.group.delete", &group, &[("G/B", 3), ("G/A", 1)], &["R=3"]),
         ("rename", "style.paragraph.edit", &rename, &[("G/A", 1), ("R", 2)], &["Old=1", "R=2"]),
     ];
-    // An entry for a style this document doesn't have, and what is left of it: in a list for this document, in one for
-    // the book.
-    let absent: [(&str, &str, &Value, List, [&[&str]; 2]); 3] = [
-        ("rename to an absent style's name", "style.paragraph.edit", &rename, &[("Old", 4), ("G/A", 1)], [&["Old=1"], &["Old=4"]]),
-        ("the same, its entry last", "style.paragraph.edit", &rename, &[("G/A", 1), ("Old", 4)], [&["Old=1"], &["Old=4"]]),
-        ("group rename", "style.group.rename", &regroup, &[("H/A", 4), ("G/A", 1), ("G/B", 3)], [&["H/A=1", "H/B=3"], &["H/A=4", "H/B=3"]]),
+    // An entry for a style this document doesn't have, and what is left in a list for this document, for the book, and
+    // in an imported one.
+    let edit = "style.paragraph.edit";
+    let absent: [(&str, &str, &Value, List, [&[&str]; 3]); 7] = [
+        ("rename to an absent style's name", edit, &rename, &[("Old", 4), ("G/A", 1)], [&["Old=1"], &["Old=4"], &["Old=4", "Old=1"]]),
+        ("the same, its entry last", edit, &rename, &[("G/A", 1), ("Old", 4)], [&["Old=1"], &["Old=4"], &["Old=1", "Old=4"]]),
+        (
+            "group rename",
+            "style.group.rename",
+            &regroup,
+            &[("H/A", 4), ("G/A", 1), ("G/B", 3)],
+            [&["H/A=1", "H/B=3"], &["H/A=4", "H/B=3"], &["H/A=4", "H/A=1", "H/B=3"]],
+        ),
+        ("only the absent style's entry", edit, &rename, &[("Old", 4)], [&["Old=4"]; 3]),
+        ("the absent style's entry and another", edit, &rename, &[("Old", 4), ("Body", 3)], [&["Old=4", "Body=3"]; 3]),
+        ("group rename, one style listed", "style.group.rename", &regroup, &[("H/A", 4), ("G/B", 3)], [&["H/A=4", "H/B=3"]; 3]),
+        ("rename of a style not listed", edit, &rename, &[("R", 2), ("Body", 3)], [&["R=2", "Body=3"]; 3]),
     ];
     let mut failed = Vec::new();
-    for (list, (set, get), book) in lists {
-        let absent = absent.iter().map(|(case, cmd, params, before, after)| (*case, *cmd, *params, *before, after[usize::from(book)]));
+    for (list, (set, get), covers) in lists {
+        let absent = absent.iter().map(|(case, cmd, params, before, after)| (*case, *cmd, *params, *before, after[covers]));
         for (case, cmd, params, before, after) in cases.into_iter().chain(absent) {
             let mut s = new_doc();
             text(&mut s, "Alpha\nBeta");
@@ -1007,10 +1024,10 @@ fn a_style_keeps_one_entry_when_others_move_into_it() {
             place_toc(&mut s, json!({"style": "Body"}), None);
             s.edit(|d, _| {
                 toc(d, json!({"style": "Body"}));
-                if book {
-                    d.tocs[0].scope = designcraft_doc::TocScope::EntireBook;
-                    d.toc_styles[0].scope = designcraft_doc::TocScope::EntireBook;
-                }
+                let scope = if covers == BOOK { TocScope::EntireBook } else { TocScope::CurrentDocument };
+                let imported = (covers == IMPORTED).then_some(true);
+                (d.tocs[0].scope, d.tocs[0].idml_include_book_documents) = (scope, imported);
+                (d.toc_styles[0].scope, d.toc_styles[0].idml_include_book_documents) = (scope, imported);
                 set(d, before);
                 Ok(())
             })

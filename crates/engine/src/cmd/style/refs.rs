@@ -3,8 +3,8 @@
 //! includes names only a later command reads: a link's import options (Update Link) and the settings a table of contents
 //! or the endnote frame is rebuilt from.
 //!
-//! Lists with one entry per style (XML tag mappings, a table of contents' entries) keep one: [`one_entry_each`] runs
-//! before the walk.
+//! Lists with one entry per style (XML tag mappings, a table of contents' entries) keep one, with one exception:
+//! [`one_entry_each`] runs before the walk.
 //!
 //! Left out, because they name no document style: a TOC's saved TOC style name (TOC styles are not style kinds) and a
 //! composite font entry's font style.
@@ -161,7 +161,7 @@ pub(crate) fn walk(d: &mut Document, kind: StyleKind, name: &str, f: &mut dyn Fn
         }
     }
     if para || chars {
-        for (story, _, entries, title) in tocs(d) {
+        for (story, entries, title) in tocs(d) {
             let site = || Site::TocFormat(story);
             if para {
                 v.or(site, title, "TOC Title");
@@ -292,21 +292,27 @@ fn catalog(st: &mut Styles, kind: StyleKind, v: &mut Visit) {
     }
 }
 
-/// Every table of contents and TOC style: the table's story, what it covers, the entries and the title style.
-fn tocs(d: &mut Document) -> impl Iterator<Item = (Option<StoryId>, TocScope, &mut Vec<TocEntry>, &mut Option<String>)> {
-    let made = d.tocs.iter_mut().map(|t| (Some(t.story), t.scope, &mut t.entries, &mut t.title_style));
-    made.chain(d.toc_styles.iter_mut().map(|t| (None, t.scope, &mut t.entries, &mut t.title_style)))
+/// Every table of contents and TOC style: the table's story, the entries and the title style.
+fn tocs(d: &mut Document) -> impl Iterator<Item = (Option<StoryId>, &mut Vec<TocEntry>, &mut Option<String>)> {
+    let made = d.tocs.iter_mut().map(|t| (Some(t.story), &mut t.entries, &mut t.title_style));
+    made.chain(d.toc_styles.iter_mut().map(|t| (None, &mut t.entries, &mut t.title_style)))
 }
 
 /// Before `moves` (a style's name → the name its references take) go through [`walk`]: in each list that holds one entry
-/// per style, drop the entries that would be a second one for the new name, since readers take the first. An entry
-/// already under the new name stays when that style is in the document (`keep_own`, a deletion's replacement). A rename's
-/// new name is no style of this document yet, so an entry under it is a leftover, except in an Entire Book table of
-/// contents or TOC style, which also lists styles only other documents of the book have. Of several entries moving to
-/// one name, the first stays.
-pub(crate) fn one_entry_each(d: &mut Document, kind: StyleKind, moves: &HashMap<&str, &str>, keep_own: bool) {
+/// per style, drop the entries that would be a second one for the new name, since readers take the first.
+///
+/// - A deletion (`replaced`): the replacement's own entry stays, and the deleted styles' go. Without one, the first of
+///   the deleted styles' entries stays.
+/// - A rename: the new name is no style of this document yet. An entry already under it is a leftover, and goes, when
+///   the list also has one for the renamed style. When it is the only one, it stays, for the renamed style.
+/// - A rename, in a table of contents or TOC style with Entire Book scope: such an entry is for a style only another
+///   document of the book has, so it stays, and the renamed style's goes.
+/// - A rename, in one imported with IDML's Include Book Documents on, which lists this document until its scope is
+///   changed: both stay, since either can be the one in use.
+pub(crate) fn one_entry_each(d: &mut Document, kind: StyleKind, moves: &HashMap<&str, &str>, replaced: bool) {
     fn thin<T>(list: &mut Vec<T>, name: impl Fn(&T) -> &str, moves: &HashMap<&str, &str>, keep_own: bool) {
-        let new: HashSet<&str> = moves.values().copied().collect();
+        // The new names of the styles the list has.
+        let new: HashSet<&str> = list.iter().filter_map(|e| moves.get(name(e)).copied()).collect();
         let mut taken: HashSet<&str> = if keep_own { list.iter().filter_map(|e| new.get(name(e)).copied()).collect() } else { HashSet::new() };
         list.retain(|e| match moves.get(name(e)) {
             Some(to) => taken.insert(to),
@@ -316,9 +322,14 @@ pub(crate) fn one_entry_each(d: &mut Document, kind: StyleKind, moves: &HashMap<
     if kind != StyleKind::Paragraph {
         return;
     }
-    thin(&mut d.xml.style_map, |(style, _)| style, moves, keep_own);
-    for (_, scope, entries, _) in tocs(d) {
-        thin(entries, |e| &e.style, moves, keep_own || scope == TocScope::EntireBook);
+    thin(&mut d.xml.style_map, |(style, _)| style, moves, replaced);
+    let made = d.tocs.iter_mut().map(|t| (t.scope, t.idml_include_book_documents, &mut t.entries));
+    let saved = d.toc_styles.iter_mut().map(|t| (t.scope, t.idml_include_book_documents, &mut t.entries));
+    for (scope, include_book, entries) in made.chain(saved) {
+        let book = scope == TocScope::EntireBook;
+        if replaced || book || include_book != Some(true) {
+            thin(entries, |e| &e.style, moves, replaced || book);
+        }
     }
 }
 
