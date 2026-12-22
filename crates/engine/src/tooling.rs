@@ -239,6 +239,7 @@ impl Session {
         if matches!(ev.kind, PointerKind::Down | PointerKind::DoubleClick) {
             self.end_composition()?;
             self.settle_selection_gesture();
+            self.press_selection = self.active().map(|st| (st.uid, st.selection.clone()));
         }
         // Cmd held at a press: the gesture (press, drags, release) goes to the selection tool the
         // chosen tool borrows, which selects, moves or resizes without a tool change (#919).
@@ -252,8 +253,11 @@ impl Session {
         }
         let actions = self.with_ctx(view, |s, cx| s.gesture_tool().pointer(cx, ev)).unwrap_or_default();
         let r = self.run_actions(actions);
-        if ev.kind == PointerKind::Up && self.temp_tool.as_ref().is_some_and(|t| !t.busy()) {
-            self.temp_tool = None;
+        if ev.kind == PointerKind::Up {
+            self.press_selection = None;
+            if self.temp_tool.as_ref().is_some_and(|t| !t.busy()) {
+                self.temp_tool = None;
+            }
         }
         r
     }
@@ -317,6 +321,8 @@ impl Session {
     /// characters of `text`). It shows in place as a preview: no undo step, nothing journaled.
     pub fn tool_preedit(&mut self, text: &str, active_chars: Option<std::ops::Range<usize>>, view: ViewInfo) -> Result<()> {
         self.sync_tool_doc();
+        // Marked text is no part of a press: a press whose release was lost must not stand in for it.
+        self.press_selection = None;
         let actions = self.with_ctx(view, |s, cx| s.tool.ime_preedit(cx, text, active_chars)).unwrap_or_default();
         let r = self.run_actions(actions);
         if r.is_err() && self.tool.composing() {
@@ -389,7 +395,12 @@ impl Session {
                     }
                 }
                 Action::Commit => self.commit_interaction()?,
-                Action::Cancel => self.cancel_interaction(),
+                // A tool cancels the gesture it began: a dialog's open preview is not its to end.
+                Action::Cancel => {
+                    if self.active().is_none_or(|st| st.interaction.as_ref().is_none_or(|it| it.tool)) {
+                        self.cancel_interaction();
+                    }
+                }
                 Action::Exec(cmd, p) => {
                     self.execute(&cmd, &p)?;
                 }
@@ -423,11 +434,15 @@ impl Session {
     }
 
     fn open_interaction(&mut self, label: &str, tool: bool) -> Result<()> {
+        let press = self.press_selection.clone();
         let st = self.doc_mut()?;
         // Replacing an open interaction would leave its preview in the document with no undo step.
         if let Some(open) = &st.interaction {
             return Err(EngineError::Other(format!("{} is in progress", open.label)));
         }
+        // A tool may select what was pressed before its gesture begins: a cancel goes back to the
+        // selection at the press, of this document, not the one the gesture opened on.
+        let cancel_selection = press.filter(|(uid, sel)| tool && *uid == st.uid && *sel != st.selection).map(|(_, sel)| sel);
         st.interaction = Some(Interaction {
             label: label.into(),
             doc: st.doc.clone(),
@@ -437,6 +452,7 @@ impl Session {
             revision: st.revision,
             id: crate::next_interaction(),
             tool,
+            cancel_selection,
         });
         Ok(())
     }
@@ -515,8 +531,8 @@ impl Session {
             && let Some(it) = st.interaction.take()
         {
             // Nothing changed: the document goes back to the state and revision it began with.
+            st.selection = it.cancel_selection().clone();
             st.doc = it.doc;
-            st.selection = it.selection;
             st.revision = it.revision;
             st.restore_pasteboards(&it.pasteboard_bounds);
             if self.transforms.2 {
@@ -534,8 +550,8 @@ impl Session {
         } else if let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid)
             && let Some(it) = st.interaction.take()
         {
+            st.selection = it.cancel_selection().clone();
             st.doc = it.doc;
-            st.selection = it.selection;
             st.revision = it.revision;
             st.restore_pasteboards(&it.pasteboard_bounds);
         }

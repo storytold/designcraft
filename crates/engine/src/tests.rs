@@ -161,6 +161,46 @@ fn cmd_borrows_the_last_used_selection_tool() {
     assert_eq!(borrowed(&mut s), Some("directSelection"));
 }
 
+/// Escape during a drag puts the selection back to what it was at the press, also when the press
+/// itself selected the object (or its frame) before the drag began.
+#[test]
+fn escape_in_a_drag_restores_the_selection_from_the_press() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    let fid = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    let x0 = |s: &Session| s.doc().unwrap().doc.item(fid).unwrap().bounds().x0;
+    let before = x0(&s);
+    s.execute("selection.set", &json!({"ids": []})).unwrap();
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    assert_ne!(x0(&s), before, "the drag moved it");
+    assert_eq!(s.doc().unwrap().selection.items, vec![fid]);
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert_eq!(x0(&s), before);
+    assert!(s.doc().unwrap().selection.items.is_empty(), "the press selected it; Escape goes back to nothing selected");
+    s.pointer(&PointerEvent::new(PointerKind::Up, 200.0, 150.0), v).unwrap();
+    assert_eq!(x0(&s), before, "the release commits nothing");
+    assert!(s.doc().unwrap().selection.items.is_empty());
+}
+
+/// A tool's Cancel ends the gesture the tool began, not a dialog's open preview.
+#[test]
+fn a_tool_cancel_leaves_a_dialog_preview_open() {
+    let mut s = session();
+    s.begin_interaction("Dialog").unwrap();
+    s.run_actions(vec![designcraft_tools::Action::Cancel]).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    assert!(s.run_actions(vec![designcraft_tools::Action::Begin("Move".into())]).is_err(), "the dialog's preview refuses the gesture");
+    s.run_actions(vec![designcraft_tools::Action::Cancel]).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some(), "the refused gesture's cancel leaves the dialog alone");
+    s.cancel_interaction();
+    assert!(s.doc().unwrap().interaction.is_none());
+}
+
 #[test]
 fn tool_gesture_creates_one_undo_step() {
     let mut s = session();

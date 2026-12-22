@@ -98,6 +98,16 @@ pub struct Interaction {
     pub id: u64,
     /// A tool's gesture opened it, not a dialog's preview.
     pub tool: bool,
+    /// The selection a cancel puts back when it is not `selection`: the one at the press, which a
+    /// tool may have changed (selecting what was pressed) before its gesture began.
+    pub cancel_selection: Option<Selection>,
+}
+
+impl Interaction {
+    /// The selection a cancel restores.
+    fn cancel_selection(&self) -> &Selection {
+        self.cancel_selection.as_ref().unwrap_or(&self.selection)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -808,6 +818,9 @@ pub struct Session {
     pub(crate) refused_gesture: bool,
     /// The selection tool (`selection` or `directSelection`) chosen last: the one Cmd borrows.
     pub(crate) last_selection_tool: &'static str,
+    /// The active document's selection (by its uid) when the pointer last went down, until the
+    /// release: a tool gesture that begins during the press cancels back to it.
+    pub(crate) press_selection: Option<(u64, Selection)>,
     pub journal: Vec<(String, Value)>,
     /// A document read ahead of `file.open` ([`Session::stage_open`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -912,6 +925,7 @@ impl Session {
             refused_gesture: false,
             committed_table_gesture: None,
             last_selection_tool: "selection",
+            press_selection: None,
             journal: vec![],
             #[cfg(not(target_arch = "wasm32"))]
             staged_open: None,

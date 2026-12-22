@@ -18,7 +18,9 @@
 //! A selected placed graphic shows its own bounding box: its handles resize the graphic (Shift keeps
 //! its proportions, Alt from its centre) and leave the frame as it is.
 //!
-//! Escape during a drag puts back what it moved, resized or turned and keeps the selection.
+//! Escape during a drag puts back what it moved, resized or turned, and the engine puts the
+//! selection back to what the press had; an anchored resize, which only drags an outline, just
+//! drops the outline.
 
 use designcraft_doc::{Content, Item, ItemId, SpreadRef};
 use designcraft_geom::{Affine, Point, Rect, Vec2};
@@ -2005,9 +2007,12 @@ impl Tool for SelectionTool {
         // Escape while dragging an object, a handle or a point puts it back; the release then
         // commits nothing. Ahead of corner editing, which a corner drag is part of.
         if key == ToolKey::Escape && !matches!(self.drag, Drag::None | Drag::Pending { .. } | Drag::Marquee { .. } | Drag::Place { .. }) {
+            let outline_only = matches!(self.drag, Drag::AnchoredResize { .. });
             self.drag = Drag::None;
             self.guides.clear();
-            return vec![Action::Cancel];
+            // An anchored resize only moves an outline until release: it began no interaction, so
+            // there is nothing to roll back, and a Cancel would end one another caller has open.
+            return vec![if outline_only { Action::Handled } else { Action::Cancel }];
         }
         let inc = cx.doc.settings.keyboard_increment * if mods.shift { 10.0 } else { 1.0 };
         if key == ToolKey::Escape && self.live.take().is_some_and(|id| cx.selection.items == [id]) {
@@ -2520,7 +2525,9 @@ mod anchored_content_tests {
             // Corner editing must not swallow the key while something is being dragged.
             tool.live = Some(id);
             tool.drag = drag.clone();
-            assert_eq!(tool.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Cancel], "{drag:?}");
+            // An anchored resize began no interaction: Escape only drops its outline.
+            let expected = if matches!(drag, Drag::AnchoredResize { .. }) { Action::Handled } else { Action::Cancel };
+            assert_eq!(tool.key(&cx, ToolKey::Escape, Mods::default()), vec![expected], "{drag:?}");
             assert!(!tool.busy(), "{drag:?}");
             assert_eq!(tool.pointer(&cx, &PointerEvent::new(PointerKind::Up, 30.0, 30.0)), vec![], "{drag:?}");
         }
