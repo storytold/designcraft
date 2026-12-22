@@ -201,16 +201,20 @@ impl EyeDrag {
     }
 }
 
-/// Follows a drag across `eyes`: the command that hides or shows the eyes just passed, and whether a drag is under
-/// way, whose release is no click on an eye.
+/// Follows the primary button's press on one of `eyes`: the command for what the pointer did this frame, and whether
+/// the press is this drag's, so that no click on an eye counts beside it. A drag that passes a second eye sets every
+/// eye it passes; one that passes none and is released on its first eye toggles that eye, however far it moved.
 fn drag_eyes(app: &mut DesignApp, ui: &egui::Ui, sheet: &Sheet, spread: usize, eyes: &[Eye]) -> (Option<serde_json::Value>, bool) {
-    let Some(owner) = app.session.active().map(|st| (st.uid, st.identity_epoch, spread)) else {
-        app.canvas.separations.eye_drag = None;
-        return (None, false);
-    };
-    let (down, origin, at) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos()));
-    let held = eyes.iter().find(|e| e.held);
-    let mut drag = app.canvas.separations.eye_drag.take().filter(|d| d.owner == owner);
+    let stored = app.canvas.separations.eye_drag.take();
+    let Some(owner) = app.session.active().map(|st| (st.uid, st.identity_epoch, spread)) else { return (None, false) };
+    let (pressed, down, released, origin, at) = ui.input(|i| {
+        let p = &i.pointer;
+        (p.primary_pressed(), p.primary_down(), p.primary_released(), p.press_origin(), p.interact_pos())
+    });
+    let held = eyes.iter().find(|e| down && e.held);
+    let ends = released && !down;
+    // A drag whose release came while the eyes were not drawn is over: it does not go on from there.
+    let mut drag = stored.filter(|d| d.owner == owner && !pressed && (held.is_some() || ends));
     if drag.is_none()
         && let (Some(eye), Some(origin), Some(sep)) = (held, origin, &app.ui.separations)
     {
@@ -218,12 +222,16 @@ fn drag_eyes(app: &mut DesignApp, ui: &egui::Ui, sheet: &Sheet, spread: usize, e
         drag = Some(EyeDrag { owner, first: eye.name.clone(), show: !eye.shown, hidden, passed: Vec::new(), at: origin });
     }
     let Some(mut drag) = drag else { return (None, false) };
-    let hide = at.and_then(|at| drag.drag_to(at, eyes)).map(|hidden| json!({"hide": hidden}));
-    let dragging = !drag.passed.is_empty();
-    if down && held.is_some() {
+    let mut run = at.and_then(|at| drag.drag_to(at, eyes)).map(|hidden| json!({"hide": hidden}));
+    let mut dragging = !drag.passed.is_empty();
+    if !dragging && ends && at.is_some_and(|at| eyes.iter().any(|e| e.name == drag.first && e.rect.contains(at))) {
+        run = Some(json!({"toggle": drag.first}));
+        dragging = true;
+    }
+    if held.is_some() {
         app.canvas.separations.eye_drag = Some(drag);
     }
-    (hide, dragging)
+    (run, dragging)
 }
 
 /// "3 areas over 300%" or "3 rich black areas" for what `overlay` marks. craft-prepress lists at most
@@ -242,13 +250,19 @@ fn areas_text(lang: &str, overlay: Overlay, count: usize) -> String {
     tr(lang, key).replace("{count}", &format!("{count}{more}")).replace("{limit}", &percent.to_string())
 }
 
+/// Whether this run only finds the panel's size: the dock runs the body more than once a frame. Such a run has no pressed
+/// eye and other places for the rows, so what outlasts the frame belongs to the run that is drawn.
+fn measuring(ui: &egui::Ui) -> bool {
+    ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx())
+}
+
 /// A caption under the controls. A `live` one is announced when it changes away from the focus.
 fn note(ui: &mut egui::Ui, text: String, live: bool) {
     use craft_ui_widgets::contract::{Props as _, Show as _, Sizing};
     use craft_ui_widgets::display::{Shade, Text};
 
     let shown = Text::new(text).role(craft_ui_widgets::style::TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
-    if live {
+    if live && !measuring(ui) {
         ui.ctx().accesskit_node_builder(shown.id, |b| b.set_live(egui::accesskit::Live::Polite));
     }
 }
@@ -465,9 +479,12 @@ fn show_plates(app: &mut DesignApp, ui: &mut egui::Ui, si: usize) {
             note(ui, format!("{name} ({})", tr(&lang, "not separated")), false);
         }
     });
-    let (hide, dragging) = drag_eyes(app, ui, &sheet, si, &eyes);
+    if measuring(ui) {
+        return;
+    }
+    let (run, dragging) = drag_eyes(app, ui, &sheet, si, &eyes);
     if dragging {
-        pick = hide;
+        pick = run;
     } else if let Some(eye) = eyes.iter().find(|e| e.clicked) {
         pick = Some(json!({"toggle": eye.name}));
     }
@@ -1245,30 +1262,28 @@ mod plate_action_tests {
         assert_quiet(h.state(), &before);
     }
 
-    #[test]
-    fn ui_separations_whole_app_parent_opens_real_preview_and_selects_actual_spot_without_document_edit() {
-        let app = fixture();
-        let mut h = crate::test_window::open(app, egui::vec2(1400.0, 1000.0));
+    fn window_frame(h: &mut Harness<'_, crate::test_window::Window>, event: Option<Event>) {
+        let mut raw = std::mem::take(h.input_mut());
+        if let Some(event) = event {
+            raw.events.push(event);
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().app.raw_input_hook(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+    }
+    /// The app's window with the panel put in its place by the commands of `place`, every plate shown and the sheet settled.
+    fn window_with_panel(place: &[(&str, Value)]) -> Harness<'static, crate::test_window::Window> {
+        let mut h = crate::test_window::open(fixture(), egui::vec2(1400.0, 1000.0));
         let ctx = h.ctx.clone();
         h.state_mut().app.install_framework(&ctx);
-        // Tall enough for every plate row: in a docked group the rows past its height are scrolled out of the pointer's reach.
-        let window = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(320.0, 700.0));
-        let float = json!({"panel": "separations", "x": window.min.x, "y": window.min.y, "width": window.width(), "height": window.height()});
-        h.state_mut().app.run("window.panel.float", float).unwrap();
+        for (command, params) in place {
+            h.state_mut().app.run(command, params.clone()).unwrap();
+        }
         h.state_mut().app.run("view.firstPage", json!({})).unwrap();
         h.state_mut().app.run("view.separations", json!({"plate": "all", "inkLimit": null})).unwrap();
-        fn step(h: &mut Harness<'_, crate::test_window::Window>, event: Option<Event>) {
-            let mut raw = std::mem::take(h.input_mut());
-            if let Some(event) = event {
-                raw.events.push(event);
-            }
-            let ctx = h.ctx.clone();
-            h.state_mut().app.raw_input_hook(&ctx, &mut raw);
-            *h.input_mut() = raw;
-            h.step();
-        }
         for _ in 0..3 {
-            step(&mut h, None);
+            window_frame(&mut h, None);
         }
         // The canvas separates on a background thread and may send a newer sheet while the view settles (its resolution
         // follows the view). A plate button is bound to the sheet it was drawn for, so a press that a newer sheet
@@ -1289,23 +1304,105 @@ mod plate_action_tests {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
-            step(&mut h, None);
+            window_frame(&mut h, None);
         }
         assert!(stable >= 40, "the separated sheet settled");
+        h
+    }
+
+    #[test]
+    fn ui_separations_whole_app_parent_opens_real_preview_and_selects_actual_spot_without_document_edit() {
+        // Tall enough for every plate row: in a docked group the rows past its height are scrolled out of the pointer's reach.
+        let window = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(320.0, 700.0));
+        let float = json!({"panel": "separations", "x": window.min.x, "y": window.min.y, "width": window.width(), "height": window.height()});
+        let mut h = window_with_panel(&[("window.panel.float", float)]);
         let label = plate_name(&h.state().app, SPOT);
         assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::Button, &label).count(), 1);
         let before = quiet(&h.state().app);
         let pos = h.get_by_role_and_label(egui::accesskit::Role::Button, &label).rect().center();
         assert!(window.contains(pos), "the row is in view: {pos:?}");
-        step(&mut h, Some(Event::PointerMoved(pos)));
+        window_frame(&mut h, Some(Event::PointerMoved(pos)));
         for pressed in [true, false] {
-            step(&mut h, Some(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }));
+            window_frame(&mut h, Some(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }));
         }
         for _ in 0..2 {
-            step(&mut h, None);
+            window_frame(&mut h, None);
         }
         assert_view(&h.state().app, Some(SPOT), None);
         assert_quiet(&h.state().app, &before);
+    }
+
+    /// PRE-006 in the dock, which runs the panel's body more than once a frame: a drag of any number of moves closes each
+    /// eye it passes once, and one that stays inside its first eye toggles that eye once, as a click does.
+    #[test]
+    fn ui_separations_a_slow_drag_over_the_docked_eyes_closes_them_once_and_one_inside_an_eye_toggles_it() {
+        let panel = json!({"panel": "separations"});
+        let mut h = window_with_panel(&[
+            ("window.panel", panel.clone()),
+            ("window.panel.move", json!({"panel": "separations", "anchor": "properties"})),
+            ("window.panel.activate", panel),
+        ]);
+        let eye = |h: &Harness<'_, crate::test_window::Window>, ink: &str| {
+            let label = format!("{}: {ink}", tr(&h.state().app.ui.language, "Show plate"));
+            h.get_by_role_and_label(egui::accesskit::Role::Button, &label).rect()
+        };
+        let hidden = |h: &Harness<'_, crate::test_window::Window>| {
+            let mut hidden = h.state().app.ui.separations.as_ref().expect("preview remains on").hidden.clone();
+            hidden.sort();
+            hidden
+        };
+        // Presses at `from`, goes to `to` in `moves` frames and releases there; the number of hidden plates after each move.
+        let drag = |h: &mut Harness<'_, crate::test_window::Window>, from: egui::Pos2, to: egui::Pos2, moves: u8| {
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            window_frame(h, Some(Event::PointerMoved(from)));
+            window_frame(h, Some(button(from, true)));
+            let mut counts = Vec::new();
+            for step in 1..=moves {
+                window_frame(h, Some(Event::PointerMoved(from.lerp(to, f32::from(step) / f32::from(moves)))));
+                counts.push(hidden(h).len());
+            }
+            window_frame(h, Some(button(to, false)));
+            for _ in 0..2 {
+                window_frame(h, None);
+            }
+            counts
+        };
+        let before = quiet(&h.state().app);
+        let (cyan, black) = (eye(&h, "Cyan"), eye(&h, "Black"));
+        for moves in [7, 8] {
+            let counts = drag(&mut h, cyan.center(), black.center(), moves);
+            assert!(counts.is_sorted(), "no eye opens again on the way, {moves} moves: {counts:?}");
+            assert_eq!(hidden(&h), ["Black", "Cyan", "Magenta", "Yellow"], "{moves} moves");
+            h.state_mut().app.run("view.separations", json!({"plate": "all"})).unwrap();
+            window_frame(&mut h, None);
+            assert!(hidden(&h).is_empty());
+        }
+        let inside = cyan.shrink(2.0);
+        assert!(inside.width() > h.ctx.options(|options| options.input_options.max_click_dist), "too far for a click: {inside:?}");
+        drag(&mut h, inside.left_center(), inside.right_center(), 3);
+        assert_eq!(hidden(&h), ["Cyan"], "released on the eye it began on");
+        drag(&mut h, cyan.center(), cyan.center(), 1);
+        assert!(hidden(&h).is_empty(), "a click still toggles once");
+        drag(&mut h, cyan.center(), egui::pos2(cyan.center().x, cyan.min.y - 4.0), 3);
+        assert!(hidden(&h).is_empty(), "released off the eye, over no other");
+        assert_quiet(&h.state().app, &before);
+    }
+    /// A press whose release came while the eyes were not drawn is over: the way the pointer went since hides nothing.
+    #[test]
+    fn ui_separations_a_drag_released_while_the_preview_is_off_does_not_go_on_when_it_is_back() {
+        let mut h = harness(fixture());
+        let eye = |h: &Harness<'_, DesignApp>, ink: &str| {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, &format!("{}: {ink}", tr(&h.state().ui.language, "Show plate"))).rect().center()
+        };
+        let (cyan, black) = (eye(&h, "Cyan"), eye(&h, "Black"));
+        move_to(&mut h, cyan);
+        pointer(&mut h, cyan, true);
+        h.state_mut().run("view.separations", json!({"view": "off"})).unwrap();
+        move_to(&mut h, black);
+        pointer(&mut h, black, false);
+        h.state_mut().run("view.separations", json!({"view": "separations"})).unwrap();
+        idle(&mut h, 2);
+        assert!(h.state().ui.separations.as_ref().expect("preview is back on").hidden.is_empty());
     }
 }
 // SEPARATIONS_PLATE_TESTS_END
