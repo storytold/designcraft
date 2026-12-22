@@ -769,6 +769,82 @@ fn fixed_epub_language_follows_printing_linked_frames_and_layers() {
     check_fixed_language(&mut s, false, true);
 }
 
+/// Footnote and table cell text is in the page image but not in the page's searchable text, so
+/// it doesn't set the language even when it is most of what the page shows.
+#[test]
+fn fixed_epub_language_ignores_footnote_and_cell_text_that_is_not_searchable() {
+    use designcraft_doc::StoryId;
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 420, 600], "content": "text", "caret": true})).unwrap();
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    s.execute("text.insert", &json!({"text": "English body. "})).unwrap();
+    let note = "Eine sehr lange deutsche Fussnote, die den englischen Text deutlich überwiegt.";
+    let id = s.execute("footnote.insert", &json!({"text": note})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    let cell = "Ein sehr langer deutscher Zelltext, der den englischen Text ebenfalls überwiegt.";
+    s.edit(|d, _| {
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..story.len(), |f| f.over.language = Some("English: USA".into()));
+        let text = &mut story.note_mut(id).unwrap().text;
+        text.format_chars(0..text.len(), |f| f.over.language = Some("German".into()));
+        let table = std::sync::Arc::make_mut(story.tables.get_mut(&table).unwrap());
+        table.cells[0].text.insert(0, cell);
+        table.cells[0].text.format_chars(0..cell.len(), |f| f.over.language = Some("German".into()));
+        Ok(serde_json::Value::Null)
+    })
+    .unwrap();
+    let cs = s.cache.get(&s.doc().unwrap().doc, sid, None);
+    assert!(cs.frames.iter().any(|f| !f.notes.is_empty()) && cs.frames.iter().any(|f| !f.tables.is_empty()), "both are on the page");
+
+    let r = s.execute("file.exportFixedEpub", &json!({})).unwrap();
+    let mut z = unzip(r["base64"].as_str().unwrap());
+    let page = read(&mut z, "OEBPS/page1.xhtml");
+    assert!(page.contains("English body.") && !page.contains("deutsche"), "{page}");
+    assert!(page.contains("xml:lang=\"en-US\" lang=\"en-US\""), "{page}");
+    let opf = read(&mut z, "OEBPS/content.opf");
+    assert!(opf.contains(">en-US</dc:language>"), "{opf}");
+}
+
+/// A placed endnote is ordinary text of the endnote frame: it sets that page's language, and
+/// counts once towards the book's.
+#[test]
+fn fixed_epub_language_counts_a_placed_endnote_once() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 420, 600], "content": "text", "caret": true})).unwrap();
+    let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+    s.execute("text.insert", &json!({"text": "A short English body. "})).unwrap();
+    // Shorter than the English on both pages together, but longer than half of it: counting the
+    // note twice would make the book German.
+    let note = "Eine deutsche Endnote dazu.";
+    let id = s.execute("endnote.insert", &json!({"text": note})).unwrap()["id"].as_u64().unwrap();
+    s.edit(|d, _| {
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..story.len(), |f| f.over.language = Some("English: USA".into()));
+        let text = &mut story.endnote_mut(id).unwrap().text;
+        text.format_chars(0..text.len(), |f| f.over.language = Some("German".into()));
+        let generated = d.endnote_story.unwrap();
+        let story = d.story_mut(generated).unwrap();
+        let at = story.text.find(note).unwrap();
+        story.format_chars(at..at + note.len(), |f| f.over.language = Some("German".into()));
+        Ok(serde_json::Value::Null)
+    })
+    .unwrap();
+
+    let r = s.execute("file.exportFixedEpub", &json!({})).unwrap();
+    let mut z = unzip(r["base64"].as_str().unwrap());
+    let body = read(&mut z, "OEBPS/page1.xhtml");
+    let notes = read(&mut z, "OEBPS/page2.xhtml");
+    assert!(body.contains("xml:lang=\"en-US\" lang=\"en-US\"") && !body.contains(note), "{body}");
+    assert!(notes.contains("xml:lang=\"de\" lang=\"de\""), "{notes}");
+    assert_eq!(notes.matches(note).count(), 1, "{notes}");
+    let opf = read(&mut z, "OEBPS/content.opf");
+    assert!(opf.contains(">en-US</dc:language>"), "{opf}");
+}
+
 #[test]
 fn fixed_epub_language_does_not_expand_note_references() {
     let mut s = Session::new();
