@@ -507,6 +507,8 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
             }
             None => text.len(),
         },
+        // Include the paragraph return so repeated extensions advance from the next paragraph.
+        "nextParagraph" => (para_bounds(&text, pos).1 + 1).min(text.len()),
         "storyStart" => 0,
         "storyEnd" => text.len(),
         other => return Err(bad("text.move", format!("unknown dir `{other}`"))),

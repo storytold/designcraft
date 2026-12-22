@@ -3461,6 +3461,53 @@ fn text_selection(app: &mut DesignApp, sid: &Value, anchor: usize, focus: usize)
     app.session.execute("text.select", &json!({"story": sid, "anchor": anchor, "focus": focus})).unwrap();
 }
 
+#[test]
+fn text_selection_shortcuts_extend_to_line_paragraph_and_story_boundaries_ctrl_only() {
+    use egui::Modifiers;
+    assert_text_selection_shortcuts(Modifiers { ctrl: true, shift: true, ..Modifiers::NONE });
+}
+
+#[test]
+fn text_selection_shortcuts_extend_to_line_paragraph_and_story_boundaries_command_only() {
+    use egui::Modifiers;
+    assert_text_selection_shortcuts(Modifiers { command: true, mac_cmd: true, shift: true, ..Modifiers::NONE });
+}
+
+fn assert_text_selection_shortcuts(boundary_modifiers: egui::Modifiers) {
+    use egui::{Key, Modifiers};
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = crate::test_window::context();
+    let first = "A first paragraph that wraps on the page. ".repeat(4);
+    let second = "A second paragraph.";
+    let text = format!("{first}\n{second}\nThe final paragraph.");
+    let story = typing_app(&mut app, &ctx, &text);
+    let press = |app: &mut DesignApp, key, modifiers| {
+        let events = [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec();
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
+        app.raw_input_hook(&ctx, &mut raw);
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+        let sel = app.session.doc().unwrap().selection.text.unwrap();
+        (sel.anchor, sel.focus)
+    };
+
+    text_selection(&mut app, &story, 1, 1);
+    let (anchor, line_end) = press(&mut app, Key::End, Modifiers::NONE);
+    assert_eq!(anchor, line_end, "End moves the caret");
+    assert!((2..first.len()).contains(&line_end), "the first paragraph wraps");
+    text_selection(&mut app, &story, 1, 1);
+    assert_eq!(press(&mut app, Key::End, Modifiers::SHIFT), (1, line_end));
+
+    assert_eq!(press(&mut app, Key::ArrowDown, boundary_modifiers), (1, first.len() + 1));
+    assert_eq!(press(&mut app, Key::ArrowDown, boundary_modifiers), (1, first.len() + second.len() + 2));
+    assert_eq!(press(&mut app, Key::End, boundary_modifiers), (1, text.len()));
+    assert_eq!(press(&mut app, Key::ArrowLeft, Modifiers::NONE), (1, 1), "an unmodified arrow collapses the selection");
+}
+
 struct NativeClickFixture {
     app: DesignApp,
     ctx: egui::Context,
