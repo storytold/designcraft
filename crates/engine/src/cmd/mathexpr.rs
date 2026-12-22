@@ -91,7 +91,7 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             let r = t.range();
             let del = r.start.min(d.story(t.story).map_or(0, |st| st.len()))..r.end.min(d.story(t.story).map_or(0, |st| st.len()));
             if let Some(st) = d.story_mut(t.story) {
-                st.delete(del.clone());
+                st.delete_before_insert(del.clone());
             }
             d.adjust_text_ranges(t.story, del, 0);
             let end = super::anchored::anchor_items(d, t.story, r.start, vec![it], &Default::default())?;

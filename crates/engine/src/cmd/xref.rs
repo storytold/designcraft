@@ -101,7 +101,7 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let st = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         let r = t2.range();
         let r = r.start.min(st.len())..r.end.min(st.len());
-        st.delete(r.clone());
+        st.delete_before_insert(r.clone());
         st.insert_xref(r.start, CrossRef { target, format, ..Default::default() });
         if t.cell.is_none() {
             d.adjust_text_ranges(t.story, r.clone(), designcraft_doc::XREF_MARK.len_utf8());

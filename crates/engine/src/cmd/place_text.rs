@@ -193,7 +193,7 @@ fn strip(story: &mut Story) {
 /// The story's whole text replaced by the import's (its frames stay).
 fn fill(story: &mut Story, from: &Story) {
     let n = story.len();
-    story.delete(0..n);
+    story.delete_before_insert(0..n);
     story.insert_story(0, from);
     if let (Some(first), Some(p0)) = (from.paras.first(), story.paras.first_mut()) {
         *p0 = ParaFormat { table: p0.table, ..first.clone() };
@@ -702,7 +702,7 @@ pub(super) fn place_text(
             let story = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
             let r = r.start.min(story.len())..r.end.min(story.len());
-            story.delete(r.clone());
+            story.delete_before_insert(r.clone());
             // An insertion point in an empty paragraph takes the first imported paragraph's style
             // (insert_story would keep the empty paragraph's own, losing the styleMap result).
             let p0 = story.para_at(r.start);
