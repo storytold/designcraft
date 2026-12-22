@@ -571,7 +571,19 @@ impl<'a> Ex<'a> {
         let styles = &self.d.styles;
         let pa = with_list_tab(pf.para.clone(), || (styles.resolve_para(pf).0, styles.resolve_para_style(&pf.style).0));
         self.para_attrs(&mut el, &mut props, &pa, Some(&pf.style));
-        self.char_attrs(&mut el, &mut props, &pf.chars, false);
+        // `RubyFlag`/`RubyString` and `AppliedConditions` are invalid on `<ParagraphStyle>`, so
+        // materialize any non-empty style values onto the range when not locally overridden.
+        let mut ca = pf.chars.clone();
+        if ca.ruby.is_none() || ca.conditions.is_none() {
+            let style_chars = styles.resolve_para_style(&pf.style).1;
+            if ca.ruby.is_none() && !style_chars.ruby.is_empty() {
+                ca.ruby = Some(style_chars.ruby);
+            }
+            if ca.conditions.is_none() && !style_chars.conditions.is_empty() {
+                ca.conditions = Some(style_chars.conditions);
+            }
+        }
+        self.char_attrs(&mut el, &mut props, &ca, false);
         with_props(el, props)
     }
 
@@ -583,7 +595,19 @@ impl<'a> Ex<'a> {
         };
         let mut el = El::new("CharacterStyleRange").attr("AppliedCharacterStyle", id);
         let mut props = Vec::new();
-        self.char_attrs(&mut el, &mut props, &f.over, false);
+        // `RubyFlag`/`RubyString` and `AppliedConditions` are invalid on `<CharacterStyle>`, so
+        // materialize any style-supplied values onto the range when not locally overridden.
+        let mut over = f.over.clone();
+        if over.ruby.is_none() || over.conditions.is_none() {
+            let style_attrs = self.d.styles.char_style_attrs(&f.style);
+            if over.ruby.is_none() {
+                over.ruby = style_attrs.ruby;
+            }
+            if over.conditions.is_none() {
+                over.conditions = style_attrs.conditions;
+            }
+        }
+        self.char_attrs(&mut el, &mut props, &over, false);
         with_props(el, props)
     }
 }

@@ -7511,3 +7511,47 @@ fn xref_format_import_preserves_delimiter_and_aligns_unknown_blocks() {
     let values = designcraft_doc::xref::XrefValues { para: "Intro >& rest".into(), ..Default::default() };
     assert_eq!(designcraft_doc::xref::expand(def, &values), "Intro >&");
 }
+
+#[test]
+fn style_supplied_ruby_and_conditions_survive_roundtrip_without_style_attrs() {
+    let mut d = Document::new(&NewDocument::default());
+    let mut styles = (*d.styles).clone();
+    styles.paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "RubyPara".into(),
+        based_on: None,
+        next_style: None,
+        para: designcraft_doc::ParaAttrs::default(),
+        chars: CharAttrs { ruby: Some("para_ru".into()), conditions: Some(vec!["ParaCond".into()]), ..Default::default() },
+        shortcut: String::new(),
+    });
+    styles.character.push(designcraft_doc::CharacterStyle {
+        name: "RubyChar".into(),
+        based_on: None,
+        chars: CharAttrs { ruby: Some("char_ru".into()), conditions: Some(vec!["CharCond".into()]), ..Default::default() },
+        shortcut: String::new(),
+    });
+    d.styles = std::sync::Arc::new(styles);
+    d.conditions.push(designcraft_doc::Condition { name: "ParaCond".into(), color: [255, 0, 0], visible: true });
+    d.conditions.push(designcraft_doc::Condition { name: "CharCond".into(), color: [0, 0, 255], visible: true });
+    let sid = designcraft_doc::StoryId(1);
+    let mut story = designcraft_doc::Story::with_text(sid, "AB", ParaFormat { style: "RubyPara".into(), ..Default::default() });
+    story.chars = vec![
+        designcraft_doc::CharRun { len: 1, format: designcraft_doc::CharFormat::default() },
+        designcraft_doc::CharRun { len: 1, format: designcraft_doc::CharFormat { style: "RubyChar".into(), ..Default::default() } },
+    ];
+    d.stories.insert(sid, std::sync::Arc::new(story));
+
+    let bytes = export_idml(&d);
+    let styles_xml = zip_text(&bytes, "Resources/Styles.xml");
+    assert!(!styles_xml.contains("RubyFlag") && !styles_xml.contains("RubyString") && !styles_xml.contains("AppliedConditions"));
+
+    let back = import_idml(&bytes).unwrap();
+    let s = back.stories.values().next().unwrap();
+    let (_, para_chars) = back.styles.resolve_para(&s.paras[0]);
+    let run0 = back.styles.resolve_char(&para_chars, &s.chars[0].format);
+    let run1 = back.styles.resolve_char(&para_chars, &s.chars[1].format);
+    assert_eq!(run0.ruby, "para_ru");
+    assert_eq!(run0.conditions, vec!["ParaCond"]);
+    assert_eq!(run1.ruby, "char_ru");
+    assert_eq!(run1.conditions, vec!["CharCond"]);
+}
