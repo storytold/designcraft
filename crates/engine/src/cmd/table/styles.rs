@@ -298,6 +298,10 @@ pub(super) fn cell_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
             cell.unlinked = false;
         }
     }
+    if !keep {
+        let from = (styles.cell.as_slice(), &ts);
+        designcraft_doc::clear_edge_copies(from, from, before, &mut t, areas.iter().flatten().copied());
+    }
     if t != *before {
         edit_table_styles(s, &g, ID, |slot| {
             *slot = t;

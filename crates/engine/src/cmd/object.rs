@@ -13,6 +13,7 @@ use designcraft_doc::{
 use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
 use serde_json::{Value, json};
 
+use super::table::landing::{Copied, TableLanding};
 use super::{
     CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, has_text_or_selection, ok, point_param, rect_param,
     spread_param, str_param, targets,
@@ -1283,7 +1284,7 @@ fn line_create(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Deep-copy items `ids` from `src` into `dst` spread `to` (fresh ids; text frames get story copies;
-/// the styles and swatches they name that `dst` lacks come along).
+/// the styles and swatches they name that `dst` lacks come along, and their tables take the styles of `dst`).
 pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2) -> Result<Vec<ItemId>> {
     duplicate_from_with_story_map(dst, src, ids, to, off).map(|(items, _)| items)
 }
@@ -1291,7 +1292,7 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
 /// Deep-copy items `entries` `(id, target_spread, offset)` from `src` into `dst`, sharing one story-ID map
 /// so threaded stories and cross-references stay connected across spreads.
 pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<Vec<ItemId>> {
-    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|(items, _)| items)
+    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|c| c.items)
 }
 
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
@@ -1303,7 +1304,7 @@ pub(super) fn duplicate_from_with_story_map(
     off: Vec2,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default())
+    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default()).map(|c| (c.items, c.stories))
 }
 
 /// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
@@ -1317,7 +1318,16 @@ pub(super) fn duplicate_from_sharing_names(
     names: &mut CopiedFieldNames,
 ) -> Result<Vec<ItemId>> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, names).map(|(items, _)| items)
+    duplicate_placed_with_story_map(dst, src, &entries, names).map(|c| c.items)
+}
+
+/// What a copy of items made.
+pub(super) struct CopiedItems {
+    pub(super) items: Vec<ItemId>,
+    /// Each copied story of the source, with its copy.
+    pub(super) stories: HashMap<StoryId, StoryId>,
+    /// A sentence for each shortcut of a style that came with the copied tables that was not kept.
+    pub(super) dropped: Vec<String>,
 }
 
 fn duplicate_placed_with_story_map(
@@ -1325,11 +1335,13 @@ fn duplicate_placed_with_story_map(
     src: &Document,
     entries: &[(ItemId, SpreadRef, Vec2)],
     field_names: &mut CopiedFieldNames,
-) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+) -> Result<CopiedItems> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
     let mut buttons = Vec::new();
+    let items = entries.iter().filter_map(|&(id, ..)| src.item(id)).collect();
+    let mut landing = TableLanding::begin(dst, src, &Copied { items, ..Default::default() });
     for &(id, to, off) in entries {
         let Some(it) = src.item(id) else { continue };
         let mut copy = it.clone();
@@ -1360,9 +1372,11 @@ fn duplicate_placed_with_story_map(
     retarget_copied_buttons(dst, src, &item_ids, &story_map, buttons, &mut field_names.buttons);
     // Objects from another document keep their named swatches (#1743) and text styles; a chord
     // a style here holds stays with it.
-    let adopted = dst.adopt_styles_and_swatches(src, &out);
+    let adopted = dst.adopt_styles_and_swatches(src, &out)?;
     super::style::drop_adopted_taken_shortcuts(dst, &adopted);
-    Ok((out, story_map))
+    let dropped = std::mem::take(&mut landing.dropped);
+    landing.settle(dst, adopted, None, story_map.values().copied());
+    Ok(CopiedItems { items: out, stories: story_map, dropped })
 }
 
 /// Give each form field in the copy `it` (and in the groups below it) a name no field of `dst` has, so the copy
@@ -1493,8 +1507,7 @@ pub(in crate::cmd) fn anchor_names(doc: &Document) -> HashMap<u64, String> {
     doc.stories.values().flat_map(|story| story.anchors.iter()).map(|a| (a.id, a.name.clone())).collect()
 }
 
-/// [`duplicate_from_placed`] for objects from another document, also returning the map from each copied story
-/// of `src` to its copy. Their button actions keep only what was copied with them (see
+/// [`duplicate_from_placed`] for objects from another document, with all the copy made. Their button actions keep only what was copied with them (see
 /// [`CopySource::OtherDocument`]). `op` is the whole operation's ([`CopiedFieldNames::from_source`]): one shared
 /// by several calls lets a button copied in one name an object a later one copies, and counts what was left out.
 pub(super) fn duplicate_from_other_with_story_map(
@@ -1502,7 +1515,7 @@ pub(super) fn duplicate_from_other_with_story_map(
     src: &Document,
     entries: &[(ItemId, SpreadRef, Vec2)],
     op: &mut CopiedFieldNames,
-) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+) -> Result<CopiedItems> {
     duplicate_placed_with_story_map(dst, src, entries, op)
 }
 

@@ -141,7 +141,8 @@ impl DesignApp {
             Ok(v) if system_clipboard && matches!(id, "edit.copy" | "edit.cut") => self.copy_to_system_clipboard(v),
             // Under control it goes to the control clipboard, never the user's.
             Ok(v) if matches!(id, "edit.copy" | "edit.cut") => self.copy_to_control_clipboard(v),
-            // Pages brought from another document report, as a paste does, what came without its shortcut.
+            // Pages brought from another document report, as a paste does, what came without its shortcut;
+            // a new table reports that it doesn't show.
             Ok(v)
                 if matches!(
                     id,
@@ -151,6 +152,8 @@ impl DesignApp {
                         | "edit.pasteSvg"
                         | "layout.pages.moveToDocument"
                         | "layout.pages.copyFromDocument"
+                        | "table.insert"
+                        | "table.convertFromText"
                 ) =>
             {
                 self.paste_notice(dropped, v.get("warnings"))

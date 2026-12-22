@@ -6,7 +6,7 @@
 //! changed, so a command with nothing to do leaves no undo step.
 
 use designcraft_doc::{
-    BASIC_TABLE, Cell, CellAttr, CellChain, NO_CELL_STYLE, NO_TABLE_STYLE, TableAttr, restyle_cell, restyle_table, table_overrides,
+    BASIC_TABLE, Cell, CellAttr, CellChain, NO_CELL_STYLE, NO_TABLE_STYLE, TableAttr, clear_edge_copies, restyle_cell, restyle_table, table_overrides,
 };
 
 use super::target::{Tgt, edit_table_styles, target};
@@ -26,6 +26,19 @@ fn table<'a>(d: &'a Document, g: &Tgt, cmd: &str) -> Result<&'a Table> {
 /// A table's style name; tables on [Basic Table] store none.
 fn table_style_name(t: &Table) -> &str {
     if t.style.is_empty() { BASIC_TABLE } else { &t.style }
+}
+
+/// [`change_cells`] for a clear, which takes the copies of cleared edges in the facing cells with it.
+fn clear_cells(s: &Session, g: &Tgt, cmd: &str, f: impl FnMut(&mut Cell, &CellChain) -> bool) -> Result<(Table, usize)> {
+    let (mut t, n) = change_cells(s, g, cmd, f)?;
+    if n > 0 {
+        let d = &s.doc()?.doc;
+        let before = table(d, g, cmd)?;
+        let ts = d.styles.table_style_of(before);
+        let styles = (d.styles.cell.as_slice(), &ts);
+        clear_edge_copies(styles, styles, before, &mut t, before.selected_areas(g.range).into_iter().flatten());
+    }
+    Ok((t, n))
 }
 
 /// A copy of the target table with `f` run on each target owner cell, and on the cells its merged
@@ -64,7 +77,7 @@ fn commit_cells(s: &mut Session, g: &Tgt, cmd: &str, t: Table, n: usize) -> Resu
 /// attribute they define.
 pub(super) fn cell_clear_overrides(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, CELL_CLEAR)?;
-    let (t, n) = change_cells(s, &g, CELL_CLEAR, |cell, chain| restyle_cell(cell, chain, chain, false))?;
+    let (t, n) = clear_cells(s, &g, CELL_CLEAR, |cell, chain| restyle_cell(cell, chain, chain, false))?;
     commit_cells(s, &g, CELL_CLEAR, t, n)
 }
 
@@ -130,7 +143,7 @@ fn reset(cell: &mut Cell, a: CellAttr, blank: &Cell) -> bool {
 pub(super) fn cell_clear_undefined(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, CELL_UNDEFINED)?;
     let blank = Cell::default();
-    let (t, n) = change_cells(s, &g, CELL_UNDEFINED, |cell, chain| {
+    let (t, n) = clear_cells(s, &g, CELL_UNDEFINED, |cell, chain| {
         let defined = chain.defined();
         CellAttr::ALL.into_iter().filter(|a| !defined.contains(a)).fold(false, |changed, a| reset(cell, a, &blank) | changed)
     })?;
@@ -175,8 +188,8 @@ pub(super) fn table_break_link(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `table.styleOverrides`: the target table's style and the options in which it differs from it,
-/// and for the target owner cells their style ("(Mixed)" when they differ), their winning region
-/// style (null when none or when they differ) and the union of their overrides, both lists in
+/// and for the target owner cells their style ("(Mixed)" when they differ), whether it is direct
+/// (true, false, or "(Mixed)"), their winning region style (null when none or when they differ) and the union of their overrides, both lists in
 /// vocabulary order.
 pub(super) fn style_overrides(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, QUERY)?;
@@ -186,12 +199,14 @@ pub(super) fn style_overrides(s: &mut Session, p: &Value) -> Result<Value> {
     let table_attrs: Vec<&str> = table_overrides(&ts, t).into_iter().map(TableAttr::name).collect();
 
     let mut names = Vec::new();
+    let mut directs = Vec::new();
     let mut regions = Vec::new();
     let mut overridden = Vec::new();
     for (r, c) in t.selected_owners(g.range) {
         let Some(cell) = t.cell(r, c) else { continue };
         let chain = CellChain::of_cell(&d.styles, t, r, c);
         names.push(if cell.style.is_empty() { NO_CELL_STYLE } else { cell.style.as_str() });
+        directs.push(chain.direct.is_some());
         regions.push(chain.region().map(str::to_string));
         overridden.extend(chain.overrides(cell));
     }
@@ -200,10 +215,15 @@ pub(super) fn style_overrides(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => "(Mixed)",
         None => NO_CELL_STYLE,
     };
+    let direct = match directs.first() {
+        Some(first) if directs.iter().all(|d| d == first) => json!(first),
+        Some(_) => json!("(Mixed)"),
+        None => json!(false),
+    };
     let region = regions.first().filter(|first| regions.iter().all(|r| r == *first)).cloned().flatten();
     let cell_attrs: Vec<&str> = CellAttr::ALL.into_iter().filter(|a| overridden.contains(a)).map(CellAttr::name).collect();
     Ok(json!({
         "table": {"style": table_style_name(t), "overrides": table_attrs},
-        "cells": {"style": cell_style, "region": region, "overrides": cell_attrs},
+        "cells": {"style": cell_style, "direct": direct, "region": region, "overrides": cell_attrs},
     }))
 }

@@ -330,16 +330,16 @@ pub(crate) fn bool_or(p: &Value, key: &str, default: bool) -> bool {
 pub(crate) fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
-/// Plain text from a parameter, with CR LF and lone CR (classic Mac and InDesign line ends) as
-/// `\n`, the paragraph separator, as edit.paste and text import already do. Kept as they were,
+/// Plain text from a parameter as story text ([`story_line_ends`]).
+pub(crate) fn text_param(p: &Value, key: &str) -> String {
+    story_line_ends(str_param(p, key).unwrap_or(""))
+}
+/// Plain text from outside with the line ends of story text: CR LF and lone CR (classic Mac and
+/// InDesign line ends) as `\n`, the paragraph separator, as text import does. Kept as they were,
 /// the CRs joined the paragraphs into one. A vertical tab (Word's and PowerPoint's Shift+Enter,
 /// Chr(11)) is a forced line break: kept, it was drawn as a missing-glyph box.
-pub(crate) fn text_param(p: &Value, key: &str) -> String {
-    str_param(p, key)
-        .unwrap_or("")
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\u{B}', designcraft_doc::story::FORCED_LINE_BREAK.encode_utf8(&mut [0; 4]))
+pub(crate) fn story_line_ends(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").replace('\u{B}', designcraft_doc::story::FORCED_LINE_BREAK.encode_utf8(&mut [0; 4]))
 }
 pub(crate) fn id_param(p: &Value, key: &str) -> Option<ItemId> {
     p.get(key).and_then(Value::as_u64).map(ItemId)

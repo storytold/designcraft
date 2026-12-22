@@ -81,6 +81,11 @@ pub struct Unwritten {
     /// User hyphenation exceptions: not written at all, so the words they cover can break
     /// differently when the package is opened again.
     pub hyphenation_exceptions: usize,
+    /// Table cells whose broken link to a cell style of their table style ([`Cell::unlinked`]) is
+    /// gone: IDML can't say it, so the cells follow that style again when the package is opened.
+    ///
+    /// [`Cell::unlinked`]: designcraft_doc::Cell::unlinked
+    pub broken_cell_links: usize,
     /// The document's colour profiles and intents (Edit › Assign Profiles), and images whose
     /// Image Color Settings use the document default profile: not written, so the package opens
     /// untagged and those images read their embedded profiles.
@@ -105,9 +110,9 @@ impl Unwritten {
 }
 
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
-/// stories (not in table cells or footnotes), so the stories are all there is to count;
-/// hyphenation exceptions, colour profiles, stored output settings, removed words and Compose
-/// Using belong to the document.
+/// stories (not in table cells or footnotes), so the stories are all there is to count; the
+/// tables include those nested in cells and footnotes. Hyphenation exceptions, colour profiles,
+/// stored output settings, ink settings, removed words and Compose Using belong to the document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
     let document_default = || {
         d.placed_items()
@@ -130,6 +135,7 @@ pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),
+        broken_cell_links: u.broken_cell_links.saturating_add(broken_cell_links(&d.styles, st)),
         ..u
     })
 }
@@ -147,6 +153,25 @@ pub(crate) fn unwritten_ink_settings(d: &designcraft_doc::Document) -> usize {
                 })
         })
         .count()
+}
+
+/// The cells of `st`'s tables whose broken link a package loses: those a cell style of their table
+/// style would format without it. Any other cell reads back as it was.
+fn broken_cell_links(styles: &designcraft_doc::Styles, st: &designcraft_doc::Story) -> usize {
+    let in_table = |t: &designcraft_doc::Table| -> usize {
+        let nested: usize = t.cells.iter().map(|c| broken_cell_links(styles, &c.text)).sum();
+        if !t.cells.iter().any(|c| c.unlinked) {
+            return nested;
+        }
+        let (style, owners) = (styles.table_style_of(t), t.owners());
+        let relinked = t.positions().zip(&t.cells).zip(owners).filter(|&(((r, c), cell), owner)| {
+            let regions = || designcraft_doc::CellChain::build(&styles.cell, &style, t, r, c, None, false);
+            cell.unlinked && owner == (r, c) && !regions().styles.is_empty()
+        });
+        nested + relinked.count()
+    };
+    let tables: usize = st.tables.values().map(|t| in_table(t)).sum();
+    tables + st.notes.iter().map(|n| broken_cell_links(styles, &n.text)).sum::<usize>()
 }
 
 /// The IDML package mimetype (content of the first, stored `mimetype` entry).

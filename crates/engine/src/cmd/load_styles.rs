@@ -585,6 +585,11 @@ pub(crate) fn load_styles(doc: &mut Document, src: &Document, asked: &Asked, con
 /// and `table` that `src` has into `doc`, with the styles, swatches and lists they name, where
 /// `doc` has none of that name: a style `doc` already has keeps its definition (pages moved from
 /// another document, cells pasted from one).
+///
+/// No value of a table or cell in `doc` changes, also where one names a style that comes: what
+/// differs from the style is an override. Cells that get their style from a region take its name.
+/// Text is not covered: text naming a missing paragraph or character style takes the look of the
+/// style as soon as `doc` has it.
 pub(crate) fn adopt_used(
     doc: &mut Document,
     src: &Document,
@@ -593,7 +598,7 @@ pub(crate) fn adopt_used(
     cell: &[String],
     table: &[String],
     command: &str,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let paragraph: Vec<String> = paragraph.iter().filter(|n| *n != NO_PARA_STYLE && src.styles.para(n).is_some()).cloned().collect();
     let character: Vec<String> = character.iter().filter(|n| *n != NO_CHAR_STYLE && src.styles.char_style(n).is_some()).cloned().collect();
     let cell: Vec<String> = cell.iter().filter(|n| *n != NO_CELL_STYLE && src.styles.cell.iter().any(|c| &c.name == *n)).cloned().collect();
@@ -608,10 +613,16 @@ pub(crate) fn adopt_used(
     if let Some(looped) = &loaded.looped {
         return Err(bad(command, format!("{looped} would be based on itself here: change what it is based on in the document it comes from first")));
     }
+    let dropped = loaded.dropped.clone();
     if loaded.changed {
-        loaded.apply(doc);
+        let table_styles_came = loaded.restyle;
+        loaded.add(doc);
+        if table_styles_came {
+            let renamed = doc.name_region_cells();
+            super::links::keep_unedited(doc, &renamed);
+        }
     }
-    Ok(())
+    Ok(dropped)
 }
 
 /// What loading styles from another document makes of a document's styles.
@@ -627,15 +638,33 @@ struct Loaded {
     restyle: bool,
     /// The object styles replaced, as the document had them and as they come in.
     redefined: Vec<(ObjectStyle, ObjectStyle)>,
+    /// A sentence for each shortcut of a loaded style that was not kept.
+    dropped: Vec<String>,
     /// A loaded style that would be based on itself, such as "paragraph style `A`".
     looped: Option<String>,
 }
 
 impl Loaded {
-    fn apply(self, d: &mut Document) {
+    /// Load Styles: the user asks for the styles, so tables using one take it as they take a style
+    /// edit. Styles that only come along with a copy leave them as they are ([`adopt_used`]).
+    fn apply(mut self, d: &mut Document) {
         // The styles before the load: tables keep their overrides against them, and a redefined object style's old
         // paragraph style chain resolves in them.
-        let before = std::mem::replace(&mut d.styles, std::sync::Arc::new(self.styles));
+        let before = d.styles.clone();
+        let (restyle, redefined) = (self.restyle, std::mem::take(&mut self.redefined));
+        self.add(d);
+        if restyle {
+            restyle_tables(d, &before);
+        }
+        // The items using a redefined object style follow it as they follow an edit of the style.
+        for (old, new) in &redefined {
+            super::style::follow_object_style(d, &before, old, new);
+        }
+    }
+
+    /// Puts the styles, swatches, stroke styles and lists into `d`; its tables and objects stay as they are.
+    fn add(self, d: &mut Document) {
+        d.styles = std::sync::Arc::new(self.styles);
         let new_swatches = !self.swatches.is_empty();
         d.swatches.extend(self.swatches);
         if new_swatches {
@@ -645,13 +674,6 @@ impl Loaded {
         }
         d.stroke_styles.extend(self.stroke_styles);
         d.settings.lists.extend(self.lists);
-        if self.restyle {
-            restyle_tables(d, &before);
-        }
-        // The items using a redefined object style follow it as they follow an edit of the style.
-        for (old, new) in &self.redefined {
-            super::style::follow_object_style(d, &before, old, new);
-        }
     }
 }
 
@@ -820,7 +842,18 @@ fn merge(
     let changes = |kind: StyleKind| m.kinds.get(slot(kind)).is_some_and(Kind::changes);
     let restyle = changes(StyleKind::Cell) || changes(StyleKind::Table);
     let changed = KINDS.into_iter().any(changes);
-    Ok(Loaded { styles: m.styles, swatches, stroke_styles, lists, report: Value::Object(report), changed, restyle, redefined: m.redefined, looped })
+    Ok(Loaded {
+        styles: m.styles,
+        swatches,
+        stroke_styles,
+        lists,
+        report: Value::Object(report),
+        changed,
+        restyle,
+        redefined: m.redefined,
+        dropped,
+        looped,
+    })
 }
 
 /// A load in progress: the document's styles with the loaded ones put in so far, and what they name.

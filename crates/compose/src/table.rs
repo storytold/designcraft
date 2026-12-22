@@ -1142,7 +1142,7 @@ pub(crate) fn place_table(
 /// Type on a path sets one line along the path, so a table never goes there: the cursor moves on
 /// to the next frame that is not on a path. False when no frame is left.
 fn skip_path_frames(cur: &mut Cursor, frames: &[FrameSpec]) -> bool {
-    while frames.get(cur.fi).is_some_and(|f| f.opts.path.is_some()) {
+    while frames.get(cur.fi).is_some_and(|f| !f.opts.holds_tables()) {
         cur.next_frame();
     }
     cur.fi < frames.len()

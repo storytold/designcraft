@@ -3719,7 +3719,8 @@ fn assert_cascade_table_options(table: &designcraft_doc::Table) {
 fn assert_cascade_header_cell(table: &designcraft_doc::Table) {
     let header = table.cell(0, 0).unwrap();
     assert_eq!(header.fill, designcraft_color::swatch::PAPER, "header takes precedence over left region");
-    assert!(header.style.is_empty(), "a table region does not become AppliedCellStyle");
+    assert!(header.direct_style().is_none(), "a table region does not become AppliedCellStyle");
+    assert_eq!(header.style, "Header", "the cell has the name of its region's style");
     assert_eq!(header.insets, [2.0, 3.0, 4.0, 5.0]);
     assert_eq!(header.vj, designcraft_doc::VerticalJustification::Center);
     assert_eq!(header.text.paras[0].style, "CellParagraph");
@@ -7743,6 +7744,59 @@ fn a_table_in_a_path_story_imports_as_text() {
     assert!(story.notes.iter().any(|n| n.text.text.contains("Cell note")), "{:?}", story.notes);
     let name = r.story_ids.iter().find(|(_, v)| **v == path_story).map(|(k, _)| k.as_str()).unwrap();
     assert!(r.warnings.iter().any(|w| w.contains(name) && w.contains("on a path")), "{:?}", r.warnings);
+}
+
+/// Only a story whose every frame is a path has its tables read as text. A link after the table
+/// covers the same words either way.
+#[test]
+fn a_path_storys_tables_stay_when_another_frame_holds_them() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource};
+    // Each frame of the thread: whether it is a path.
+    for (thread, stays) in
+        [(&[true][..], false), (&[true, true], false), (&[true, false], true), (&[false, true], true), (&[true, false, true], true), (&[false], true)]
+    {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let mut frames = Vec::new();
+        for (i, path) in thread.iter().enumerate() {
+            let y = 40.0 + 200.0 * i as f64;
+            let text = if i == 0 { "Before\nafter" } else { "" };
+            let (id, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, y, 400.0, y + 150.0), lid, text, ParaFormat::default()).unwrap();
+            if *path {
+                let it = d.item_mut(id).unwrap();
+                it.shape = Shape::Path;
+                it.path = shapes::line(designcraft_geom::Point::new(40.0, y), designcraft_geom::Point::new(400.0, y));
+                it.text_frame_mut().unwrap().options.path = Some(designcraft_doc::PathType::default());
+            }
+            if let Some(from) = frames.last() {
+                d.thread(*from, id).unwrap();
+            }
+            frames.push(id);
+        }
+        let sid = d.item(frames[0]).unwrap().text_frame().unwrap().story;
+        let mut inner = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 40.0);
+        inner.cell_mut(0, 0).unwrap().text.insert(0, "Nested");
+        let mut t = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 100.0);
+        t.cell_mut(0, 0).unwrap().text.insert(0, "Cell");
+        t.cell_mut(0, 1).unwrap().text.insert_table(0, inner);
+        d.story_mut(sid).unwrap().insert_table("Before\n".len(), t);
+        let start = d.story(sid).unwrap().text.find("after").unwrap();
+        let id = d.alloc();
+        let source = HyperlinkSource::Text { story: sid, start, end: start + "after".len() };
+        d.hyperlinks.push(Hyperlink { id, name: "Link".into(), source, dest: HyperlinkDest::Url("https://example.com/".into()), visible: false });
+        d.check().unwrap();
+
+        let r = import_idml_report(&export_idml(&d), &|_| None).unwrap();
+        r.document.check().unwrap();
+        let HyperlinkSource::Text { story, start, end } = r.document.hyperlinks[0].source else { panic!("a text link") };
+        let story = r.document.story(story).unwrap();
+        assert_eq!(&story.text[start..end], "after", "{thread:?}");
+        assert_eq!(story.frames.len(), thread.len(), "{thread:?}");
+        let nested = story.tables.values().next().map(|t| t.cell(0, 1).unwrap().text.tables.len());
+        assert_eq!(nested, stays.then_some(1), "{thread:?}: {:?}", story.text);
+        assert_eq!(r.warnings.iter().any(|w| w.contains("on a path")), !stays, "{thread:?}: {:?}", r.warnings);
+        assert!(stays || story.text.contains("Cell") && story.text.contains("Nested"), "{thread:?}: {:?}", story.text);
+    }
 }
 
 #[test]

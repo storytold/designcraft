@@ -851,6 +851,9 @@ struct ChangeClip {
     plain: String,
     /// The formatted copy for `^c` (objects left out) and the document it was copied from.
     slice: Option<(Story, Arc<Document>)>,
+    /// The region style names of `slice`'s cells when it is a cell range cut out of a table
+    /// ([`super::edit::cut_out_regions`]).
+    cut_out: Option<Arc<Vec<Vec<String>>>>,
     /// Anchored objects, notes, tables or text anchors were left out of `slice`.
     left_out: bool,
 }
@@ -881,6 +884,7 @@ fn change_clipboard(s: &Session, p: &Value, rep: &Replacement) -> Result<ChangeC
         }
         out.left_out = sl.text.len() < slice.text.len();
         out.slice = Some((sl, source.clone()));
+        out.cut_out = super::edit::cut_out_regions(s, slice);
     }
     if unformatted || out.slice.is_none() {
         // An empty `clipboard` is a clipboard without text: the copy made here was replaced.
@@ -1019,7 +1023,7 @@ fn replace_gap(st: &mut Story, old: Range<usize>, new: &str, between: bool) {
 }
 
 /// The formatted clipboard copy `sl` as target `cell` of story `sid` takes it, as a paste does:
-/// footnote text takes no notes or tables, type on a path takes the tables as their text
+/// footnote text takes no notes or tables, a story only on paths takes the tables as their text
 /// ([`super::edit::slice_for_story`]), and a cell takes them only up to the nesting limit.
 /// Returns the copy when it differs from `sl`, and how many tables became text.
 fn fit_clip(d: &Document, sid: StoryId, cell: Option<CellAddr>, sl: &Story) -> Result<(Option<Story>, usize)> {
@@ -1292,7 +1296,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         (None, None)
     };
     let clip_len = clip.text().formatted_len.unwrap_or(0);
-    let ChangeClip { plain, slice, mut left_out } = clip;
+    let ChangeClip { plain, slice, cut_out, mut left_out } = clip;
     let clip_text = ClipText { plain: &plain, formatted_len: slice.as_ref().map(|(sl, _)| sl.text.len()) };
     let whole = context.domain != Domain::Selection;
     let (count, changed, clipped, tables_as_text, removed) = s.edit(|d, sel| {
@@ -1344,7 +1348,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 && clips.iter().any(|c| !c.is_empty())
                 && let Some(source) = source.take()
             {
-                super::edit::adopt_text(d, sl, &source);
+                super::edit::adopt_text(d, sl, &source, super::edit::copied_tables(&cut_out))?;
             }
             let clips_here = clips.iter().any(|c| !c.is_empty());
             let in_note = cell.is_some_and(|c| c.footnote_id().is_some());

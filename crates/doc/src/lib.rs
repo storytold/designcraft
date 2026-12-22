@@ -1492,6 +1492,11 @@ pub struct Document {
     /// Ids an undone or rolled-back state of this document handed out; see [`IdFloor`]. Not saved.
     #[serde(skip)]
     pub id_floor: IdFloor,
+    /// Every cell says in [`Cell::style_direct`] whether its style is direct. False only in a
+    /// document deserialized from a file written before cells did, until
+    /// [`Document::settle_read_cell_styles`] infers it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cell_style_direct: bool,
     /// While the document is open, the font scope of the fonts it brought (its `Document Fonts`
     /// folder): composition, export and the font menus look its fonts up there. 0: none. Not
     /// saved.

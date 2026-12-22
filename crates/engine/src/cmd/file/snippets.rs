@@ -61,7 +61,7 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let entries: Vec<_> = ids.iter().map(|&id| (id, sr, off)).collect();
         let mut op = crate::cmd::object::CopiedFieldNames::from_source(source);
-        let (new, _) = crate::cmd::object::duplicate_from_other_with_story_map(d, &src, &entries, &mut op)?;
+        let new = crate::cmd::object::duplicate_from_other_with_story_map(d, &src, &entries, &mut op)?.items;
         *sel = Selection::items(new.clone());
         Ok(crate::cmd::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &op))
     })
