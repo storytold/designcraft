@@ -711,6 +711,8 @@ mod tests {
             .add_font(designcraft_fonts::testing::font_with("DC Test Batch Export Glyph Helper", &['न', 'म']).unwrap());
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 300, "height": 200, "margins": 0, "title": "Mag"})).unwrap();
+        // A second layout with no text: its PDF has no missing glyphs.
+        s.execute("layout.createAlternate", &json!({"name": "Clean", "width": 300, "height": 200})).unwrap();
         s.execute("frame.create", &json!({"rect": [20, 20, 280, 180], "content": "text", "text": "Hello नमन"})).unwrap();
 
         let pdf_warnings = s.execute("file.exportPdf", &json!({"pages": [1, 2]})).unwrap()["warnings"]
@@ -724,17 +726,21 @@ mod tests {
         assert_eq!(pdf_warnings.len(), 1, "{pdf_warnings:?}");
         let expected = &pdf_warnings[0];
 
-        // Print PDF reports page 1's boxes; a PNG version reports nothing.
+        // Layout 1's PDF reports page 1's boxes. The Clean layout's PDF and the PNG versions
+        // report nothing, so only the affected output gets the warning.
         let r = s
             .execute(
                 ID,
-                &json!({"job": {"layouts": ["Layout 1"], "versions": [
+                &json!({"job": {"layouts": ["Layout 1", "Clean"], "versions": [
                     {"name": "PDF", "format": "pdf"},
                     {"name": "PNG", "format": "png"},
                 ]}}),
             )
             .unwrap();
-        assert_eq!(r["warnings"], json!([format!("PDF/Mag - Layout 1.pdf: {expected}")]));
+        let pdf_paths: Vec<&str> =
+            r["files"].as_array().unwrap().iter().filter(|f| f["version"] == "PDF").filter_map(|f| f["path"].as_str()).collect();
+        assert_eq!(pdf_paths, ["PDF/Mag - Layout 1.pdf", "PDF/Mag - Clean.pdf"]);
+        assert_eq!(r["warnings"], json!([format!("PDF/Mag - Layout 1.pdf: {expected}")]), "only the affected PDF warns");
 
         // Combining layouts reports the boxes on the combined PDF's path.
         let combined =
