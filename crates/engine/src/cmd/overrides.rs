@@ -104,34 +104,29 @@ fn override_items(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Point the buttons on page `pi` of spread `si` at the page's overrides of the parent items they
-/// name, also for buttons and overrides that were there before.
+/// name, also for buttons and overrides that were there before. A button that names an object inside
+/// an overridden one, in a group or anchored in text, keeps naming the parent's, unless both were
+/// copied in one step.
 fn retarget_to_overrides(d: &mut Document, si: usize, pi: usize) {
     let Some((sp, pg)) = d.spreads.get(si).and_then(|sp| Some((sp, sp.pages.get(pi)?))) else { return };
     let anchored = anchored_by_story(d);
     // Each override with whether it lies on another page, and its place in id order: of several copies of one parent
     // item, the oldest on this page is the override.
-    let mut overrides: Vec<(bool, ItemId, ItemId, &Item)> = Vec::new();
+    let mut overrides: Vec<(bool, ItemId, ItemId)> = Vec::new();
     for top in &sp.items {
         let page = sp.page_at_x(top.bounds().center().x);
         // An override moved off its page still stands in for the parent item there, unless that page has its own.
         let of_other_page = |id: &ItemId| page != Some(pi) && page.and_then(|p| sp.pages.get(p)).is_some_and(|p| p.overridden.contains(id));
         top.walk(&mut |it| {
             if let Some(parent) = it.overrides.filter(|id| pg.overridden.contains(id) && !of_other_page(id)) {
-                overrides.push((page != Some(pi), it.id, parent, it));
+                overrides.push((page != Some(pi), it.id, parent));
             }
         });
     }
-    overrides.sort_by_key(|(elsewhere, id, ..)| (*elsewhere, *id));
+    overrides.sort_by_key(|(elsewhere, id, _)| (*elsewhere, *id));
     let mut now: HashMap<ItemId, ItemId> = HashMap::new();
-    for (_, id, parent, _) in &overrides {
+    for (_, id, parent) in &overrides {
         now.entry(*parent).or_insert(*id);
-    }
-    for (_, id, parent, copy) in &overrides {
-        if now.get(parent) == Some(id) {
-            for (a, b) in pairs_inside(d, *parent, copy, &anchored) {
-                now.entry(a).or_insert(b);
-            }
-        }
     }
     let on_page = objects_on_page(d, si, pi, &anchored);
     super::object::retarget_buttons(d, &on_page, &now);
@@ -153,34 +148,6 @@ fn objects_on_page(d: &Document, si: usize, pi: usize, anchored: &HashMap<StoryI
     on_page.flat_map(|top| parts(d, top, anchored)).map(|it| it.id).collect()
 }
 
-/// The objects inside the parent item `parent`, grouped or anchored in its text, each with its copy inside the
-/// override `copy`. Empty unless every one of them has its copy there and nothing else is there: a copy of the parent
-/// item gives its objects their ids in one run, so each is known by its id's distance from the override's own, and
-/// must still be like the object it copies.
-fn pairs_inside(d: &Document, parent: ItemId, copy: &Item, anchored: &HashMap<StoryId, Vec<&Item>>) -> Vec<(ItemId, ItemId)> {
-    let Some(source) = d.item(parent) else { return Vec::new() };
-    let (inside, copies) = (parts(d, source, anchored), parts(d, copy, anchored));
-    if inside.len() < 2 || inside.len() != copies.len() {
-        return Vec::new();
-    }
-    // The ids a copy made now would get, from its own on.
-    let mut again = [source.clone()];
-    let mut ids = HashMap::new();
-    if !super::object::renumber_items(&mut d.clone(), d, &mut again, &mut HashMap::new(), &mut ids) {
-        return Vec::new();
-    }
-    let first = again[0].id.0;
-    let copies: HashMap<u64, &Item> = copies.into_iter().map(|it| (it.id.0, it)).collect();
-    let pairs = inside.iter().skip(1).map(|a| {
-        let step = ids.get(&a.id)?.0.checked_sub(first)?;
-        let b = *copies.get(&copy.id.0.checked_add(step)?)?;
-        // Objects like each other are told apart by their place too: the parent's may have been reordered since.
-        let single = !inside.iter().skip(1).any(|o| o.id != a.id && alike(o, a));
-        (alike(a, b) && (single || (a.xf == b.xf && a.path == b.path))).then_some((a.id, b.id))
-    });
-    pairs.collect::<Option<Vec<_>>>().unwrap_or_default()
-}
-
 /// `it`, the objects inside it, and those anchored in the text that starts in any of them.
 fn parts<'d>(d: &'d Document, it: &'d Item, anchored: &HashMap<StoryId, Vec<&'d Item>>) -> Vec<&'d Item> {
     let mut out: Vec<&Item> = Vec::new();
@@ -199,12 +166,6 @@ fn parts<'d>(d: &'d Document, it: &'d Item, anchored: &HashMap<StoryId, Vec<&'d 
     out
 }
 
-/// Whether `copy` has the name, shape and kind of `source`.
-fn alike(source: &Item, copy: &Item) -> bool {
-    let kind = |it: &Item| (it.button.is_some(), it.form_field.is_some(), it.states.len());
-    source.name == copy.name && source.shape == copy.shape && kind(source) == kind(copy)
-}
-
 /// Items on a document page that override parent items.
 fn overriding(d: &Document, page: usize) -> Vec<ItemId> {
     let Some((si, _)) = d.page_loc(page) else { return vec![] };
@@ -215,13 +176,13 @@ fn remove_overrides(s: &mut Session, p: &Value) -> Result<Value> {
     let page = page_param(s, p, "layout.removeOverrides")?;
     s.edit(|d, sel| {
         let ids = overriding(d, page);
-        // The buttons that stay on the page name the parent items again, which show in place of their overrides.
+        // The buttons that stay on the page name the parent items again where they named an override. An object inside an
+        // override goes with it, and what named it is reported as broken.
         let anchored = anchored_by_story(d);
         let mut now: HashMap<ItemId, ItemId> = HashMap::new();
         for copy in ids.iter().filter_map(|id| d.item(*id)) {
             let Some(parent) = copy.overrides else { continue };
             now.insert(copy.id, parent);
-            now.extend(pairs_inside(d, parent, copy, &anchored).into_iter().map(|(a, b)| (b, a)));
         }
         let on_page = d.page_loc(page).map(|(si, pi)| objects_on_page(d, si, pi, &anchored)).unwrap_or_default();
         for id in &ids {

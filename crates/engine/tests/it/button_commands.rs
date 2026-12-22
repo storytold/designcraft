@@ -929,7 +929,9 @@ fn buttons_name_the_overrides_on_their_page_whatever_the_order() {
             }
             for page in [0, 2] {
                 let [button, near, states] = [go, near, states].map(|id| copy_on(&s, page, id).unwrap());
-                let expected = [near, inside(&s, page), far, states];
+                // An object inside the group is known only when its copy was made in the button's step.
+                let member = if steps.len() == 1 { inside(&s, page) } else { inner };
+                let expected = [near, member, far, states];
                 assert_eq!(named_objects(&mut s, button), expected, "facing {facing}, page {page}, {steps:?}");
             }
             assert_eq!(named_objects(&mut s, go), [near, inner, far, states], "the parent's button keeps its own");
@@ -953,18 +955,10 @@ fn buttons_name_the_overrides_on_their_page_whatever_the_order() {
         assert_eq!(s.doc().unwrap().doc.page_of_item(designcraft_doc::ItemId(own)), Some(4));
         s.execute("button.set", &json!({"ids": [own], "action": "showHide", "targets": show(&[inner, near, copy])})).unwrap();
         override_on(&mut s, 4, &[group]);
-        let inner_copy = inside(&s, 4);
-        assert_eq!(named_objects(&mut s, own), [inner_copy, copy], "facing {facing}");
+        assert_eq!(named_objects(&mut s, own), [inner, copy], "facing {facing}");
         // It stays when the overrides go, and names the parent items that show again.
         s.execute("layout.removeOverrides", &json!({"page": 4})).unwrap();
         assert_eq!(named_objects(&mut s, own), [inner, near], "facing {facing}");
-
-        // A group whose copy was changed doesn't pair with the parent's by place alone.
-        override_on(&mut s, 2, &[group]);
-        let moved = inside(&s, 2);
-        s.execute("edit.clear", &json!({"ids": [moved]})).unwrap();
-        let [button] = override_on(&mut s, 2, &[go])[..] else { panic!() };
-        assert_eq!(named_objects(&mut s, button), [near, inner, far, states], "nothing on the page stands in for the deleted object");
     }
 }
 
@@ -1252,37 +1246,28 @@ fn a_button_that_comes_in_stores_paths_as_the_document_does() {
     }
 }
 
-/// A button names the copy of a parent group's member only while the group's copy on the page holds exactly the copies
-/// of the parent's members, in any order; otherwise it keeps naming the parent's member, which is reported.
+/// A button names the copy of a member of a parent's group when one step copied both. Copied in another step than the
+/// group, it keeps naming the parent's member, which is reported.
 #[test]
-fn a_button_never_names_another_member_of_a_changed_group() {
-    use designcraft_doc::{Item, ItemId};
-    use std::sync::Arc;
-    fn members(it: &mut Item, nested: bool) -> &mut Vec<Arc<Item>> {
-        let list = it.children_mut().unwrap();
-        if nested { Arc::make_mut(&mut list[0]).children_mut().unwrap() } else { list }
-    }
-    let changes =
-        ["none", "reordered", "parent reordered", "deleted", "other deleted", "added", "duplicated", "replaced", "other replaced", "swapped"];
-    for (change, states, nested) in changes.into_iter().flat_map(|c| [(c, false, false), (c, true, false), (c, false, true), (c, true, true)]) {
-        let label = format!("{change}, states: {states}, nested: {nested}");
+fn a_button_names_a_group_members_copy_only_when_one_step_copied_both() {
+    use designcraft_doc::ItemId;
+    for (states, group_first, together) in
+        [false, true].into_iter().flat_map(|states| [(states, true, false), (states, false, false), (states, true, true)])
+    {
+        let label = format!("states: {states}, group first: {group_first}, together: {together}");
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
-        let on_parent = |s: &mut Session, x: f64| {
+        let [go, a, b, c, e] = [60.0, 100.0, 140.0, 200.0, 240.0].map(|x| {
             let p = json!({"spread": {"kind": "parent", "index": 0}, "rect": [x, 72.0, x + 20.0, 92.0]});
             s.execute("frame.create", &p).unwrap()["id"].as_u64().unwrap()
-        };
-        // Two members with nothing but their place to tell them apart: buttons of one name, or multi-state objects.
-        let go = on_parent(&mut s, 60.0);
-        let [target, other] = [100.0, 200.0].map(|x| {
-            let [a, b] = [x, x + 30.0].map(|x| on_parent(&mut s, x));
-            if states {
-                return s.execute("states.create", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
-            }
-            s.execute("button.set", &json!({"ids": [a], "action": "firstPage"})).unwrap();
-            s.execute("object.rename", &json!({"ids": [a], "name": "Same"})).unwrap();
-            a
         });
+        let (target, other) = if states {
+            let [first, second] = [[a, b], [c, e]].map(|ids| s.execute("states.create", &json!({"ids": ids})).unwrap()["id"].as_u64().unwrap());
+            (first, second)
+        } else {
+            s.execute("button.set", &json!({"ids": [a, b], "action": "firstPage"})).unwrap();
+            (a, b)
+        };
         let naming = |id: u64, target: u64| {
             if states {
                 json!({"ids": [id], "action": "nextState", "object": target})
@@ -1291,64 +1276,38 @@ fn a_button_never_names_another_member_of_a_changed_group() {
             }
         };
         s.execute("button.set", &naming(go, target)).unwrap();
-        let mut group = s.execute("object.group", &json!({"ids": [target, other]})).unwrap()["id"].as_u64().unwrap();
-        if nested {
-            let last = on_parent(&mut s, 400.0);
-            group = s.execute("object.group", &json!({"ids": [group, last]})).unwrap()["id"].as_u64().unwrap();
+        let group = s.execute("object.group", &json!({"ids": [target, other]})).unwrap()["id"].as_u64().unwrap();
+        let steps: &[&[u64]] = match (together, group_first) {
+            (true, _) => &[&[go, group]],
+            (_, true) => &[&[group], &[go]],
+            _ => &[&[go], &[group]],
+        };
+        for ids in steps {
+            s.execute("layout.overrideParentItems", &json!({"page": 0, "ids": ids})).unwrap();
         }
-        let copy = s.execute("layout.overrideParentItems", &json!({"page": 0, "ids": [group]})).unwrap()["ids"][0].as_u64().unwrap();
-        // The page's own button names the copy of the target itself.
-        let own = frame(&mut s, 500.0);
-        let mut copies = Vec::new();
-        s.edit(|d, _| {
-            copies = members(d.item_mut(ItemId(copy)).unwrap(), nested).iter().map(|i| i.id.0).collect();
-            Ok(())
-        })
-        .unwrap();
-        s.execute("button.set", &naming(own, copies[0])).unwrap();
-        s.edit(|d, _| {
-            let fresh = [ItemId(d.alloc()), ItemId(d.alloc())];
-            let changed = if change == "parent reordered" { group } else { copy };
-            let list = members(d.item_mut(ItemId(changed)).unwrap(), nested);
-            let twin = |of: usize, id: ItemId| Arc::new(Item { id, ..(*list[of]).clone() });
-            let (first, second) = (twin(0, fresh[0]), twin(1, fresh[1]));
-            match change {
-                "reordered" | "parent reordered" => list.reverse(),
-                "deleted" => drop(list.remove(0)),
-                "other deleted" => drop(list.remove(1)),
-                "added" => list.push(second),
-                "duplicated" => list.insert(1, first),
-                "replaced" => list[0] = first,
-                "other replaced" => list[1] = second,
-                "swapped" => {
-                    for (i, dx) in [(0, 100.0), (1, -100.0)] {
-                        let it = Arc::make_mut(&mut list[i]);
-                        it.xf = designcraft_geom::Affine::translate((dx, 0.0)) * it.xf;
-                    }
-                }
-                _ => {}
-            }
-            Ok(())
-        })
-        .unwrap();
-
-        let certain = matches!(change, "none" | "reordered");
-        let button = s.execute("layout.overrideParentItems", &json!({"page": 0, "ids": [go]})).unwrap()["ids"][0].as_u64().unwrap();
-        let expected = if certain { copies[0] } else { target };
-        assert_eq!(named_objects(&mut s, button), [expected], "{label}");
-        if !certain {
+        let copy_of = |s: &Session, id: u64| {
+            let d = &s.doc().unwrap().doc;
+            d.all_items().into_iter().find(|i| d.item(*i).unwrap().overrides == Some(ItemId(id))).unwrap()
+        };
+        let (button, copy) = (copy_of(&s, go).0, copy_of(&s, group));
+        let member = s.doc().unwrap().doc.item(copy).unwrap().children()[0].id.0;
+        assert_eq!(named_objects(&mut s, button), [if together { member } else { target }], "{label}");
+        if !together {
             let issues = s.execute("button.issues", &json!({})).unwrap();
             assert!(issues.as_array().unwrap().iter().any(|i| i["id"] == button), "{label}: {issues}");
+            let name = s.doc().unwrap().doc.item(ItemId(button)).unwrap().name.clone();
             let warnings = s.execute("file.exportPdf", &json!({"media": true})).unwrap()["warnings"].clone();
-            assert!(warnings.as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not exported to PDF")), "{label}: {warnings}");
+            let reported = |w: &Value| w.as_str().unwrap().contains(&format!("\"{name}\"")) && w.as_str().unwrap().contains("not exported to PDF");
+            assert!(warnings.as_array().unwrap().iter().any(reported), "{label}: {warnings}");
         }
+
+        // The page's own button names the member's copy: with the overrides removed that object is gone, and reported.
+        let own = frame(&mut s, 500.0);
+        s.execute("button.set", &naming(own, member)).unwrap();
         s.execute("layout.removeOverrides", &json!({"page": 0})).unwrap();
-        let back = if certain { target } else { copies[0] };
-        assert_eq!(named_objects(&mut s, own), [back], "{label}, overrides removed");
-        if !certain {
-            let issues = s.execute("button.issues", &json!({"target": "preview"})).unwrap();
-            assert!(issues.as_array().unwrap().iter().any(|i| i["id"] == own && i["reason"] == "broken"), "{label}: {issues}");
-        }
+        assert_eq!(named_objects(&mut s, own), [member], "{label}, overrides removed");
+        let issues = s.execute("button.issues", &json!({"target": "preview"})).unwrap();
+        assert!(issues.as_array().unwrap().iter().any(|i| i["id"] == own && i["reason"] == "broken"), "{label}: {issues}");
     }
 }
 
