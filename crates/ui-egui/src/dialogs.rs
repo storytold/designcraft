@@ -3035,6 +3035,55 @@ fn text_frame_targets(app: &DesignApp, d: &Dialog) -> Result<Option<Value>, &'st
 /// In a native batch's `pdfImport` dialog: the paths chosen after its PDF, placed once it is confirmed.
 pub(crate) const PDF_IMPORT_REST: &str = "rest";
 
+/// Why a PDF page number can't be used for a file with `pages` pages. The Place PDF and Placed PDF
+/// Page dialogs check this before activating their document, which would empty another document's
+/// place cursor.
+pub(crate) fn pdf_page_error(page: u64, pages: u64) -> Option<String> {
+    if page == 0 {
+        return Some("`page` must be a whole number from 1".into());
+    }
+    (page > pages).then(|| format!("the PDF has {pages} page(s)"))
+}
+
+/// Place a delivered PDF once its Import Options are confirmed. A refused page keeps the
+/// waiting files and the dialog open, with the reason, so the page can be corrected.
+fn confirm_delivered_pdf(app: &mut DesignApp, d: Dialog, page: u64, crop: String) -> Result<Value, String> {
+    let r = app.confirm_pdf_import(page, crop, d.b("append"));
+    if let Err(e) = &r
+        && app.pending_pdf.is_some()
+    {
+        let mut held = d;
+        held.fields.insert("status".into(), json!(e));
+        app.ui.dialog = Some(held);
+    }
+    r
+}
+
+/// Read the PDF file at `path` now, check `page` against its page count, and return the bytes to
+/// place. A refused page or an unreadable file keeps the dialog open with the reason.
+fn check_pdf_path(app: &mut DesignApp, d: Dialog, path: &str, page: u64) -> Result<(Dialog, Vec<u8>), String> {
+    let check = match app.services.read.as_mut() {
+        Some(read) => read(path),
+        None => Err("no file access".to_string()),
+    }
+    .and_then(|bytes| {
+        let pages = designcraft_render::pdf_page_count(&bytes).ok_or_else(|| "the PDF can't be read".to_string())?;
+        if let Some(e) = pdf_page_error(page, pages as u64) {
+            return Err(e);
+        }
+        Ok(bytes)
+    });
+    match check {
+        Ok(bytes) => Ok((d, bytes)),
+        Err(e) => {
+            let mut held = d;
+            held.fields.insert("status".into(), json!(e));
+            app.ui.dialog = Some(held);
+            Err(e)
+        }
+    }
+}
+
 /// File › Document Setup, filled from the document.
 /// The active document's ruler unit (picas without a document).
 fn doc_unit(app: &DesignApp) -> Unit {
@@ -4605,6 +4654,8 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                         let revision = d.fields.get("revision").and_then(Value::as_u64);
                         if revision.is_some() && revision != app.session.documents().get(index).map(|doc| doc.revision) {
                             Err("The document changed while the dialog was open".to_string())
+                        } else if let Some(e) = d.fields.get("pages").and_then(Value::as_u64).and_then(|pages| pdf_page_error(page, pages)) {
+                            Err(e)
                         } else {
                             app.run("file.activate", json!({"index": index})).and_then(|_| app.run("object.pdfPage", params))
                         }
@@ -4622,14 +4673,21 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 };
             }
             if d.b("async") {
-                return app.confirm_pdf_import(page, if crop.is_empty() { "crop".into() } else { crop }, d.b("append"));
+                return confirm_delivered_pdf(app, d, page, if crop.is_empty() { "crop".into() } else { crop });
             }
+            // The bytes read now are the ones placed: the file may have changed since the dialog opened.
+            let path = d.s("path");
+            let (d, bytes) = check_pdf_path(app, d, &path, page)?;
             if let Some(target) = d.fields.get("target").and_then(Value::as_u64) {
                 app.activate_import_target(&crate::ImportRequest { purpose: "place".into(), target: Some(target), ..Default::default() })?;
             }
-            let placed = app.place_file(
-                json!({"path": d.s("path"), "pdfPage": page, "pdfCrop": if crop.is_empty() { "crop".to_string() } else { crop }, "append": d.b("append")}),
-            )?;
+            let placed = app.place_file(json!({
+                "path": path,
+                "base64": designcraft_engine::cmd::base64_encode(&bytes),
+                "pdfPage": page,
+                "pdfCrop": if crop.is_empty() { "crop".to_string() } else { crop },
+                "append": d.b("append")
+            }))?;
             // The files chosen after this PDF, which waited for its options.
             let rest: Vec<String> = d
                 .fields

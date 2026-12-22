@@ -1062,9 +1062,18 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 Some(d) => (d.selection.items.iter().map(|id| id.0).collect::<Vec<_>>(), Some(d.uid), Some(d.revision)),
                 None => (Vec::new(), None, None),
             };
+            // `object.pdfPage` changes every selected placed PDF, so the page must fit all of them.
+            let mut pages = info["pages"].as_u64().unwrap_or(1);
+            for id in &ids {
+                match app.session.execute("object.pdfPageInfo", &json!({"id": id})) {
+                    Ok(v) => pages = pages.min(v["pages"].as_u64().unwrap_or(1)),
+                    Err(e) if e.to_string().ends_with("not a placed PDF") => {}
+                    Err(e) => return Some(Err(e.to_string())),
+                }
+            }
             app.ui.dialog = Some(crate::dialogs::Dialog::new(
                 "pdfImport",
-                json!({"replace": true, "page": info["page"].as_u64().unwrap_or(1).to_string(), "pages": info["pages"], "crop": info["crop"], "artboards": info["artboards"], "ids": ids, "target": target, "revision": revision}),
+                json!({"replace": true, "page": info["page"].as_u64().unwrap_or(1).to_string(), "pages": pages, "crop": info["crop"], "artboards": info["artboards"], "ids": ids, "target": target, "revision": revision}),
             ));
             Ok(Value::Null)
         }
