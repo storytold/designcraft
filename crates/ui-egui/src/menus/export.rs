@@ -563,7 +563,12 @@ pub(super) fn separations_plate(app: &mut DesignApp, id: &str) -> Result<Value, 
     let number = id.strip_prefix(PLATE_COMMAND).and_then(|n| n.parse::<usize>().ok());
     let process = number.and_then(|n| craft_prepress::Process::ALL.get(n.checked_sub(1)?).copied()).map(|ink| ink.name());
     let spot = number.filter(|_| process.is_none());
-    if !app.control_input() && crate::separations::must_separate(app) {
+    // The web build has no control channel.
+    #[cfg(target_arch = "wasm32")]
+    let automation = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let automation = app.control_input();
+    if !automation && crate::separations::must_separate(app) {
         if let Some(number) = spot {
             // Whether the spread has the plate shows in its sheet: until then nothing changes.
             crate::separations::ask(app, number);
