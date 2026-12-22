@@ -204,6 +204,53 @@ fn a_quoted_field_with_tab_and_line_feed_stays_in_one_cell() {
     s.doc().unwrap().doc.check().unwrap();
 }
 
+/// A field is quoted only when its closing quote ends it; any other `"` is text.
+#[test]
+fn a_quote_that_opens_no_quoted_field_is_text() {
+    let cases: [(&str, &[&[&str]]); 16] = [
+        ("\"Big\" one\tA", &[&["\"Big\" one", "A"]]),
+        ("\"Small\tB\nPlain\tC", &[&["\"Small", "B"], &["Plain", "C"]]),
+        ("\"Big\" one\tA\r\n\"Small\tB\r\nPlain\tC\r\n", &[&["\"Big\" one", "A"], &["\"Small", "B"], &["Plain", "C"]]),
+        ("\"a\rb\tc\r", &[&["\"a", ""], &["b", "c"]]),
+        ("\"a\nb\"\tc", &[&["a\nb", "c"]]),
+        ("\"a\r\nb\"\r\n\"c", &[&["a\nb"], &["\"c"]]),
+        ("x\t\"a\tb\"", &[&["x", "a\tb"]]),
+        ("x\ty\"", &[&["x", "y\""]]),
+        ("x\t\"", &[&["x", "\""]]),
+        ("\"\"\tx\n", &[&["", "x"]]),
+        ("\"\"\"x\"\"\"\t\"\"\"\"", &[&["\"x\"", "\""]]),
+        ("\"\"a\t\"\"\"", &[&["\"\"a", "\"\"\""]]),
+        ("5\" pipe\tsay \"hi\"", &[&["5\" pipe", "say \"hi\""]]),
+        ("\"a \"\"b\"\"\tc\n\"d\"\te", &[&["\"a \"\"b\"\"", "c"], &["d", "e"]]),
+        ("\"é\" ü\t\"é\"", &[&["\"é\" ü", "é"]]),
+        ("\"lone\"", &[&["\"lone\""]]),
+    ];
+    for (text, want) in cases {
+        assert_eq!(cells::grid_from_text(text, 10, 10).unwrap(), want, "{text:?}");
+    }
+    // Rows and columns past the caps are not read, whatever quotes they hold.
+    let grid = cells::grid_from_text("\"a\tb\t\"c\n\"d\te\n\"f\tg\n", 2, 2).unwrap();
+    assert_eq!(grid, [["\"a", "b"], ["\"d", "e"]]);
+    // Many unclosed quotes: each field is itself.
+    let many = "\"\"\"a\t".repeat(200_000);
+    assert!(cells::grid_from_text(&many, 3, 300_000).unwrap()[0][..200_000].iter().all(|f| f == "\"\"\"a"));
+}
+
+/// The cells next to and below a field with a stray quote get their own values.
+#[test]
+fn a_stray_quote_pasted_over_cells_or_at_a_caret_in_a_cell_stays_in_its_cell() {
+    let text = "\"Big\" one\tA\r\n\"Small\tB\r\nPlain\tC\r\n";
+    for caret in [false, true] {
+        let (mut s, sid, tid) = table(3, 2);
+        if !caret {
+            select(&mut s, 0, 0);
+        }
+        s.execute("edit.paste", &json!({"text": text})).unwrap();
+        assert_eq!(texts(&tbl(&s, sid, tid)), [["\"Big\" one", "A"], ["\"Small", "B"], ["Plain", "C"]], "caret: {caret}");
+        s.doc().unwrap().doc.check().unwrap();
+    }
+}
+
 #[test]
 fn oversized_or_malformed_pastes_are_refused_without_building_the_grid() {
     let (mut s, sid, tid) = table(2, 2);
