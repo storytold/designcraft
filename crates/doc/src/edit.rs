@@ -320,11 +320,11 @@ impl Document {
         self.stories.insert(sid, Arc::new(story));
         let mut item = Item::new(id, layer, Shape::Rectangle, shapes::rectangle(rect));
         item.object_style = self.styles.default_text_frame.clone();
-        // Applied before the content exists, so the frame keeps default text frame options.
+        item.content = Content::Text(TextFrame { story: sid, options: TextFrameOptions::default() });
+        // Applied once the frame holds its text, so the style's Text Frame General Options apply too.
         if let Some(os) = self.styles.object_style(&self.styles.default_text_frame) {
             os.apply_to(&mut item);
         }
-        item.content = Content::Text(TextFrame { story: sid, options: TextFrameOptions::default() });
         self.insert_item(r, item, None)?;
         Ok((id, sid))
     }
@@ -361,16 +361,16 @@ impl Document {
         let pos_to = other.frames.iter().position(|f| *f == to).unwrap_or(0);
         let after = other.frames.split_off(pos_to);
         let before = std::mem::take(&mut other.frames);
-        let (vertical, direction, optical_margin) = (other.vertical, other.direction, other.optical_margin);
+        let (vertical, direction, optical_margin, frame_grid) = (other.vertical, other.direction, other.optical_margin, other.frame_grid);
         let offset;
         {
             let st = self.story_mut(fs).ok_or(DocError::NoStory(fs))?;
             offset = if st.text.is_empty() { 0 } else { st.text.len().saturating_add(1) };
             // The story keeps its own direction and options, even when it was empty and takes the
             // other's text.
-            let own = (st.vertical, st.direction, st.optical_margin);
+            let own = (st.vertical, st.direction, st.optical_margin, st.frame_grid);
             st.append_story(other);
-            (st.vertical, st.direction, st.optical_margin) = own;
+            (st.vertical, st.direction, st.optical_margin, st.frame_grid) = own;
             let at = st.frames.iter().position(|f| *f == from).map_or(st.frames.len(), |p| p + 1);
             for (k, f) in after.iter().enumerate() {
                 st.frames.insert(at + k, *f);
@@ -390,6 +390,7 @@ impl Document {
             ns.vertical = vertical;
             ns.direction = direction;
             ns.optical_margin = optical_margin;
+            ns.frame_grid = frame_grid;
             for f in &before {
                 if let Some(t) = self.item_mut(*f).and_then(Item::text_frame_mut) {
                     t.story = nid;
@@ -529,11 +530,8 @@ impl Document {
         }
         // Generated text is rebuilt from its source data. Merging body text into it would
         // silently discard that text on the next update (endnotes update after every edit).
-        let generated = |sid| {
-            self.endnote_story == Some(sid)
-                || self.toc.as_ref().is_some_and(|t| t.story == sid)
-                || self.index.as_ref().is_some_and(|i| i.story == sid)
-        };
+        let generated =
+            |sid| self.endnote_story == Some(sid) || self.toc_of_story(sid).is_some() || self.index.as_ref().is_some_and(|i| i.story == sid);
         let (fs, ts) = (story(from), story(to));
         if fs.is_some_and(generated) && ts.and_then(|sid| self.story(sid)).is_some_and(|st| !st.text.is_empty()) {
             return Err(DocError::Invalid("cannot merge body text into a generated story".into()));
@@ -564,6 +562,7 @@ impl Document {
     fn give_empty_story(&mut self, id: ItemId) -> Result<StoryId> {
         let sid = StoryId(self.alloc());
         let mut st = Story::new(sid);
+        st.direction = self.new_story_direction();
         st.frames.push(id);
         let it = self.item_mut(id).ok_or(DocError::NoItem(id))?;
         it.content = Content::Text(TextFrame { story: sid, options: TextFrameOptions::default() });
@@ -575,12 +574,12 @@ impl Document {
     /// stays with the first part and may become overset).
     pub fn unthread_after(&mut self, frame: ItemId) -> Result<()> {
         let sid = self.item(frame).and_then(|i| i.text_frame()).map(|t| t.story).ok_or(DocError::NoItem(frame))?;
-        let (tail, vertical, direction, optical_margin) = {
+        let (tail, vertical, direction, optical_margin, frame_grid) = {
             let st = self.story_mut(sid).ok_or(DocError::NoStory(sid))?;
             let p = st.frames.iter().position(|f| *f == frame).ok_or(DocError::NoItem(frame))?;
             let tail = st.frames.split_off(p + 1);
             st.rev = st.rev.wrapping_add(1);
-            (tail, st.vertical, st.direction, st.optical_margin)
+            (tail, st.vertical, st.direction, st.optical_margin, st.frame_grid)
         };
         if tail.is_empty() {
             return Ok(());
@@ -591,6 +590,7 @@ impl Document {
         ns.vertical = vertical;
         ns.direction = direction;
         ns.optical_margin = optical_margin;
+        ns.frame_grid = frame_grid;
         self.stories.insert(nid, Arc::new(ns));
         for f in tail {
             if let Some(t) = self.item_mut(f).and_then(Item::text_frame_mut) {
@@ -604,14 +604,14 @@ impl Document {
     /// `frame` stays on the page with a new empty story.
     pub fn remove_from_thread(&mut self, frame: ItemId) -> Result<()> {
         let sid = self.item(frame).and_then(|i| i.text_frame()).map(|t| t.story).ok_or(DocError::NoItem(frame))?;
-        let (vertical, direction, optical_margin) = {
+        let (vertical, direction, optical_margin, frame_grid) = {
             let st = self.story_mut(sid).ok_or(DocError::NoStory(sid))?;
             if st.frames.len() < 2 {
                 return Err(DocError::Invalid(format!("frame {frame} is not threaded to another frame")));
             }
             st.frames.retain(|f| *f != frame);
             st.rev = st.rev.wrapping_add(1);
-            (st.vertical, st.direction, st.optical_margin)
+            (st.vertical, st.direction, st.optical_margin, st.frame_grid)
         };
         let nid = StoryId(self.alloc());
         let mut ns = Story::new(nid);
@@ -619,6 +619,7 @@ impl Document {
         ns.vertical = vertical;
         ns.direction = direction;
         ns.optical_margin = optical_margin;
+        ns.frame_grid = frame_grid;
         self.stories.insert(nid, Arc::new(ns));
         let t = self.item_mut(frame).and_then(Item::text_frame_mut).ok_or(DocError::NoItem(frame))?;
         t.story = nid;
@@ -656,7 +657,7 @@ impl Document {
     }
 
     /// Hit test: the frontmost visible, unlocked-layer item on spread `si` containing `p` (spread space).
-    /// Frames hit by area if they have a fill or are text/graphic frames; otherwise near the outline.
+    /// Which parts of an item count is [`item_hit`]'s rule.
     pub fn hit_item(&self, si: usize, p: Point, tol: f64) -> Option<ItemId> {
         self.hit_items(si, p, tol).next()
     }
@@ -669,18 +670,41 @@ impl Document {
 
     /// Every top-level item under `p` on spread `sr` (spread space), frontmost first as drawn: by
     /// layer, then stacking order. Hidden items and items on hidden or locked layers are skipped,
-    /// and on parent spreads locked items too. The one stack every pick reads: a click takes the
-    /// first, a Cmd-click steps through the rest.
+    /// and on parent spreads locked items too. The stack for putting something into an object
+    /// (typing, threading, placing, dropping), where an empty closed shape counts by its area; the
+    /// Selection tool reads [`Self::pick_stack`].
     pub fn hit_stack(&self, sr: SpreadRef, p: Point, tol: f64) -> impl Iterator<Item = ItemId> + '_ {
+        self.stack(sr, move |it| hit_by(it, p, tol, Hit::Content))
+    }
+
+    /// The items a selection click at `p` on spread `sr` can pick, frontmost first: the stack a
+    /// click takes the first of and a Cmd-click steps through. Like [`Self::hit_stack`], but an
+    /// empty unfilled shape with no content type is picked only near its outline (see
+    /// [`item_pick`]), so a click inside one reaches the objects behind it. An object in
+    /// `selected`, or holding one, counts by its area as in [`Self::hit_stack`]: a selected
+    /// object is dragged from anywhere inside it.
+    pub fn pick_stack<'a>(&'a self, sr: SpreadRef, p: Point, tol: f64, selected: &'a [ItemId]) -> impl Iterator<Item = ItemId> + 'a {
+        // Only an object under the pointer that the outline test misses is searched for a
+        // selected member, so a large selection costs nothing on hover.
+        let holds_selected = move |it: &Item| {
+            let mut found = false;
+            it.walk(&mut |c| found |= selected.contains(&c.id));
+            found
+        };
+        self.stack(sr, move |it| {
+            let (select, content) = hit_modes(it, p, tol);
+            select || content && holds_selected(it)
+        })
+    }
+
+    fn stack<'a>(&'a self, sr: SpreadRef, hit: impl Fn(&Item) -> bool + 'a) -> impl Iterator<Item = ItemId> + 'a {
         let parent = matches!(sr, SpreadRef::Parent(_));
         let mut items: Vec<&Arc<Item>> = self.spread(sr).map(|sp| sp.items.iter().collect()).unwrap_or_default();
         items.sort_by_key(|i| self.layer_rank(i.layer));
         items
             .into_iter()
             .rev()
-            .filter(move |it| {
-                !it.hidden && !(parent && it.locked) && !self.layer(it.layer).is_some_and(|l| !l.visible || l.locked) && item_hit(it, p, tol)
-            })
+            .filter(move |it| !it.hidden && !(parent && it.locked) && !self.layer(it.layer).is_some_and(|l| !l.visible || l.locked) && hit(it))
             .map(|it| it.id)
     }
 
@@ -1069,28 +1093,67 @@ fn story_has_hit(st: &Story, depth: usize, hit: &impl Fn(&Item) -> bool) -> bool
             || st.notes.iter().chain(&st.endnotes).any(|n| story_has_hit(&n.text, depth + 1, hit)))
 }
 
-/// Does `p` (in the item's parent space) hit `it`?
+/// What a hit test is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    /// Putting something into the object: an empty closed shape takes text or a graphic anywhere
+    /// inside it.
+    Content,
+    /// Selecting it: an empty unfilled shape with no content type is only lines, so a click
+    /// inside one passes through to what lies behind.
+    Select,
+}
+
+/// Does `p` (in the item's parent space) hit `it`? Filled objects, frames with content, empty
+/// graphic frames and closed rectangles, ellipses and polygons are hit by their whole area, as a
+/// click that types, threads or places into an empty frame needs; other paths near the outline.
+/// A selection click reads [`item_pick`].
 pub fn item_hit(it: &Item, p: Point, tol: f64) -> bool {
+    hit_by(it, p, tol, Hit::Content)
+}
+
+/// Does a selection click at `p` (in the item's parent space) pick `it`? As [`item_hit`], except
+/// that a shape with no fill, no content and content type unassigned is picked only near its
+/// outline. An empty graphic frame (the placeholder drawn with an X) still counts by its area.
+pub fn item_pick(it: &Item, p: Point, tol: f64) -> bool {
+    hit_by(it, p, tol, Hit::Select)
+}
+
+fn hit_by(it: &Item, p: Point, tol: f64, mode: Hit) -> bool {
+    let (select, content) = hit_modes(it, p, tol);
+    if mode == Hit::Select { select } else { content }
+}
+
+/// What [`hit_by`] answers for [`Hit::Select`] and for [`Hit::Content`], from one outline test.
+fn hit_modes(it: &Item, p: Point, tol: f64) -> (bool, bool) {
     // A group is hit through its children. A frame with items pasted into it shows them clipped
     // to its path, so it is hit by its own area: not where a nested image runs past the frame.
     if let Content::Group { items } = &it.content
         && !it.has_nested_items()
     {
         let inner = it.xf.inverse() * p;
-        return items.iter().any(|c| item_hit(c, inner, tol));
+        return items.iter().fold((false, false), |(s, c), child| {
+            let (cs, cc) = hit_modes(child, inner, tol);
+            (s || cs, c || cc)
+        });
     }
     let inner = it.xf.inverse() * p;
     let bp = it.path.to_bezpath();
     let area = !it.fill.is_none()
         || matches!(it.content, Content::Text(_) | Content::Graphic(_))
         || it.has_nested_items()
-        || it.path.is_closed() && it.shape != Shape::Path;
-    if area && it.path.is_closed() && designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner) {
-        return true;
+        || it.is_empty_graphic_frame()
+        || it.graphic_type && matches!(it.content, Content::Unassigned);
+    let closed = it.path.is_closed();
+    let area_content = area || closed && it.shape != Shape::Path;
+    let inside = area_content && closed && designcraft_geom::hit::fill_contains(&bp, designcraft_geom::FillRule::NonZero, inner);
+    if inside && area {
+        return (true, true);
     }
     // Type on a path: the letters stand over the path, so a click on them hits it too.
     let reach = if it.text_frame().is_some_and(|t| t.options.path.is_some()) { PATH_TYPE_REACH } else { 0.0 };
-    designcraft_geom::hit::stroke_contains(&bp, it.stroke.weight.max(1.0), tol + reach, inner)
+    let near = designcraft_geom::hit::stroke_contains(&bp, it.stroke.weight.max(1.0), tol + reach, inner);
+    (near, near || inside)
 }
 
 /// The frontmost descendant of `it` under `p` that `want` accepts, looking inside nested groups;
@@ -1252,5 +1315,21 @@ mod placed_item_tests {
         assert!(!d.placed_items().iter().any(|i| i.id == nested));
         assert_eq!(d.update_placed_items(|i| i.id == nested, |_| calls += 1), 0);
         assert_eq!(calls, 0);
+    }
+
+    /// A text frame made by any command takes the default text frame style's Text Frame General
+    /// Options, as well as its fill and stroke.
+    #[test]
+    fn a_new_text_frame_takes_the_default_styles_text_frame_options() {
+        let mut d = Document::new(&Default::default());
+        let layer = d.default_layer();
+        let name = d.styles.default_text_frame.clone();
+        let os = d.styles_mut().object.iter_mut().find(|o| o.name == name).unwrap();
+        os.text_frame = Some(crate::TextFrameOptions { columns: 3, inset: [5.0; 4], ..Default::default() });
+        os.fill = Some(crate::Fill { swatch: "[Paper]".into(), ..Default::default() });
+        let (id, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 80.0, 80.0), layer, "Body", Default::default()).unwrap();
+        let it = d.item(id).unwrap();
+        let o = &it.text_frame().unwrap().options;
+        assert_eq!((o.columns, o.inset, it.fill.swatch.as_str()), (3, [5.0; 4], "[Paper]"));
     }
 }

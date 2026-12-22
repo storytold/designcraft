@@ -501,3 +501,46 @@ fn rgb_blend_spot_only_document_with_cmyk_alternate_attaches_default_cmyk() {
     assert_eq!(n, 4);
     assert_eq!(prof, craft_cms::builtin::COATED_FOGRA39_ICC);
 }
+
+/// 100% [Black] table edges and paragraph rules overprint like frame strokes do, and only
+/// when Appearance of Black says so.
+#[test]
+fn black_table_edges_and_paragraph_rules_overprint() {
+    let black = designcraft_color::swatch::BLACK;
+    let table = |overprint_black: bool| {
+        let mut d = Document::new(&NewDocument::default());
+        d.settings.overprint_black = overprint_black;
+        let lid = d.default_layer();
+        let (_, sid) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", designcraft_doc::ParaFormat::default()).unwrap();
+        let mut t = designcraft_doc::Table::new(1, 1, 2, 0, 0, 200.0);
+        t.rows[0].height = 40.0;
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        t.options.border.weight = 0.5;
+        t.options.border.color = black.into();
+        t.options.border.tint = 1.0;
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        exported(&d)
+    };
+    assert_eq!(overprint_states(&table(false)), [], "off in the preferences");
+    assert!(overprint_states(&table(true)).iter().any(|(_, s, opm)| *s && *opm == 1), "{:?}", overprint_states(&table(true)));
+
+    let rule = |overprint_black: bool| {
+        let mut d = Document::new(&NewDocument::default());
+        d.settings.overprint_black = overprint_black;
+        let lid = d.default_layer();
+        let r = designcraft_doc::Rule { on: true, weight: 1.0, offset: 12.0, color: black.into(), tint: 1.0, ..Default::default() };
+        let para = designcraft_doc::ParaAttrs { rule_above: Some(r), ..Default::default() };
+        d.add_text_frame(
+            SpreadRef::Doc(0),
+            Rect::new(36.0, 100.0, 336.0, 300.0),
+            lid,
+            "",
+            designcraft_doc::ParaFormat { para, ..Default::default() },
+        )
+        .unwrap();
+        exported(&d)
+    };
+    assert_eq!(overprint_states(&rule(false)), [], "off in the preferences");
+    assert_eq!(overprint_states(&rule(true)), [(true, false, 1)]);
+}

@@ -42,6 +42,7 @@ mod pdf_raster;
 mod prepare;
 mod stroke;
 pub use stroke::{StrokeBand, stroke_bands, stroked_path};
+pub use text::{EdgeLine, EdgeMark, edge_marks};
 mod types;
 
 use color::{PLATE, rect_overlaps, set_fill_paint};
@@ -55,7 +56,7 @@ use pdf_raster::PDF_RENDERS;
 pub use pdf_raster::{
     PASSWORD_PROTECTED, PdfRasterError, check_pdf_input_size, crop_pixmap, is_pdf, pdf_crop_box, pdf_crop_box_recorded, pdf_needs_password,
     pdf_page_box, pdf_page_count, pdf_page_png, pdf_page_png_checked, pdf_page_png_options_checked, pdf_page_size, pdf_page_sizes, pdf_user_box,
-    render_pdf_page, shown_box, unreadable_reason,
+    render_pdf_page, render_pdf_page_checked, shown_box, unreadable_reason,
 };
 pub(crate) use types::Frame;
 pub use types::{DisplayQuality, FrameStats, MAX_PAGE_PIXELS, MAX_SIDE, Placed, RenderOptions, Rendered, default_threads, effect_outset};
@@ -168,8 +169,10 @@ impl Default for RenderOptions {
             overprint_preview: false,
             blend_space_view: false,
             document_grid: vec![],
+            spread_clips: vec![],
             defer_images: false,
             proxies: false,
+            proof: None,
         }
     }
 }

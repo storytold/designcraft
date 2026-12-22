@@ -24,7 +24,7 @@ struct SearchState {
     previous_focus: Option<egui::Id>,
 }
 
-/// Lay out the application bar: the shell's title bar with the app icon, Home, menus, command search and the workspace, Share and Discord controls.
+/// Lay out the application bar: the shell's title bar with the app icon, Home, menus, command search and the workspace and Share controls.
 pub fn app_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::app_bar(app, ui);
 }
@@ -61,11 +61,10 @@ pub(crate) fn resize_borders(app: &mut DesignApp, ui: &mut egui::Ui) {
 
 /// The application bar on the framework: the shell's title bar (the window's move band, caption buttons and the room for the
 /// traffic lights follow the window's frame), the app icon, Home, the menu bar, and the command search, workspace menu,
-/// Share and Discord buttons, with the same commands.
+/// and Share buttons, with the same commands.
 mod framework {
     use super::{DesignApp, SearchState, json, search_id};
     use crate::menus::{self, Item};
-    use crate::panels::tabs::TabGlyph;
     use craft_ui_shell::shell::{Title, TitleBar};
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -139,8 +138,8 @@ mod framework {
     /// the mark does not intercept focus or window-bar interaction.
     fn app_mark(channel: crate::channel::Channel) -> Picture<'static> {
         match channel {
-            crate::channel::Channel::Stable => Picture::new("", STABLE_ICON_KEY, &decode_stable_icon),
-            crate::channel::Channel::NightlyV1 => Picture::new("", NIGHTLY_ICON_KEY, &decode_nightly_icon),
+            crate::channel::Channel::Stable => Picture::new("", STABLE_ICON_KEY, decode_stable_icon),
+            crate::channel::Channel::NightlyV1 => Picture::new("", NIGHTLY_ICON_KEY, decode_nightly_icon),
         }
         .id_salt("app_bar_icon")
     }
@@ -238,12 +237,12 @@ mod framework {
     /// The menu bar: a title for each menu of the tree (the Windows and Linux in-window bar; macOS uses the native menu).
     fn menu_bar(app: &DesignApp, ui: &mut egui::Ui, asks: Asks<'_>) {
         let lang = app.ui.language.clone();
-        let titles: Vec<MenuTitle<'_>> = menus::menu_tree()
-            .into_iter()
-            .map(|(menu, entries)| {
+        let titles: Vec<MenuTitle<'_>> = menus::shared_menu_tree()
+            .iter()
+            .map(|&(menu, ref entries)| {
                 let label = crate::i18n::tr(&lang, menu).to_owned();
                 MenuTitle::new(label, move |ui: &mut egui::Ui| {
-                    let hidden = rows(app, ui, &entries, menu, asks);
+                    let hidden = rows(app, ui, entries, menu, asks);
                     if hidden > 0 && !app.ui.show_full_menus {
                         Divider::horizontal().show(ui);
                         if MenuItem::new(crate::i18n::tr(&app.ui.language, "Show All Menu Items").to_owned()).id_salt("show_all").show(ui).ran {
@@ -285,7 +284,7 @@ mod framework {
         let field = TextField::new(hint.clone(), Bind::bound(&mut st.query))
             .id(id)
             .placeholder(hint)
-            .leading(IconSpec::svg(craft_behavior::IconId::new("search")))
+            .leading(IconSpec::svg(crate::icons::id("search")))
             .tooltip(crate::i18n::tr(&lang, "Search commands").to_owned())
             .limit(None)
             .size(craft_theme::ControlSize::Sm)
@@ -423,8 +422,7 @@ mod framework {
                 |ui, _| {
                     app_mark(crate::channel::current()).show(ui);
                     let home = {
-                        let face = TabGlyph("home");
-                        IconButton::new(IconSpec::glyph(&face))
+                        IconButton::new(IconSpec::svg(crate::icons::id("home")))
                             .id_salt("app_bar_home")
                             .label(tr("Home"))
                             .tooltip(tr("Home"))
@@ -439,13 +437,12 @@ mod framework {
                     }
                 },
                 |ui, _| {
-                    // Always one click away: the ArtCraft community Discord.
-                    if crate::about::discord_framework(ui, "Discord".to_owned(), "app_bar_discord") {
-                        asks.borrow_mut().push(Ask::Run("help.discord", json!({})));
-                    }
                     let share = {
-                        let face = TabGlyph("share");
-                        IconButton::new(IconSpec::glyph(&face)).id_salt("app_bar_share").label(tr("Share")).tooltip(tr("Share")).show(ui)
+                        IconButton::new(IconSpec::svg(crate::icons::id("share")))
+                            .id_salt("app_bar_share")
+                            .label(tr("Share"))
+                            .tooltip(tr("Share"))
+                            .show(ui)
                     };
                     if share.clicked() {
                         asks.borrow_mut().push(Ask::Share);

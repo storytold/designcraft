@@ -576,7 +576,7 @@ impl Tool for PageTool {
                 });
                 let object = page
                     .filter(|p| object_based(cx.doc, *p))
-                    .and_then(|p| cx.hit(ev.pos).map(|(_, id)| id).filter(|id| cx.doc.page_of_item(*id) == Some(p)));
+                    .and_then(|p| cx.pick(ev.pos).map(|(_, id)| id).filter(|id| cx.doc.page_of_item(*id) == Some(p)));
                 let ids: Vec<u64> = object.map(|id| id.0).into_iter().collect();
                 if page == cx.selection.page && cx.selection.items.iter().map(|i| i.0).eq(ids.iter().copied()) {
                     return vec![];

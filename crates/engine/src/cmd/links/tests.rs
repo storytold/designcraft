@@ -420,6 +420,63 @@ fn anchored_image_lists_its_page_and_resolution() {
     assert_eq!(uses[0]["ppi"], 20.0);
 }
 
+/// `links.list` finds each placement's page and size in one walk over the spreads: a later page
+/// of a later spread, a placement whose group moves it onto another page and scales it, and a
+/// parent-spread placement, which is on no page.
+#[test]
+fn placements_list_their_page_through_spreads_and_groups() {
+    use designcraft_doc::{Content, Item, Shape, SpreadRef};
+    use designcraft_geom::{Affine, PathData};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+    let placed = s
+        .execute("file.place", &json!({"base64": super::super::file::base64_encode(&png(10, 10)), "name": "dot.png", "x": 72, "y": 72, "width": 36}))
+        .unwrap();
+    let id = ItemId(placed["id"].as_u64().unwrap());
+    let ids = s
+        .edit(|d, _| {
+            let loc = d.find(id).unwrap();
+            let img = d.spread_mut(loc.spread).unwrap().items.remove(loc.path[0]);
+            let sp = &d.spreads[1];
+            assert_eq!(sp.pages.len(), 2, "the test needs a two-page spread");
+            let (left, right) = (sp.pages[0].clone(), sp.pages[1].clone());
+            // A copy of the image with its centre at spread x `x`.
+            let at = |x: f64, d: &mut designcraft_doc::Document| {
+                let mut it = (*img).clone();
+                it.id = ItemId(d.alloc());
+                let c = it.bounds().center();
+                it.xf = Affine::translate((x - c.x, 0.0)) * it.xf;
+                it
+            };
+            // On the right page of the second spread.
+            let right_page = at(right.x + right.width / 2.0, d);
+            // Its own bounds are on the left page; its group moves it onto the right page and
+            // doubles its size.
+            let inner = at(left.x + left.width / 4.0, d);
+            let mut group = Item::new(ItemId(d.alloc()), inner.layer, Shape::Group, PathData::default());
+            let c = inner.bounds().center();
+            group.xf = Affine::translate((right.x + right.width / 2.0, c.y)) * Affine::scale(2.0) * Affine::translate((-c.x, -c.y));
+            let inner_id = inner.id;
+            group.content = Content::Group { items: vec![Arc::new(inner)] };
+            let on_parent = at(left.x + left.width / 2.0, d);
+            let ids = (right_page.id, inner_id, on_parent.id);
+            d.spread_mut(SpreadRef::Doc(1)).unwrap().items.push(Arc::new(right_page));
+            d.spread_mut(SpreadRef::Doc(1)).unwrap().items.push(Arc::new(group));
+            d.spread_mut(SpreadRef::Parent(0)).unwrap().items.push(Arc::new(on_parent));
+            Ok(ids)
+        })
+        .unwrap();
+    let list = s.execute("links.list", &json!({})).unwrap();
+    let uses = list[0]["uses"].as_array().unwrap();
+    let find = |id: ItemId| uses.iter().find(|u| u["id"] == id.0).unwrap_or_else(|| panic!("{} not listed: {list}", id.0));
+    let (right_page, grouped, on_parent) = (find(ids.0), find(ids.1), find(ids.2));
+    let page_of = |u: &Value| u["page"].as_str().unwrap().parse::<usize>().unwrap();
+    assert!(page_of(right_page) > 2, "a later page of a later spread: {right_page}");
+    assert_eq!(page_of(grouped), page_of(right_page), "the group moves it onto that page: {grouped}");
+    assert!(grouped["ppi"].as_f64().unwrap() < right_page["ppi"].as_f64().unwrap(), "shown larger, so fewer ppi: {list}");
+    assert!(on_parent["page"].is_null(), "a parent spread has no page: {on_parent}");
+}
+
 #[test]
 fn eps_web_exports_convert_tiff_and_skip_bad_used_assets() {
     use std::io::Read;
@@ -691,13 +748,20 @@ fn pdf_reload_rejects_missing_page_without_edit() {
             "links.update" => json!({"asset": aid.0}),
             _ => json!({"asset": aid.0, "path": replacement.to_string_lossy()}),
         };
-        let err = s.execute(command, &params).unwrap_err();
-        assert!(err.to_string().contains("PDF page 2"), "{command}: {err}");
+        if command == "links.relinkFolder" {
+            // A folder relink skips the file it can't load and reports it.
+            let r = s.execute(command, &params).unwrap();
+            assert_eq!(r["relinked"], 0, "{r}");
+            assert!(r["failed"][0]["error"].as_str().is_some_and(|e| e.contains("PDF page 2")), "{r}");
+        } else {
+            let err = s.execute(command, &params).unwrap_err();
+            assert!(err.to_string().contains("PDF page 2"), "{command}: {err}");
+            assert_eq!(s.journal.len(), journal);
+        }
         let st = s.doc().unwrap();
         assert!(Arc::ptr_eq(&st.doc, &before), "{command}");
         assert_eq!(st.revision, revision);
         assert_eq!(st.history.undo.len(), undo);
-        assert_eq!(s.journal.len(), journal);
         assert!(designcraft_render::render_pdf_page(&st.doc.assets[&aid].data.load().unwrap(), 1, 64).is_some());
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -1161,4 +1225,30 @@ fn every_image_the_place_cursor_loads_is_linked() {
     let used = d.used_assets();
     assert_eq!(used.len(), 3);
     assert!(used.iter().all(|id| d.assets[id].storage == designcraft_doc::Storage::Linked && d.assets[id].data.is_linked()));
+}
+
+/// Update right after a document opens, before its background check of the linked files is in:
+/// a file found changed is read again, not skipped as still being checked (#4104).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn update_right_after_opening_reads_a_changed_file() {
+    let dir = TempDir::new("update-while-checking");
+    let path = dir.0.join("art.png");
+    let (placed_bytes, later_bytes) = (png(10, 10), png(20, 10));
+    std::fs::write(&path, &placed_bytes).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = placed(&mut s, json!({"path": path.to_string_lossy()}));
+    let doc = dir.0.join("doc.designcraft");
+    s.execute("file.save", &json!({"path": doc.to_string_lossy()})).unwrap();
+    std::fs::write(&path, &later_bytes).unwrap();
+
+    let mut t = Session::new();
+    t.execute("file.open", &json!({"path": doc.to_string_lossy()})).unwrap();
+    assert!(t.doc().unwrap().links.checking(), "the open's check of the linked file is not in yet");
+    let r = t.execute("links.update", &json!({"asset": id.0})).unwrap();
+    assert_eq!(r["updated"], 1, "{r}");
+    let a = asset_of(&t, id);
+    assert_ne!(a.pixels, Some((10, 10)), "the graphic takes the changed file");
+    assert!(a.data.load().is_ok_and(|b| *b == later_bytes));
 }

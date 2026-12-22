@@ -16,12 +16,16 @@ mod edit;
 mod editorial;
 mod endnotes;
 mod export;
+pub use export::booklet_spread_is_landscape;
 pub(crate) use export::print_pdf;
+pub use export::{image_file_name, image_labels};
 pub mod export_batch;
 mod file;
 mod file_info;
 pub(crate) mod find;
-pub use edit::copied_objects_text;
+pub(crate) mod history;
+pub(crate) use edit::spread_png;
+pub use edit::{ClipboardFormats, CopiedObjects, CopiedTable, copied_objects, copied_table};
 pub use find::same_find_domain;
 pub(crate) mod flex;
 mod fonts;
@@ -43,21 +47,26 @@ mod mathexpr;
 mod media;
 mod notes;
 mod object;
+pub(crate) use object::MAX_FRAME_COLUMNS;
 pub use object::text_frame_options_frames;
 mod overrides;
 mod package;
 pub mod params;
 mod paste_image;
 mod paste_svg;
+pub(crate) mod paste_swatches;
 mod path_type;
-mod paths;
+pub(crate) mod paths;
 mod pdflayers;
 mod place_text;
 pub mod preflight;
 mod prefs;
 mod prepress;
 mod print;
+#[cfg(not(target_arch = "wasm32"))]
+pub use print::job_options as print_job_options;
 mod qr;
+pub mod reference;
 mod rulers;
 mod scripts;
 mod select;
@@ -69,9 +78,10 @@ pub mod table;
 pub mod tabs;
 pub mod text;
 mod thread;
-mod toc;
+pub(crate) mod toc;
 mod transitions;
 mod variables;
+mod wrap_path;
 mod xml;
 mod xref;
 
@@ -209,12 +219,14 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(export::specs());
         v.extend(export_batch::specs());
         v.extend(edit::specs());
+        v.extend(history::specs());
         v.extend(paste_image::specs());
         v.extend(paste_svg::specs());
         v.extend(endnotes::specs());
         v.extend(editorial::specs());
         v.extend(object::specs());
         v.extend(anchors::specs());
+        v.extend(wrap_path::specs());
         v.extend(articles::specs());
         v.extend(paths::specs());
         v.extend(flex::specs());
@@ -416,12 +428,16 @@ pub fn file_from(b: &[u8]) -> Result<designcraft_doc::Document> {
 pub(crate) use datamerge::sync_placeholders;
 pub(crate) use file::load_document_fonts;
 pub use file::{
-    DOCUMENT_SNIFF_BYTES, RecentPreview, base64_decode, base64_encode, from_bytes, is_document, recent_preview, to_bytes, with_document_extension,
+    DOCUMENT_SNIFF_BYTES, RecentPreview, base64_decode, base64_encode, from_bytes, is_document, is_zipped_package, recent_preview, to_bytes,
+    with_document_extension,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file::{ReadDocument, read_document};
 pub use layout::chapter_numbering;
-pub use paste_image::{IMAGE_EXTENSIONS, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, check_pasted_base64, check_pasted_size, pasted_pixels, pasted_png};
+pub use paste_image::{
+    IMAGE_EXTENSIONS, MAX_PASTED_BYTES, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, VECTOR_EXTENSIONS, check_pasted_base64, check_pasted_size,
+    has_paste_png_resolution, is_readable_vector, pasted_pixels, pasted_png,
+};
 pub use paste_svg::is_svg_markup;
 pub(crate) use place_text::autoflow as place_text_autoflow;
 

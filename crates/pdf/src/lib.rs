@@ -16,7 +16,8 @@
 //!   as a `/Separation` shading, a spot with process inks or a second spot as `/DeviceN`
 //!   (process colorants first; not in PDF/A, which goes to process color with a warning), and in
 //!   print a process gradient to `[Paper]` as DeviceCMYK. Plain-color stops keep their own
-//!   space; gradients mixing RGB with CMYK or Gray are converted to RGB with an export warning.
+//!   space; gradients mixing RGB with CMYK or Gray are converted to RGB with an export warning
+//!   (into an sRGB Output destination every stop is RGB, without a warning).
 //! - **Overprint:** Overprint Fill, Stroke and Gap, overprinting text and 100% [Black] (when
 //!   Appearance of Black says so) as `/op` and `/OP` with `/OPM 1`; left out of PDF/A.
 //! - **Images:** clipped to their frame; JPEG data is passed through, PNG/GIF/WebP are embedded
@@ -25,9 +26,21 @@
 //!   resolution (pixel width over the widest placement drawn; bicubic, average or subsample, with
 //!   colour weighted by alpha) and writes opaque colour and grey ones
 //!   as JPEG at the class's quality when its codec is `jpeg` ([`PdfOptions::compress_images`]:
-//!   quality 90 for `auto`); a JPEG is re-encoded only when downsampled. PDF/X-4 and PDF/A
-//!   images are written without interpolation. In PDF/X-4 an RGB image without a PDF 1.6-compatible
-//!   profile of its own carries sRGB (`assets/icc/sRGB-v2-magic.icc`).
+//!   quality 90 for `auto`); a JPEG is re-encoded only when downsampled or converted (below). CMYK
+//!   rasters keep their inks (TIFF, Photoshop, JPEG) and go in as CMYK JPEG when they are opaque
+//!   and the colour class's codec is `jpeg`, or `auto` with a JPEG source, else lossless; PDF/A takes them as RGB. PDF/X-4 and PDF/A images are written without interpolation.
+//!   In PDF/X-4 an RGB image without a PDF 1.6-compatible profile of its own carries sRGB
+//!   (`assets/icc/sRGB-v2-magic.icc`).
+//! - **Output colour conversion** ([`PdfOptions::output`]): Convert to Destination turns RGB
+//!   colours and rasters into a CMYK destination profile, and working-space CMYK too when the
+//!   destination is another profile (by its ICC data, not its name); a CMYK JPEG with a CMYK
+//!   profile of its own is converted from that profile unless it is the destination. Preserve
+//!   Numbers keeps CMYK numbers. A CMYK destination is the blending space and, in PDF/X only, the output intent. Grey
+//!   stays grey; placed PDF and SVG content and images that can't be decoded keep their own
+//!   colours, with a warning; PDF/A is left RGB, with a warning for a CMYK destination.
+//!   An sRGB destination (with either conversion) writes RGB only, in PDF/A too: CMYK colours and
+//!   rasters as RGB, spot colours and `[Registration]` as process colours, blending in RGB and no
+//!   CMYK profile, except what placed PDF and SVG content brings; PDF/X leaves it out with a warning.
 //! - **Text as real text:** the composed glyph runs are emitted with embedded, subsetted fonts and a
 //!   Unicode mapping taken from the story text (ligatures, page numbers and inserted hyphens get the
 //!   right characters), so text is selectable and searchable.
@@ -41,6 +54,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod color_out;
 mod export;
 mod gradient_inks;
 pub mod inks;
@@ -56,8 +70,8 @@ mod pdfx1a;
 mod svg_options;
 mod transitions;
 pub use export::{
-    BookletKind, BookletOptions, booklet_pairs, drawn_children, export_booklet, export_pdf, export_pdf_with_report, item_exported, layer_exported,
-    merge_pdfs, print_color, sheet_spreads, shown_parent_items,
+    BookletKind, BookletOptions, GrayPage, booklet_pairs, drawn_children, export_booklet, export_pdf, export_pdf_with_report, gray_pdf,
+    item_exported, layer_exported, merge_pdfs, print_color, sheet_spreads, shown_parent_items,
 };
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
 pub use pdfx1a::check_pdfx1a;
@@ -135,7 +149,10 @@ impl Default for Marks {
     }
 }
 
-pub use craft_pdf::settings::{CompressionSettings, Downsample, ImageCodec, ImageCompression, JpegQuality, MonoCodec, MonoCompression};
+pub use craft_pdf::settings::{
+    ColorConversion, CompressionSettings, DOCUMENT_CMYK, Downsample, ImageCodec, ImageCompression, JpegQuality, MonoCodec, MonoCompression,
+    OutputSettings,
+};
 
 /// The JPEG quality (1–100) an Image Quality choice is written at.
 pub fn jpeg_quality(q: JpegQuality) -> u8 {
@@ -170,6 +187,42 @@ pub fn check_compression_values(c: &CompressionSettings) -> Result<()> {
     craft_pdf::settings::PdfSettings { compression: c.clone(), ..Default::default() }.check_values().map_err(|e| PdfError::Unsupported(e.message))
 }
 
+/// Refuse Output settings this export doesn't honour, naming the setting: it converts colours
+/// (`conversion`, `destination`, a CMYK profile or sRGB) and names a CMYK destination, or the
+/// working CMYK, as the PDF/X output intent; it writes no other profiles, output condition or trapping key.
+pub fn check_output(o: &OutputSettings) -> Result<()> {
+    let refuse = |key: &str, what: &str| Err(PdfError::Unsupported(format!("output.{key} can't be honoured: {what}")));
+    if let Some(p) = o.profiles {
+        return refuse("profiles", &format!("`{}` (profile inclusion follows the standard; leave it unset)", p.id()));
+    }
+    for (key, v) in [
+        ("outputIntent", &o.output_intent),
+        ("outputCondition", &o.output_condition),
+        ("outputConditionId", &o.output_condition_id),
+        ("registry", &o.registry),
+    ] {
+        if !v.trim().is_empty() {
+            return refuse(key, "the PDF/X output intent is the destination, or the working CMYK without a conversion; leave it empty");
+        }
+    }
+    if o.trapped {
+        return refuse("trapped", "this export doesn't trap, so it doesn't mark the file trapped");
+    }
+    Ok(())
+}
+
+/// Whether Output converts into sRGB: the destination [`designcraft_color::cms::SRGB`] with
+/// either conversion (an RGB destination has no CMYK numbers to preserve).
+pub fn srgb_destination(o: &OutputSettings) -> bool {
+    o.conversion != ColorConversion::None && o.destination.trim() == designcraft_color::cms::SRGB
+}
+
+/// Whether an export writes RGB only, with no CMYK and no CMYK profile: PDF/A, and an Output
+/// conversion into sRGB outside PDF/X (whose output is CMYK).
+pub fn rgb_output(opts: &PdfOptions) -> bool {
+    opts.standard == Standard::PdfA2b || (srgb_destination(&opts.output) && !opts.standard.is_pdfx())
+}
+
 /// Export options.
 #[derive(Clone, Debug)]
 pub struct PdfOptions {
@@ -182,12 +235,17 @@ pub struct PdfOptions {
     pub marks: Marks,
     pub standard: Standard,
     /// Write colour and greyscale images whose class's codec is `auto` as JPEG quality 90 when
-    /// they have no transparency. A JPEG is passed through unchanged unless it is downsampled.
+    /// they have no transparency. A JPEG is passed through unchanged unless it is downsampled or
+    /// converted; a CMYK raster (placed, or converted into the Output destination) is never made
+    /// JPEG by this alone.
     pub compress_images: bool,
     /// Compression: downsampling and codec per image class ([`check_compression`] lists the
     /// codecs this writer produces). Its `compress_text` is not read here: [`Self::compress`]
     /// carries it.
     pub compression: CompressionSettings,
+    /// Output: colour conversion to a CMYK destination or to sRGB, craft-pdf's settings model
+    /// ([`check_output`] lists what this export honours).
+    pub output: OutputSettings,
     /// Flate-compress content streams.
     pub compress: bool,
     /// Title for the metadata; `None` = the document title.
@@ -229,6 +287,7 @@ impl Default for PdfOptions {
             standard: Standard::None,
             compress_images: false,
             compression: CompressionSettings::default(),
+            output: OutputSettings::default(),
             compress: true,
             title: None,
             author: None,

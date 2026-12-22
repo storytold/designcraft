@@ -340,6 +340,37 @@ fn cmyk_tiff() -> (Vec<u8>, Vec<u8>) {
     (b, px)
 }
 
+/// A one-row 8-bit grey Photoshop file holding `row`, with a linear grey profile (one that moves
+/// the values for display), marked v2.1 so every PDF version takes it.
+pub(crate) fn grey_psd_with_profile(row: &[u8]) -> Vec<u8> {
+    let mut profile = craft_cms::Profile::gray(craft_cms::math::D50, craft_cms::Curve::gamma(1.0).unwrap()).unwrap().to_bytes().to_vec();
+    profile[8..10].copy_from_slice(&[2, 0x10]);
+    let mut resource = b"8BIM".to_vec();
+    resource.extend(1039u16.to_be_bytes()); // ICC profile
+    resource.extend([0, 0]); // empty name
+    resource.extend(u32::try_from(profile.len()).unwrap().to_be_bytes());
+    resource.extend(profile.iter());
+    if resource.len() % 2 == 1 {
+        resource.push(0);
+    }
+    let mut b = Vec::new();
+    b.extend(b"8BPS");
+    b.extend(1u16.to_be_bytes());
+    b.extend([0u8; 6]);
+    b.extend(1u16.to_be_bytes()); // channels
+    b.extend(1u32.to_be_bytes()); // height
+    b.extend(u32::try_from(row.len()).unwrap().to_be_bytes()); // width
+    b.extend(8u16.to_be_bytes());
+    b.extend(1u16.to_be_bytes()); // grayscale
+    b.extend(0u32.to_be_bytes()); // colour mode data
+    b.extend(u32::try_from(resource.len()).unwrap().to_be_bytes());
+    b.extend(resource);
+    b.extend(0u32.to_be_bytes()); // layers
+    b.extend(0u16.to_be_bytes()); // raw
+    b.extend(row);
+    b
+}
+
 /// A black `side`² 1-bit grey PNG: well under 1 MB, it decodes to `side`² bytes.
 pub(crate) fn blank_png(side: u32) -> Vec<u8> {
     use std::io::Write;
@@ -1327,6 +1358,24 @@ fn all_caps_extracts_complete_display_text_when_glyphs_are_reused() {
 }
 
 #[test]
+fn all_caps_sharp_s_extracts_as_the_drawn_s_without_actual_text() {
+    // Compose draws `ß` as a single `S`; the PDF text must match, or the `S` glyph gets nested ActualText.
+    let text = "Straße";
+    let mut d = doc_with_text(text);
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().format_paras(0..text.len(), |f| {
+        f.chars.font_family = Some("Source Sans 3".into());
+        f.chars.capitalization = Some(designcraft_doc::Capitalization::AllCaps);
+    });
+    for tagged in [false, true] {
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, tagged, ..Default::default() }).unwrap();
+        assert_eq!(extract_text(&bytes)[0].trim(), "STRASE", "tagged={tagged}");
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(!raw.contains("/ActualText"), "tagged={tagged}");
+    }
+}
+
+#[test]
 fn all_caps_and_ordinary_text_keep_complete_structure_with_a_shared_glyph() {
     const FAMILY: &str = "DC Test PDF Shared Case Tagged";
     designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(FAMILY, &[('a', 'A'), ('A', 'A')]).unwrap());
@@ -2249,22 +2298,28 @@ fn compression_downsamples_per_class_and_sets_jpeg_quality() {
     assert!(pdf.windows(bytes.len()).any(|w| w == bytes.as_slice()), "the JPEG's own bytes");
     assert_eq!(compressed(&j, colour(class(0.72, 1.2, Some(JpegQuality::Medium)))), [(4, 4, "DCTDecode".into())]);
 
-    // A CMYK TIFF is downsampled too, lossless and still CMYK.
+    // A CMYK TIFF is downsampled too and stays CMYK: lossless without a quality, a CMYK JPEG
+    // with one.
     let (tif, _) = cmyk_tiff();
     let mut c = doc_with_text("x");
     place(&mut c, tif, (4, 2));
-    let pdf = export_pdf(&c, &Cache::new(), &PdfOptions { compression: colour(class(0.72, 1.2, Some(JpegQuality::Medium))), ..Default::default() })
-        .unwrap();
+    let pdf = export_pdf(&c, &Cache::new(), &PdfOptions { compression: colour(class(0.72, 1.2, None)), ..Default::default() }).unwrap();
     assert_eq!(image_dicts(&pdf), [(2, 1, "FlateDecode".into())]);
     assert_eq!(image_xobjects(&pdf)[0].0, "DeviceCMYK");
+    let pdf = export_pdf(&c, &Cache::new(), &PdfOptions { compression: colour(class(0.72, 1.2, Some(JpegQuality::Medium))), ..Default::default() })
+        .unwrap();
+    assert_eq!(image_dicts(&pdf), [(2, 1, "DCTDecode".into())]);
 
-    // A CMYK JPEG keeps its inks: passed through even when its class would downsample it.
+    // A CMYK JPEG keeps its inks: passed through unless downsampled, and then a CMYK JPEG again.
     let cmyk = cmyk_jpeg([0, 255, 255, 255], Some(0));
     let mut k = doc_with_text("x");
     place(&mut k, cmyk.clone(), (8, 8));
-    let pdf = export_pdf(&k, &Cache::new(), &PdfOptions { compression: colour(class(0.72, 1.2, Some(JpegQuality::Medium))), ..Default::default() })
+    let pdf = export_pdf(&k, &Cache::new(), &PdfOptions { compression: colour(class(0.72, 2.0, Some(JpegQuality::Medium))), ..Default::default() })
         .unwrap();
     assert!(pdf.windows(cmyk.len()).any(|w| w == cmyk.as_slice()), "the CMYK JPEG's own bytes");
+    let opts = PdfOptions { compression: colour(class(0.72, 1.2, Some(JpegQuality::Medium))), ..Default::default() };
+    assert_eq!(image_dicts(&export_pdf(&k, &Cache::new(), &opts).unwrap()), [(4, 4, "DCTDecode".into())]);
+    assert!(uncompressed(&k, opts).contains("/ColorSpace/DeviceCMYK"));
 }
 
 /// The grey class governs grey images; monochrome ones take the monochrome class and are never
@@ -2309,6 +2364,39 @@ fn compression_effective_resolution_follows_the_placed_width() {
     place_at(&mut d, raster(image::ImageFormat::Png, false), (8, 8), xf);
     assert_eq!(compressed(&d, colour(class(0.72, 2.0, None))), [(8, 8, "FlateDecode".into())]);
     assert_eq!(compressed(&d, colour(class(0.72, 1.2, None))), [(4, 4, "FlateDecode".into())]);
+}
+
+/// A greyscale image coloured by a swatch is downsampled as it would be without the swatch: its
+/// coverage gets the grey class's size. A bitmap image (coloured black by default) follows the
+/// monochrome class and stays lossless.
+#[test]
+fn compression_downsamples_images_coloured_by_a_swatch() {
+    let grey = grey_png(|x| (x * 30) as u8);
+    let gray = CompressionSettings { gray: class(0.72, 1.2, None), ..Default::default() };
+    let mut plain = doc_with_text("x");
+    place(&mut plain, grey.clone(), (8, 8));
+    let alone = compressed(&plain, gray.clone());
+    assert!(alone[0].0 < 8, "{alone:?}");
+    let mut d = doc_with_text("x");
+    d.swatches.push(Swatch {
+        name: "PANTONE Test".into(),
+        value: SwatchValue::Color { color: Color::cmyk(1.0, 0.5, 0.0, 0.0), color_type: ColorType::Spot },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    place(&mut d, grey, (8, 8));
+    let id = d.spreads[0].items.last().unwrap().id;
+    if let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content {
+        g.fill = Fill::swatch("PANTONE Test");
+    }
+    assert_eq!(compressed(&d, gray), alone);
+
+    let mut d = doc_with_text("x");
+    place(&mut d, blank_png(8), (8, 8));
+    let full = compressed(&d, CompressionSettings::default());
+    let smaller = compressed(&d, CompressionSettings { mono: mono(0.72, 1.2), ..Default::default() });
+    assert!(smaller[0].0 < full[0].0 && smaller[0].2 != "DCTDecode", "{full:?} {smaller:?}");
 }
 
 /// Two placements of one file share one embedded image, downsampled for the wider one, so
@@ -2717,4 +2805,354 @@ fn photos_with_an_exif_orientation_export_upright() {
             }
         }
     }
+}
+
+/// A minimal CMYK Photoshop file, 2×1: 100 % K, then 100 % C (channels stored inverted).
+fn tiny_cmyk_psd() -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend(b"8BPS");
+    b.extend(1u16.to_be_bytes());
+    b.extend([0u8; 6]);
+    b.extend(4u16.to_be_bytes()); // channels
+    b.extend(1u32.to_be_bytes()); // height
+    b.extend(2u32.to_be_bytes()); // width
+    b.extend(8u16.to_be_bytes());
+    b.extend(4u16.to_be_bytes()); // CMYK
+    b.extend([0u8; 12]); // colour mode data, image resources, layers
+    b.extend(0u16.to_be_bytes()); // raw
+    b.extend([255, 0, 255, 255, 255, 255, 0, 255]); // C, M, Y, K planes
+    b
+}
+
+/// A CMYK Photoshop file keeps its inks (100 % K stays K only) instead of going through RGB;
+/// PDF/A gets it as RGB.
+#[test]
+fn cmyk_psd_keeps_its_inks() {
+    let mut d = doc_with_text("x");
+    place(&mut d, tiny_cmyk_psd(), (2, 1));
+    let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions::default()).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(image_xobjects(&r.bytes), [("DeviceCMYK".to_string(), vec![0, 0, 0, 255, 255, 0, 0, 0])]);
+    let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfA2b, ..Default::default() }).unwrap();
+    assert_ne!(image_xobjects(&r.bytes)[0].0, "DeviceCMYK");
+    // A header with no height is skipped with a warning, converted, downsampled or not.
+    let mut empty = tiny_cmyk_psd();
+    empty[14..18].copy_from_slice(&0u32.to_be_bytes());
+    let mut d = doc_with_text("x");
+    place(&mut d, empty, (2, 1));
+    let opts = PdfOptions {
+        compression: colour(class(0.72, 1.2, Some(JpegQuality::Medium))),
+        output: convert(ColorConversion::Destination, Some(designcraft_color::cms::GENERIC_CMYK)),
+        ..Default::default()
+    };
+    let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+    assert!(image_xobjects(&r.bytes).is_empty() && r.warnings.iter().any(|w| w.contains("could not be decoded")), "{:?}", r.warnings);
+}
+
+fn convert(conversion: ColorConversion, destination: Option<&str>) -> OutputSettings {
+    OutputSettings { conversion, destination: destination.unwrap_or_default().into(), ..Default::default() }
+}
+
+/// Output › Convert to Destination: RGB swatches and RGB rasters become CMYK; CMYK and grey
+/// keep their numbers in their own space; PDF/A stays RGB; an unknown destination is an error.
+#[test]
+fn color_conversion_to_destination_makes_cmyk() {
+    let to_dest = convert(ColorConversion::Destination, None);
+    let mut d = doc_with_text("x");
+    d.swatches.push(Swatch::color("Web Red", Color::rgb(1.0, 0.0, 0.0)));
+    add_box(&mut d, Rect::new(36.0, 36.0, 136.0, 136.0), "Web Red");
+    add_box(&mut d, Rect::new(36.0, 200.0, 136.0, 300.0), "[Black]");
+    let plain = uncompressed(&d, PdfOptions::default());
+    assert!(plain.contains("1 0 0 rg"), "RGB stays RGB without conversion");
+    let s = uncompressed(&d, PdfOptions { output: to_dest.clone(), ..Default::default() });
+    // No RGB fill or stroke operator anywhere in the content.
+    assert!(!s.split_ascii_whitespace().any(|t| t == "rg" || t == "RG"), "no RGB colour left:\n{}", &s[..s.len().min(2500)]);
+    assert!(s.contains("0 0 0 1 k"), "black keeps its numbers");
+
+    // An RGB PNG becomes a DeviceCMYK image; a grey one stays grey.
+    let mut d = doc_with_text("x");
+    place(&mut d, raster(image::ImageFormat::Png, false), (8, 8));
+    let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { output: to_dest.clone(), ..Default::default() }).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(image_xobjects(&r.bytes)[0].0, "DeviceCMYK");
+    let a2b = PdfOptions { output: to_dest.clone(), standard: Standard::PdfA2b, ..Default::default() };
+    let r = export_pdf_with_report(&d, &Cache::new(), &a2b).unwrap();
+    assert_ne!(image_xobjects(&r.bytes)[0].0, "DeviceCMYK", "PDF/A stays RGB");
+    assert!(r.warnings.iter().any(|w| w.contains("PDF/A: Output colour conversion was left out")), "{:?}", r.warnings);
+    // A placed RGB JPEG is converted too, not passed through.
+    let mut j = doc_with_text("x");
+    place(&mut j, raster(image::ImageFormat::Jpeg, false), (8, 8));
+    let s = uncompressed(&j, PdfOptions { output: to_dest.clone(), ..Default::default() });
+    assert!(s.contains("/ColorSpace/DeviceCMYK") && !s.contains("DeviceRGB"), "{}", &s[..s.len().min(3000)]);
+    let mut g = doc_with_text("x");
+    place(&mut g, grey_png(|x| if x < 4 { 40 } else { 200 }), (8, 8));
+    let r = export_pdf_with_report(&g, &Cache::new(), &PdfOptions { output: to_dest, ..Default::default() }).unwrap();
+    assert_eq!(image_xobjects(&r.bytes)[0].0, "DeviceGray");
+
+    let bad = convert(ColorConversion::PreserveNumbers, Some("No Such Profile"));
+    assert!(export_pdf(&g, &Cache::new(), &PdfOptions { output: bad, ..Default::default() }).is_err());
+}
+
+/// Output into sRGB (the Screen and Email preset): CMYK and spot swatches, a gradient from grey to
+/// a spot stop and a CMYK TIFF are written as RGB, without a mixed-space warning, so the file has no DeviceCMYK, no ink and no
+/// `/DefaultCMYK`, even in a document that blends in CMYK, and in PDF/A too, with `[Registration]`.
+/// Without the conversion the same document carries them, and PDF/X leaves the sRGB destination out.
+#[test]
+fn srgb_output_writes_no_cmyk_and_no_cmyk_profile() {
+    let gold = Color::cmyk(0.0, 0.3, 1.0, 0.0);
+    let mut d = doc_with_text("x");
+    d.settings.blend_space = designcraft_doc::BlendSpace::Cmyk;
+    d.swatches.push(Swatch::color("Ink", Color::cmyk(0.6, 0.3, 0.1, 0.05)));
+    d.swatches.push(Swatch {
+        name: "Gold".into(),
+        value: SwatchValue::Color { color: gold, color_type: ColorType::Spot },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    let mut gradient = designcraft_color::Gradient::default();
+    gradient.stops[0].color = Color::Gray { k: 0.8 };
+    gradient.stops[1].color = gold;
+    gradient.stops[1].swatch = Some("Gold".into());
+    d.swatches.push(Swatch { name: "Blend".into(), value: SwatchValue::Gradient { gradient }, locked: false, named: true, hidden: false });
+    add_box(&mut d, Rect::new(36.0, 36.0, 136.0, 136.0), "Ink");
+    add_box(&mut d, Rect::new(36.0, 200.0, 136.0, 300.0), "Gold");
+    add_box(&mut d, Rect::new(200.0, 36.0, 300.0, 136.0), "Blend");
+    add_box(&mut d, Rect::new(200.0, 200.0, 300.0, 300.0), designcraft_color::swatch::REGISTRATION);
+    place(&mut d, cmyk_tiff().0, (4, 2));
+    let inks = |bytes: &[u8]| {
+        let s = String::from_utf8_lossy(bytes);
+        (crate::default_cmyk::uses_device_cmyk(bytes).unwrap(), s.contains("/DefaultCMYK"), s.contains("/Separation") || s.contains("/DeviceN"))
+    };
+
+    let srgb =
+        PdfOptions { output: convert(ColorConversion::Destination, Some(designcraft_color::cms::SRGB)), compress: false, ..Default::default() };
+    let report = export_pdf_with_report(&d, &Cache::new(), &srgb).unwrap();
+    assert!(!report.warnings.iter().any(|w| w.contains("mixed color spaces")), "{:?}", report.warnings);
+    let screen = report.bytes;
+    assert_eq!(inks(&screen), (false, false, false), "DeviceCMYK, /DefaultCMYK, an ink");
+    let print = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..Default::default() }).unwrap();
+    assert_eq!(inks(&print), (true, true, true), "DeviceCMYK, /DefaultCMYK, an ink");
+    assert!(screen.len() * 4 < print.len(), "without the CMYK profile the file is far smaller: {} vs {}", screen.len(), print.len());
+
+    let a2b = export_pdf(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfA2b, ..srgb.clone() }).unwrap();
+    assert_eq!(inks(&a2b), (false, false, false), "PDF/A: DeviceCMYK, /DefaultCMYK, an ink");
+
+    let x4 = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX4, ..srgb }).unwrap();
+    assert!(inks(&x4.bytes).0, "PDF/X stays CMYK");
+    assert!(x4.warnings.iter().any(|w| w.contains("sRGB destination was left out")), "{:?}", x4.warnings);
+}
+
+/// Into another destination than the working CMYK, Convert to Destination moves CMYK colours
+/// and CMYK images; Preserve Numbers keeps them. The PDF/X-4 output intent names the destination.
+#[test]
+fn convert_and_preserve_numbers_differ_and_the_output_intent_is_the_destination() {
+    let other = designcraft_color::cms::GENERIC_CMYK;
+    let mut d = doc_with_text("x");
+    d.swatches.push(Swatch::color("Ink", Color::cmyk(0.6, 0.3, 0.1, 0.05)));
+    add_box(&mut d, Rect::new(36.0, 36.0, 136.0, 136.0), "Ink");
+    let (tif, inks) = cmyk_tiff();
+    place(&mut d, tif, (4, 2));
+    let export = |conversion| {
+        let opts = PdfOptions { output: convert(conversion, Some(other)), compress: false, ..Default::default() };
+        let bytes = export_pdf(&d, &Cache::new(), &opts).unwrap();
+        (String::from_utf8_lossy(&bytes).into_owned(), image_xobjects(&bytes))
+    };
+    let (plain, plain_images) = export(ColorConversion::None);
+    let (kept, kept_images) = export(ColorConversion::PreserveNumbers);
+    let (moved, moved_images) = export(ColorConversion::Destination);
+    let fill = |s: &str| s.lines().find(|l| l.ends_with(" k")).map(str::to_string);
+    assert_eq!(fill(&kept), fill(&plain), "Preserve Numbers keeps the swatch's numbers");
+    assert_ne!(fill(&moved), fill(&plain), "Convert to Destination converts them");
+    assert_eq!(plain_images[0].1, inks);
+    assert_eq!(kept_images[0], ("DeviceCMYK".to_string(), inks.clone()));
+    assert_eq!(moved_images[0].0, "DeviceCMYK");
+    assert_ne!(moved_images[0].1, inks);
+
+    // PDF/X-4: the output intent is the destination when converting, else the working CMYK.
+    let x4 = |output: OutputSettings| {
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX4, output, ..Default::default() }).unwrap();
+        crate::print_tests::output_intent(&bytes).expect("output intent")
+    };
+    let names = |i: &crate::print_tests::Intent| format!("{} / {}", i.identifier, i.condition);
+    let (dest, working) = (x4(convert(ColorConversion::PreserveNumbers, Some(other))), x4(OutputSettings::default()));
+    assert!(names(&dest).contains("Generic CMYK"), "{}", names(&dest));
+    assert!(!names(&working).contains("Generic CMYK"), "{}", names(&working));
+    assert_ne!(dest.profile, working.profile, "the destination's own profile");
+}
+
+/// With an Image Quality, CMYK rasters go in as CMYK JPEG (Adobe-inverted, with a Decode array):
+/// a CMYK TIFF, and an RGB raster converted to the destination. Without one they stay lossless.
+#[test]
+fn cmyk_rasters_with_a_quality_are_cmyk_jpeg() {
+    let (tif, _) = cmyk_tiff();
+    let mut c = doc_with_text("x");
+    place(&mut c, tif, (4, 2));
+    let lossless = uncompressed(&c, PdfOptions { compression: colour(class(0.72, 1.2, None)), ..Default::default() });
+    assert!(lossless.contains("/ColorSpace/DeviceCMYK") && !lossless.contains("/DCTDecode"));
+    let cmyk_jpeg = |s: &str| s.contains("/Filter/DCTDecode") && s.contains("/ColorSpace/DeviceCMYK") && s.contains("/Decode[1 0 1 0 1 0 1 0]");
+    let s = uncompressed(&c, PdfOptions { compression: colour(class(0.72, 1.2, Some(JpegQuality::Medium))), ..Default::default() });
+    assert!(cmyk_jpeg(&s), "{}", &s[..s.len().min(3000)]);
+    // The legacy switch alone never makes a CMYK raster JPEG.
+    assert!(!uncompressed(&c, PdfOptions { compress_images: true, ..Default::default() }).contains("/DCTDecode"));
+
+    let mut d = doc_with_text("x");
+    place(&mut d, raster(image::ImageFormat::Png, false), (8, 8));
+    let opts = PdfOptions { output: convert(ColorConversion::Destination, None), compression: colour(jpeg(JpegQuality::High)), ..Default::default() };
+    let s = uncompressed(&d, opts);
+    assert!(cmyk_jpeg(&s), "{}", &s[..s.len().min(3000)]);
+    // Converted, the legacy switch alone doesn't make it JPEG either.
+    let s = uncompressed(&d, PdfOptions { output: convert(ColorConversion::Destination, None), compress_images: true, ..Default::default() });
+    assert!(s.contains("/ColorSpace/DeviceCMYK") && !s.contains("/DCTDecode"), "{}", &s[..s.len().min(3000)]);
+}
+
+/// With codec `auto` a JPEG source stays JPEG when it is converted into the destination or
+/// downsampled, RGB or CMYK; a PNG source stays lossless.
+#[test]
+fn auto_keeps_a_converted_or_downsampled_jpeg_a_jpeg() {
+    let auto = |downsample: Downsample| {
+        colour(ImageCompression { downsample, ppi: 0.72, above_ppi: 1.2, compression: ImageCodec::Auto, ..Default::default() })
+    };
+    let dct = |s: &str| s.contains("/Filter/DCTDecode") && s.contains("/ColorSpace/DeviceCMYK");
+    let mut rgb = doc_with_text("x");
+    place(&mut rgb, raster(image::ImageFormat::Jpeg, false), (8, 8));
+    let opts = PdfOptions { output: convert(ColorConversion::Destination, None), compression: auto(Downsample::None), ..Default::default() };
+    let s = uncompressed(&rgb, opts);
+    assert!(dct(&s), "converted RGB JPEG: {}", &s[..s.len().min(3000)]);
+
+    let mut cmyk = doc_with_text("x");
+    place(&mut cmyk, cmyk_jpeg([0, 255, 255, 255], Some(0)), (8, 8));
+    let s = uncompressed(&cmyk, PdfOptions { compression: auto(Downsample::Bicubic), ..Default::default() });
+    assert!(dct(&s), "downsampled CMYK JPEG: {}", &s[..s.len().min(3000)]);
+
+    let mut png = doc_with_text("x");
+    place(&mut png, raster(image::ImageFormat::Png, false), (8, 8));
+    let opts = PdfOptions { output: convert(ColorConversion::Destination, None), compression: auto(Downsample::None), ..Default::default() };
+    assert!(!uncompressed(&png, opts).contains("/DCTDecode"), "a PNG source is not made lossy by auto");
+}
+
+/// PDF/A takes no CMYK: a placed CMYK JPEG goes in as RGB, downsampled or not, never as the
+/// DeviceCMYK JPEG it is.
+#[test]
+fn pdf_a_writes_a_cmyk_jpeg_as_rgb() {
+    let cmyk = cmyk_jpeg([0, 255, 255, 255], Some(0));
+    let mut k = doc_with_text("x");
+    place(&mut k, cmyk, (8, 8));
+    for compression in [CompressionSettings::default(), colour(class(0.72, 1.2, Some(JpegQuality::Medium)))] {
+        let s = uncompressed(&k, PdfOptions { standard: Standard::PdfA2b, compression: compression.clone(), ..Default::default() });
+        assert!(s.contains("/Subtype/Image") && !s.contains("DeviceCMYK"), "{compression:?}: {}", &s[..s.len().min(3000)]);
+    }
+}
+
+/// A gradient's stops are converted into the destination once, as a solid fill of the same
+/// colour is: converting the converted stop again would read destination CMYK as working CMYK.
+#[test]
+fn gradient_stops_convert_into_the_destination_once() {
+    let ink = Color::cmyk(0.6, 0.3, 0.1, 0.05);
+    let mut gradient = designcraft_color::Gradient::default();
+    gradient.stops[0].color = ink;
+    gradient.stops[1].color = Color::cmyk(0.0, 0.0, 0.0, 1.0);
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch::color("Ink", ink));
+    d.swatches.push(Swatch { name: "Blend".into(), value: SwatchValue::Gradient { gradient }, locked: false, named: true, hidden: false });
+    add_box(&mut d, Rect::new(36.0, 36.0, 136.0, 136.0), "Ink");
+    add_box(&mut d, Rect::new(36.0, 200.0, 136.0, 300.0), "Blend");
+    let output = convert(ColorConversion::Destination, Some(designcraft_color::cms::GENERIC_CMYK));
+    let s = uncompressed(&d, PdfOptions { output, ..Default::default() });
+    let numbers = |t: &str| t.split_ascii_whitespace().filter_map(|v| v.parse::<f32>().ok()).collect::<Vec<_>>();
+    // The operands of the first `k` (DeviceCMYK fill) operator.
+    let tokens: Vec<&str> = s.split_ascii_whitespace().collect();
+    let k = tokens.iter().position(|t| *t == "k").expect("a CMYK fill");
+    let solid = numbers(&tokens[k.saturating_sub(4)..k].join(" "));
+    let stop = s.find("/C0[").and_then(|i| s[i + 4..].split(']').next()).map(numbers).expect("the gradient's first stop");
+    assert_eq!((solid.len(), stop.len()), (4, 4), "{solid:?} {stop:?}");
+    assert!(solid.iter().zip([0.6, 0.3, 0.1, 0.05]).any(|(a, b)| (a - b).abs() > 0.02), "converted: {solid:?}");
+    assert!(solid.iter().zip(&stop).all(|(a, b)| (a - b).abs() < 0.01), "solid {solid:?} vs stop {stop:?}");
+}
+
+/// A JPEG that can't be decoded for the Output conversion goes in as it is, with a warning,
+/// rather than being left out.
+#[test]
+fn an_undecodable_jpeg_goes_in_unconverted_with_a_warning() {
+    // Its scan names Huffman tables the file doesn't have: the header still reads, the pixels don't.
+    let mut jpeg = raster(image::ImageFormat::Jpeg, false);
+    let sos = jpeg.windows(2).position(|w| w == [0xFF, 0xDA]).expect("start of scan");
+    for i in 0..usize::from(jpeg[sos + 4]) {
+        jpeg[sos + 6 + 2 * i] = 0x33;
+    }
+    assert!(designcraft_images::decode_rgba(&jpeg).is_none());
+    let mut d = doc_with_text("x");
+    place(&mut d, jpeg, (8, 8));
+    let opts = PdfOptions { output: convert(ColorConversion::Destination, None), ..Default::default() };
+    let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+    assert_eq!(image_dicts(&r.bytes).len(), 1, "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("not converted to the Output destination")), "{:?}", r.warnings);
+}
+
+/// A grey Photoshop file, which only `designcraft_images` reads, stays grey in a converting
+/// export instead of being separated into four inks.
+#[test]
+fn a_grey_psd_stays_grey_when_converting() {
+    let mut b = Vec::new();
+    b.extend(b"8BPS");
+    b.extend(1u16.to_be_bytes());
+    b.extend([0u8; 6]);
+    b.extend(1u16.to_be_bytes()); // channels
+    b.extend(1u32.to_be_bytes()); // height
+    b.extend(2u32.to_be_bytes()); // width
+    b.extend(8u16.to_be_bytes());
+    b.extend(1u16.to_be_bytes()); // grayscale
+    b.extend([0u8; 12]);
+    b.extend(0u16.to_be_bytes());
+    b.extend([40, 200]);
+    let mut d = doc_with_text("x");
+    place(&mut d, b, (2, 1));
+    let opts = PdfOptions { output: convert(ColorConversion::Destination, None), ..Default::default() };
+    let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+    assert_eq!(image_xobjects(&r.bytes).iter().map(|(cs, _)| cs.as_str()).collect::<Vec<_>>(), ["DeviceGray"], "{:?}", r.warnings);
+}
+
+/// A grey Photoshop file with a grey profile goes in as ICCBased grey holding its own values, not
+/// as DeviceGray holding the sRGB levels its profile converts them to for display.
+#[test]
+fn a_grey_psd_with_a_profile_keeps_its_values_and_profile() {
+    let b = grey_psd_with_profile(&[40, 200]);
+    // The profile moves the values for display, so the two readings differ.
+    let shown = designcraft_images::decode_rgba(&b).expect("decodes");
+    assert_ne!(shown.get_pixel(0, 0)[0], 40, "the profile changes the displayed grey");
+    let mut d = doc_with_text("x");
+    place(&mut d, b, (2, 1));
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..Default::default() }).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("/ICCBased"), "tagged with its profile");
+    let values: Vec<Vec<u8>> = image_xobjects(&bytes).into_iter().map(|(_, v)| v).collect();
+    assert_eq!(values, [vec![40, 200]]);
+}
+
+/// Placed PDF and SVG content keeps its own colours in a converting export, and says so; the
+/// media placeholder is drawn in the destination's CMYK.
+#[test]
+fn converting_exports_warn_about_placed_vectors_and_convert_the_media_placeholder() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"#.to_vec();
+    let pdf = export_pdf(&doc_with_text("x"), &Cache::new(), &PdfOptions::default()).unwrap();
+    let to_dest = convert(ColorConversion::Destination, None);
+    for data in [svg, pdf] {
+        let mut d = doc_with_text("x");
+        place(&mut d, data, (10, 10));
+        let warned = |output: OutputSettings| {
+            let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { output, ..Default::default() }).unwrap();
+            r.warnings.iter().any(|w| w.contains("isn't converted to the Output destination"))
+        };
+        assert!(warned(to_dest.clone()));
+        assert!(!warned(OutputSettings::default()));
+    }
+
+    let mut d = doc_with_text("x");
+    place(&mut d, b"not a video".to_vec(), (10, 10));
+    for asset in d.assets.values_mut() {
+        std::sync::Arc::make_mut(asset).mime = "video/mp4".into();
+    }
+    let rgb = |s: &str| s.split_ascii_whitespace().any(|t| t == "rg");
+    assert!(rgb(&uncompressed(&d, PdfOptions::default())), "the placeholder is RGB without a conversion");
+    let s = uncompressed(&d, PdfOptions { output: to_dest, ..Default::default() });
+    assert!(!rgb(&s), "no RGB left:\n{}", s.chars().take(2500).collect::<String>());
 }

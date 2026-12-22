@@ -8,14 +8,13 @@ use crate::DesignApp;
 /// The option is story-wide: changing the flag, text range or document revision must not
 /// steal focus between successive keyboard toggles. Actual document epochs and target
 /// story/frame identities still retire input when its owner changes.
-fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
+fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui, options: Option<Value>) {
     use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _};
     use craft_ui_widgets::layout_components::Row;
     use craft_ui_widgets::runtime::env::{LengthUnits, UnitKind};
     use craft_ui_widgets::text::NumberField;
 
-    let options = super::text_attrs(app).map(|a| a["storyOptions"].clone());
     let enabled = options.is_some();
     let options = options.unwrap_or(Value::Null);
     let lang = app.ui.language.clone();
@@ -58,42 +57,72 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             changes.push(json!({"opticalMarginSize": value}));
         }
     });
-    // Story Direction, under Show Right-to-Left Features or for a right-to-left story: the
-    // column order, the side the footnote rule starts on and where the frame ports sit.
-    // Stories that differ show neither selected, and show the buttons when one of them is
-    // right to left.
-    let rtl = options["direction"] == "rightToLeft" || options["anyRightToLeft"] == true;
-    if crate::show_rtl_control(app, rtl) {
-        use crate::framework_transform::{caption, icon_toggle};
-        ui.add_enabled_ui(enabled, |ui| {
-            Row::new().id_salt("story_direction").show(ui, |ui, _| {
-                caption(ui, None, &tr("Story Direction:"));
-                for (direction, icon, tip) in [
-                    ("leftToRight", "story-dir-ltr", "Left-to-Right Story Direction"),
-                    ("rightToLeft", "story-dir-rtl", "Right-to-Left Story Direction"),
-                ] {
-                    let on = options["direction"] == direction;
-                    let (at, _) = ui.allocate_exact_size(egui::vec2(23.0, 21.0), egui::Sense::hover());
-                    let id = ui.make_persistent_id(("story-direction", direction));
-                    if icon_toggle(ui, at, id, icon, &tr(tip), on) && !on && enabled {
-                        changes.push(json!({"direction": direction}));
-                    }
-                }
-            });
-        });
-    }
     for change in changes {
         let _ = app.run("story.options", change);
     }
 }
 // STORY_OPTICAL_MARGIN_APPLICATION_END
 
+fn show_direction(app: &mut DesignApp, ui: &mut egui::Ui, options: Option<Value>) {
+    use craft_ui_widgets::buttons::ToggleButton;
+    use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft_ui_widgets::display::Text;
+    use craft_ui_widgets::layout_components::Row;
+    use craft_ui_widgets::primitives::IconSpec;
+
+    let enabled = options.is_some();
+    let options = options.unwrap_or(Value::Null);
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    ui.add_space(6.0);
+    let dir = options["direction"].as_str();
+    let is_ltr = dir == Some("leftToRight");
+    let is_rtl = dir == Some("rightToLeft");
+    // Under Show Right-to-Left Features, or for a story that is already right to left; stories
+    // that differ show neither pressed, and show the buttons when one of them is right to left.
+    if crate::show_rtl_control(app, is_rtl || options["anyRightToLeft"] == true) {
+        Row::new().id_salt("story_direction").wrap(true).show(ui, |ui, _| {
+            Text::new(tr("Story Direction")).show(ui);
+            for (icon, tip, active, val) in
+                [("story-dir-ltr", "Left to Right", is_ltr, "leftToRight"), ("story-dir-rtl", "Right to Left", is_rtl, "rightToLeft")]
+            {
+                let label = tr(tip);
+                let out = ToggleButton::new(label.clone(), Bind::given(active))
+                    .icon(IconSpec::svg(crate::icons::id(icon)))
+                    .icon_only()
+                    .tooltip(label)
+                    .id_salt(icon)
+                    .enabled(enabled)
+                    .show(ui);
+                if out.events.committed().is_some() && !active {
+                    let _ = app.run("story.setDirection", json!({"direction": val}));
+                }
+            }
+        });
+    }
+    let vertical = options["vertical"].as_bool();
+    let is_horiz = vertical == Some(false);
+    let is_vert = vertical == Some(true);
+    Row::new().id_salt("story_orientation").wrap(true).show(ui, |ui, _| {
+        for (id_salt, label_key, active, vert) in
+            [("story-orient-horiz", "Horizontal", is_horiz, false), ("story-orient-vert", "Vertical", is_vert, true)]
+        {
+            let out = ToggleButton::new(tr(label_key), Bind::given(active)).id_salt(id_salt).enabled(enabled).show(ui);
+            if out.events.committed().is_some() && !active {
+                let _ = app.run("type.storyDirection", json!({"vertical": vert}));
+            }
+        }
+    });
+}
+
 /// The Story panel: Optical Margin Alignment for the stories of the text selection or the
 /// selected text frames, the type size its hang amounts are set for, and Story Direction (under
 /// Show Right-to-Left Features, or for a right-to-left story). Without text or a text frame
 /// selected, the controls are disabled.
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
-    show_framework(app, ui);
+    let options = super::text_attrs(app).map(|a| a["storyOptions"].clone());
+    show_framework(app, ui, options.clone());
+    show_direction(app, ui, options);
     // Room under the row, so the panel does not end at the window's edge.
     ui.add_space(8.0);
 }
@@ -115,7 +144,7 @@ mod tests {
                 let id = egui::Id::unique("test_fonts");
                 if ui.data(|d| d.get_temp::<bool>(id)).is_none() {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ui.data_mut(|d| d.insert_temp(id, true));
                     return;
                 }
@@ -179,18 +208,18 @@ mod tests {
         app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
         let mut h = harness(app);
         let direction = |h: &Harness<'static, DesignApp>| h.state().session.active().unwrap().doc.story(StoryId(story)).unwrap().direction;
-        assert!(h.query_by_label("Right-to-Left Story Direction").is_none(), "hidden while the preference is off");
+        assert!(h.query_by_label("Right to Left").is_none(), "hidden while the preference is off");
         h.state_mut().run("prefs.set", json!({"rtlFeatures": true})).unwrap();
         h.run_steps(3);
-        assert_eq!(h.get_by_label("Left-to-Right Story Direction").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
-        h.get_by_label("Right-to-Left Story Direction").click();
+        assert_eq!(h.get_by_label("Left to Right").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+        h.get_by_label("Right to Left").click();
         h.run_steps(3);
         assert_eq!(direction(&h), TextDirection::RightToLeft);
         // With the preference off in an English interface, a right-to-left story still shows it.
         h.state_mut().run("prefs.set", json!({"rtlFeatures": false})).unwrap();
         h.run_steps(3);
-        assert_eq!(h.get_by_label("Right-to-Left Story Direction").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
-        h.get_by_label("Left-to-Right Story Direction").click();
+        assert_eq!(h.get_by_label("Right to Left").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+        h.get_by_label("Left to Right").click();
         h.run_steps(3);
         assert_eq!(direction(&h), TextDirection::LeftToRight);
     }
@@ -209,8 +238,8 @@ mod tests {
         app.run("story.options", json!({"story": b["story"], "direction": "rightToLeft"})).unwrap();
         app.run("selection.set", json!({"ids": [a["id"], b["id"]]})).unwrap();
         let mut h = harness(app);
-        assert_eq!(h.get_by_label("Right-to-Left Story Direction").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
-        h.get_by_label("Right-to-Left Story Direction").click();
+        assert_eq!(h.get_by_label("Right to Left").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+        h.get_by_label("Right to Left").click();
         h.run_steps(3);
         let doc = h.state().session.active().unwrap().doc.clone();
         for r in [&a, &b] {
@@ -226,8 +255,8 @@ mod tests {
         app.run("prefs.set", json!({"rtlFeatures": true})).unwrap();
         let mut h = harness(app);
         assert!(h.get_by_label("Optical Margin Alignment").accesskit_node().is_disabled());
-        assert!(h.get_by_label("Right-to-Left Story Direction").accesskit_node().is_disabled());
-        assert!(h.get_by_label("Left-to-Right Story Direction").accesskit_node().is_disabled());
+        assert!(h.get_by_label("Right to Left").accesskit_node().is_disabled());
+        assert!(h.get_by_label("Left to Right").accesskit_node().is_disabled());
         h.get_by_label("Optical Margin Alignment").click();
         h.run_steps(3);
         assert_eq!(h.get_by_label("Optical Margin Alignment").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
@@ -354,7 +383,7 @@ mod optical_margin_sdk_tests {
             move |ui, state: &mut State| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &state.app.ui.language);
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -538,7 +567,12 @@ mod optical_margin_sdk_tests {
             assert!(now.revision > old.revision, "revision IDs are process-global, not a local +1 counter");
             expected.doc = Arc::new(doc);
             expected.revision = now.revision;
-            expected.history.undo.push(HistoryEntry { label: "Story Options".into(), doc: old.doc.clone(), selection: old.selection.clone() });
+            expected.history.undo.push(HistoryEntry {
+                label: "Story Options".into(),
+                doc: old.doc.clone(),
+                selection: old.selection.clone(),
+                pasteboard_bounds: old.pasteboard_bounds.clone(),
+            });
             expected.history.redo.clear();
             assert_eq!(format!("{now:?}"), format!("{expected:?}"));
             same_entries(&now.history.undo[..old.history.undo.len()], &old.history.undo);

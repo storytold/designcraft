@@ -4,10 +4,6 @@
 use crate::xlsx::{MAX_PLACE_CELLS, MAX_PLACE_TEXT_BYTES, display, table_from_cells};
 use crate::{ImportError, Imported};
 
-/// Workbook-level read caps for placing one table. Materialized cell text is also bounded below
-/// so a single shared string referenced many times cannot multiply memory usage.
-const LIMITS: craft_xls::Limits = craft_xls::Limits { max_records: 4_000_000, max_cells: MAX_PLACE_CELLS, max_text: MAX_PLACE_TEXT_BYTES };
-
 fn map_error(error: craft_xls::Error) -> ImportError {
     match error {
         craft_xls::Error::Biff5 | craft_xls::Error::Encrypted | craft_xls::Error::UnsupportedEncryption(_) => {
@@ -17,8 +13,11 @@ fn map_error(error: craft_xls::Error) -> ImportError {
     }
 }
 
+/// Reads with craft-xls's default limits, which count every sheet of the workbook; the placement
+/// caps apply to the first sheet alone in `import_with`, which cuts it with a warning. Materialized
+/// cell text is bounded there too, so one shared string referenced many times cannot multiply memory.
 pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
-    import_with(bytes, LIMITS, MAX_PLACE_CELLS, MAX_PLACE_TEXT_BYTES)
+    import_with(bytes, craft_xls::Limits::default(), MAX_PLACE_CELLS, MAX_PLACE_TEXT_BYTES)
 }
 
 fn import_with(bytes: &[u8], limits: craft_xls::Limits, max_cells: usize, max_text_bytes: usize) -> Result<Imported, ImportError> {
@@ -149,6 +148,22 @@ mod tests {
     }
 
     #[test]
+    fn sheets_over_the_placement_cap_are_placed_in_part() {
+        let grid: Vec<Vec<String>> = (0..MAX_PLACE_CELLS / 256 + 1).map(|_| vec!["1".to_string(); 256]).collect();
+        // One sheet over the cell cap: a table plus a warning, not a "too large" error.
+        let big = craft_xls::testing::workbook(&[("S", grid.clone())]).unwrap();
+        let imp = import(&big).unwrap();
+        assert!(imp.story.tables.values().next().is_some(), "a table was placed");
+        assert!(imp.warnings.iter().any(|w| w.contains("was not read")), "expected cut warning: {:?}", imp.warnings);
+        // A small first sheet beside a big second one is placed whole.
+        let two = craft_xls::testing::workbook(&[("Small", vec![vec!["a".into(), "b".into()]]), ("Big", grid)]).unwrap();
+        let imp = import(&two).unwrap();
+        let t = imp.story.tables.values().next().expect("a table");
+        assert_eq!((t.nrows(), t.ncols()), (1, 2));
+        assert!(imp.warnings.is_empty(), "unexpected warnings: {:?}", imp.warnings);
+    }
+
+    #[test]
     fn oversized_workbooks_and_shared_string_amplification_are_bounded() {
         // SST declaring 5,000,000 unique strings triggers craft-xls's TooLarge error cleanly.
         let mut sst = Vec::new();
@@ -166,7 +181,7 @@ mod tests {
         let repeated = "x".repeat(200);
         let rows: Vec<Vec<String>> = (0..10).map(|_| vec![repeated.clone()]).collect();
         let amp = craft_xls::testing::workbook(&[("S", rows)]).unwrap();
-        let imp = import_with(&amp, LIMITS, 100, 500).unwrap();
+        let imp = import_with(&amp, craft_xls::Limits::default(), 100, 500).unwrap();
         let t = imp.story.tables.values().next().expect("a table");
         assert!(t.nrows() < 10, "collection stopped at the text budget: {} rows", t.nrows());
         assert!(imp.warnings.iter().any(|w| w.contains("was not read")), "expected cut warning: {:?}", imp.warnings);

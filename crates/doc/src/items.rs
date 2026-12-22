@@ -28,8 +28,8 @@ pub struct ItemFlags;
 impl ItemFlags {
     /// Item is a Flex Layout container or contains one in a group.
     pub const FLEX: u8 = 1 << 0;
-    /// Item (or a descendant) is a graphic with a contour text wrap traced from its pixels (Alpha
-    /// Channel, Detect Edges).
+    /// Item (or a descendant) is a graphic with a contour text wrap that follows an outline read
+    /// from the image (Alpha Channel, Detect Edges, Image Path).
     pub const ALPHA_WRAP: u8 = 1 << 1;
     /// Item (or a descendant) is a live caption frame.
     pub const LIVE_CAPTION: u8 = 1 << 2;
