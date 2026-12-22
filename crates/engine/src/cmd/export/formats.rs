@@ -709,6 +709,12 @@ mod booklet_tests {
         let (r, _) = print(&mut s, json!({"print": true, "dryRun": true, "duplex": "sideways"}));
         let e = r.unwrap_err().to_string();
         assert!(e.contains("file.printBooklet") && e.contains("auto"), "{e}");
+        for copies in [json!("x"), json!(2.5), json!(-1), json!(0), json!(5000)] {
+            let (r, jobs) = print(&mut s, json!({"print": true, "copies": copies}));
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains("file.printBooklet") && e.contains("copies") && e.contains("1 to 999"), "copies {copies}: {e}");
+            assert!(jobs.is_empty());
+        }
         let (r, _) = print(&mut s, json!({"print": true, "dryRun": true, "paper": "A4"}));
         let warned =
             |r: &serde_json::Value, what: &str| r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains(what)));
