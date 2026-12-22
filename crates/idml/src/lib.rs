@@ -23,7 +23,8 @@
 //! items (including grouped copies and deleted overrides), spreads and pages, page items (`TextFrame`,
 //! `Rectangle`, `Oval`, `Polygon`, `GraphicLine`, `Group`) with fill/stroke, corner options, text
 //! frame options (with column rules), text wrap, transparency (opacity, blend mode, drop shadow,
-//! feather, gradient feather, directional feather), images (embedded `Contents` or linked), stories with paragraph/character style ranges and local overrides, special
+//! feather, gradient feather, directional feather, inner shadow, outer glow, inner glow, bevel and
+//! emboss, satin), images (embedded `Contents` or linked), stories with paragraph/character style ranges and local overrides, special
 //! characters and breaks, text threading, ruler and liquid guides, and stored page liquid rules.
 //!
 //! ## TODO (ignored on import / not written on export)
@@ -34,8 +35,7 @@
 //!   feature flags, paragraph borders, grid alignment, custom dashed stroke styles; column rule
 //!   stroke type and overprint.
 //! - Mixed inks, gradient stop opacity, gradient feather stops between the first and last, its
-//!   midpoints and highlight, directional feather angle, noise, choke and shape mode, other effects
-//!   than drop shadow and the feathers, stroke/fill/content transparency, EPS/PDF/AI placed graphics (imported as images when the data is available),
+//!   midpoints and highlight, directional feather angle, noise, choke and shape mode, stroke/fill/content transparency, EPS/PDF/AI placed graphics (imported as images when the data is available),
 //!   clipping paths, compound-path fill rules.
 //! - Placed PDFs: the page (`PageNumber`) and crop choice (`PDFCrop`) round-trip, and
 //!   `GraphicBounds` span the chosen box. Where that box sits on the page needs the PDF parsed,
@@ -81,6 +81,11 @@ pub struct Unwritten {
     /// User hyphenation exceptions: not written at all, so the words they cover can break
     /// differently when the package is opened again.
     pub hyphenation_exceptions: usize,
+    /// Table cells whose broken link to a cell style of their table style ([`Cell::unlinked`]) is
+    /// gone: IDML can't say it, so the cells follow that style again when the package is opened.
+    ///
+    /// [`Cell::unlinked`]: designcraft_doc::Cell::unlinked
+    pub broken_cell_links: usize,
 }
 
 impl Unwritten {
@@ -91,15 +96,36 @@ impl Unwritten {
 }
 
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
-/// stories (not in table cells or footnotes), so the stories are all there is to count;
-/// hyphenation exceptions belong to the document.
+/// stories (not in table cells or footnotes), so the stories are all there is to count; the
+/// tables include those nested in cells and footnotes. Hyphenation exceptions belong to the
+/// document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
     let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), ..Unwritten::default() };
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),
+        broken_cell_links: u.broken_cell_links.saturating_add(broken_cell_links(&d.styles, st)),
         ..u
     })
+}
+
+/// The cells of `st`'s tables whose broken link a package loses: those a cell style of their table
+/// style would format without it. Any other cell reads back as it was.
+fn broken_cell_links(styles: &designcraft_doc::Styles, st: &designcraft_doc::Story) -> usize {
+    let in_table = |t: &designcraft_doc::Table| -> usize {
+        let nested: usize = t.cells.iter().map(|c| broken_cell_links(styles, &c.text)).sum();
+        if !t.cells.iter().any(|c| c.unlinked) {
+            return nested;
+        }
+        let (style, owners) = (styles.table_style_of(t), t.owners());
+        let relinked = t.positions().zip(&t.cells).zip(owners).filter(|&(((r, c), cell), owner)| {
+            let regions = || designcraft_doc::CellChain::build(&styles.cell, &style, t, r, c, None, false);
+            cell.unlinked && owner == (r, c) && !regions().styles.is_empty()
+        });
+        nested + relinked.count()
+    };
+    let tables: usize = st.tables.values().map(|t| in_table(t)).sum();
+    tables + st.notes.iter().map(|n| broken_cell_links(styles, &n.text)).sum::<usize>()
 }
 
 /// The IDML package mimetype (content of the first, stored `mimetype` entry).

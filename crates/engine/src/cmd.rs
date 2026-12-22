@@ -16,12 +16,16 @@ mod edit;
 mod editorial;
 mod endnotes;
 mod export;
+pub use export::booklet_spread_is_landscape;
 pub(crate) use export::print_pdf;
+pub use export::{image_file_name, image_labels};
 pub mod export_batch;
 mod file;
 mod file_info;
 pub(crate) mod find;
-pub use edit::copied_objects_text;
+pub(crate) mod history;
+pub(crate) use edit::spread_png;
+pub use edit::{ClipboardFormats, CopiedObjects, CopiedTable, copied_objects, copied_table};
 pub use find::same_find_domain;
 pub(crate) mod flex;
 mod fonts;
@@ -43,21 +47,26 @@ mod mathexpr;
 mod media;
 mod notes;
 mod object;
+pub(crate) use object::MAX_FRAME_COLUMNS;
 pub use object::text_frame_options_frames;
 mod overrides;
 mod package;
 pub mod params;
 mod paste_image;
 mod paste_svg;
+pub(crate) mod paste_swatches;
 mod path_type;
-mod paths;
+pub(crate) mod paths;
 mod pdflayers;
 mod place_text;
 pub mod preflight;
 mod prefs;
 mod prepress;
 mod print;
+#[cfg(not(target_arch = "wasm32"))]
+pub use print::job_options as print_job_options;
 mod qr;
+pub mod reference;
 mod rulers;
 mod scripts;
 mod select;
@@ -69,9 +78,10 @@ pub mod table;
 pub mod tabs;
 pub mod text;
 mod thread;
-mod toc;
+pub(crate) mod toc;
 mod transitions;
 mod variables;
+mod wrap_path;
 mod xml;
 mod xref;
 
@@ -166,6 +176,11 @@ pub fn has_text(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| d.selection.text.is_some()) { Ok(()) } else { Err("no text insertion point".into()) }
 }
+/// Selected text or table cells, else selected objects.
+pub fn has_text_or_selection(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    if s.active().is_some_and(|d| d.selection.text.is_some() || d.selection.cells.is_some()) { Ok(()) } else { has_selection(s) }
+}
 pub fn has_text_or_frames(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| d.selection.text.is_some() || d.selection.items.iter().any(|i| d.doc.item(*i).is_some_and(|x| x.is_text_frame()))) {
@@ -204,12 +219,14 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(export::specs());
         v.extend(export_batch::specs());
         v.extend(edit::specs());
+        v.extend(history::specs());
         v.extend(paste_image::specs());
         v.extend(paste_svg::specs());
         v.extend(endnotes::specs());
         v.extend(editorial::specs());
         v.extend(object::specs());
         v.extend(anchors::specs());
+        v.extend(wrap_path::specs());
         v.extend(articles::specs());
         v.extend(paths::specs());
         v.extend(flex::specs());
@@ -300,16 +317,16 @@ pub(crate) fn bool_or(p: &Value, key: &str, default: bool) -> bool {
 pub(crate) fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
-/// Plain text from a parameter, with CR LF and lone CR (classic Mac and InDesign line ends) as
-/// `\n`, the paragraph separator, as edit.paste and text import already do. Kept as they were,
+/// Plain text from a parameter as story text ([`story_line_ends`]).
+pub(crate) fn text_param(p: &Value, key: &str) -> String {
+    story_line_ends(str_param(p, key).unwrap_or(""))
+}
+/// Plain text from outside with the line ends of story text: CR LF and lone CR (classic Mac and
+/// InDesign line ends) as `\n`, the paragraph separator, as text import does. Kept as they were,
 /// the CRs joined the paragraphs into one. A vertical tab (Word's and PowerPoint's Shift+Enter,
 /// Chr(11)) is a forced line break: kept, it was drawn as a missing-glyph box.
-pub(crate) fn text_param(p: &Value, key: &str) -> String {
-    str_param(p, key)
-        .unwrap_or("")
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\u{B}', designcraft_doc::story::FORCED_LINE_BREAK.encode_utf8(&mut [0; 4]))
+pub(crate) fn story_line_ends(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").replace('\u{B}', designcraft_doc::story::FORCED_LINE_BREAK.encode_utf8(&mut [0; 4]))
 }
 pub(crate) fn id_param(p: &Value, key: &str) -> Option<ItemId> {
     p.get(key).and_then(Value::as_u64).map(ItemId)
@@ -365,11 +382,16 @@ pub(crate) fn named_targets(spec: &CommandSpec, p: &Value) -> Option<Vec<ItemId>
     id_param(p, "id").map(|i| vec![i])
 }
 
+/// Whether the command's params document `table?`, so a call can name the table it acts on.
+pub(crate) fn takes_table(spec: &CommandSpec) -> bool {
+    spec.params.split(|c: char| !c.is_ascii_alphanumeric() && c != '?').any(|w| w == "table?")
+}
+
 /// The table a call names with `table`, for a command whose params document an optional `table`.
 /// `None` when the call names no table. A `table` that is present but not a non-negative integer,
 /// `null` included, is an error. [`table_story`] reads the `story` that goes with it.
 pub(crate) fn named_table(spec: &CommandSpec, p: &Value, cmd: &str) -> Result<Option<u64>> {
-    if !spec.params.split(|c: char| !c.is_ascii_alphanumeric() && c != '?').any(|w| w == "table?") {
+    if !takes_table(spec) {
         return Ok(None);
     }
     match p.get("table") {
@@ -411,12 +433,16 @@ pub fn file_from(b: &[u8]) -> Result<designcraft_doc::Document> {
 pub(crate) use datamerge::sync_placeholders;
 pub(crate) use file::load_document_fonts;
 pub use file::{
-    DOCUMENT_SNIFF_BYTES, RecentPreview, base64_decode, base64_encode, from_bytes, is_document, recent_preview, to_bytes, with_document_extension,
+    DOCUMENT_SNIFF_BYTES, RecentPreview, base64_decode, base64_encode, from_bytes, is_document, is_zipped_package, recent_preview, to_bytes,
+    with_document_extension,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use file::{ReadDocument, read_document};
 pub use layout::chapter_numbering;
-pub use paste_image::{IMAGE_EXTENSIONS, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, check_pasted_base64, check_pasted_size, pasted_pixels, pasted_png};
+pub use paste_image::{
+    IMAGE_EXTENSIONS, MAX_PASTED_BYTES, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, VECTOR_EXTENSIONS, check_pasted_base64, check_pasted_size,
+    has_paste_png_resolution, is_readable_vector, pasted_pixels, pasted_png,
+};
 pub use paste_svg::is_svg_markup;
 pub(crate) use place_text::autoflow as place_text_autoflow;
 

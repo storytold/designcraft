@@ -9,7 +9,7 @@ use super::nav::tag_languages;
 use super::story_writer::{MAX_DEPTH, expand_variables, visible_table, visit_table_cells};
 use super::{BTreeMap, Block, Document, EpubOptions, reading_order};
 use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets, within};
-use designcraft_doc::numbering::NumberStarts;
+use designcraft_doc::numbering::{ListCounters, NumberStarts};
 use designcraft_doc::story::TABLE_ANCHOR;
 use designcraft_doc::{ENDNOTE_REF, FOOTNOTE_REF, Story, XREF_MARK};
 
@@ -26,7 +26,7 @@ fn text_language<'a>(doc: &Document, stories: impl Iterator<Item = &'a Story>) -
     let mut left = MAX_GENERATED_BYTES;
     let generated = Generated { starts: doc.number_starts(), targets: XrefTargets::new(doc) };
     for story in stories {
-        count_languages(doc, story, 0, false, &generated, &mut chars, &mut left);
+        count_languages(doc, story, 0, Place::Story, &generated, &mut chars, &mut left);
     }
     dominant(&chars)
 }
@@ -40,19 +40,32 @@ struct Generated<'a> {
     targets: XrefTargets<'a>,
 }
 
+/// Where the text being counted is written.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Story,
+    Note,
+    /// A table cell, with where its named lists start (they continue the host story's).
+    Cell(Option<&'a ListCounters>),
+}
+
 /// Spend the writer's shared budget in output order. A note's first paragraph
 /// carries its number even when the paragraph otherwise holds only a table.
 fn count_languages(
     doc: &Document,
     story: &Story,
     depth: usize,
-    note_lead: bool,
+    place: Place<'_>,
     generated: &Generated<'_>,
     chars: &mut BTreeMap<&'static str, usize>,
     left: &mut usize,
 ) {
     let ranges = story.para_ranges();
     let mut labels = ListLabels::new(doc, story, &ranges);
+    if let Place::Cell(Some(counters)) = place {
+        labels = labels.starting_from(counters);
+    }
+    let note_lead = matches!(place, Place::Note);
     let xrefs = StoryXrefs::new(story);
     let starts = || &generated.starts;
     let runs: Vec<_> = story.runs().collect();
@@ -93,7 +106,7 @@ fn count_languages(
                 if depth < MAX_DEPTH
                     && let Some(note) = notes.get(positions.partition_point(|&p| p < start + at))
                 {
-                    count_languages(doc, &note.text, depth + 1, true, generated, chars, left);
+                    count_languages(doc, &note.text, depth + 1, Place::Note, generated, chars, left);
                 }
             }
             tally(doc, text.get(from..).unwrap_or_default(), tag, chars, left);
@@ -101,7 +114,11 @@ fn count_languages(
         if depth < MAX_DEPTH
             && let Some(table) = table
         {
-            visit_table_cells(table, |text| count_languages(doc, text, depth + 1, false, generated, chars, left));
+            let starts = labels.cell_starts(table.id);
+            visit_table_cells(table, |i, text| {
+                let place = Place::Cell(starts.get(i).and_then(|c| c.as_deref()));
+                count_languages(doc, text, depth + 1, place, generated, chars, left);
+            });
         }
     }
 }

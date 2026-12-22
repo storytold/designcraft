@@ -1,6 +1,8 @@
 use super::{DesignApp, FIELD_H, Tokens, Value, block, divider, json, sel_info, sub, units, vec2};
 use crate::app::file_dialogs::Bound;
 
+mod sort;
+
 /// Whether a Links action button was activated.
 struct LinkButton {
     clicked: bool,
@@ -164,7 +166,7 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
             }
         }
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         // The folder holding the moved graphics: missing links are looked up there by name. In a browser, which hands
         // over files rather than paths, the folder's files are chosen instead.
         let browser = app.services.open_async.is_some();
@@ -175,6 +177,13 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
             } else if let Err(e) = relink_to_folder(app) {
                 app.status_error("Relink", e);
             }
+        }
+        // Every graphic whose file changed, and every linked text file that did, in one undo step. The panel offers it
+        // only when something changed, so it never replaces content the user hasn't seen flagged.
+        let any_modified = rows.iter().any(|r| r["status"] == "modified");
+        let tip = crate::i18n::tr(&app.ui.language, "Reload every link whose file has changed");
+        if link_button(app, ui, ("document", 0, "update_all"), "Update All", Some(tip), any_modified).clicked {
+            update_links(app, json!({}));
         }
     });
 }
@@ -299,7 +308,16 @@ pub(crate) fn relink_to_folder(app: &mut DesignApp) -> Result<Value, String> {
     let title = crate::i18n::tr(&app.ui.language, "Relink to Folder").to_string();
     app.ask_folder(&title, Bound::Document, |app, dir| {
         if let Ok(v) = app.run("links.relinkFolder", json!({"dir": dir})) {
-            app.status(crate::i18n::tr(&app.ui.language, "Relinked {count}").replace("{count}", &v["relinked"].to_string()));
+            let count = v["relinked"].to_string();
+            let unread: Vec<&str> = v["failed"].as_array().map(|f| f.iter().filter_map(|f| f["name"].as_str()).collect()).unwrap_or_default();
+            let msg = if unread.is_empty() {
+                crate::i18n::tr(&app.ui.language, "Relinked {count}").replace("{count}", &count)
+            } else {
+                crate::i18n::tr(&app.ui.language, "Relinked {count}; couldn't read {files}")
+                    .replace("{count}", &count)
+                    .replace("{files}", &unread.join(", "))
+            };
+            app.status(msg);
         }
         Ok(Value::Null)
     })
@@ -460,9 +478,9 @@ fn preflight_dot(t: &Tokens, checking: bool, errors: usize) -> egui::Color32 {
     if checking {
         t.text_dim
     } else if errors == 0 {
-        egui::Color32::from_rgb(60, 200, 90)
+        t.good
     } else {
-        egui::Color32::from_rgb(235, 50, 50)
+        t.bad
     }
 }
 
@@ -543,6 +561,8 @@ mod framework {
     const STORAGE_W: f32 = 18.0;
     /// The least width of the Name column, thumbnail included.
     const NAME_MIN: f32 = 60.0;
+    /// The height of the column headers, which are buttons.
+    const HEADER_H: f32 = 20.0;
 
     /// A link status chip: its words in a soft badge of the status tone.
     fn status_badge(words: &str, look: StatusTone) -> Badge {
@@ -595,6 +615,26 @@ mod framework {
             Text::new(tr("No placed graphics.")).shade(Shade::Muted).show(ui);
             return;
         }
+        // The canvas selection leads the chosen row: when it changes to a placed graphic, that graphic's asset becomes the
+        // chosen one. Between changes a click on a row still picks it.
+        let seen_key = egui::Id::unique(("links_panel_seen", app.session.active().map(|st| st.uid)));
+        let selected: Vec<u64> = app.session.active().map(|st| st.selection.items.iter().map(|item| item.0).collect()).unwrap_or_default();
+        if ui.data(|d| d.get_temp::<Vec<u64>>(seen_key)).as_ref() != Some(&selected) {
+            let followed = app
+                .session
+                .active()
+                .and_then(|st| {
+                    st.selection.items.iter().find_map(|item| match &st.doc.item(*item)?.content {
+                        designcraft_doc::Content::Graphic(g) => Some(g.asset.0),
+                        _ => None,
+                    })
+                })
+                .filter(|aid| rows.iter().any(|r| row_id(r) == Some(*aid)));
+            if followed.is_some() {
+                chosen = followed;
+            }
+            ui.data_mut(|d| d.insert_temp(seen_key, selected));
+        }
         // Status and Page · PPI are as wide as their widest entry (a chip sized to its words, a short readout) and Name
         // takes the rest, so a file name stays readable and every column fits the panel; long source paths are cut.
         let width = ui.available_width();
@@ -608,19 +648,54 @@ mod framework {
         let chips: Vec<egui::Vec2> = looks.iter().map(|(words, look)| status_badge(words, *look).measure_in(ui, Proposal::Ideal)).collect();
         let uses: Vec<(String, bool)> = rows.iter().map(|r| use_info(&lang, r)).collect();
         let storage_w = if rows.iter().any(|r| r["storage"].as_str().is_some_and(|s| !s.is_empty())) { STORAGE_W } else { 0.0 };
-        let status_w = chips.iter().map(|chip| storage_w + chip.x).fold(caption_width(ui, &tr("Status")), f32::max);
-        let info_w = uses.iter().map(|(info, _)| caption_width(ui, info)).fold(caption_width(ui, &tr("Page · PPI")), f32::max);
+        // The headers are buttons, wide enough for their words, the face's padding and a direction arrow.
+        let header_w =
+            |words: &str| Button::new(format!("{words} \u{25BC}")).variant(Variant::GHOST).size(ControlSize::Sm).measure_in(ui, Proposal::Ideal).x;
+        let status_w = chips.iter().map(|chip| storage_w + chip.x).fold(header_w(&tr("Status")), f32::max);
+        let info_w = uses.iter().map(|(info, _)| caption_width(ui, info)).fold(header_w(&tr("Page · PPI")), f32::max);
         let name_width = (width - status_w - info_w - 2.0 * COLUMN_GAP).max(NAME_MIN);
         let status_x = name_width + COLUMN_GAP;
         let info_x = status_x + status_w + COLUMN_GAP;
         let info_room = (width - info_x).max(0.0);
-        let b = block(ui, 16.0);
-        small(ui, Some(sub(b, 0.0, 0.0, name_width, 16.0)), &tr("Name"), Shade::Muted, None);
-        small(ui, Some(sub(b, status_x, 0.0, status_w, 16.0)), &tr("Status"), Shade::Muted, None);
-        small(ui, Some(sub(b, info_x, 0.0, info_room, 16.0)), &tr("Page · PPI"), Shade::Muted, None);
         let uid = app.session.active().map(|st| st.uid);
+        // The column headers sort the list: each is a button, so the keyboard reaches them, and the sorted one shows
+        // its direction. Panel state only; the document's order is untouched.
+        let sort_key = egui::Id::unique(("links_panel_sort", uid));
+        let mut sort: Option<super::sort::Sort> = ui.data(|d| d.get_temp(sort_key)).flatten();
+        let b = block(ui, HEADER_H);
+        for (column, label, x, w) in [
+            (super::sort::Column::Name, tr("Name"), 0.0, name_width),
+            (super::sort::Column::Status, tr("Status"), status_x, status_w),
+            (super::sort::Column::Page, tr("Page · PPI"), info_x, info_room),
+        ] {
+            let active = sort.filter(|s| s.column == column);
+            let arrow = match active {
+                Some(s) if s.descending => " \u{25BC}",
+                Some(_) => " \u{25B2}",
+                None => "",
+            };
+            let tip = tr(match column {
+                super::sort::Column::Name => "Sort by name",
+                super::sort::Column::Status => "Sort by status",
+                super::sort::Column::Page => "Sort by page",
+            });
+            let clicked = Button::new(format!("{label}{arrow}"))
+                .id(ui.make_persistent_id(("links_sort", uid, column as u8)))
+                .variant(Variant::GHOST)
+                .size(ControlSize::Sm)
+                .selected(active.is_some())
+                .tooltip(tip)
+                .show_at(ui, sub(b, x, 0.0, w, HEADER_H))
+                .clicked();
+            if clicked {
+                sort = super::sort::Sort::after_click(sort, column);
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(sort_key, sort));
+        let order = super::sort::order(&rows, sort, |r| r["uses"].as_array()?.first()?["pageIndex"].as_u64().map(|p| p as usize));
         let band = Tokens::get(ui.ctx()).panel_darker;
-        for (index, (r, (((words, look), chip), (info, low)))) in rows.iter().zip(looks.iter().zip(&chips).zip(&uses)).enumerate() {
+        for (index, &at) in order.iter().enumerate() {
+            let (r, (words, look), chip, (info, low)) = (&rows[at], &looks[at], &chips[at], &uses[at]);
             // Asset and story ids come from one counter: a row is chosen by either.
             let aid = r["asset"].as_u64().or_else(|| r["story"].as_u64()).unwrap_or(0);
             let name = r["name"].as_str().unwrap_or("");
@@ -878,7 +953,7 @@ mod ui223_links_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -999,6 +1074,17 @@ mod ui223_links_tests {
         click(&mut h, "studio-a/photo.svg");
         click(&mut h, "Go To");
         assert_eq!(h.state().session.active().unwrap().selection.items, vec![items[0]]);
+    }
+
+    #[test]
+    fn ui223_links_chosen_row_follows_the_canvas_selection() {
+        let (app, items, assets) = graphics();
+        let mut h = harness(app);
+        click(&mut h, "studio-a/photo.svg");
+        h.state_mut().session.active_mut().unwrap().selection.items = vec![items[1]];
+        idle(&mut h, 3);
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[1].0}));
     }
 
     #[test]
@@ -1176,6 +1262,98 @@ mod ui223_links_tests {
             assert_eq!(h.state().session.active().unwrap().selection.items, vec![items[1]]);
         }
     }
+
+    /// The y of the row named `label`.
+    fn row_y(h: &Harness<'_, DesignApp>, label: &str) -> f32 {
+        h.get_by_label(label).rect().center().y
+    }
+
+    #[test]
+    fn ui_links_headers_sort_the_list_and_leave_the_document_alone() {
+        let (app, _, _) = graphics();
+        let mut h = harness(app);
+        let before = Arc::clone(&h.state().session.active().unwrap().doc);
+        let steps = undo(h.state());
+        let (a, b, e) = ("studio-a/photo.svg", "studio-b/photo.svg", "embedded.svg");
+        assert!(row_y(&h, a) < row_y(&h, b) && row_y(&h, b) < row_y(&h, e), "the document's order to begin with");
+
+        click(&mut h, "Name");
+        assert!(row_y(&h, e) < row_y(&h, a) && row_y(&h, a) < row_y(&h, b), "by name, ascending");
+        click(&mut h, "Name \u{25B2}");
+        assert!(row_y(&h, b) < row_y(&h, a) && row_y(&h, a) < row_y(&h, e), "by name, descending");
+        click(&mut h, "Name \u{25BC}");
+        assert!(row_y(&h, a) < row_y(&h, b) && row_y(&h, b) < row_y(&h, e), "a third click returns to the document's order");
+
+        // The chosen row stays chosen across a sort.
+        click(&mut h, b);
+        click(&mut h, "Status");
+        assert!(!button(&h, "Go To").facts.as_ref().unwrap().disabled);
+        click(&mut h, "Go To");
+        assert_eq!(h.state().session.active().unwrap().selection.items.len(), 1);
+
+        assert!(Arc::ptr_eq(&h.state().session.active().unwrap().doc, &before), "sorting is panel state, not an edit");
+        assert_eq!(undo(h.state()), steps);
+    }
+
+    #[test]
+    fn ui_links_sort_headers_are_reached_and_pressed_by_keyboard() {
+        let (app, _, _) = graphics();
+        let mut h = harness(app);
+        let name = button(&h, "Name");
+        for _ in 0..4 {
+            key(&mut h, Key::Tab);
+            if h.ctx.memory(|m| m.focused()) == Some(name.id) {
+                break;
+            }
+        }
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(name.id), "Tab reaches the Name header");
+        key(&mut h, Key::Enter);
+        assert!(row_y(&h, "embedded.svg") < row_y(&h, "studio-a/photo.svg"));
+    }
+
+    #[test]
+    fn ui_links_update_all_reloads_every_modified_link_in_one_undo_step() {
+        let dir = std::env::temp_dir().join(format!("dc-links-update-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = app();
+        let mut stories = Vec::new();
+        for (index, name) in ["one.txt", "two.txt"].into_iter().enumerate() {
+            let path = dir.join(name);
+            std::fs::write(&path, "Before").unwrap();
+            let y = 72 + 100 * index;
+            let placed = app.run("file.place", json!({"path": path.to_string_lossy(), "link": true, "rect": [72, y, 300, y + 80]})).unwrap();
+            stories.push(StoryId(placed["story"].as_u64().unwrap()));
+        }
+        let text = |app: &DesignApp, s: StoryId| app.session.active().unwrap().doc.story(s).unwrap().text.clone();
+        let mut h = harness(app);
+        let wait = |h: &mut Harness<'_, DesignApp>, enabled: bool| {
+            for _ in 0..400 {
+                idle(h, 1);
+                if button(h, "Update All").facts.as_ref().unwrap().disabled != enabled {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("Update All never became {}", if enabled { "enabled" } else { "disabled" });
+        };
+        for name in ["one.txt", "two.txt"] {
+            std::fs::write(dir.join(name), "After the render").unwrap();
+        }
+        // The file check polls; wake it as the window coming back to the front does.
+        h.state_mut().links_worker.note_focus(egui::ViewportId::ROOT, false);
+        wait(&mut h, true);
+
+        let steps = undo(h.state());
+        click(&mut h, "Update All");
+        assert_last_command(h.state(), "links.update", json!({}));
+        assert!(stories.iter().all(|s| text(h.state(), *s) == "After the render"));
+        assert_eq!(undo(h.state()), steps + 1, "every link updated in one step");
+        wait(&mut h, false);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert!(stories.iter().all(|s| text(h.state(), *s) == "Before"), "one undo restores them all");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 // PREFLIGHT_TESTS_BEGIN
@@ -1287,7 +1465,7 @@ mod ui_preflight_navigation_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

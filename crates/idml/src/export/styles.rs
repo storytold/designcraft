@@ -145,11 +145,7 @@ impl<'a> Ex<'a> {
                 el.push(settings);
             }
             if let Some(e) = &os.effects {
-                let mut t = El::new("TransparencySetting");
-                for c in self.effect_els(e, true) {
-                    t.push(c);
-                }
-                el.push(t);
+                el.push(self.object_style_transparency(&os.name, e));
             }
             if let Some(tf) = &os.text_frame {
                 el.push(text_frame_pref(tf, &self.sw(&tf.column_rule_color)));
@@ -160,10 +156,30 @@ impl<'a> Ex<'a> {
             og.insert(&os.name, crate::xml::to_craft(&el));
         }
         root.push(crate::xml::from_craft(og.to_el()));
-        if let Some(toc) = d.toc.as_ref().filter(|t| d.story(t.story).is_some()) {
-            root.push(self.toc_style_el(toc));
+        for i in 0..self.toc_styles.len() {
+            let el = self.toc_style_el(i);
+            root.push(el);
         }
         document(&root)
+    }
+
+    fn object_style_transparency(&mut self, name: &str, e: &designcraft_doc::Effects) -> El {
+        let kept = [
+            ("Inner Shadow", e.inner_shadow.on),
+            ("Outer Glow", e.outer_glow.on),
+            ("Inner Glow", e.inner_glow.on),
+            ("Bevel and Emboss", e.bevel.on),
+            ("Satin", e.satin.on),
+        ];
+        let lost: Vec<&str> = kept.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
+        if !lost.is_empty() {
+            self.warnings.push(format!("object style {name}: {} are not written to the style", lost.join(", ")));
+        }
+        let mut t = El::new("TransparencySetting");
+        for c in self.effect_els(e, true) {
+            t.push(c);
+        }
+        t
     }
 
     /// A style's Export Tagging as its EPUB export tag map.
@@ -275,7 +291,11 @@ impl<'a> Ex<'a> {
                 paragraph_style: cs.paragraph_style.as_deref().map(|ps| names::style_self("ParagraphStyle", PARA_BUILTINS, ps)),
                 edge_strokes,
             };
-            cells = cells.child(crate::xml::from_craft(model.to_el()));
+            let mut el = crate::xml::from_craft(model.to_el());
+            for (attrs, side) in cs.strokes.iter().zip(["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"]) {
+                set_stroke_overprints(&mut el, side, cs.stroke.as_ref(), attrs);
+            }
+            cells = cells.child(el);
         }
         root.push(cells);
     }
@@ -354,13 +374,22 @@ impl<'a> Ex<'a> {
                 column_strokes: self.map_alt_stroke_attrs(&ts.column_strokes),
             };
             let self_id = names::style_self("TableStyle", names::TABLE_BUILTINS, &ts.name);
-            tables = tables.child(crate::xml::from_craft(model.to_el(&self_id)));
+            let mut el = crate::xml::from_craft(model.to_el(&self_id));
+            for (attrs, side) in ts.borders.iter().zip(["TopBorder", "LeftBorder", "BottomBorder", "RightBorder"]) {
+                set_stroke_overprints(&mut el, side, ts.border.as_ref(), attrs);
+            }
+            for (strokes, kind) in [(&ts.row_strokes, "Row"), (&ts.column_strokes, "Column")] {
+                set_stroke_overprints(&mut el, &format!("Start{kind}"), None, &strokes.first_stroke);
+                set_stroke_overprints(&mut el, &format!("End{kind}"), None, &strokes.next_stroke);
+            }
+            tables = tables.child(el);
         }
         root.push(tables);
     }
 
-    /// The document's table of contents as a TOC style; its story names it in `AppliedTOCStyle`.
-    fn toc_style_el(&mut self, toc: &designcraft_doc::Toc) -> El {
+    /// The `i`th TOC style to write; the stories generated from it name it in `AppliedTOCStyle`.
+    fn toc_style_el(&mut self, i: usize) -> El {
+        let TocOut { self_id, name, settings: toc, generated, .. } = self.toc_styles[i].clone();
         let para = |n: &str| names::style_self("ParagraphStyle", PARA_BUILTINS, n);
         let chars = |n: Option<&str>| names::style_self("CharacterStyle", CHAR_BUILTINS, n.unwrap_or(designcraft_doc::NO_CHAR_STYLE));
         let entries = toc
@@ -387,13 +416,22 @@ impl<'a> Ex<'a> {
             })
             .collect();
         let model = craft_idml::model::TocStyleValues {
-            self_id: Some(TOC_STYLE_ID.into()),
+            self_id: Some(self_id),
             title: Some(toc.title.clone()),
             title_style: Some(para(toc.title_style.as_deref().unwrap_or("TOC Title"))),
             create_bookmarks: Some(toc.create_bookmarks),
             entries,
         };
-        crate::xml::from_craft(model.to_el(TOC_STYLE_NAME, || self.fresh()))
+        let mut el = crate::xml::from_craft(model.to_el(&name, || self.fresh()));
+        // Entire Book scope exports true; otherwise an imported preference is kept.
+        let book = toc.scope == designcraft_doc::TocScope::EntireBook || toc.idml_include_book_documents == Some(true);
+        el.set("IncludeBookDocuments", if book { "true" } else { "false" });
+        if let Some(from) = generated {
+            let mut label = El::new("Label");
+            label.push(El::new("KeyValuePair").attr("Key", names::GENERATED_TOC_STYLE_LABEL).attr("Value", from));
+            el.children.insert(0, crate::xml::Node::El(El::new("Properties").child(label)));
+        }
+        el
     }
 
     pub(super) fn rule(&mut self, el: &mut El, props: &mut Vec<El>, k: &str, r: &Rule) {
@@ -437,5 +475,92 @@ impl<'a> Ex<'a> {
         el.set("GapTint", tint_value(s.gap_tint));
         el.set("OverprintStroke", bool_s(s.overprint));
         el.set("OverprintGap", bool_s(s.gap_overprint));
+    }
+}
+
+/// A TOC style element to write and the stories generated from it.
+#[derive(Clone)]
+pub(super) struct TocOut {
+    pub self_id: String,
+    pub name: String,
+    pub settings: designcraft_doc::TocStyle,
+    pub stories: Vec<designcraft_doc::StoryId>,
+    /// Made for one table's own settings: the saved style that table was made from, or "".
+    pub generated: Option<String>,
+}
+
+/// Each saved TOC style, then one for each table of contents whose settings aren't those of the
+/// saved style it was made from (or that has none): the default TOC style first, then
+/// "Table of Contents", "Table of Contents 2", … under names and ids no other element has, each
+/// labelled [`names::GENERATED_TOC_STYLE_LABEL`] so an import doesn't take it for a saved style.
+pub(super) fn toc_styles_out(d: &designcraft_doc::Document) -> Vec<TocOut> {
+    let self_of = |name: &str| names::style_self("TOCStyle", &[], name);
+    // The id older exports gave the one generated style is read as the default style, so a saved
+    // style of that id gets another one (its Name is kept); no id repeats a saved style's own.
+    let saved_ids: Vec<String> = d.toc_styles.iter().map(|t| self_of(&t.name)).collect();
+    let id_of = |name: &str| {
+        let id = self_of(name);
+        if id != names::OLD_GENERATED_TOC_STYLE_ID {
+            return id;
+        }
+        (1..).map(|n| format!("{id} saved {n}")).find(|c| !saved_ids.contains(c)).unwrap_or(id)
+    };
+    let mut out: Vec<TocOut> = d
+        .toc_styles
+        .iter()
+        .map(|t| TocOut { self_id: id_of(&t.name), name: t.name.clone(), settings: t.clone(), stories: Vec::new(), generated: None })
+        .collect();
+    let mut n = 0;
+    for toc in d.tocs.iter().filter(|t| d.story(t.story).is_some()) {
+        let settings = designcraft_doc::TocStyle {
+            name: String::new(),
+            title: toc.title.clone(),
+            title_style: toc.title_style.clone(),
+            entries: toc.entries.clone(),
+            page_numbers: toc.page_numbers,
+            create_bookmarks: toc.create_bookmarks,
+            scope: toc.scope,
+            idml_include_book_documents: toc.idml_include_book_documents,
+        };
+        // Only a `true` preference is written differently from none.
+        let book = |t: &designcraft_doc::TocStyle| designcraft_doc::TocStyle {
+            idml_include_book_documents: t.idml_include_book_documents.filter(|b| *b),
+            ..t.clone()
+        };
+        let same = |o: &TocOut| {
+            toc.style.as_deref() == Some(o.name.as_str())
+                && book(&o.settings) == book(&designcraft_doc::TocStyle { name: o.name.clone(), ..settings.clone() })
+        };
+        if let Some(o) = out.iter_mut().find(|o| same(o)) {
+            o.stories.push(toc.story);
+            continue;
+        }
+        let taken = |out: &[TocOut], id: &str, name: &str| out.iter().any(|o| o.self_id == id || o.name == name);
+        let (self_id, name) = if taken(&out, TOC_STYLE_ID, TOC_STYLE_NAME) {
+            loop {
+                n += 1;
+                let name = if n == 1 { "Table of Contents".to_string() } else { format!("Table of Contents {n}") };
+                if !taken(&out, &self_of(&name), &name) {
+                    break (self_of(&name), name);
+                }
+            }
+        } else {
+            (TOC_STYLE_ID.to_string(), TOC_STYLE_NAME.to_string())
+        };
+        out.push(TocOut { self_id, name, settings, stories: vec![toc.story], generated: Some(toc.style.clone().unwrap_or_default()) });
+    }
+    out
+}
+
+/// A style's `{prefix}StrokeOverprint` and `{prefix}StrokeGapOverprint`: its own value, else the one of the stroke
+/// `base` it sets on every side. A false is written too, so it overrides a parent style's true; a flag the style
+/// leaves unset is left out.
+fn set_stroke_overprints(el: &mut El, prefix: &str, base: Option<&designcraft_doc::CellStroke>, attrs: &designcraft_doc::CellStrokeAttrs) {
+    let flags =
+        [(attrs.overprint, base.map(|b| b.overprint), "StrokeOverprint"), (attrs.gap_overprint, base.map(|b| b.gap_overprint), "StrokeGapOverprint")];
+    for (own, from_base, key) in flags {
+        if let Some(on) = own.or(from_base) {
+            el.set(&format!("{prefix}{key}"), if on { "true" } else { "false" });
+        }
     }
 }

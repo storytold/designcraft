@@ -30,7 +30,8 @@
 //! English lookup order for each word:
 //! 1. the **dictionary** ([`Dictionary::en_us`]) — the public-domain Moby Hyphenator II word list
 //!    by Grady Ward (~160k words), stored compactly in `assets/hyphenation/en-us.dic`; simple
-//!    inflections (`'s`, `-s`, `-es`, `-ed`, `-d`) inherit the breaks of their stem;
+//!    inflections (`'s`, `-s`, `-es`, `-ed`, `-d`, `-ing`) inherit the breaks of their stem, and
+//!    `-ing` and `-ed` after t or d break off it;
 //! 2. **Liang patterns** ([`Patterns::en_us`]) for words not in the dictionary — our own pattern
 //!    set, trained from the same list by [`patgen`] (`examples/hyphgen.rs` regenerates both files);
 //! 3. a small syllable **heuristic** for words outside the pattern alphabet.
@@ -160,6 +161,40 @@ fn is_indic_joiner(c: char) -> bool {
     )
 }
 
+/// The whitespace-delimited token of `text` around the bytes `word`: what [`keep_whole`] judges.
+pub fn token_around(text: &str, word: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let before = text.get(..word.start).and_then(|t| t.char_indices().rev().find(|(_, c)| c.is_whitespace()));
+    let start = before.map_or(0, |(i, c)| i.saturating_add(c.len_utf8()));
+    let end = text.get(word.end..).and_then(|t| t.find(char::is_whitespace)).map_or(text.len(), |i| word.end.saturating_add(i));
+    start..end
+}
+
+/// A character of the words hyphenation looks at.
+pub fn is_letter(c: char) -> bool {
+    c.is_alphabetic() || matches!(c, '\'' | '’')
+}
+
+/// Where the word that starts at item `i` ends. `item(k)` is the `k`th set glyph or character as
+/// `(character, continues the cluster before it, no_break)`, `None` past the last.
+/// `None`: no word starts at `i`.
+pub fn word_end(i: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> Option<usize> {
+    let (c, continues, no_break) = item(i)?;
+    if !is_letter(c) || continues || no_break {
+        return None;
+    }
+    let mut j = i.saturating_add(1);
+    while item(j).is_some_and(|(c, continues, no_break)| (is_letter(c) || continues || c == crate::shape::SOFT_HYPHEN) && !no_break) {
+        j = j.saturating_add(1);
+    }
+    Some(j)
+}
+
+/// Whether the word `i..j` has a discretionary hyphen in it or right before it, which replaces
+/// automatic hyphenation.
+pub fn discretionary(i: usize, j: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> bool {
+    (i.saturating_sub(1)..j).any(|k| item(k).is_some_and(|(c, ..)| c == crate::shape::SOFT_HYPHEN))
+}
+
 /// Unrestricted break points of one lowercase core (letters and `'` only, no leading/trailing `'`).
 fn core_breaks(core: &[char], lang: Lang) -> (Vec<usize>, Source) {
     let n = core.len();
@@ -192,14 +227,38 @@ fn core_breaks(core: &[char], lang: Lang) -> (Vec<usize>, Source) {
     if let Some(m) = dict.get(&s) {
         return (from_mask(m, n), Source::Dictionary);
     }
-    // Inflections inherit the stem's breaks (the suffix adds no break of its own).
+    // Inflections inherit the stem's breaks. `-s`, `-es` and `-ed` after a vowel or other
+    // consonant add no syllable, hence no break; `-ed` after t or d does (af-flict-ed, field-ed,
+    // and ro-tat-ed from "rotate" + d), and breaks off the stem.
     for suf in ["'s", "s", "es", "ed", "d"] {
         if let Some(stem) = s.strip_suffix(suf)
             && stem.chars().count() >= 2
             && let Some(m) = dict.get(stem)
         {
-            return (from_mask(m, stem.chars().count()), Source::Dictionary);
+            let mut points = from_mask(m, stem.chars().count());
+            let syllabic = match suf {
+                "ed" => stem.ends_with(['t', 'd']),
+                "d" => stem.ends_with("te") || stem.ends_with("de"),
+                _ => false,
+            };
+            if syllabic && !points.contains(&(n - 2)) {
+                points.push(n - 2);
+            }
+            return (points, Source::Dictionary);
         }
+    }
+    // `-ing` is a syllable of its own and breaks off a stem the list has (staff-ing, stiff-ing,
+    // scoff-ing, pull-ing), which the patterns do not find after a doubled f. The rule is for any
+    // word ending in `ing` whose stem of three or more letters is in the list, not only a stem
+    // ending in a doubled f.
+    if let Some(stem) = s.strip_suffix("ing")
+        && stem.chars().count() >= 3
+        && let Some(m) = dict.get(stem)
+    {
+        let stem_len = stem.chars().count();
+        let mut points = from_mask(m, stem_len);
+        points.push(stem_len);
+        return (points, Source::Dictionary);
     }
     let pats = Patterns::en_us();
     if !pats.is_empty()
@@ -596,6 +655,37 @@ mod tests {
         assert!(!h("changed").contains('-'));
         assert_eq!(h("NASA"), "NASA");
         assert_eq!(word_breaks("publication").1, Source::Dictionary);
+    }
+
+    #[test]
+    fn a_suffix_that_is_a_syllable_breaks_off_its_stem() {
+        // Break points of each word measured in InDesign 2026 (English: USA), the word set alone in
+        // a frame: none of these is in the word list, and the patterns find none of the breaks
+        // after the stem.
+        for (word, points) in [
+            ("staffing", vec![5]),
+            ("stiffing", vec![5]),
+            ("scoffing", vec![5]),
+            ("sniffing", vec![5]),
+            ("afflicted", vec![2, 7]),
+            ("rotated", vec![2, 5]),
+            ("fielded", vec![5]),
+            ("threaded", vec![6]),
+            ("targeted", vec![3, 6]),
+            ("conducted", vec![3, 7]),
+        ] {
+            assert_eq!(word_breaks(word).0, points, "{word}");
+        }
+        // The suffix adds a syllable only after t or d: "-ed" after any other letter leaves the
+        // stem's breaks alone.
+        assert_eq!(word_breaks("restrained").0, vec![2]);
+        assert_eq!(h("Staffing"), "Staff-ing");
+        assert_eq!(h("afflicted"), "af-flict-ed");
+        // The two-letter "ed" is allowed by the default limits (as InDesign's) and dropped by the
+        // limit of three letters before the last break.
+        let three = Limits { before_last: 3, ..Limits::default() };
+        assert_eq!(hyphen_points("afflicted", &Limits::default()), vec![2, 7]);
+        assert_eq!(hyphen_points("afflicted", &three), vec![2]);
     }
 
     #[test]

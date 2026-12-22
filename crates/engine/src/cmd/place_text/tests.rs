@@ -1,6 +1,86 @@
 use super::*;
 
 #[test]
+fn autoflow_adds_no_pages_when_the_default_style_leaves_no_text_height() {
+    use designcraft_doc::{TextFrameOptions, build::NewDocument};
+
+    for primary in [false, true] {
+        for vertical in [false, true] {
+            let inset = if vertical { [0.0, 1000.0, 0.0, 1000.0] } else { [1000.0, 0.0, 1000.0, 0.0] };
+            let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+            let name = d.styles.default_text_frame.clone();
+            let os = d.styles_mut().object.iter_mut().find(|os| os.name == name).unwrap();
+            os.text_frame = Some(TextFrameOptions { inset, ..Default::default() });
+            let rect = d.page(0).unwrap().margin_rect();
+            let layer = d.default_layer();
+            let (id, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "Body", ParaFormat::default()).unwrap();
+            d.story_mut(sid).unwrap().vertical = vertical;
+            assert_eq!(d.item(id).unwrap().bounds(), rect);
+            assert!(d.item(id).unwrap().text_area().is_zero_area());
+
+            autoflow(&mut d, sid, 3, "file.place", primary).unwrap();
+            assert_eq!(d.page_count(), 1, "pages that hold none of the text go again");
+            assert_eq!(d.story(sid).unwrap().text, "Body");
+            assert!(designcraft_compose::compose_story(&d, sid, &Default::default()).overset_at.is_some());
+            d.check().unwrap();
+        }
+    }
+}
+
+#[test]
+fn autoflow_adds_no_pages_when_the_default_style_leaves_no_column_width() {
+    use designcraft_doc::{TextFrameOptions, build::NewDocument};
+
+    // Two columns whose gutter is wider than the frame: the text area has a size, the columns none.
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+    let name = d.styles.default_text_frame.clone();
+    let os = d.styles_mut().object.iter_mut().find(|os| os.name == name).unwrap();
+    os.text_frame = Some(TextFrameOptions { columns: 2, gutter: 10000.0, ..Default::default() });
+    let rect = d.page(0).unwrap().margin_rect();
+    let layer = d.default_layer();
+    let text = "lorem ipsum dolor sit amet ".repeat(400);
+    let (id, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, text.trim(), ParaFormat::default()).unwrap();
+    // The first frame has one column, so the story runs over into the frames autoflow adds.
+    d.item_mut(id).and_then(|it| it.text_frame_mut()).unwrap().options = TextFrameOptions::default();
+
+    let original = d.clone();
+    autoflow(&mut d, sid, 3, "file.place", false).unwrap();
+    assert_eq!(d.page_count(), 1, "pages that hold none of the text go again");
+    assert_eq!(d.story(sid).unwrap().text, text.trim());
+    d.check().unwrap();
+
+    // A paragraph that spans both columns is set across the gutter, so autoflow goes on.
+    let mut d = original;
+    d.story_mut(sid).unwrap().paras[0].para.span_columns = Some(designcraft_doc::SpanColumns::Span(0));
+    assert!(autoflow(&mut d, sid, 50, "file.place", false).unwrap() > 0);
+    assert_eq!(designcraft_compose::compose_story(&d, sid, &Default::default()).overset_at, None);
+}
+
+#[test]
+fn smart_reflow_keeps_the_document_when_the_default_style_leaves_no_text_height() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.edit(|d, _| {
+        let name = d.styles.default_text_frame.clone();
+        let os = d.styles_mut().object.iter_mut().find(|os| os.name == name).unwrap();
+        os.text_frame = Some(designcraft_doc::TextFrameOptions { inset: [1000.0, 0.0, 1000.0, 0.0], ..Default::default() });
+        let rect = d.page(0).unwrap().margin_rect();
+        let layer = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "Body", ParaFormat::default())?;
+        d.settings.primary_story = Some(sid);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.place", &json!({"name": "body.txt", "base64": super::super::file::base64_encode(b"Body"), "autoflow": true})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.page_count(), 1);
+    let before = s.doc().unwrap().doc.clone();
+    s.smart_reflow(None);
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+    s.smart_reflow(None);
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+}
+
+#[test]
 fn place_text_file_with_autoflow() {
     let dir = std::env::temp_dir().join(format!("dc-place-text-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -445,6 +525,119 @@ fn word_footnotes_follow_style_mapping_and_remove_styles() {
     assert_eq!(n.format_after(0).over.font_style, None, "and its local formatting");
 }
 
+/// Placing a Word file with footnotes into a document that has none makes the footnotes' style the
+/// document's footnote paragraph style, so one style controls the book's footnotes. A style the
+/// document already has is kept, and a file without footnotes changes nothing.
+#[test]
+fn word_footnote_style_becomes_the_footnote_options_style() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+           <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style></w:styles>"#
+    );
+    let body = |notes: bool| {
+        let r = if notes { r#"<w:r><w:footnoteReference w:id="1"/></w:r>"# } else { "" };
+        format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>Body</w:t></w:r>{r}</w:p></w:body></w:document>"#)
+    };
+    let footnotes = format!(
+        r#"<w:footnotes {W}><w:footnote w:id="1"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>
+           <w:r><w:footnoteRef/></w:r><w:r><w:t>Note</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let b64 = |notes: bool| {
+        super::super::file::base64_encode(&super::word_package_with_footnotes(&body(notes), &styles, if notes { &footnotes } else { "" }))
+    };
+    let basic = designcraft_doc::story::BASIC_PARAGRAPH;
+    let opt = |s: &Session| s.doc().unwrap().doc.footnote_options.para_style.clone();
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("file.place", &json!({"base64": b64(false), "name": "a.docx"})).unwrap();
+    assert_eq!(opt(&s), basic, "no footnotes: nothing changes");
+    assert_eq!(s.doc().unwrap().doc.story(StoryId(r["story"].as_u64().unwrap())).unwrap().paras[0].style, "Normal");
+
+    let r = s.execute("file.place", &json!({"base64": b64(true), "name": "a.docx", "rect": [72, 400, 300, 500]})).unwrap();
+    assert_eq!(opt(&s), "Footnote Text");
+    let st = s.doc().unwrap().doc.story(StoryId(r["story"].as_u64().unwrap())).unwrap().clone();
+    assert_eq!(st.notes[0].text.paras[0].style, "Footnote Text");
+    assert_ne!(st.paras[0].style, "Footnote Text", "the body keeps its own style");
+
+    // A footnote without a style of its own has the body's default one: not a footnote style.
+    let plain = footnotes.replace(r#"<w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>"#, "");
+    let nostyle = super::super::file::base64_encode(&super::word_package_with_footnotes(&body(true), &styles, &plain));
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("file.place", &json!({"base64": nostyle, "name": "a.docx"})).unwrap();
+    assert_eq!(opt(&s), basic, "a footnote in the body's style adopts nothing");
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Notes"})).unwrap();
+    s.execute("footnote.options", &json!({"paraStyle": "Notes"})).unwrap();
+    s.execute("file.place", &json!({"base64": b64(true), "name": "a.docx"})).unwrap();
+    assert_eq!(opt(&s), "Notes", "a configured footnote style is respected");
+}
+
+/// The footnote style is the first footnote paragraph with one, not just the first footnote's
+/// first paragraph: an earlier footnote (or paragraph) in the body's style doesn't hide it.
+#[test]
+fn word_footnote_style_skips_notes_without_a_footnote_style() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+           <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style></w:styles>"#
+    );
+    let body = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>
+           <w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:body></w:document>"#
+    );
+    let plain = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    let styled = r#"<w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr><w:r><w:t>Styled</w:t></w:r></w:p>"#;
+    let adopted = |first: &str, second: &str| {
+        let notes = format!(r#"<w:footnotes {W}><w:footnote w:id="1">{first}</w:footnote><w:footnote w:id="2">{second}</w:footnote></w:footnotes>"#);
+        let b64 = super::super::file::base64_encode(&super::word_package_with_footnotes(&body, &styles, &notes));
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"base64": b64, "name": "a.docx"})).unwrap();
+        s.doc().unwrap().doc.footnote_options.para_style.clone()
+    };
+    assert_eq!(adopted(plain, styled), "Footnote Text", "a later footnote's style is found");
+    assert_eq!(adopted("<w:p/>", styled), "Footnote Text", "after an empty footnote");
+    assert_eq!(adopted(&format!("{plain}{styled}"), plain), "Footnote Text", "a later paragraph of the first footnote");
+    assert_eq!(adopted(plain, plain), designcraft_doc::story::BASIC_PARAGRAPH, "none has one: nothing is adopted");
+}
+
+/// A file whose Normal is customized and whose body paragraphs all name a style: a footnote
+/// without a style takes Normal (the file's default), which no body paragraph uses, so the body
+/// check doesn't catch it. It is still not a footnote style: a later styled footnote's is.
+#[test]
+fn word_footnote_style_skips_the_files_default_style() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:jc w:val="both"/></w:pPr></w:style>
+           <w:style w:type="paragraph" w:styleId="BodyText"><w:name w:val="Body Text"/></w:style>
+           <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style></w:styles>"#
+    );
+    let body = format!(
+        r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="BodyText"/></w:pPr><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>
+           <w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:body></w:document>"#
+    );
+    let plain = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    let styled = r#"<w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr><w:r><w:t>Styled</w:t></w:r></w:p>"#;
+    let adopted = |first: &str, second: &str, map: Value| {
+        let notes = format!(r#"<w:footnotes {W}><w:footnote w:id="1">{first}</w:footnote><w:footnote w:id="2">{second}</w:footnote></w:footnotes>"#);
+        let b64 = super::super::file::base64_encode(&super::word_package_with_footnotes(&body, &styles, &notes));
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"base64": b64, "name": "a.docx", "styleMap": map})).unwrap();
+        s.doc().unwrap().doc.footnote_options.para_style.clone()
+    };
+    assert_eq!(adopted(plain, styled, json!({})), "Footnote Text");
+    assert_eq!(adopted("<w:p/>", styled, json!({})), "Footnote Text");
+    assert_eq!(adopted(plain, plain, json!({})), designcraft_doc::story::BASIC_PARAGRAPH, "only the default: nothing is adopted");
+    // The default style mapped to another one is still the default.
+    assert_eq!(adopted(plain, styled, json!({"Normal": "Basic Paragraph"})), "Footnote Text");
+}
+
 /// A Word file with two numbered lists (numIds 1 and 2) and `body` in its document.
 fn numbered_word_file(body: &str) -> Vec<u8> {
     use std::io::Write;
@@ -536,4 +729,209 @@ fn word_item_with_a_page_break_inside_keeps_one_number() {
     let body = [broken.to_string(), "<w:p><w:r><w:t>Between</w:t></w:r></w:p>".to_string(), word_item("1", "b")].concat();
     // The continued part and the plain paragraph have no label.
     assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "", "", "2."]);
+}
+
+#[test]
+fn autoflow_keeps_odd_and_even_page_starts_on_their_parity_past_pages_too_short() {
+    // A start option (or a page break character) puts a huge paragraph on an odd (even) page. That
+    // page, a short one, can't hold it, so it moves on: to the next page of that parity, not to
+    // whichever frame follows.
+    use designcraft_doc::{EVEN_PAGE_BREAK, ODD_PAGE_BREAK};
+    let patterns = [("sssswwtttt", true), ("ssstwswttt", true), ("sstsstsstsst", false), ("ssswsstttt", false)];
+    for facing in [true, false] {
+        for (pat, odd) in patterns {
+            for via_break in [false, true] {
+                let mut s = Session::new();
+                s.execute("file.new", &json!({"pages": 1 + pat.len(), "facingPages": facing})).unwrap();
+                let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 80], "content": "text", "text": "x", "caret": true})).unwrap();
+                let short: Vec<usize> = pat.char_indices().filter(|&(_, c)| c == 's').map(|(i, _)| i + 2).collect();
+                s.execute("layout.pageSize", &json!({"pages": short, "height": 250})).unwrap();
+                let mut d = Document::clone(&s.doc().unwrap().doc);
+                let sid = StoryId(r["story"].as_u64().unwrap());
+                let (start, brk) = match odd {
+                    true => (StartParagraph::NextOddPage, ODD_PAGE_BREAK),
+                    false => (StartParagraph::NextEvenPage, EVEN_PAGE_BREAK),
+                };
+                let st = d.story_mut(sid).unwrap();
+                if via_break {
+                    st.insert(1, &format!("{brk}\nGiant{brk}\nHuge"));
+                } else {
+                    st.insert(1, "\nGiant\nHuge");
+                    st.paras[1].para.start_paragraph = Some(start);
+                    st.paras[2].para.start_paragraph = Some(start);
+                }
+                st.format_chars(1..st.len(), |f| f.over.size = Some(200.0));
+                autoflow(&mut d, sid, 50, "test", false).unwrap();
+                let cs = designcraft_compose::compose_story(&d, sid, &Default::default());
+                let case = format!("{pat} facing {facing} via break {via_break}");
+                assert_eq!(cs.overset_at, None, "{case}");
+                let st = d.story(sid).unwrap();
+                let pages: Vec<(usize, usize)> = st
+                    .frames
+                    .iter()
+                    .filter_map(|f| Some((d.page_of_item(*f)?, cs.frame(*f)?)))
+                    .flat_map(|(page, ft)| ft.lines.iter().map(move |l| (l.para, page)))
+                    .collect();
+                for p in 1..3 {
+                    let page = pages.iter().find(|(para, _)| *para == p).map(|(_, page)| *page).expect("the paragraph is set");
+                    assert_eq!(d.page_number(page) % 2 == 1, odd, "{case}: paragraph {p} on page {}", page + 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_start_option_on_threaded_frames_of_unequal_pages_keeps_its_parity_through_the_cache() {
+    // The pages after the first are already there, threaded, and some are too short for the
+    // huge first line the start option puts on them: the paragraph moves on to a page of the same
+    // parity, whatever the frames between are, and recomposing after an edit agrees with
+    // composing from scratch.
+    use designcraft_compose::{Cache, ComposedStory};
+    use designcraft_doc::Document;
+    let digest = |cs: &ComposedStory| {
+        format!(
+            "{:?} {:?}",
+            cs.overset_at,
+            cs.frames.iter().map(|f| (f.frame, f.lines.iter().map(|l| (l.para, l.column)).collect::<Vec<_>>())).collect::<Vec<_>>()
+        )
+    };
+    for facing in [false, true] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 8, "facingPages": facing})).unwrap();
+        s.execute("layout.pageSize", &json!({"pages": [2, 3, 5], "height": 250})).unwrap();
+        let d0 = s.doc().unwrap().doc.clone();
+        let mut ids = Vec::new();
+        for page in 0..8 {
+            let (si, pi) = d0.page_loc(page).unwrap();
+            let x = d0.spreads[si].pages[pi].x;
+            let bottom = if [1, 2, 4].contains(&page) { 200.0 } else { 700.0 };
+            let text = if page == 0 { "x" } else { "" };
+            let rect = [x + 72.0, 72.0, x + 400.0, bottom];
+            ids.push(s.execute("frame.create", &json!({"spread": si, "rect": rect, "content": "text", "text": text})).unwrap());
+        }
+        for pair in ids.windows(2) {
+            s.execute("text.thread", &json!({"from": pair[0]["id"], "to": pair[1]["id"]})).unwrap();
+        }
+        let sid = StoryId(ids[0]["story"].as_u64().unwrap());
+        let mut d = Document::clone(&s.doc().unwrap().doc);
+        let st = d.story_mut(sid).unwrap();
+        st.insert(1, "\nGiant\nHuge");
+        st.format_chars(1..st.len(), |f| f.over.size = Some(200.0));
+        let cache = Cache::new();
+        for (first, second) in
+            [(StartParagraph::NextOddPage, StartParagraph::NextEvenPage), (StartParagraph::NextEvenPage, StartParagraph::NextOddPage)]
+        {
+            let st = d.story_mut(sid).unwrap();
+            st.paras[1].para.start_paragraph = Some(first);
+            st.paras[2].para.start_paragraph = Some(second);
+            let cached = cache.get(&d, sid, None);
+            let fresh = Cache::new().get(&d, sid, None);
+            let case = format!("facing {facing} first {first:?}");
+            assert_eq!(digest(&cached), digest(&fresh), "{case}: cached composition is stale");
+            let lines: Vec<(usize, usize)> = d
+                .story(sid)
+                .unwrap()
+                .frames
+                .iter()
+                .filter_map(|f| Some((d.page_of_item(*f)?, cached.frame(*f)?)))
+                .flat_map(|(page, ft)| ft.lines.iter().map(move |l| (l.para, page)))
+                .collect();
+            for (para, start) in [(1, first), (2, second)] {
+                let page = lines.iter().find(|(p, _)| *p == para).map(|(_, page)| *page).expect("the paragraph is set");
+                assert_eq!(d.page_number(page) % 2 == 1, start == StartParagraph::NextOddPage, "{case}: paragraph {para} on page {}", page + 1);
+            }
+        }
+    }
+}
+
+/// File › Place with the caret in a table cell fills that cell instead of a frame, and a table in
+/// the file comes in as tabbed text, since a cell can't hold a table.
+#[test]
+fn placing_with_a_caret_in_a_cell_fills_that_cell() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#);
+    let tc = |t: &str| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+    let row = |a: &str, b: &str| format!("<w:tr>{}{}</w:tr>", tc(a), tc(b));
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>Lead</w:t></w:r></w:p><w:tbl>{}{}</w:tbl></w:body></w:document>"#,
+        row("a", "b"),
+        row("c", "d")
+    );
+    let b64 = super::super::file::base64_encode(&super::word_package(&document, &styles));
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = StoryId(s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setCell", &json!({"row": 0, "col": 0, "text": "Cell"})).unwrap();
+    let cell = designcraft_doc::CellAddr { table, row: 0, col: 0 };
+    let end = "Cell".len();
+    s.doc_mut().unwrap().selection = designcraft_doc::Selection::text(TextSel { story: sid, anchor: end, focus: end, frame: None, cell: Some(cell) });
+    let stories = s.doc().unwrap().doc.stories.len();
+
+    let r = s.execute("file.place", &json!({"base64": b64, "name": "a.docx"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(r["story"].as_u64(), Some(sid.0), "the text went into the cell's story");
+    assert_eq!(d.stories.len(), stories, "no new frame or story");
+    let text = d.text_story(sid, Some(cell)).unwrap();
+    assert!(text.text.starts_with("Cell") && text.len() > end, "the cell's text grows after the caret");
+    assert!(text.tables.is_empty() && text.text.contains('\t'), "the file's table comes in as tabbed text");
+    assert_eq!(d.story(sid).unwrap().tables.len(), 1, "the target table is still the story's only table");
+    d.check().unwrap();
+}
+
+/// Text placed into a cell picked with `table.select` leaves the caret after it: the next
+/// keystroke goes in there instead of replacing the cell's text as a selected cell would.
+#[test]
+fn typing_after_placing_into_a_selected_cell_keeps_the_placed_text() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = StoryId(s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.select", &json!({"story": sid.0, "table": table, "rows": [0, 0], "cols": [0, 0]})).unwrap();
+    let b64 = super::super::file::base64_encode(b"Placed");
+    s.execute("file.place", &json!({"base64": b64, "name": "a.txt"})).unwrap();
+    s.execute("text.insert", &json!({"text": "!"})).unwrap();
+    let cell = designcraft_doc::CellAddr { table, row: 0, col: 0 };
+    let text = &s.doc().unwrap().doc.text_story(sid, Some(cell)).unwrap().text;
+    assert!(text.contains("Placed") && text.contains('!'), "the placed text stays and the typed one joins it: {text:?}");
+}
+
+/// Text placed into a cell of an Exactly-height row that it doesn't fit reports overset, as a
+/// frame's would: the cell's text is what overflows, not the story around the table.
+#[test]
+fn placing_more_text_than_an_exact_height_cell_holds_reports_overset() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = StoryId(s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setRowHeight", &json!({"story": sid.0, "table": table, "row": 0, "height": 60, "mode": "exactly"})).unwrap();
+    let place = |s: &mut Session, text: &str| {
+        s.execute("table.select", &json!({"story": sid.0, "table": table, "rows": [0, 0], "cols": [0, 0]})).unwrap();
+        let b64 = super::super::file::base64_encode(text.as_bytes());
+        s.execute("file.place", &json!({"base64": b64, "name": "a.txt"})).unwrap()["overset"].as_bool()
+    };
+    assert_eq!(place(&mut s, "Fits"), Some(false), "a short text fits the cell");
+    assert_eq!(place(&mut s, &"A line of placed text.\n".repeat(40)), Some(true), "forty lines don't fit 60 pt");
+}
+
+/// Update Link of a Formatted on First Import table turned from tall and narrow to short and
+/// wide takes the file's shape and texts.
+#[test]
+fn a_refreshed_table_takes_the_new_shape_when_rows_go_and_columns_come() {
+    fn sheet(rows: usize, cols: usize) -> Story {
+        let data: Vec<Vec<String>> = (0..rows).map(|r| (0..cols).map(|c| format!("{r}.{c}")).collect()).collect();
+        let mut story = Story::with_text(StoryId(1), "", ParaFormat::default());
+        story.insert_table(0, designcraft_doc::Table::from_strings(1, &data, 200.0, &ParaFormat::default(), &Default::default()));
+        story
+    }
+    let (mut story, from) = (sheet(6, 2), sheet(2, 5));
+    let (_, replaced) = super::refresh::refresh(&designcraft_doc::Styles::default(), &mut story, 1, &from).unwrap();
+    let (t, f) = (&story.tables[&1], &from.tables[&1]);
+    assert_eq!((t.nrows(), t.ncols()), (f.nrows(), f.ncols()), "the file's shape");
+    let last = |t: &designcraft_doc::Table| t.cell(t.nrows() - 1, t.ncols() - 1).unwrap().text.text.clone();
+    assert_eq!(last(t), last(f), "the far corner holds the file's text");
+    assert!(replaced, "rows went");
+    story.check().unwrap();
 }

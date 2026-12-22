@@ -27,9 +27,13 @@ impl<'r> Importer<'r> {
             link_srcs: Vec::new(),
             index_refs: Vec::new(),
             objects: Vec::new(),
+            literal_marks: 0,
         };
         self.walk_story_nodes(&source.children, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
-        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, .. } = b;
+        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, literal_marks, .. } = b;
+        if literal_marks > 0 {
+            self.warnings.push(format!("{literal_marks} private-use character(s) that DesignCraft uses as text markers were left out of a story"));
+        }
         for (me, start, end) in link_srcs {
             // A cell's or a footnote's story is built under the `StoryId(0)` placeholder, so a
             // range recorded against it names no story of the document (noted in review).
@@ -44,11 +48,18 @@ impl<'r> Importer<'r> {
             chars.push(CharRun { len: 0, format: last });
         }
         let mut tables = BTreeMap::new();
-        for (pi, t) in tbls {
+        let mut captions = Vec::new();
+        for (pi, t, count) in tbls {
             if let Some(p) = paras.get_mut(pi) {
                 p.table = Some(t.id);
+                if count > 0 {
+                    captions.push((pi, t.id, count, t.options.caption_position));
+                }
                 tables.insert(t.id, Arc::new(t));
             }
+        }
+        for (pi, id, count, position) in captions {
+            mark_caption_paras(&mut paras, pi, id, count, position);
         }
         let notes = notes.into_iter().enumerate().map(|(i, text)| Arc::new(designcraft_doc::Footnote { id: i as u64 + 1, text })).collect();
         let mut anchor_list = Vec::new();
@@ -92,6 +103,7 @@ impl<'r> Importer<'r> {
             direction: if source.right_to_left() { designcraft_doc::TextDirection::RightToLeft } else { designcraft_doc::TextDirection::LeftToRight },
             vertical: source.vertical(),
             optical_margin,
+            frame_grid: None,
             rev: 0,
             tables,
             notes,
@@ -111,6 +123,7 @@ impl<'r> Importer<'r> {
             st.tables.retain(|_, _| false);
             for p in &mut st.paras {
                 p.table = None;
+                p.caption_of = None;
             }
         }
         st
@@ -160,7 +173,7 @@ impl<'r> Importer<'r> {
                 Node::PageReference(reference) => self.page_reference_node(reference, b, cf),
                 Node::TextVariable(values) => {
                     let text = self.text_variable_instance(values);
-                    b.push(&text, cf);
+                    b.push_literal(&text, cf);
                 }
                 Node::Item(_) | Node::Other(_) => self.object_node(node, b, pf, pchars, cf, brk),
             }
@@ -181,7 +194,7 @@ impl<'r> Importer<'r> {
         let mut chars = self.char_attrs(&c);
         // A paragraph range inside a tracked change is part of that change.
         chars.change = chars.change.or(cf.over.change);
-        let npf = ParaFormat { style, para, chars: CharAttrs::default(), table: None };
+        let npf = ParaFormat { style, para, chars: CharAttrs::default(), table: None, caption_of: None };
         if b.fresh
             && let Some(last) = b.paras.last_mut()
         {
@@ -212,8 +225,10 @@ impl<'r> Importer<'r> {
     fn table_node(&mut self, node: &craft_idml::model::TextNode, b: &mut StoryBuilder, pf: &ParaFormat, cf: &CharFormat) {
         // `None` once the file-wide cell budget is spent: the table is not read at all rather
         // than kept as a 1 x 1 (noted in review).
-        if let Some(t) = self.table(&crate::xml::from_craft(node.to_el())) {
-            b.push_table(t, pf, cf);
+        let e = crate::xml::from_craft(node.to_el());
+        let captions = super::table::caption_paragraph_count(&e);
+        if let Some(t) = self.table(&e) {
+            b.push_table(t, captions, pf, cf);
         }
     }
 
@@ -427,6 +442,56 @@ impl<'r> Importer<'r> {
                 s.frames = order;
             }
         }
+        // With every frame in its story, the stories set along a path are known.
+        self.path_tables_to_text();
+    }
+
+    /// Type on a path sets one line along the path and can't hold a table: a story whose frames
+    /// are all on paths gets its tables as text, cells separated by tabs and rows by returns, with
+    /// a warning. In a story that also has another frame, the tables are set there.
+    fn path_tables_to_text(&mut self) {
+        // Each story with a frame → whether one of its frames can hold a table.
+        let mut holds_tables: std::collections::BTreeMap<StoryId, bool> = Default::default();
+        let mut mark = |i: &designcraft_doc::Item| {
+            if let Some(tf) = i.text_frame() {
+                *holds_tables.entry(tf.story).or_default() |= tf.options.holds_tables();
+            }
+        };
+        for sp in self.spreads.iter().chain(self.parents.iter()) {
+            for it in &sp.items {
+                it.walk(&mut mark);
+            }
+        }
+        // Anchored frames are kept in their story's objects, a cell's or a note's included.
+        let mut texts: Vec<&Story> = self.stories.values().collect();
+        while let Some(st) = texts.pop() {
+            texts.extend(st.notes.iter().chain(&st.endnotes).map(|n| &n.text));
+            texts.extend(st.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text)));
+            for o in &st.objects {
+                o.item.walk(&mut mark);
+            }
+        }
+        let anchor = designcraft_doc::TABLE_ANCHOR.len_utf8();
+        for sid in holds_tables.into_iter().filter(|(_, holds)| !holds).map(|(sid, _)| sid) {
+            let Some(st) = self.stories.get_mut(&sid) else { continue };
+            let done = st.tables_to_text();
+            if done.is_empty() {
+                continue;
+            }
+            // Hyperlink sources were recorded as byte ranges of the story with its tables.
+            for (at, len) in done.iter().copied() {
+                let moved = |x: usize| if x >= at + anchor { x - anchor + len } else { x };
+                for (story, start, end) in self.link_text_srcs.values_mut() {
+                    if *story == sid {
+                        (*start, *end) = (moved(*start), moved(*end));
+                    }
+                }
+            }
+            let name = self.story_ids.iter().find(|(_, v)| **v == sid).map_or("?", |(k, _)| k.as_str());
+            let warning = format!("IDML: story {name} is text on a path; {} table(s) converted to text", done.len());
+            self.warnings.push(warning.clone());
+            self.story_warnings.entry(sid).or_default().push(warning);
+        }
     }
 
     fn frame_story(&self, id: ItemId) -> Option<StoryId> {
@@ -479,7 +544,7 @@ fn content_node(parts: &[craft_idml::model::ContentPart], b: &mut StoryBuilder, 
                     .filter(|c| *c != '\u{FEFF}')
                     .map(|c| if c == '\n' || c == '\r' || c == '\u{2029}' { st::FORCED_LINE_BREAK } else { c })
                     .collect();
-                b.push(&text, cf);
+                b.push_literal(&text, cf);
             }
             craft_idml::model::ContentPart::Ace(ace) => {
                 if let Some(ch) = ace_char(&ace.code().to_string()) {
@@ -489,6 +554,15 @@ fn content_node(parts: &[craft_idml::model::ContentPart], b: &mut StoryBuilder, 
             craft_idml::model::ContentPart::Pi { .. } => {}
         }
     }
+}
+
+/// A character that stands for something held outside the story text (a note, a table, an index
+/// reference...). Only the element that carries the payload may add it: written literally in
+/// `Content`, it would take the entry of the next real one.
+fn is_payload_mark(c: char) -> bool {
+    use designcraft_doc as doc;
+    [st::TABLE_ANCHOR, doc::FOOTNOTE_REF, doc::ENDNOTE_REF, doc::NOTE_MARK, doc::ANCHOR_MARK, doc::XREF_MARK, doc::INDEX_MARK, doc::OBJECT_MARK]
+        .contains(&c)
 }
 
 fn break_node(b: &mut StoryBuilder, pf: &ParaFormat, cf: &CharFormat, brk: Option<&str>) {
@@ -515,8 +589,8 @@ struct StoryBuilder {
     /// The current paragraph has no content yet (its format can still be set by a range).
     fresh: bool,
     last: CharFormat,
-    /// Tables by anchor paragraph index.
-    tables: Vec<(usize, Table)>,
+    /// Tables by anchor paragraph index, with the caption paragraph count each claims.
+    tables: Vec<(usize, Table, usize)>,
     /// Content after a table anchor starts a new paragraph (with this format).
     after_table: Option<ParaFormat>,
     /// Footnote texts in reference order.
@@ -524,6 +598,8 @@ struct StoryBuilder {
     /// Text destinations (Self, name) and cross-reference sources (Self, format Self) in order.
     anchors: Vec<(String, String)>,
     index_refs: Vec<designcraft_doc::IndexRef>,
+    /// Marker characters found written in `Content` and left out.
+    literal_marks: usize,
     xrefs: Vec<XrefSource>,
     /// `HyperlinkTextSource` Self and the byte range of the text it wrapped (#1446).
     link_srcs: Vec<(String, usize, usize)>,
@@ -540,8 +616,15 @@ struct XrefSource {
 }
 
 impl StoryBuilder {
+    /// [`Self::push`] for text read from the file, which may hold our marker characters literally.
+    fn push_literal(&mut self, s: &str, f: &CharFormat) {
+        let kept: String = s.chars().filter(|&c| !is_payload_mark(c)).collect();
+        self.literal_marks += s.chars().count() - kept.chars().count();
+        self.push(&kept, f);
+    }
+
     /// A table gets an anchor paragraph of its own.
-    fn push_table(&mut self, t: Table, pf: &ParaFormat, cf: &CharFormat) {
+    fn push_table(&mut self, t: Table, captions: usize, pf: &ParaFormat, cf: &CharFormat) {
         let para_empty = self.text.rsplit('\n').next().is_none_or(str::is_empty);
         if !para_empty {
             self.after_table = None;
@@ -550,7 +633,7 @@ impl StoryBuilder {
         }
         self.after_table = None;
         self.push(&st::TABLE_ANCHOR.to_string(), cf);
-        self.tables.push((self.paras.len() - 1, t));
+        self.tables.push((self.paras.len() - 1, t, captions));
         self.after_table = Some(pf.clone());
         self.fresh = false;
     }
@@ -573,6 +656,23 @@ impl StoryBuilder {
             Some(r) if r.format == *f => r.len += s.len(),
             _ => self.runs.push(CharRun { len: s.len(), format: f.clone() }),
         }
+    }
+}
+
+/// Flags up to `count` paragraphs beside table `id`'s anchor paragraph `anchor` as its caption: the
+/// ones before it for a `Before` caption, after it otherwise. The run stops at another table's
+/// anchor or another table's caption, and at the story's edge.
+fn mark_caption_paras(paras: &mut [ParaFormat], anchor: usize, id: u64, count: usize, position: designcraft_doc::CaptionPosition) {
+    let step = |i: usize| match position {
+        designcraft_doc::CaptionPosition::Before => i.checked_sub(1),
+        designcraft_doc::CaptionPosition::After => i.checked_add(1),
+    };
+    let mut at = anchor;
+    for _ in 0..count {
+        let Some(next) = step(at) else { break };
+        let Some(p) = paras.get_mut(next).filter(|p| p.table.is_none() && p.caption_of.is_none()) else { break };
+        p.caption_of = Some(id);
+        at = next;
     }
 }
 

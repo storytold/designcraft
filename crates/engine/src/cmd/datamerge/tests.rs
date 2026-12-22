@@ -368,6 +368,43 @@ fn data_source_delimiter_override_and_tsv_extension_win() {
 
 /// #2874: a tab-delimited `.csv` file splits into separate fields and merges their values,
 /// while `.csv` files whose header splits on unquoted `,` stay comma-delimited.
+/// Spreadsheet exports in a Windows code page or as UTF-16 "Unicode text" attach with their
+/// letters intact; only the code page one warns, since its encoding was guessed.
+#[test]
+fn data_source_reads_code_page_and_utf16_exports() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    let cp1252 = b"Name;Stra\xdfe\nM\xfcller;K\xf6nigsweg 1\n";
+    let selected = exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(cp1252), "name": "Adressen.csv"}));
+    assert_eq!(selected["fields"], json!([{"name": "Name", "kind": "text"}, {"name": "Stra\u{df}e", "kind": "text"}]));
+    assert_eq!(s.documents()[0].doc.data_merge.sources[0].rows, vec![vec!["M\u{fc}ller", "K\u{f6}nigsweg 1"]]);
+    assert!(selected["warnings"][0].as_str().is_some_and(|w| w.contains("UTF-8")), "{}", selected["warnings"]);
+
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend("Name\tOrt\nZo\u{eb}\tK\u{f8}benhavn\n".encode_utf16().flat_map(u16::to_le_bytes));
+    let selected = exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&utf16), "name": "export.txt"}));
+    assert_eq!(s.documents()[0].doc.data_merge.sources[0].rows, vec![vec!["Zo\u{eb}", "K\u{f8}benhavn"]]);
+    assert_eq!(selected["warnings"], json!([]));
+
+    let bare: Vec<u8> = "Name\nAda\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let msg = err(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&bare), "name": "bare.csv"}));
+    assert!(msg.contains("byte order mark"), "{msg}");
+    let cyrillic: Vec<u8> =
+        "\u{418}\u{43c}\u{44f};\u{413}\u{43e}\u{440}\u{43e}\u{434}\n\u{410}\u{43d}\u{44f};\u{41c}\u{43e}\u{441}\u{43a}\u{432}\u{430}\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+    let msg = err(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&cyrillic), "name": "cyr.csv"}));
+    assert!(msg.contains("byte order mark"), "{msg}");
+    let stray = exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(b"Name\nA\0B\n"), "name": "stray.csv"}));
+    assert_eq!(stray["records"], 1, "a stray NUL in UTF-8 text is not UTF-16");
+
+    let mut cut = utf16.clone();
+    cut.push(b'x');
+    let selected = exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(&cut), "name": "export.txt"}));
+    assert!(selected["warnings"][0].as_str().is_some_and(|w| w.contains("UTF-8")), "a cut-off UTF-16 file warns: {}", selected["warnings"]);
+}
+
 #[test]
 fn csv_name_sniffs_tab_and_semicolon_separators() {
     let tab_csv = "Name\tPosition\tStrasse\tPLZ\tOrt\nAda\tLead\tHauptstr 1\t10115\tBerlin\nGrace\tAdmiral\tRing 2\t80331\tMunich\n";
@@ -647,7 +684,7 @@ fn kind_marks_and_hard_errors_do_not_attach() {
     let bad = scratch("bad").join("bad.csv");
     std::fs::write(&bad, [0xFFu8, 0xFE, 0x00]).unwrap();
     let msg = err(&mut s, "data.source.select", json!({"path": bad}));
-    assert!(msg.contains("not UTF-8"), "{msg}");
+    assert!(msg.contains("no header"), "{msg}");
     assert_eq!(s.documents()[0].doc.data_merge.sources[0].fields[0].name, "Photo");
 
     assert!(err(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(b",City\nAda,Town\n"), "name": "e.csv"})).contains("empty"));
@@ -1087,6 +1124,35 @@ fn an_image_field_at_the_insertion_point_merges_as_an_inline_image() {
     assert!((wide.1 - width).abs() < 0.01 && (wide.2 - width / 8.0).abs() < 0.01, "a wide image is scaled down to the frame: {wide:?}");
 }
 
+/// An image merged at a text insertion point is a new graphic frame: it takes the default graphic
+/// frame style's fill, stroke, corners and effects.
+#[test]
+fn a_merged_inline_image_takes_the_whole_default_graphic_frame_style() {
+    let dir = scratch("inline-image-style");
+    let data = dir.join("data");
+    write_png_sized(&data.join("pics").join("small.png"), 40, 20);
+    write(&data.join("cards.csv"), "Name,@Photo\nAda,pics/small.png\n");
+
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(
+        &mut s,
+        "style.object.edit",
+        json!({"name": designcraft_doc::BASIC_GRAPHICS_FRAME, "fill": "[Paper]", "stroke": {"swatch": "[Black]", "weight": 2}, "corners": {"shape": "rounded", "size": 5}, "feather": 3}),
+    );
+    exec(&mut s, "data.source.select", json!({"path": data.join("cards.csv")}));
+    let made = text_frame(&mut s, [36.0, 36.0, 236.0, 236.0], "Photo: ", None);
+    exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 7, "focus": 7}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo"}));
+    exec(&mut s, "data.merge", json!({}));
+    let doc = &s.documents()[s.active_index().unwrap()].doc;
+    let images: Vec<_> = doc.stories.values().flat_map(|st| &st.objects).filter(|o| matches!(o.item.content, Content::Graphic(_))).collect();
+    assert_eq!(images.len(), 1);
+    let it = &images[0].item;
+    assert_eq!((it.fill.swatch.as_str(), it.stroke.swatch.as_str(), it.stroke.weight, it.effects.feather), ("[Paper]", "[Black]", 2.0, 3.0));
+    assert!(!it.corners.is_none(), "the style's corners");
+}
+
 /// A QR field at a text insertion point is refused instead of merging its payload as text.
 #[test]
 fn a_qr_field_at_the_insertion_point_is_refused() {
@@ -1327,18 +1393,6 @@ fn tiling_rows_first_bottom_inset_and_refusals() {
     assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or("").contains("its own page")));
 
     let mut s = Session::new();
-    exec(&mut s, "file.new", json!({}));
-    text_frame(&mut s, [72.0, 72.0, 172.0, 172.0], "<<Name>>", None);
-    select_csv(&mut s, "Name\nA\nB\n");
-    exec(&mut s, "data.options", json!({"perPage": "multiple"}));
-    let before = s.documents().len();
-    let msg = err(&mut s, "data.merge", json!({}));
-    let after = s.documents().len();
-    println!("GATING tiling refusal added no document (before {before}, after {after})");
-    assert!(msg.contains("facing pages"), "{msg}");
-    assert_eq!(before, after);
-
-    let mut s = Session::new();
     new_doc(&mut s, 2);
     text_frame(&mut s, [72.0, 72.0, 172.0, 172.0], "<<Name>>", None);
     select_csv(&mut s, "Name\nA\nB\n");
@@ -1415,11 +1469,11 @@ fn check_missing_merge_source(dir: &Path) {
     assert_eq!(missing.documents()[0].history.undo.len(), missing_undo);
 }
 
-fn check_refused_facing_page_merge(dir: &Path) {
+fn check_refused_merge(dir: &Path) {
     let refuse = dir.join("refuse.csv");
     write(&refuse, "Name\nAda\nGrace\n");
     let mut refused = Session::new();
-    exec(&mut refused, "file.new", json!({}));
+    exec(&mut refused, "file.new", json!({"pages": 2}));
     text_frame(&mut refused, [36.0, 36.0, 240.0, 80.0], "", None);
     exec(&mut refused, "data.source.select", json!({"path": &refuse}));
     exec(&mut refused, "data.placeholder.add", json!({"field": "Name"}));
@@ -1428,7 +1482,7 @@ fn check_refused_facing_page_merge(dir: &Path) {
     std::fs::write(&refuse, &body).unwrap();
     let refuse_undo = refused.documents()[0].history.undo.len();
     let msg = err(&mut refused, "data.merge", json!({"perPage": "multiple"}));
-    assert!(msg.contains("facing pages"), "{msg}");
+    assert!(msg.contains("one page"), "{msg}");
     assert_eq!(refused.documents().len(), 1);
     assert_eq!(refused.documents()[0].doc.data_merge.sources[0].status, SourceStatus::Ok);
     assert_eq!(refused.documents()[0].history.undo.len(), refuse_undo);
@@ -1549,7 +1603,7 @@ fn update_remove_preview_inline_rows_and_old_files() {
     assert!(s.documents()[s.active_index().unwrap()].doc.data_merge.sources.is_empty());
 
     check_missing_merge_source(&dir);
-    check_refused_facing_page_merge(&dir);
+    check_refused_merge(&dir);
     check_preview_update_save(&mut s, &dir, &csv, &id);
 }
 
@@ -1789,6 +1843,37 @@ fn facing_pages_merge_tiles_short_blocks_without_stacking() {
     assert_eq!(origins.len(), 3, "one text frame per record");
     let unique: std::collections::BTreeSet<_> = origins.iter().collect();
     assert_eq!(unique.len(), 3, "no two records may share a page and coordinates: {origins:?}");
+}
+
+/// A new print document has facing pages, so Multiple records must tile there too: the copies
+/// on the right-hand page of a spread land on that page, not on top of the left-hand page's.
+#[test]
+fn facing_pages_multiple_records_fill_left_and_right_pages() {
+    let mut s = Session::new();
+    exec(&mut s, "file.new", json!({"facingPages": true, "pages": 1, "width": 612, "height": 792}));
+    text_frame(&mut s, [72.0, 72.0, 272.0, 272.0], "<<Name>>", None);
+    select_csv(&mut s, "Name\nA\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nL\nM\nN\nO\n");
+    exec(&mut s, "data.options", json!({"perPage": "multiple"}));
+    let r = exec(&mut s, "data.merge", json!({}));
+    assert!(r["pages"].as_u64().unwrap() >= 3, "the records need a right-hand page: {r}");
+
+    let doc = &s.documents()[s.active_index().unwrap()].doc;
+    let mut per_page = std::collections::BTreeMap::<usize, Vec<(i32, i32)>>::new();
+    for sp in &doc.spreads {
+        for it in &sp.items {
+            let b = it.bounds();
+            per_page.entry(doc.page_of_item(it.id).unwrap_or(usize::MAX)).or_default().push((b.x0.round() as i32, b.y0.round() as i32));
+        }
+    }
+    let first = per_page.get(&0).map(Vec::len).unwrap_or(0);
+    assert!(first > 1, "several records share the first page: {per_page:?}");
+    for page in 0..2 {
+        let spots = per_page.get(&page).cloned().unwrap_or_default();
+        let unique: std::collections::BTreeSet<_> = spots.iter().collect();
+        assert_eq!(spots.len(), first, "page {page} is as full as the first: {per_page:?}");
+        assert_eq!(unique.len(), spots.len(), "no two records overlap on page {page}: {per_page:?}");
+    }
+    assert!(per_page.get(&2).is_some_and(|spots| !spots.is_empty()), "the right-hand page gets records: {per_page:?}");
 }
 
 // #1522: each record's copy of an anchored object needs its own id, or the merged file won't reopen.
@@ -2278,4 +2363,69 @@ fn data_merge_opens_the_first_spread() {
         serde_json::to_value(designcraft_doc::SpreadRef::Doc(0)).unwrap(),
         "the merged document opens on its first spread"
     );
+}
+
+/// Copied guides hold their source coordinates: the pages they land on settle to the template's
+/// sizes after the guides are copied, and relayout must not carry them a second time.
+#[test]
+fn merge_copies_guides_of_a_right_to_left_template_with_mixed_page_widths() {
+    let mut s = Session::new();
+    exec(&mut s, "file.new", json!({"facingPages": true, "pages": 4, "width": 612, "height": 792}));
+    exec(&mut s, "layout.documentSetup", json!({"binding": "rightToLeft"}));
+    s.edit(|d, _| {
+        for (i, w) in [612.0, 500.0, 400.0, 612.0].into_iter().enumerate() {
+            let (si, pi) = d.page_loc(i).unwrap();
+            std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].width = w;
+        }
+        for sp in &mut d.spreads {
+            std::sync::Arc::make_mut(sp).relayout();
+        }
+        Ok(())
+    })
+    .unwrap();
+    // The right page of the second spread starts where the narrower left page next to it ends.
+    let (page, left) = {
+        let d = &s.doc().unwrap().doc;
+        (d.page(1).map(|p| (p.side, p.x, p.width)).unwrap(), d.page(2).map(|p| (p.x, p.width)).unwrap())
+    };
+    assert_eq!(page.0, designcraft_doc::PageSide::Right);
+    assert_eq!(page.1, left.0 + left.1, "{page:?} next to {left:?}");
+    assert!(left.1 < page.2, "the pages differ in width");
+    let offset = 50.0;
+    let guide = page.1 + offset;
+    exec(&mut s, "guide.add", json!({"spread": 1, "page": 0, "orientation": "vertical", "position": guide}));
+    let pages = s.doc().unwrap().doc.page_count();
+    select_csv(&mut s, "Title\nOne\nTwo\n");
+    text_frame(&mut s, [20.0, 20.0, 200.0, 100.0], "<<Title>>", None);
+    assert_eq!(exec(&mut s, "data.merge", json!({}))["records"], 2);
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.page_count(), 2 * pages);
+    let offsets: Vec<(usize, f64)> = (0..d.page_count())
+        .filter_map(|i| d.page(i).map(|p| (i, p)))
+        .flat_map(|(i, p)| p.guides.iter().map(move |g| (i, g.position - p.x)))
+        .collect();
+    assert_eq!(offsets, [(1, offset), (1 + pages, offset)], "the guide stays {offset} pt into its page in both records");
+}
+
+/// A record's copy can share a spread with the next record's first page; that page settling to its
+/// size must not carry the guides already copied.
+#[test]
+fn merge_keeps_copied_guides_when_records_share_a_spread() {
+    let mut s = Session::new();
+    exec(&mut s, "file.new", json!({"facingPages": true, "pages": 2, "width": 612, "height": 792}));
+    exec(&mut s, "layout.documentSetup", json!({"binding": "rightToLeft"}));
+    exec(&mut s, "layout.pageSize", json!({"pages": [1], "width": 300}));
+    exec(&mut s, "layout.pageSize", json!({"pages": [2], "width": 400}));
+    exec(&mut s, "guide.add", json!({"spread": 1, "page": 0, "orientation": "vertical", "position": 433}));
+    select_csv(&mut s, "Title\nOne\nTwo\nThree\nFour\n");
+    text_frame(&mut s, [20.0, 20.0, 200.0, 100.0], "<<Title>>", None);
+    exec(&mut s, "data.merge", json!({}));
+    let d = &s.doc().unwrap().doc;
+    let at: Vec<(usize, f64)> =
+        (0..d.page_count()).filter_map(|i| d.page(i).map(|p| (i, p))).flat_map(|(i, p)| p.guides.iter().map(move |g| (i, g.position))).collect();
+    // Each copy keeps the template's coordinate, as the merge always did.
+    for (page, position) in at.iter().filter(|(i, _)| *i >= 2) {
+        assert_eq!(*position, 433.0, "copy on page {page}: {at:?}");
+    }
+    assert_eq!(at.iter().filter(|(i, _)| *i >= 2).count(), 3, "{at:?}");
 }

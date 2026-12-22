@@ -16,6 +16,9 @@ testing = []
 craft-mime = { workspace = true }
 craft-print = { workspace = true }
 craft-docpath = { workspace = true }
+# Style shortcuts are stored and compared as the keymap reads chords.
+craft-keymap = { workspace = true }
+craft-proof = { workspace = true }
 designcraft-images = { workspace = true }
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
@@ -34,6 +37,7 @@ designcraft-idml = { workspace = true }
 craft-file-formats = { workspace = true }
 craft-csv = { workspace = true }
 craft-indd = { workspace = true }
+craft-objects = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -42,6 +46,8 @@ craft-xml = { workspace = true }
 craft-svg = { workspace = true }
 caseless = { workspace = true }
 unicode-segmentation = { workspace = true }
+# Zipped packages (file.openBytes); designcraft-format already builds it, on the web too.
+zip = { workspace = true }
 # Content hashes of linked files (`asset_io::content_hash`).
 sha2 = "0.10"
 
@@ -53,8 +59,12 @@ tempfile = { workspace = true }
 same-file = { workspace = true }
 
 [dev-dependencies]
+craft-xls = { workspace = true, features = ["test-support"] }
 designcraft-fonts = { workspace = true, features = ["testing"] }
+# Writes password-protected PDFs for the placing tests.
+craft-pdf = { workspace = true, features = ["cos"] }
 zip = { workspace = true }
+image = { workspace = true, features = ["png"] }
 hayro-syntax = "0.7.2"
 hayro-interpret = { version = "0.7.0", default-features = false, features = ["embed-fonts"] }
 hayro-cmap = "0.1"

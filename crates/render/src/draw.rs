@@ -3,7 +3,7 @@ use super::stroke::image_want;
 use super::types::{DisplayQuality, Frame, RenderOptions};
 use super::{
     Affine, Arc, BezPath, BlendMode, Compose, ComposedStory, Content, DcBlend, Document, Item, Mix, RenderContext, Renderer, Shape, ShownOn,
-    SpreadRef, StoryId, Vec2, blendspace, corners, fx, grid, images, kurbo, peniko,
+    SpreadRef, StoryId, Vec2, blendspace, fx, grid, images, kurbo, peniko,
 };
 
 /// An item's fill under its content; an overprinting fill multiplies into what is beneath.
@@ -275,7 +275,7 @@ impl Renderer {
         if !self.bare {
             self.stats.items += 1;
         }
-        let bp = if it.corners.is_none() { it.path.to_bezpath() } else { corners::apply(&it.path, &it.corners) };
+        let bp = crate::stroke::stroked_path(it);
         let layered = it.opacity < 0.999 || it.blend != DcBlend::Normal;
         if layered {
             ctx.set_transform(Affine::IDENTITY);

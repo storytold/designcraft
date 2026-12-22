@@ -699,9 +699,9 @@ fn cell_diagonal_lines_draw_in_front_of_or_behind_the_cell_text() {
 fn degenerate_dash_patterns_draw_solid_and_fill_types_close_table_corners() {
     let fine = designcraft_doc::StrokeType::Dashed { pattern: vec![1e-6, 1e-6] };
     // Expanding these would take ~10^8 dashes per edge.
-    assert!(text::cell_stroke(&fine, 4.0, 200.0).dash_pattern.is_empty());
-    assert!(text::cell_stroke(&designcraft_doc::StrokeType::Dotted, 1e-6, 200.0).dash_pattern.is_empty());
-    assert!(!text::cell_stroke(&designcraft_doc::StrokeType::Dashed { pattern: vec![3.0, 2.0] }, 1.0, 200.0).dash_pattern.is_empty());
+    assert!(crate::EdgeLine::of(&fine, 4.0, 200.0).stroke(4.0).dash_pattern.is_empty());
+    assert!(crate::EdgeLine::of(&designcraft_doc::StrokeType::Dotted, 1e-6, 200.0).stroke(1e-6).dash_pattern.is_empty());
+    assert!(!crate::EdgeLine::of(&designcraft_doc::StrokeType::Dashed { pattern: vec![3.0, 2.0] }, 1.0, 200.0).stroke(1.0).dash_pattern.is_empty());
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 400.0), lid, "", ParaFormat::default()).unwrap();
@@ -775,6 +775,41 @@ fn table_gradient_fill_is_continuous_across_cells() {
 }
 
 #[test]
+fn a_cell_gradient_follows_its_angle() {
+    let mut d = Document::new(&NewDocument::default());
+    let mut gradient = designcraft_color::Gradient::default();
+    gradient.stops[0].color = designcraft_color::Color::rgb(1.0, 0.0, 0.0);
+    gradient.stops[1].color = designcraft_color::Color::rgb(0.0, 0.0, 1.0);
+    d.swatches.push(designcraft_color::Swatch {
+        name: "Cell gradient".into(),
+        value: designcraft_color::SwatchValue::Gradient { gradient },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), d.default_layer(), "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+    t.rows[0].height = 120.0;
+    t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    for cell in &mut t.cells {
+        cell.fill = "Cell gradient".into();
+        cell.gradient_angle = Some(90.0);
+    }
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let cache = Cache::new();
+    let rect = cache.get(&d, sid, None).frames[0].tables[0].rect;
+    let mut renderer = Renderer::new();
+    renderer.threads = 0;
+    let img = renderer.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    let px = |x: f64, y: f64| img.pixel(x as u32, y as u32);
+    let change = |a: [u8; 4], b: [u8; 4]| (0..3).map(|i| (i16::from(a[i]) - i16::from(b[i])).abs()).sum::<i16>();
+    let c = rect.center();
+    let vertical = change(px(c.x, rect.y0 + 10.0), px(c.x, rect.y1 - 10.0));
+    let horizontal = change(px(rect.x0 + 10.0, c.y), px(rect.x1 - 10.0, c.y));
+    assert!(vertical > horizontal, "at 90° the colour runs top to bottom: vertical {vertical}, horizontal {horizontal}");
+}
+
+#[test]
 fn renders_tables() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
@@ -807,6 +842,71 @@ fn renders_tables() {
         .filter(|&(x, y)| img.pixel(x, y)[0] < 100)
         .count();
     assert!(dark > 30, "cell text pixels: {dark}");
+}
+
+#[test]
+fn a_nested_table_is_clipped_to_its_cell() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 400.0), lid, "", ParaFormat::default()).unwrap();
+    // A nested table twice as wide as its cell, filled cyan; its right half lies over the
+    // empty, white neighbour of the outer table.
+    let mut inner = designcraft_doc::Table::new(78, 1, 2, 0, 0, 180.0);
+    for c in 0..2 {
+        let cell = inner.cell_mut(0, c).unwrap();
+        cell.fill = "C=100 M=0 Y=0 K=0".into();
+        cell.text.insert(0, "a");
+    }
+    let mut outer = designcraft_doc::Table::new(77, 1, 2, 0, 0, 200.0);
+    outer.cell_mut(0, 0).unwrap().text.insert_table(0, inner);
+    d.story_mut(sid).unwrap().insert_table(0, outer);
+    let cache = Cache::new();
+    let cs = cache.get(&d, sid, None);
+    let frag = &cs.frames[0].tables[0];
+    let container = frag.cell(0, 0).unwrap();
+    let nested = &container.text.frames[0].tables[0];
+    let centre = |c: usize| nested.cell(0, c).unwrap().rect.center() + container.origin.to_vec2();
+    let (shown, hidden) = (centre(0), centre(1));
+    assert!(hidden.x > container.rect.x1, "the nested table must overflow its cell");
+    assert!(frag.cell(0, 1).unwrap().rect.contains(hidden));
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    let cyan = |p: [u8; 4]| p[0] < 80 && p[2] > 150;
+    assert!(cyan(img.pixel(shown.x as u32, shown.y as u32)), "the part inside the cell is drawn");
+    let beyond = img.pixel(hidden.x as u32, hidden.y as u32);
+    assert!(!cyan(beyond) && beyond[0] > 200, "nothing paints right of the container cell: {beyond:?}");
+}
+
+#[test]
+fn clip_contents_hides_text_past_the_cell_edge() {
+    // An unbreakable word wider than its cell overhangs into the empty cell to its right.
+    let ink_past_edge = |clip: bool| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+        let mut t = designcraft_doc::Table::new(1, 1, 2, 0, 0, 300.0);
+        t.columns[0].width = 60.0;
+        t.columns[1].width = 200.0;
+        let cell = t.cell_mut(0, 0).unwrap();
+        cell.text.insert(0, "WWWWWWWWWWWW");
+        let len = cell.text.len();
+        cell.text.format_chars(0..len, |f| f.over.no_break = Some(true));
+        cell.clip_text = clip;
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        let cache = Cache::new();
+        let next = cache.get(&d, sid, None).frames[0].tables[0].cell(0, 1).unwrap().rect;
+        let mut r = Renderer::new();
+        r.threads = 0;
+        let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+        // Inside the next cell, clear of the edge strokes.
+        ((next.x0 + 3.0) as u32..(next.x1 - 3.0) as u32)
+            .flat_map(|x| ((next.y0 + 2.0) as u32..(next.y1 - 2.0) as u32).map(move |y| (x, y)))
+            .filter(|&(x, y)| img.pixel(x, y)[0] < 128)
+            .count()
+    };
+    assert!(ink_past_edge(false) > 0, "the word overhangs its cell");
+    assert_eq!(ink_past_edge(true), 0, "Clip Contents to Cell hides the overhang");
 }
 
 /// A one-page PDF (612 x 792 pt) that draws `content`.
@@ -945,7 +1045,7 @@ fn dotted_strokes_draw_every_dot() {
         }
     }
     // Table and paragraph rules: one round dot per period.
-    let stroke = text::cell_stroke(&designcraft_doc::StrokeType::Dotted, 4.0, 96.0);
+    let stroke = crate::EdgeLine::of(&designcraft_doc::StrokeType::Dotted, 4.0, 96.0).stroke(4.0);
     let edge = kurbo::Line::new((0.0, 0.0), (96.0, 0.0));
     let outline = kurbo::stroke(kurbo::Shape::path_elements(&edge, 0.01), &stroke, &kurbo::StrokeOpts::default(), 0.01);
     let dots = outline.elements().iter().filter(|e| matches!(e, kurbo::PathEl::MoveTo(_))).count();
@@ -1150,4 +1250,177 @@ fn an_item_above_its_page_stays_off_a_spread_that_touches_at_the_spine() {
     assert!(on_page[0] < 80 && on_page[2] > 150, "{on_page:?}");
     let on_pasteboard = img.pixel(612 + 100, 792 + 72 - 20);
     assert!(on_pasteboard[0] < 80 && on_pasteboard[2] > 150, "{on_pasteboard:?}");
+}
+
+/// Per-spread pasteboard clips (`RenderOptions::spread_clips`) keep each spread's items inside
+/// its own pasteboard rectangle (including asymmetric enlarged pasteboards and items more than
+/// 2000 pt past the page) without bleeding onto neighbours (#4071).
+#[test]
+fn spread_clips_isolate_each_spread_and_allow_enlarged_pasteboards() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..NewDocument::default() });
+    let lid = d.default_layer();
+    // Spread 0 has a tall cyan box reaching well past its base bottom pasteboard (792 + 72 = 864).
+    let id0 = designcraft_doc::ItemId(d.alloc());
+    let mut tall =
+        Item::new(id0, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 750.0, 300.0, 1050.0)));
+    tall.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(0), tall, None).unwrap();
+    let placed = [
+        Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY },
+        Placed { spread: SpreadRef::Doc(1), xf: Affine::translate(Vec2::new(0.0, 792.0 + 144.0)) },
+    ];
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let opts = RenderOptions {
+        background: Some([128, 128, 128, 255]),
+        spread_clips: vec![
+            (SpreadRef::Doc(0), Rect::new(-612.0, -72.0, 1224.0, 864.0)),
+            (SpreadRef::Doc(1), Rect::new(-612.0, 864.0, 1224.0, 1800.0)),
+        ],
+        ..RenderOptions::default()
+    };
+    let img = r.render(&d, &Cache::new(), &placed, (612, 1200), Affine::IDENTITY, &opts);
+    // Inside spread 0's bottom pasteboard: cyan box is visible.
+    let inside = img.pixel(200, 840);
+    assert!(inside[0] < 80 && inside[2] > 150, "inside spread 0 pasteboard: {inside:?}");
+    // Below spread 0's pasteboard boundary (y 864) the box is clipped: at y 880 spread 1's own
+    // pasteboard (its page starts at 936) and at y 960 its page look like the pixels beside them,
+    // where the box never reaches.
+    assert_eq!(img.pixel(200, 880), img.pixel(500, 880), "clipped in spread 1 pasteboard");
+    assert_eq!(img.pixel(200, 960), img.pixel(500, 960), "clipped on spread 1 paper");
+
+    // An enlarged pasteboard whose clip ends 2458 pt below the page (792) must not be culled by the old
+    // 2000 pt margin.
+    let id_far = designcraft_doc::ItemId(d.alloc());
+    let mut far =
+        Item::new(id_far, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 3100.0, 300.0, 3200.0)));
+    far.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(0), far, None).unwrap();
+    let opts_far = RenderOptions {
+        background: Some([128, 128, 128, 255]),
+        spread_clips: vec![(SpreadRef::Doc(0), Rect::new(-612.0, -72.0, 1224.0, 3250.0))],
+        ..RenderOptions::default()
+    };
+    let img_far = r.render(&d, &Cache::new(), &placed[..1], (400, 300), Affine::translate(Vec2::new(0.0, -3000.0)), &opts_far);
+    let seen = img_far.pixel(200, 150);
+    assert!(seen[0] < 80 && seen[2] > 150, "item in enlarged pasteboard > 2000 pt away is rendered: {seen:?}");
+}
+
+/// A group paints its members wherever it is drawn: a member whose own layer is hidden still shows, which is why a
+/// swatch dropped on it colours it. The control hides the member itself, which does not paint.
+#[test]
+fn a_group_paints_a_member_whose_own_layer_is_hidden() {
+    let render = |member_hidden: bool| {
+        let mut d = Document::new(&NewDocument::default());
+        let base = d.default_layer();
+        let hidden = designcraft_doc::LayerId(d.alloc());
+        d.layers.push(designcraft_doc::Layer {
+            id: hidden,
+            name: "Hidden".into(),
+            color: [255, 0, 0],
+            visible: false,
+            locked: false,
+            printable: true,
+            show_guides: true,
+            lock_guides: false,
+            suppress_wrap_when_hidden: false,
+        });
+        let path = designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 300.0, 300.0));
+        let mut member = Item::new(designcraft_doc::ItemId(d.alloc()), hidden, designcraft_doc::Shape::Rectangle, path);
+        member.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+        member.hidden = member_hidden;
+        let mut group = Item::new(designcraft_doc::ItemId(d.alloc()), base, designcraft_doc::Shape::Group, designcraft_geom::PathData::default());
+        group.content = designcraft_doc::Content::Group { items: vec![std::sync::Arc::new(member)] };
+        d.insert_item(designcraft_doc::SpreadRef::Doc(0), group, None).unwrap();
+        assert!(d.layer(base).is_some_and(|l| l.visible), "the group's own layer is visible");
+        let cache = Cache::new();
+        let mut r = Renderer::new();
+        r.threads = 0;
+        let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+        let w = img.width as usize;
+        let i = (200 * w + 200) * 4;
+        (img.pixels[i], img.pixels[i + 1], img.pixels[i + 2])
+    };
+    let (r, g, b) = render(false);
+    assert!(b > 180 && r < 60 && g > 100, "the member on a hidden layer paints through its group, in its cyan: {r} {g} {b}");
+    let (r, g, b) = render(true);
+    assert!(r > 230 && g > 230 && b > 230, "the control, a hidden member, paints nothing (paper): {r} {g} {b}");
+    // The layer flag itself is what the group ignores: a top-level item on the same hidden layer is not painted.
+    let mut d = Document::new(&NewDocument::default());
+    let base = d.default_layer();
+    let hidden = designcraft_doc::LayerId(d.alloc());
+    d.layers.push(designcraft_doc::Layer {
+        id: hidden,
+        name: "Hidden".into(),
+        color: [255, 0, 0],
+        visible: false,
+        locked: false,
+        printable: true,
+        show_guides: true,
+        lock_guides: false,
+        suppress_wrap_when_hidden: false,
+    });
+    let mut loose = Item::new(
+        designcraft_doc::ItemId(d.alloc()),
+        hidden,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 300.0, 300.0)),
+    );
+    loose.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(designcraft_doc::SpreadRef::Doc(0), loose, None).unwrap();
+    assert!(d.layer(base).is_some_and(|l| l.visible));
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    let i = (200 * img.width as usize + 200) * 4;
+    let (r, g, b) = (img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]);
+    assert!(r > 230 && g > 230 && b > 230, "a top-level item on a hidden layer paints nothing, so the flag works: {r} {g} {b}");
+}
+
+/// A note anchor in type on a path gets the same orange mark as in a text frame: at its place
+/// along the path and turned with it.
+#[test]
+fn a_note_in_type_on_a_path_shows_its_marker_along_the_path() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    // A path running straight down the page: the type is turned a quarter turn.
+    let (x, y0, y1) = (150.0, 100.0, 500.0);
+    let line = designcraft_geom::PathData::single(designcraft_geom::SubPath::new(
+        vec![
+            designcraft_geom::Anchor::corner(designcraft_geom::Point::new(x, y0)),
+            designcraft_geom::Anchor::corner(designcraft_geom::Point::new(x, y1)),
+        ],
+        false,
+    ));
+    let mut it = designcraft_doc::Item::new(id, lid, designcraft_doc::Shape::GraphicLine, line);
+    let sid = designcraft_doc::StoryId(d.alloc());
+    let mut tf = designcraft_doc::TextFrame { story: sid, options: Default::default() };
+    tf.options.path = Some(designcraft_doc::PathType::default());
+    it.content = designcraft_doc::Content::Text(tf);
+    let mut st = designcraft_doc::Story::with_text(sid, "Along the path", ParaFormat::default());
+    st.insert(5, &designcraft_doc::NOTE_MARK.to_string());
+    st.frames = vec![id];
+    assert_eq!(st.editorial.len(), 1, "the anchor has its note");
+    d.stories.insert(sid, Arc::new(st));
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let opts = RenderOptions { note_indicators: true, ..Default::default() };
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &opts).unwrap();
+    let orange = |p: [u8; 4]| p[0] > 220 && (110..180).contains(&p[1]) && p[2] < 90;
+    let pts: Vec<(u32, u32)> =
+        (0..img.height).flat_map(|py| (0..img.width).map(move |px| (px, py))).filter(|&(px, py)| orange(img.pixel(px, py))).collect();
+    assert!(!pts.is_empty(), "the note anchor shows its marker");
+    let (xs, ys) = (pts.iter().map(|p| p.0 as f64), pts.iter().map(|p| p.1 as f64));
+    let (x_lo, x_hi) = xs.clone().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    let (y_lo, y_hi) = ys.clone().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    assert!(x_lo < x + 1.0 && x_hi > x - 1.0, "the marker crosses the path: x {x_lo}..{x_hi}");
+    assert!(y_lo > y0 && y_hi < (y0 + y1) / 2.0, "near the anchor, early on the path: y {y_lo}..{y_hi}");
+    assert!(x_hi - x_lo > y_hi - y_lo, "turned with the path, across it: {}x{}", x_hi - x_lo, y_hi - y_lo);
+    let plain = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    assert!(!pts.iter().any(|&(px, py)| orange(plain.pixel(px, py))), "no marker with the preference off");
 }

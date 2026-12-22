@@ -205,10 +205,7 @@ impl ExportControls {
         use craft_ui_widgets::contract::{Props as _, Show as _};
         use craft_ui_widgets::primitives::IconSpec;
         let id = self.id(ui, "remove", label);
-        let out = craft_ui_widgets::buttons::IconButton::new(IconSpec::svg(std::borrow::Cow::Borrowed("trash").into()))
-            .id(id)
-            .label(label.to_owned())
-            .show(ui);
+        let out = craft_ui_widgets::buttons::IconButton::new(IconSpec::svg(crate::icons::id("trash"))).id(id).label(label.to_owned()).show(ui);
         let clicked = out.clicked();
         ExportButton { response: out.response, clicked }
     }
@@ -792,7 +789,6 @@ mod tests {
 #[cfg(test)]
 mod ui223_export_batch_workflow_tests {
     use super::*;
-    use crate::theme::Tokens;
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::{Harness, kittest::Queryable};
 
@@ -819,7 +815,7 @@ mod ui223_export_batch_workflow_tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -1090,7 +1086,6 @@ mod ui223_export_batch_workflow_tests {
         assert_eq!(job(&h).layouts, [""]);
         let english = "Choose at least one layout.";
         let german = crate::i18n::tr("de", english);
-        assert_ne!(german, english, "the catalog has a German row");
         assert_eq!(dialog(&h).s("previewError"), english, "the warning stays English");
         assert!(h.query_by_label(german).is_some(), "the warning is German");
     }

@@ -128,6 +128,8 @@ fn panel_options_size_and_arrange_the_panel() {
     app.run("file.new", json!({"pages": 6, "facingPages": true})).unwrap();
     app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
     app.ui.dock_tab = "pages".into();
+    // The whole column, so the panel has an empty part below the pages.
+    app.run("window.panel.close", json!({"panel": "layers"})).unwrap();
     let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
     let page = |h: &Harness<'_, crate::test_window::Window>| h.get_by_label("Page 1").rect();
     let medium = page(&h).height();
@@ -696,6 +698,67 @@ mod framework_path {
         let settled = THUMB_RENDERS.with(std::cell::Cell::get);
         steps(&mut h, 8);
         assert_eq!(THUMB_RENDERS.with(std::cell::Cell::get), settled, "an unchanged document renders nothing");
+    }
+
+    /// Moving the caret or selecting changes the document's revision but nothing a thumbnail shows,
+    /// and typing on one page leaves the other pages as they were: only the edited page's thumbnail
+    /// is drawn again (#2735).
+    #[test]
+    fn caret_moves_redraw_no_thumbnails_and_typing_only_its_page() {
+        let mut app = app_with(12, false);
+        let r = app
+            .run("frame.create", json!({"spread": 1, "rect": [36, 36, 400, 300], "content": "text", "text": "Some words to move through."}))
+            .unwrap();
+        let story = r["story"].as_u64().unwrap();
+        let opened = THUMB_RENDERS.with(std::cell::Cell::get);
+        let mut h = open(app, vec2(280.0, 900.0));
+        // Frames at a set time, and the thumbnails they rendered.
+        let frames = |h: &mut Installed, time: f64, n: usize| {
+            let before = THUMB_RENDERS.with(std::cell::Cell::get);
+            for _ in 0..n {
+                h.input_mut().time = Some(time);
+                steps(h, 1);
+            }
+            THUMB_RENDERS.with(std::cell::Cell::get) - before
+        };
+        frames(&mut h, 0.0, 4);
+        let shown = THUMB_RENDERS.with(std::cell::Cell::get) - opened;
+        assert!(shown > 2, "several pages are in view: {shown}");
+        // Typing: the frames before the pause compare no thumbnail with the edited document.
+        h.state_mut().run("text.select", json!({"story": story, "anchor": 3})).unwrap();
+        h.state_mut().run("text.insert", json!({"text": "y"})).unwrap();
+        let compared = THUMB_COMPARISONS.with(std::cell::Cell::get);
+        assert_eq!(frames(&mut h, 1.0, 3), 0);
+        assert_eq!(THUMB_COMPARISONS.with(std::cell::Cell::get), compared, "a keystroke's frames compare nothing");
+        frames(&mut h, 1.0 + THUMB_QUIET_SECS + 0.01, shown + 1);
+        let mut time = 1.0;
+        // The frame after each command, then frames past THUMB_QUIET_SECS, one per thumbnail in view.
+        let mut redraws_after = |h: &mut Installed, id: &str, params: serde_json::Value| {
+            let revision = h.state().session.active().unwrap().revision;
+            h.state_mut().run(id, params).unwrap();
+            assert_ne!(h.state().session.active().unwrap().revision, revision, "{id} gives a new revision");
+            time += 10.0;
+            frames(h, time, 1) + frames(h, time + THUMB_QUIET_SECS + 0.01, shown + 1)
+        };
+        assert_eq!(redraws_after(&mut h, "text.select", json!({"story": story, "anchor": 3})), 0);
+        assert_eq!(redraws_after(&mut h, "text.move", json!({"dir": "right"})), 0);
+        assert_eq!(redraws_after(&mut h, "text.move", json!({"dir": "right", "word": true})), 0);
+        let compared = THUMB_COMPARISONS.with(std::cell::Cell::get);
+        assert_eq!(redraws_after(&mut h, "text.insert", json!({"text": "x"})), 1, "only the page with the text");
+        let compared = THUMB_COMPARISONS.with(std::cell::Cell::get) - compared;
+        assert!(compared == 1 && shown > 1, "the thumbnails in view share one comparison over all frames: {compared}");
+        assert_eq!(redraws_after(&mut h, "text.move", json!({"dir": "left"})), 0);
+        // Hiding a condition changes no story, only what its text shows: every thumbnail is drawn again.
+        h.state_mut().run("condition.new", json!({"name": "EU"})).unwrap();
+        h.state_mut().run("text.select", json!({"story": story, "anchor": 0, "focus": 4})).unwrap();
+        h.state_mut().run("condition.apply", json!({"name": "EU"})).unwrap();
+        redraws_after(&mut h, "text.move", json!({"dir": "left"}));
+        assert_eq!(redraws_after(&mut h, "condition.options", json!({"name": "EU", "visible": false})), shown);
+        // Hyphenation exceptions and endnote options are document-level inputs damage doesn't compare.
+        assert_eq!(redraws_after(&mut h, "hyphenation.addException", json!({"word": "ex~am~ple"})), shown);
+        assert_eq!(redraws_after(&mut h, "endnote.options", json!({"startAt": 2})), shown);
+        // Reloaded fonts compose the same document again: every thumbnail is drawn again.
+        assert_eq!(redraws_after(&mut h, "font.reload", json!({})), shown);
     }
 
     /// New Parent adds the next parent and selects it, its menu duplicates it, and Parent Options… opens for it.
@@ -1426,6 +1489,27 @@ mod framework_path {
         click(&mut h, "Move Pages…");
         let d = h.state().ui.dialog.as_ref().expect("fallback cur Move Pages dialog from empty menu");
         assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(0)), Some(&json!(0)), None));
+    }
+
+    /// Move Pages to Document… opens on the page and the other open document, and OK moves the page there.
+    #[test]
+    fn move_pages_to_document_from_the_page_menu_moves_the_page_into_the_other_document() {
+        let mut h = open(app_with(4, false), vec2(300.0, 760.0));
+        h.state_mut().run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+        h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+        steps(&mut h, 2);
+        let moving = document(&h).page(1).unwrap().id;
+        right_click(&mut h, "Page 2");
+        click(&mut h, "Move Pages to Document…");
+        let d = h.state().ui.dialog.as_ref().expect("Move Pages to Document dialog");
+        assert_eq!(d.id, "cmd:layout.pages.moveToDocument");
+        let other = h.state().session.documents()[1].uid;
+        assert_eq!((d.s("pages"), d.fields.get(crate::dialogs::DOCUMENT_UID)), ("2".to_owned(), Some(&json!(other))));
+        crate::dialogs::confirm(h.state_mut()).unwrap();
+        steps(&mut h, 3);
+        let docs = h.state().session.documents();
+        assert_eq!((docs[0].doc.page_count(), docs[1].doc.page_count()), (3, 3));
+        assert!(docs[0].doc.pages().all(|(_, _, p)| p.id != moving), "the page left this document");
     }
 
     /// Grouped Move Pages… rejects confirmation without mutating any document or Undo/Redo history when another

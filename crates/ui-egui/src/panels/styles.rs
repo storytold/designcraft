@@ -12,7 +12,7 @@ pub fn character(app: &mut DesignApp, ui: &mut egui::Ui) {
 
 /// The Paragraph, Character and Object Styles panels: rows, menus, commands and Undo steps, drawn with the framework's
 /// components. Each pass collects what the user asked for and runs it after the components are shown.
-mod framework {
+pub(super) mod framework {
     use craft_ui_panels::sections::Section;
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
@@ -28,13 +28,12 @@ mod framework {
     use super::{object_style_of_selection, selection_overrides_styles};
 
     /// The look of the row of the current style: a tinted accent fill, which reads as the selected row.
-    const CURRENT: Variant = Variant::look(craft_theme::variant::Emphasis::Soft, craft_theme::variant::Tone::Accent);
+    pub(in crate::panels) const CURRENT: Variant = Variant::look(craft_theme::variant::Emphasis::Soft, craft_theme::variant::Tone::Accent);
     use crate::DesignApp;
-    use crate::panels::tabs::TabGlyph;
     use crate::theme::Tokens;
 
     /// What a pass of a panel asks for.
-    enum Act {
+    pub(in crate::panels) enum Act {
         /// A command.
         Run(&'static str, Value),
         /// The options dialog of a text style (paragraph when true).
@@ -47,7 +46,7 @@ mod framework {
         Delete(&'static str, String),
     }
 
-    fn finish(app: &mut DesignApp, acts: Vec<Act>) {
+    pub(in crate::panels) fn finish(app: &mut DesignApp, acts: Vec<Act>) {
         for act in acts {
             match act {
                 Act::Run(id, params) => {
@@ -62,18 +61,21 @@ mod framework {
                 Act::ObjectNew => {
                     crate::object_style_dialog::open_new(app);
                 }
-                Act::Delete(dialog, name) => app.ui.dialog = Some(crate::dialogs::Dialog::new(dialog, json!({"name": name}))),
+                Act::Delete(dialog, name) => {
+                    let doc = crate::object_style_dialog::document_key(app);
+                    app.ui.dialog = Some(crate::dialogs::Dialog::new(dialog, json!({"name": name, "doc": doc})));
+                }
             }
         }
     }
 
     /// A row of a style menu; whether it ran.
-    fn item(ui: &mut egui::Ui, salt: &str, label: String, enabled: bool) -> bool {
+    pub(in crate::panels) fn item(ui: &mut egui::Ui, salt: &str, label: String, enabled: bool) -> bool {
         MenuItem::new(label).id_salt(salt.to_owned()).enabled(enabled).show(ui).ran
     }
 
     /// A button at a panel's foot with the app's glyph; one that opens a menu says so.
-    fn glyph_button(
+    pub(in crate::panels) fn glyph_button(
         ui: &mut egui::Ui,
         salt: &str,
         glyph: &'static str,
@@ -81,9 +83,11 @@ mod framework {
         enabled: bool,
         menu: bool,
     ) -> craft_ui_widgets::buttons::ButtonOutput {
-        let face = TabGlyph(glyph);
-        let button =
-            IconButton::new(IconSpec::glyph(&face)).id_salt(salt.to_owned()).label(label.to_owned()).tooltip(label.to_owned()).enabled(enabled);
+        let button = IconButton::new(IconSpec::svg(crate::icons::id(glyph)))
+            .id_salt(salt.to_owned())
+            .label(label.to_owned())
+            .tooltip(label.to_owned())
+            .enabled(enabled);
         if menu { button.popup(PopupKind::Menu).show(ui) } else { button.show(ui) }
     }
 
@@ -95,6 +99,21 @@ mod framework {
         } else {
             st.doc.styles.character.iter().map(|s| s.name.clone()).collect()
         };
+        // Each style's shortcut as menus show it and as a screen reader names it, by style name.
+        let platform = app.keymap.platform();
+        let held: Vec<(&String, &String)> = if para {
+            st.doc.styles.paragraph.iter().map(|s| (&s.name, &s.shortcut)).collect()
+        } else {
+            st.doc.styles.character.iter().map(|s| (&s.name, &s.shortcut)).collect()
+        };
+        let shortcuts: std::collections::HashMap<String, (String, String)> = held
+            .into_iter()
+            .filter(|(_, sc)| !sc.is_empty())
+            .map(|(n, sc)| {
+                let texts = craft_keymap::Chord::parse(sc).map_or_else(|_| (sc.clone(), sc.clone()), |c| (c.display(platform), c.spoken(platform)));
+                (n.clone(), texts)
+            })
+            .collect();
         let attrs = crate::panels::text_attrs(app);
         let current = attrs.as_ref().and_then(|a| a[if para { "paragraphStyle" } else { "characterStyle" }].as_str().map(str::to_string));
         let overrides = attrs
@@ -130,12 +149,12 @@ mod framework {
                     if para && n == designcraft_doc::NO_PARA_STYLE {
                         continue;
                     }
-                    text_row(&lang, ui, para, n, state, &groups, &mut acts);
+                    text_row(&lang, ui, para, (n.as_str(), shortcuts.get(n)), state, &groups, &mut acts);
                 }
                 for g in &groups {
                     Section::new(g.clone()).id_salt(("style_group", para, g)).show(ui, |ui, _| {
                         for n in names.iter().filter(|n| n.rsplit_once('/').is_some_and(|(x, _)| x == g)) {
-                            text_row(&lang, ui, para, n, state, &groups, &mut acts);
+                            text_row(&lang, ui, para, (n.as_str(), shortcuts.get(n)), state, &groups, &mut acts);
                         }
                     });
                 }
@@ -184,12 +203,13 @@ mod framework {
     }
 
     /// One text style: a click applies it (⌥ clears overrides), a double click edits it, and the context menu holds
-    /// edit, apply, redefine, break link, move to group and delete.
+    /// edit, apply, redefine, break link, move to group and delete. Its shortcut, as (shown, spoken), is dimmed at the
+    /// row's end, as a menu row shows one.
     fn text_row(
         lang: &str,
         ui: &mut egui::Ui,
         para: bool,
-        n: &str,
+        (n, shortcut): (&str, Option<&(String, String)>),
         (current, overridden): (Option<&str>, bool),
         groups: &[String],
         acts: &mut Vec<Act>,
@@ -202,12 +222,31 @@ mod framework {
         let editable = n != if para { designcraft_doc::NO_PARA_STYLE } else { designcraft_doc::NO_CHAR_STYLE };
         let apply = if para { "style.paragraph.apply" } else { "style.character.apply" };
         let kind = if para { "paragraph" } else { "character" };
-        let out = Button::new(row_label.clone())
-            .id_salt(("style_row", para, n.to_owned()))
-            .variant(if is_current { CURRENT } else { Variant::GHOST })
-            .align(HAlign::Start)
-            .sizing(Sizing::FillWidth)
-            .show(ui);
+        let button = || {
+            let b = Button::new(row_label.clone())
+                .id_salt(("style_row", para, n.to_owned()))
+                .variant(if is_current { CURRENT } else { Variant::GHOST })
+                .align(HAlign::Start)
+                .sizing(Sizing::FillWidth);
+            match shortcut {
+                Some((_, spoken)) => b.description(format!("{} {spoken}", tr("Shortcut"))),
+                None => b,
+            }
+        };
+        let out = match shortcut {
+            Some((shown, _)) => {
+                let line = Row::new().id_salt(("style_row_line", para, n.to_owned())).fill_width().show(ui, |ui, _| {
+                    let out = button().show(ui);
+                    Text::new(shown.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                    out
+                });
+                match line.inner {
+                    Some(out) => out,
+                    None => return,
+                }
+            }
+            None => button().show(ui),
+        };
         if out.clicks >= 2 && editable {
             acts.push(Act::Options(para, n.to_owned()));
         } else if out.clicked() {
@@ -281,7 +320,9 @@ mod framework {
         let summary = current.as_ref().map_or_else(String::new, |(n, over)| shown(n, *over));
         let icon = t.icon;
         let mut acts: Vec<Act> = Vec::new();
-        let (mut create, mut clear) = (None, false);
+        let (mut create, mut clear, mut trash) = (None, false, None::<String>);
+        // The style Delete and Duplicate act on: the selection's, unless it is a built-in one.
+        let deletable = current.as_ref().map(|(n, _)| n.clone()).filter(|n| !designcraft_doc::is_builtin_object_style(n));
         ui.push_id(("framework-object-styles", identity), |ui| {
             Stack::new().id_salt("object_styles").fill_width().show(ui, |ui, _| {
                 if !summary.is_empty() {
@@ -324,6 +365,12 @@ mod framework {
                             if item(ui, "apply", format!("{} \"{}\"", tr("Apply"), name), selected) {
                                 acts.push(Act::Run("style.object.apply", json!({"name": n})));
                             }
+                            if item(ui, "duplicate", tr("Duplicate Style"), editable) {
+                                acts.push(Act::Run("style.object.duplicate", json!({"name": n})));
+                            }
+                            if item(ui, "delete", tr("Delete Style…"), !designcraft_doc::is_builtin_object_style(n)) {
+                                acts.push(Act::Delete("deleteObjectStyle", n.clone()));
+                            }
                         });
                     });
                 }
@@ -339,15 +386,31 @@ mod framework {
                             {
                                 acts.push(Act::ObjectOptions(n.clone()));
                             }
+                            if let Some((n, _)) = current.as_ref().filter(|(n, _)| n != designcraft_doc::NO_OBJECT_STYLE)
+                                && item(ui, "duplicate_current", tr("Duplicate Style"), true)
+                            {
+                                acts.push(Act::Run("style.object.duplicate", json!({"name": n})));
+                            }
+                            if item(ui, "delete_current", tr("Delete Style…"), deletable.is_some())
+                                && let Some(n) = &deletable
+                            {
+                                acts.push(Act::Delete("deleteObjectStyle", n.clone()));
+                            }
                         });
                     clear |= glyph_button(ui, "object_styles_clear", "style-clear", &tr("Clear Overrides"), over, false).clicked() && over;
                     let new = glyph_button(ui, "object_styles_new", "style-new", &tr("Create New Style"), true, false);
                     if new.clicked() {
                         create = Some(new.mods.alt);
                     }
+                    if glyph_button(ui, "object_styles_delete", "trash", &tr("Delete Style"), deletable.is_some(), false).clicked() {
+                        trash = deletable.clone();
+                    }
                 });
             });
         });
+        if let Some(n) = trash {
+            acts.push(Act::Delete("deleteObjectStyle", n));
+        }
         if clear {
             acts.push(Act::Run("style.object.clearOverrides", json!({})));
         }
@@ -379,7 +442,7 @@ fn overrides_its_style(doc: &designcraft_doc::Document, it: &designcraft_doc::It
 }
 
 /// Whether any selected object differs from its object style (Clear Overrides clears them all).
-fn selection_overrides_styles(app: &DesignApp) -> bool {
+pub(crate) fn selection_overrides_styles(app: &DesignApp) -> bool {
     app.session.active().is_some_and(|st| st.selection.items.iter().filter_map(|i| st.doc.item(*i)).any(|it| overrides_its_style(&st.doc, it)))
 }
 
@@ -475,6 +538,58 @@ mod tests {
         text_style_steps(&mut h, 3);
         let styles = h.state().session.active().unwrap().doc.styles.object.iter().map(|o| o.name.clone()).collect::<Vec<_>>();
         assert!(styles.contains(&"Object Style 1".to_string()), "{styles:?}");
+    }
+
+    /// The trash button opens Delete Object Style for the selected frame's style; confirming with a
+    /// replacement removes the style and moves the frame to the replacement.
+    #[test]
+    fn object_styles_panel_deletes_the_selected_style_with_a_replacement() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let id = app.run("frame.create", json!({"rect": [36, 36, 136, 136], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": [id]})).unwrap();
+        app.run("style.object.create", json!({"name": "Framed", "fromSelection": false, "stroke": {"swatch": "[Paper]", "weight": 3}})).unwrap();
+        app.run("style.object.create", json!({"name": "Plain", "fromSelection": false})).unwrap();
+        app.run("style.object.apply", json!({"name": "Framed"})).unwrap();
+        let mut h = panel_harness(app, vec2(320.0, 300.0), true, object);
+        text_style_steps(&mut h, 4);
+        text_style_click(&mut h, "Delete Style");
+        text_style_steps(&mut h, 3);
+        let dialog = h.state().ui.dialog.as_ref().expect("the delete dialog opens");
+        assert_eq!((dialog.id.as_str(), dialog.s("name")), ("deleteObjectStyle", "Framed".to_string()));
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("replaceWith".into(), json!("Plain"));
+        crate::dialogs::confirm(h.state_mut()).unwrap();
+        text_style_steps(&mut h, 3);
+        let app = h.state();
+        let doc = &app.session.active().unwrap().doc;
+        assert!(doc.styles.object_style("Framed").is_none());
+        assert_eq!(doc.item(designcraft_doc::ItemId(id)).unwrap().object_style, "Plain");
+    }
+
+    /// A Delete Object Style dialog opened on one document does nothing once another is active.
+    #[test]
+    fn delete_object_style_dialog_refuses_after_the_document_changed() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("style.object.create", json!({"name": "Framed", "fromSelection": false})).unwrap();
+        let first = app.session.active().unwrap().uid;
+        let doc = crate::object_style_dialog::document_key(&app);
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("deleteObjectStyle", json!({"name": "Framed", "doc": doc})));
+        app.run("file.new", json!({})).unwrap();
+        app.run("style.object.create", json!({"name": "Framed", "fromSelection": false})).unwrap();
+        assert_ne!(app.session.active().unwrap().uid, first);
+        assert!(crate::dialogs::confirm(&mut app).is_err());
+        assert!(app.session.active().unwrap().doc.styles.object_style("Framed").is_some());
+        let open = app.ui.dialog.as_ref().expect("the refused dialog stays open");
+        assert!(!open.s("status").is_empty(), "the refusal is shown");
+
+        // Opened through the control channel, the dialog binds the active document and confirms.
+        app.ui.dialog = None;
+        let ctx = egui::Context::default();
+        let (req, _) = crate::control::ControlRequest::new("ui.dialog.open", json!({"id": "deleteObjectStyle", "fields": {"name": "Framed"}}));
+        crate::control::handle(&mut app, &ctx, &req);
+        crate::dialogs::confirm(&mut app).unwrap();
+        assert!(app.session.active().unwrap().doc.styles.object_style("Framed").is_none());
     }
 
     /// Clear Overrides is on when any selected frame differs from its style, not only the first;
@@ -660,7 +775,7 @@ mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

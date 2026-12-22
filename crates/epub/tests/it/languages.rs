@@ -378,6 +378,34 @@ fn labels_and_references_spend_the_variable_budget() {
 }
 
 #[test]
+fn cell_list_labels_continue_the_host_list_in_the_variable_budget() {
+    let mut doc = Document::new(&NewDocument::default());
+    let host = "a\n".repeat(9);
+    let (_, id) = add(&mut doc, 36.0, &host, "English: USA");
+    let step = |p: &mut ParaFormat| {
+        p.para.list_type = Some(designcraft_doc::ListType::Numbers);
+        p.para.list_name = Some("Steps".into());
+    };
+    let mut table = Table::new(1, 1, 1, 0, 0, 200.0);
+    table.cells[0].text = Story::with_text(StoryId(0), "b", ParaFormat::default());
+    step(&mut table.cells[0].text.paras[0]);
+    let story = doc.story_mut(id).unwrap();
+    story.insert_table(host.len(), table);
+    story.paras.iter_mut().take(9).for_each(step);
+    // The labels "1." to "9." and then "10." (each with a tab) take 31 bytes: one too many for the
+    // value. A cell numbered from "1." again would take 30 and leave room for it.
+    let text = "x".repeat(designcraft_doc::generated::MAX_GENERATED_BYTES - 30);
+    doc.text_variables.push(TextVariable { name: "big".into(), kind: VarKind::Custom { text }, before: String::new(), after: String::new() });
+    let marker = var_char(doc.variable("big").unwrap()).unwrap().to_string();
+    add(&mut doc, 120.0, &marker, "German: 2006 Reform");
+    let epub = export_epub(&doc, &EpubOptions::default()).unwrap();
+    let body = entry(epub.clone(), "OEBPS/content.xhtml");
+    assert!(body.contains("value=\"10\"") || body.contains("start=\"10\""), "the cell continues the list: {}", &body[..body.len().min(2000)]);
+    assert!(!body.contains("xxxx"), "the writer left the value out");
+    assert!(package(epub).contains(">en"));
+}
+
+#[test]
 fn underscore_locale_marks_the_translated_heading() {
     let mut doc = Document::new(&NewDocument::default());
     add(&mut doc, 36.0, "English", "English: USA");
