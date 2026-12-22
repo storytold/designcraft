@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
-use designcraft_color::cms::{ColorSettings, active_settings};
+use designcraft_color::cms::{self, ColorSettings, active_settings};
 use designcraft_doc::{Document, PageId, PageSide, SpreadId, SpreadRef};
 use designcraft_render::{RenderOptions, Rendered};
 use egui::Color32;
@@ -48,9 +48,9 @@ type Source = (Weak<Document>, Weak<designcraft_compose::Cache>, Option<ColorSet
 
 /// Draw a thumbnail of `doc` composed in `cache` with `draw`, and record what it was drawn from.
 fn sourced(doc: &Arc<Document>, cache: &Arc<designcraft_compose::Cache>, draw: impl FnOnce() -> Option<Drawn>) -> (Source, Option<Drawn>) {
-    let colors = active_settings();
+    let (generation, colors) = (cms::generation(), active_settings());
     let drawn = draw();
-    let colors = (colors == active_settings()).then_some(colors);
+    let colors = (generation == cms::generation() && colors == active_settings()).then_some(colors);
     ((Arc::downgrade(doc), Arc::downgrade(cache), colors), drawn)
 }
 
@@ -240,7 +240,7 @@ fn thumb(app: &DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Option<eg
         }
         let wait = THUMB_QUIET_SECS - (now - clock.changed_at);
         // Asked only once it would be drawn again, so the frames of each keystroke compare nothing.
-        if wait <= 0.0 && in_colors && still_current(drawn, &st.doc, &app.session.cache, of) {
+        if wait <= 0.0 && in_colors && *rev != st.revision && still_current(drawn, &st.doc, &app.session.cache, of) {
             // Nothing it shows changed: it is of this revision too, and costs no render.
             *rev = st.revision;
             drawn.0 = Arc::downgrade(&st.doc);

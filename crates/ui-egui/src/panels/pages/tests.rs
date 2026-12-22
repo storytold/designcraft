@@ -735,6 +735,27 @@ mod framework_path {
         }
     }
 
+    /// Thumbnails drawn while images were still decoding are drawn again once more have finished, though the document
+    /// has not changed since.
+    #[test]
+    fn thumbnails_are_drawn_again_when_their_images_finish_decoding() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut h = open(app_with(3, false), vec2(280.0, 900.0));
+        steps(&mut h, 8);
+        let uid = h.state().session.active().unwrap().uid;
+        let earlier = designcraft_render::images::generation().wrapping_sub(1);
+        let mut waiting = 0;
+        for (_, thumb) in super::super::THUMBS.lock().unwrap().as_mut().unwrap().iter_mut().filter(|(k, _)| k.0 == uid) {
+            thumb.1 = Some((earlier, 0.0));
+            waiting += 1;
+        }
+        assert!(waiting > 1);
+        let before = THUMB_RENDERS.with(std::cell::Cell::get);
+        h.input_mut().time = Some(10.0);
+        steps(&mut h, waiting + 2);
+        assert_eq!(THUMB_RENDERS.with(std::cell::Cell::get) - before, waiting);
+    }
+
     /// Moving the caret or selecting changes the document's revision but nothing a thumbnail shows,
     /// and typing on one page leaves the other pages as they were: only the edited page's thumbnail
     /// is drawn again (#2735).
