@@ -249,7 +249,7 @@ fn line_stroke(paint: co::Paint, weight: f64, line: &EdgeLine) -> co::Stroke {
     (out.cap, out.dash) = match line {
         EdgeLine::Solid => (co::Cap::Square, Vec::new()),
         EdgeLine::Dashed(p) => (co::Cap::Butt, p.clone()),
-        EdgeLine::Dotted => (co::Cap::Round, vec![0.0, weight * 2.0]),
+        EdgeLine::Dotted => (co::Cap::Round, vec![0.0, weight * 3.0]),
     };
     out
 }
