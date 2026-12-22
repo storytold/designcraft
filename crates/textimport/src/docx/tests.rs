@@ -646,27 +646,39 @@ fn table_cells_read_text_like_body_paragraphs() {
 }
 
 /// Private-use characters in Word text (U+E000–U+E1FF) are not story markers: drop them in
-/// body paragraphs and table cells, but keep the page and column breaks the converter maps (#4247).
+/// body paragraphs, inline-object text and table cells, keep the page and column breaks the
+/// converter maps, and report the loss with one warning (#4247).
 #[test]
 fn private_use_text_is_not_read_as_story_markers() {
     let markers = "\u{E002}\u{E004}\u{E009}\u{E000}\u{E1FF}";
     let para = format!(r#"<w:p><w:r><w:t>a{markers}b</w:t></w:r></w:p>"#);
     let broken =
         format!(r#"<w:p><w:r><w:t>c{markers}</w:t><w:br w:type="page"/><w:t>d</w:t><w:br w:type="column"/><w:t>e{markers}f</w:t></w:r></w:p>"#);
+    // A field's result is inline-object text, filtered by its own path.
+    let field = format!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{markers}X{markers}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+    );
+    let with_object = format!(r#"<w:p><w:r><w:t>g</w:t></w:r>{field}<w:r><w:t>h</w:t></w:r></w:p>"#);
     let document = format!(
-        r#"<w:document {W}><w:body>{para}{broken}<w:tbl><w:tr><w:tc>{para}</w:tc><w:tc>{broken}</w:tc></w:tr></w:tbl></w:body></w:document>"#
+        r#"<w:document {W}><w:body>{para}{broken}{with_object}<w:tbl><w:tr><w:tc>{para}</w:tc><w:tc>{broken}</w:tc><w:tc>{with_object}</w:tc></w:tr></w:tbl></w:body></w:document>"#
     );
     let i = import(&docx(&document, "", "")).unwrap();
     i.story.check().unwrap();
     let (pb, cb) = (designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK);
     assert_eq!(
         i.story.text,
-        format!("ab\nc{pb}\nd{cb}\nef\n{}\n", designcraft_doc::TABLE_ANCHOR),
+        format!("ab\nc{pb}\nd{cb}\nef\ngXh\n{}\n", designcraft_doc::TABLE_ANCHOR),
         "body keeps its breaks and drops only stray markers"
     );
     let table = i.story.tables.values().next().unwrap();
     assert_eq!(table.cell(0, 0).unwrap().text.text, "ab");
     assert_eq!(table.cell(0, 1).unwrap().text.text, "c\nd\nef", "cell breaks become line breaks");
+    assert_eq!(table.cell(0, 2).unwrap().text.text, "gXh", "inline-object markers are dropped in cells");
+    let marker_warnings: Vec<_> = i.warnings.iter().filter(|w| w.contains("Private-use characters")).collect();
+    assert_eq!(marker_warnings.len(), 1, "the dropped characters are reported once: {:?}", i.warnings);
+    // A file without these characters gets no such warning.
+    let clean = import(&docx(&format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>plain</w:t></w:r></w:p></w:body></w:document>"#), "", "")).unwrap();
+    assert!(!clean.warnings.iter().any(|w| w.contains("Private-use characters")), "{:?}", clean.warnings);
 }
 
 #[test]
