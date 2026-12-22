@@ -691,6 +691,9 @@ fn a_header_or_footer_row_copied_alone_pastes_as_a_body_row_with_its_look() {
             let paper = designcraft_doc::AltFills { first: 1, next: 1, first_color: "[Paper]".into(), ..Default::default() };
             t.options.alt_rows = Some(paper);
             t.options.row_strokes = Some(designcraft_doc::AltStrokes { first: 1, next: 1, ..Default::default() });
+            // Left from when it was a body row; layout ignores both on header and footer rows.
+            t.rows[row].start = designcraft_doc::StartParagraph::NextFrame;
+            t.rows[row].keep_with_next = true;
             Ok(())
         })
         .unwrap();
@@ -715,6 +718,7 @@ fn a_header_or_footer_row_copied_alone_pastes_as_a_body_row_with_its_look() {
         let only = |d: &designcraft_doc::Document| (**d.story(to).unwrap().tables.values().next().unwrap()).clone();
         let holds = |t: &Table, what: &str| {
             assert_eq!(t.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [RowKind::Body], "{what}");
+            assert_eq!((t.rows[0].start, t.rows[0].keep_with_next), (designcraft_doc::StartParagraph::Anywhere, false), "{style} {what}");
             assert_eq!(look(t, 0), want, "{style} {what}");
             for cell in &t.cells {
                 assert_eq!((cell.style.as_str(), cell.style_direct), (style, styled), "{style} {what}");
