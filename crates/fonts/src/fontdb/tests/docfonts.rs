@@ -579,3 +579,28 @@ fn variable_font_instance_postscript_name_matches_postscript_face() {
     assert_eq!(db.add_font(var), 1);
     assert_eq!(db.postscript_face("DocFontVarPS-Medium"), Some(("DocFont VarPS".to_string(), "Medium".to_string())));
 }
+
+#[test]
+fn exact_postscript_match_wins_over_subset_prefix_alias() {
+    let root = temp_dir("exact-ps-over-subset");
+    let system = root.join("system");
+    let folder = root.join(DOCUMENT_FONTS_FOLDER);
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        system.join("ExactPS.ttf"),
+        font_with_names(&[(1, "DocFont ExactPS"), (2, "Regular"), (6, "DocFontShared-PS")], &['a', 'b']).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("SubsetPS.ttf"),
+        font_with_names(&[(1, "DocFont SubsetPS"), (2, "Regular"), (6, "ABCDEF+DocFontShared-PS")], &['a']).unwrap(),
+    )
+    .unwrap();
+    let db = FontDb::with_font_dirs(vec![system]);
+    let r = db.load_document_fonts(&folder, &|_| Ok(()));
+    assert_eq!(r.faces, 1);
+    let fonts = db.scoped(r.scope);
+    assert_eq!(fonts.postscript_face("DocFontShared-PS"), Some(("DocFont ExactPS".to_string(), "Regular".to_string())));
+    let _ = std::fs::remove_dir_all(&root);
+}
