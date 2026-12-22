@@ -5,7 +5,6 @@
 //! as `linkCheckOutput` holds them ([`crate::app::link_open::LinkOpen::held_output`]). The Book panel's Export PDF
 //! asks it about the book's latest preflight.
 
-use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui_widgets::display::Text;
 use craft_ui_widgets::layout_components::Stack;
@@ -25,7 +24,9 @@ use crate::effects_dialog::form::check;
 
 /// The alert's dialog id.
 pub(crate) const ALERT: &str = "preflightCheckOutput";
-pub(crate) const ALERT_FORM: Form = Form::new(alert).width(440.0).fixed_size();
+pub(crate) const ALERT_FORM: Form = Form::new(alert).width(440.0).extra(&[("Continue", CONTINUE)]).fixed_size();
+/// Set by the alert's Continue button.
+const CONTINUE: &str = "continue";
 /// The row limit's dialog id.
 pub(crate) const ROW_LIMIT: &str = "preflightRowLimit";
 pub(crate) const ROW_LIMIT_FORM: Form = Form::new(row_limit).width(340.0).fixed_size();
@@ -98,10 +99,6 @@ pub(crate) fn hold_book(app: &mut DesignApp, mut d: Dialog, p: &Value) -> Result
 }
 
 fn alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    let go_on = |d: &mut Dialog| {
-        d.fields.insert("action".into(), json!("continue"));
-        Some(true)
-    };
     let unchecked: Vec<String> =
         d.fields.get("unchecked").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     let unknown = d.fields.get("errors").is_none_or(Value::is_null);
@@ -121,8 +118,8 @@ fn alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             } else if answered {
                 ui.ctx().request_repaint();
             } else {
-                // The dialog's own buttons and Escape, which this form doesn't see, go first too.
-                d.fields.insert(AUTO_ANSWER.into(), json!("continue"));
+                // The dialog's buttons and Escape, which this form doesn't see, go first too.
+                d.fields.insert(AUTO_ANSWER.into(), json!(CONTINUE));
             }
         }
     }
@@ -136,7 +133,6 @@ fn alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         Some(n) => tr("Preflight found {n} errors in {profile}.").replace("{n}", &n.to_string()),
     };
     let text = text.replace("{profile}", &d.s("profile"));
-    let mut clicked = false;
     Stack::new().id_salt("preflight_check_output").fill_width().show(ui, |ui, _| {
         let shown = Text::new(text.clone()).sizing(Sizing::FillWidth).show(ui);
         // The result is said when it comes.
@@ -146,9 +142,8 @@ fn alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             let text = tr("Not checked while you edit: {rules}. Use File › Preflight… to check the document.").replace("{rules}", &rules.join(", "));
             Text::new(text).sizing(Sizing::FillWidth).show(ui);
         }
-        clicked |= Button::new(tr("Continue")).id_salt("preflight_check_output_continue").show(ui).clicked();
     });
-    if clicked { go_on(d) } else { None }
+    None
 }
 
 /// The alert's answer: Continue confirms the held output dialog again, past this check; Show
@@ -165,7 +160,7 @@ fn answered(app: &mut DesignApp, d: &Dialog, mut held: Dialog) -> Result<Value, 
     // The output is of the document the check was about.
     link_forms::activate_checked(app, d).inspect_err(|e| app.status(e.clone()))?;
     let book = d.fields.get(BOOK);
-    if d.s("action") != "continue" {
+    if !d.b(CONTINUE) && d.s("action") != CONTINUE {
         return match book {
             // Its rows say what was found. `window.panel` would close it where it is open as a flyout.
             Some(_) => app.run("window.panel.activate", json!({"panel": "book"})),

@@ -589,9 +589,8 @@ fn the_alert_before_output_opens_while_the_document_is_checked() {
         assert!(!pdf.exists());
         assert_eq!(h.state().app.preflight.inline_checks, 0);
         if go_on {
-            let app = &mut h.state_mut().app;
-            app.ui.dialog.as_mut().unwrap().fields.insert("action".into(), json!("continue"));
-            crate::dialogs::confirm(app).unwrap();
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Continue").click();
+            h.run_steps(4);
         } else {
             let job = jobs.try_recv().expect("the document is queued for a check");
             done.send(super::check(&mut None, &mut super::LinkListChecks::default(), job)).unwrap();
