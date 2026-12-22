@@ -37,7 +37,7 @@ const MAX_DEPTH: usize = 64;
 enum Art {
     Path { path: BezPath, fill: Option<Paint>, stroke: Option<Box<(Paint, StrokeStyle)>>, opacity: f32 },
     Group(Vec<Art>, f32),
-    Image { data: Arc<Vec<u8>>, format: (&'static str, &'static str), pixels: (u32, u32), transform: Affine, opacity: f32 },
+    Image { data: Arc<Vec<u8>>, format: (&'static str, &'static str), pixels: (u32, u32), transform: Affine, clip: Option<Rect>, opacity: f32 },
 }
 
 impl Art {
@@ -83,7 +83,7 @@ struct Notes {
     spread: usize,
     /// Radial gradients with a focal point off their centre (DesignCraft's are centred).
     focus: usize,
-    images: usize,
+    kept_images: usize,
     /// Paths whose fill-opacity and stroke-opacity differ (one object opacity holds only one).
     mixed_opacity: usize,
     too_deep: bool,
@@ -157,7 +157,7 @@ fn bezpath(segments: &[Segment], to_pt: Affine) -> BezPath {
 
 /// `parent` maps the nodes' parent space to document pixels (the scene keeps every node in its
 /// own space, which is where a gradient's geometry is defined).
-fn convert(nodes: &[SvgNode], parent: Affine, notes: &mut Notes, out: &mut Vec<Art>) {
+fn convert(nodes: &[SvgNode], parent: Affine, root: &designcraft_images::usvg::Group, clip: Option<Rect>, notes: &mut Notes, out: &mut Vec<Art>) {
     for node in nodes {
         match node {
             SvgNode::Path(path) => {
@@ -197,9 +197,15 @@ fn convert(nodes: &[SvgNode], parent: Affine, notes: &mut Notes, out: &mut Vec<A
                 }
                 out.push(Art::Path { path: bezpath(&path.segments, to_pt), fill, stroke: stroke.map(Box::new), opacity: 1.0 });
             }
-            SvgNode::Group { children, opacity, transform, .. } => {
+            SvgNode::Group { children, opacity, transform, source_path, features, .. } => {
                 let mut items = Vec::new();
-                convert(children, parent * Affine::new(*transform), notes, &mut items);
+                let parent = parent * Affine::new(*transform);
+                let next_clip = features.clip_path.then(|| group_clip(root, source_path.indices(), parent)).flatten();
+                let clip = match (clip, next_clip) {
+                    (Some(a), Some(b)) => Some(a.intersect(b)),
+                    (a, b) => a.or(b),
+                };
+                convert(children, parent, root, clip, notes, &mut items);
                 // usvg wraps nodes in groups for transforms and opacity; only a group of several
                 // objects stays a group. Its opacity goes to what it holds.
                 if items.len() > 1 {
@@ -226,17 +232,44 @@ fn convert(nodes: &[SvgNode], parent: Affine, notes: &mut Notes, out: &mut Vec<A
                     && let Some((pw, ph)) = designcraft_images::pixel_size(data)
                     && super::paste_image::check_pasted_size(pw, ph).is_ok()
                 {
-                    let transform = to_pt * Affine::translate((x, y)) * Affine::scale_non_uniform(w / f64::from(pw), h / f64::from(ph));
+                    let (pixels, origin, scale) = if format.0 == "jpg" && (5..=8).contains(&designcraft_images::orientation(data)) {
+                        let (pw, ph) = (ph, pw);
+                        let k = (w / f64::from(pw)).min(h / f64::from(ph));
+                        ((pw, ph), (x + (w - k * f64::from(pw)) / 2.0, y + (h - k * f64::from(ph)) / 2.0), (k, k))
+                    } else {
+                        ((pw, ph), (x, y), (w / f64::from(pw), h / f64::from(ph)))
+                    };
+                    let transform = to_pt * Affine::translate(origin) * Affine::scale_non_uniform(scale.0, scale.1);
                     if transform.as_coeffs().iter().all(|n| n.is_finite()) && transform.determinant() != 0.0 {
-                        out.push(Art::Image { data: data.clone(), format, pixels: (pw, ph), transform, opacity: 1.0 });
+                        out.push(Art::Image { data: data.clone(), format, pixels, transform, clip, opacity: 1.0 });
+                        notes.kept_images += 1;
                         continue;
                     }
                 }
-                notes.images += 1;
             }
             SvgNode::Image(_) => {}
         }
     }
+}
+
+/// The rectangular extent of a clip generated for an SVG image viewport.
+fn group_clip(root: &designcraft_images::usvg::Group, indices: &[usize], parent: Affine) -> Option<Rect> {
+    use designcraft_images::usvg::Node;
+    let group = indices.iter().try_fold(root, |group, &index| match group.children().get(index)? {
+        Node::Group(child) => Some(child.as_ref()),
+        _ => None,
+    })?;
+    let clip = group.clip_path()?;
+    let bounds = clip.root().bounding_box();
+    let xf = clip.transform();
+    let xf = Affine::new([xf.sx, xf.ky, xf.kx, xf.sy, xf.tx, xf.ty].map(f64::from));
+    let to_pt = Affine::scale(designcraft_images::PT_PER_PX) * parent * xf;
+    Some(to_pt.transform_rect_bbox(Rect::new(
+        f64::from(bounds.left()),
+        f64::from(bounds.top()),
+        f64::from(bounds.right()),
+        f64::from(bounds.bottom()),
+    )))
 }
 
 fn bounds(art: &[Art]) -> Option<Rect> {
@@ -244,7 +277,10 @@ fn bounds(art: &[Art]) -> Option<Rect> {
         .filter_map(|a| match a {
             Art::Path { path, .. } => Some(designcraft_geom::Shape::bounding_box(path)),
             Art::Group(items, _) => bounds(items),
-            Art::Image { pixels: (w, h), transform, .. } => Some(transform.transform_rect_bbox(Rect::new(0.0, 0.0, f64::from(*w), f64::from(*h)))),
+            Art::Image { pixels: (w, h), transform, clip, .. } => {
+                let bounds = transform.transform_rect_bbox(Rect::new(0.0, 0.0, f64::from(*w), f64::from(*h)));
+                Some(clip.map_or(bounds, |clip| bounds.intersect(clip)))
+            }
         })
         .reduce(|a, b| a.union(b))
 }
@@ -312,7 +348,7 @@ fn build(d: &mut designcraft_doc::Document, known: &mut Known, art: Vec<Art>, la
                 it.opacity = (opacity * paint).clamp(0.0, 1.0);
                 out.push(it);
             }
-            Art::Image { data, format: (ext, mime), pixels: (w, h), transform, opacity } => {
+            Art::Image { data, format: (ext, mime), pixels: (w, h), transform, clip, opacity } => {
                 let id = AssetId(d.alloc());
                 let asset = d.add_asset(Asset {
                     id,
@@ -323,16 +359,21 @@ fn build(d: &mut designcraft_doc::Document, known: &mut Known, art: Vec<Art>, la
                     ..Asset::default()
                 });
                 let size = (f64::from(w), f64::from(h));
-                let path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, size.0, size.1));
+                let placement = shift * transform;
+                let mut path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, size.0, size.1));
+                path.transform(placement);
+                if let Some(clip) = clip {
+                    let extent = designcraft_geom::Shape::bounding_box(&path).intersect(shift.transform_rect_bbox(clip));
+                    path = designcraft_geom::shapes::rectangle(extent);
+                }
                 let mut item = Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, path);
-                item.xf = shift * transform;
                 item.fill = Fill::none();
                 item.stroke = Stroke::none();
                 item.opacity = opacity.clamp(0.0, 1.0);
                 item.content = Content::Graphic(Graphic {
                     asset,
                     size,
-                    xf: Affine::IDENTITY,
+                    xf: placement,
                     layer_options: None,
                     clip: None,
                     auto_fit: Default::default(),
@@ -371,7 +412,7 @@ fn paste_svg(s: &mut Session, p: &Value) -> Result<Value> {
     let mut art = Vec::new();
     let root = tree.root().abs_transform();
     let root = Affine::new([root.sx, root.ky, root.kx, root.sy, root.tx, root.ty].map(f64::from));
-    convert(&scene.nodes, root, &mut notes, &mut art);
+    convert(&scene.nodes, root, tree.root(), None, &mut notes, &mut art);
     let b = bounds(&art).ok_or_else(|| bad(ID, "the SVG on the clipboard has no supported artwork to paste"))?;
     let sr = spread_param(p, ID)?;
     let layer = s.doc()?.active_layer;
@@ -403,8 +444,9 @@ fn paste_svg(s: &mut Session, p: &Value) -> Result<Value> {
     if notes.mixed_opacity > 0 {
         warnings.push(format!("{} object(s) with different fill and stroke opacity pasted with the fill's opacity for both", notes.mixed_opacity));
     }
-    if notes.images > 0 {
-        warnings.push(format!("{} embedded image(s) left out (place images with File › Place)", notes.images));
+    let skipped_images = scene.images.saturating_sub(notes.kept_images);
+    if skipped_images > 0 {
+        warnings.push(format!("{skipped_images} embedded image(s) left out (place images with File › Place)"));
     }
     s.edit(|d, sel| {
         let mut known = Known { swatches: PasteSwatches::new(d), stretched: 0 };
@@ -451,12 +493,30 @@ mod tests {
             let Content::Graphic(graphic) = &image.content else { panic!("the raster remains a placed graphic") };
             let asset = doc.assets.get(&graphic.asset).unwrap();
             assert_eq!(asset.pixels, Some((2, 1)));
+            assert_eq!(image.xf, Affine::IDENTITY);
+            assert_ne!(graphic.xf, Affine::IDENTITY);
             assert_eq!(image.bounds().width(), 30.0);
             assert_eq!(image.bounds().height(), 15.0);
             if path.is_empty() {
                 assert_eq!(image.bounds().center(), Point::new(100.0, 100.0));
             }
         }
+    }
+
+    #[test]
+    fn sliced_svg_image_pastes_with_its_viewport_crop() {
+        let png = designcraft_images::png_from_rgba(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+        let encoded = crate::cmd::base64_encode(&png);
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><image href="data:image/png;base64,{encoded}" width="100" height="100" preserveAspectRatio="xMidYMid slice"/></svg>"#
+        );
+        let mut s = session();
+        s.execute("edit.pasteSvg", &json!({"svg": svg, "at": [100, 100]})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let image = doc.spreads[0].items.last().unwrap();
+        let bounds = image.bounds();
+        assert_eq!(bounds.size(), designcraft_geom::Size::new(75.0, 75.0));
+        assert_eq!(bounds.center(), Point::new(100.0, 100.0));
     }
 
     fn session() -> Session {
