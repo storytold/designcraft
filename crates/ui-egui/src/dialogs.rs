@@ -5195,11 +5195,14 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let mut p = Value::Object(d.fields.clone());
             // Nothing selected: a 2-inch code at the top left of the page in view.
             if let Some(st) = app.session.active().filter(|s| s.selection.items.is_empty()) {
-                let abs = crate::canvas::current_page(app).unwrap_or(0);
-                let (si, pi) = st.doc.page_loc(abs).unwrap_or((0, 0));
-                let x = st.doc.spreads.get(si).and_then(|sp| sp.pages.get(pi)).map_or(0.0, |pg| pg.x);
+                // `current_spread_page` also answers while parents are edited, where there is no current document page.
+                let (spread, pi) = crate::canvas::current_spread_page(app).unwrap_or((SpreadRef::Doc(0), 0));
+                let x = st.doc.spread(spread).and_then(|sp| sp.pages.get(pi)).map_or(0.0, |pg| pg.x);
                 p["rect"] = json!([x + 36.0, 36.0, x + 180.0, 180.0]);
-                p["spread"] = json!(si);
+                p["spread"] = match spread {
+                    SpreadRef::Doc(si) => json!(si),
+                    SpreadRef::Parent(si) => json!({"kind": "parent", "index": si}),
+                };
             }
             app.run("object.qrCode", p)
         }
