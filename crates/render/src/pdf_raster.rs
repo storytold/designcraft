@@ -350,7 +350,9 @@ fn measure_content_box(key: BoxKey, bytes: &[u8]) -> Option<[f64; 4]> {
 
 /// [`pdf_crop_box_recorded`]'s box, cached by the file's key. With `wait` it is measured here
 /// (reading a linked file); without, in the background. A linked file that can't be had isn't
-/// asked for again until the links change ([`crate::images::unavailable`]).
+/// asked for again until the links change ([`crate::images::unavailable`]). A cached box is
+/// used only while the candidate file its bytes came from is allowed; else allowed bytes are
+/// read and the box measured again.
 fn content_box(
     data: &designcraft_doc::AssetData,
     page: u32,
@@ -358,9 +360,21 @@ fn content_box(
     recorded: Option<[f64; 4]>,
     wait: bool,
 ) -> Prepared<[f64; 4]> {
+    let cached = if wait {
+        if !data.readable() {
+            return Prepared::Failed;
+        }
+        data.cached_allowed()
+    } else {
+        match data.readable_cached() {
+            Some(true) => true,
+            Some(false) => return Prepared::Failed,
+            None => false,
+        }
+    };
     let key = (data.key(), page, crop, recorded.map(|b| b.map(f64::to_bits)));
     let known = |b: Option<[f64; 4]>| b.map_or(Prepared::Failed, Prepared::Ready);
-    if let Some(b) = known_content_box(&key) {
+    if cached && let Some(b) = known_content_box(&key) {
         return known(b);
     }
     if crate::images::unavailable(data).is_some() {

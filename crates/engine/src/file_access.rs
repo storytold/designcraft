@@ -41,7 +41,7 @@ pub enum Access {
 }
 
 /// The folders automation may read and write; a kind with no root grants no access of its kind.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct AutomationRoots {
     read: Vec<Root>,
     write: Vec<Root>,
@@ -49,7 +49,7 @@ pub struct AutomationRoots {
     no_write: Vec<PathBuf>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 struct Root {
     /// The folder made absolute, links followed: what paths are compared with.
     resolved: PathBuf,
@@ -185,18 +185,33 @@ pub fn confine_process(roots: Arc<AutomationRoots>) -> bool {
     PROCESS.set(roots).is_ok()
 }
 
+/// A scope carried to another thread through [`designcraft_doc::thread_scope`].
+struct Carry(Scope);
+
+impl designcraft_doc::thread_scope::Scope for Carry {
+    fn enter(&self) -> Box<dyn std::any::Any> {
+        Box::new(Restore { scope: SCOPE.with(|s| s.replace(Some(self.0.clone()))), token: None })
+    }
+}
+
 /// Puts the scope it replaced back when dropped (also when `f` panics).
-struct Restore(Option<Scope>);
+struct Restore {
+    scope: Option<Scope>,
+    token: Option<Arc<dyn designcraft_doc::thread_scope::Scope>>,
+}
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let previous = self.0.take();
-        SCOPE.with(|s| *s.borrow_mut() = previous);
+        let scope = self.scope.take();
+        SCOPE.with(|s| *s.borrow_mut() = scope);
+        designcraft_doc::thread_scope::replace(self.token.take());
     }
 }
 
 fn with_scope<T>(scope: Option<Scope>, f: impl FnOnce() -> T) -> T {
-    let _restore = Restore(SCOPE.with(|s| s.replace(scope)));
+    let token = scope.clone().map(|s| Arc::new(Carry(s)) as Arc<dyn designcraft_doc::thread_scope::Scope>);
+    let previous = Restore { scope: SCOPE.with(|s| s.replace(scope)), token: designcraft_doc::thread_scope::replace(token) };
+    let _restore = previous;
     f()
 }
 
@@ -1066,6 +1081,21 @@ mod tests {
         assert!(r.is_err());
         assert_eq!(check_read(&outside), Ok(()), "restored after a panic");
         assert_eq!(confine(None, || check_read(&outside)), Ok(()));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_scope_carried_through_the_thread_scope_module_stays_in_force() {
+        let (base, roots) = folders("carry");
+        let outside = s(base.join("outside/secret.designcraft"));
+        confine(Some(&roots), || {
+            assert!(check_read(&outside).is_err());
+            let carried = designcraft_doc::thread_scope::current();
+            let o = outside.clone();
+            let there = std::thread::spawn(move || designcraft_doc::thread_scope::run(carried.as_ref(), || check_read(&o))).join().unwrap();
+            assert!(there.is_err(), "the carried roots are in force on the other thread");
+        });
+        assert_eq!(check_read(&outside), Ok(()), "restored after confine");
         let _ = std::fs::remove_dir_all(base);
     }
 

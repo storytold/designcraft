@@ -966,6 +966,8 @@ struct Deps {
     layers: Vec<Layer>,
     /// Held, so that an asset changed in place or a new one at the same address is a new `Arc`.
     assets: Vec<(AssetId, Arc<Asset>)>,
+    /// The file-access read scope the kept images were drawn in.
+    scope: u64,
 }
 
 impl Deps {
@@ -978,10 +980,12 @@ impl Deps {
             stroke_styles: doc.stroke_styles.clone(),
             layers: doc.layers.clone(),
             assets: doc.assets.iter().map(|(id, a)| (*id, a.clone())).collect(),
+            scope: designcraft_doc::asset_data::read_scope(),
         }
     }
-    fn same(&self, doc: &Document) -> bool {
-        self.colors == designcraft_color::cms::active_settings()
+    fn same(&self, doc: &Document, scope: u64) -> bool {
+        self.scope == scope
+            && self.colors == designcraft_color::cms::active_settings()
             && self.swatches == doc.swatches
             && self.settings == doc.settings
             && self.inks == doc.inks
@@ -1010,7 +1014,8 @@ impl KeptEffects {
     /// Start a render of `doc`: drop every image when what they depend on changed.
     pub(crate) fn begin(&mut self, doc: &Document) {
         self.tick += 1;
-        if !self.deps.as_ref().is_some_and(|d| d.same(doc)) {
+        let scope = designcraft_doc::asset_data::read_scope();
+        if !self.deps.as_ref().is_some_and(|d| d.same(doc, scope)) {
             self.clear();
             return;
         }

@@ -205,6 +205,8 @@ struct Job {
     of: Checked,
     doc: Arc<Document>,
     cache: Arc<Cache>,
+    /// The agent folder roots in force when the job was asked for.
+    roots: Option<Arc<designcraft_engine::file_access::AutomationRoots>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -276,7 +278,7 @@ impl Worker {
         let pending = self.in_flight.iter().any(|(job, _)| job.same(&of)) || self.waiting.as_ref().is_some_and(|job| job.of.same(&of));
         if (again && !pending) || !self.asked.same(&of) {
             self.asked = of.clone();
-            self.waiting = Some(Job { of, doc, cache: Arc::clone(cache) });
+            self.waiting = Some(Job { of, doc, cache: Arc::clone(cache), roots: designcraft_engine::file_access::current() });
         }
         self.send_waiting();
         self.channels.is_some()
@@ -400,7 +402,10 @@ fn spawn(ctx: egui::Context, live: &Arc<std::sync::atomic::AtomicUsize>) -> Opti
 #[cfg(not(target_arch = "wasm32"))]
 fn check(own: &mut Option<(u64, Cache)>, links: &mut LinkListChecks, job: Job) -> Found {
     let started = Instant::now();
-    let issues = check_document(&job.doc, reader(own, &job), job.of.path.as_deref().map(std::path::Path::new), MIN_PPI, links);
+    let roots = job.roots.clone();
+    let issues = designcraft_engine::file_access::confine(roots.as_ref(), || {
+        check_document(&job.doc, reader(own, &job), job.of.path.as_deref().map(std::path::Path::new), MIN_PPI, links)
+    });
     // The checked state isn't kept alive by its check once the result is sent.
     drop(job.doc);
     Found { of: job.of, issues: Arc::new(issues), took: started.elapsed(), asked_at: 0.0 }

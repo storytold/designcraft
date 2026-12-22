@@ -17,6 +17,49 @@ mod store;
 
 pub use store::{Loaded, Loader, MAX_LINKED_BYTES, STORE_BUDGET, install_loader};
 
+/// A number naming the current read scope ([`Loader::scope`]): cached refusals apply only
+/// within the scope they were recorded in.
+pub fn read_scope() -> u64 {
+    store::scope()
+}
+
+/// Whether the installed loader allows using `l`'s linked file in the current scope: its
+/// candidate files (or, when bytes were read, the candidate they came from). A cached result
+/// holds only within the read scope and link generation it was found in (a repaired link is
+/// asked about again). With `wait` false, only a result already known for this scope is given:
+/// the file system is not asked.
+fn linked_permit(l: &Linked, wait: bool) -> Option<bool> {
+    let Some(loader) = store::installed() else { return Some(true) };
+    let scope = loader.scope();
+    let generation = link_generation();
+    let from = l.from();
+    if let Some((s, g, f, allowed)) = l.permit.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        && s == scope
+        && g == generation
+        && f == from
+    {
+        return Some(allowed);
+    }
+    if !wait {
+        return None;
+    }
+    let allowed = loader.permits_from(&l.source, from.as_deref());
+    *l.permit.lock().unwrap_or_else(PoisonError::into_inner) = Some((scope, generation, from, allowed));
+    Some(allowed)
+}
+
+/// Whether the installed loader allows attempting a fresh read of `l`'s linked file in the
+/// current scope: some candidate file may be read. Cached bytes read from another candidate are
+/// checked separately ([`linked_cached`]; the store re-reads an allowed candidate instead).
+fn linked_readable(l: &Linked) -> bool {
+    store::installed().is_none_or(|loader| loader.permits(&l.source))
+}
+
+/// Whether the bytes kept for `l` were read from a candidate the current scope allows.
+fn linked_cached(l: &Linked) -> bool {
+    linked_permit(l, true) == Some(true)
+}
+
 /// Names one version of an asset's bytes. Every [`AssetData`] made from new bytes gets a key no
 /// other value in this process has had; clones share it. Keys are never reused, so a cache
 /// entry under a key can't be mistaken for different bytes allocated later. Counting starts at
@@ -41,6 +84,8 @@ pub enum Unavailable {
     Modified,
     #[error("the linked file is too large to load")]
     TooLarge,
+    #[error("the linked file is not allowed to be read")]
+    Denied,
     #[error("no loader for linked files")]
     NoLoader,
 }
@@ -87,15 +132,34 @@ impl LinkedSource {
 struct Linked {
     source: LinkedSource,
     trusted: Mutex<Option<Fingerprint>>,
+    /// The candidate file a load read the bytes from, when the loader named it.
+    from: Mutex<Option<PathBuf>>,
+    /// The last permit result: the read scope, the link generation, the candidate the bytes
+    /// came from, and whether that candidate may be read.
+    permit: Mutex<Option<(u64, u64, Option<PathBuf>, bool)>>,
 }
 
 impl Linked {
+    fn new(source: LinkedSource) -> Self {
+        Linked { source, trusted: Mutex::new(None), from: Mutex::new(None), permit: Mutex::new(None) }
+    }
+
     fn trusted(&self) -> Option<Fingerprint> {
         *self.trusted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn trust(&self, fingerprint: Fingerprint) {
         *self.trusted.lock().unwrap_or_else(PoisonError::into_inner) = Some(fingerprint);
+    }
+
+    fn from(&self) -> Option<PathBuf> {
+        self.from.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn set_from(&self, from: Option<PathBuf>) {
+        if from.is_some() {
+            *self.from.lock().unwrap_or_else(PoisonError::into_inner) = from;
+        }
     }
 }
 
@@ -129,14 +193,14 @@ impl AssetData {
 
     /// The bytes of the linked file `source` names, under a new key.
     pub fn linked(source: LinkedSource) -> Self {
-        AssetData { key: SourceKey::fresh(), repr: Repr::Linked(Arc::new(Linked { source, trusted: Mutex::new(None) })) }
+        AssetData { key: SourceKey::fresh(), repr: Repr::Linked(Arc::new(Linked::new(source))) }
     }
 
     /// The linked file `source` names, under `key`: embedded bytes found identical to the file
     /// (hash-checked by the caller) become a link without decoding them again. As with
     /// [`AssetData::embedded_under`], other bytes under one key would draw stale pixels.
     pub fn linked_under(key: SourceKey, source: LinkedSource) -> Self {
-        AssetData { key, repr: Repr::Linked(Arc::new(Linked { source, trusted: Mutex::new(None) })) }
+        AssetData { key, repr: Repr::Linked(Arc::new(Linked::new(source))) }
     }
 
     /// This value pointing at `source` (the file moved, the document was saved elsewhere, the
@@ -167,12 +231,62 @@ impl AssetData {
         }
     }
 
+    /// Whether the current file roots allow attempting a fresh read of this asset's linked file:
+    /// some candidate file may be read (always true for embedded bytes, and when no loader
+    /// confines reads). This does not allow reusing contents cached from another candidate
+    /// ([`Self::cached_allowed`]). Asks the loader, which may look at the file system: not for the
+    /// drawing thread (use [`Self::readable_cached`] there).
+    pub fn readable(&self) -> bool {
+        match &self.repr {
+            Repr::Embedded(_) => true,
+            Repr::Linked(l) => {
+                let allowed = linked_readable(l);
+                // Record what this scope may use from cached bytes, for nonblocking checks.
+                let _ = linked_permit(l, true);
+                allowed
+            }
+        }
+    }
+
+    /// Whether cached contents of this asset (resident bytes, decoded pixels, measured sizes
+    /// and boxes, derived variants) may be used in the current scope: for a linked file, the
+    /// candidate they were read from is allowed now. Asks the loader, which may look at the file
+    /// system: use [`Self::readable_cached`] on the drawing thread. Embedded bytes are always
+    /// allowed. A refusal here does not deny a fresh read: an allowed candidate may still supply
+    /// the bytes ([`Self::readable`], then [`Self::load`]).
+    pub fn cached_allowed(&self) -> bool {
+        match &self.repr {
+            Repr::Embedded(_) => true,
+            Repr::Linked(l) => linked_cached(l),
+        }
+    }
+
+    /// Whether cached contents are allowed in the current read scope, without looking at the
+    /// file system: `None` when the loader has no result for the current read scope yet (the
+    /// drawing thread then treats cached contents as not allowed and lets a worker find out).
+    pub fn readable_cached(&self) -> Option<bool> {
+        match &self.repr {
+            Repr::Embedded(_) => Some(true),
+            Repr::Linked(l) => linked_permit(l, false),
+        }
+    }
+
     /// The bytes: embedded ones, or the linked file's (read once by the installed [`Loader`],
     /// and kept while the store's budget allows). Concurrent loads of one value read it once.
     pub fn load(&self) -> Result<Arc<Vec<u8>>, Unavailable> {
         match &self.repr {
             Repr::Embedded(b) => Ok(Arc::clone(b)),
-            Repr::Linked(l) => store::global().load(self.key, l, store::installed().as_deref()),
+            Repr::Linked(l) => {
+                if !linked_readable(l) {
+                    // Record the refusal for nonblocking checks in this scope.
+                    let _ = linked_permit(l, true);
+                    return Err(Unavailable::Denied);
+                }
+                let result = store::global().load(self.key, l, store::installed().as_deref());
+                // Record what this scope may use, for the drawing thread's cached checks.
+                let _ = linked_permit(l, true);
+                result
+            }
         }
     }
 
@@ -181,8 +295,12 @@ impl AssetData {
     /// used only while the file still holds them ([`Loader::holds`]): output goes by the file as
     /// it is now.
     pub fn load_for_output(&self) -> Result<(Arc<Vec<u8>>, bool), Unavailable> {
-        if let Repr::Linked(l) = &self.repr
-            && let Some(kept) = store::global().resident(self.key)
+        let Repr::Linked(l) = &self.repr else { return Ok((self.load()?, false)) };
+        if !linked_readable(l) {
+            let _ = linked_permit(l, true);
+            return Err(Unavailable::Denied);
+        }
+        if let Some(kept) = store::global().resident(self.key)
             && let Some(loader) = store::installed()
         {
             return match loader.holds(&l.source, l.trusted(), &kept) {
@@ -192,25 +310,41 @@ impl AssetData {
                     }
                     Ok((kept, false))
                 }
-                Err(Unavailable::Modified) => loader.load_current(&l.source).map(|b| (Arc::new(b), true)),
+                Err(err @ (Unavailable::Modified | Unavailable::Denied)) => loader
+                    .load_current(&l.source)
+                    .map(|b| (Arc::new(b), true))
+                    .map_err(|e| if err == Unavailable::Denied && e == Unavailable::Missing { Unavailable::Denied } else { e }),
                 Err(e) => Err(e),
             };
         }
         match self.load() {
             Ok(b) => Ok((b, false)),
-            Err(Unavailable::Modified) => {
-                let (Some(source), Some(loader)) = (self.linked_source(), store::installed()) else { return Err(Unavailable::Modified) };
-                loader.load_current(source).map(|b| (Arc::new(b), true))
+            Err(err @ (Unavailable::Modified | Unavailable::Denied)) => {
+                let Some(loader) = store::installed() else { return Err(err) };
+                loader
+                    .load_current(&l.source)
+                    .map(|b| (Arc::new(b), true))
+                    .map_err(|e| if err == Unavailable::Denied && e == Unavailable::Missing { Unavailable::Denied } else { e })
             }
             Err(e) => Err(e),
         }
     }
 
-    /// The bytes without reading anything: embedded ones, or linked ones the store holds.
+    /// The bytes without reading anything: embedded ones, or linked ones the store holds in the
+    /// current read scope ([`Self::readable`]).
     pub fn resident(&self) -> Option<Arc<Vec<u8>>> {
         match &self.repr {
             Repr::Embedded(b) => Some(Arc::clone(b)),
-            Repr::Linked(_) => store::global().resident(self.key),
+            Repr::Linked(l) => linked_cached(l).then(|| store::global().resident(self.key)).flatten(),
+        }
+    }
+
+    /// [`Self::resident`] without looking at the file system: `None` until the loader has a
+    /// permission result for the current read scope.
+    pub fn resident_cached(&self) -> Option<Arc<Vec<u8>>> {
+        match &self.repr {
+            Repr::Embedded(b) => Some(Arc::clone(b)),
+            Repr::Linked(_) => self.readable_cached().filter(|allowed| *allowed).and_then(|_| store::global().resident(self.key)),
         }
     }
 

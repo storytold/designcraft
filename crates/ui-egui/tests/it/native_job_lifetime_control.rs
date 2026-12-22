@@ -28,7 +28,17 @@ fn real_job_keeps_retired_cache_until_its_last_owner_drops() {
     let document = Arc::downgrade(&doc);
     let styles = Arc::downgrade(&doc.styles);
     let old_cache = Arc::downgrade(&session.cache);
-    let job = Job { token: 1, doc, cache: session.cache.clone(), placed: vec![], w: 1, h: 1, view: Affine::IDENTITY, opts: RenderOptions::default() };
+    let job = Job {
+        token: 1,
+        doc,
+        cache: session.cache.clone(),
+        placed: vec![],
+        w: 1,
+        h: 1,
+        view: Affine::IDENTITY,
+        opts: RenderOptions::default(),
+        roots: None,
+    };
     session.execute("file.close", &json!({})).unwrap();
     assert!(session.documents().is_empty());
     assert!(!Arc::ptr_eq(&session.cache, &job.cache), "memory prerequisite: idle session must retire the old cache");

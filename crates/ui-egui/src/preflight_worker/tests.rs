@@ -238,17 +238,21 @@ fn a_check_of_an_older_state_keeps_the_current_compositions() {
     let cache = Arc::clone(&app.session.cache);
     let current = cache.get(&doc, sid, None);
     let mut own = None;
-    let found = super::check(&mut own, &mut Default::default(), super::Job { of: older, doc: Arc::clone(&older_doc), cache: Arc::clone(&cache) });
+    let found = super::check(
+        &mut own,
+        &mut Default::default(),
+        super::Job { of: older, doc: Arc::clone(&older_doc), cache: Arc::clone(&cache), roots: None },
+    );
     assert_eq!(found.issues.iter().filter(|i| i.severity == "error").count(), 1);
     assert!(Arc::ptr_eq(&cache.get(&doc, sid, None), &current), "the current state's composition is kept");
     // The worker keeps its compositions for the next check of the document over the same cache.
     let earlier = own.as_ref().unwrap().1.get(&older_doc, sid, None);
     let (of, doc) = Checked::new(&app).unwrap();
-    super::check(&mut own, &mut Default::default(), super::Job { of, doc, cache: Arc::clone(&cache) });
+    super::check(&mut own, &mut Default::default(), super::Job { of, doc, cache: Arc::clone(&cache), roots: None });
     assert!(Arc::ptr_eq(&own.as_ref().unwrap().1.get(&older_doc, sid, None), &earlier), "kept for the next check");
     let reloaded = Arc::new(designcraft_compose::Cache::new());
     let (of, doc) = Checked::new(&app).unwrap();
-    super::check(&mut own, &mut Default::default(), super::Job { of, doc, cache: Arc::clone(&reloaded) });
+    super::check(&mut own, &mut Default::default(), super::Job { of, doc, cache: Arc::clone(&reloaded), roots: None });
     assert!(own.as_ref().unwrap().1.base().is_some_and(|b| Arc::ptr_eq(b, &reloaded)), "a new cache after a font reload");
 }
 
@@ -348,6 +352,37 @@ fn painted<S>(h: &egui_kittest::Harness<'_, S>, text: &str) -> bool {
         }
     }
     h.output().shapes.iter().any(|clipped| has(&clipped.shape, text))
+}
+
+/// The check runs inside the file roots in force when the job was asked for: a linked image
+/// outside them is reported missing, and the job keeps those roots.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_check_runs_inside_the_roots_the_job_was_asked_under() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("art.png");
+    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("file.place", json!({"path": image.to_string_lossy()})).unwrap();
+    let (of, doc) = Checked::new(&app).unwrap();
+    let cache = Arc::clone(&app.session.cache);
+    let missing = |roots: Option<Arc<designcraft_engine::file_access::AutomationRoots>>| {
+        let job = super::Job { of: of.clone(), doc: Arc::clone(&doc), cache: Arc::clone(&cache), roots };
+        super::check(&mut None, &mut Default::default(), job).issues.iter().filter(|i| i.kind == "missingLink").count()
+    };
+    assert_eq!(missing(None), 0, "the linked image is readable without roots");
+    assert_eq!(missing(Some(designcraft_engine::file_access::AutomationRoots::none())), 1, "the check read outside the roots");
+
+    let (mut app, _) = overset_app();
+    let ctx = crate::test_window::context();
+    let (_jobs, _done) = stalled_worker(&mut app);
+    let roots = Arc::new(designcraft_engine::file_access::AutomationRoots::none());
+    designcraft_engine::file_access::confine(Some(&roots), || {
+        assert!(super::issues(&mut app, &ctx).is_none());
+    });
+    let job = _jobs.try_recv().expect("the state is queued");
+    assert!(job.roots.is_some(), "the job keeps the roots it was asked under");
 }
 
 /// Waiting for a worker that ended before it answered fails the test instead of leaving it

@@ -36,7 +36,8 @@ pub(crate) enum Queued {
 /// Run `job` on a background thread, at most once while it is queued or running under `key`.
 /// The image generation advances when it is done.
 pub(crate) fn later(key: u64, job: impl FnOnce() + Send + 'static) -> Queued {
-    background::queue(key, Box::new(job))
+    let scope = designcraft_doc::thread_scope::current();
+    background::queue(key, Box::new(move || designcraft_doc::thread_scope::run(scope.as_ref(), job)))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

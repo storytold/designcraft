@@ -366,6 +366,39 @@ fn make(key: Key, bytes: &[u8]) -> Option<AssetData> {
 /// linked file that can't be had isn't asked for again until the links change
 /// ([`crate::images::unavailable`]).
 pub(crate) fn layered(data: &AssetData, hidden: &[String], wait: bool, covered: impl Fn(SourceKey) -> bool) -> Layered {
+    if wait {
+        if !data.readable() {
+            return Layered::Failed;
+        }
+        // A cached variant may derive from bytes read from a candidate this scope refuses:
+        // read an allowed candidate's verified bytes before reusing it.
+        if !data.cached_allowed() && crate::images::load_bytes(data, false).is_none() {
+            return Layered::Failed;
+        }
+    } else {
+        // Cached variants and stand-ins are drawn only once this scope's permission is
+        // confirmed: an unknown permit is asked for in the background without blocking.
+        let mut checked = false;
+        loop {
+            match data.readable_cached() {
+                Some(false) => return Layered::Failed,
+                Some(true) => break,
+                None => {
+                    if checked {
+                        return Layered::Making(None);
+                    }
+                    let source = data.clone();
+                    let queued = crate::prepare::later(crate::prepare::job_key(("pdf layers permit", data.key())), move || {
+                        let _ = crate::images::load_bytes(&source, true);
+                    });
+                    match queued {
+                        crate::prepare::Queued::Yes => return Layered::Making(None),
+                        crate::prepare::Queued::Ran => checked = true,
+                    }
+                }
+            }
+        }
+    }
     let key = (data.key(), hidden.to_vec());
     let gone = match find(&key) {
         Found::Ready(v) => return Layered::Ready(v),

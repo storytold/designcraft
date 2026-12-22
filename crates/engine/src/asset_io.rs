@@ -31,6 +31,26 @@ impl Loader for FileLoader {
     fn holds(&self, source: &LinkedSource, trusted: Option<Fingerprint>, kept: &[u8]) -> Result<Option<Fingerprint>, Unavailable> {
         still_holds(source, trusted, kept)
     }
+
+    fn permits(&self, source: &LinkedSource) -> bool {
+        let paths = candidates(source);
+        // No candidate to read: the unconfined result (missing) stands.
+        paths.is_empty() || paths.iter().any(|path| crate::file_access::check_read(path).is_ok())
+    }
+
+    fn permits_from(&self, source: &LinkedSource, from: Option<&Path>) -> bool {
+        match from {
+            Some(path) => crate::file_access::check_read(path).is_ok(),
+            None => self.permits(source),
+        }
+    }
+
+    fn scope(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        crate::file_access::current().hash(&mut h);
+        h.finish()
+    }
 }
 
 /// Whether a candidate file ([`candidates`]) still holds `kept`, the bytes read for `source`
@@ -39,8 +59,16 @@ impl Loader for FileLoader {
 /// hash whose bytes are `kept`. → the fingerprint of a file that was read to tell.
 pub fn still_holds(source: &LinkedSource, trusted: Option<Fingerprint>, kept: &[u8]) -> Result<Option<Fingerprint>, Unavailable> {
     let mut seen = false;
+    let mut denied = false;
     for path in candidates(source) {
-        let Some(meta) = crate::io::file_metadata(&path) else { continue };
+        let meta = match candidate_metadata(&path) {
+            Ok(m) => m,
+            Err(Miss::Denied) => {
+                denied = true;
+                continue;
+            }
+            Err(_) => continue,
+        };
         seen = true;
         let found = fingerprint_from(&meta);
         if found.size != source.len {
@@ -49,7 +77,14 @@ pub fn still_holds(source: &LinkedSource, trusted: Option<Fingerprint>, kept: &[
         if has_time(&found) && (Some(found) == source.fingerprint || Some(found) == trusted) {
             return Ok(None);
         }
-        let Ok(bytes) = crate::io::read_capped(&path, source.len) else { continue };
+        let bytes = match crate::io::read_capped(&path, source.len) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                denied = true;
+                continue;
+            }
+            Err(_) => continue,
+        };
         let same = match &source.hash {
             Some(hash) => *hash == content_hash(&bytes),
             None => bytes == kept,
@@ -58,22 +93,35 @@ pub fn still_holds(source: &LinkedSource, trusted: Option<Fingerprint>, kept: &[
             return Ok(has_time(&found).then_some(found));
         }
     }
+    if denied {
+        return Err(Unavailable::Denied);
+    }
     Err(if seen { Unavailable::Modified } else { Unavailable::Missing })
 }
 
 /// The bytes of the first candidate file that exists, whatever they are (no fingerprint or hash
 /// check): what an export uses for a link whose file has changed.
 pub fn read_current(source: &LinkedSource) -> Result<Vec<u8>, Unavailable> {
+    let mut denied = false;
     for path in candidates(source) {
-        let Some(meta) = crate::io::file_metadata(&path) else { continue };
+        let meta = match candidate_metadata(&path) {
+            Ok(m) => m,
+            Err(Miss::Denied) => {
+                denied = true;
+                continue;
+            }
+            Err(_) => continue,
+        };
         if meta.len() > MAX_LINKED_BYTES {
             return Err(Unavailable::TooLarge);
         }
-        if let Ok(bytes) = crate::io::read_capped(&path, MAX_LINKED_BYTES) {
-            return Ok(bytes);
+        match crate::io::read_capped(&path, MAX_LINKED_BYTES) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied = true,
+            Err(_) => {}
         }
     }
-    Err(Unavailable::Missing)
+    Err(if denied { Unavailable::Denied } else { Unavailable::Missing })
 }
 
 /// `sha256:` and the hex digits of the SHA-256 of `bytes` ([`designcraft_doc::Asset::link_hash`]).
@@ -126,6 +174,7 @@ enum Miss {
     Absent,
     Modified,
     TooLarge,
+    Denied,
 }
 
 /// The bytes of the first candidate file ([`candidates`]) that holds `source`'s bytes: one of
@@ -137,10 +186,12 @@ pub fn read_linked(source: &LinkedSource, trusted: Option<Fingerprint>) -> Resul
         return Err(Unavailable::TooLarge);
     }
     let mut worst = Miss::Absent;
+    let mut denied = false;
     for path in candidates(source) {
         match read_candidate(&path, source, trusted) {
             Ok(loaded) => return Ok(loaded),
             Err(Miss::Absent) => {}
+            Err(Miss::Denied) => denied = true,
             Err(miss @ Miss::TooLarge) => worst = miss,
             Err(Miss::Modified) => {
                 if !matches!(worst, Miss::TooLarge) {
@@ -149,15 +200,29 @@ pub fn read_linked(source: &LinkedSource, trusted: Option<Fingerprint>) -> Resul
             }
         }
     }
+    if denied {
+        return Err(Unavailable::Denied);
+    }
     Err(match worst {
         Miss::Absent => Unavailable::Missing,
         Miss::Modified => Unavailable::Modified,
         Miss::TooLarge => Unavailable::TooLarge,
+        Miss::Denied => Unavailable::Denied,
     })
 }
 
+/// [`crate::io::regular_file_metadata`] of one candidate: `Miss::Denied` when the roots or the
+/// file system refuse it, `Miss::Absent` for any other error.
+fn candidate_metadata(path: &Path) -> Result<crate::io::Metadata, Miss> {
+    match crate::io::regular_file_metadata(path) {
+        Ok(m) => Ok(m),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(Miss::Denied),
+        Err(_) => Err(Miss::Absent),
+    }
+}
+
 fn read_candidate(path: &Path, source: &LinkedSource, trusted: Option<Fingerprint>) -> Result<Loaded, Miss> {
-    let meta = crate::io::file_metadata(path).ok_or(Miss::Absent)?;
+    let meta = candidate_metadata(path)?;
     let found = fingerprint_from(&meta);
     if found.size > MAX_LINKED_BYTES {
         return Err(Miss::TooLarge);
@@ -171,17 +236,22 @@ fn read_candidate(path: &Path, source: &LinkedSource, trusted: Option<Fingerprin
         return Err(Miss::Modified);
     }
     // At most one byte past the size: a file that grew since is caught without reading it all.
-    let bytes = crate::io::read_capped(path, source.len).map_err(|_| Miss::Absent)?;
+    let bytes = match crate::io::read_capped(path, source.len) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(Miss::Denied),
+        Err(_) => return Err(Miss::Absent),
+    };
     if bytes.len() as u64 != source.len {
         return Err(Miss::Modified);
     }
+    let from = Some(path.to_path_buf());
     if known {
-        return Ok(Loaded { bytes, fingerprint: None });
+        return Ok(Loaded { bytes, fingerprint: None, from });
     }
     match &source.hash {
         Some(hash) if *hash != content_hash(&bytes) => Err(Miss::Modified),
-        Some(_) => Ok(Loaded { bytes, fingerprint: Some(found) }),
-        None => Ok(Loaded { bytes, fingerprint: None }),
+        Some(_) => Ok(Loaded { bytes, fingerprint: Some(found), from }),
+        None => Ok(Loaded { bytes, fingerprint: None, from }),
     }
 }
 
@@ -224,6 +294,200 @@ mod tests {
     fn age(path: &Path, secs: u64) {
         let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
         file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs)).unwrap();
+    }
+
+    #[test]
+    fn a_link_outside_the_read_roots_is_denied_not_missing() {
+        let dir = Dir::new("denied");
+        let path = dir.0.join("a.png");
+        std::fs::write(&path, b"original").unwrap();
+        let source = source_of(&path);
+        let roots = crate::file_access::AutomationRoots::none();
+        let refused = crate::file_access::confine(Some(&roots), || read_linked(&source, None));
+        assert_eq!(refused.err(), Some(Unavailable::Denied), "the roots refused the link");
+        assert!(read_linked(&source, None).is_ok(), "outside the roots the same link reads");
+    }
+
+    #[test]
+    fn output_uses_an_allowed_relative_file_when_the_absolute_one_is_denied() {
+        crate::asset_io::install();
+        let dir = Dir::new("mixed-output");
+        let allowed = dir.0.join("allowed");
+        let denied = dir.0.join("denied");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&denied).unwrap();
+        let original = denied.join("a.png");
+        std::fs::write(&original, b"original").unwrap();
+        let mut source = source_of(&original);
+        source.relative = Some("a.png".into());
+        source.document = Some(allowed.join("doc.designcraft"));
+        std::fs::write(allowed.join("a.png"), b"changed and longer").unwrap();
+        let roots = crate::file_access::AutomationRoots::new(&[allowed.as_path()], &[]).unwrap().unwrap();
+        let data = AssetData::linked(source);
+        let (bytes, modified) = crate::file_access::confine(Some(&roots), || data.load_for_output()).unwrap();
+        assert_eq!((bytes.as_slice(), modified), (b"changed and longer".as_slice(), true));
+        let denied_source = source_of(&original);
+        let denied = AssetData::linked(denied_source);
+        let err = crate::file_access::confine(Some(&crate::file_access::AutomationRoots::none()), || denied.load_for_output()).err();
+        assert_eq!(err, Some(Unavailable::Denied), "a wholly denied link keeps its denial");
+    }
+
+    #[test]
+    fn a_resident_linked_file_is_refused_under_roots_that_do_not_allow_it() {
+        install();
+        let dir = Dir::new("resident-denied");
+        let path = dir.0.join("a.png");
+        std::fs::write(&path, b"original").unwrap();
+        let data = AssetData::linked(source_of(&path));
+        assert!(data.load().is_ok(), "without roots the file reads and stays resident");
+        assert!(data.resident().is_some());
+        let none = crate::file_access::AutomationRoots::none();
+        let (resident, load, output) =
+            crate::file_access::confine(Some(&none), || (data.resident(), data.load().err(), data.load_for_output().err()));
+        assert!(resident.is_none(), "the resident bytes are not handed out under the roots");
+        assert_eq!(load, Some(Unavailable::Denied));
+        assert_eq!(output, Some(Unavailable::Denied), "holds keeps the denial for resident bytes");
+    }
+
+    /// Cached bytes are permitted by the candidate file they were read from, not by any
+    /// candidate of the link that the roots happen to allow.
+    #[test]
+    fn cached_bytes_follow_the_candidate_they_were_read_from() {
+        install();
+        let dir = Dir::new("candidate");
+        let absolute = dir.0.join("absolute");
+        let relative = dir.0.join("relative");
+        std::fs::create_dir_all(&absolute).unwrap();
+        std::fs::create_dir_all(&relative).unwrap();
+        let elsewhere = absolute.join("a.png");
+        let nearby = relative.join("a.png");
+        std::fs::write(&nearby, b"original").unwrap();
+        std::fs::write(&elsewhere, b"changed and longer").unwrap();
+        let mut source = source_of(&nearby);
+        source.path = elsewhere.to_string_lossy().into_owned();
+        source.relative = Some("a.png".into());
+        source.document = Some(relative.join("doc.designcraft"));
+        let data = AssetData::linked(source);
+        let nearby_roots = crate::file_access::AutomationRoots::new(&[relative.as_path()], &[]).unwrap().unwrap();
+        let elsewhere_roots = crate::file_access::AutomationRoots::new(&[absolute.as_path()], &[]).unwrap().unwrap();
+        let loaded = crate::file_access::confine(Some(&nearby_roots), || data.load());
+        assert!(loaded.is_ok(), "the allowed relative copy serves: {:?}", loaded.err());
+        assert!(data.resident().is_some(), "the bytes are kept");
+        let (readable, cached, resident, err) =
+            crate::file_access::confine(Some(&elsewhere_roots), || (data.readable(), data.cached_allowed(), data.resident(), data.load().err()));
+        assert!(readable, "an allowed candidate pathname still permits attempting a fresh read");
+        assert!(!cached, "the candidate the cached bytes came from is refused");
+        assert!(resident.is_none(), "the relative copy is refused now: no cached bytes");
+        assert_eq!(err, Some(Unavailable::Denied), "the absolute copy does not authorize bytes read from the relative one");
+    }
+
+    /// Cached pixels from a candidate this scope refuses are withheld even when an allowed
+    /// candidate pathname exists: the allowed candidate is read first (here it is missing).
+    #[test]
+    fn cached_pixels_from_a_refused_candidate_are_withheld_when_only_a_missing_candidate_is_allowed() {
+        install();
+        let dir = Dir::new("pixels");
+        let outside = dir.0.join("outside");
+        let inside = dir.0.join("inside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&inside).unwrap();
+        let far = outside.join("a.png");
+        let png = designcraft_render::Rendered { width: 2, height: 2, pixels: [0, 0, 255, 255].repeat(4) }.to_png();
+        std::fs::write(&far, &png).unwrap();
+        let mut source = source_of(&far);
+        source.relative = Some("a.png".into());
+        source.document = Some(inside.join("doc.designcraft"));
+        let data = AssetData::linked(source);
+        let outside_roots = crate::file_access::AutomationRoots::new(&[outside.as_path()], &[]).unwrap().unwrap();
+        let inside_roots = crate::file_access::AutomationRoots::new(&[inside.as_path()], &[]).unwrap().unwrap();
+        let px = crate::file_access::confine(Some(&outside_roots), || designcraft_render::images::decoded(&data, 0));
+        assert!(px.is_some(), "the outside candidate decodes first");
+        let (readable, cached, px, mip) = crate::file_access::confine(Some(&inside_roots), || {
+            (
+                data.readable(),
+                data.cached_allowed(),
+                designcraft_render::images::decoded(&data, 0),
+                designcraft_render::images::mip(&data, 0, 2.0, 1.0),
+            )
+        });
+        assert!(readable, "the missing allowed candidate pathname permits a fresh read attempt");
+        assert!(!cached, "the cached pixels came from the refused candidate");
+        assert!(px.is_none(), "cached pixels are withheld: the allowed candidate is missing");
+        assert!(mip.is_none(), "cached mip levels are withheld too");
+        designcraft_doc::asset_data::links_changed();
+    }
+
+    /// A link with no candidate file (a Windows-only path on another platform) keeps the
+    /// unconfined result: missing, not denied.
+    #[test]
+    fn a_link_with_no_candidate_keeps_the_unconfined_result() {
+        install();
+        let source =
+            LinkedSource { path: "https://example.invalid/a.png".into(), relative: None, document: None, len: 10, fingerprint: None, hash: None };
+        assert!(candidates(&source).is_empty(), "no candidate resolves");
+        let data = AssetData::linked(source);
+        let none = crate::file_access::AutomationRoots::none();
+        let (resident, err) = crate::file_access::confine(Some(&none), || (data.resident(), data.load().err()));
+        assert!(resident.is_none());
+        assert_eq!(err, Some(Unavailable::Missing), "unconfined, the link is missing");
+    }
+
+    /// Cached bytes from a candidate this scope may not read are read again from an allowed
+    /// candidate that holds them: the recorded candidate alone does not deny the link.
+    #[test]
+    fn an_allowed_candidate_serves_when_the_cached_source_is_denied() {
+        install();
+        let dir = Dir::new("fallback");
+        let absolute = dir.0.join("absolute");
+        let relative = dir.0.join("relative");
+        std::fs::create_dir_all(&absolute).unwrap();
+        std::fs::create_dir_all(&relative).unwrap();
+        let far = absolute.join("a.png");
+        let near = relative.join("a.png");
+        std::fs::write(&far, b"original").unwrap();
+        std::fs::write(&near, b"original").unwrap();
+        let mut source = source_of(&near);
+        source.path = far.to_string_lossy().into_owned();
+        source.relative = Some("a.png".into());
+        source.document = Some(relative.join("doc.designcraft"));
+        let nearby_roots = crate::file_access::AutomationRoots::new(&[relative.as_path()], &[]).unwrap().unwrap();
+        let far_roots = crate::file_access::AutomationRoots::new(&[absolute.as_path()], &[]).unwrap().unwrap();
+        let data = AssetData::linked(source.clone());
+        let loaded = crate::file_access::confine(Some(&nearby_roots), || data.load());
+        assert!(loaded.is_ok(), "the allowed relative copy serves: {:?}", loaded.err());
+        let (resident, bytes) = crate::file_access::confine(Some(&far_roots), || (data.resident(), data.load().map(|b| b.to_vec()).ok()));
+        assert!(resident.is_none(), "the relative copy's bytes are not used under these roots");
+        assert_eq!(bytes.as_deref(), Some(b"original".as_slice()), "the allowed absolute candidate is read again");
+        let (resident, output) =
+            crate::file_access::confine(Some(&far_roots), || (data.resident(), data.load_for_output().map(|(b, m)| (b.to_vec(), m)).ok()));
+        assert!(resident.is_some(), "bytes now read from the allowed candidate are kept");
+        assert_eq!(output, Some((b"original".to_vec(), false)));
+    }
+
+    /// A refusal cached for a dangling link is forgotten when the links change (the link target
+    /// now lies inside the roots).
+    #[cfg(unix)]
+    #[test]
+    fn a_repaired_link_is_read_after_the_links_change() {
+        install();
+        let dir = Dir::new("repaired");
+        let roots = crate::file_access::AutomationRoots::new(&[dir.0.as_path()], &[]).unwrap().unwrap();
+        let link = dir.0.join("link.png");
+        let target = dir.0.join("real.png");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let source =
+            LinkedSource { path: link.to_string_lossy().into_owned(), relative: None, document: None, len: 8, fingerprint: None, hash: None };
+        let data = AssetData::linked(source);
+        let (allowed, cached) = crate::file_access::confine(Some(&roots), || (data.readable(), data.readable_cached()));
+        assert!(!allowed, "the dangling link is refused");
+        assert_eq!(cached, Some(false), "the refusal is remembered for this scope");
+        std::fs::write(&target, b"original").unwrap();
+        designcraft_doc::asset_data::links_changed();
+        let (cached, allowed, bytes) =
+            crate::file_access::confine(Some(&roots), || (data.readable_cached(), data.readable(), data.load().ok().map(|b| b.to_vec())));
+        assert_eq!(cached, None, "a changed link generation has no stale refusal");
+        assert!(allowed, "the repaired link is inside the roots");
+        assert_eq!(bytes.as_deref(), Some(b"original".as_slice()));
     }
 
     #[test]

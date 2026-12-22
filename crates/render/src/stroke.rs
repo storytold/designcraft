@@ -44,8 +44,16 @@ pub(crate) fn image_want(f: &Frame, asset: &designcraft_doc::Asset, g: &designcr
     let (page_w, page_h) = (g.size.0 / (r - l), g.size.1 / (b - t));
     let page = Rect::new(-l * page_w, -t * page_h, (1.0 - l) * page_w, (1.0 - t) * page_h);
     let hidden = HIDDEN_LAYERS.with(|h| h.borrow().clone());
-    // Linked bytes not in memory aren't loaded to ask: their type says.
-    let pdf = asset.data.resident().map_or(asset.mime == "application/pdf", |b| is_pdf(&b));
+    // Linked bytes not in memory aren't loaded to ask: their type says. A layer choice whose
+    // type isn't known yet (bytes not read, or permission unknown) is deferred to the permission
+    // check rather than falling back to the proxy, which could show hidden layers.
+    let resident =
+        if wait { asset.data.resident().or_else(|| hidden.as_ref().and_then(|_| asset.data.load().ok())) } else { asset.data.resident_cached() };
+    let pdf = match &resident {
+        Some(b) => is_pdf(b),
+        None if hidden.is_some() => true,
+        None => asset.mime == "application/pdf",
+    };
     let want = |bytes| Source::Want(images::Want { bytes, page: asset.page, width_pt: page_w, on_screen });
     let source = match hidden.as_deref().filter(|_| pdf) {
         // An explicit choice (including all-on) that cannot be rewritten fails closed:

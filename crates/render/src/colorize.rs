@@ -39,10 +39,23 @@ fn find_tone(key: SourceKey, bytes: &[u8]) -> Option<Tone> {
 
 /// The tone of `data`. With `wait` it is found here (reading a linked file); without, in the
 /// background. A linked file that can't be had isn't asked for again until the links change
-/// ([`crate::images::unavailable`]).
+/// ([`crate::images::unavailable`]). A cached tone is used only while the candidate file its
+/// bytes came from is allowed; else an allowed candidate is read and the tone found again.
 fn tone_of(data: &AssetData, wait: bool) -> Prepared<Option<Tone>> {
+    let cached = if wait {
+        if !data.readable() {
+            return Prepared::Failed;
+        }
+        data.cached_allowed()
+    } else {
+        match data.readable_cached() {
+            Some(true) => true,
+            Some(false) => return Prepared::Failed,
+            None => false,
+        }
+    };
     let key = data.key();
-    if let Some(t) = known_tone(key) {
+    if cached && let Some(t) = known_tone(key) {
         return Prepared::Ready(t);
     }
     if crate::images::unavailable(data).is_some() {

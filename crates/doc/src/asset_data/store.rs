@@ -1,6 +1,7 @@
 //! The process-wide store of linked files' bytes ([`super::AssetData::load`]).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, RwLock};
 
 use super::{Linked, LinkedSource, SourceKey, Unavailable};
@@ -19,6 +20,9 @@ pub struct Loaded {
     /// The fingerprint the file had, when its bytes were found to be the expected ones by their
     /// hash: later loads trust that fingerprint as they trust [`LinkedSource::fingerprint`].
     pub fingerprint: Option<Fingerprint>,
+    /// The candidate file ([`designcraft_doc::asset_data::LinkedSource`]'s path or relative
+    /// path) the bytes came from: cached bytes are permitted only while that file may be read.
+    pub from: Option<PathBuf>,
 }
 
 /// Reads linked files (the engine's, [`install_loader`]).
@@ -43,6 +47,25 @@ pub trait Loader: Send + Sync {
     fn holds(&self, _source: &LinkedSource, _trusted: Option<Fingerprint>, _kept: &[u8]) -> Result<Option<Fingerprint>, Unavailable> {
         Ok(None)
     }
+
+    /// Whether the file roots in force now allow reading `source`'s file. A loader that doesn't
+    /// confine reads allows every source.
+    fn permits(&self, _source: &LinkedSource) -> bool {
+        true
+    }
+
+    /// Whether the file roots in force now allow using bytes that were read from `from`, a
+    /// candidate of `source` (`None`: the loader didn't record one). A loader that doesn't
+    /// confine reads allows every source.
+    fn permits_from(&self, source: &LinkedSource, _from: Option<&Path>) -> bool {
+        self.permits(source)
+    }
+
+    /// A number naming the read scope in force now (for instance the folder roots): a refusal
+    /// remembered in one scope is not held against another. Loaders without scopes return 0.
+    fn scope(&self) -> u64 {
+        0
+    }
 }
 
 static LOADER: RwLock<Option<Arc<dyn Loader>>> = RwLock::new(None);
@@ -56,6 +79,11 @@ pub(super) fn installed() -> Option<Arc<dyn Loader>> {
     LOADER.read().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+/// A number naming the read scope the installed loader applies now (0 without a scoped loader).
+pub(super) fn scope() -> u64 {
+    installed().map_or(0, |loader| loader.scope())
+}
+
 pub(super) fn global() -> &'static Store {
     static STORE: LazyLock<Store> = LazyLock::new(|| Store::new(STORE_BUDGET, MAX_LINKED_BYTES));
     &STORE
@@ -63,15 +91,19 @@ pub(super) fn global() -> &'static Store {
 
 type Outcome = Result<Arc<Vec<u8>>, Unavailable>;
 
+/// Bytes served with the candidate file they came from (so each caller can check that its own
+/// roots allow that candidate).
+type Served = Result<(Arc<Vec<u8>>, Option<PathBuf>), Unavailable>;
+
 /// One load in progress, which the other loads of the same bytes wait for.
 #[derive(Default)]
 struct Flight {
-    outcome: Mutex<Option<Outcome>>,
+    outcome: Mutex<Option<Served>>,
     landed: Condvar,
 }
 
 impl Flight {
-    fn wait(&self) -> Outcome {
+    fn wait(&self) -> Served {
         let mut g = self.outcome.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if let Some(outcome) = g.as_ref() {
@@ -85,6 +117,8 @@ impl Flight {
 struct Kept {
     bytes: Arc<Vec<u8>>,
     stamp: u64,
+    /// The candidate file the bytes were read from.
+    from: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -96,21 +130,21 @@ struct Inner {
 }
 
 impl Inner {
-    /// The bytes kept under `key`, marked used.
-    fn touch(&mut self, key: SourceKey) -> Option<Arc<Vec<u8>>> {
+    /// The bytes kept under `key`, marked used, with the candidate they came from.
+    fn touch(&mut self, key: SourceKey) -> Option<(Arc<Vec<u8>>, Option<PathBuf>)> {
         self.clock += 1;
         let clock = self.clock;
         self.kept.get_mut(&key).map(|k| {
             k.stamp = clock;
-            Arc::clone(&k.bytes)
+            (Arc::clone(&k.bytes), k.from.clone())
         })
     }
 
     /// Keep `bytes` under `key`, dropping the least recently used others beyond `budget`.
-    fn keep(&mut self, key: SourceKey, bytes: Arc<Vec<u8>>, budget: u64) {
+    fn keep(&mut self, key: SourceKey, bytes: Arc<Vec<u8>>, from: Option<PathBuf>, budget: u64) {
         self.clock += 1;
         let n = bytes.len() as u64;
-        if let Some(old) = self.kept.insert(key, Kept { bytes, stamp: self.clock }) {
+        if let Some(old) = self.kept.insert(key, Kept { bytes, stamp: self.clock, from }) {
             self.bytes = self.bytes.saturating_sub(old.bytes.len() as u64);
         }
         self.bytes = self.bytes.saturating_add(n);
@@ -136,7 +170,7 @@ struct Landing<'a> {
     store: &'a Store,
     key: SourceKey,
     flight: Arc<Flight>,
-    outcome: Option<Outcome>,
+    outcome: Option<Served>,
 }
 
 impl Drop for Landing<'_> {
@@ -145,10 +179,10 @@ impl Drop for Landing<'_> {
         {
             let mut g = self.store.lock();
             g.flights.remove(&self.key);
-            if let Ok(bytes) = &outcome
+            if let Ok((bytes, from)) = &outcome
                 && bytes.len() as u64 <= self.store.budget
             {
-                g.keep(self.key, Arc::clone(bytes), self.store.budget);
+                g.keep(self.key, Arc::clone(bytes), from.clone(), self.store.budget);
             }
         }
         *self.flight.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
@@ -166,52 +200,75 @@ impl Store {
     }
 
     /// The bytes of `linked`, kept under `key`: from the store, from a load of them in progress,
-    /// or read by `loader`.
+    /// or read by `loader`. Bytes are handed out only when `loader` allows the candidate file
+    /// they came from: kept bytes or a shared flight from another scope are left for a fresh
+    /// read of an allowed candidate instead (and a shared refusal is tried once under this
+    /// caller's scope before it is returned).
     pub(super) fn load(&self, key: SourceKey, linked: &Linked, loader: Option<&dyn Loader>) -> Outcome {
         if linked.source.len > self.cap {
             return Err(Unavailable::TooLarge);
         }
-        let flight = {
-            let mut g = self.lock();
-            if let Some(bytes) = g.touch(key) {
-                return Ok(bytes);
-            }
-            if let Some(f) = g.flights.get(&key).cloned() {
-                drop(g);
-                return f.wait();
-            }
-            let Some(loader) = loader else { return Err(Unavailable::NoLoader) };
-            let f = Arc::new(Flight::default());
-            g.flights.insert(key, Arc::clone(&f));
-            (f, loader)
-        };
-        let (flight, loader) = flight;
-        let mut landing = Landing { store: self, key, flight, outcome: None };
-        // Read outside the lock: other bytes load and are found meanwhile.
-        let outcome = match loader.load(&linked.source, linked.trusted()) {
-            Ok(l) if l.bytes.len() as u64 > self.cap => Err(Unavailable::TooLarge),
-            Ok(l) => {
-                if let Some(fingerprint) = l.fingerprint {
-                    linked.trust(fingerprint);
+        let permitted = |from: Option<&Path>| loader.is_none_or(|l| l.permits_from(&linked.source, from));
+        let mut tries = 0usize;
+        loop {
+            let (flight, loader) = {
+                let mut g = self.lock();
+                if let Some((bytes, from)) = g.touch(key)
+                    && permitted(from.as_deref())
+                {
+                    linked.set_from(from);
+                    return Ok(bytes);
                 }
-                Ok(Arc::new(l.bytes))
-            }
-            Err(e) => Err(e),
-        };
-        landing.outcome = Some(outcome.clone());
-        drop(landing);
-        outcome
+                if let Some(f) = g.flights.get(&key).cloned() {
+                    drop(g);
+                    match f.wait() {
+                        Ok((bytes, from)) if permitted(from.as_deref()) => {
+                            linked.set_from(from);
+                            return Ok(bytes);
+                        }
+                        // Bytes from a candidate this scope may not read: read an allowed one.
+                        Ok(_) => continue,
+                        Err(Unavailable::Denied) if tries == 0 => {
+                            tries += 1;
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                let Some(loader) = loader else { return Err(Unavailable::NoLoader) };
+                let f = Arc::new(Flight::default());
+                g.flights.insert(key, Arc::clone(&f));
+                (f, loader)
+            };
+            let mut landing = Landing { store: self, key, flight, outcome: None };
+            // Read outside the lock: other bytes load and are found meanwhile.
+            let outcome = match loader.load(&linked.source, linked.trusted()) {
+                Ok(l) if l.bytes.len() as u64 > self.cap => Err(Unavailable::TooLarge),
+                Ok(l) if !loader.permits_from(&linked.source, l.from.as_deref()) => Err(Unavailable::Denied),
+                Ok(l) => {
+                    if let Some(fingerprint) = l.fingerprint {
+                        linked.trust(fingerprint);
+                    }
+                    linked.set_from(l.from.clone());
+                    Ok((Arc::new(l.bytes), l.from))
+                }
+                Err(e) => Err(e),
+            };
+            landing.outcome = Some(outcome.clone());
+            drop(landing);
+            return outcome.map(|(bytes, _)| bytes);
+        }
     }
 
     /// The bytes kept under `key`, without loading them.
     pub(super) fn resident(&self, key: SourceKey) -> Option<Arc<Vec<u8>>> {
-        self.lock().touch(key)
+        self.lock().touch(key).map(|(bytes, _)| bytes)
     }
 
     /// Keep `bytes` under `key` as if a load had read them (not when over the budget).
     pub(super) fn keep(&self, key: SourceKey, bytes: Arc<Vec<u8>>) {
         if bytes.len() as u64 <= self.budget {
-            self.lock().keep(key, bytes, self.budget);
+            self.lock().keep(key, bytes, None, self.budget);
         }
     }
 
@@ -253,7 +310,7 @@ mod tests {
                 return Err(e);
             }
             let fill = source.path.bytes().last().unwrap_or(0);
-            Ok(Loaded { bytes: vec![fill; source.len as usize], fingerprint: Some(Fingerprint { size: source.len, mtime: 5 }) })
+            Ok(Loaded { bytes: vec![fill; source.len as usize], fingerprint: Some(Fingerprint { size: source.len, mtime: 5 }), from: None })
         }
     }
 
@@ -345,6 +402,74 @@ mod tests {
         let reads = loader.reads.load(Ordering::SeqCst);
         load(&store, &a, &loader).unwrap_err();
         assert_eq!(loader.reads.load(Ordering::SeqCst), reads + 1, "failures aren't remembered here");
+    }
+
+    /// A loader that reads its own bytes from `from` and allows only that candidate.
+    struct Scoped {
+        from: &'static str,
+        fill: u8,
+        delay_ms: u64,
+        refuse: bool,
+        reads: AtomicUsize,
+    }
+
+    impl Scoped {
+        fn new(from: &'static str, fill: u8) -> Self {
+            Scoped { from, fill, delay_ms: 0, refuse: false, reads: AtomicUsize::new(0) }
+        }
+    }
+
+    impl Loader for Scoped {
+        fn load(&self, source: &LinkedSource, _: Option<Fingerprint>) -> Result<Loaded, Unavailable> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(self.delay_ms));
+            if self.refuse {
+                return Err(Unavailable::Denied);
+            }
+            Ok(Loaded { bytes: vec![self.fill; source.len as usize], fingerprint: None, from: Some(PathBuf::from(self.from)) })
+        }
+
+        fn permits_from(&self, _: &LinkedSource, from: Option<&Path>) -> bool {
+            from == Some(Path::new(self.from))
+        }
+    }
+
+    /// Bytes a flight read from a candidate the waiter's roots don't allow are not given to the
+    /// waiter: it reads an allowed candidate itself.
+    #[test]
+    fn a_shared_flight_gives_bytes_only_from_a_candidate_the_caller_may_read() {
+        let store = Store::new(1000, 1000);
+        let a = AssetData::linked(source("a", 10));
+        let leader = Scoped { delay_ms: 50, ..Scoped::new("/relative/a", b'r') };
+        let waiter = Scoped::new("/absolute/a", b'a');
+        let (first, second) = std::thread::scope(|s| {
+            let h = s.spawn(|| load(&store, &a, &leader));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let w = load(&store, &a, &waiter);
+            (h.join().unwrap(), w)
+        });
+        assert_eq!(first.unwrap().as_slice(), [b'r'; 10]);
+        assert_eq!(second.unwrap().as_slice(), [b'a'; 10], "the waiter read the candidate it may use");
+        assert_eq!(waiter.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(linked(&a).from(), Some(PathBuf::from("/absolute/a")));
+    }
+
+    /// A shared flight's refusal belongs to the scope that led it: another scope tries again.
+    #[test]
+    fn a_shared_refusal_is_tried_again_for_the_requesting_scope() {
+        let store = Store::new(1000, 1000);
+        let a = AssetData::linked(source("a", 10));
+        let leader = Scoped { delay_ms: 50, refuse: true, ..Scoped::new("/relative/a", b'r') };
+        let waiter = Scoped::new("/absolute/a", b'a');
+        let (first, second) = std::thread::scope(|s| {
+            let h = s.spawn(|| load(&store, &a, &leader));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let w = load(&store, &a, &waiter);
+            (h.join().unwrap(), w)
+        });
+        assert_eq!(first, Err(Unavailable::Denied));
+        assert_eq!(second.unwrap().as_slice(), [b'a'; 10]);
+        assert_eq!(waiter.reads.load(Ordering::SeqCst), 1, "the refusal was tried again under the waiter's scope");
     }
 
     /// A loader that panics lands its flight: the loads waiting for it return.

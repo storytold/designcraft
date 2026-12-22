@@ -45,6 +45,8 @@ pub struct Key {
     pub print: Print,
     /// The color settings it was separated under ([`designcraft_color::cms::generation`]).
     pub cms: u64,
+    /// The agent folder roots in force when it was separated.
+    pub roots: Option<Arc<designcraft_engine::file_access::AutomationRoots>>,
 }
 
 struct Entry {
@@ -60,6 +62,8 @@ struct Job {
     key: Key,
     doc: Arc<designcraft_doc::Document>,
     cache: Arc<designcraft_compose::Cache>,
+    /// The agent folder roots in force when the job was asked for.
+    roots: Option<Arc<designcraft_engine::file_access::AutomationRoots>>,
 }
 
 struct Done {
@@ -105,8 +109,11 @@ impl Worker {
 
 fn separate(job: Job) -> Done {
     let t0 = crate::now_ms();
-    let sheet =
-        designcraft_engine::separations::separate(&job.doc, &job.cache, job.key.spread, job.key.dpi, &job.key.print).map_err(|e| e.to_string());
+    let roots = job.roots.clone();
+    let sheet = designcraft_engine::file_access::confine(roots.as_ref(), || {
+        designcraft_engine::separations::separate(&job.doc, &job.cache, job.key.spread, job.key.dpi, &job.key.print)
+    })
+    .map_err(|e| e.to_string());
     Done { key: job.key, sheet, ms: crate::now_ms() - t0 }
 }
 
@@ -137,7 +144,9 @@ impl Preview {
     fn insert(&mut self, key: Key, sheet: Result<Arc<Sheet>, String>) {
         self.pending.retain(|k| *k != key);
         let frame = self.frame;
-        match self.entries.iter_mut().find(|e| e.key.spread == key.spread) {
+        // A sheet separated under other roots is kept under its own key: another scope neither
+        // replaces nor draws it.
+        match self.entries.iter_mut().find(|e| e.key.spread == key.spread && e.key.roots == key.roots) {
             Some(e) => *e = Entry { key, sheet, texture: None, used: frame },
             None => self.entries.push(Entry { key, sheet, texture: None, used: frame }),
         }
@@ -205,10 +214,11 @@ impl Preview {
         self.insert(done.key, done.sheet.map(Arc::new));
     }
 
-    /// The newest sheet of spread `si` (it may be of an earlier revision while the current one
-    /// is being separated).
+    /// The newest sheet of spread `si` in the current read scope (it may be of an earlier
+    /// revision while the current one is being separated).
     pub fn sheet(&self, si: usize) -> Option<&Result<Arc<Sheet>, String>> {
-        self.entries.iter().find(|e| e.key.spread == si).map(|e| &e.sheet)
+        let roots = designcraft_engine::file_access::current();
+        self.entries.iter().find(|e| e.key.spread == si && e.key.roots == roots).map(|e| &e.sheet)
     }
 }
 
@@ -241,8 +251,17 @@ pub fn dpi_for(zoom: f64, ppp: f64) -> f32 {
 
 fn key(app: &DesignApp, si: usize, dpi: f32) -> Option<(Key, Job)> {
     let st = app.session.active()?;
-    let key = Key { uid: st.uid, revision: st.revision, spread: si, dpi, print: print_settings(app), cms: designcraft_color::cms::generation() };
-    Some((key.clone(), Job { key, doc: st.doc.clone(), cache: app.session.cache.clone() }))
+    let roots = designcraft_engine::file_access::current();
+    let key = Key {
+        uid: st.uid,
+        revision: st.revision,
+        spread: si,
+        dpi,
+        print: print_settings(app),
+        cms: designcraft_color::cms::generation(),
+        roots: roots.clone(),
+    };
+    Some((key.clone(), Job { key, doc: st.doc.clone(), cache: app.session.cache.clone(), roots }))
 }
 
 /// The sheet of the spread nearest the view center, separated now if the canvas hasn't yet
@@ -261,11 +280,14 @@ pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
     let (key, job) = key(app, si, dpi).ok_or("no document")?;
     let preview = &mut app.canvas.separations;
     preview.poll();
-    if let Some(e) = preview
-        .entries
-        .iter()
-        .find(|e| e.key.uid == key.uid && e.key.revision == key.revision && e.key.spread == si && e.key.print == key.print && e.key.cms == key.cms)
-    {
+    if let Some(e) = preview.entries.iter().find(|e| {
+        e.key.uid == key.uid
+            && e.key.revision == key.revision
+            && e.key.spread == si
+            && e.key.print == key.print
+            && e.key.cms == key.cms
+            && e.key.roots == key.roots
+    }) {
         return e.sheet.clone();
     }
     let done = separate(job);
@@ -280,10 +302,12 @@ pub fn current_sheet(app: &mut DesignApp) -> Result<Arc<Sheet>, String> {
 pub fn inspect(app: &DesignApp) -> serde_json::Value {
     let Some(view) = &app.ui.separations else { return serde_json::Value::Null };
     let revision = app.session.active().map(|st| (st.uid, st.revision));
+    let roots = designcraft_engine::file_access::current();
     let preview = &app.canvas.separations;
     let sheets: Vec<serde_json::Value> = preview
         .entries
         .iter()
+        .filter(|e| e.key.roots == roots)
         .map(|e| {
             let mut v = serde_json::json!({"spread": e.key.spread, "dpi": e.key.dpi, "current": revision == Some((e.key.uid, e.key.revision))});
             match &e.sheet {
@@ -338,10 +362,11 @@ pub fn paint(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Painter, 
                 app.canvas.separations.pointer = Some((si, p));
             }
         }
+        let roots = designcraft_engine::file_access::current();
         if let Some((_, job)) = key(app, si, dpi) {
             app.canvas.separations.request(ctx, job);
         }
-        let Some(entry) = app.canvas.separations.entries.iter_mut().find(|e| e.key.spread == si) else { continue };
+        let Some(entry) = app.canvas.separations.entries.iter_mut().find(|e| e.key.spread == si && e.key.roots == roots) else { continue };
         entry.used = frame;
         let Ok(sheet) = &entry.sheet else { continue };
         let texture = match &entry.texture {
@@ -384,7 +409,7 @@ mod tests {
 
     #[test]
     fn every_visible_sheet_stays_and_a_superseded_job_is_not_pending() {
-        let key = |spread, dpi| super::Key { uid: 1, revision: 1, spread, dpi, print: Default::default(), cms: 0 };
+        let key = |spread, dpi| super::Key { uid: 1, revision: 1, spread, dpi, print: Default::default(), cms: 0, roots: None };
         let mut p = super::Preview { visible: 10, ..Default::default() };
         for si in 0..10 {
             p.insert(key(si, 72.0), Err("unseparated".into()));
@@ -481,5 +506,49 @@ mod tests {
         });
         app.ui = crate::UiState::read_preferences(&serde_json::to_vec(&saved).unwrap()).unwrap().ui;
         assert_eq!(super::print_settings(&app).flatten, None);
+    }
+
+    /// A separation job keeps the file roots in force when it was asked for.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_job_keeps_the_roots_it_was_asked_under() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let roots = std::sync::Arc::new(designcraft_engine::file_access::AutomationRoots::none());
+        let (key, job) = designcraft_engine::file_access::confine(Some(&roots), || super::key(&app, 0, 72.0)).expect("a document");
+        assert!(job.roots.is_some(), "the job keeps the roots in force when it was asked for");
+        assert_eq!(key.roots, job.roots, "the sheet's key names the roots too");
+        let free = super::key(&app, 0, 72.0).expect("a document").0;
+        assert_ne!(key, free, "another scope does not reuse the sheet");
+        // A completion of another scope neither replaces the shown sheet nor shows in it.
+        let mut preview = super::Preview::default();
+        preview.insert(free.clone(), Err("free".into()));
+        preview.insert(key.clone(), Err("restricted".into()));
+        assert_eq!(preview.entries.len(), 2, "each scope keeps its own sheet");
+        assert_eq!(preview.sheet(0).and_then(|s| s.as_ref().err()).map(String::as_str), Some("free"));
+        designcraft_engine::file_access::confine(Some(&roots), || {
+            assert_eq!(preview.sheet(0).and_then(|s| s.as_ref().err()).map(String::as_str), Some("restricted"));
+        });
+    }
+
+    /// `ui.inspect` lists only the sheets of the roots that ask: a sheet cached under wider
+    /// roots is not shown to a restricted request.
+    #[test]
+    fn inspect_lists_only_sheets_of_the_requesting_roots() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.ui.separations = Some(super::Separations::default());
+        let free = super::key(&app, 0, 72.0).unwrap().0;
+        let none = std::sync::Arc::new(designcraft_engine::file_access::AutomationRoots::none());
+        let restricted = designcraft_engine::file_access::confine(Some(&none), || super::key(&app, 0, 72.0)).unwrap().0;
+        app.canvas.separations.insert(free, Err("wide".into()));
+        app.canvas.separations.insert(restricted, Err("restricted".into()));
+        let v = designcraft_engine::file_access::confine(Some(&none), || super::inspect(&app));
+        let sheets = v["sheets"].as_array().unwrap();
+        assert_eq!(sheets.len(), 1, "{v}");
+        assert_eq!(sheets[0]["error"], "restricted", "the wider-root sheet is withheld");
+        let all = super::inspect(&app);
+        let errors: Vec<&str> = all["sheets"].as_array().unwrap().iter().map(|s| s["error"].as_str().unwrap()).collect();
+        assert_eq!(errors, ["wide"], "an unconfined request sees only its own sheet");
     }
 }

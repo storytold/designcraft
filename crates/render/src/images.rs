@@ -70,8 +70,9 @@ struct Cache {
     epoch: u64,
     /// Full decodes kept for a zoom-in ([`KEEP_FULL`]), oldest first; at most [`MAX_KEPT_FULL`].
     kept_full: std::collections::VecDeque<(SourceKey, u32)>,
-    /// Linked bytes that couldn't be loaded: why, the link generation then, and a stamp.
-    unavailable: HashMap<SourceKey, (Unavailable, u64, u64)>,
+    /// Linked bytes that couldn't be loaded: why, the link generation then, a stamp, and the
+    /// read scope (a refusal in one scope is not held against another).
+    unavailable: HashMap<SourceKey, (Unavailable, u64, u64, u64)>,
 }
 
 impl Cache {
@@ -85,15 +86,16 @@ impl Cache {
         }
     }
 
-    /// Remember that the bytes `id` names can't be had, as of link generation `generation`.
-    fn mark_unavailable(&mut self, id: SourceKey, why: Unavailable, generation: u64) {
+    /// Remember that the bytes `id` names can't be had, as of link generation `generation` in
+    /// read scope `scope`.
+    fn mark_unavailable(&mut self, id: SourceKey, why: Unavailable, generation: u64, scope: u64) {
         self.clock += 1;
-        self.unavailable.insert(id, (why, generation, self.clock));
+        self.unavailable.insert(id, (why, generation, self.clock, scope));
         if self.unavailable.len() > MAX_UNAVAILABLE {
-            self.unavailable.retain(|_, (_, g, _)| *g == generation);
+            self.unavailable.retain(|_, (_, g, _, _)| *g == generation);
         }
         while self.unavailable.len() > MAX_UNAVAILABLE {
-            let Some(oldest) = self.unavailable.iter().min_by_key(|(_, (_, _, stamp))| *stamp).map(|(k, _)| *k) else { break };
+            let Some(oldest) = self.unavailable.iter().min_by_key(|(_, (_, _, stamp, _))| *stamp).map(|(k, _)| *k) else { break };
             self.unavailable.remove(&oldest);
         }
     }
@@ -155,13 +157,15 @@ fn is_bad(id: SourceKey, page: u32) -> bool {
 /// changed.
 fn unavailable_now(id: SourceKey) -> Option<Unavailable> {
     let generation = designcraft_doc::asset_data::link_generation();
-    with(|c| c.unavailable.get(&id).filter(|(_, g, _)| *g == generation).map(|(why, ..)| *why))
+    let scope = designcraft_doc::asset_data::read_scope();
+    with(|c| c.unavailable.get(&id).filter(|(why, g, _, s)| *g == generation && (*why != Unavailable::Denied || *s == scope)).map(|(why, ..)| *why))
 }
 
 /// Why `data` couldn't be loaded for a decode, when it couldn't (since the links last changed):
-/// it is drawn from its proxy meanwhile.
+/// it is drawn from its proxy meanwhile. Whether cached contents are allowed is checked apart
+/// ([`AssetData::readable_cached`], [`AssetData::cached_allowed`]).
 pub fn unavailable(data: &AssetData) -> Option<Unavailable> {
-    if data.is_linked() { unavailable_now(data.key()) } else { None }
+    if !data.is_linked() { None } else { unavailable_now(data.key()) }
 }
 
 /// The bytes of `data` to decode. Linked bytes the store doesn't hold are loaded, `gate`d at
@@ -171,12 +175,14 @@ pub(crate) fn load_bytes(data: &AssetData, gate: bool) -> Option<Arc<Vec<u8>>> {
         return Some(bytes);
     }
     let generation = designcraft_doc::asset_data::link_generation();
+    let scope = designcraft_doc::asset_data::read_scope();
     let fits = data.len() <= designcraft_doc::asset_data::MAX_LINKED_BYTES;
     let _reserved = (gate && fits).then(|| reserve(usize::try_from(data.len()).unwrap_or(usize::MAX), data.key(), None));
     match data.load() {
         Ok(bytes) => Some(bytes),
         Err(why) => {
-            with(|c| c.mark_unavailable(data.key(), why, generation));
+            // A refusal belongs to the scope it was refused in: another scope may read the file.
+            with(|c| c.mark_unavailable(data.key(), why, generation, scope));
             None
         }
     }
@@ -256,19 +262,34 @@ fn dims_from(id: SourceKey, bytes: &[u8], page: u32) -> Option<(u32, u32)> {
 }
 
 /// The full-resolution pixel size of `data` (loading it if need be: a failure is remembered).
+/// A remembered size is used only while cached contents are allowed; else allowed bytes are
+/// read and measured first.
 fn dims_of(data: &AssetData, page: u32) -> Option<(u32, u32)> {
-    match known_dims(data.key(), page) {
-        Some(size) => Some(size),
-        None if unavailable_now(data.key()).is_some() => None,
-        None => dims_from(data.key(), &load_bytes(data, false)?, page),
+    if !data.readable() {
+        return None;
     }
+    let cached = data.cached_allowed();
+    if cached && let Some(size) = known_dims(data.key(), page) {
+        return Some(size);
+    }
+    if unavailable_now(data.key()).is_some() {
+        return None;
+    }
+    let bytes = load_bytes(data, false)?;
+    if cached && let Some(size) = known_dims(data.key(), page) {
+        return Some(size);
+    }
+    let size = drawn_pixels(&bytes, page)?;
+    set_dims(data.key(), page, size, true);
+    Some(size)
 }
 
-/// [`dims_of`] without loading anything: `None` for linked bytes not in memory.
+/// [`dims_of`] without loading anything or asking the file system: `None` for linked bytes not
+/// in memory, or not yet permitted in this read scope. The caller has checked permission.
 fn dims_now(data: &AssetData, page: u32) -> Option<(u32, u32)> {
     match known_dims(data.key(), page) {
         Some(size) => Some(size),
-        None => dims_from(data.key(), &data.resident()?, page),
+        None => dims_from(data.key(), &data.resident_cached()?, page),
     }
 }
 
@@ -314,14 +335,19 @@ fn fault(id: SourceKey) {
 #[cfg(not(test))]
 fn fault(_: SourceKey) {}
 
-/// Full-resolution decode of `data` (cached).
+/// Full-resolution decode of `data` (cached). Cached pixels are returned only while the
+/// candidate file they came from is allowed; else an allowed candidate is read and decoded.
 pub fn decoded(data: &AssetData, page: u32) -> Option<Arc<Pixmap>> {
+    if !data.readable() {
+        return None;
+    }
     let id = data.key();
     let colour = designcraft_color::cms::generation();
-    if let Some(pm) = lookup((id, page, 0)) {
+    let cached = data.cached_allowed();
+    if cached && let Some(pm) = lookup((id, page, 0)) {
         return Some(pm);
     }
-    if is_bad(id, page) || unavailable_now(id).is_some() {
+    if (cached && is_bad(id, page)) || unavailable_now(id).is_some() {
         return None;
     }
     let bytes = load_bytes(data, false)?;
@@ -412,8 +438,12 @@ pub(crate) fn mip_with_bitmap(data: &AssetData, page: u32, width_pt: f64, on_scr
 /// when the store didn't keep them (two reservations one after the other, never one inside the
 /// other: a decode holding one while waiting for another could wait for itself).
 fn mip_gated(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, gate: bool) -> Option<(Arc<Pixmap>, bool)> {
+    if !data.readable() {
+        return None;
+    }
     let id = data.key();
-    if is_bad(id, page) || unavailable_now(id).is_some() {
+    let allowed = data.cached_allowed();
+    if (allowed && is_bad(id, page)) || unavailable_now(id).is_some() {
         return None;
     }
     let colour = designcraft_color::cms::generation();
@@ -425,14 +455,20 @@ fn mip_gated(data: &AssetData, page: u32, width_pt: f64, on_screen: f64, gate: b
         }
         Some(entry)
     };
-    if let Some(entry) = known_dims(id, page).and_then(cached) {
+    if allowed && let Some(entry) = known_dims(id, page).and_then(cached) {
         return Some(entry);
     }
     let bytes = load_bytes(data, gate)?;
     // Encoded bytes this decode alone holds.
     let held = if gate && data.is_linked() && data.resident().is_none() { bytes.len() } else { 0 };
     let mut zoom_in = false;
-    if let Some(size) = dims_from(id, &bytes, page) {
+    let size = if allowed {
+        dims_from(id, &bytes, page)
+    } else {
+        // The allowed candidate's bytes were read: measure them, replacing an older size.
+        drawn_pixels(&bytes, page).inspect(|&size| set_dims(id, page, size, true))
+    };
+    if let Some(size) = size {
         if let Some(entry) = cached(size) {
             return Some(entry);
         }
@@ -512,6 +548,23 @@ pub fn mip_now(data: &AssetData, page: u32, width_pt: f64, on_screen: f64) -> Mi
 /// [`mip_now`], returning the 1-bit bitmap flag recorded with the cached pixels.
 pub(crate) fn mip_now_entry(data: &AssetData, page: u32, width_pt: f64, on_screen: f64) -> MipEntry {
     let id = data.key();
+    match data.readable_cached() {
+        Some(false) => return MipEntry::Failed,
+        Some(true) => {}
+        // Not yet permitted in this read scope: a worker asks the file system and reads or
+        // refuses it. Nothing is drawn meanwhile.
+        None => {
+            let want = Want { bytes: data.clone(), page, width_pt, on_screen };
+            match background::queue(want, None) {
+                background::Queued::InPlace => {
+                    return mip_with_bitmap(data, page, width_pt, on_screen).map_or(MipEntry::Failed, |(pm, bitmap)| MipEntry::Ready(pm, bitmap));
+                }
+                background::Queued::Yes | background::Queued::Recent => {}
+            }
+            DEFERRED.with(|d| d.set(true));
+            return MipEntry::Pending(None);
+        }
+    }
     if is_bad(id, page) || unavailable_now(id).is_some() {
         return MipEntry::Failed;
     }
@@ -628,6 +681,10 @@ mod background {
     struct Job {
         want: Want,
         level: Option<u8>,
+        /// The thread scope in force when the decode was asked for.
+        scope: Option<Arc<dyn designcraft_doc::thread_scope::Scope>>,
+        /// The read scope in force when the decode was asked for ([`designcraft_doc::asset_data::read_scope`]).
+        read_scope: u64,
     }
 
     impl Job {
@@ -640,6 +697,8 @@ mod background {
     struct Done {
         key: (SourceKey, u32),
         level: Option<u8>,
+        /// The read scope the decode ran in: another scope's permission check is not skipped.
+        read_scope: u64,
         at: Instant,
         /// The cache's epoch then: a record of a decode into a cache emptied since doesn't count.
         epoch: u64,
@@ -652,15 +711,16 @@ mod background {
     }
 
     impl Done {
-        /// Whether this is `key` at `level` decoded into the cache of `epoch`.
-        fn is_of(&self, key: (SourceKey, u32), level: Option<u8>, epoch: u64) -> bool {
-            self.key == key && self.level == level && self.epoch == epoch
+        /// Whether this is `key` at `level` decoded in read scope `read_scope` into the cache
+        /// of `epoch`.
+        fn is_of(&self, key: (SourceKey, u32), level: Option<u8>, read_scope: u64, epoch: u64) -> bool {
+            self.key == key && self.level == level && self.read_scope == read_scope && self.epoch == epoch
         }
 
         /// Whether this is `key` at `level`, finished too recently to decode in the background
-        /// again (into the cache of `epoch`).
-        fn is_recent(&self, key: (SourceKey, u32), level: Option<u8>, epoch: u64) -> bool {
-            self.is_of(key, level, epoch) && self.at.elapsed() < RECENT
+        /// again (into the cache of `epoch`, in read scope `read_scope`).
+        fn is_recent(&self, key: (SourceKey, u32), level: Option<u8>, read_scope: u64, epoch: u64) -> bool {
+            self.is_of(key, level, read_scope, epoch) && self.at.elapsed() < RECENT
         }
     }
 
@@ -696,7 +756,8 @@ mod background {
 
     /// Ask for a background decode of `want`, whose level is `level` when its size is known.
     pub(super) fn queue(want: Want, level: Option<u8>) -> Queued {
-        let job = Job { want, level };
+        let read_scope = designcraft_doc::asset_data::read_scope();
+        let job = Job { want, level, scope: designcraft_doc::thread_scope::current(), read_scope };
         let key = job.key();
         let epoch = super::epoch();
         let mut q = lock();
@@ -705,7 +766,7 @@ mod background {
             return Queued::Yes;
         }
         let q = &mut *q;
-        if let Some(d) = q.done.iter_mut().find(|d| d.is_recent(key, level, epoch)) {
+        if let Some(d) = q.done.iter_mut().find(|d| d.is_recent(key, level, read_scope, epoch)) {
             if !d.rewoken
                 && let Some(at) = d.at.checked_add(RECENT)
             {
@@ -778,17 +839,17 @@ mod background {
 
     impl Drop for Busy<'_> {
         fn drop(&mut self) {
-            let (key, level, epoch) = (self.0.key(), self.0.level, super::epoch());
+            let (key, level, read_scope, epoch) = (self.0.key(), self.0.level, self.0.read_scope, super::epoch());
             let mut q = lock();
             q.busy.retain(|k| *k != key);
-            // This decode replaces the earlier records of the image at this level.
+            // This decode replaces the earlier records of the image at this level and scope.
             let mut rewoken = false;
             q.done.retain(|d| {
-                let earlier = d.is_of(key, level, epoch);
+                let earlier = d.is_of(key, level, read_scope, epoch);
                 rewoken |= earlier && (d.woken || d.rewoken);
                 !earlier
             });
-            q.done.push_back(Done { key, level, at: Instant::now(), epoch, woken: false, rewoken });
+            q.done.push_back(Done { key, level, read_scope, at: Instant::now(), epoch, woken: false, rewoken });
             while q.done.len() > 64 {
                 q.done.pop_front();
             }
@@ -823,9 +884,11 @@ mod background {
                 // An unavailable file is drawn again too: from its proxy.
                 super::mip_gated(&w.bytes, w.page, w.width_pt, w.on_screen, true).is_some() || super::unavailable_now(key.0).is_some()
             });
-            let ok = std::panic::catch_unwind(run).unwrap_or_else(|_| {
-                super::with(|c| c.mark_bad(key));
-                false
+            let ok = designcraft_doc::thread_scope::run(job.scope.as_ref(), || {
+                std::panic::catch_unwind(run).unwrap_or_else(|_| {
+                    super::with(|c| c.mark_bad(key));
+                    false
+                })
             });
             drop(busy);
             // A failure redraws the image as failed (no placeholder), unless the failures fill
@@ -870,13 +933,14 @@ mod background {
         fn a_finished_decode_counts_only_for_its_own_image() {
             let bytes = designcraft_doc::AssetData::embedded(vec![1u8]);
             let key = (bytes.key(), 0);
-            let done = Done { key, level: Some(1), at: Instant::now(), epoch: 3, woken: false, rewoken: false };
-            assert!(done.is_recent(key, Some(1), 3));
-            assert!(!done.is_recent(key, Some(2), 3), "another level");
-            assert!(!done.is_recent((key.0, 1), Some(1), 3), "another page");
-            assert!(!done.is_recent(key, Some(1), 4), "the cache was emptied since");
+            let done = Done { key, level: Some(1), read_scope: 7, at: Instant::now(), epoch: 3, woken: false, rewoken: false };
+            assert!(done.is_recent(key, Some(1), 7, 3));
+            assert!(!done.is_recent(key, Some(1), 8, 3), "another read scope checks again");
+            assert!(!done.is_recent(key, Some(2), 7, 3), "another level");
+            assert!(!done.is_recent((key.0, 1), Some(1), 7, 3), "another page");
+            assert!(!done.is_recent(key, Some(1), 7, 4), "the cache was emptied since");
             let other = designcraft_doc::AssetData::embedded(vec![1u8]);
-            assert!(!done.is_recent((other.key(), 0), Some(1), 3), "other bytes");
+            assert!(!done.is_recent((other.key(), 0), Some(1), 7, 3), "other bytes");
         }
     }
 }
@@ -1051,9 +1115,9 @@ fn drawn_cached(c: &Cache, k: &(SourceKey, u32), levels: &DrawnLevels) -> bool {
 }
 
 /// Whether `k` failed to decode, or its linked bytes couldn't be had under the links of
-/// `generation`.
-fn failed(c: &Cache, k: &(SourceKey, u32), generation: u64) -> bool {
-    c.bad.contains_key(k) || c.unavailable.get(&k.0).is_some_and(|(_, g, _)| *g == generation)
+/// `generation` in read scope `scope`.
+fn failed(c: &Cache, k: &(SourceKey, u32), generation: u64, scope: u64) -> bool {
+    c.bad.contains_key(k) || c.unavailable.get(&k.0).is_some_and(|(why, g, _, s)| *g == generation && (*why != Unavailable::Denied || *s == scope))
 }
 
 /// What decoding the drawings `wanted` of the asset `key` adds to the cache and holds at its
@@ -1090,6 +1154,7 @@ fn held_in_view(
     levels: &DrawnLevels,
     reduced: &HashSet<(SourceKey, u32)>,
     generation: u64,
+    scope: u64,
 ) -> (HashMap<(SourceKey, u32), usize>, usize) {
     let cached: HashSet<(SourceKey, u32)> = index.keys().filter(|k| drawn_cached(c, k, levels)).copied().collect();
     let covered = |k: &(SourceKey, u32), level: u8| {
@@ -1119,7 +1184,7 @@ fn held_in_view(
         }
     }
     for k in index.keys() {
-        if failed(c, k, generation) {
+        if failed(c, k, generation, scope) {
             held.entry(*k).or_default();
         }
     }
@@ -1152,9 +1217,10 @@ fn plan(wants: Vec<Want>) -> Vec<(usize, Vec<Want>)> {
         })
         .collect();
     let generation = designcraft_doc::asset_data::link_generation();
+    let scope = designcraft_doc::asset_data::read_scope();
     // The assets that are neither cached nor failed.
     let to_decode: HashSet<(SourceKey, u32)> =
-        with(|c| index.keys().filter(|k| !failed(c, k, generation) && !drawn_cached(c, k, &levels)).copied().collect());
+        with(|c| index.keys().filter(|k| !failed(c, k, generation, scope) && !drawn_cached(c, k, &levels)).copied().collect());
     // One image to decode gains nothing from threads (and is not worth sizing).
     if to_decode.len() < 2 {
         return Vec::new();
@@ -1164,7 +1230,7 @@ fn plan(wants: Vec<Want>) -> Vec<(usize, Vec<Want>)> {
     let reduced: HashSet<(SourceKey, u32)> = estimates.iter().filter(|(_, e)| e.2).map(|(k, _)| *k).collect();
     // Another render may have stored or evicted levels since: an asset evicted in between is sized
     // below, and its cached levels count as a full decode's.
-    let (held, others) = with(|c| held_in_view(c, &index, &levels, &reduced, generation));
+    let (held, others) = with(|c| held_in_view(c, &index, &levels, &reduced, generation, scope));
     if assets.iter().filter(|(key, _)| !held.contains_key(key)).count() < 2 {
         return Vec::new();
     }
@@ -1201,22 +1267,27 @@ fn run_jobs(workers: usize, jobs: Vec<(usize, Vec<Want>)>) -> usize {
     let next = AtomicUsize::new(0);
     // This call's bytes decoding, and the most there were.
     let (mine, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let scope = designcraft_doc::thread_scope::current();
+    let (next_ref, mine_ref, peak_ref, jobs_ref) = (&next, &mine, &peak, &jobs);
     std::thread::scope(|s| {
         for _ in 0..workers.min(jobs.len()) {
-            let work = || {
-                while let Some((size, job)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let id = job.first().map_or(SourceKey(0), |w| w.bytes.key());
-                    let (_release, now) = reserve(*size, id, Some(&mine));
-                    peak.fetch_max(now, Ordering::Relaxed);
-                    for w in job {
-                        // A decoder panic would otherwise reach the render through the scope and
-                        // be retried on every frame; mark the image bad as a failed decode is.
-                        let run = std::panic::AssertUnwindSafe(|| mip(&w.bytes, w.page, w.width_pt, w.on_screen));
-                        if std::panic::catch_unwind(run).is_err() {
-                            with(|c| c.mark_bad((w.bytes.key(), w.page)));
+            let thread_scope = scope.clone();
+            let work = move || {
+                designcraft_doc::thread_scope::run(thread_scope.as_ref(), || {
+                    while let Some((size, job)) = jobs_ref.get(next_ref.fetch_add(1, Ordering::Relaxed)) {
+                        let id = job.first().map_or(SourceKey(0), |w| w.bytes.key());
+                        let (_release, now) = reserve(*size, id, Some(mine_ref));
+                        peak_ref.fetch_max(now, Ordering::Relaxed);
+                        for w in job {
+                            // A decoder panic would otherwise reach the render through the scope and
+                            // be retried on every frame; mark the image bad as a failed decode is.
+                            let run = std::panic::AssertUnwindSafe(|| mip(&w.bytes, w.page, w.width_pt, w.on_screen));
+                            if std::panic::catch_unwind(run).is_err() {
+                                with(|c| c.mark_bad((w.bytes.key(), w.page)));
+                            }
                         }
                     }
-                }
+                });
             };
             // A thread that can't start leaves its share to the others, or to the render.
             if std::thread::Builder::new().name("image decode".into()).spawn_scoped(s, work).is_err() {
@@ -1518,17 +1589,17 @@ pub(crate) mod tests {
         let index = HashMap::from([((id, 0), 0)]);
         let levels = HashMap::from([((id, 0), ((256, 256), vec![3, 5]))]);
         let reduced = HashSet::from([(id, 0)]);
-        let (held, others) = held_in_view(&mut c, &index, &levels, &reduced, 0);
+        let (held, others) = held_in_view(&mut c, &index, &levels, &reduced, 0, 0);
         assert!(held.is_empty(), "level 3 has nothing to halve, so the JPEG is decoded");
         // Its reduced estimate counts levels 3 to 5, so level 4 counts with it; level 6 stays
         // cached beside it.
         assert_eq!(others, 8 * 8 * 4 + 4 * 4 * 4);
         // A full decode keeps only the levels drawn: level 4 stays with the other images too.
-        let (_, others) = held_in_view(&mut c, &index, &levels, &HashSet::new(), 0);
+        let (_, others) = held_in_view(&mut c, &index, &levels, &HashSet::new(), 0, 0);
         assert_eq!(others, 8 * 8 * 4 + 16 * 16 * 4 + 4 * 4 * 4);
         // With level 3 cached, every drawing finds its level and the JPEG is held with all three.
         put(&mut c, (id, 0, 3), 32);
-        let (held, others) = held_in_view(&mut c, &index, &levels, &reduced, 0);
+        let (held, others) = held_in_view(&mut c, &index, &levels, &reduced, 0, 0);
         assert_eq!((held.get(&(id, 0)).copied(), others), (Some(32 * 32 * 4 + 16 * 16 * 4 + 4 * 4 * 4), 8 * 8 * 4));
     }
 
@@ -1964,7 +2035,7 @@ pub(crate) mod tests {
             fn load(&self, source: &LinkedSource, _: Option<Fingerprint>) -> Result<Loaded, Unavailable> {
                 READS.lock().unwrap().push(source.path.clone());
                 let bytes = FILES.lock().unwrap().as_ref().and_then(|f| f.get(&source.path).cloned()).ok_or(Unavailable::Missing)?;
-                Ok(Loaded { bytes, fingerprint: None })
+                Ok(Loaded { bytes, fingerprint: None, from: None })
             }
         }
 
