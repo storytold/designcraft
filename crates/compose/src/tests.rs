@@ -17931,6 +17931,29 @@ fn a_kept_heading_stands_where_the_first_row_of_a_kept_table_does() {
     }
 }
 
+/// Two tables kept with a heading, each kept whole and with a start option: the first stands in the
+/// heading's frame, and the second one's start doesn't take it from there.
+#[test]
+fn a_heading_before_two_kept_tables_stays_with_the_first() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[50.0, 50.0, 50.0, 200.0], &[16.0; 2]);
+    for id in ids {
+        d.item_mut(id).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    let st = d.story_mut(sid).unwrap();
+    let end = st.len();
+    st.insert_table(end, designcraft_doc::Table::new(78, 2, 2, 0, 0, 90.0));
+    let j = st.paras.iter().rposition(|p| p.table.is_some()).unwrap();
+    for (p, table) in [(i, 77), (j, 78)] {
+        st.paras[p - 1].para.keep_with_next = Some(1);
+        st.paras[p].para.keep_all_lines = Some(true);
+        st.table_mut(table).unwrap().rows[0].start = StartParagraph::NextColumn;
+    }
+    st.paras[i].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (0, 0));
+}
+
 /// Frames of 48, 48 and 48 pt and a last one that only takes the empty paragraph after the table:
 /// a 45 pt row fits a frame alone, never below a heading moved to its top.
 const NO_ROOM_FOR_HEADING_AND_ROW: [f64; 4] = [48.0, 48.0, 48.0, 20.0];

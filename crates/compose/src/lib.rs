@@ -2285,7 +2285,7 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     let first_row_replay = replayed.filter(|&h| force_to.get(h).copied().flatten().is_some_and(ForceTo::first_row));
     // The first row of a table sent on with its chain went to that column, so its start option is
     // met there. A kept table's row counts so only when nothing else decides where the chain goes.
-    let alone = |h: usize| leads_to_this_table_alone(story, frames, columns, span_paras, h, paragraph, props.keep_with_next);
+    let alone = |h: usize| leads_to_this_table_alone(story, span_paras, h, paragraph, props.keep_with_next);
     let row_met =
         first_row_replay.or_else(|| replayed.filter(|&h| alone(h))).and_then(|h| force_to.get(h).copied().flatten()).and_then(ForceTo::dest);
     let placed = if split_here {
@@ -5400,22 +5400,12 @@ fn first_body_row_starts(table: &designcraft_doc::Table) -> bool {
 }
 
 /// Whether the Keep with Next chain from `head` leads to the table in `paragraph` and nothing but
-/// that table decides where it goes: no paragraph of it spans columns, it holds no other table
-/// before this one or, when this one is kept with the next paragraph (`kept_on`), after it, and no
-/// frame balances its columns.
-fn leads_to_this_table_alone(
-    story: &Story,
-    frames: &[FrameSpec],
-    columns: &[Vec<Rect>],
-    span_paras: &[bool],
-    head: usize,
-    paragraph: usize,
-    kept_on: u32,
-) -> bool {
+/// that table decides where it goes: no paragraph of it spans columns, and it holds no other table
+/// before this one or, when this one is kept with the next paragraph (`kept_on`), after it.
+fn leads_to_this_table_alone(story: &Story, span_paras: &[bool], head: usize, paragraph: usize, kept_on: u32) -> bool {
     let table = |p: usize| story.para_table(p).is_some();
     !(head..paragraph).any(|p| table(p) || span_paras.get(p).copied().unwrap_or(false))
         && !(kept_on > 0 && (paragraph + 1..story.paras.len()).any(table))
-        && !frames.iter().zip(columns).any(|(f, c)| f.opts.balance_columns && c.len() > 1)
 }
 
 /// What a table decided for the Keep with Next chain that leads to it, by the chain's head.
