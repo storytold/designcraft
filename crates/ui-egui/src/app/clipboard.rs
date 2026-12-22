@@ -948,6 +948,38 @@ mod tests {
         assert_eq!(item.bounds(), copied, "in place");
     }
 
+    /// An answered profile question about another process's objects pastes them and leaves the session's own copy,
+    /// which the other clipboard may hold, as it was.
+    #[test]
+    fn an_answered_paste_question_leaves_the_copy_made_here_in_place() {
+        use designcraft_color::cms;
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let (mut app, clip) = app_over(None);
+        let other = if cms::working().cmyk == cms::GENERIC_CMYK { cms::COATED_FOGRA39 } else { cms::GENERIC_CMYK };
+        app.session.execute("color.assignProfiles", &json!({"cmyk": other})).unwrap();
+        let frame = |app: &mut DesignApp, right: f64| {
+            let id = app.session.execute("frame.create", &json!({"rect": [72, 72, right, 172]})).unwrap()["id"].clone();
+            app.session.execute("object.color", &json!({"color": {"c": 60, "m": 10, "y": 0, "k": 0}, "ids": [id]})).unwrap();
+            app.session.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        };
+        frame(&mut app, 172.0);
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        clip.borrow_mut().own = None;
+        frame(&mut app, 300.0);
+        app.session.execute("edit.copy", &json!({})).unwrap();
+        let made_here = app.session.clipboard.as_ref().unwrap().doc.clone();
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.session.execute("color.assignProfiles", &json!({"cmyk": "working"})).unwrap();
+        app.session.execute("color.settings", &json!({"askPasteMismatch": true})).unwrap();
+        app.run("edit.pasteInPlace", json!({})).unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("profileAlert"));
+        crate::dialogs::confirm(&mut app).unwrap();
+        let items = &app.session.active().unwrap().doc.spreads[0].items;
+        assert_eq!(items.iter().map(|i| i.bounds().width()).collect::<Vec<_>>(), [100.0], "the other process's frame");
+        assert!(std::sync::Arc::ptr_eq(&app.session.clipboard.as_ref().unwrap().doc, &made_here));
+    }
+
     /// Regression: formatted text copied from a document of another profile, while an earlier object copy is still the
     /// session's, pastes formatted once its profile question is answered, at a caret and as a new text frame.
     #[test]

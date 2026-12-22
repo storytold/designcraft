@@ -419,6 +419,10 @@ fn appended(pdf: &cos::Document, d: &Dict, key: &[u8], entries: &[ObjRef]) -> Ve
 /// actions of form fields to their widgets (`fields`: each field's item, sheet index and widget
 /// object number). `None` when the file's structure can't be read.
 pub(crate) fn add(pdf: &[u8], doc: &Document, cache: &Cache, sheets: &[Sheet], fields: &[(ItemId, usize, u32)]) -> Option<Vec<u8>> {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if super::unreadable_tests::failing_buttons() {
+        return None;
+    }
     // Buttons in page order, each with its placements: (sheet, rectangle).
     let mut buttons: Vec<(&Item, Vec<(usize, [f64; 4])>)> = Vec::new();
     let mut items: HashMap<ItemId, &Item> = HashMap::new();

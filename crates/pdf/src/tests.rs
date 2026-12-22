@@ -753,18 +753,31 @@ fn doc_with_a_text_field() -> Document {
     d
 }
 
+/// Whether the fields themselves can't be added or only the actions of a button beside them, the
+/// export says the fields are missing and draws their text.
 #[test]
 fn a_field_that_cannot_be_added_keeps_its_frame_text() {
-    let d = doc_with_a_text_field();
-    let report = {
-        // As when the written file's structure isn't the kind forms::add_fields reads.
-        let _unreadable = crate::forms::unreadable_tests::unreadable();
-        export_pdf_with_report(&d, &Cache::new(), &PdfOptions::default()).unwrap()
-    };
-    assert!(report.warnings.iter().any(|w| w.contains("couldn't be added")), "{:?}", report.warnings);
-    assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "no field to hide under");
-    let text = extract_text(&report.bytes).concat();
-    assert!(text.contains("my private text"), "the frame's text is drawn when its field can't be: {text:?}");
+    use crate::forms::unreadable_tests::{unreadable, unreadable_for_buttons};
+    use designcraft_doc::{Button, ButtonAction, ButtonEvent, Item, ItemId, Shape};
+    let fields = doc_with_a_text_field();
+    let mut with_button = fields.clone();
+    let rect = designcraft_geom::shapes::rectangle(Rect::new(36.0, 200.0, 136.0, 240.0));
+    let mut button = Item::new(ItemId(with_button.alloc()), with_button.default_layer(), Shape::Rectangle, rect);
+    button.button = Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToUrl { url: "https://example.com/go".into() }));
+    with_button.insert_item(SpreadRef::Doc(0), button, None).unwrap();
+    // As when the written file's structure isn't the kind each insertion reads.
+    for (d, fault, buttons) in [(&fields, unreadable as fn() -> _, false), (&with_button, unreadable_for_buttons, true)] {
+        let report = {
+            let _fault = fault();
+            export_pdf_with_report(d, &Cache::new(), &PdfOptions { media: buttons, ..PdfOptions::default() }).unwrap()
+        };
+        let warned = |what: &str| report.warnings.iter().any(|w| w.starts_with(what) && w.contains("couldn't be added"));
+        assert!(warned("form fields"), "{:?}", report.warnings);
+        assert_eq!(warned("button actions"), buttons, "{:?}", report.warnings);
+        assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "no field to hide under");
+        let text = extract_text(&report.bytes).concat();
+        assert!(text.contains("my private text"), "the frame's text is drawn when its field can't be: {text:?}");
+    }
 }
 
 #[test]

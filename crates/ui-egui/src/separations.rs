@@ -504,6 +504,37 @@ mod tests {
         assert_eq!(app.canvas.separations.entries.len(), 2, "the next frame separates the other");
     }
 
+    /// The plates show the inks as they print: Proof Colors proofs the canvas under them, not them.
+    #[test]
+    fn plates_with_one_hidden_look_the_same_with_proof_colors_on() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let painted = |proof: bool, hidden: &[&str]| {
+            let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            app.session.execute("file.new", &json!({"width": 64, "height": 64, "pages": 1, "margins": 4})).unwrap();
+            app.session.execute("swatch.create", &json!({"name": "Inks", "color": {"c": 90, "m": 60, "y": 10, "k": 0}})).unwrap();
+            let id = app.session.execute("frame.create", &json!({"rect": [8, 8, 56, 56]})).unwrap()["id"].clone();
+            app.session.execute("object.fill", &json!({"swatch": "Inks", "ids": [id]})).unwrap();
+            app.ui.proof_colors = proof;
+            app.ui.separations = Some(super::Separations { hidden: hidden.iter().map(ToString::to_string).collect(), ..Default::default() });
+            // No worker thread: the sheet is separated in the frame that asks for it.
+            app.canvas.separations.worker_started = true;
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
+            let view = crate::View { zoom: 1.0, origin: super::Point::new(0.0, 0.0), fitted: true, rotation: 0 };
+            let ctx = crate::test_window::context();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let layout = super::CanvasLayout::new(&app.session.active().unwrap().doc, false);
+                let painter = ui.painter().clone();
+                super::paint(&mut app, ui.ctx(), &painter, &super::Xf::new(rect, &view), &layout, rect);
+            });
+            let id = app.canvas.separations.entries[0].texture.as_ref().expect("the sheet is painted").1.id();
+            let egui::ImageData::Color(image) = output.textures_delta.set.remove(&id).and_then(|mut d| d.pop()).unwrap().image;
+            image.pixels.clone()
+        };
+        let no_cyan = painted(false, &["Cyan"]);
+        assert_ne!(no_cyan, painted(false, &[]), "hiding Cyan shows");
+        assert_eq!(painted(true, &["Cyan"]), no_cyan);
+    }
+
     #[test]
     fn view_separations_lists_the_spot_plate_and_shows_it_alone() {
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
