@@ -394,3 +394,24 @@ fn fixed_pages_inherit_regional_english() {
     let nav = entry(export_fixed_epub(&doc, &[page], &EpubOptions::default()).unwrap(), "OEBPS/nav.xhtml");
     assert!(nav.contains("<h1>Pages</h1>") && nav.contains("xml:lang=\"en-US\""), "{nav}");
 }
+
+#[test]
+fn fixed_pages_without_a_language_use_the_package_language() {
+    let mut doc = Document::new(&NewDocument::default());
+    add(&mut doc, 36.0, GERMAN, "German");
+    let tagged = fixed_page(&doc);
+    let mut untagged_doc = Document::new(&NewDocument::default());
+    add(&mut untagged_doc, 36.0, ENGLISH, "[No Language]");
+    let untagged = fixed_page(&untagged_doc);
+    let empty = FixedPage { text: FixedText::default(), ..tagged.clone() };
+    let pages = [empty, tagged, untagged];
+    for (language, fallback) in [("it", "it"), ("   ", "de")] {
+        let opts = EpubOptions { language: language.into(), ..Default::default() };
+        let epub = export_fixed_epub(&doc, &pages, &opts).unwrap();
+        assert!(package(epub.clone()).contains(&format!(">{fallback}</dc:language>")));
+        for (page, tag) in [(1, fallback), (2, "de"), (3, fallback)] {
+            let xhtml = entry(epub.clone(), &format!("OEBPS/page{page}.xhtml"));
+            assert!(xhtml.contains(&format!("xml:lang=\"{tag}\" lang=\"{tag}\"")), "page {page}: {xhtml}");
+        }
+    }
+}

@@ -244,7 +244,7 @@ pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions
     let mut spine = Vec::with_capacity(pages.len());
     let mut navigation = Vec::with_capacity(pages.len());
     for (index, page) in pages.iter().enumerate() {
-        let content_lang = dominant(&page.text.counts).unwrap_or(content_lang);
+        let content_lang = dominant(&page.text.counts).unwrap_or(lang);
         let number = index + 1;
         let width = page.width.round().max(1.0) as u32;
         let height = page.height.round().max(1.0) as u32;
