@@ -526,3 +526,30 @@ fn type_on_a_path_options_delete_button_takes_the_text_off_the_path() {
     assert!(h.state().ui.dialog.is_none());
     assert!(h.state().session.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().text_frame().is_none(), "the path holds no text");
 }
+
+/// Values an automation caller opens the dialog with are applied to the item it names, whether or not the dialog is drawn
+/// before OK; what it leaves out keeps the item's value.
+#[test]
+fn type_on_a_path_options_applies_the_values_it_is_opened_with() {
+    for draw in [false, true] {
+        let mut app = kit::app(1, false);
+        let id = app.run("line.create", json!({"a": [100, 300], "b": [500, 300]})).unwrap()["id"].as_u64().unwrap();
+        app.run("type.onPath", json!({"id": id, "text": "Sixteen letters!"})).unwrap();
+        app.run("type.pathOptions", json!({"id": id, "start": 10, "end": 250, "flip": true})).unwrap();
+        // Another type on a path is selected: the given id wins.
+        let other = app.run("line.create", json!({"a": [100, 500], "b": [500, 500]})).unwrap()["id"].as_u64().unwrap();
+        app.run("type.onPath", json!({"id": other, "text": "Other"})).unwrap();
+        app.ui.dialog = Some(Dialog::new(PATH_OPTIONS, json!({"id": id, "start": 20, "end": null})));
+        let set = if draw {
+            let mut h = kit::harness(app);
+            kit::click(&mut h, &[Role::Button], "OK", 0);
+            assert!(h.state().ui.dialog.is_none());
+            let path = h.state().session.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().text_frame().unwrap().options.path.clone();
+            path.unwrap()
+        } else {
+            confirm(&mut app).unwrap();
+            app.session.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().text_frame().unwrap().options.path.clone().unwrap()
+        };
+        assert_eq!((set.start, set.end, set.flip), (20.0, None, true), "drawn: {draw}");
+    }
+}
