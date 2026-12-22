@@ -94,7 +94,7 @@ fn orient_holes(path: &mut PathData, command: &str) -> Result<()> {
 fn orient_holes_within(path: &mut PathData, command: &str, max_tests: usize) -> Result<()> {
     let mut budget = max_tests;
     let mut boxes = MAX_HOLE_BOXES;
-    let nest = nesting(path, command, &mut budget, &mut boxes)?;
+    let nest = nesting_with_cost(path, command, &mut budget, &mut boxes, |_| 1)?;
     // A contour of zero area (an open line) fills nothing either way: it keeps its direction, and
     // with it where its stroke starts.
     for (sp, k) in path.subpaths.iter_mut().zip(nest) {
@@ -122,6 +122,16 @@ pub(super) struct Nesting {
 /// whose left edge is at or left of it, and not yet passed) from `boxes_left`; when either runs
 /// out the path is refused.
 pub(super) fn nesting(path: &PathData, command: &str, budget: &mut usize, boxes_left: &mut usize) -> Result<Vec<Nesting>> {
+    nesting_with_cost(path, command, budget, boxes_left, |path| path.elements().len().max(1))
+}
+
+fn nesting_with_cost(
+    path: &PathData,
+    command: &str,
+    budget: &mut usize,
+    boxes_left: &mut usize,
+    cost: impl Fn(&BezPath) -> usize,
+) -> Result<Vec<Nesting>> {
     let n = path.subpaths.len();
     let beziers: Vec<BezPath> = path.subpaths.iter().map(SubPath::to_filled_bezpath).collect();
     // A point outside a contour's box is outside the contour: most pairs are skipped without a winding count.
@@ -146,7 +156,7 @@ pub(super) fn nesting(path: &PathData, command: &str, budget: &mut usize, boxes_
         active.retain(|&j| boxes[j].x1 >= p.x);
         *boxes_left = boxes_left.checked_sub(active.len()).ok_or_else(|| bad(command, "too many contours to tell holes from fills"))?;
         for &j in active.iter().filter(|&&j| j != i && boxes[j].contains(p)) {
-            let cost = beziers[j].elements().len().max(1);
+            let cost = cost(&beziers[j]);
             *budget = budget.checked_sub(cost).ok_or_else(|| bad(command, "too many nested contours to tell holes from fills"))?;
             if designcraft_geom::hit::fill_contains(&beziers[j], designcraft_geom::FillRule::NonZero, p) {
                 holders[i].push(j);

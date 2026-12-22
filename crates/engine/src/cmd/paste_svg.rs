@@ -277,7 +277,6 @@ fn even_odd_to_non_zero(data: &mut PathData, budget: &mut FillBudget) -> Option<
     Some(reversed)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build(
     d: &mut designcraft_doc::Document,
     known: &mut PasteSwatches,
