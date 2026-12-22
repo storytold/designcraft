@@ -234,8 +234,9 @@ impl<'r> Importer<'r> {
         let stack = craft_idml::model::ObjectStyleStack::from_styles(&styles, reference.as_deref(), false);
         // Frames take these effects from the style's settings; the style itself keeps only its
         // drop shadow and feather.
-        if let Some(t) = stack.merged_child(&craft_idml::El::new("ObjectStyle"), "TransparencySetting") {
-            let s = craft_idml::model::TransparencySetting::from_el(&t);
+        let merged = stack.merged_child(&craft_idml::El::new("ObjectStyle"), "TransparencySetting");
+        if let Some(t) = &merged {
+            let s = craft_idml::model::TransparencySetting::from_el(t);
             let applied = [
                 ("Inner Shadow", s.inner_shadow.is_some_and(|v| v.applied)),
                 ("Outer Glow", s.outer_glow.is_some_and(|v| v.applied)),
@@ -249,8 +250,14 @@ impl<'r> Importer<'r> {
                 self.warnings.push(format!("object style {name}: {} are kept on its frames but not in the style", lost.join(", ")));
             }
         }
-        let t = stack.enabled_shadow_feather()?;
-        let t = crate::xml::from_craft(t);
+        let mut t = crate::xml::from_craft(stack.enabled_shadow_feather()?);
+        if let Some(merged) = merged.map(crate::xml::from_craft) {
+            for name in ["DropShadowSetting", "FeatherSetting"] {
+                if let (Some(dst), Some(src)) = (t.find_mut(name), merged.find(name)) {
+                    *dst = src.clone();
+                }
+            }
+        }
         let mut fx = Effects::default();
         self.effects_in(&t, &mut fx);
         Some(fx)

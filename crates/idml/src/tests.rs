@@ -5059,6 +5059,12 @@ fn drop_shadow_extra_attrs_inherit_and_override_from_object_style() {
             </TransparencySetting>
             <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
           </ObjectStyle>
+          <ObjectStyle Self="ObjectStyle/ChildShadow" Name="ChildShadow" BasedOn="ObjectStyle/StyledShadow">
+            <TransparencySetting>
+              <DropShadowSetting Mode="Drop" Size="8"/>
+            </TransparencySetting>
+            <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+          </ObjectStyle>
         </RootObjectStyleGroup>
     </idPkg:Styles>"#;
     let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
@@ -5090,6 +5096,9 @@ fn drop_shadow_extra_attrs_inherit_and_override_from_object_style() {
     assert_drop_shadow_extra(&doc.spreads[0].items[1].effects.drop_shadow, (5.0, true, false, false));
     let style = &doc.styles.object.iter().find(|s| s.name == "StyledShadow").unwrap().effects.as_ref().unwrap().drop_shadow;
     assert_drop_shadow_extra(style, (25.0, false, true, true));
+    let child_style = &doc.styles.object.iter().find(|s| s.name == "ChildShadow").unwrap().effects.as_ref().unwrap().drop_shadow;
+    assert_drop_shadow_extra(child_style, (25.0, false, true, true));
+    assert_eq!(child_style.size, 8.0);
 
     let exported = export_idml(&doc);
     let spread_root = xml::parse(zip_text(&exported, "Spreads/").as_bytes()).unwrap();
@@ -5113,6 +5122,9 @@ fn drop_shadow_extra_attrs_inherit_and_override_from_object_style() {
     assert_drop_shadow_extra(&reopened.spreads[0].items[1].effects.drop_shadow, (5.0, true, false, false));
     let style2 = &reopened.styles.object.iter().find(|s| s.name == "StyledShadow").unwrap().effects.as_ref().unwrap().drop_shadow;
     assert_drop_shadow_extra(style2, (25.0, false, true, true));
+    let child_style2 = &reopened.styles.object.iter().find(|s| s.name == "ChildShadow").unwrap().effects.as_ref().unwrap().drop_shadow;
+    assert_drop_shadow_extra(child_style2, (25.0, false, true, true));
+    assert_eq!(child_style2.size, 8.0);
 }
 
 #[test]
