@@ -298,11 +298,11 @@ pub fn clear_edge_copies(
         if changed.is_empty() {
             continue;
         }
-        let gives = given(new, t, now, at);
+        let (gave, gives) = (given(old, before, was, at), given(new, t, now, at));
         for i in changed {
             let cleared = at_given(&now.strokes[i], &gives.strokes[i]);
             let gone = same_stroke(&now.strokes[i], &gives.strokes[i]);
-            for (at, i) in edge_copies(old, before, &owners, at, i).into_iter().chain([(at, i)]) {
+            for (at, i) in edge_copies(old, before, &owners, at, i, &gave.strokes[i]).into_iter().chain([(at, i)]) {
                 let edge = &mut gives_up.entry(at).or_default()[i];
                 edge.0.merge(&cleared);
                 edge.1 |= gone;
@@ -326,14 +326,15 @@ pub fn clear_edge_copies(
 /// `(r, c)` in the cells facing it, each as its owner cell and edge. A copy has the same priority
 /// and the same stroke, but for attributes at which each of the two cells has what its own styles
 /// (`styles`) give, as an earlier clear leaves them. Without a priority an edge is edited when it
-/// isn't what its styles give. An edge that runs on past the cell, along others, is no copy.
-/// `owners` is [`Table::owners`].
+/// isn't what its styles give (`gave`). An edge that runs on past the cell, along others, is no
+/// copy. `owners` is [`Table::owners`].
 fn edge_copies(
     styles: (&[CellStyle], &TableStyle),
     t: &Table,
     owners: &[(usize, usize)],
     (r, c): (usize, usize),
     i: usize,
+    gave: &CellStroke,
 ) -> Vec<((usize, usize), usize)> {
     let nc = t.ncols();
     let owner = |r: usize, c: usize| owners.get(r * nc + c).copied().filter(|_| c < nc);
@@ -351,7 +352,7 @@ fn edge_copies(
     .unwrap_or_default();
     let j = (i + 2) % 4;
     let (stroke, priority) = (&cell.strokes[i], cell.stroke_priorities[i]);
-    let own = at_given(stroke, &given(styles, t, cell, (r, c)).strokes[i]);
+    let own = at_given(stroke, gave);
     if priority == 0 && CellStrokeAttrs::from_stroke(stroke).without(&own).is_empty() {
         return Vec::new();
     }
