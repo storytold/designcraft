@@ -166,7 +166,7 @@ impl DesignApp {
         }
         let has_text = params.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty());
         let elsewhere_copy = self.clipboard_is_elsewhere();
-        let different_caret_copy = caret_paste && elsewhere && self.services.clipboard_own.is_some() && !own_text;
+        let different_caret_copy = id == "edit.pasteInPlace" && caret_paste && self.services.clipboard_own.is_some() && !own_text;
         if !has_text && (elsewhere_copy || different_caret_copy) {
             return Pasted::Nothing;
         }
