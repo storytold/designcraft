@@ -987,7 +987,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     if !formatted {
                         return paste_text(s, text.map(str::to_string), false);
                     }
-                    return paste_text_or_html(s, text, super::str_param(p, "html").filter(|h| !h.is_empty()));
+                    return paste_text_or_html(s, text, super::str_param(p, "html").filter(|h| !plain && !h.is_empty()));
                 }
                 // No text: the system clipboard still holds the object copy (the caller leaves it out then).
                 if let Some(text) = text {
@@ -1258,6 +1258,9 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("text").is_some() {
         return Err(super::bad("edit.pasteInto", "Paste Into requires clipboard objects"));
     }
+    if p.get("id").is_some_and(|id| id.as_u64().is_none()) {
+        return Err(super::bad("edit.pasteInto", "`id` must be a non-negative integer"));
+    }
     let clip = s.clipboard.as_ref().map(|c| c.doc.clone()).ok_or_else(|| super::bad("edit.pasteInto", "the clipboard holds no objects"))?;
     let target = match super::id_param(p, "id") {
         Some(id) => id,
@@ -1328,21 +1331,25 @@ mod paste_into_tests {
     }
 
     #[test]
-    fn paste_into_with_a_malformed_id_at_a_caret_is_refused() {
+    fn paste_into_with_a_malformed_id_is_refused_whatever_is_selected() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
         s.execute("selection.set", &json!({"ids": [a]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [250, 250, 350, 350]})).unwrap()["id"].as_u64().unwrap();
         let story =
             s.execute("frame.create", &json!({"rect": [72, 400, 300, 480], "content": "text", "text": "target"})).unwrap()["story"].as_u64().unwrap();
-        s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
-        for id in [json!("12"), json!(12.5), json!(null)] {
-            let e = s.execute("edit.pasteInto", &json!({"id": id})).unwrap_err().to_string();
-            assert!(e.contains("select one frame to paste into"), "{id}: {e}");
+        for (command, selection) in [("selection.set", json!({"ids": [frame]})), ("text.select", json!({"story": story, "anchor": 0, "focus": 0}))] {
+            s.execute(command, &selection).unwrap();
+            for id in [json!("12"), json!(12.5), json!(-1), json!(null)] {
+                let r = s.execute("edit.pasteInto", &json!({"id": id}));
+                assert!(r.is_err(), "{command}, id {id}: {r:?}");
+            }
         }
         let d = s.doc().unwrap().doc.clone();
         assert_eq!(d.story(designcraft_doc::StoryId(story)).unwrap().text, "target", "the text is untouched");
+        assert!(!d.item(ItemId(frame)).unwrap().has_nested_items(), "the selected frame stays empty");
         d.check().unwrap();
     }
 

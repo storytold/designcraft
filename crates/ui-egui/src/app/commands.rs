@@ -1,3 +1,4 @@
+use super::clipboard::PASTES;
 use super::{DesignApp, UiRequest, Value, canvas, dialogs, json, menus};
 
 impl DesignApp {
@@ -12,6 +13,17 @@ impl DesignApp {
     }
 
     fn run_with_clipboard_event(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
+        if PASTES.contains(&id) {
+            return self.keeping_copies(|app| app.run_command(id, params, clipboard_event));
+        }
+        let r = self.run_command(id, params, clipboard_event);
+        if r.is_ok() && matches!(id, "edit.copy" | "edit.cut") {
+            self.copy_from_elsewhere = false;
+        }
+        r
+    }
+
+    fn run_command(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
         if let Some(r) = menus::run_ui(self, id, &params) {
             return r;
         }

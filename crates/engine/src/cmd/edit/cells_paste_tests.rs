@@ -522,6 +522,8 @@ fn plain_text_pastes_no_formatting_into_or_as_a_table_and_invalid_text_pastes_no
         (At::SelectedCell, "edit.pasteInPlace", json!({"plainText": true, "text": rows}), Some("a")),
         (At::CellCaret, "edit.paste", json!({"plainText": true, "text": rows}), Some("a")),
         (At::Outside, "edit.paste", json!({"plainText": true, "text": rows, "html": html}), Some("old")),
+        // No text, here and on the clipboard: the HTML beside it doesn't stand in.
+        (At::Outside, "edit.paste", json!({"plainText": true, "html": html}), None),
         (At::SelectedCell, "edit.paste", json!({"text": 42}), None),
         (At::SelectedCell, "edit.paste", json!({"plainText": true, "text": null}), None),
         (At::SelectedCell, "edit.paste", json!({"plainText": true, "text": ""}), None),
@@ -534,6 +536,9 @@ fn plain_text_pastes_no_formatting_into_or_as_a_table_and_invalid_text_pastes_no
         s.execute("table.setCell", &json!({"rows": [0, 1], "cols": [0, 1], "fill": "[Black]"})).unwrap();
         s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
         assert_eq!(s.execute("edit.copy", &json!({})).unwrap()["text"], rows, "the fixture's copy has the pasted text");
+        if params.get("text").is_none() {
+            s.text_clipboard = None;
+        }
         select(&mut s, 2, 0);
         if at != At::SelectedCell {
             let st = s.active_mut().unwrap();
@@ -548,7 +553,7 @@ fn plain_text_pastes_no_formatting_into_or_as_a_table_and_invalid_text_pastes_no
         assert_eq!(result.is_ok(), first.is_some(), "{case}");
         let story = s.doc().unwrap().doc.story(sid).unwrap();
         assert_eq!(story.tables.len(), 1, "no table pastes or nests: {case}");
-        assert_eq!(story.text.contains(rows), at == At::Outside, "the text itself at a caret outside cells: {case}");
+        assert_eq!(story.text.contains(rows), at == At::Outside && first.is_some(), "the text itself at a caret outside cells: {case}");
         let t = tbl(&s, sid, tid);
         assert_eq!(t.cell(2, 0).unwrap().text.text, first.unwrap_or("old"), "{case}");
         assert!(t.cell(2, 0).unwrap().text.tables.is_empty(), "{case}");

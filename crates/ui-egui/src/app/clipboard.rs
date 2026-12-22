@@ -38,6 +38,9 @@ impl Drop for Copying {
     }
 }
 
+/// The commands that paste what a clipboard holds.
+pub(super) const PASTES: &[&str] =
+    &["edit.paste", "edit.pasteInPlace", "edit.pasteInto", "edit.pasteWithoutFormatting", "table.pasteBefore", "table.pasteAfter"];
 /// The object flavours Paste reads, best first.
 const OBJECT_FLAVOURS: &[&str] = &[PRIVATE_MIME, OBJECTS_MIME];
 /// Another application's formatted copy as HTML (a spreadsheet's or word processor's table).
@@ -93,14 +96,15 @@ impl DesignApp {
     /// is not read beside it. With cells selected, Paste and Paste in Place read no objects from
     /// the clipboard, only its text, which fills them. At a caret outside table cells, Paste of
     /// tab-separated text also takes the HTML beside it: another application's table, which the
-    /// engine pastes as a table.
+    /// engine pastes as a table. A copy the session holds that this clipboard doesn't is left out
+    /// of the command ([`Self::set_aside_copies_not_held`]).
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
         let started = web_time::Instant::now();
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
-        // Paste Before and Paste After refuse once another app has copied since the rows or
-        // columns were copied here.
+        // Paste Before and Paste After refuse once another copy has replaced the copied rows or
+        // columns on the clipboard.
         if matches!(id, "table.pasteBefore" | "table.pasteAfter") {
-            self.clipboard_is_elsewhere();
+            self.set_aside_copies_not_held();
             return Pasted::Params { params, dropped: Vec::new() };
         }
         let text = params.get("text");
@@ -149,18 +153,8 @@ impl DesignApp {
             _ => return Pasted::Params { params, dropped: Vec::new() },
         };
         let left = || CLIPBOARD_WAIT.saturating_sub(started.elapsed());
-        let holds_own_text = self.own_text_copy();
-        let own_text = (caret_paste || objects_only) && holds_own_text;
-        // The formatted text or cells copied here were replaced by another copy: the engine would
-        // paste them for that copy's text when the two texts are equal. The objects copied before
-        // them are older still. Where the clipboard's owner can't be read (the web) both stay.
-        if matches!(id, "edit.paste" | "edit.pasteInPlace")
-            && !holds_own_text
-            && self.services.clipboard_own.is_some()
-            && self.session.text_clipboard.take().is_some()
-        {
-            self.session.clipboard = None;
-        }
+        self.set_aside_copies_not_held();
+        let own_text = (caret_paste || objects_only) && self.own_text_copy();
         // The copied objects themselves, not their text, PDF or picture.
         let dropped = if !cells && self.take_own_copy() {
             Some(Vec::new())
@@ -179,7 +173,7 @@ impl DesignApp {
             let tabbed = cell_caret && params.get("text").and_then(Value::as_str).is_some_and(|t| t.contains('\t'));
             self.take_objects_at_caret(text_only || tabbed, left()).then(Vec::new)
         } else {
-            self.take_objects_from_elsewhere(left(), own_text)
+            self.take_objects_from_elsewhere(left())
         };
         if let Some(dropped) = dropped {
             if let Some(o) = params.as_object_mut() {
@@ -273,16 +267,55 @@ impl DesignApp {
         }
     }
 
-    /// Whether the system clipboard holds no copy made in this process, so the session's
-    /// clipboards hold copies it has replaced since. `false` where that can't be told (the web).
-    /// When it holds another app's copy, the copied rows or columns are dropped: Paste Before and
-    /// Paste After would otherwise paste a copy the user has replaced.
-    fn clipboard_is_elsewhere(&mut self) -> bool {
-        let elsewhere = self.services.clipboard_own.as_mut().is_some_and(|own| own().is_none());
-        if elsewhere {
-            self.session.copied_tracks = None;
+    /// Run a paste command, then put back the copies the session held before it, also when it
+    /// fails. The person's clipboard and the control clipboard can each hold a copy made here, and
+    /// the session keeps the copies of both, so a paste that reads one of them must not lose the
+    /// other's. What a paste brings from another process stays in the session only while the
+    /// session holds no copy made here, until a later paste brings something else.
+    pub(super) fn keeping_copies<R>(&mut self, paste: impl FnOnce(&mut Self) -> R) -> R {
+        let s = &self.session;
+        let held = (s.clipboard.clone(), s.text_clipboard.clone(), s.copied_tracks.clone());
+        let made_here = !self.copy_from_elsewhere && (held.0.is_some() || held.1.is_some() || held.2.is_some());
+        let done = paste(self);
+        let s = &mut self.session;
+        if made_here || (s.clipboard.is_none() && s.text_clipboard.is_none() && s.copied_tracks.is_none()) {
+            (s.clipboard, s.text_clipboard, s.copied_tracks) = held;
+            self.copy_from_elsewhere &= !made_here;
+        } else {
+            self.copy_from_elsewhere = true;
         }
-        elsewhere
+        done
+    }
+
+    /// Take the session's copies that the clipboard doesn't hold out of the running command
+    /// ([`Self::keeping_copies`] puts them back): the engine would otherwise paste them where the
+    /// clipboard gives nothing better, and takes formatted text for any equal text. Where the
+    /// clipboard's owner can't be read (the web) all stay.
+    fn set_aside_copies_not_held(&mut self) {
+        let Some(own) = self.services.clipboard_own.as_mut().map(|own| own()) else { return };
+        let holds = |copy: OwnCopy| own.as_ref().is_some_and(|own| own.is(&copy));
+        let s = &mut self.session;
+        let text = s.text_clipboard.as_ref().is_some_and(|(slice, _, _)| holds(OwnCopy::Text(slice.clone())));
+        let tracks = text || s.copied_tracks.as_ref().is_some_and(|copy| holds(OwnCopy::Tracks(copy.table.clone())));
+        let objects = match (&own, &s.clipboard) {
+            (Some(OwnCopy::Objects(held)), Some(copy)) => std::sync::Arc::ptr_eq(&held.doc, &copy.doc),
+            _ => false,
+        };
+        if !text {
+            s.text_clipboard = None;
+        }
+        if !tracks {
+            s.copied_tracks = None;
+        }
+        if !objects {
+            s.clipboard = None;
+        }
+    }
+
+    /// Whether the system clipboard holds no copy made in this process. `false` where that can't be
+    /// told (the web).
+    fn clipboard_is_elsewhere(&mut self) -> bool {
+        self.services.clipboard_own.as_mut().is_some_and(|own| own().is_none())
     }
 
     /// Paste found nothing on the clipboard it can paste: say so on the status line, and aloud,
@@ -343,7 +376,7 @@ impl DesignApp {
 
     /// Objects another DesignCraft or another Craft app copied become the session's clipboard,
     /// read within `wait`. → what the paste loses, when one was read.
-    fn take_objects_from_elsewhere(&mut self, wait: std::time::Duration, keep_text: bool) -> Option<Vec<String>> {
+    fn take_objects_from_elsewhere(&mut self, wait: std::time::Duration) -> Option<Vec<String>> {
         let (snapshot, dropped) = self.read_objects(OBJECT_FLAVOURS, wait, |private, bytes| {
             let decoded = if private {
                 designcraft_engine::clipboard::decode_private(bytes).map(|snapshot| (snapshot, Vec::new()))
@@ -355,9 +388,7 @@ impl DesignApp {
                 .ok()
         })?;
         self.session.clipboard = Some(snapshot);
-        if !keep_text {
-            self.session.text_clipboard = None;
-        }
+        self.session.text_clipboard = None;
         self.session.copied_tracks = None;
         Some(dropped)
     }
@@ -542,7 +573,7 @@ impl DesignApp {
     /// objects instead.
     pub(crate) fn paste_clipboard_image(&mut self, image: ClipboardImage) -> Result<Value, String> {
         let user = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
-        if user && self.take_own_copy() {
+        if user && self.services.clipboard_own.as_mut().is_some_and(|own| matches!(own(), Some(OwnCopy::Objects(_)))) {
             return self.run("edit.paste", json!({}));
         }
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
@@ -771,7 +802,7 @@ mod tests {
             let st = app.session.active().unwrap().doc.story(target).unwrap();
             assert_eq!(st.text, "Boldtarget", "{id}");
             assert_ne!(st.char_format_at(0).over.font_style.as_deref(), Some("Bold"), "{id}");
-            assert!(app.session.text_clipboard.is_none(), "{id}: the replaced copy is dropped");
+            assert!(app.session.text_clipboard.is_some(), "{id}: the copy is left in place");
         }
     }
 
@@ -1164,6 +1195,177 @@ mod tests {
         assert_eq!(pasted(&r).len(), 1, "the bundle's rectangle: {r}");
         assert!(r.get("warnings").is_none(), "not the SVG: {r}");
         assert!(app.session.clipboard.is_some(), "the bundle's objects are the session's clipboard");
+    }
+
+    /// Run `id` as the person, or as a control request does.
+    fn run_by(app: &mut DesignApp, control: bool, id: &str, params: Value) -> Result<Value, String> {
+        app.in_control = control;
+        let r = app.run(id, params);
+        app.in_control = false;
+        app.finish_copy();
+        r
+    }
+
+    /// The person's clipboard and the control clipboard each hold their owner's last copy. A paste
+    /// that reads one of them neither uses nor loses the copy made here that only the other holds.
+    #[test]
+    fn a_paste_leaves_the_copy_the_other_clipboard_holds_in_place() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Copied {
+            Text,
+            Object,
+            Row,
+        }
+        /// What the clipboard the paste between reads holds.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Holds {
+            /// The copy's text, copied in another app.
+            SameText,
+            /// Objects another DesignCraft copied (the control clipboard can't hold them).
+            Objects,
+            /// Text its owner copied here before the copy.
+            OlderCopy,
+            /// Nothing a paste can use.
+            Nothing,
+        }
+        let foreign = copied().1.borrow().private.clone();
+        let mut wrong = Vec::new();
+        for (control_copies, set_first) in [(false, false), (true, false), (true, true)] {
+            for copy in [Copied::Text, Copied::Object, Copied::Row] {
+                for holds in [Holds::SameText, Holds::Objects, Holds::OlderCopy, Holds::Nothing] {
+                    for caret in [true, false] {
+                        if holds == Holds::Objects && !control_copies {
+                            continue;
+                        }
+                        let case = format!("control copies: {control_copies} (after set: {set_first}), {copy:?}, {holds:?}, caret: {caret}");
+                        let mut check = |ok: bool, what: &str| {
+                            if !ok {
+                                wrong.push(format!("{case}: {what}"));
+                            }
+                        };
+                        let (mut app, clip) = app_over(None);
+                        let frame = |app: &mut DesignApp, y: f64, text: &str| {
+                            let rect = json!([72.0, y, 400.0, y + 60.0]);
+                            app.session.execute("frame.create", &json!({"rect": rect, "content": "text", "text": text})).unwrap()
+                        };
+                        let source = frame(&mut app, 72.0, "Bold");
+                        let target = designcraft_doc::StoryId(frame(&mut app, 150.0, "target")["story"].as_u64().unwrap());
+                        let other = frame(&mut app, 230.0, "Older");
+                        let table = designcraft_doc::StoryId(select_table(&mut app, 2, 310.0));
+                        app.session.execute("text.select", &json!({"story": source["story"], "anchor": 0, "focus": 4})).unwrap();
+                        app.run("type.bold", json!({})).unwrap();
+                        let select_row = |app: &mut DesignApp| {
+                            let id = *app.session.active().unwrap().doc.story(table).unwrap().tables.keys().next().unwrap();
+                            app.session.execute("table.select", &json!({"story": table.0, "table": id, "rows": [0, 0], "cols": [0, 1]})).unwrap();
+                        };
+                        let to_caret = |app: &mut DesignApp| {
+                            app.session.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+                        };
+
+                        if set_first {
+                            app.control_clipboard.set_from_elsewhere("before".into());
+                        }
+                        if holds == Holds::OlderCopy {
+                            // The control clipboard is read only once it was set.
+                            app.control_clipboard.set_from_elsewhere("before".into());
+                            app.session.execute("text.select", &json!({"story": other["story"], "anchor": 0, "focus": 5})).unwrap();
+                            run_by(&mut app, !control_copies, "edit.copy", json!({})).unwrap();
+                        }
+                        match copy {
+                            Copied::Text => app.session.execute("text.select", &json!({"story": source["story"], "anchor": 0, "focus": 4})).map(drop),
+                            Copied::Object => app.session.execute("selection.set", &json!({"ids": [source["id"]]})).map(drop),
+                            Copied::Row => {
+                                select_row(&mut app);
+                                Ok(())
+                            }
+                        }
+                        .unwrap();
+                        let text = run_by(&mut app, control_copies, "edit.copy", json!({})).unwrap()["text"].as_str().unwrap_or("Bold").to_string();
+                        let held = match holds {
+                            Holds::SameText => Some(text.as_str()),
+                            Holds::OlderCopy => Some("Older"),
+                            Holds::Objects | Holds::Nothing => None,
+                        };
+                        match (holds, control_copies) {
+                            (Holds::OlderCopy, _) => {}
+                            (_, true) => {
+                                crate::test_clipboard::copy_elsewhere(&clip, held, None);
+                                clip.borrow_mut().private = foreign.clone().filter(|_| holds == Holds::Objects);
+                            }
+                            (_, false) => app.control_clipboard.set_from_elsewhere(held.unwrap_or_default().to_string()),
+                        }
+
+                        // The paste between, by the other one.
+                        if caret {
+                            to_caret(&mut app);
+                        } else {
+                            app.session.active_mut().unwrap().selection = Default::default();
+                            let r = run_by(&mut app, !control_copies, "edit.pasteInPlace", json!({}));
+                            check(r.is_ok() == (holds == Holds::Objects), &format!("Paste in Place takes objects only: {r:?}"));
+                            app.session.active_mut().unwrap().selection = Default::default();
+                        }
+                        let before = app.session.active().unwrap().doc.clone();
+                        let r = run_by(&mut app, !control_copies, "edit.paste", json!({}));
+                        check(r.is_ok() == (holds != Holds::Nothing), &format!("the paste between: {r:?}"));
+                        let doc = app.session.active().unwrap().doc.clone();
+                        match held {
+                            Some(held) => {
+                                let new =
+                                    doc.stories.values().find(|st| st.text.contains(held) && before.story(st.id).is_none_or(|b| b.text != st.text));
+                                let plain = new.is_some_and(|st| {
+                                    st.tables.is_empty() && st.objects.is_empty() && st.char_format_at(0).over.font_style.as_deref() != Some("Bold")
+                                });
+                                check(plain, "the paste between brings the text alone, unformatted");
+                            }
+                            None if holds == Holds::Nothing => check(doc.stories == before.stories, "a refused paste changes nothing"),
+                            None => {}
+                        }
+                        if copy == Copied::Row {
+                            select_row(&mut app);
+                            let r = run_by(&mut app, !control_copies, "table.pasteAfter", json!({}));
+                            check(r.is_err(), &format!("Paste After refuses the other clipboard's row: {r:?}"));
+                        }
+
+                        // The copy, pasted by the one who made it.
+                        if copy == Copied::Row {
+                            select_row(&mut app);
+                            let r = run_by(&mut app, control_copies, "table.pasteAfter", json!({}));
+                            check(r.is_ok(), &format!("Paste After: {r:?}"));
+                        }
+                        to_caret(&mut app);
+                        let r = run_by(&mut app, control_copies, "edit.paste", json!({}));
+                        let doc = app.session.active().unwrap().doc.clone();
+                        let st = doc.story(target).unwrap();
+                        let whole = match copy {
+                            Copied::Text => st.text.starts_with("Bold") && st.char_format_at(0).over.font_style.as_deref() == Some("Bold"),
+                            Copied::Object => r.as_ref().is_ok_and(|r| r["anchored"] == 1),
+                            Copied::Row => st.tables.values().any(|t| t.nrows() == 1),
+                        };
+                        check(whole, &format!("the copy pastes as it was copied: {r:?}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn paste_into_leaves_a_copied_row_to_paste_before_and_after() {
+        let (mut app, _clip) = app_over(None);
+        let frame = app.session.execute("frame.create", &json!({"rect": [72, 400, 400, 500], "content": "graphic"})).unwrap();
+        let story = designcraft_doc::StoryId(select_table(&mut app, 2, 72.0));
+        let table = *app.session.active().unwrap().doc.story(story).unwrap().tables.keys().next().unwrap();
+        let row = json!({"story": story.0, "table": table, "rows": [0, 0], "cols": [0, 1]});
+        app.session.execute("table.select", &row).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        app.session.execute("selection.set", &json!({"ids": [frame["id"]]})).unwrap();
+        app.run("edit.pasteInto", json!({})).unwrap();
+        for (id, rows) in [("table.pasteAfter", 3), ("table.pasteBefore", 4)] {
+            app.session.execute("table.select", &row).unwrap();
+            app.run(id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert_eq!(app.session.active().unwrap().doc.story(story).unwrap().tables[&table].nrows(), rows, "{id}");
+        }
     }
 
     /// The flavours Paste asks the clipboard for, recorded from now on; the clipboard also holds
