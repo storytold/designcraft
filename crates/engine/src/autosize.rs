@@ -1,19 +1,20 @@
 //! Text frame auto-size (Text Frame Options › Auto-Size): frames grow and shrink to fit their text.
 //!
 //! [`apply`] runs after every undoable command (so the resize is part of the same undo step). Opening
-//! a file leaves frames at the sizes it gives them: those were fitted to the document's own fonts,
-//! and a substitute font would otherwise move frames around text nobody edited; only an IDML
-//! frame whose text is overset grows on open ([`grow_overset`]). It measures each auto-size frame
-//! whose story, styles or own item changed, with the frame opened to [`MAX_SIDE`], and resizes it in its inner space around its reference
-//! point, so that point stays put in spread space whatever the frame's transform.
+//! a file leaves non-overset frames at the sizes the file gives them, so substitute fonts do not
+//! shrink or shift text that already fits. An auto-size frame whose text is overset on open
+//! intentionally grows ([`grow_overset`])—even when a missing font was substituted—so text is never
+//! left clipped; if resizing cannot cure the overset, the frame keeps its original size. It
+//! measures each auto-size frame whose story, styles or own item changed, with the frame opened to
+//! [`MAX_SIDE`], and resizes it in its inner space around its reference point, so that point stays
+//! put in spread space whatever the frame's transform.
 //!
 //! Scope: an unthreaded frame or the last frame of a thread. Vertical (Japanese) frames and type
 //! on a path are left as they are.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use designcraft_compose::{ComposeOptions, ComposedStory, FrameSpec, compose, frame_specs};
+use designcraft_compose::{ComposeOptions, ComposedStory, FrameSpec, frame_specs, wrap};
 use designcraft_doc::{AutoSize, Document, Item, ItemId, StoryId};
 use designcraft_geom::{Affine, Rect, shapes};
 
@@ -37,37 +38,44 @@ pub fn apply(d: &mut Document, before: Option<&Document>) -> bool {
 }
 
 /// Grow the auto-size frames of a document just read from a file whose text does not fit them.
-/// A file written by a converter or a script (or by InDesign with other fonts) can store an
-/// auto-size frame shorter than its text needs, and InDesign grows such a frame when it opens the
-/// file. Opening still leaves every frame whose text fits at the size the file gives it (see the
-/// module comment), so only a frame whose story is overset is fitted, and only taller, never
-/// narrower or shorter. The reference point, the minimum height and the other options apply as in
-/// [`fitted`]. Returns whether any frame grew.
+/// A file written by a converter or a script (or by InDesign with other fonts, including missing
+/// fonts substituted on open) can store an auto-size frame smaller than its text needs, and
+/// InDesign grows such a frame when it opens the file. Opening still leaves every frame whose text
+/// fits at the size the file gives it (see the module comment), so only a frame whose story is
+/// overset is fitted, and never narrower or shorter. If resizing cannot cure the overset, the frame
+/// keeps its original size. The reference point, the minimum dimensions and the other options apply
+/// as in [`fitted`]. Returns whether any frame grew.
 pub fn grow_overset(d: &mut Document) -> bool {
-    // Only the last frame of a thread auto-sizes (see `fitted`), and a story is composed once
-    // however many of its frames are candidates.
-    let mut overset: HashMap<StoryId, bool> = HashMap::new();
     let todo: Vec<(ItemId, StoryId)> = candidates(d, None)
         .into_iter()
         .filter(|&(fid, sid)| d.story(sid).is_some_and(|st| st.frames.last() == Some(&fid)))
-        .filter(|&(_, sid)| {
-            *overset.entry(sid).or_insert_with(|| designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset())
-        })
+        .filter(|&(_, sid)| designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset())
         .collect();
     let mut changed = false;
-    // Growing a frame can pull text out of the one before it or leave room for the next, so the
-    // frames are refitted from the same list a few times, as `fit` does.
+    // Growing a frame can change text wrap on neighbouring frames, so the frames are refitted from
+    // the same list a few times, as `fit` does.
     for _ in 0..3 {
         let mut grew = false;
         for &(fid, sid) in &todo {
             let Some(item) = d.item(fid) else { continue };
+            let Some(tf) = item.text_frame() else { continue };
             let old = item.inner_bounds();
-            if let Some(r) = fitted(d, fid, sid)
-                && r.height() > old.height() + EPS
-                && (r.width() - old.width()).abs() < EPS
-                && resize(d, fid, r)
-            {
-                grew = true;
+            let rp = tf.options.auto_size_ref;
+            let Some(r) = fitted(d, fid, sid) else { continue };
+            let (nw, nh) = (r.width().max(old.width()), r.height().max(old.height()));
+            if nw <= old.width() + EPS && nh <= old.height() + EPS {
+                continue;
+            }
+            let target = anchor_rect(old, nw, nh, rp);
+            let old_path = item.path.clone();
+            if resize(d, fid, target) {
+                if designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset() {
+                    if let Some(it) = d.item_mut(fid) {
+                        it.path = old_path;
+                    }
+                } else {
+                    grew = true;
+                }
             }
         }
         changed |= grew;
@@ -168,6 +176,7 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
     let (pad_w, pad_h) = (inset[1] + inset[3], inset[0] + inset[2]);
     let specs = frame_specs(d, sid);
     let idx = specs.iter().position(|s| s.id == fid)?;
+    let neighbours = wrap::neighbour_compositions(d, sid);
     let columns = o.columns.max(1);
     let gutter = if o.gutter.is_finite() { o.gutter.clamp(0.0, MAX_SIDE) } else { 0.0 };
     // Compose with the frame's text area set to `aw` × `ah`.
@@ -177,7 +186,7 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
         let a = s.area;
         let area = Rect::new(a.x0, a.y0, a.x0 + aw.clamp(0.0, MAX_SIDE), a.y0 + ah.clamp(0.0, MAX_SIDE));
         s.area = area;
-        let cs: ComposedStory = compose(d, story, &specs, &ComposeOptions::default());
+        let cs: ComposedStory = wrap::compose_specs_among(d, story, &specs, &ComposeOptions::default(), &neighbours);
         let ft = cs.frame(fid)?;
         let width = ft
             .lines
@@ -274,16 +283,20 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
     if (nw - w).abs() < EPS && (nh - h).abs() < EPS {
         return None;
     }
-    // The reference point (row-major from top-left) stays where it is.
+    Some(anchor_rect(r, nw, nh, o.auto_size_ref))
+}
+
+/// Resize `r` to `nw` × `nh` keeping its `auto_size_ref` point (row-major from top-left) fixed.
+fn anchor_rect(r: Rect, nw: f64, nh: f64, auto_size_ref: u8) -> Rect {
     let at = |lo: f64, size: f64, new: f64, k: u8| match k {
         0 => lo,
         1 => lo + (size - new) / 2.0,
         _ => lo + size - new,
     };
-    let rp = o.auto_size_ref.min(8);
-    let x0 = at(r.x0, w, nw, rp % 3);
-    let y0 = at(r.y0, h, nh, rp / 3);
-    Some(Rect::new(x0, y0, x0 + nw, y0 + nh))
+    let rp = auto_size_ref.min(8);
+    let x0 = at(r.x0, r.width(), nw, rp % 3);
+    let y0 = at(r.y0, r.height(), nh, rp / 3);
+    Rect::new(x0, y0, x0 + nw, y0 + nh)
 }
 
 /// Give frame `fid` the inner bounds `to` (its path scaled into them).

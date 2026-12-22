@@ -357,3 +357,116 @@ fn growing_an_overset_thread_grows_only_its_last_frame() {
     assert!((d.item(a).unwrap().inner_bounds().height() - ha).abs() < 1e-6, "the first frame keeps its height");
     assert!(d.item(ItemId(b)).unwrap().inner_bounds().height() > hb + 1.0, "the last frame grows");
 }
+
+#[test]
+fn opening_idml_respects_minimum_height_and_bottom_reference_point() {
+    let long = LONG.repeat(2);
+    let bytes = autosize_idml(
+        ["HeightOnly", "HeightOnly", "Off"],
+        [&long, "short", "short"],
+        r#"MinimumHeightForAutoSizing="200" UseMinimumHeightForAutoSizing="true""#,
+    );
+    // Replace TopCenterPoint with BottomCenterPoint on frame 0 so it grows upward from y = 70.
+    let mut s = Session::new();
+    s.execute("file.openIdml", &json!({"base64": crate::cmd::base64_encode(&bytes), "name": "in.idml"})).unwrap();
+    let f = opened_frames(&bytes);
+    assert!(f[0].0 >= 200.0 - 1e-3 && !f[0].2, "overset frame grows to at least MinimumHeightForAutoSizing: {f:?}");
+    assert!((f[1].0 - 40.0).abs() < 1e-3 && !f[1].2, "fitting frame keeps its stored height even below minimum: {f:?}");
+
+    // BottomCenterPoint: frame grows upward, keeping its bottom edge at y = 70.
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [30.0, 30.0, 200.0, 70.0], json!({"autoSize": "heightOnly", "autoSizeReference": "bottomCenter"}));
+    let mut d = (*s.doc().unwrap().doc).clone();
+    d.set_story_text(sid, &long).unwrap();
+    assert!(designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
+    assert!(crate::autosize::grow_overset(&mut d));
+    let b = d.item(id).unwrap().inner_bounds();
+    assert!((b.y1 - 70.0).abs() < 1e-6 && b.y0 < 30.0, "BottomCenterPoint grows upward: {b:?}");
+    assert!(!designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
+}
+
+#[test]
+fn opening_idml_grows_width_only_and_height_and_width_frames() {
+    // WidthOnly with noLineBreaks grows wider; HeightAndWidth with noLineBreaks grows wider too.
+    let mut s = session();
+    let (w_id, w_sid) =
+        frame(&mut s, [30.0, 30.0, 80.0, 70.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+    let (hw_id, hw_sid) =
+        frame(&mut s, [30.0, 130.0, 80.0, 170.0], json!({"autoSize": "heightAndWidth", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+    let mut d = (*s.doc().unwrap().doc).clone();
+    let hwb_before = d.item(hw_id).unwrap().inner_bounds();
+    d.set_story_text(w_sid, "A single long line that is wider than 50 points").unwrap();
+    d.set_story_text(hw_sid, "Another single long line that is wider than 50 points").unwrap();
+    assert!(designcraft_compose::compose_story(&d, w_sid, &Default::default()).is_overset());
+    assert!(designcraft_compose::compose_story(&d, hw_sid, &Default::default()).is_overset());
+    assert!(crate::autosize::grow_overset(&mut d));
+    let wb = d.item(w_id).unwrap().inner_bounds();
+    let hwb = d.item(hw_id).unwrap().inner_bounds();
+    assert!(wb.width() > 50.0 + 10.0 && (wb.height() - 40.0).abs() < 1e-6, "WidthOnly grew horizontally: {wb:?}");
+    assert!(
+        hwb.width() > hwb_before.width() + 10.0 && hwb.height() >= hwb_before.height() - 1e-6,
+        "HeightAndWidth grew without shrinking height: {hwb:?}"
+    );
+    assert!(!designcraft_compose::compose_story(&d, w_sid, &Default::default()).is_overset());
+    assert!(!designcraft_compose::compose_story(&d, hw_sid, &Default::default()).is_overset());
+}
+
+#[test]
+fn grow_overset_reverts_when_overset_cannot_be_cured() {
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [36.0, 36.0, 186.0, 76.0], json!({"autoSize": "heightOnly"}));
+    let mut d = (*s.doc().unwrap().doc).clone();
+    // Text taller than MAX_SIDE cannot be cured by growing a HeightOnly frame.
+    d.set_story_text(sid, &LONG.repeat(250)).unwrap();
+    let before = d.item(id).unwrap().inner_bounds();
+    assert!(designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
+    assert!(!crate::autosize::grow_overset(&mut d));
+    assert_eq!(d.item(id).unwrap().inner_bounds(), before, "incurable overset must not bloat frame to MAX_SIDE");
+}
+
+#[test]
+fn grow_overset_grows_missing_font_frame_when_overset_and_keeps_fitting_frame() {
+    let mut s = session();
+    let (over_id, over_sid) = frame(&mut s, [30.0, 30.0, 150.0, 50.0], json!({"autoSize": "heightOnly"}));
+    let (fit_id, fit_sid) = frame(&mut s, [30.0, 200.0, 300.0, 400.0], json!({"autoSize": "heightOnly"}));
+    let mut d = (*s.doc().unwrap().doc).clone();
+    d.set_story_text(over_sid, &LONG.repeat(2)).unwrap();
+    d.set_story_text(fit_sid, "Short").unwrap();
+    for sid in [over_sid, fit_sid] {
+        for pf in &mut d.story_mut(sid).unwrap().paras {
+            pf.chars.font_family = Some("MissingTestFontFamilyXYZ".into());
+        }
+    }
+    let over_before = d.item(over_id).unwrap().inner_bounds();
+    let fit_before = d.item(fit_id).unwrap().inner_bounds();
+    assert!(designcraft_compose::compose_story(&d, over_sid, &Default::default()).is_overset());
+    assert!(!designcraft_compose::compose_story(&d, fit_sid, &Default::default()).is_overset());
+    assert!(crate::autosize::grow_overset(&mut d));
+    assert!(d.item(over_id).unwrap().inner_bounds().height() > over_before.height() + 10.0, "overset missing-font frame grows");
+    assert!(!designcraft_compose::compose_story(&d, over_sid, &Default::default()).is_overset());
+    assert_eq!(d.item(fit_id).unwrap().inner_bounds(), fit_before, "fitting missing-font frame keeps its size");
+}
+
+#[test]
+fn fitted_includes_neighbour_anchored_wrap_exclusions() {
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [30.0, 30.0, 180.0, 90.0], json!({"autoSize": "heightOnly"}));
+    let (_n_id, n_sid) = frame(&mut s, [30.0, 30.0, 180.0, 90.0], json!({}));
+    let mut d = (*s.doc().unwrap().doc).clone();
+    d.set_story_text(sid, LONG).unwrap();
+    // Neighbour story places a wrapping anchored object overlapping `id`'s top area.
+    let mut wrap_item = designcraft_doc::Item::new(
+        ItemId(9998),
+        designcraft_doc::LayerId(0),
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 140.0, 40.0)),
+    );
+    wrap_item.wrap = designcraft_doc::TextWrap { mode: designcraft_doc::WrapMode::BoundingBox, ..Default::default() };
+    let st = d.story_mut(n_sid).unwrap();
+    st.text = "\u{FFFC}".into();
+    st.objects.push(std::sync::Arc::new(designcraft_doc::AnchoredObject::new(wrap_item, designcraft_doc::AnchorPosition::default())));
+    assert!(designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
+    assert!(crate::autosize::grow_overset(&mut d));
+    assert!(!designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset(), "fitted must account for neighbour wrap");
+    assert!(d.item(id).unwrap().inner_bounds().height() > 60.0);
+}
