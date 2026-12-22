@@ -382,8 +382,9 @@ impl craft_behavior::DisplayOrder<usize> for BookRows {
 }
 impl craft_behavior::ItemSource<usize> for BookRows {}
 
-/// A row's range and status: `5–12 · Open, unsaved`, and the same for a screen reader: `pages 5–12, Open, unsaved`.
-fn book_row_caption(lang: &str, d: &serde_json::Value) -> (String, String) {
+/// A row's range, preflight result (`mark`) and status: `5–12 · × 2 errors · Open, unsaved`, and the same for a screen
+/// reader: `pages 5–12, 2 errors, Open, unsaved`. A narrow panel cuts the caption at its end, so the result comes early.
+fn book_row_caption(lang: &str, d: &serde_json::Value, mark: Option<&crate::book_preflight::Mark>) -> (String, String) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let status = d["status"].as_str().unwrap_or("available");
     let available = status == "available";
@@ -407,9 +408,16 @@ fn book_row_caption(lang: &str, d: &serde_json::Value) -> (String, String) {
     if available && d["numberingCurrent"].as_bool() == Some(false) {
         words.push(tr("Needs numbering update"));
     }
-    let caption = std::iter::once(range.clone()).chain(words.iter().cloned()).collect::<Vec<_>>().join(" · ");
-    let spoken = std::iter::once(tr("pages {range}").replace("{range}", &range)).chain(words).collect::<Vec<_>>().join(", ");
-    (caption, spoken)
+    let (mut shown, mut spoken) = (words.clone(), words);
+    if let Some(mark) = mark {
+        // Of a document that can't be read, the status is the reason why nothing is known.
+        let at = if available { 0 } else { shown.len() };
+        shown.insert(at, mark.shown());
+        spoken.insert(at, mark.spoken().to_owned());
+    }
+    shown.insert(0, range.clone());
+    spoken.insert(0, tr("pages {range}").replace("{range}", &range));
+    (shown.join(" · "), spoken.join(", "))
 }
 
 /// The Book panel: New, Open, Save, Save As and Close, the document list, and the book-wide actions.
@@ -418,7 +426,7 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     use craft_ui_widgets::contract::{
         Bind, CollectionEvent, DragScope, LeadSource, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
     };
-    use craft_ui_widgets::display::{Divider, Shade, Text};
+    use craft_ui_widgets::display::{Divider, Elide, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::list::{List, ListRow, RowEvent, TrailingFace};
     use craft_ui_widgets::primitives::IconSpec;
@@ -537,20 +545,19 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 let Some(d) = documents.get(i) else { return ListRow::spacer() };
                 let path = &paths[i];
                 // Open takes the file resolved against the book's folder: a `./` name is the book's, not the working folder's.
-                let file = d["file"].as_str().unwrap_or(path).to_string();
-                let (mut caption, mut spoken) = book_row_caption(&lang, d);
-                let mut tip = file;
-                if marked {
-                    let mark = crate::book_preflight::mark(&lang, d);
-                    caption = format!("{caption} · {}", mark.shown());
-                    spoken = format!("{spoken}, {}", mark.spoken());
-                    tip.extend(mark.why.map(|why| format!("\n{why}")));
-                }
+                let file = d["file"].as_str().unwrap_or(path);
+                let mark = marked.then(|| crate::book_preflight::mark(&lang, d));
+                let (caption, spoken) = book_row_caption(&lang, d, mark.as_ref());
+                let mut tip = format!("{file}\n{caption}");
+                tip.extend(mark.and_then(|mark| mark.why).map(|why| format!("\n{why}")));
+                // Cut with an ellipsis where the row lacks room, unlike a plain trailing text. It covers the row there, so it
+                // has the row's tooltip.
+                let caption = Text::new(caption).role(TypeRole::Caption).shade(Shade::Muted).elide(Elide::End).tooltip(tip.clone());
                 let name = rows.0[i].clone();
                 ListRow::new(name.clone())
                     .accessible_name(format!("{name}: {path} ({}), {spoken}", i + 1))
                     .tooltip(tip)
-                    .trailing(caption)
+                    .trailing_field(caption, |_| {})
                     .trailing_part(SOURCE_PART, TrailingFace::toggle(IconSpec::disc(), i == source), book_row_name(&lang, "Style source", path, i))
                     .trailing_part(REMOVE_PART, TrailingFace::Icon(IconSpec::svg(crate::icons::id("trash"))), book_row_name(&lang, "Remove", path, i))
                     .state(icx.row.clone())

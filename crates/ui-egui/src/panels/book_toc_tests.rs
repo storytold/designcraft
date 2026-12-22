@@ -553,3 +553,34 @@ fn preflight_book_marks_the_rows_and_leads_to_the_errors() {
     assert_eq!(active_file_name(&h).as_deref(), Some("faulty.designcraft"));
     assert!(shows_panel(&h));
 }
+
+/// In a narrow panel the end of a row's text is cut, inside the row, and the preflight result before it stays whole. A
+/// screen reader gets all of it.
+#[test]
+fn a_narrow_book_row_keeps_the_preflight_result_whole() {
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+            egui::Shape::Text(t) => {
+                let painted = t.galley.rows.iter().flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr)).collect();
+                out.push((painted, t.visual_bounding_rect()));
+            }
+            _ => {}
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = book_with_an_error(dir.path());
+    app.run("book.preflight", json!({})).unwrap();
+    let mut h = kit::panel_harness(app, vec2(290.0, 900.0), panel);
+    kit::steps(&mut h, 3);
+    let row = row_node(&h, "faulty").rect();
+    let mut painted = Vec::new();
+    h.output().shapes.iter().for_each(|s| texts(&s.shape, &mut painted));
+    let captions: Vec<_> = painted.iter().filter(|(text, at)| row.contains(at.center()) && text.contains('×')).collect();
+    let [(caption, at)] = captions.as_slice() else { panic!("one caption in the row: {painted:?}") };
+    assert!(caption.starts_with("1 · × 1 error"), "{caption}");
+    assert!(!caption.contains("Needs numbering update"), "the panel is too narrow for all of it: {caption}");
+    assert!(at.right() <= row.right() && at.left() >= row.left(), "{at:?} in {row:?}");
+    let name = row_node(&h, "faulty").accesskit_node().label().unwrap();
+    assert!(name.ends_with("1 error, Needs numbering update"), "{name}");
+}
