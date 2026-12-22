@@ -15,6 +15,15 @@ mod cell;
 mod refresh;
 mod sheet;
 
+/// Gives the tables of an imported story the document's table style `name`, as a new table takes
+/// it. Only for tables whose cell and table options the import left unset.
+fn style_tables(d: &Document, story: &mut Story, name: &str) {
+    let style = d.styles.resolve_table_style(name);
+    for table in story.tables.values_mut() {
+        style.apply_to(std::sync::Arc::make_mut(table), &d.styles.cell);
+    }
+}
+
 /// Add the imported styles the document doesn't have yet (existing styles win, as in InDesign's
 /// default style-conflict option).
 /// How imported styles that share a name with the document's are handled (Word Import Options).
@@ -283,6 +292,8 @@ pub(crate) fn reimport(
         if spreadsheet {
             let more = sheet::adopt(d, &mut imp, &options, sheet::MissingStyle::Warn)?;
             imp.warnings.extend(more);
+        } else {
+            style_tables(d, &mut imp.story, designcraft_doc::BASIC_TABLE);
         }
         let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
         fill(story, &imp.story);
@@ -683,6 +694,8 @@ pub(super) fn place_text(
         if spreadsheet {
             warnings.extend(sheet::adopt(d, &mut imp, &options, sheet::MissingStyle::Fail)?);
             sheet::quotes(d, &mut imp.story, &options);
+        } else {
+            style_tables(d, &mut imp.story, designcraft_doc::BASIC_TABLE);
         }
         if !had_notes {
             adopt_note_style(d, &imp.story, imp.default_para.as_ref().map(|n| map.get(n).unwrap_or(n).as_str()));
