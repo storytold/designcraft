@@ -337,30 +337,30 @@ fn a_reported_page_step_is_not_kept_as_a_link() {
     assert!(report.warnings.iter().any(|w| w.contains("button actions were left out")), "the Show/Hide is counted: {:?}", report.warnings);
 }
 
-/// The sheet (in page-tree order) the first link annotation of an uncompressed PDF goes to.
-fn first_link_target(text: &str) -> Option<usize> {
-    let after =
-        |t: &'_ str, key: &str| -> Option<String> { Some(t.split(key).nth(1)?.trim_start().strip_prefix('[')?.split(']').next()?.to_string()) };
-    let refs = |list: &str| -> Vec<String> { list.split('R').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect() };
-    let pages = refs(&after(text, "/Kids")?);
-    let link = text.split("/Link").nth(1)?;
-    // `/Dest [page …]`, or `/Dest n 0 R` naming an object that holds that array.
-    let dest = after(link, "/Dest").or_else(|| {
-        let obj = link.split("/Dest").nth(1)?.split('R').next()?.trim().to_string();
-        after(text, &format!("\n{obj} obj"))
-    })?;
-    let target = refs(&dest).into_iter().next()?;
-    pages.iter().position(|p| *p == target)
-}
-
-/// The sheet (in page-tree order) the first widget of an uncompressed PDF goes to on release.
-fn first_widget_target(text: &str) -> Option<usize> {
-    let refs = |list: &str| -> Vec<String> { list.split('R').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect() };
-    let array = |t: &str| -> Option<String> { Some(t.trim_start().strip_prefix('[')?.split(']').next()?.to_string()) };
-    let pages = refs(&array(text.split("/Type /Pages").nth(1)?.split("/Kids").nth(1)?)?);
-    let widget = text.split("/Subtype /Widget").nth(1)?.split("endobj").next()?;
-    let target = refs(&array(widget.split("/S /GoTo").nth(1)?.split("/D").nth(1)?)?).into_iter().next()?;
-    pages.iter().position(|p| *p == target)
+/// The sheet (in page-tree order) that the file's first link or button field goes to on release.
+fn release_target(bytes: &[u8]) -> Option<usize> {
+    use craft_pdf::cos::{Dict, Document, ObjRef, Object};
+    fn sheets(file: &Document, node: ObjRef, out: &mut Vec<ObjRef>) {
+        match file.dict(&Object::Ref(node)).and_then(|d| d.get(b"Kids").map(|kids| file.resolve(kids))) {
+            Some(kids) => kids.as_array().unwrap().iter().for_each(|k| sheets(file, k.as_ref().unwrap(), out)),
+            None => out.push(node),
+        }
+    }
+    let file = Document::open(std::sync::Arc::new(bytes.to_vec())).unwrap();
+    let catalog = file.dict(&Object::Ref(file.root().unwrap())).unwrap();
+    let mut pages = Vec::new();
+    sheets(&file, catalog.reference(b"Pages").unwrap(), &mut pages);
+    let annotations = pages.iter().flat_map(|p| {
+        let page = file.dict(&Object::Ref(*p)).unwrap();
+        page.get(b"Annots").and_then(|a| file.resolve(a).as_array().cloned()).unwrap_or_default()
+    });
+    let to = |annotation: &Dict| {
+        let action = annotation.get(b"A").and_then(|a| file.dict(a));
+        let dest = annotation.get(b"Dest").or_else(|| action.as_ref()?.get(b"D"))?;
+        let target = file.resolve(dest).as_array()?.first()?.as_ref()?;
+        pages.iter().position(|p| *p == target)
+    };
+    annotations.filter_map(|a| file.dict(&a)).find_map(|a| to(&a))
 }
 
 /// Next and Previous Page count from the page the button is on, wherever it sits on its spread and
@@ -391,8 +391,8 @@ fn page_steps_count_from_the_buttons_own_page_in_every_export() {
     let sheet = |p: usize| [0, 1, 1, 2][p];
     for standard in [Standard::None, Standard::PdfX4] {
         let target = |d: &Document, spreads: bool, pages: Option<Vec<usize>>| {
-            let (_, text) = export(d, PdfOptions { standard, spreads, pages, media: true, ..PdfOptions::default() });
-            if standard == Standard::None { first_widget_target(&text) } else { first_link_target(&text) }
+            let (report, _) = export(d, PdfOptions { standard, spreads, pages, media: true, ..PdfOptions::default() });
+            release_target(&report.bytes)
         };
         for page in 0..4usize {
             let (to_next, to_previous) = ((page < 3).then(|| page + 1), page.checked_sub(1));
