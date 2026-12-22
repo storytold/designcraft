@@ -15,6 +15,10 @@ pub mod objects;
 pub struct ClipSnapshot {
     pub doc: Arc<Document>,
     pub origin: f64,
+    /// The document the copy was made in, as `(uid, identity epoch)` of its state: Paste there keeps the copied
+    /// hyperlinks' page and anchor destinations, which mean something only in that document. `None` for a copy read
+    /// from the system clipboard, which another process or app may have made.
+    pub source: Option<(u64, u64)>,
 }
 
 /// The MIME type of DesignCraft's own clipboard flavour.
@@ -52,7 +56,7 @@ pub fn decode_private(bytes: &[u8]) -> Result<ClipSnapshot, String> {
     }
     let doc = usize::try_from(u64::from_le_bytes(*len)).ok().and_then(|len| rest.get(..len)).ok_or("the DesignCraft clip is cut short")?;
     let doc = crate::cmd::from_bytes(doc).map_err(|e| e.to_string())?;
-    Ok(ClipSnapshot { doc: Arc::new(doc), origin })
+    Ok(ClipSnapshot { doc: Arc::new(doc), origin, source: None })
 }
 
 /// The copy in a craft-objects bundle another Craft app wrote, and the names of what the paste

@@ -284,6 +284,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
     }
     let clip = s.text_clipboard.clone();
     let own = formatted && clip.is_none() && s.clipboard.is_some() && text.is_none();
+    let from = copy_from(s);
     if own
         && t.cell.is_none()
         && let Some(items) = s.clipboard.as_ref().map(|c| c.doc.clone())
@@ -300,7 +301,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 let mut stories = std::collections::HashMap::new();
                 let landing = TableLanding::begin(d, &items, &Copied { items: list.iter().collect(), ..Default::default() });
                 let mut fresh = list.clone();
-                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories) {
+                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories, from) {
                     return Err(designcraft_doc::DocError::Invalid("items nest too deeply to copy".into()).into());
                 }
                 for item in &mut fresh {
@@ -1016,16 +1017,17 @@ pub fn specs() -> Vec<CommandSpec> {
                     let clip = s.text_clipboard.clone().filter(|(_, copied, _)| !plain && text.replace("\r\n", "\n") == *copied);
                     return paste_text_frame(s, p, text, clip.as_ref().map(|(slice, _, source)| (slice, &**source)));
                 }
-                let Some(crate::clipboard::ClipSnapshot { doc: clip, origin: from }) = s.clipboard.clone() else {
+                let Some(crate::clipboard::ClipSnapshot { doc: clip, origin: from, .. }) = s.clipboard.clone() else {
                     return Err(super::bad("edit.paste", "clipboard is empty"));
                 };
                 let off = if bool_or(p, "inPlace", false) { 0.0 } else { 12.0 };
                 let to = super::spread_param(p, "edit.paste")?;
                 let ids: Vec<ItemId> = clip.spreads.first().map(|sp| sp.items.iter().map(|i| i.id).collect()).unwrap_or_default();
+                let copied_from = copy_from(s);
                 s.edit(|d, sel| {
                     // The same place on another spread is the same distance from its spine or left edge.
                     let dx = d.spread(to).map_or(0.0, |sp| paste_origin(sp) - from);
-                    let new = super::object::duplicate_from(d, &clip, &ids, to, designcraft_geom::Vec2::new(dx + off, off))?;
+                    let new = super::object::duplicate_from_across(d, &clip, &ids, to, designcraft_geom::Vec2::new(dx + off, off), copied_from)?;
                     *sel = Selection::items(new.clone());
                     Ok(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}))
                 })
@@ -1127,8 +1129,19 @@ fn copy_items(s: &mut Session) -> Result<()> {
     let st = s.doc()?;
     let spread = st.selection.items.iter().find_map(|id| st.doc.find(*id)).and_then(|loc| st.doc.spread(loc.spread));
     let origin = spread.map_or(0.0, paste_origin);
-    s.clipboard = Some(crate::clipboard::ClipSnapshot { doc: Arc::new(clip), origin });
+    let source = Some((st.uid, st.identity_epoch));
+    s.clipboard = Some(crate::clipboard::ClipSnapshot { doc: Arc::new(clip), origin, source });
     Ok(())
+}
+
+/// Where the objects on the clipboard come from, for the document Paste is in: the document they were copied in keeps
+/// their hyperlinks' page and anchor destinations, another one (or a copy read from the system clipboard) does not.
+fn copy_from(s: &Session) -> super::object::CopyFrom {
+    let here = s.active().map(|st| (st.uid, st.identity_epoch));
+    match s.clipboard.as_ref().and_then(|c| c.source) {
+        Some(source) if Some(source) == here => super::object::CopyFrom::SameDocument,
+        _ => super::object::CopyFrom::OtherDocument,
+    }
 }
 
 /// The x a pasted object keeps its distance from: the spine, or the left edge of single-sided
@@ -1308,6 +1321,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(super::bad("edit.pasteInto", "the clipboard holds no objects"));
     }
+    let copied_from = copy_from(s);
     s.edit(|d, sel| {
         let loc = d.find(target).ok_or(designcraft_doc::DocError::NoItem(target))?;
         let frame = d.item_at(&loc).ok_or(designcraft_doc::DocError::NoItem(target))?.clone();
@@ -1316,7 +1330,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let world = d.parent_xf(&loc) * frame.xf;
         // Copies on the frame's spread (stories and images come along), then nested in the frame.
-        let new = super::object::duplicate_from(d, &clip, &ids, loc.spread, designcraft_geom::Vec2::ZERO)?;
+        let new = super::object::duplicate_from_across(d, &clip, &ids, loc.spread, designcraft_geom::Vec2::ZERO, copied_from)?;
         let mut kids = Vec::new();
         for id in &new {
             kids.push(d.remove_item_keep_story(*id)?);

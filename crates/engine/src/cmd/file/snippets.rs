@@ -48,7 +48,7 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
             st.paragraph.extend(missing_p);
             st.character.extend(missing_c);
         }
-        let new = crate::cmd::object::duplicate_from(d, &src, &ids, sr, off)?;
+        let new = crate::cmd::object::duplicate_from_across(d, &src, &ids, sr, off, crate::cmd::object::CopyFrom::OtherDocument)?;
         *sel = Selection::items(new.clone());
         Ok(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}))
     })

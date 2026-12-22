@@ -162,7 +162,7 @@ pub(super) fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         // The hyperlinks of copied objects and copied text get copies too.
-        super::super::object::copy_hyperlinks(d, &src, &ids, &stories);
+        super::super::object::copy_hyperlinks(d, &src, &ids, &stories, super::super::object::CopyFrom::SameDocument);
         // A page, document or parent, hides a parent item's copy where it hides the parent item, and its ruler guides on
         // the layer get copies on the new layer.
         let hidden = |pg: &designcraft_doc::Page| -> Vec<ItemId> { pg.overridden.iter().filter_map(|o| ids.get(o).copied()).collect() };
