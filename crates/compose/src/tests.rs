@@ -2513,10 +2513,12 @@ fn composer_font_size_selects_dominant_body_size() {
     label.list_label = true;
     let mut generated = body(24.0);
     generated.generated_text = Some("1".into());
-    // Skips list_label and generated_text, falling back when no body glyphs remain.
-    assert_eq!(super::composer_font_size(&[label.clone(), generated.clone()], 12.0), 12.0);
+    let mut hidden = body(24.0);
+    hidden.hidden_text = true;
+    // Skips list_label, generated_text, and hidden_text, falling back when no body glyphs remain.
+    assert_eq!(super::composer_font_size(&[label.clone(), generated.clone(), hidden.clone()], 12.0), 12.0);
     // Dominant body size wins over minority sizes and ignored non-body glyphs.
-    assert_eq!(super::composer_font_size(&[label, generated, body(10.0), body(15.0), body(15.0)], 12.0), 15.0);
+    assert_eq!(super::composer_font_size(&[label, generated, hidden, body(10.0), body(15.0), body(15.0)], 12.0), 15.0);
     // Ties break by first-seen body glyph size.
     assert_eq!(super::composer_font_size(&[body(14.0), body(16.0)], 12.0), 14.0);
 }

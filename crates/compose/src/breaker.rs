@@ -603,7 +603,8 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
             continue;
         }
         if g.ch == SOFT_HYPHEN {
-            let hw = last_plain.map_or(g.size * 0.33, |p| hyphen_width(p, &mut hy_cache));
+            let indic = last_plain.is_some_and(crate::shape::breaks_without_hyphen);
+            let hw = if indic { 0.0 } else { hyphen_width(g, &mut hy_cache) };
             let mut p = Item::penalty(hw, EXPLICIT_HYPHEN_PENALTY, true);
             p.hang = hyphen_hang(g, hw, sp);
             push_inword(&mut it, &mut ig, p, i + 1, sp);

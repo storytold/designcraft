@@ -5070,7 +5070,7 @@ fn optical_for(pp: &ParaProps, story: &Story) -> (bool, Option<f64>) {
 fn composer_font_size(glyphs: &[Glyph], fallback: f64) -> f64 {
     let mut counts: std::collections::HashMap<u64, (f64, usize, usize)> = std::collections::HashMap::new();
     for (idx, g) in glyphs.iter().enumerate() {
-        if g.list_label || g.generated_text.is_some() || !g.size.is_finite() || g.size <= 0.0 {
+        if g.list_label || g.hidden_text || g.generated_text.is_some() || !g.size.is_finite() || g.size <= 0.0 {
             continue;
         }
         let key = (g.size * 1e6).round() as u64;
