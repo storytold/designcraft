@@ -663,13 +663,19 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                         }
                     }
                     other => {
-                        let text = without_markers(other.plain_text(), &mut ctx.dropped_markers);
+                        let raw = other.plain_text();
+                        let text = without_markers(raw, &mut ctx.dropped_markers);
                         if text.is_empty() {
-                            // Bookmarks and other zero-width markers lose nothing.
-                            if !other.is_marker() {
+                            // Bookmarks and other zero-width markers lose nothing. Text that held
+                            // only private-use markers is also not a missing object; the filter
+                            // removed it and warned about the markers.
+                            if raw.is_empty() && !other.is_marker() {
                                 ctx.warned_objects = true;
                             }
                         } else {
+                            // Field-result page and column breaks are body text: map them after the
+                            // marker filter, since converter breaks are private-use characters.
+                            let text: String = text.chars().map(word_text).collect();
                             st.insert_with(st.len(), &text, last_format.clone().unwrap_or_default());
                         }
                     }

@@ -676,9 +676,27 @@ fn private_use_text_is_not_read_as_story_markers() {
     assert_eq!(table.cell(0, 2).unwrap().text.text, "gXh", "inline-object markers are dropped in cells");
     let marker_warnings: Vec<_> = i.warnings.iter().filter(|w| w.contains("Private-use characters")).collect();
     assert_eq!(marker_warnings.len(), 1, "the dropped characters are reported once: {:?}", i.warnings);
+    // A field result holding only markers is filtered, not a missing object.
+    let only = format!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{markers}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+    );
+    let only_markers = import(&docx(&format!(r#"<w:document {W}><w:body>{only}</w:body></w:document>"#), "", "")).unwrap();
+    assert!(!only_markers.warnings.iter().any(|w| w.contains("were not imported")), "{:?}", only_markers.warnings);
+    assert!(only_markers.warnings.iter().any(|w| w.contains("Private-use characters")), "{:?}", only_markers.warnings);
     // A file without these characters gets no such warning.
     let clean = import(&docx(&format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>plain</w:t></w:r></w:p></w:body></w:document>"#), "", "")).unwrap();
     assert!(!clean.warnings.iter().any(|w| w.contains("Private-use characters")), "{:?}", clean.warnings);
+}
+
+/// Page and column breaks in a field result become story breaks in body text, as they do in a
+/// table cell; they are not left as raw U+000C and U+000E.
+#[test]
+fn field_result_breaks_become_story_breaks_in_body_text() {
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>p</w:t><w:br w:type="page"/><w:t>q</w:t><w:br w:type="column"/><w:t>r</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let document = format!(r#"<w:document {W}><w:body><w:p>{field}</w:p></w:body></w:document>"#);
+    let i = import(&docx(&document, "", "")).unwrap();
+    let (pb, cb) = (designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK);
+    assert_eq!(i.story.text, format!("p{pb}\nq{cb}\nr"));
 }
 
 /// A private-use character in a tracked deletion is removed by the deletion, not by the marker
