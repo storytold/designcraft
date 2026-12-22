@@ -211,8 +211,9 @@ const BLACK_DENSITY: Number =
 const SLIDING_TRAP: Number = Number { key: "slidingTrap", label: "Sliding Trap:", ..PERCENT };
 const COLOR_REDUCTION: Number = Number { key: "colorReduction", label: "Trap Color Reduction:", ..PERCENT };
 
-/// `label`'s control with `help` under it, which joins the control's description. `body` can run more than once in a
-/// pass (a measuring run); the run that saw an edit counts.
+/// `label`'s control with `help` under it. The help joins the description of a control that is all of `body`; of a row
+/// of several it describes the group, so a body with a row describes its field itself. `body` can run more than once in
+/// a pass (a measuring run); the run that saw an edit counts.
 fn helped<T>(ui: &mut Ui, label: &str, key: &str, help: Option<&str>, mut body: impl FnMut(&mut Ui) -> (Option<T>, bool)) -> (Option<T>, bool) {
     let mut out = (None, false);
     let mut row = Field::new(label.to_owned()).id_salt(("trap_field", key.to_owned()));
@@ -265,7 +266,7 @@ fn width(ui: &mut Ui, lang: &str, d: &mut Dialog, a: &Attrs, (key, label): (&str
     let unit = d.unit;
     let shown = a.get(d, key).as_f64();
     let range = (0.0, trapping::MAX_WIDTH);
-    let (edit, held) = helped(ui, &label, key, help, |ui| measure_edit_held(ui, &a.field(key), &label, shown, unit, range, true));
+    let (edit, held) = helped(ui, &label, key, help, |ui| measure_edit_held(ui, &a.field(key), (label.as_str(), help), shown, unit, range, true));
     let said = |v: f64| format_measure(v, unit);
     // The text a field shows is rounded: leaving the field as it was is no edit.
     let edit = edit.filter(|v| shown.is_none_or(|shown| said(shown) != said(*v)));
@@ -780,6 +781,32 @@ mod tests {
         assert!(crate::dialogs::confirm(&mut app).is_err());
         assert!(!app.ui.dialog.as_ref().unwrap().s("status").is_empty());
         assert_eq!(app.run("trap.presetUnused", json!({})).unwrap(), json!([]));
+    }
+
+    /// The hint under a field is the description of the field that takes the focus, of a width as of a number, and goes
+    /// when the value no longer calls for it.
+    #[test]
+    fn the_hint_under_a_field_describes_the_field() {
+        let mut app = kit::app(1, false);
+        // Each value calls for another hint; Default has none.
+        let odd = json!({"widthDefault": 1, "widthBlack": 3, "blackColor": 50, "blackDensity": 3});
+        app.run("trap.presetSave", json!({"name": "Coated", "settings": odd})).unwrap();
+        super::open_options(&mut app, Some("Coated")).unwrap();
+        let mut h = kit::harness(app);
+        kit::steps(&mut h, 3);
+        let described = |h: &egui_kittest::Harness<'_, crate::DesignApp>, label: &str| {
+            let field = h.query_all_by_label(label).find(|n| kit::FIELD.contains(&n.accesskit_node().role()));
+            field.unwrap_or_else(|| panic!("no field named {label}")).accesskit_node().description().unwrap_or_default()
+        };
+        let base: super::TrapSettings = serde_json::from_value(settings(&mut h, "Coated")).unwrap();
+        let hints = super::hints(&base);
+        for (label, hint) in [("Black:", hints.width_black), ("Black Color:", hints.black_color), ("Black Density:", hints.black_density)] {
+            let hint = hint.unwrap_or_else(|| panic!("{label} has a hint"));
+            assert!(described(&h, label).contains(hint), "{label} {}", described(&h, label));
+        }
+        assert_eq!(described(&h, "Default:"), "");
+        kit::type_and_commit(&mut h, "Black:", 0, "2 pt");
+        assert_eq!(described(&h, "Black:"), "");
     }
 
     fn edit(h: &egui_kittest::Harness<'_, crate::DesignApp>, key: &str) -> Option<f64> {

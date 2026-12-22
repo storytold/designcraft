@@ -208,15 +208,16 @@ pub(super) fn number(ui: &mut Ui, d: &mut Dialog, a: &Attrs, key: &str, label: &
 /// A measure field over `shown` (points), in `unit`: the points stored after an edit that committed, kept inside
 /// `range`. A text that is no measure leaves the value as it was.
 pub(super) fn measure_edit(ui: &mut Ui, salt: &str, label: &str, shown: Option<f64>, unit: Unit, range: (f64, f64), enabled: bool) -> Option<f64> {
-    measure_edit_held(ui, salt, label, shown, unit, range, enabled).0
+    measure_edit_held(ui, salt, (label, None), shown, unit, range, enabled).0
 }
 
 /// [`measure_edit`], and whether a length typed outside the range was held to it in this pass, also when that left the
 /// value as it was. A length that reads the same as the limit in `unit` is the limit, rounded as the field shows it.
+/// `help` describes the text field: the help of a `Field` around this row describes the group, not the field in it.
 pub(super) fn measure_edit_held(
     ui: &mut Ui,
     salt: &str,
-    label: &str,
+    (label, help): (&str, Option<&str>),
     shown: Option<f64>,
     unit: Unit,
     range: (f64, f64),
@@ -228,13 +229,16 @@ pub(super) fn measure_edit_held(
     Row::new().id_salt(("text_form_measure_row", salt.to_owned())).show(ui, |ui, _| {
         let id = ui.make_persistent_id(("text_form_measure_steps", salt.to_owned()));
         stepped = crate::framework_transform::measure_steps(ui, id, label, unit, enabled);
-        let out = TextField::new(label.to_owned(), Bind::given(text.clone()))
+        let mut field = TextField::new(label.to_owned(), Bind::given(text.clone()))
             .id_salt(("text_form_measure", salt.to_owned()))
             // As wide as the number fields it stands among.
             .width_chars(8)
             .limit(None::<usize>)
-            .enabled(enabled)
-            .show(ui);
+            .enabled(enabled);
+        if let Some(help) = help {
+            field = field.description(help.to_owned());
+        }
+        let out = field.show(ui);
         ended = match out.events.ended() {
             Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => Some(after.clone()),
             _ => None,
