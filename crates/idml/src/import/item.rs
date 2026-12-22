@@ -56,7 +56,8 @@ impl<'r> Importer<'r> {
             it.blend = names::blend_in(m);
         }
         self.effects_from_model(&settings, &t, &mut it.effects);
-        if it.effects.drop_shadow.global_light {
+        let ds = &it.effects.drop_shadow;
+        if ds.global_light || (!ds.on && ds.distance.abs() <= 1e-9) {
             let style_chain = self.object_style_chain(e);
             let inherit_style_shadow = style_chain
                 .iter()

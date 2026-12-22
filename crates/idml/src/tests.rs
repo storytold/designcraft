@@ -5240,6 +5240,38 @@ fn drop_shadow_local_angle_survives_use_global_light_round_trip() {
 }
 
 #[test]
+fn dormant_zero_distance_drop_shadow_angle_survives_round_trip() {
+    let mut doc = small_doc();
+    std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut doc.spreads[0]).items[0]).effects.drop_shadow =
+        designcraft_doc::DropShadow { on: false, angle: 45.0, distance: 0.0, global_light: false, ..Default::default() };
+    let styles = std::sync::Arc::make_mut(&mut doc.styles);
+    styles.object.push(designcraft_doc::ObjectStyle {
+        name: "DormantZeroDistanceStyle".into(),
+        based_on: None,
+        effects: Some(designcraft_doc::Effects {
+            drop_shadow: designcraft_doc::DropShadow { on: false, angle: 45.0, distance: 0.0, global_light: false, ..Default::default() },
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+
+    let exported = export_idml(&doc);
+    let reopened = import_idml(&exported).unwrap();
+
+    let item_ds = &reopened.spreads[0].items[0].effects.drop_shadow;
+    assert!(!item_ds.on);
+    assert!(!item_ds.global_light);
+    assert!(item_ds.distance.abs() <= 1e-9, "got {}", item_ds.distance);
+    assert!((item_ds.angle - 45.0).abs() < 1e-6, "got {}", item_ds.angle);
+
+    let style_ds = &reopened.styles.object.iter().find(|s| s.name == "DormantZeroDistanceStyle").unwrap().effects.as_ref().unwrap().drop_shadow;
+    assert!(!style_ds.on);
+    assert!(!style_ds.global_light);
+    assert!(style_ds.distance.abs() <= 1e-9, "got {}", style_ds.distance);
+    assert!((style_ds.angle - 45.0).abs() < 1e-6, "got {}", style_ds.angle);
+}
+
+#[test]
 fn disabled_style_drop_shadow_does_not_leak_local_angle_label() {
     let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="8.0">
         <idPkg:Styles src="Resources/Styles.xml"/>

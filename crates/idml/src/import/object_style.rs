@@ -258,7 +258,7 @@ impl<'r> Importer<'r> {
         }
         let mut fx = Effects::default();
         self.effects_in(&t, &mut fx);
-        if fx.drop_shadow.global_light {
+        if fx.drop_shadow.global_light || (!fx.drop_shadow.on && fx.drop_shadow.distance.abs() <= 1e-9) {
             let levels: Vec<El> = stack.styles().iter().cloned().map(crate::xml::from_craft).collect();
             let level_refs: Vec<&El> = std::iter::once(e).chain(levels.iter()).collect();
             if let Some(angle) = drop_shadow_local_angle_in(&level_refs) {
