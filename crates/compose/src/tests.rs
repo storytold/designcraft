@@ -6199,6 +6199,31 @@ fn path_text_with_a_nan_length_composes() {
     let _ = compose_story(&d, sid, &ComposeOptions::default());
 }
 
+#[test]
+fn closed_path_text_wrapping_seam_uses_wrapped_span_width() {
+    use designcraft_geom::Shape as _;
+
+    let (mut d, sid, fid) = doc_with("HELLO", Rect::new(0.0, 0.0, 100.0, 100.0), ParaAttrs { align: Some(Align::Center), ..Default::default() });
+    let it = d.item_mut(fid).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    // Closed 100x100 square (perimeter = 400): seg 0 is (0,0)->(100,0).
+    // Flipped span from start=310 (s_unflipped=90) to end=10 (s_unflipped=390) has width 100,
+    // centered at s_unflipped = 40 on seg 0.
+    it.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 310.0, end: Some(10.0), flip: true, align: designcraft_doc::PathAlign::Baseline });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(cs.line_count(), 1);
+    assert!(cs.overset_at.is_none(), "wrapped span of 100pt must fit 'HELLO' without overset: {:?}", cs.overset_at);
+    let ft = cs.frame(fid).unwrap();
+    let glyphs =
+        path_glyphs(&cs, ft, &d.item(fid).unwrap().path.to_bezpath(), d.item(fid).unwrap().text_frame().unwrap().options.path.as_ref().unwrap());
+    assert!(!glyphs.is_empty());
+    let bbox = glyphs[0].1.bounding_box();
+    // Centered around x = 40..60 on the top edge (y ~ 0, flipped so below/above y=0).
+    assert!(bbox.x0 > 10.0 && bbox.x1 < 90.0, "glyphs should sit on seg 0 near x=40: {bbox:?}");
+}
+
 fn two_keep_frames(text: &str) -> (Document, StoryId, ItemId, ItemId) {
     let (mut d, sid, first) = baseline_fit_doc(text, 48.0);
     d.item_mut(first).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 75.0, 48.0));

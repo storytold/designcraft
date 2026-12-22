@@ -1,6 +1,16 @@
 use super::common::{affine_s, bool_s, color_percent, tint_value, uid, with_props};
 use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, PathData, Shape, TextFrameOptions, base64_encode, names, num, pt};
 
+/// Compute IDML `StartBracket`/`EndBracket` (always measured along the unflipped path).
+fn text_path_brackets(path: &PathData, pt: &designcraft_doc::PathType) -> (f64, f64) {
+    let len = designcraft_geom::warp::PathWarp::new(&path.to_bezpath(), false).length();
+    if pt.flip {
+        ((len - pt.start).clamp(0.0, len), (len - pt.end.unwrap_or(len)).clamp(0.0, len))
+    } else {
+        (pt.start, pt.end.map_or(len, |end| end.min(len)))
+    }
+}
+
 impl<'a> Ex<'a> {
     pub(super) fn item_el(&mut self, it: &Item, xf: Affine) -> El {
         let d = self.d;
@@ -27,14 +37,14 @@ impl<'a> Ex<'a> {
             && let Some(pt) = &t.options.path
         {
             // Type on a path: a TextPath child holds the story.
-            let len = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false).length();
+            let (start, end) = text_path_brackets(&it.path, pt);
             el.push(crate::xml::from_craft(craft_idml::model::TextPath::to_el(
                 &uid(it.id.0),
                 &uid(t.story.0),
                 names::path_align_out(pt.align),
                 pt.flip,
-                pt.start,
-                pt.end.map_or(len, |end| end.min(len)),
+                start,
+                end,
             )));
         } else if let Content::Text(t) = &it.content {
             let (prev, next) = self.threads.get(&it.id.0).copied().unwrap_or((None, None));

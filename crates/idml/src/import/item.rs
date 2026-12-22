@@ -45,6 +45,24 @@ fn svg_viewbox_size(data: &[u8]) -> Option<(f64, f64)> {
     }
 }
 
+/// Convert an IDML `TextPath` into DesignCraft's `PathType`, translating unflipped IDML
+/// `StartBracket`/`EndBracket` distances into flipped-path distances when `FlipPathEffect="Flipped"`.
+fn path_type_from_text_path(tp: &craft_idml::model::TextPath, path: &PathData) -> designcraft_doc::PathType {
+    let len = designcraft_geom::warp::PathWarp::new(&path.to_bezpath(), false).length();
+    let flip = tp.flipped();
+    let start = match tp.start_bracket().filter(|s| s.is_finite()) {
+        Some(s) if flip => (len - s.clamp(0.0, len)).max(0.0),
+        Some(s) => s.max(0.0),
+        None => 0.0,
+    };
+    let end = tp
+        .end_bracket()
+        .filter(|e| e.is_finite() && *e >= 0.0)
+        .map(|e| if flip { (len - e.clamp(0.0, len)).max(0.0) } else { e })
+        .filter(|e| *e < len - 0.01 || (path.is_closed() && *e < start));
+    designcraft_doc::PathType { start, end, flip, align: names::path_align_in(tp.alignment().unwrap_or("")) }
+}
+
 impl<'r> Importer<'r> {
     pub(super) fn item(&mut self, e: &El, parent: Affine) -> Option<Item> {
         let model_item = craft_idml::model::PageItem::from_el(&crate::xml::to_craft(e))?;
@@ -181,19 +199,7 @@ impl<'r> Importer<'r> {
         if let Some(tp) = model_item.text_path() {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
-                let options = TextFrameOptions {
-                    path: Some(designcraft_doc::PathType {
-                        start: tp.start_bracket().unwrap_or(0.0).max(0.0),
-                        // At (or past) the path's length it is the path's end: no end bracket.
-                        end: tp
-                            .end_bracket()
-                            .filter(|e| e.is_finite() && *e >= 0.0)
-                            .filter(|e| *e < designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false).length() - 0.01),
-                        flip: tp.flipped(),
-                        align: names::path_align_in(tp.alignment().unwrap_or("")),
-                    }),
-                    ..Default::default()
-                };
+                let options = TextFrameOptions { path: Some(path_type_from_text_path(&tp, &it.path)), ..Default::default() };
                 it.content = Content::Text(TextFrame { story, options });
                 // A plain path (Polygon/GraphicLine) never reaches the TextFrame arm of
                 // read_content, so its thread is pushed here. A TextFrame is threaded there,

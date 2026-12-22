@@ -21,6 +21,7 @@ fn first_distinct(pts: &[Point], at_end: bool) -> kurbo::Vec2 {
 pub struct PathWarp {
     segs: Vec<(PathSeg, f64)>,
     total: f64,
+    closed: bool,
     /// Glyphs run the other way (Type on a Path Options › Flip).
     flip: bool,
 }
@@ -29,17 +30,19 @@ impl PathWarp {
     pub fn new(bp: &BezPath, flip: bool) -> Self {
         let segs: Vec<(PathSeg, f64)> = bp.segments().map(|s| (s, s.arclen(1e-3))).collect();
         let total = segs.iter().map(|s| s.1).sum();
-        PathWarp { segs, total, flip }
+        let closed = bp.elements().iter().any(|e| matches!(e, kurbo::PathEl::ClosePath));
+        PathWarp { segs, total, closed, flip }
     }
 
     pub fn length(&self) -> f64 {
         self.total
     }
 
-    /// Point and tangent angle (radians) at arc length `s` (clamped to the path).
+    /// Point and tangent angle (radians) at arc length `s` (clamped on open paths, wrapped on closed paths).
     pub fn at(&self, s: f64) -> Option<(Point, f64)> {
         let s = if self.flip { self.total - s } else { s };
-        let mut s = s.max(0.0).min(self.total);
+        let mut s =
+            if self.closed && self.total > 0.0 && !(0.0..=self.total).contains(&s) { s.rem_euclid(self.total) } else { s.max(0.0).min(self.total) };
         let n = self.segs.len();
         for (i, (seg, len)) in self.segs.iter().enumerate() {
             if s <= *len || i + 1 == n {
@@ -138,5 +141,25 @@ mod tests {
         bp.curve_to((10.0, 0.0), (10.0, 10.0), (10.0, 10.0));
         let w = PathWarp::new(&bp, false);
         assert!((w.at(w.length()).unwrap().1 - half_pi).abs() < 1e-9, "end handle on the anchor");
+    }
+
+    #[test]
+    fn closed_path_wraps_past_total_while_open_clamps() {
+        let mut closed = BezPath::new();
+        closed.move_to((0.0, 0.0));
+        closed.line_to((100.0, 0.0));
+        closed.line_to((100.0, 100.0));
+        closed.line_to((0.0, 100.0));
+        closed.close_path();
+
+        let cw = PathWarp::new(&closed, false);
+        assert!((cw.length() - 400.0).abs() < 1e-6);
+        let (p, _) = cw.at(420.0).unwrap();
+        assert!((p - Point::new(20.0, 0.0)).hypot() < 1e-6, "unflipped closed path wraps past total: {p:?}");
+
+        let cf = PathWarp::new(&closed, true);
+        let (pf, af) = cf.at(420.0).unwrap();
+        assert!((pf - Point::new(0.0, 20.0)).hypot() < 1e-6, "flipped closed path wraps past total: {pf:?}");
+        assert!((af - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "flipped tangent on last segment: {af}");
     }
 }

@@ -1602,7 +1602,8 @@ fn frame_text_area(doc: &Document, st: &Story, item: &Item, tf: &designcraft_doc
                 ..tf.options.clone()
             };
             let end = pt.end.map_or(len, |e| e.max(0.0).min(len));
-            (Rect::new(0.0, 0.0, (end - pt.start).max(1.0), size * 1.6), opts)
+            let span = if item.path.is_closed() && end < pt.start { (len - pt.start) + end } else { end - pt.start };
+            (Rect::new(0.0, 0.0, span.max(1.0), size * 1.6), opts)
         }
         None => (item.text_area(), tf.options.clone()),
     }

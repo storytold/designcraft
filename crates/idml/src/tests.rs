@@ -5795,6 +5795,69 @@ fn text_frame_and_text_path_sharing_a_story_keep_the_path() {
     assert!(d.stories[&tf.story].frames.contains(&item.id), "the frame is threaded into the shared story");
 }
 
+#[test]
+fn flipped_text_path_converts_unflipped_idml_brackets_and_round_trips() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_closed.xml"/>
+  <idPkg:Story src="Stories/Story_open.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    // Closed 100x100 square (perimeter 400): StartBracket=105, EndBracket=395 with Flipped
+    // wraps across 0/400 along the first edge (length 110).
+    // Open line of length 300: StartBracket=250, EndBracket=50 with Flipped -> start=50, end=250.
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <Polygon Self="poly" ContentType="Unassigned">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="100 0"/><PathPointType Anchor="100 100"/><PathPointType Anchor="0 100"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp1" ParentStory="closed" PathAlignment="CenterPathAlignment" FlipPathEffect="Flipped" StartBracket="105" EndBracket="395"/>
+    </Polygon>
+    <GraphicLine Self="line" ContentType="Unassigned">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 200"/><PathPointType Anchor="300 200"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp2" ParentStory="open" PathAlignment="BaselinePathAlignment" FlipPathEffect="Flipped" StartBracket="250" EndBracket="50"/>
+    </GraphicLine>
+  </Spread>
+</idPkg:Spread>"#;
+    let story = |self_id: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="{self_id}"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Flipped</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#
+        )
+    };
+    let d = import_idml(&zip_files(&[
+        ("designmap.xml", designmap),
+        ("Spreads/Spread_s.xml", spread),
+        ("Stories/Story_closed.xml", &story("closed")),
+        ("Stories/Story_open.xml", &story("open")),
+    ]))
+    .unwrap();
+    let pt_closed = d.spreads[0].items[0].text_frame().unwrap().options.path.as_ref().unwrap();
+    assert!(pt_closed.flip);
+    assert!((pt_closed.start - 295.0).abs() < 1e-6, "400 - 105 = 295: {pt_closed:?}");
+    assert!(pt_closed.end.is_some_and(|e| (e - 5.0).abs() < 1e-6), "400 - 395 = 5: {pt_closed:?}");
+
+    let pt_open = d.spreads[0].items[1].text_frame().unwrap().options.path.as_ref().unwrap();
+    assert!(pt_open.flip);
+    assert!((pt_open.start - 50.0).abs() < 1e-6, "300 - 250 = 50: {pt_open:?}");
+    assert!(pt_open.end.is_some_and(|e| (e - 250.0).abs() < 1e-6), "300 - 50 = 250: {pt_open:?}");
+
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let back_closed = back.spreads[0].items[0].text_frame().unwrap().options.path.as_ref().unwrap();
+    assert!(back_closed.flip);
+    assert!((back_closed.start - 295.0).abs() < 1e-4, "{back_closed:?}");
+    assert!(back_closed.end.is_some_and(|e| (e - 5.0).abs() < 1e-4), "{back_closed:?}");
+}
+
 /// Based on Parent travels as the parent pages' `AppliedMaster`; a cycle in a file is broken on
 /// import with a warning.
 #[test]
