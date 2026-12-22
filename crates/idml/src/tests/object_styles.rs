@@ -554,34 +554,35 @@ fn object_style_story_direction_round_trips() {
     assert_eq!(back.styles.object_style("Plain").unwrap().optical_margin, None);
 }
 
-/// Story Options as InDesign 2026 (Hebrew) writes them, values from one of its documents: a style
-/// with `EnableStoryOptions` takes its `StoryPreference` (here right to left, no optical margin),
-/// a style based on it takes its own, `UnknownDirection` sets no direction, and a style with the
+/// Story Options in a synthetic fixture, written for this test from the IDML `EnableStoryOptions`
+/// and `StoryPreference` attributes (names and values are ours): a style with the category on
+/// takes its `StoryPreference` (here right to left, optical margin off), a style based on it takes
+/// its own (optical margin only: `UnknownDirection` sets no direction), and a style with the
 /// category off sets none.
 #[test]
-fn object_style_story_options_import_as_indesign_writes_them() {
-    let styles = r#"<ObjectStyle Self="ObjectStyle/$ID/[Normal Graphics Frame]" Name="$ID/[Normal Graphics Frame]" EnableStoryOptions="false">
+fn object_style_story_options_import_with_an_unknown_direction() {
+    let styles = r#"<ObjectStyle Self="ObjectStyle/Off" Name="Off" EnableStoryOptions="false">
       <Properties><BasedOn type="string">$ID/[None]</BasedOn></Properties>
-      <StoryPreference OpticalMarginAlignment="false" OpticalMarginSize="12" FrameType="Unknown" StoryOrientation="Unknown" StoryDirection="UnknownDirection"/>
+      <StoryPreference OpticalMarginAlignment="true" OpticalMarginSize="9" FrameType="TextFrameType" StoryOrientation="Unknown" StoryDirection="RightToLeftDirection"/>
     </ObjectStyle>
-    <ObjectStyle Self="ObjectStyle/Base" Name="Base" EnableStoryOptions="true">
+    <ObjectStyle Self="ObjectStyle/Columns" Name="Columns" EnableStoryOptions="true">
       <Properties><BasedOn type="string">$ID/[None]</BasedOn></Properties>
-      <StoryPreference OpticalMarginAlignment="false" OpticalMarginSize="12" FrameType="TextFrameType" StoryOrientation="Horizontal" StoryDirection="RightToLeftDirection"/>
+      <StoryPreference OpticalMarginAlignment="false" OpticalMarginSize="10" FrameType="TextFrameType" StoryOrientation="Horizontal" StoryDirection="RightToLeftDirection"/>
     </ObjectStyle>
-    <ObjectStyle Self="ObjectStyle/Hung" Name="Hung" EnableStoryOptions="true">
-      <Properties><BasedOn type="object">ObjectStyle/Base</BasedOn></Properties>
-      <StoryPreference OpticalMarginAlignment="true" OpticalMarginSize="1296" FrameType="TextFrameType" StoryOrientation="Unknown" StoryDirection="UnknownDirection"/>
+    <ObjectStyle Self="ObjectStyle/Hanging" Name="Hanging" EnableStoryOptions="true">
+      <Properties><BasedOn type="object">ObjectStyle/Columns</BasedOn></Properties>
+      <StoryPreference OpticalMarginAlignment="true" OpticalMarginSize="14" FrameType="TextFrameType" StoryOrientation="Unknown" StoryDirection="UnknownDirection"/>
     </ObjectStyle>"#;
     let d = fixture(styles, &[]);
     let os = |n: &str| d.styles.object_style(n).cloned().unwrap();
-    let base = os("Base");
-    assert_eq!(base.story_direction, Some(designcraft_doc::TextDirection::RightToLeft));
-    assert_eq!(base.optical_margin, Some(designcraft_doc::OpticalMargin { on: false, size: 12.0 }));
-    let hung = os("Hung");
-    assert_eq!(hung.optical_margin, Some(designcraft_doc::OpticalMargin { on: true, size: 1296.0 }));
-    assert_eq!(hung.story_direction, None, "UnknownDirection sets none");
-    let graphics = d.styles.object.iter().find(|o| o.name.contains("Graphics")).unwrap();
-    assert_eq!((graphics.story_direction, graphics.optical_margin), (None, None), "the category is off");
+    let columns = os("Columns");
+    assert_eq!(columns.story_direction, Some(designcraft_doc::TextDirection::RightToLeft));
+    assert_eq!(columns.optical_margin, Some(designcraft_doc::OpticalMargin { on: false, size: 10.0 }));
+    let hanging = os("Hanging");
+    assert_eq!(hanging.optical_margin, Some(designcraft_doc::OpticalMargin { on: true, size: 14.0 }));
+    assert_eq!(hanging.story_direction, None, "UnknownDirection sets none");
+    let off = os("Off");
+    assert_eq!((off.story_direction, off.optical_margin), (None, None), "the category is off");
 }
 
 #[test]
