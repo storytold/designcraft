@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use designcraft_doc::{AdoptedStyles, CopiedTables, Document, Item, Story, StoryId, Styles};
 
-/// One copy from `src` into another place. [`Self::begin`] goes before anything of the copy is in
-/// the document, [`Self::settle`] after its text styles and swatches came.
+/// One copy from `src` into another place. [`Self::begin`] brings the table and cell styles;
+/// [`Self::settle`] goes after the copy's text styles and swatches came.
 pub(crate) struct TableLanding<'a> {
     src: &'a Document,
     /// The document's styles before the copy, when table or cell styles came along.
@@ -26,9 +26,9 @@ pub(crate) struct Copied<'a> {
 
 impl<'a> TableLanding<'a> {
     /// Brings from `src` the table and cell styles the copied tables use that `d` has none of
-    /// that name for, with the styles, lists and swatches those name. The copies must not be in
-    /// `d` yet: tables of `d` that named a missing style move to the one that comes, and only
-    /// `d`'s own tables were without it.
+    /// that name for, with the styles, lists and swatches those name. Tables already in `d` keep
+    /// their values, also where they named a style that comes
+    /// ([`crate::cmd::load_styles::adopt_used`]).
     pub(crate) fn begin(d: &mut Document, src: &'a Document, copied: &Copied) -> Self {
         let mut landing = Self { src, before: None, dropped: Vec::new() };
         if Arc::ptr_eq(&d.styles, &src.styles) {

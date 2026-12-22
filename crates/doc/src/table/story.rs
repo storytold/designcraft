@@ -148,9 +148,8 @@ impl crate::Document {
     /// Makes the cells of every table of a document just read from a file, nested tables included,
     /// say how they got their styles. In a file without [`crate::Document::cell_style_direct`],
     /// direct styles are told only by their names, so [`crate::Cell::style_direct`] is inferred
-    /// from those ([`crate::Styles::infer_direct_styles`]). In every file, a linked cell without a
-    /// direct style takes the name of its winning region style; its values stay. Returns the
-    /// stories in which names changed, as they were before that.
+    /// from those ([`crate::Styles::infer_direct_styles`]). In every file, region cells then take
+    /// their names ([`Self::name_region_cells`], whose result this returns).
     pub fn settle_read_cell_styles(&mut self) -> Vec<Arc<Story>> {
         let styles = Arc::clone(&self.styles);
         if !self.cell_style_direct {
@@ -162,6 +161,15 @@ impl crate::Document {
             }
             self.cell_style_direct = true;
         }
+        self.name_region_cells()
+    }
+
+    /// Gives every linked cell without a direct style, in every table of the document, nested ones
+    /// included, the name of its winning region style ("" when none). Values stay, and so does
+    /// [`Story::rev`], since nothing a reader of the story sees changes. Returns the stories in
+    /// which names changed, as they were before.
+    pub fn name_region_cells(&mut self) -> Vec<Arc<Story>> {
+        let styles = Arc::clone(&self.styles);
         let misnamed = |t: &Table| styles.misnames_region_cells(t);
         let mut before = Vec::new();
         for st in self.stories.values_mut().filter(|st| st.any_table(&misnamed)) {
