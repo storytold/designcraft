@@ -145,7 +145,7 @@ pub(super) fn cell_break_link(s: &mut Session, p: &Value) -> Result<Value> {
     let (t, n) = change_cells(s, &g, CELL_BREAK, |cell, chain| {
         let styled = !chain.styles.is_empty() || !(cell.style.is_empty() || cell.style == NO_CELL_STYLE);
         if styled {
-            cell.style.clear();
+            cell.set_style("", false);
             cell.unlinked = true;
         }
         styled
@@ -158,7 +158,7 @@ pub(super) fn cell_break_link(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `style.table.breakLink`: the target table keeps its options and cells and takes
 /// [No table style], so edits of its old style, [Basic Table] included, no longer reach it. Its
-/// cells' style names stay; with no region styles left they count as direct styles.
+/// cells' style names stay and become direct styles, since no region styles are left to give them.
 pub(super) fn table_break_link(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, TABLE_BREAK)?;
     if table(&s.doc()?.doc, &g, TABLE_BREAK)?.style == NO_TABLE_STYLE {
@@ -166,6 +166,10 @@ pub(super) fn table_break_link(s: &mut Session, p: &Value) -> Result<Value> {
     }
     edit_table_styles(s, &g, TABLE_BREAK, |t| {
         t.style = NO_TABLE_STYLE.into();
+        for cell in t.cells.iter_mut().filter(|cell| !cell.unlinked) {
+            let style = std::mem::take(&mut cell.style);
+            cell.set_style(&style, true);
+        }
         Ok(json!({}))
     })
 }

@@ -521,7 +521,7 @@ How to read an entry:
 **Reset Button Preview**
 
 ```text
-{page?: page index the preview starts on (default 0)} — the button preview goes back to the document's own state
+{page?: page index the preview starts on (default: the page the next button.press gives, else 0)} — the button preview goes back to the document's own state
 ```
 
 ### `button.set`
@@ -3969,7 +3969,7 @@ How to read an entry:
 **Delete Character Style**
 
 ```text
-{name, replaceWith?, preserveFormatting?: bool (default true; applies with [None]: the text and the styles based on it keep their look)} → null, or {warnings: [text]} naming the drop cap, nested, GREP, bullet and number settings, footnote reference style and TOC entries that named it and take [None] as it is
+{name, replaceWith?, preserveFormatting?: bool (default true; applies with [None]: the text and the styles based on it keep their look)} → null, or {warnings: [text], lostLook} (as style.delete gives them) naming the drop cap, nested, nested line, GREP, bullet and number settings, the footnote reference style and custom marks, and the TOC entries that named it and take [None] as it is
 ```
 
 ### `style.character.edit`
@@ -4017,7 +4017,7 @@ How to read an entry:
 **Delete Style**
 
 ```text
-{kind, name? | names?: [style], replaceWith?: a style (default [Basic Paragraph] for paragraph, [Basic Table] for table, else [None]), preserveFormatting?: bool (default true; with [No Paragraph Style] / [None] / [Basic Table] as replacement, text keeps its look as local formatting, the text styles based on a deleted one keep theirs, and cells and tables keep the style's settings; false is refused for object styles)} — all or nothing; built-ins can't be deleted; a deleted style can't replace another → {deleted: [names], replacedWith: {name: replacement}, warnings?: [text]} (warnings: what Preserve Formatting couldn't keep, the settings that hold only a deleted character style's name)
+{kind, name? | names?: [style], replaceWith?: a style (default [Basic Paragraph] for paragraph, [Basic Table] for table, else [None]), preserveFormatting?: bool (default true; with [No Paragraph Style] / [None] / [Basic Table] as replacement, text keeps its look as local formatting, the text styles based on a deleted one keep theirs, and cells and tables keep the style's settings; false is refused for object styles)} — all or nothing; built-ins can't be deleted; a deleted style can't replace another → {deleted: [names], replacedWith: {name: replacement}, warnings?: [text], lostLook?: [{style, replacedWith, paragraphStyles: [names], paragraphSettings: count, footnoteReference: bool, footnoteMarks: bool, toc: bool}]} (what Preserve Formatting couldn't keep: the settings that hold only a deleted style's name; warnings in English, lostLook as data)
 ```
 
 ### `style.duplicate`
@@ -4057,7 +4057,7 @@ How to read an entry:
 **Delete Style Group**
 
 ```text
-{kind, group, replaceWith?, replace?: {style: replacement}, preserveFormatting?: bool, preserve?: {style: bool}} — deletes every style in the group and its subgroups, each as style.delete does (replace[name], else replaceWith, else the default; preserve[name], else preserveFormatting), and every stored group under it; a replacement inside the group is refused → {deleted, replacedWith, warnings?}
+{kind, group, replaceWith?, replace?: {style: replacement}, preserveFormatting?: bool, preserve?: {style: bool}} — deletes every style in the group and its subgroups, each as style.delete does (replace[name], else replaceWith, else the default; preserve[name], else preserveFormatting), and every stored group under it; a replacement inside the group is refused → {deleted, replacedWith, warnings?, lostLook?}
 ```
 
 ### `style.group.rename`
@@ -4161,7 +4161,7 @@ How to read an entry:
 **Delete Paragraph Style**
 
 ```text
-{name, replaceWith?, preserveFormatting?: bool (default true; applies with [No Paragraph Style]: the text keeps its look as local formatting, and the styles based on it keep theirs)} → null
+{name, replaceWith?, preserveFormatting?: bool (default true; applies with [No Paragraph Style]: the text keeps its look as local formatting, and the styles based on it keep theirs)} → null, or {warnings: [text], lostLook} (as style.delete gives them) when a table of contents' format named it
 ```
 
 ### `style.paragraph.edit`
@@ -4781,7 +4781,7 @@ How to read an entry:
 **Cell Options**
 
 ```text
-{fill?: swatch, tint?: 0..1, fillOverprint?: bool, insets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} (0..8640; an object sets only the sides it names), graphicInsets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} | null (a graphic cell's content-box insets; null follows insets), clipText?: bool, clipGraphic?: bool (Clip Contents to Cell for text and graphic cells), vj? | verticalJustification?: top|center|bottom|justify, paragraphSpacingLimit?: pt 0..8640, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, rotation?: 0|90|180|270 (Cell Options › Text › Rotation, clockwise), text?, stroke?: {weight?, color?: swatch, tint?: 0..1, type?: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed | {kind:…}, gapColor?: swatch, gapTint?: 0..1, overprint?: bool, gapOverprint?: bool, edges?: name | [names] (all|outer|inner|top|left|bottom|right|innerHorizontal|innerVertical; default all)}, diagonal?: {lines?: none|topLeft|topRight|crossed (Cell Options › Diagonal Lines: top left to bottom right, top right to bottom left, or both), weight?, color?, tint?, type?, gapColor?, gapTint?, overprint?, gapOverprint? (as stroke), inFront?: bool (true: Diagonal In Front, false: Content In Front)}, rowOptions?: {height?: 0..10000, mode?: atLeast|exactly, maxHeight?: 0..10000, keepWithNext?: bool, start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage (a table in a story's text, not one nested in a cell)} (the target rows), columnOptions?: {width?: 3..10000} (the target columns), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — top/left/bottom/right are the target range's outer sides, innerHorizontal/innerVertical the lines between its rows/columns; one undo step
+{fill?: swatch, tint?: 0..1, fillOverprint?: bool, insets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} (0..8640; an object sets only the sides it names), graphicInsets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} | null (a graphic cell's content-box insets; null follows insets), clipText?: bool, clipGraphic?: bool (Clip Contents to Cell for text and graphic cells), vj? | verticalJustification?: top|center|bottom|justify, paragraphSpacingLimit?: pt 0..8640, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, rotation?: 0|90|180|270 (Cell Options › Text › Rotation, clockwise), text?, stroke?: {weight?, color?: swatch, tint?: 0..1, type?: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed | {kind:…}, gapColor?: swatch, gapTint?: 0..1, overprint?: bool, gapOverprint?: bool, edges?: name | [names] (all|outer|inner|top|left|bottom|right|innerHorizontal|innerVertical; default all)}, diagonal?: {lines?: none|topLeft|topRight|crossed (Cell Options › Diagonal Lines: top left to bottom right, top right to bottom left, or both), weight?, color?, tint?, type?, gapColor?, gapTint?, overprint?, gapOverprint? (as stroke), inFront?: bool (true: Diagonal In Front, false: Content In Front)}, rowOptions?: {height?: 0..10000, mode?: atLeast|exactly, maxHeight?: 0..10000, keepWithNext?: bool, start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage (a table in a story's text, not one nested in a cell: there only anywhere)} (the target rows), columnOptions?: {width?: 3..10000} (the target columns), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — top/left/bottom/right are the target range's outer sides, innerHorizontal/innerVertical the lines between its rows/columns; one undo step
 ```
 
 ### `table.setColumnWidth`
@@ -4797,7 +4797,7 @@ How to read an entry:
 **Keep Options**
 
 ```text
-{start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage, keepWithNext?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {rows, changed, skipped (header and footer rows), merged (rows inside cells merged across rows that Start Row skips: they move with the row above), start? (the Start Row set, when it changed a row)} — Start Row and Keep with Next Row of the target body rows; Start Row applies to a table in a story's text, not one nested in a cell
+{start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage, keepWithNext?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {rows, changed, skipped (header and footer rows), merged (rows inside cells merged across rows that Start Row skips: they move with the row above), start? (the Start Row set, when it changed a row)} — Start Row and Keep with Next Row of the target body rows; Start Row applies to a table in a story's text, not one nested in a cell (there only anywhere, which clears a stored start)
 ```
 
 ### `table.setRowHeight`

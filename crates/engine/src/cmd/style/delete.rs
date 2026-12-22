@@ -12,6 +12,7 @@ use designcraft_doc::{Document, NO_CHAR_STYLE, StyleKind, Styles, check_group_pa
 
 use super::groups::in_group;
 use super::kinds::{group_path_param, kind_param, names_param};
+use super::paragraph::LostLook;
 use super::{Result, Session, Value, bad, json, str_param};
 
 /// One style to delete, the style its uses take instead, and whether Preserve Formatting is on.
@@ -25,11 +26,11 @@ struct Doomed {
 /// (object styles; 0 for the other kinds).
 pub(crate) type Deleted = Vec<(String, String, usize)>;
 
-/// A deletion's result: what each deletion did, and one warning for each style whose look Preserve
-/// Formatting could not keep everywhere.
+/// A deletion's result: what each deletion did, and what Preserve Formatting couldn't keep, for each style where it
+/// couldn't keep everything.
 pub(crate) struct Outcome {
     pub(crate) done: Deleted,
-    pub(crate) warnings: Vec<String>,
+    pub(crate) lost: Vec<LostLook>,
 }
 
 /// `replaceWith`: a style name; absent or null is the kind's default replacement.
@@ -89,15 +90,15 @@ fn check(cmd: &str, st: &Styles, kind: StyleKind, doomed: &[Doomed], group: Opti
 /// Delete one style through its kind's delete. Preserve Formatting acts only with the kind's
 /// plain replacement: text keeps its look as local overrides, cells and tables keep the deleted
 /// style's settings; off, they lose them.
-/// The second value names what kept no look (text kinds with Preserve Formatting).
-fn delete_one(d: &mut Document, kind: StyleKind, name: &str, repl: &str, preserve: bool) -> std::result::Result<(usize, Vec<String>), String> {
+/// The second value is what kept no look (text kinds with Preserve Formatting).
+fn delete_one(d: &mut Document, kind: StyleKind, name: &str, repl: &str, preserve: bool) -> std::result::Result<(usize, Option<LostLook>), String> {
     let plain = repl == kind.plain();
     match kind {
         StyleKind::Paragraph => super::paragraph::delete_text_style(d, true, name, repl, preserve && plain).map(|lost| (0, lost)),
         StyleKind::Character => super::paragraph::delete_text_style(d, false, name, repl, preserve && plain).map(|lost| (0, lost)),
-        StyleKind::Object => super::object::delete_object_style(d, name, repl).map(|n| (n, Vec::new())),
-        StyleKind::Cell => crate::cmd::table::delete_cell_style(d, name, repl, plain && !preserve).map(|()| (0, Vec::new())),
-        StyleKind::Table => crate::cmd::table::delete_table_style(d, name, repl, plain && !preserve).map(|()| (0, Vec::new())),
+        StyleKind::Object => super::object::delete_object_style(d, name, repl).map(|n| (n, None)),
+        StyleKind::Cell => crate::cmd::table::delete_cell_style(d, name, repl, plain && !preserve).map(|()| (0, None)),
+        StyleKind::Table => crate::cmd::table::delete_table_style(d, name, repl, plain && !preserve).map(|()| (0, None)),
     }
 }
 
@@ -131,17 +132,14 @@ fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Op
     let order = deepest_first(&s.doc()?.doc.styles, kind, doomed);
     let done = s.edit(|d, _| {
         let mut done = vec![None; doomed.len()];
-        let mut warnings = vec![None; doomed.len()];
+        let mut lost = vec![None; doomed.len()];
         for at in order {
             let Doomed { name, repl, preserve } = &doomed[at];
-            let (restyled, lost) = delete_one(d, kind, name, repl, *preserve).map_err(|e| bad(cmd, e))?;
+            let (restyled, kept_not) = delete_one(d, kind, name, repl, *preserve).map_err(|e| bad(cmd, e))?;
             done[at] = Some((name.clone(), repl.clone(), restyled));
-            if !lost.is_empty() {
-                warnings[at] =
-                    Some(format!("Preserve Formatting can't keep the look `{name}` gave to {}: they use `{repl}` instead", lost.join(", ")));
-            }
+            lost[at] = kept_not;
         }
-        let warnings: Vec<String> = warnings.into_iter().flatten().collect();
+        let lost: Vec<LostLook> = lost.into_iter().flatten().collect();
         let done: Vec<_> = done.into_iter().flatten().collect();
         if let Some(g) = group {
             d.styles_mut().groups.remove_tree(kind, g);
@@ -159,7 +157,7 @@ fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Op
                 }
             }
         }
-        Ok(Outcome { done, warnings })
+        Ok(Outcome { done, lost })
     })?;
     if kind == StyleKind::Character {
         // As every stored use does; [None] leaves the caret without one.
@@ -174,19 +172,46 @@ fn run(s: &mut Session, cmd: &str, kind: StyleKind, doomed: &[Doomed], group: Op
     Ok(done)
 }
 
-/// `{deleted: [names], replacedWith: {name: replacement}, warnings?: [text]}`.
+/// `{deleted: [names], replacedWith: {name: replacement}, warnings?, lostLook?}`.
 fn report(out: &Outcome) -> Value {
     let replaced: serde_json::Map<String, Value> = out.done.iter().map(|(n, r, _)| (n.clone(), json!(r))).collect();
     let mut r = json!({"deleted": out.done.iter().map(|(n, _, _)| n).collect::<Vec<_>>(), "replacedWith": replaced});
-    if !out.warnings.is_empty() {
-        r["warnings"] = json!(out.warnings);
-    }
+    add_lost(&mut r, &out.lost);
     r
 }
 
-/// A per-kind delete command's result: null, or `{warnings}` when Preserve Formatting couldn't keep a look.
+/// A per-kind delete command's result: null, or `{warnings, lostLook}` when Preserve Formatting couldn't keep a look.
 pub(crate) fn warnings_only(out: Outcome) -> Value {
-    if out.warnings.is_empty() { Value::Null } else { json!({"warnings": out.warnings}) }
+    if out.lost.is_empty() {
+        return Value::Null;
+    }
+    let mut r = json!({});
+    add_lost(&mut r, &out.lost);
+    r
+}
+
+/// `warnings`: one English sentence per style; `lostLook`: the same as data, `[{style, replacedWith, paragraphStyles,
+/// paragraphSettings, footnoteReference, footnoteMarks, toc}]`, which the window words in its own language.
+fn add_lost(r: &mut Value, lost: &[LostLook]) {
+    if lost.is_empty() {
+        return;
+    }
+    let text = |l: &LostLook| {
+        format!("Preserve Formatting can't keep the look `{}` gave to {}: they use `{}` instead", l.style, l.places().join(", "), l.replacement)
+    };
+    r["warnings"] = json!(lost.iter().map(text).collect::<Vec<_>>());
+    let data = |l: &LostLook| {
+        json!({
+            "style": l.style,
+            "replacedWith": l.replacement,
+            "paragraphStyles": l.paragraph_styles,
+            "paragraphSettings": l.paragraph_settings,
+            "footnoteReference": l.footnote_reference,
+            "footnoteMarks": l.footnote_marks,
+            "toc": l.toc,
+        })
+    };
+    r["lostLook"] = json!(lost.iter().map(data).collect::<Vec<_>>());
 }
 
 /// A per-kind delete command (`style.paragraph.delete` …): `{name, replaceWith?,

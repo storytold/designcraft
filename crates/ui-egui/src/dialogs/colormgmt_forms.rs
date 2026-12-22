@@ -666,10 +666,10 @@ mod tests {
         assert!(app.ui.dialog.as_ref().is_some_and(|d| !d.s("status").is_empty()), "the dialog stays with the reason");
     }
 
-    /// Regression: an image placed after an undo can take the id Image Color Settings holds. The dialog's OK then
-    /// refuses and leaves that image's settings alone.
+    /// Regression: Undo removes the image Image Color Settings holds, and an image placed after it gets an id of its
+    /// own. The dialog's OK then refuses and leaves the new image's settings alone.
     #[test]
-    fn image_color_settings_refuse_once_an_undo_lets_another_image_take_the_id() {
+    fn image_color_settings_refuse_once_an_undo_removes_the_image() {
         let _settings = designcraft_engine::colormgmt::lock_settings();
         let mut app = kit::app(1, false);
         let png = designcraft_render::Rendered { width: 8, height: 8, pixels: vec![200; 256] }.to_png();
@@ -684,7 +684,7 @@ mod tests {
         open_image_color_settings(&mut app).unwrap();
         app.run("edit.undo", json!({})).unwrap();
         let second = place(&mut app);
-        assert_eq!(second, first, "the replacement takes the stored id");
+        assert_ne!(second, first, "the replacement doesn't take the stored id");
         let intent = |app: &mut DesignApp| {
             let read = app.session.execute("object.imageColorSettings", &json!({"ids": [second]})).unwrap();
             read["graphics"][0]["intent"].clone()

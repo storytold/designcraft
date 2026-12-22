@@ -283,7 +283,7 @@ pub(super) fn cell_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
     if !styles.cell.iter().any(|c| c.name == name) {
         return Err(bad(ID, format!("no cell style `{name}`")));
     }
-    let direct = if name == designcraft_doc::NO_CELL_STYLE { "" } else { name.as_str() };
+    let direct = (name != designcraft_doc::NO_CELL_STYLE).then_some(name.as_str());
     let g = target(s, p, ID)?;
     let before = s.doc()?.doc.story(g.story).and_then(|st| st.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let mut t = before.clone();
@@ -292,10 +292,9 @@ pub(super) fn cell_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
     for &(r, c) in areas.iter().flatten() {
         let old = designcraft_doc::CellChain::of_cell(&styles, &t, r, c);
         let new = designcraft_doc::CellChain::build(&styles.cell, &ts, &t, r, c, direct, false);
-        let style = if direct.is_empty() { new.region().unwrap_or_default().to_string() } else { direct.to_string() };
         if let Some(cell) = t.cell_mut(r, c) {
             designcraft_doc::restyle_cell(cell, &old, &new, keep);
-            cell.style = style;
+            new.set_style_of(cell);
             cell.unlinked = false;
         }
     }
@@ -434,13 +433,12 @@ struct TableMove {
     cells: Vec<CellMove>,
 }
 
-/// How one cell follows: its chains before and after, its `style` after, and whether its
-/// values move to the new chain (false: they stay, [`Follow::keep_cell_look`]).
+/// How one cell follows: its chains before and after (the one after gives its `style`), and
+/// whether its values move to the new chain (false: they stay, [`Follow::keep_cell_look`]).
 struct CellMove {
     at: (usize, usize),
     old: designcraft_doc::CellChain,
     new: designcraft_doc::CellChain,
-    style: String,
     restyle: bool,
     /// Whether its paragraphs keep their paragraph styles through the move ([`Follow::keeps_paragraphs`]).
     keep_paragraphs: bool,
@@ -459,23 +457,22 @@ fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles,
         // Covered cells too: merging keeps their formatting for an unmerge to show.
         for (r, c) in t.positions() {
             let Some(cell) = t.cell(r, c).filter(|cell| !cell.unlinked && !f.leaves_cell(&cell.style)) else { continue };
-            let mut old = CellChain::build(&pinned.cell, &old_ts, t, r, c, &cell.style, false);
+            let mut old = CellChain::build(&pinned.cell, &old_ts, t, r, c, cell.direct_style(), false);
             // A pinned style below the deleted style shows its real old look there, so what the
             // replacement sets reaches the cell as it would without the pinning.
             if let (Some(_), Some((gone, _))) = (f.pinned, f.cell)
                 && let Some(top) = old.styles.iter().rposition(|s| s.name == gone)
             {
-                let real = CellChain::build(&before.cell, &old_ts, t, r, c, &cell.style, false);
+                let real = CellChain::build(&before.cell, &old_ts, t, r, c, cell.direct_style(), false);
                 for (layer, real) in old.styles[..top].iter_mut().zip(real.styles) {
                     *layer = real;
                 }
             }
-            let direct = old.direct.as_deref().map(|d| f.cell_after(d)).unwrap_or_default();
-            let new = CellChain::build(&after.cell, &new_ts, t, r, c, &direct, false);
+            let direct = old.direct.as_deref().map(|d| f.cell_after(d));
+            let new = CellChain::build(&after.cell, &new_ts, t, r, c, direct.as_deref(), false);
             if old != new {
-                let style = new.direct.as_deref().or(new.region()).unwrap_or_default().to_string();
                 let (restyle, keep_paragraphs) = (!f.keeps_look(&old), f.keeps_paragraphs(&old));
-                cells.push(CellMove { at: (r, c), old, new, style, restyle, keep_paragraphs });
+                cells.push(CellMove { at: (r, c), old, new, restyle, keep_paragraphs });
             }
         }
     }
@@ -508,7 +505,7 @@ pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, 
                             }
                         }
                     }
-                    cell.style = cm.style;
+                    cm.new.set_style_of(cell);
                 }
             }
         },
@@ -677,36 +674,6 @@ pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(json!({"name": rename.unwrap_or(name)}))
     })
-}
-
-/// Every use of the cell style `from` takes the name `to`: the style itself, the styles based
-/// on it, the table styles naming it in a region and the cells using it.
-pub(crate) fn rename_cell_style(d: &mut Document, from: &str, to: &str) {
-    let st = d.styles_mut();
-    for c in &mut st.cell {
-        if c.name == from {
-            c.name = to.to_string();
-        }
-        if c.based_on.as_deref() == Some(from) {
-            c.based_on = Some(to.to_string());
-        }
-    }
-    for t in &mut st.table {
-        for region in [&mut t.header, &mut t.body, &mut t.footer, &mut t.left_column, &mut t.right_column] {
-            if region.as_deref() == Some(from) {
-                *region = Some(to.to_string());
-            }
-        }
-    }
-    change_document_tables(
-        d,
-        |t| t.cells.iter().any(|c| c.style == from),
-        |t| {
-            for cell in t.cells.iter_mut().filter(|c| c.style == from) {
-                cell.style = to.to_string();
-            }
-        },
-    );
 }
 
 /// `style.cell.duplicate`: `style.duplicate` for one cell style → `{name}`.
@@ -962,23 +929,6 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Every use of the table style `from` takes the name `to`: the style itself, the styles based
-/// on it and the tables using it.
-pub(crate) fn rename_table_style(d: &mut Document, from: &str, to: &str) {
-    for t in &mut d.styles_mut().table {
-        if t.name == from {
-            t.name = to.to_string();
-        }
-        if t.based_on.as_deref() == Some(from) {
-            t.based_on = Some(to.to_string());
-        }
-    }
-    if d.styles.default_table == from {
-        d.styles_mut().default_table = to.to_string();
-    }
-    change_document_tables(d, |t| t.style == from, |t| t.style = to.to_string());
-}
-
 /// `style.table.duplicate`: `style.duplicate` for one table style → `{name}`.
 pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     crate::cmd::style::copies::duplicate_as(s, p, designcraft_doc::StyleKind::Table, "style.table.duplicate")
@@ -990,44 +940,24 @@ pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value>
 /// paragraph style.
 fn strip_cell_styles(chain: &[designcraft_doc::CellStyle], cell: &mut designcraft_doc::Cell) {
     designcraft_doc::CellStyle::reset_chain(chain, cell);
-    cell.style.clear();
+    cell.set_style("", false);
 }
 
 /// Deleting with Preserve Formatting off: the table options `style` (resolved) sets and `t` does
-/// not override go back to a new table's values, cells still holding a region style `style`
-/// names, or no style name, lose it and the other region styles their place gives them, as in
-/// [`strip_cell_styles`], and the table loses the style name.
+/// not override go back to a new table's values, cells that got their style from its regions lose
+/// it and the region styles their place gives them, as in [`strip_cell_styles`], and the table
+/// loses the style name. Cells with a direct style and unlinked cells keep theirs.
 fn strip_table_style(style: &designcraft_doc::TableStyle, cells: &[designcraft_doc::CellStyle], t: &mut Table) {
     let overridden = style.differs(t);
     let attrs: Vec<_> = style.defined().into_iter().filter(|a| !overridden.contains(a)).collect();
     style.reset_only(t, &attrs);
-    // Any region name counts, not only the one the cell's place gives it now: a converted row
-    // keeps the cell style of its old kind.
-    let names: Vec<&String> = [&style.body, &style.header, &style.footer, &style.left_column, &style.right_column]
-        .into_iter()
-        .flatten()
-        .filter(|n| n.as_str() != designcraft_doc::NO_CELL_STYLE)
-        .collect();
-    let nc = t.columns.len();
-    for r in 0..t.rows.len() {
-        for c in 0..nc {
-            let Some((held, unlinked)) = t.cells.get(r * nc + c).map(|cell| (cell.style.clone(), cell.unlinked)) else { continue };
-            let mut chain = style.region_styles(t, r, c);
-            if names.contains(&&held) {
-                // The cell holds the highest-precedence style it got, applied over the lower ones.
-                chain.retain(|n| *n != held);
-                chain.push(held);
-            } else if !held.is_empty() || unlinked {
-                // A cell style applied to the cell itself stays, and a cell whose link was broken
-                // holds no style's formatting.
-                continue;
-            }
-            // A linked cell without a style name (as IDML import leaves a cell the file gives no
-            // cell style) holds the region styles its place gives it.
-            let chain: Vec<_> = chain.iter().map(|region| designcraft_doc::resolve_cell_style(cells, region)).collect();
-            if let Some(cell) = t.cells.get_mut(r * nc + c) {
-                strip_cell_styles(&chain, cell);
-            }
+    for (r, c) in t.positions() {
+        if t.cell(r, c).is_none_or(|cell| cell.unlinked || cell.style_direct) {
+            continue;
+        }
+        let chain: Vec<_> = style.region_styles(t, r, c).iter().map(|region| designcraft_doc::resolve_cell_style(cells, region)).collect();
+        if let Some(cell) = t.cell_mut(r, c) {
+            strip_cell_styles(&chain, cell);
         }
     }
     t.style.clear();
@@ -1108,14 +1038,13 @@ pub(crate) fn delete_cell_style(d: &mut Document, name: &str, repl: &str, strip:
     if detach {
         pinned.push(repl.to_string());
     }
-    for t in &mut st.table {
-        for region in [&mut t.header, &mut t.body, &mut t.footer, &mut t.left_column, &mut t.right_column] {
-            if region.as_deref() == Some(name) {
-                *region = Some(repl.to_string());
-            }
-        }
-    }
     st.cell.retain(|c| c.name != name);
+    // The table styles naming it as a region style take the replacement; the cells holding it follow below.
+    crate::cmd::style::refs::walk(d, designcraft_doc::StyleKind::Cell, name, &mut |site, r| {
+        if !matches!(site, crate::cmd::style::refs::Site::Cell) {
+            *r = Some(repl.to_string());
+        }
+    });
     // The built-in style is no style: the cells holding the deleted one keep their look, even
     // when the built-in was edited. Any other replacement applies to them, keeping overrides.
     let keep_look = repl == designcraft_doc::NO_CELL_STYLE;
@@ -1135,7 +1064,7 @@ pub(crate) fn delete_cell_style(d: &mut Document, name: &str, repl: &str, strip:
                     if strip {
                         strip_cell_styles(std::slice::from_ref(&gone), cell);
                     }
-                    cell.style.clear();
+                    cell.set_style("", false);
                 }
             },
         );
@@ -1167,9 +1096,12 @@ pub(crate) fn delete_table_style(d: &mut Document, name: &str, repl: &str, strip
         pinned.push(repl.to_string());
     }
     st.table.retain(|t| t.name != name);
-    if st.default_table == name {
-        st.default_table = if repl == designcraft_doc::BASIC_TABLE { String::new() } else { repl.to_string() };
-    }
+    // [Basic Table] as the default is stored as none; the tables using it follow below.
+    crate::cmd::style::refs::walk(d, designcraft_doc::StyleKind::Table, name, &mut |site, r| match site {
+        crate::cmd::style::refs::Site::Table => {}
+        crate::cmd::style::refs::Site::Default if repl == designcraft_doc::BASIC_TABLE => *r = Some(String::new()),
+        _ => *r = Some(repl.to_string()),
+    });
     // The built-in style is no style: the tables using the deleted one keep their look, even
     // when the built-in was edited. Any other replacement applies to them, keeping overrides
     // and directly applied cell styles.

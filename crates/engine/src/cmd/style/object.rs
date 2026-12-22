@@ -361,27 +361,6 @@ fn corners_param(
     Ok(Some(Some(c)))
 }
 
-/// Every use of object style `from` takes the name `to`: the style itself, the styles based on
-/// it, the default frame styles and the items using it. Callers go through
-/// [`super::kinds::rename_style_of`], which checks the names.
-pub(super) fn rename_object_style(d: &mut designcraft_doc::Document, from: &str, to: &str) {
-    let st = d.styles_mut();
-    for o in &mut st.object {
-        if o.name == from {
-            o.name = to.to_string();
-        }
-        if o.based_on.as_deref() == Some(from) {
-            o.based_on = Some(to.to_string());
-        }
-    }
-    for n in [&mut st.default_text_frame, &mut st.default_graphic_frame] {
-        if n == from {
-            *n = to.to_string();
-        }
-    }
-    d.update_placed_items(|it| it.object_style == from, |it| it.object_style = to.to_string());
-}
-
 pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.object.edit";
     let name = str_param(p, "name").ok_or_else(|| bad(CMD, "missing name"))?.to_string();
@@ -581,20 +560,22 @@ pub(super) fn delete_object_style(d: &mut designcraft_doc::Document, name: &str,
             os.restyle(&styles, st);
         }
     }
-    let st = d.styles_mut();
-    st.object.retain(|o| o.name != name);
-    for o in &mut st.object {
-        if o.based_on.as_deref() == Some(name) {
-            o.based_on = parent.clone();
-        }
-    }
+    let (text_default, graphic_default) = (d.styles.default_text_frame == name, d.styles.default_graphic_frame == name);
+    d.styles_mut().object.retain(|o| o.name != name);
     let fallback = |builtin: &str| if none { builtin.to_string() } else { repl.to_string() };
-    if st.default_text_frame == name {
-        st.default_text_frame = fallback(designcraft_doc::BASIC_TEXT_FRAME);
-    }
-    if st.default_graphic_frame == name {
-        st.default_graphic_frame = fallback(designcraft_doc::BASIC_GRAPHICS_FRAME);
-    }
+    let mut defaults = [(text_default, designcraft_doc::BASIC_TEXT_FRAME), (graphic_default, designcraft_doc::BASIC_GRAPHICS_FRAME)]
+        .into_iter()
+        .filter(|(was, _)| *was)
+        .map(|(_, builtin)| fallback(builtin));
+    super::refs::walk(d, designcraft_doc::StyleKind::Object, name, &mut |site, r| {
+        use super::refs::Site;
+        *r = match site {
+            // Styles based on it take its own base; [None] gives a default frame style back to the built-in one.
+            Site::BasedOn(_) => parent.clone(),
+            Site::Default => defaults.next(),
+            _ => Some(repl.to_string()),
+        };
+    });
     Ok(restyled)
 }
 

@@ -313,9 +313,15 @@ pub struct Cell {
     /// IDML edge-conflict priorities, in top, left, bottom, right order.
     #[serde(default, skip_serializing_if = "no_priorities")]
     pub stroke_priorities: [i32; 4],
-    /// Applied cell style ("" = [None]).
+    /// Applied cell style ("" = [None]): the style applied to the cell itself when
+    /// `style_direct`, else the winning region style its table style gives it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub style: String,
+    /// `style` was applied to the cell itself (a cell style apply, or a file that applies it to
+    /// the cell), not given by its table style's regions. Only that sets it; a cell that moves to
+    /// another region or is copied keeps it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub style_direct: bool,
     /// Graphic cell: an image in the cell instead of text (its `xf` maps into the cell's
     /// content box, origin at the box's top left).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -353,6 +359,7 @@ impl Default for Cell {
             stroke_priorities: [0; 4],
             stroke_defined: [false; 4],
             style: String::new(),
+            style_direct: false,
             graphic: None,
             diagonal: CellDiagonal::default(),
             unlinked: false,
@@ -363,6 +370,18 @@ impl Default for Cell {
 impl Cell {
     pub fn with_text(text: &str, para: ParaFormat) -> Cell {
         Cell { text: Story::with_text(StoryId(0), text, para), ..Default::default() }
+    }
+
+    /// The cell style applied to this cell itself, if any (see [`Cell::style_direct`]).
+    pub fn direct_style(&self) -> Option<&str> {
+        (self.style_direct && !self.style.is_empty() && self.style != crate::NO_CELL_STYLE).then_some(self.style.as_str())
+    }
+
+    /// Sets `style` to `name` ("" or [None]: no style), applied to the cell itself when `direct`,
+    /// else given by its regions.
+    pub fn set_style(&mut self, name: &str, direct: bool) {
+        self.style = if name == crate::NO_CELL_STYLE { String::new() } else { name.to_string() };
+        self.style_direct = direct && !self.style.is_empty();
     }
     /// A cell with this cell's formatting and no text (split and merged cells).
     pub fn blank_like(&self) -> Cell {

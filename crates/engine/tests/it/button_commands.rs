@@ -491,6 +491,23 @@ fn a_file_saved_after_undo_does_not_reuse_the_ids_undo_put_aside() {
     assert!(new > undone, "the reopened file gives {new} to a new object; undo put aside {undone}");
 }
 
+/// Keeping undone ids taken is not an edit: after an undo, a command that changes nothing (a selection, a refused
+/// edit) leaves the very document undo put back, and the next new object still gets an id the undo didn't put aside.
+#[test]
+fn commands_that_change_nothing_after_undo_keep_the_document_undo_put_back() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let kept = frame(&mut s, 72.0);
+    let undone = frame(&mut s, 200.0);
+    s.execute("edit.undo", &json!({})).unwrap();
+    let doc = std::sync::Arc::clone(&s.doc().unwrap().doc);
+    s.execute("selection.set", &json!({"ids": [kept]})).unwrap();
+    assert!(s.execute("frame.create", &json!({"rect": "nowhere"})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "a command that changed nothing replaced the document");
+    let new = frame(&mut s, 300.0);
+    assert!(new > undone, "the new object gets {new}; undo put aside {undone}");
+}
+
 /// A clipboard manager may take the clipboard over, so a copy comes back as the private flavour: pasted into the
 /// document it came from, it keeps its actions on objects left behind.
 #[test]
@@ -771,4 +788,19 @@ fn the_button_list_holds_buttons_on_parent_pages() {
         s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [10, 50, 30, 70]})).unwrap()["id"].as_u64().unwrap();
     s.execute("button.set", &json!({"ids": [on_parent], "action": "nextPage"})).unwrap();
     assert_eq!(kinds(&events(&mut s, on_parent), "releaseOrTap"), ["goToNextPage"]);
+}
+
+/// A document made from a history state counts its own ids: raising its floor leaves the source's alone.
+#[test]
+fn a_document_made_from_history_has_its_own_id_floor() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    frame(&mut s, 72.0);
+    s.execute("edit.history.newDocument", &json!({"index": 1})).unwrap();
+    let docs = s.documents();
+    assert_eq!(docs.len(), 2, "the source and the new document");
+    let (source, made) = (&docs[0].doc, &docs[1].doc);
+    let above = source.id_base() + 1000;
+    made.id_floor.raise(above);
+    assert!(source.id_base() < above, "the new document's floor is not the source's");
 }

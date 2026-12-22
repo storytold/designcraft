@@ -222,6 +222,7 @@ impl Document {
             created: crate::vars::now(),
             modified: 0,
             next_id: 0,
+            id_floor: Default::default(),
             font_scope: 0,
             alpha_outlines: Vec::new(),
         };

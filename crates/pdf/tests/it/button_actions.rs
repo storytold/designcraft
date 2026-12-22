@@ -106,35 +106,147 @@ fn an_anchored_hidden_until_triggered_button_is_hidden_or_reported() {
     assert!(text.contains("(Back)") || reported(back, "goToFirstPage"), "the parent-page button is in the PDF or reported: {issues:?}");
 }
 
-/// A button that starts hidden but sits where the PDF can't hide it (anchored in text, or on a
-/// parent page) is drawn visible; the export says so even when no action names it.
-#[test]
-fn a_hidden_until_triggered_button_the_pdf_cant_hide_is_reported() {
-    use designcraft_doc::{AnchorPosition, AnchoredObject, ParaFormat};
-    let mut d = Document::new(&NewDocument { pages: 1, ..NewDocument::default() });
+/// Where the hidden-until-triggered button "Pop" sits in a [`hidden_until_triggered_case`] document.
+#[derive(Clone, Copy, Debug)]
+enum PopIn {
+    /// Anchored in a frame on page 1.
+    Text,
+    /// On the parent page page 1 shows.
+    ParentPage,
+    /// In a hidden, or else nonprinting, group anchored in text.
+    AnchoredGroup { hidden: bool },
+    /// In state `state` of a two-state object anchored in text, whose first state shows.
+    AnchoredState { state: usize },
+    /// Anchored at the end of a long text that fills a short frame on page 1 and runs on to a
+    /// frame on page 2, or with `threaded: false` is overset.
+    TextEnd { threaded: bool },
+    /// In the second state of a frame on the parent page that holds two states (a frame draws all
+    /// the states it holds).
+    ParentFrameState,
+    /// Anchored in a frame inside a multi-state object on page 1 that itself starts hidden.
+    TextInHiddenObject,
+}
+
+/// A two-page document (single pages) holding "Pop", a button that starts hidden until
+/// triggered, where `place` says.
+fn hidden_until_triggered_case(place: PopIn) -> Document {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, Content, ParaFormat};
+    use std::sync::Arc;
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..NewDocument::default() });
     let lid = d.default_layer();
-    let (_, host) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 300.0, 400.0, 500.0), lid, "Host text", ParaFormat::default()).unwrap();
-    let hidden_button = |id, name: &str, r| {
-        let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(r));
+    let item = |d: &mut Document, name: &str, r: Rect| {
+        let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(r));
         it.name = name.into();
-        it.button = Some(Button { events: Vec::new() });
-        it.hidden_until_triggered = true;
         it
     };
-    let (pop, back) = (ItemId(d.alloc()), ItemId(d.alloc()));
-    let it = hidden_button(pop, "Pop", Rect::new(0.0, 0.0, 60.0, 30.0));
-    d.story_mut(host).unwrap().insert_object(0, AnchoredObject::new(it, AnchorPosition::Inline { y_offset: 0.0 }));
-    // On the parent page that page 1 shows (a facing-pages parent has a left and a right page).
-    let (ppi, ppage) = d.shown_parent_pages(SpreadRef::Doc(0), 0).into_iter().last().expect("page 1 shows a parent page");
-    let pb = d.parents[ppi].pages[ppage].bounds();
-    let it = hidden_button(back, "Back", Rect::new(pb.x0 + 72.0, pb.y0 + 600.0, pb.x0 + 200.0, pb.y0 + 640.0));
-    d.insert_item(SpreadRef::Parent(ppi), it, None).unwrap();
-    assert!(d.spreads[0].pages[0].show_parent_items && d.anchored_item(pop).is_some(), "the page shows its parent, and Pop is anchored");
+    let mut pop = item(&mut d, "Pop", Rect::new(0.0, 0.0, 60.0, 30.0));
+    pop.button = Some(Button { events: Vec::new() });
+    pop.hidden_until_triggered = true;
+    let group = |d: &mut Document, shape: Shape, items: Vec<Item>| {
+        let mut g = item(d, "Holder", Rect::new(0.0, 0.0, 60.0, 30.0));
+        g.shape = shape;
+        g.content = Content::Group { items: items.into_iter().map(Arc::new).collect() };
+        g
+    };
+    let states = |d: &mut Document, shape: Shape, pop: Item, state: usize| {
+        let other = item(d, "Other", Rect::new(0.0, 0.0, 60.0, 30.0));
+        let mut g = group(d, shape, vec![other, pop]);
+        g.states = vec!["One".into(), "Two".into()];
+        g.active_state = 1 - state;
+        g
+    };
+    let page = |d: &Document, i: usize| d.spreads[i].pages[0].bounds();
+    let (p0, p1) = (page(&d, 0), page(&d, 1));
+    let frame = |r: Rect| Rect::new(p0.x0 + r.x0, p0.y0 + r.y0, p0.x0 + r.x1, p0.y0 + r.y1);
+    let anchor = |d: &mut Document, it: Item| {
+        let (_, host) =
+            d.add_text_frame(SpreadRef::Doc(0), frame(Rect::new(72.0, 300.0, 400.0, 500.0)), lid, "Host text", ParaFormat::default()).unwrap();
+        d.story_mut(host).unwrap().insert_object(0, AnchoredObject::new(it, AnchorPosition::Inline { y_offset: 0.0 }));
+    };
+    // On the parent page that page 1 shows, every item in `it` at one place on it.
+    let on_parent = |d: &mut Document, mut it: Item| {
+        let (ppi, ppage) = d.shown_parent_pages(SpreadRef::Doc(0), 0).into_iter().last().expect("page 1 shows a parent page");
+        let pb = d.parents[ppi].pages[ppage].bounds();
+        let path = shapes::rectangle(Rect::new(pb.x0 + 72.0, pb.y0 + 600.0, pb.x0 + 200.0, pb.y0 + 640.0));
+        if let Some(children) = it.children_mut() {
+            for c in children {
+                Arc::make_mut(c).path = path.clone();
+            }
+        }
+        it.path = path;
+        d.insert_item(SpreadRef::Parent(ppi), it, None).unwrap();
+    };
+    match place {
+        PopIn::Text => anchor(&mut d, pop),
+        PopIn::ParentPage => on_parent(&mut d, pop),
+        PopIn::AnchoredGroup { hidden } => {
+            let mut g = group(&mut d, Shape::Group, vec![pop]);
+            g.hidden = hidden;
+            g.nonprinting = !hidden;
+            anchor(&mut d, g);
+        }
+        PopIn::AnchoredState { state } => {
+            let g = states(&mut d, Shape::Group, pop, state);
+            anchor(&mut d, g);
+        }
+        PopIn::TextEnd { threaded } => {
+            let text = "Words that wrap over many lines. ".repeat(60);
+            let (first, host) =
+                d.add_text_frame(SpreadRef::Doc(0), frame(Rect::new(72.0, 72.0, 400.0, 120.0)), lid, &text, ParaFormat::default()).unwrap();
+            if threaded {
+                let r = Rect::new(p1.x0 + 72.0, p1.y0 + 72.0, p1.x0 + 400.0, p1.y0 + 700.0);
+                let (next, _) = d.add_text_frame(SpreadRef::Doc(1), r, lid, "", ParaFormat::default()).unwrap();
+                d.thread(first, next).unwrap();
+            }
+            let end = d.story(host).unwrap().text.len();
+            d.story_mut(host).unwrap().insert_object(end, AnchoredObject::new(pop, AnchorPosition::Inline { y_offset: 0.0 }));
+        }
+        PopIn::ParentFrameState => {
+            let g = states(&mut d, Shape::Rectangle, pop, 1);
+            on_parent(&mut d, g);
+        }
+        PopIn::TextInHiddenObject => {
+            let (host_frame, host) =
+                d.add_text_frame(SpreadRef::Doc(0), frame(Rect::new(72.0, 300.0, 400.0, 500.0)), lid, "Host text", ParaFormat::default()).unwrap();
+            d.story_mut(host).unwrap().insert_object(0, AnchoredObject::new(pop, AnchorPosition::Inline { y_offset: 0.0 }));
+            let host_frame = d.take_item(host_frame).unwrap();
+            let mut g = group(&mut d, Shape::Group, vec![(*host_frame).clone()]);
+            g.states = vec!["One".into()];
+            g.hidden_until_triggered = true;
+            d.insert_item(SpreadRef::Doc(0), g, None).unwrap();
+        }
+    }
+    d
+}
 
-    let (report, _) = export(&d, PdfOptions { media: true, ..PdfOptions::default() });
-    let names = |name: &str| report.warnings.iter().any(|w| w.contains(&format!("\"{name}\"")) && w.contains("hidden until triggered"));
-    assert!(names("Pop"), "the anchored button is drawn visible, and the export says so: {:?}", report.warnings);
-    assert!(names("Back"), "so is the parent-page one: {:?}", report.warnings);
+/// An interactive export warns about a button that starts hidden until triggered exactly when it
+/// draws the button visible: on a parent page, anchored in text, or in a state a frame draws with
+/// the rest; not when the PDF doesn't draw it, or draws it inside an object that starts hidden.
+#[test]
+fn the_pdf_warns_about_exactly_the_hidden_until_triggered_buttons_it_draws_visible() {
+    let rows: [(&str, PopIn, Option<Vec<usize>>, bool); 11] = [
+        ("anchored in text on a drawn page", PopIn::Text, None, true),
+        ("on a parent page", PopIn::ParentPage, None, true),
+        ("in a hidden anchored group", PopIn::AnchoredGroup { hidden: true }, None, false),
+        ("in a nonprinting anchored group", PopIn::AnchoredGroup { hidden: false }, None, false),
+        ("in an anchored object's state that doesn't show", PopIn::AnchoredState { state: 1 }, None, false),
+        ("in an anchored object's state that shows", PopIn::AnchoredState { state: 0 }, None, true),
+        ("anchored in text that runs on to page 2, every page exported", PopIn::TextEnd { threaded: true }, None, true),
+        ("anchored in text that runs on to page 2, page 1 exported", PopIn::TextEnd { threaded: true }, Some(vec![0]), false),
+        ("anchored in overset text", PopIn::TextEnd { threaded: false }, None, false),
+        ("in a parent-page frame's second state", PopIn::ParentFrameState, None, true),
+        ("anchored in a frame inside an object that starts hidden", PopIn::TextInHiddenObject, None, false),
+    ];
+    let mut wrong = Vec::new();
+    for (label, place, pages, warns) in rows {
+        let d = hidden_until_triggered_case(place);
+        let (report, _) = export(&d, PdfOptions { media: true, pages, ..PdfOptions::default() });
+        let warned = report.warnings.iter().any(|w| w.contains("\"Pop\"") && w.contains("hidden until triggered"));
+        if warned != warns {
+            wrong.push(format!("{label}: warned {warned}, expected {warns}: {:?}", report.warnings));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A Show/Hide with one target gone is skipped whole, as the preview skips it and as the export
@@ -188,6 +300,78 @@ fn a_page_step_past_either_end_is_reported() {
         button_issues(d, ExportTarget::Pdf).into_iter().filter(|i| i.id == go && i.reason == IssueReason::Broken).map(|i| i.kind).collect()
     };
     assert_eq!(broken(&d), ["goToPreviousPage"], "Previous Page on the first page goes nowhere; Next Page goes to page 2");
+}
+
+/// In a PDF of spreads without fields, Next Page on the right page of the last spread goes
+/// nowhere and is reported: no link is written for it, and the left-out warning counts the
+/// button's other action.
+#[test]
+fn a_reported_page_step_is_not_kept_as_a_link() {
+    use designcraft_doc::{ExportTarget, IssueReason, button_issues};
+    let mut d = Document::new(&NewDocument { pages: 3, ..NewDocument::default() });
+    let lid = d.default_layer();
+    assert_eq!(d.spreads.len(), 2, "facing pages: page 1 alone, then pages 2 and 3");
+    let right = d.spreads[1].pages[1].bounds();
+    let (go, note) = (ItemId(d.alloc()), ItemId(d.alloc()));
+    let actions = vec![
+        ActionEntry::new(ButtonAction::GoToNextPage { zoom: Zoom::Inherit }),
+        ActionEntry::new(ButtonAction::ShowHide { targets: vec![VisibilityTarget { id: note, show: true }] }),
+    ];
+    for (id, name, y, events) in
+        [(go, "Go", 72.0, vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions }]), (note, "Note", 200.0, Vec::new())]
+    {
+        let mut it =
+            Item::new(id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(right.x0 + 72.0, right.y0 + y, right.x0 + 200.0, right.y0 + y + 48.0)));
+        it.name = name.into();
+        it.button = Some(Button { events });
+        d.insert_item(SpreadRef::Doc(1), it, None).unwrap();
+    }
+    assert_eq!(d.page_of_item(go), Some(2), "Go is on the last page");
+    let issues = button_issues(&d, ExportTarget::Pdf);
+    assert!(
+        issues.iter().any(|i| i.id == go && i.kind == "goToNextPage" && i.reason == IssueReason::Broken),
+        "Next Page from the last page is broken: {issues:?}"
+    );
+    let (report, text) = export(&d, PdfOptions { standard: Standard::PdfX4, spreads: true, media: true, ..PdfOptions::default() });
+    assert!(!text.contains("/Link"), "the reported Next Page is not written as a link, and the Show/Hide can't be one");
+    assert!(report.warnings.iter().any(|w| w.contains("button actions were left out")), "the Show/Hide is counted: {:?}", report.warnings);
+}
+
+/// The sheet (in page-tree order) the first link annotation of an uncompressed PDF goes to.
+fn first_link_target(text: &str) -> Option<usize> {
+    let after =
+        |t: &'_ str, key: &str| -> Option<String> { Some(t.split(key).nth(1)?.trim_start().strip_prefix('[')?.split(']').next()?.to_string()) };
+    let refs = |list: &str| -> Vec<String> { list.split('R').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect() };
+    let pages = refs(&after(text, "/Kids")?);
+    let link = text.split("/Link").nth(1)?;
+    // `/Dest [page …]`, or `/Dest n 0 R` naming an object that holds that array.
+    let dest = after(link, "/Dest").or_else(|| {
+        let obj = link.split("/Dest").nth(1)?.split('R').next()?.trim().to_string();
+        after(text, &format!("\n{obj} obj"))
+    })?;
+    let target = refs(&dest).into_iter().next()?;
+    pages.iter().position(|p| *p == target)
+}
+
+/// In a PDF of spreads, Next and Previous Page count from the page the button is on, not from the
+/// sheet's first page.
+#[test]
+fn a_page_step_on_the_right_page_of_a_spread_counts_from_that_page() {
+    let mut d = Document::new(&NewDocument { pages: 4, ..NewDocument::default() });
+    let lid = d.default_layer();
+    assert_eq!(d.spreads.len(), 3, "facing pages: page 1, pages 2 and 3, page 4");
+    let right = d.spreads[1].pages[1].bounds();
+    let go = ItemId(d.alloc());
+    let mut it =
+        Item::new(go, lid, Shape::Rectangle, shapes::rectangle(Rect::new(right.x0 + 72.0, right.y0 + 72.0, right.x0 + 200.0, right.y0 + 120.0)));
+    it.name = "Go".into();
+    let actions = vec![ActionEntry::new(ButtonAction::GoToNextPage { zoom: Zoom::Inherit })];
+    it.button = Some(Button { events: vec![EventActions { event: ButtonEvent::ReleaseOrTap, actions }] });
+    d.insert_item(SpreadRef::Doc(1), it, None).unwrap();
+    assert_eq!(d.page_of_item(go), Some(2), "Go is on page 3, the right page of the middle spread");
+
+    let (_, text) = export(&d, PdfOptions { standard: Standard::PdfX4, spreads: true, media: true, ..PdfOptions::default() });
+    assert_eq!(first_link_target(&text), Some(2), "Next Page from page 3 goes to page 4, on the last sheet");
 }
 
 /// A PDF file specification `/a/b` names volume `a`, which a viewer may take as a network host: a stored path

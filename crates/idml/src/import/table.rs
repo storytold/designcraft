@@ -247,7 +247,8 @@ impl<'r> Importer<'r> {
         if cell_style != designcraft_doc::NO_CELL_STYLE {
             designcraft_doc::resolve_cell_style(&self.styles.cell, &cell_style).apply_to(&mut cell);
         }
-        cell.style = if cell_style == designcraft_doc::NO_CELL_STYLE { String::new() } else { cell_style };
+        // A style the file applies to the cell is direct, even when its region gives the same one.
+        cell.set_style(&cell_style, true);
         cell
     }
 

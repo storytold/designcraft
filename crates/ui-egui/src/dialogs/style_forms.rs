@@ -964,11 +964,46 @@ pub(crate) fn confirm_delete(app: &mut DesignApp, d: Dialog) -> Result<Value, St
     r
 }
 
-/// A delete whose Preserve Formatting couldn't keep every look says so in the status line, announced.
+/// A delete whose Preserve Formatting couldn't keep every look says so in the status line, announced, worded from the
+/// result's `lostLook`.
 fn warn_lost_look(app: &mut DesignApp, result: &Value) {
-    let warnings: Vec<&str> = result.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
-    if !warnings.is_empty() {
-        let text = warnings.join("; ");
+    let lang = app.ui.language.clone();
+    let t = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+    let lines: Vec<String> = result
+        .get("lostLook")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|l| {
+            let text = |key: &str| l.get(key).and_then(Value::as_str).unwrap_or_default();
+            let flag = |key: &str| l.get(key).and_then(Value::as_bool).unwrap_or(false);
+            let mut places: Vec<String> = l
+                .get("paragraphStyles")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|n| t("paragraph style \"{name}\"").replace("{name}", crate::i18n::style_name(&lang, n)))
+                .collect();
+            let settings = l.get("paragraphSettings").and_then(Value::as_u64).unwrap_or(0);
+            if settings > 0 {
+                places.push(t("{count} settings of paragraphs' own formatting").replace("{count}", &settings.to_string()));
+            }
+            for (key, label) in
+                [("footnoteReference", "the footnote reference style"), ("footnoteMarks", "footnote custom marks"), ("toc", "tables of contents")]
+            {
+                if flag(key) {
+                    places.push(t(label));
+                }
+            }
+            t("Preserve Formatting can't keep the look \"{style}\" gave to {places}; they use \"{replacement}\" instead")
+                .replace("{style}", crate::i18n::style_name(&lang, text("style")))
+                .replace("{places}", &places.join(", "))
+                .replace("{replacement}", crate::i18n::style_name(&lang, text("replacedWith")))
+        })
+        .collect();
+    if !lines.is_empty() {
+        let text = lines.join(" ");
         app.status(text.clone());
         app.ui.style_announcement = Some(text);
     }

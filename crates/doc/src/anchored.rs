@@ -451,7 +451,7 @@ impl Document {
         copies: &mut HashMap<StoryId, StoryId>,
         ids: &mut HashMap<ItemId, ItemId>,
     ) {
-        let mut next = self.next_id;
+        let mut next = self.id_base();
         let mut frames = Vec::new();
         visit(&mut |i| {
             next = next.saturating_add(1);
@@ -598,7 +598,7 @@ impl Document {
                 seen.extend(ids);
                 continue;
             }
-            let mut next = self.next_id;
+            let mut next = self.id_base();
             let Some(st) = self.stories.get_mut(sid) else { continue };
             let st = Arc::make_mut(st);
             changed += repair_scope_ids(st, &mut seen, &mut next, 0);

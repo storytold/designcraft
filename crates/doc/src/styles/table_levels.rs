@@ -6,6 +6,7 @@
 //! A table resolves: its own options (overrides), then its table style.
 
 use super::{BASIC_TABLE, CellAttr, CellStyle, NO_CELL_STYLE, NO_TABLE_STYLE, Styles, TableAttr, TableStyle, resolve_cell_style};
+use crate::CellRange;
 use crate::table::{AltFills, Cell, RowKind, Table, TableOptions};
 
 /// The resolved cell styles that format one cell, lowest precedence first: the region styles its
@@ -21,26 +22,29 @@ pub struct CellChain {
 impl CellChain {
     /// The chain of the cell at row `r`, column `c` of `t` under the resolved table style `ts`
     /// (from [`Styles::table_style_of`]) and the cell style catalog `cells`, with `direct` as the
-    /// cell's style name. `direct` counts as a direct style when non-empty and not the name of the
-    /// winning (last) region style or a region name missing from `cells`. An `unlinked` cell has an
-    /// empty chain.
-    pub fn build(cells: &[CellStyle], ts: &TableStyle, t: &Table, r: usize, c: usize, direct: &str, unlinked: bool) -> Self {
+    /// cell's direct style ("" and [None] are none). An `unlinked` cell has an empty chain.
+    pub fn build(cells: &[CellStyle], ts: &TableStyle, t: &Table, r: usize, c: usize, direct: Option<&str>, unlinked: bool) -> Self {
         if unlinked {
             return Self::default();
         }
-        let names = ts.region_styles(t, r, c);
-        let mut styles = region_chain(cells, &names);
-        let direct = direct_style(cells, &names, direct).map(str::to_string);
-        if let Some(name) = &direct {
-            styles.push(resolve_cell_style(cells, name));
-        }
-        Self { styles, direct }
+        Self::of_names(cells, &ts.region_styles(t, r, c), direct)
     }
 
-    /// The chain the cell at `r`, `c` of `t` has now: its table's style, its `style` and `unlinked`.
+    /// The chain the cell at `r`, `c` of `t` has now: its table's style, its direct style
+    /// ([`Cell::direct_style`]) and `unlinked`.
     pub fn of_cell(styles: &Styles, t: &Table, r: usize, c: usize) -> Self {
         let Some(cell) = t.cell(r, c) else { return Self::default() };
-        Self::build(&styles.cell, &styles.table_style_of(t), t, r, c, &cell.style, cell.unlinked)
+        Self::build(&styles.cell, &styles.table_style_of(t), t, r, c, cell.direct_style(), cell.unlinked)
+    }
+
+    /// The chain of a cell under the region style names `names` (lowest first, as
+    /// [`TableStyle::region_styles`] gives them) with the direct style `direct` ("" and [None] are
+    /// none), resolved in the catalog `cells`.
+    pub fn of_names(cells: &[CellStyle], names: &[String], direct: Option<&str>) -> Self {
+        let direct = direct.filter(|name| !name.is_empty() && *name != NO_CELL_STYLE);
+        let mut styles = region_chain(cells, names);
+        styles.extend(direct.map(|name| resolve_cell_style(cells, name)));
+        Self { styles, direct: direct.map(str::to_string) }
     }
 
     /// The name of the winning region style (the last region style), if any.
@@ -85,14 +89,15 @@ fn region_chain(cells: &[CellStyle], names: &[String]) -> Vec<CellStyle> {
     names.iter().filter(|name| cells.iter().any(|s| &s.name == *name)).map(|name| resolve_cell_style(cells, name)).collect()
 }
 
-/// `style` when it is a direct style of a cell under the region styles `names`: not empty, not
-/// [None] and not the winning region style. A cell carrying the name of a region style missing
-/// from `cells` (a file written before the catalog check) got it from the region too.
-fn direct_style<'a>(cells: &[CellStyle], names: &[String], style: &'a str) -> Option<&'a str> {
+/// Whether a cell whose `style` does not say how it got it (a file written before
+/// [`Cell::style_direct`]) holds a direct style under the region styles `names`: `style` is not
+/// empty, not [None] and not the winning region style. A cell carrying the name of a region style
+/// missing from `cells` (a file written before the catalog check) got it from the region too.
+fn inferred_direct(cells: &[CellStyle], names: &[String], style: &str) -> bool {
     let in_catalog = |name: &str| cells.iter().any(|s| s.name == name);
     let winning = names.iter().rev().find(|n| in_catalog(n));
     let is_region = winning.is_some_and(|w| w == style) || (!in_catalog(style) && names.iter().any(|n| n == style));
-    (!style.is_empty() && style != NO_CELL_STYLE && !is_region).then_some(style)
+    !style.is_empty() && style != NO_CELL_STYLE && !is_region
 }
 
 /// Moves `cell` from `old` to `new`. Overrides are, when `keep`, the attributes `old` or `new`
@@ -218,16 +223,12 @@ pub fn restyle_table_cells(
         if cell.unlinked && !clear_cell_styles {
             continue;
         }
-        let old = CellChain::build(old_cells, old_ts, t, r, c, &cell.style, cell.unlinked);
-        let direct = if clear_cell_styles { "" } else { old.direct.as_deref().unwrap_or_default() };
+        let old = CellChain::build(old_cells, old_ts, t, r, c, cell.direct_style(), cell.unlinked);
+        let direct = if clear_cell_styles { None } else { old.direct.as_deref() };
         let new = CellChain::build(new_cells, new_ts, t, r, c, direct, false);
-        let style = new.direct.as_deref().or(new.region()).unwrap_or_default().to_string();
         let Some(cell) = t.cell_mut(r, c) else { continue };
         changed |= restyle_cell(cell, &old, &new, keep);
-        if cell.style != style {
-            cell.style = style;
-            changed = true;
-        }
+        changed |= new.set_style_of(cell);
         if cell.unlinked {
             cell.unlinked = false;
             changed = true;
@@ -242,10 +243,18 @@ const REGION_MARK: &str = "\u{0}region:";
 
 /// What the cells marked for [`Styles::keep_region_styles`] had before the edit.
 struct RegionMarks {
-    /// The distinct lists of region style names the marked cells had.
+    /// The distinct lists of region style names the marked cells of the edited table had.
     regions: Vec<Vec<String>>,
-    /// Per mark: the cell's `style`, its index in `regions`, and its chain.
-    marks: Vec<(String, usize, CellChain)>,
+    marks: Vec<Mark>,
+}
+
+/// One mark: the `style` the marked cells had, the index of their region styles in
+/// [`RegionMarks::regions`] (`None` for cells copied from elsewhere, whose regions are never the
+/// same) and their chain.
+struct Mark {
+    style: String,
+    regions: Option<usize>,
+    old: CellChain,
 }
 
 /// The region style names of the cell at `r`, `c` of `t` under `ts`, as an index into `regions`.
@@ -268,40 +277,91 @@ fn regions_at(seen: &mut [Option<usize>], regions: &mut Vec<Vec<String>>, ts: &T
     *slot
 }
 
+/// The index of the mark in `marks` of a cell whose `style` holds one.
+fn mark_of(cell: &Cell) -> Option<usize> {
+    cell.style.strip_prefix(REGION_MARK)?.parse().ok()
+}
+
+/// Gives the marked cells of `t` back the style they had when marked.
+fn unmark(t: &mut Table, marks: &RegionMarks) {
+    for cell in &mut t.cells {
+        if let Some(mark) = mark_of(cell).and_then(|k| marks.marks.get(k)) {
+            cell.style.clone_from(&mark.style);
+        }
+    }
+}
+
 impl CellChain {
-    /// The chain of a cell under the region styles `names` with the direct style `direct`.
-    fn of_names(cells: &[CellStyle], names: &[String], direct: Option<&str>) -> Self {
-        let mut styles = region_chain(cells, names);
-        styles.extend(direct.map(|name| resolve_cell_style(cells, name)));
-        Self { styles, direct: direct.map(str::to_string) }
+    /// Sets `cell`'s style to this chain's: its direct style, else its winning region style (""
+    /// when none). True when the cell changed.
+    pub fn set_style_of(&self, cell: &mut Cell) -> bool {
+        let before = (cell.style.clone(), cell.style_direct);
+        cell.set_style(self.direct.as_deref().or(self.region()).unwrap_or_default(), self.direct.is_some());
+        (cell.style.as_str(), cell.style_direct) != (before.0.as_str(), before.1)
     }
 }
 
 impl Styles {
     /// Runs `edit`, a change of `t`'s rows, columns or options, and keeps every linked cell on the
-    /// region styles of the position it ends at. A cell whose style came from a region (no direct
-    /// style) takes the winning region style there; a direct style stays above the new regions.
+    /// region styles of the position it ends at. A cell without a direct style takes the winning
+    /// region style there; a direct style ([`Cell::style_direct`]) stays above the new regions.
     /// Either way the cell's values move to its new chain, its own values staying as overrides
     /// ([`restyle_cell`] with keep). Unlinked cells stay as they are; a cell the edit copies
     /// follows like the cell it copies. `edit` must not read or set cell styles: they hold marks
     /// while it runs.
     pub fn keep_region_styles<T>(&self, t: &mut Table, edit: impl FnOnce(&mut Table) -> T) -> T {
-        let marks = self.mark_region_cells(t);
+        let marks = self.mark_region_cells(t, None);
         let out = edit(t);
         if let Some(marks) = marks {
-            self.settle_region_cells(t, marks);
+            self.settle_region_cells(t, &marks);
         }
         out
     }
 
-    /// Sets the `style` of every linked cell of `t` to a mark. `None` when the table style gives
-    /// no region styles (no cell can change region) or a cell already holds a mark.
-    fn mark_region_cells(&self, t: &mut Table) -> Option<RegionMarks> {
+    /// [`Self::keep_region_styles`] for an `edit` that inserts cells of `copies`, cells copied
+    /// from another place. `chains` holds, in the order of `copies.cells`, each copied cell's
+    /// chain where it was copied from ([`Styles::copied_chains`]). A linked copied cell lands on
+    /// the region styles of where it ends as a moved cell does: its direct style stays, and
+    /// without one it takes the winning region style there. `copies` is as it was afterwards.
+    pub fn keep_region_styles_inserting<T>(
+        &self,
+        t: &mut Table,
+        copies: &mut Table,
+        chains: &[CellChain],
+        edit: impl FnOnce(&mut Table, &Table) -> T,
+    ) -> T {
+        let marks = self.mark_region_cells(t, Some((copies, chains)));
+        let out = edit(t, copies);
+        if let Some(marks) = marks {
+            self.settle_region_cells(t, &marks);
+            unmark(copies, &marks);
+        }
+        out
+    }
+
+    /// The region style names, in the order of [`TableStyle::region_styles`], of each cell of
+    /// `range` in `t`, row by row: what the cells copied from there had.
+    pub fn region_names(&self, t: &Table, range: CellRange) -> Vec<Vec<String>> {
+        let ts = self.table_style_of(t);
+        (range.r0..=range.r1).flat_map(|r| (range.c0..=range.c1).map(move |c| (r, c))).map(|(r, c)| ts.region_styles(t, r, c)).collect()
+    }
+
+    /// The chains of copied cells `cells` in this catalog, the document they were copied from,
+    /// each under its region style names `regions` ([`Self::region_names`]) and its direct style.
+    pub fn copied_chains(&self, regions: &[Vec<String>], cells: &[Cell]) -> Vec<CellChain> {
+        regions.iter().zip(cells).map(|(names, cell)| CellChain::of_names(&self.cell, names, cell.direct_style())).collect()
+    }
+
+    /// Sets the `style` of every linked cell of `t`, and of `copies` with their `chains`, to a
+    /// mark. `None` when no cell can change its region styles (the table style gives none and
+    /// nothing is copied in) or a cell already holds a mark.
+    fn mark_region_cells(&self, t: &mut Table, copies: Option<(&mut Table, &[CellChain])>) -> Option<RegionMarks> {
         let ts = self.table_style_of(t);
         let any_region = [&ts.body, &ts.header, &ts.footer, &ts.left_column, &ts.right_column]
             .into_iter()
             .any(|r| r.as_deref().is_some_and(|n| n != NO_CELL_STYLE));
-        if !any_region || t.cells.iter().any(|c| c.style.starts_with(REGION_MARK)) {
+        let marked = |t: &Table| t.cells.iter().any(|c| c.style.starts_with(REGION_MARK));
+        if !(any_region || copies.is_some()) || marked(t) || copies.as_ref().is_some_and(|(copies, _)| marked(copies)) {
             return None;
         }
         let mut seen = vec![None; 3 * t.ncols()];
@@ -309,45 +369,69 @@ impl Styles {
         for (r, c) in t.positions() {
             let Some(i) = regions_at(&mut seen, &mut marks.regions, &ts, t, r, c) else { continue };
             let Some(cell) = t.cell_mut(r, c).filter(|cell| !cell.unlinked) else { continue };
-            let k = match marks.marks.iter().position(|(style, j, _)| *j == i && *style == cell.style) {
+            let k = match marks
+                .marks
+                .iter()
+                .position(|m| m.regions == Some(i) && m.style == cell.style && m.old.direct.as_deref() == cell.direct_style())
+            {
                 Some(k) => k,
                 None => {
-                    let names = &marks.regions[i];
-                    let chain = CellChain::of_names(&self.cell, names, direct_style(&self.cell, names, &cell.style));
-                    marks.marks.push((cell.style.clone(), i, chain));
+                    let old = CellChain::of_names(&self.cell, &marks.regions[i], cell.direct_style());
+                    marks.marks.push(Mark { style: cell.style.clone(), regions: Some(i), old });
                     marks.marks.len() - 1
                 }
             };
             cell.style = format!("{REGION_MARK}{k}");
         }
+        if let Some((copies, chains)) = copies {
+            for (cell, old) in copies.cells.iter_mut().zip(chains).filter(|(cell, _)| !cell.unlinked) {
+                marks.marks.push(Mark { style: cell.style.clone(), regions: None, old: old.clone() });
+                cell.style = format!("{REGION_MARK}{}", marks.marks.len() - 1);
+            }
+        }
         Some(marks)
     }
 
     /// Gives each marked cell of `t` its style back. A cell whose region styles changed moves to
-    /// the new ones: a style that came from a region becomes the winning region style there (""
-    /// when none).
-    fn settle_region_cells(&self, t: &mut Table, marks: RegionMarks) {
+    /// the new ones: without a direct style it takes the winning region style there ("" when
+    /// none).
+    fn settle_region_cells(&self, t: &mut Table, marks: &RegionMarks) {
         let ts = self.table_style_of(t);
         let mut seen = vec![None; 3 * t.ncols()];
         let mut regions = Vec::new();
         // The new chain per (mark, new region list).
         let mut chains: Vec<(usize, usize, CellChain)> = Vec::new();
         for (r, c) in t.positions() {
-            let Some(k) = t.cell(r, c).and_then(|cell| cell.style.strip_prefix(REGION_MARK)?.parse::<usize>().ok()) else { continue };
-            let Some((style, i, old)) = marks.marks.get(k) else { continue };
+            let Some(k) = t.cell(r, c).and_then(mark_of) else { continue };
+            let Some(mark) = marks.marks.get(k) else { continue };
             let j = regions_at(&mut seen, &mut regions, &ts, t, r, c);
             let Some(cell) = t.cell_mut(r, c) else { continue };
-            let Some(j) = j.filter(|&j| regions[j] != marks.regions[*i]) else {
-                cell.style = style.clone();
+            let Some(j) = j.filter(|&j| mark.regions.is_none_or(|i| regions[j] != marks.regions[i])) else {
+                cell.style.clone_from(&mark.style);
                 continue;
             };
             let at = chains.iter().position(|(m, n, _)| (*m, *n) == (k, j)).unwrap_or_else(|| {
-                chains.push((k, j, CellChain::of_names(&self.cell, &regions[j], old.direct.as_deref())));
+                chains.push((k, j, CellChain::of_names(&self.cell, &regions[j], mark.old.direct.as_deref())));
                 chains.len() - 1
             });
             let new = &chains[at].2;
-            restyle_cell(cell, old, new, true);
-            cell.style = new.direct.as_deref().or(new.region()).unwrap_or_default().to_string();
+            restyle_cell(cell, &mark.old, new, true);
+            new.set_style_of(cell);
+        }
+    }
+
+    /// Infers, for each linked cell of `t` whose style does not say how it got it, whether it is
+    /// direct: a file written before [`Cell::style_direct`] holds the winning region style's name
+    /// (or none) in cells that got their style from a region, and any other name in cells a style
+    /// was applied to. A cell whose flag is set keeps it, so a file that carries flags reads as
+    /// written.
+    pub fn infer_direct_styles(&self, t: &mut Table) {
+        let ts = self.table_style_of(t);
+        for (r, c) in t.positions() {
+            let names = ts.region_styles(t, r, c);
+            if let Some(cell) = t.cell_mut(r, c).filter(|cell| !cell.unlinked && !cell.style_direct) {
+                cell.style_direct = inferred_direct(&self.cell, &names, &cell.style);
+            }
         }
     }
 
@@ -375,12 +459,11 @@ mod tests {
     fn a_region_naming_a_missing_style_is_not_a_direct_style() {
         let t = Table::new(1, 2, 2, 0, 0, 100.0);
         let ts = TableStyle { name: "Grid".into(), body: Some("Pending".into()), ..Default::default() };
-        let chain = CellChain::build(&[], &ts, &t, 0, 0, "Pending", false);
-        assert_eq!(chain.direct, None);
-        assert!(chain.styles.is_empty());
+        let names = ts.region_styles(&t, 0, 0);
+        assert!(!inferred_direct(&[], &names, "Pending"), "an old file's region name is no direct style");
+        assert!(CellChain::build(&[], &ts, &t, 0, 0, None, false).styles.is_empty());
         let shaded = CellStyle { name: "Shaded".into(), ..Default::default() };
-        let direct = CellChain::build(&[shaded], &ts, &t, 0, 0, "Shaded", false);
-        assert_eq!(direct.direct.as_deref(), Some("Shaded"), "a style in the catalog stays direct");
+        assert!(inferred_direct(&[shaded], &names, "Shaded"), "a style in the catalog stays direct");
     }
 
     #[test]

@@ -692,10 +692,11 @@ pub struct TableStyle {
 }
 
 impl CellStyle {
-    /// Write this style's attributes into `cell`.
+    /// Write this style's attributes into `cell` and apply the style to the cell itself (direct).
+    /// A caller giving the cell its region's style clears `style_direct` afterwards.
     pub fn apply_to(&self, cell: &mut crate::table::Cell) {
         self.apply_only(cell, &CellAttr::ALL);
-        cell.style = if self.name == NO_CELL_STYLE { String::new() } else { self.name.clone() };
+        cell.set_style(&self.name, true);
     }
 }
 
@@ -763,6 +764,7 @@ impl TableStyle {
                     // skips it, so `cell.style` never names a missing style.
                     for name in names.iter().filter(|name| cells.iter().any(|s| s.name == **name)) {
                         resolve_cell_style(cells, name).apply_to(cell);
+                        cell.style_direct = false;
                     }
                 }
             }

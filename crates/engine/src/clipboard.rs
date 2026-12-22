@@ -160,6 +160,9 @@ pub(crate) struct TableCopy {
     pub(crate) table: Arc<designcraft_doc::Table>,
     /// `table` is a selected cell range cut out of the story's table of the same id, not that table.
     pub(crate) cut_out: bool,
+    /// The region style names each cell of `table` had where it was copied from, row by row
+    /// ([`designcraft_doc::Styles::region_names`]).
+    pub(crate) regions: Arc<Vec<Vec<String>>>,
 }
 
 /// Whether a [`TrackCopy`] holds rows or columns.
@@ -178,6 +181,9 @@ pub struct TrackCopy {
     pub kind: TrackKind,
     pub table: Arc<designcraft_doc::Table>,
     pub source: Arc<Document>,
+    /// The region style names each cell of `table` had where it was copied from, row by row
+    /// ([`designcraft_doc::Styles::region_names`]).
+    pub regions: Arc<Vec<Vec<String>>>,
 }
 
 #[cfg(test)]

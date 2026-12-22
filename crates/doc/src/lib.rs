@@ -117,6 +117,34 @@ pub type Result<T> = std::result::Result<T, DocError>;
 /// readers that use doubles).
 pub const MAX_NEXT_ID: u64 = 1 << 53;
 
+/// The highest id a replaced state of a document handed out: undo, redo or a rollback put back an
+/// earlier state, whose `next_id` is below ids that copies, button actions or cross-references may
+/// still name. Allocation counts up from above it ([`Document::id_base`]), so no id is handed out
+/// twice in a session.
+///
+/// Clones share one floor, so every snapshot of a document (its undo history, a rollback copy)
+/// sees it rise without being changed. Not part of the document's value: equality ignores it,
+/// files don't store it, and a document read from a file starts with its own.
+#[derive(Clone, Debug, Default)]
+pub struct IdFloor(Arc<std::sync::atomic::AtomicU64>);
+
+impl IdFloor {
+    pub fn get(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Raise the floor to `id` (never lowers it).
+    pub fn raise(&self, id: u64) {
+        self.0.fetch_max(id, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for IdFloor {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// Edit › Transparency Blend Space: the colour space transparency is flattened in (CMYK for
 /// print documents, RGB for screen ones, as InDesign defaults).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1461,6 +1489,9 @@ pub struct Document {
     #[serde(default)]
     pub modified: i64,
     pub next_id: u64,
+    /// Ids an undone or rolled-back state of this document handed out; see [`IdFloor`]. Not saved.
+    #[serde(skip)]
+    pub id_floor: IdFloor,
     /// While the document is open, the font scope of the fonts it brought (its `Document Fonts`
     /// folder): composition, export and the font menus look its fonts up there. 0: none. Not
     /// saved.
@@ -1765,8 +1796,19 @@ impl Document {
 
     /// Allocate a fresh id.
     pub fn alloc(&mut self) -> u64 {
-        self.next_id += 1;
+        self.next_id = self.id_base() + 1;
         self.next_id
+    }
+
+    /// Where allocation counts up from: `next_id`, or the [`IdFloor`] when that is higher.
+    pub fn id_base(&self) -> u64 {
+        self.next_id.max(self.id_floor.get())
+    }
+
+    /// Before another state of this document replaces this one: the ids it handed out stay taken
+    /// in every state that shares its [`IdFloor`].
+    pub fn keep_ids_taken(&self) {
+        self.id_floor.raise(self.next_id);
     }
 
     pub fn page_count(&self) -> usize {
@@ -2025,7 +2067,7 @@ impl Document {
         }
         let mut seen = std::collections::HashSet::new();
         let mut dups = std::collections::HashSet::new();
-        let mut next = self.next_id;
+        let mut next = self.id_base();
         let mut note = |id: ItemId| {
             next = next.max(id.0);
             if !seen.insert(id) {

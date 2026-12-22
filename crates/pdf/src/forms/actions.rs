@@ -48,9 +48,9 @@ fn is_button(it: &Item) -> bool {
 }
 
 /// The actions [`designcraft_doc::button_issues`] lists for PDF, by button, event and index.
-type Reported = HashSet<(ItemId, ButtonEvent, usize)>;
+pub(crate) type Reported = HashSet<(ItemId, ButtonEvent, usize)>;
 
-fn reported(doc: &Document) -> Reported {
+pub(crate) fn reported(doc: &Document) -> Reported {
     designcraft_doc::button_issues(doc, ExportTarget::Pdf).into_iter().map(|i| (i.id, i.event, i.index)).collect()
 }
 
@@ -68,14 +68,25 @@ fn exported_actions<'b>(id: ItemId, button: &'b Button, reported: &'b Reported) 
     })
 }
 
-/// The action a non-interactive PDF keeps as a link annotation for `button` drawn on sheet
-/// `sheet`: the first enabled release page or URL action that resolves there (a skipped one lets
-/// the next run), with the sheet a page action goes to (`None` for a URL).
-pub(crate) fn link_action<'b>(doc: &Document, sheets: &[Sheet], sheet: usize, button: &'b Button) -> Option<(&'b ButtonAction, Option<usize>)> {
+/// The action a non-interactive PDF keeps as a link annotation for `button` (item `id`) drawn on
+/// sheet `sheet`: the first release page or URL action the PDF writes ([`exported_actions`], so
+/// none `reported` lists) that resolves there (a skipped one lets the next run), with the sheet a
+/// page action goes to (`None` for a URL).
+pub(crate) fn link_action<'b>(
+    doc: &Document,
+    sheets: &[Sheet],
+    sheet: usize,
+    id: ItemId,
+    button: &'b Button,
+    reported: &'b Reported,
+) -> Option<(&'b ButtonAction, Option<usize>)> {
     use ButtonAction as A;
     let total = doc.page_count();
-    let here = sheets.get(sheet).and_then(|sh| sheet_page(doc, sh));
-    button.release_actions().find_map(|a| {
+    // Page steps count from the button's own page; a button on no page (the pasteboard) counts
+    // from the sheet's first page.
+    let here = doc.page_of_item(id).or_else(|| sheets.get(sheet).and_then(|sh| sheet_page(doc, sh)));
+    let release = exported_actions(id, button, reported).filter(|(e, _)| matches!(e, ButtonEvent::ReleaseOrTap | ButtonEvent::Release));
+    release.map(|(_, a)| a).find_map(|a| {
         let page = match a {
             A::GoToUrl { url } => return designcraft_doc::is_safe_link_url(url).then_some((a, None)),
             A::GoToPage { page, .. } => Some(*page),
@@ -109,7 +120,7 @@ pub(crate) fn left_out(doc: &Document, sheets: &[Sheet]) -> usize {
             .flat_map(|e| e.actions.iter().enumerate().map(move |(i, a)| (e.event, i, a)))
             .filter(|(event, i, a)| a.enabled && !issues.contains(&(it.id, *event, *i)))
             .count();
-        let linked = usize::from(it.form_field.is_none() && link_action(doc, sheets, sheet, b).is_some());
+        let linked = usize::from(it.form_field.is_none() && link_action(doc, sheets, sheet, it.id, b, &issues).is_some());
         n += enabled.saturating_sub(linked);
     });
     n

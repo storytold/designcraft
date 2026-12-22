@@ -324,7 +324,10 @@ fn newer_features_round_trip_through_idml() {
     assert_eq!(grid.border.as_ref().unwrap().weight, 3.0);
     let t = back.stories.values().flat_map(|st| st.tables.values()).next().unwrap();
     assert_eq!(t.style, "Grid");
-    assert_eq!(t.cell(0, 0).unwrap().style, "Head");
+    // The header cell's style comes from the table style's header region, so the file names no
+    // style on the cell and it reads back region-derived, with the header region still giving Head.
+    assert_eq!(t.cell(0, 0).unwrap().direct_style(), None);
+    assert_eq!(back.styles.table_style_of(t).region_styles(t, 0, 0).last().map(String::as_str), Some("Head"));
     let pt = back
         .spreads
         .iter()

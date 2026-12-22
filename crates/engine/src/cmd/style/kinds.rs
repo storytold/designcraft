@@ -82,22 +82,24 @@ pub(crate) fn rename_style_of(doc: &mut Document, kind: StyleKind, from: &str, t
     if doc.styles.has(kind, to) {
         return Err(format!("a {} style named `{to}` already exists", kind.label()));
     }
-    match kind {
-        StyleKind::Paragraph => super::paragraph::rename_style(doc, true, from, to),
-        StyleKind::Character => super::paragraph::rename_style(doc, false, from, to),
-        StyleKind::Object => super::object::rename_object_style(doc, from, to),
-        StyleKind::Cell => crate::cmd::table::rename_cell_style(doc, from, to),
-        StyleKind::Table => crate::cmd::table::rename_table_style(doc, from, to),
+    let st = doc.styles_mut();
+    let entry = match kind {
+        StyleKind::Paragraph => st.paragraph.iter_mut().find(|x| x.name == from).map(|x| &mut x.name),
+        StyleKind::Character => st.character.iter_mut().find(|x| x.name == from).map(|x| &mut x.name),
+        StyleKind::Object => st.object.iter_mut().find(|x| x.name == from).map(|x| &mut x.name),
+        StyleKind::Cell => st.cell.iter_mut().find(|x| x.name == from).map(|x| &mut x.name),
+        StyleKind::Table => st.table.iter_mut().find(|x| x.name == from).map(|x| &mut x.name),
+    };
+    if let Some(n) = entry {
+        *n = to.to_string();
     }
-    // The text kinds move their own tagging; any other kind's follows here.
-    if !matches!(kind, StyleKind::Paragraph | StyleKind::Character) {
-        let key = |n: &str| format!("{}:{n}", kind.tag_prefix());
-        let tags = &mut doc.styles_mut().export_tags;
-        tags.remove(&key(to));
-        if let Some(tag) = tags.remove(&key(from)) {
-            tags.insert(key(to), tag);
-        }
+    // An entry already under `to` belongs to no style (names are unique), so it never survives.
+    let key = |n: &str| format!("{}:{n}", kind.tag_prefix());
+    st.export_tags.remove(&key(to));
+    if let Some(tag) = st.export_tags.remove(&key(from)) {
+        st.export_tags.insert(key(to), tag);
     }
+    super::refs::walk(doc, kind, from, &mut |_, r| *r = Some(to.to_string()));
     Ok(())
 }
 
