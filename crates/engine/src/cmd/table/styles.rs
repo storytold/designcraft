@@ -507,7 +507,11 @@ pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, 
                 if let Some(cell) = t.cell_mut(cm.at.0, cm.at.1) {
                     if cm.restyle {
                         let paragraphs: Vec<String> = cell.text.paras.iter().map(|p| p.style.clone()).collect();
-                        designcraft_doc::restyle_cell(cell, &cm.old, &cm.new, true);
+                        if f.drops(&cell.style) {
+                            restyle_stripped_cell(cell, &cm.old, &cm.new);
+                        } else {
+                            designcraft_doc::restyle_cell(cell, &cm.old, &cm.new, true);
+                        }
                         if cm.keep_paragraphs {
                             for (p, style) in cell.text.paras.iter_mut().zip(paragraphs) {
                                 p.style = style;
@@ -519,6 +523,26 @@ pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, 
             }
         },
     );
+}
+
+/// [`designcraft_doc::restyle_cell`] for a cell that loses its deleted style's formatting to a
+/// region style. As in [`strip_cell_styles`], a fill set by hand keeps both its colour and tint, and
+/// an edge that goes back to a new cell's stroke loses its drawing priority.
+fn restyle_stripped_cell(cell: &mut designcraft_doc::Cell, old: &designcraft_doc::CellChain, new: &designcraft_doc::CellChain) {
+    let styled = old.expected();
+    let fill = (cell.fill != styled.fill || cell.fill_tint != styled.fill_tint).then(|| (cell.fill.clone(), cell.fill_tint));
+    let (strokes, defined, overrides) = (cell.strokes.clone(), cell.stroke_defined, cell.border_overrides);
+    designcraft_doc::restyle_cell(cell, old, new, true);
+    if let Some((color, tint)) = fill {
+        (cell.fill, cell.fill_tint) = (color, tint);
+    }
+    let blank = designcraft_doc::Cell::default();
+    for (i, stroke) in strokes.iter().enumerate() {
+        let moved = *stroke != cell.strokes[i] || defined[i] != cell.stroke_defined[i] || overrides[i] != cell.border_overrides[i];
+        if moved && cell.strokes[i] == blank.strokes[i] && !cell.stroke_defined[i] && !cell.border_overrides[i] {
+            cell.stroke_priorities[i] = blank.stroke_priorities[i];
+        }
+    }
 }
 
 /// The `rename` of a style edit: the new name when it differs, checked. Built-in styles

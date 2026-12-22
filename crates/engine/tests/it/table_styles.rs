@@ -655,3 +655,29 @@ fn deleting_a_region_cell_style_without_preserve_formatting_gives_its_cells_the_
         assert_eq!((cell.style.as_str(), cell.style_direct, cell.fill.as_str(), cell.insets), ("Body", false, "[Black]", [6.0; 4]), "row {r}");
     }
 }
+
+#[test]
+fn a_region_style_takes_over_a_stripped_cell_without_its_edge_priority_or_half_its_hand_set_fill() {
+    let (mut s, sid, table) = table_session();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Paper]", "tint": 0.25})).unwrap();
+    let left = json!({"name": "Left", "fill": "[Black]", "tint": 0.75, "stroke": {"weight": 2, "color": "[Black]"}});
+    s.execute("style.cell.create", &left).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "leftColumn": "Left"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    // Edges changed by hand and set back to the style's stroke keep a drawing priority.
+    for color in ["[Paper]", "[Black]"] {
+        s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "stroke": {"weight": 2, "color": color, "edges": ["all"]}})).unwrap();
+    }
+    s.execute("table.setCell", &json!({"table": table, "row": 1, "col": 0, "tint": 0.5})).unwrap();
+    let cell = |s: &Session, r: usize| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(r, 0).unwrap().clone();
+    let blank = Cell::default();
+    assert_ne!(cell(&s, 0).stroke_priorities, blank.stroke_priorities);
+    let hand = cell(&s, 1);
+
+    s.execute("style.cell.delete", &json!({"name": "Left", "preserveFormatting": false})).unwrap();
+    let stripped = cell(&s, 0);
+    assert_eq!((stripped.style.as_str(), stripped.strokes), ("Body", blank.strokes));
+    assert_eq!(stripped.stroke_priorities, blank.stroke_priorities, "a stripped edge must not outrank the table's stroke pattern");
+    let kept = cell(&s, 1);
+    assert_eq!((kept.fill, kept.fill_tint), (hand.fill, hand.fill_tint), "the hand-set fill stays whole");
+}
