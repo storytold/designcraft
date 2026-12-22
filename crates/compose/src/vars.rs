@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use designcraft_doc::vars::{Use, VarKind, var_index};
 use designcraft_doc::{Document, SpreadRef, Story, StoryId};
+use designcraft_geom::Point;
 
 use crate::ComposedStory;
 
@@ -89,15 +90,22 @@ fn clean(s: &str) -> String {
     t.trim().to_string()
 }
 
-/// (absolute page, y, x) of story byte `pos` in a composed story.
-pub(crate) fn place(doc: &Document, cs: &ComposedStory, pos: usize) -> Option<(usize, i64, i64)> {
+/// (absolute page, y, x) of story byte `pos` in a composed story: the page its frame is on, and
+/// where its caret point is on the spread (in tenths of a point).
+pub fn place(doc: &Document, cs: &ComposedStory, pos: usize) -> Option<(usize, i64, i64)> {
     let (fi, x, baseline, ..) = crate::caret(cs, pos)?;
     let ft = cs.frames.get(fi)?;
     let loc = doc.find(ft.frame)?;
     let SpreadRef::Doc(si) = loc.spread else { return None };
-    let b = doc.item_at(&loc)?.bounds_under(doc.parent_xf(&loc)).unwrap_or_default();
+    let item = doc.item_at(&loc)?;
+    let parent = doc.parent_xf(&loc);
+    let b = item.bounds_under(parent).unwrap_or_default();
     let pi = doc.spreads.get(si)?.page_at_x(b.center().x).unwrap_or(0);
-    Some((doc.first_page_of_spread(si) + pi, ((b.y0 + baseline) * 10.0) as i64, ((b.x0 + x) * 10.0) as i64))
+    // The caret is in text space; type on a path composes a straight line that is then bent.
+    let caret = Point::new(x, baseline);
+    let caret = crate::PathTextMap::new(item, ft).map_or(caret, |m| m.to_path(caret));
+    let at = (parent * doc.text_xf(item)) * caret;
+    Some((doc.first_page_of_spread(si) + pi, (at.y * 10.0) as i64, (at.x * 10.0) as i64))
 }
 
 /// A paragraph or run a running header may show: where it starts ([`place`]), its story and byte

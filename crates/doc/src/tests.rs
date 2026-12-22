@@ -758,6 +758,25 @@ fn layer_wraps_text_unless_hidden_and_suppressed() {
 }
 
 #[test]
+fn an_item_is_on_the_page_its_groups_move_it_to() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let (left, right) = (d.spreads[1].pages[0].x, d.spreads[1].pages[1].x);
+    let rect = Rect::new(left + 10.0, 10.0, left + 60.0, 60.0);
+    let (id, _) = d.add_text_frame(SpreadRef::Doc(1), rect, lid, "text", ParaFormat::default()).unwrap();
+    let child = d.spreads[1].items[0].clone();
+    let mut inner = Item::new(ItemId(d.alloc()), lid, Shape::Group, Default::default());
+    inner.content = Content::Group { items: vec![child] };
+    let mut outer = Item::new(ItemId(d.alloc()), lid, Shape::Group, Default::default());
+    outer.xf = designcraft_geom::Affine::translate((right - left, 0.0));
+    outer.content = Content::Group { items: vec![std::sync::Arc::new(inner)] };
+    std::sync::Arc::make_mut(&mut d.spreads[1]).items[0] = std::sync::Arc::new(outer);
+    d.check().unwrap();
+    assert_eq!(d.page_of_item(id), Some(2));
+    assert_eq!(d.pages_of_items(&[id].into()).get(&id), Some(&2));
+}
+
+#[test]
 fn move_pages_reorders_contiguous_and_disjoint_pages_with_items_and_sections() {
     let mut d = Document::new(&NewDocument { pages: 6, facing_pages: true, ..Default::default() });
     let lid = d.default_layer();
