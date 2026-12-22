@@ -172,7 +172,7 @@ pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, p
     );
     // A text menu on a misspelled word opens with its suggestions (`spelling::context_section`).
     let spelling = if kind == ContextMenu::Text { super::spelling::current(app) } else { None };
-    let nodes = super::model::context_nodes(app, ui.ctx(), &runs);
+    let nodes = super::model::context_nodes(app, &runs);
     let out = in_app_env(ui, &lang, |ui| {
         Menu::new(row_label(label))
             .id(place.id)

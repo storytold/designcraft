@@ -148,10 +148,10 @@ fn the_mac_menu_shows_the_app_state() {
     apply_native_state(&mut app);
     let bar = laid_out(&app).bar;
     assert!(item(&bar, "object.group").is_some_and(|it| !it.enabled), "Group is greyed");
-    assert_eq!(item(&bar, "view.rulers").map(|it| it.kind.clone()), Some(ItemKind::Check(true)));
+    assert_eq!(item(&bar, "view.rulers").map(|it| it.kind), Some(ItemKind::Check(true)));
     app.ui.rulers = false;
     apply_native_state(&mut app);
-    assert_eq!(item(&laid_out(&app).bar, "view.rulers").map(|it| it.kind.clone()), Some(ItemKind::Check(false)));
+    assert_eq!(item(&laid_out(&app).bar, "view.rulers").map(|it| it.kind), Some(ItemKind::Check(false)));
 
     app.run("file.new", serde_json::json!({})).unwrap();
     app.run("frame.create", serde_json::json!({"rect": [0, 0, 100, 100]})).unwrap();
@@ -206,8 +206,13 @@ impl FakeBar {
 /// One frame of the desktop window with the Mac menu bar, in `main.rs`'s order: eframe's raw-input hook with the menu's
 /// events, then in every pass the app's logic, the menu's clicks (first pass only), the app's ui and the menu's sync.
 fn mac_frame(app: &mut DesignApp, menu: &mut MacMenu, ctx: &egui::Context) {
+    mac_frame_with(app, menu, ctx, Vec::new());
+}
+
+/// [`mac_frame`] with `events` in the window's input.
+fn mac_frame_with(app: &mut DesignApp, menu: &mut MacMenu, ctx: &egui::Context, events: Vec<egui::Event>) {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
-    let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let mut input = egui::RawInput { screen_rect: Some(screen), viewports: windows(app), events, ..Default::default() };
     app.raw_input_hook(ctx, &mut input);
     menu.before_input(ctx);
     let mut out = ctx.run_ui(input, |ui| {
@@ -248,4 +253,91 @@ fn a_key_equivalent_runs_its_command_with_no_menu_open() {
     mac_frame(&mut app, &mut menu, &ctx);
     mac_frame(&mut app, &mut menu, &ctx);
     assert_ne!(app.ui.frame_edges, edges, "the Frame Edges shortcut toggled them");
+}
+
+/// The windows as eframe reports them: New Window's window, while open, has the keyboard.
+fn windows(app: &DesignApp) -> egui::ViewportIdMap<egui::ViewportInfo> {
+    let info = |focused| egui::ViewportInfo { focused: Some(focused), ..Default::default() };
+    let mut all = egui::ViewportIdMap::default();
+    all.insert(egui::ViewportId::ROOT, info(!app.second_window));
+    if app.second_window {
+        all.insert(crate::state::second_window_viewport(), info(true));
+    }
+    all
+}
+
+/// An app with a new document and the Mac menu bar, a few frames in.
+fn with_bar(ctx: &egui::Context) -> (DesignApp, FakeBar, MacMenu) {
+    let mut app = mac_app();
+    app.run("file.new", serde_json::json!({})).unwrap();
+    let bar = FakeBar::default();
+    let mut menu = MacMenu::with_native(&mut app, ctx, NativeMenu::new(Box::new(bar.clone())), None);
+    for _ in 0..3 {
+        mac_frame(&mut app, &mut menu, ctx);
+    }
+    (app, bar, menu)
+}
+
+/// A menu shortcut runs its command while New Window's window has the keyboard: the key goes to that window.
+#[test]
+fn a_key_equivalent_runs_its_command_in_the_second_window() {
+    let ctx = crate::test_window::context();
+    ctx.set_embed_viewports(false);
+    egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
+        let this = viewport.ids.this;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 600.0));
+        let mut raw = egui::RawInput { viewport_id: this, screen_rect: Some(screen), max_texture_side: Some(8192), ..Default::default() };
+        raw.viewports = ctx.input(|i| i.raw.viewports.clone());
+        let mut cb = viewport.viewport_ui_cb;
+        let mut out = ctx.run_ui(raw, |ui| cb(ui));
+        out.textures_delta.clear();
+    });
+    let (mut app, bar, mut menu) = with_bar(&ctx);
+    app.second_window = true;
+    app.focus_pane = 1;
+    for _ in 0..3 {
+        mac_frame(&mut app, &mut menu, &ctx);
+    }
+    let edges = app.ui.frame_edges;
+    assert!(bar.press("view.frameEdges"));
+    mac_frame(&mut app, &mut menu, &ctx);
+    assert_ne!(app.ui.frame_edges, edges, "the shortcut ran once");
+    mac_frame(&mut app, &mut menu, &ctx);
+    assert_ne!(app.ui.frame_edges, edges, "and only once");
+}
+
+/// A command the user gives ⌘C runs from the menu bar in place of Copy.
+#[test]
+fn a_command_bound_to_cmd_c_runs_from_its_key_equivalent() {
+    let ctx = crate::test_window::context();
+    let (mut app, bar, mut menu) = with_bar(&ctx);
+    app.keymap.set_bindings(&CommandRef::new("view.frameEdges"), vec![Binding::parse("Cmd+C").unwrap()], Policy::Steal).unwrap();
+    mac_frame(&mut app, &mut menu, &ctx);
+    let edges = app.ui.frame_edges;
+    assert!(bar.press("view.frameEdges"), "the menu shows the new shortcut");
+    mac_frame(&mut app, &mut menu, &ctx);
+    mac_frame(&mut app, &mut menu, &ctx);
+    assert_ne!(app.ui.frame_edges, edges, "⌘C ran the command it is bound to");
+}
+
+/// While an input method composes at the canvas caret a menu shortcut still runs, but Undo's is the input method's.
+#[test]
+fn key_equivalents_run_while_an_input_method_composes() {
+    let ctx = crate::test_window::context();
+    let (mut app, bar, mut menu) = with_bar(&ctx);
+    let story = app.run("frame.create", serde_json::json!({"rect": [36, 36, 300, 300], "content": "text"})).unwrap()["story"].clone();
+    app.run("text.select", serde_json::json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+    mac_frame(&mut app, &mut menu, &ctx);
+    let marked = egui::ImeEvent::Preedit { text: "か".into(), active_range_chars: None };
+    mac_frame_with(&mut app, &mut menu, &ctx, vec![egui::Event::Ime(marked)]);
+    assert!(app.session.tool_composing(), "composing");
+    let edges = app.ui.frame_edges;
+    let frames = |app: &DesignApp| app.session.active().map_or(0, |d| d.doc.spreads.iter().flat_map(|sp| &sp.items).count());
+    let before = frames(&app);
+    assert!(bar.press("view.frameEdges"));
+    assert!(bar.press("edit.undo"));
+    mac_frame(&mut app, &mut menu, &ctx);
+    mac_frame(&mut app, &mut menu, &ctx);
+    assert_ne!(app.ui.frame_edges, edges, "Frame Edges ran");
+    assert_eq!(frames(&app), before, "Undo left the document alone");
 }

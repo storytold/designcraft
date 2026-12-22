@@ -18,6 +18,9 @@ use super::{DesignApp, Item, Value};
 /// no command of the engine or of [`super::UI_COMMANDS`].
 pub const SHOW_ALL_MENU_ITEMS: &str = "app.showAllMenuItems";
 
+/// The Quit row's command.
+pub(super) const QUIT: &str = "app.quit";
+
 /// The app's name in the rows the layout writes (About, Quit).
 pub(super) const APP_NAME: &str = "DesignCraft";
 
@@ -25,6 +28,8 @@ pub(super) const APP_NAME: &str = "DesignCraft";
 /// is replaced only when a rebuild gives different menus, so its revision (the bar's memo key) stays otherwise.
 pub(crate) struct MenuModel {
     key: u64,
+    /// Open Recent's files, each with whether it was there when last looked up ([`look_up_recent`]).
+    recent: Vec<(String, bool)>,
     source: Tracked<MenuBar>,
     in_window: Tracked<MenuBar>,
     /// How many times the model was built.
@@ -32,14 +37,14 @@ pub(crate) struct MenuModel {
     pub(super) builds: usize,
 }
 
-/// A fingerprint of everything the model reads: the interface language, CJK features, the recent files, the current
+/// A fingerprint of everything the model reads: the interface language, CJK features, the `recent` files, the current
 /// workspace, Edit › Menus' hidden rows and Show All, and the shortcuts in effect (the keymap's platform and the user's
 /// overrides).
-fn model_key(app: &DesignApp) -> u64 {
+fn model_key(app: &DesignApp, recent: &[(String, bool)]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     app.ui.language.hash(&mut h);
     crate::cjk_features(app).hash(&mut h);
-    app.session.prefs.recent_files.hash(&mut h);
+    recent.hash(&mut h);
     app.ui.workspace.hash(&mut h);
     app.ui.hidden_menu_items.hash(&mut h);
     app.ui.show_full_menus.hash(&mut h);
@@ -55,17 +60,30 @@ pub(super) fn keymap_key(app: &DesignApp) -> u64 {
     h.finish()
 }
 
-/// Builds the model again when its inputs changed since the last build.
-fn refresh(app: &mut DesignApp, ctx: &egui::Context) {
-    let key = model_key(app);
+/// The recent files with whether each is there. The files are looked up when the list changed and, with a menu open, at
+/// most as often as the start screen looks; with none open the last answers stay, so nothing touches the disk.
+fn look_up_recent(app: &DesignApp, ctx: &egui::Context, menu_open: bool) -> Vec<(String, bool)> {
+    let files = &app.session.prefs.recent_files;
+    let held = app.menu_model.as_ref().map(|m| &m.recent);
+    if !menu_open && let Some(held) = held.filter(|held| held.iter().map(|(path, _)| path).eq(files)) {
+        return held.clone();
+    }
+    files.iter().map(|path| (path.clone(), crate::chrome::recent_file_stat(ctx, path).exists)).collect()
+}
+
+/// Builds the model again when its inputs changed since the last build. `menu_open` says whether one of its menus is open.
+pub(super) fn refresh(app: &mut DesignApp, ctx: &egui::Context, menu_open: bool) {
+    let recent = look_up_recent(app, ctx, menu_open);
+    let key = model_key(app, &recent);
     if app.menu_model.as_ref().is_some_and(|m| m.key == key) {
         return;
     }
-    let source = build(app, ctx);
+    let source = build(app, &recent);
     let in_window = lay_out(&source, &app.ui.language);
     match &mut app.menu_model {
         Some(held) => {
             held.key = key;
+            held.recent = recent;
             if *held.source != source {
                 *held.source = source;
             }
@@ -80,6 +98,7 @@ fn refresh(app: &mut DesignApp, ctx: &egui::Context) {
         None => {
             app.menu_model = Some(MenuModel {
                 key,
+                recent,
                 source: Tracked::new(source),
                 in_window: Tracked::new(in_window),
                 #[cfg(test)]
@@ -89,16 +108,9 @@ fn refresh(app: &mut DesignApp, ctx: &egui::Context) {
     }
 }
 
-/// The menu model for the app's current state, before any platform layout: tagged, translated, filtered.
-pub fn model<'a>(app: &'a mut DesignApp, ctx: &egui::Context) -> &'a Tracked<MenuBar> {
-    refresh(app, ctx);
-    let Some(held) = app.menu_model.as_ref() else { unreachable!("refresh builds the model") };
-    &held.source
-}
-
 /// Builds the menu model again when its inputs changed: run it each frame before [`super::menu_bar`] draws the bar.
 pub fn refresh_model(app: &mut DesignApp, ctx: &egui::Context) {
-    refresh(app, ctx);
+    refresh(app, ctx, craft_menu::bar::is_open(ctx));
 }
 
 /// The model as [`refresh_model`] last built it, with the state [`apply_model_state`] last gave it; none before its first
@@ -159,13 +171,13 @@ fn menu_role(title: &str) -> MenuRole {
 /// The whole model: one menu per entry of [`super::menu_tree`], each ending with Show All Menu Items when Edit › Menus hid a row
 /// of it, with the roles the layouts place About, Preferences, Quit and Appearance by. Edit also holds the Language
 /// submenu, which only the macOS layout shows (in the app menu).
-fn build(app: &DesignApp, ctx: &egui::Context) -> MenuBar {
+fn build(app: &DesignApp, recent: &[(String, bool)]) -> MenuBar {
     let lang = &app.ui.language;
     let menus = shared_menu_tree()
         .iter()
         .map(|&(title, ref entries)| {
             let mut hidden = 0;
-            let mut children = nodes(app, ctx, entries, title, &mut hidden);
+            let mut children = nodes(app, recent, entries, title, &mut hidden);
             if title == "Edit" {
                 children.push(language_node(app));
             }
@@ -179,7 +191,7 @@ fn build(app: &DesignApp, ctx: &egui::Context) -> MenuBar {
     let mut bar = MenuBar::new(menus);
     bar.tag_item(&CommandRef::new("help.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("app.preferences"), ItemRole::Settings);
-    bar.tag_item(&CommandRef::new("app.quit"), ItemRole::Quit);
+    bar.tag_item(&CommandRef::new(QUIT), ItemRole::Quit);
     bar
 }
 
@@ -199,9 +211,10 @@ fn language_node(app: &DesignApp) -> Node {
 
 /// The nodes of `items`, whose menu path (Edit › Menus' key) is `path`: commands that aren't shown in this interface
 /// (CJK-only ones without CJK features) are left out, and so are the rows Edit › Menus hid unless Show All is on, each
-/// counted in `hidden`. Separators stay as they are; the layouts' `tidy` drops one that has nothing after it. Canvas
+/// counted in `hidden`. Quit is never hidden: a menu without the app's own gets the layout's, which the keymap doesn't know.
+/// `recent` are Open Recent's files ([`look_up_recent`]). Separators stay as they are; the layouts' `tidy` drops one that has nothing after it. Canvas
 /// context menus build their rows with this too.
-pub(super) fn nodes(app: &DesignApp, ctx: &egui::Context, items: &[Item], path: &str, hidden: &mut usize) -> Vec<Node> {
+fn nodes(app: &DesignApp, recent: &[(String, bool)], items: &[Item], path: &str, hidden: &mut usize) -> Vec<Node> {
     let lang = &app.ui.language;
     let mut out = Vec::with_capacity(items.len());
     for it in items {
@@ -209,8 +222,8 @@ pub(super) fn nodes(app: &DesignApp, ctx: &egui::Context, items: &[Item], path: 
             Item::Sep => out.push(Node::Separator),
             Item::Sub(name, children) => {
                 let sub = format!("{path}/{name}");
-                let mut rows = if sub == OPEN_RECENT { recent_nodes(app, ctx) } else { Vec::new() };
-                rows.extend(nodes(app, ctx, children, &sub, hidden));
+                let mut rows = if sub == OPEN_RECENT { recent_nodes(app, recent) } else { Vec::new() };
+                rows.extend(nodes(app, recent, children, &sub, hidden));
                 let mut node = Node::submenu(crate::i18n::tr(lang, name), rows).english(name.clone());
                 if name == APPEARANCE {
                     node = node.role(ItemRole::Appearance);
@@ -218,7 +231,9 @@ pub(super) fn nodes(app: &DesignApp, ctx: &egui::Context, items: &[Item], path: 
                 out.push(node);
             }
             Item::Cmd { id, .. } if !shown(app, id) => {}
-            Item::Cmd { label, .. } if !app.ui.show_full_menus && app.ui.hidden_menu_items.contains(&menu_key(path, label)) => *hidden += 1,
+            Item::Cmd { label, id, .. } if id != QUIT && !app.ui.show_full_menus && app.ui.hidden_menu_items.contains(&menu_key(path, label)) => {
+                *hidden += 1
+            }
             Item::Cmd { label, id, params, .. } => out.push(command_item(app, label, id, params).into()),
         }
     }
@@ -264,14 +279,13 @@ fn shortcut_chord(app: &DesignApp, id: &str, params: &Value) -> Option<Chord> {
 }
 
 /// File › Open Recent's files (`app.openRecent {index}`): the file name, the full path as the tooltip, then a separator.
-fn recent_nodes(app: &DesignApp, ctx: &egui::Context) -> Vec<Node> {
+fn recent_nodes(app: &DesignApp, recent: &[(String, bool)]) -> Vec<Node> {
     recent_items(app)
         .into_iter()
         .map(|it| match it {
             Item::Cmd { label, id, params, .. } => {
-                let path = params["index"].as_u64().and_then(|i| app.session.prefs.recent_files.get(i as usize)).cloned().unwrap_or_default();
-                let missing = !crate::chrome::recent_file_stat(ctx, &path).exists;
-                missing_recent(craft_menu::Item::new(command_ref(&id, &params), label).tooltip(path), missing, &app.ui.language).into()
+                let (path, exists) = params["index"].as_u64().and_then(|i| recent.get(i as usize)).cloned().unwrap_or_default();
+                missing_recent(craft_menu::Item::new(command_ref(&id, &params), label).tooltip(path), !exists, &app.ui.language).into()
             }
             Item::Sep | Item::Sub(..) => Node::Separator,
         })
@@ -284,7 +298,8 @@ fn missing_recent(item: craft_menu::Item, missing: bool, lang: &str) -> craft_me
 }
 
 /// The Show All Menu Items row that ends a menu (or a canvas context menu) with rows Edit › Menus hid. Choosing it leaves
-/// the menu open, showing the rows that were hidden.
+/// an in-window menu open, showing the rows that were hidden; a macOS menu closes on every choice and shows them when it
+/// opens again.
 pub(super) fn show_all_item(lang: &str) -> craft_menu::Item {
     craft_menu::Item::new(CommandRef::new(SHOW_ALL_MENU_ITEMS), crate::i18n::tr(lang, "Show All Menu Items"))
         .english("Show All Menu Items")
@@ -379,11 +394,11 @@ pub fn run_menu_command(app: &mut DesignApp, id: &str, params: &Value, from_cont
 /// left-out row are dropped, and so is a submenu with no row left. The menu is built for each pass it is open; each
 /// item is greyed by [`item_state`] here too, so a submenu whose rows are all greyed is greyed itself (the drawn rows ask
 /// [`item_state`] again, `craft_menu::context::rows_with_state`).
-pub(super) fn context_nodes<P: AsRef<str>, I: AsRef<[Item]>>(app: &DesignApp, ctx: &egui::Context, runs: &[(P, I)]) -> Vec<Node> {
+pub(super) fn context_nodes<P: AsRef<str>, I: AsRef<[Item]>>(app: &DesignApp, runs: &[(P, I)]) -> Vec<Node> {
     let mut hidden = 0;
     let mut out: Vec<Node> = Vec::new();
     for (path, items) in runs {
-        out.extend(nodes(app, ctx, items.as_ref(), path.as_ref(), &mut hidden));
+        out.extend(nodes(app, &[], items.as_ref(), path.as_ref(), &mut hidden));
     }
     if hidden > 0 && !app.ui.show_full_menus {
         out.push(Node::Separator);

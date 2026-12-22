@@ -5,7 +5,7 @@ use super::{DesignApp, ScreenMode, json};
 /// `Event::Paste` with the clipboard's text and drops the key press, and the keymap reads the chord
 /// from the frame's final modifiers, which miss a chord released within the frame; the modifiers
 /// held when it went down tell them apart. `None` when the chord is another one. The macOS menu
-/// bar hands its key equivalent back as a key press, not a paste, so the keymap runs it there.
+/// bar hands its key equivalent back as a key press, or as a click when it is plain ⌘V, never as a paste.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn paste_chord_command(app: &DesignApp, modifiers: egui::Modifiers) -> Option<&'static str> {
     let id = "edit.pasteInPlace";

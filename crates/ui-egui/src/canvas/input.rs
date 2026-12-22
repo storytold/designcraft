@@ -596,21 +596,12 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
                     }
                 }
             }
-            egui::Event::Paste(t) if wants_text => {
-                // Formatted when the system clipboard still holds what was copied here;
-                // Shift (⇧⌘V) pastes without formatting.
-                let plain = ui.input(|i| i.modifiers.shift);
-                let id = if plain { "edit.pasteWithoutFormatting" } else { "edit.paste" };
-                let _ = app.run(id, json!({"text": t}));
+            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) if wants_text => {
+                caret_clipboard(app, &e, ui.input(|i| i.modifiers.shift));
             }
             // A clipboard image with no text (a screenshot, an image copied in a browser).
             egui::Event::PasteImage(image) => {
                 let _ = app.paste_clipboard_image(crate::ClipboardImage::from_color_image(&image));
-            }
-            egui::Event::Copy | egui::Event::Cut if wants_text => {
-                // `run` puts the copied text on the system clipboard.
-                let id = if matches!(e, egui::Event::Cut) { "edit.cut" } else { "edit.copy" };
-                let _ = app.run(id, json!({}));
             }
             // The copy and paste keys arrive only as these events, also from the macOS menu bar.
             egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => {
@@ -628,6 +619,19 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
             _ => {}
         }
     }
+}
+
+/// Copy, Cut or Paste at the canvas text caret, with Shift held or not; other events do nothing.
+fn caret_clipboard(app: &mut DesignApp, event: &egui::Event, shift: bool) {
+    let (id, params) = match event {
+        // `run` puts the copied text on the system clipboard.
+        egui::Event::Copy => ("edit.copy", json!({})),
+        egui::Event::Cut => ("edit.cut", json!({})),
+        // Formatted when the system clipboard still holds what was copied here; Shift (⇧⌘V) pastes without formatting.
+        egui::Event::Paste(t) => (if shift { "edit.pasteWithoutFormatting" } else { "edit.paste" }, json!({"text": t})),
+        _ => return,
+    };
+    let _ = app.run(id, params);
 }
 
 /// A key for the active tool (caret movement, nudging, Backspace); Escape it leaves alone
@@ -661,11 +665,15 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
 /// clipboard and the active tool's keys, as the canvas handles them while no text is edited.
 /// `modifiers` are those held in that window; egui-winit sends ⌘C, ⌘X and ⌘V as `Copy`, `Cut`
 /// and `Paste` without their key press.
+///
+/// At a canvas text caret only the clipboard acts, and only with the macOS menu bar: the bar takes ⌘C, ⌘X and ⌘V from
+/// every window and hands them to the one that has the keys, though they are the caret's.
 pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
+    let typing = app.session.wants_text();
     // Presentation is for viewing: the canvas takes no keys there.
     if !keyboard_pane(app)
         || modal_open(app)
-        || app.session.wants_text()
+        || (typing && !app.native_menu)
         || app.session.tool_composing()
         || app.ui.screen_mode == ScreenMode::Presentation
     {
@@ -673,6 +681,10 @@ pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modi
     }
     let vi = app.view_info();
     for e in events {
+        if typing && !matches!(e, egui::Event::PasteImage(_)) {
+            caret_clipboard(app, &e, modifiers.shift);
+            continue;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let chord = if matches!(e, egui::Event::Paste(_)) { crate::menus::paste_chord_command(app, modifiers) } else { None };
         // The web keeps floating panels in the page, so nothing is forwarded there.

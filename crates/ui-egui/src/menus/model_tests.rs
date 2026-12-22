@@ -7,6 +7,12 @@ fn app() -> DesignApp {
     DesignApp::new(designcraft_engine::Session::new(), crate::Services::default())
 }
 
+/// The menu model for the app's current state.
+fn model<'a>(app: &'a mut DesignApp, ctx: &egui::Context) -> &'a Tracked<MenuBar> {
+    refresh_model(app, ctx);
+    source(app).expect("the model is built")
+}
+
 /// The ids of the items of the model's menu titled `title` (English), submenus included, in order.
 fn item_ids(bar: &MenuBar, title: &str) -> Vec<String> {
     fn walk(nodes: &[Node], out: &mut Vec<String>) {
@@ -142,4 +148,47 @@ fn a_language_row_fire_changes_the_language() {
     let command = CommandRef::with_params("app.language", json!({"lang": "de"}));
     app.run_fired(vec![Fired::new(command, FireSource::Menu, FirePhase::Press, 0.0)]);
     assert_eq!(app.ui.language, "de");
+}
+
+/// Open Recent says "Not found" under a file deleted since the menus were built, as soon as a menu is open. With none
+/// open the files aren't looked up again.
+#[test]
+fn an_open_menu_shows_a_recent_file_deleted_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gone.designcraft");
+    std::fs::write(&path, b"x").unwrap();
+    let mut app = app();
+    app.session.prefs.recent_files = vec![path.to_string_lossy().into_owned()];
+    let detail = |app: &DesignApp| {
+        let source = source(app).expect("the model is built");
+        source.items().into_iter().find(|it| it.command.id == "app.openRecent").expect("the recent file").detail.clone()
+    };
+    refresh(&mut app, &egui::Context::default(), false);
+    assert_eq!(detail(&app), None);
+    std::fs::remove_file(&path).unwrap();
+    // A context of its own each time: the last look-up, which a context keeps for a few seconds, is forgotten.
+    refresh(&mut app, &egui::Context::default(), false);
+    assert_eq!(detail(&app), None, "no menu is open, so the file isn't looked up");
+    refresh(&mut app, &egui::Context::default(), true);
+    assert!(detail(&app).is_some(), "the open menu says the file is gone");
+    refresh(&mut app, &egui::Context::default(), false);
+    assert!(detail(&app).is_some(), "closing the menu leaves the answer");
+}
+
+/// Quit can't be hidden: it stays the app's own row, with its shortcut, and Edit › Menus doesn't list it.
+#[test]
+fn quit_is_never_hidden() {
+    let mut app = app();
+    let ctx = egui::Context::default();
+    // Every row of the menus' first level, as a workspace saved earlier may have them.
+    app.ui.hidden_menu_items.extend(shared_menu_tree().iter().flat_map(|(title, items)| {
+        items.iter().filter_map(move |it| match it {
+            Item::Cmd { label, .. } => Some(menu_key(title, label)),
+            _ => None,
+        })
+    }));
+    let quit = model(&mut app, &ctx).items().into_iter().find(|it| it.command.id == QUIT).cloned().expect("Quit is in the menus");
+    assert!(quit.shortcut.is_some());
+    let listed = crate::menus::all_menu_items();
+    assert!(!listed.iter().any(|(_, label)| *label == quit.english.clone().unwrap_or_default()), "{listed:?}");
 }

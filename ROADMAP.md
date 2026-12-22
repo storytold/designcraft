@@ -1,6 +1,6 @@
 # DesignCraft roadmap
 
-- **2026-12-22** · The menus of every platform come from one menu model, drawn by the suite's shared `craft-menu`. On macOS, Help has the system's search field again, the DesignCraft menu holds Check for Updates, Join the ArtCraft Discord, Settings, Language, Appearance and Services, and ⌘H hides the app: Show/Hide Frame Edges is ⌃⌘H there and stays Ctrl+H on Windows and Linux. The menus grey what Presentation does not run, and Show All Menu Items leaves the menu open with every row shown.
+- **2026-12-22** · The menus of every platform come from one menu model, drawn by the suite's shared `craft-menu`. On macOS, Help has the system's search field again, the DesignCraft menu holds Check for Updates, Join the ArtCraft Discord, Settings, Language, Appearance and Services, and ⌘H hides the app: Show/Hide Frame Edges is ⌃⌘H there and stays Ctrl+H on Windows and Linux. The menus grey what Presentation does not run, and Show All Menu Items leaves an in-window menu open with every row shown.
 
 - **2026-12-21** · Paste in Place keeps the formatting of a DesignCraft text copy at an insertion point. Plain text copied in another app uses the destination formatting. Paste Into keeps a copied table available for later text pastes.
 

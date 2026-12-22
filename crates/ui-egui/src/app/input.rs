@@ -77,9 +77,15 @@ impl DesignApp {
 
     /// Runs the commands the framework fired that the app dispatches: a menu row's command chosen in a menu and routed to
     /// no component, as the menus run it (`menus::run_menu_command`), and those of [`APP_DISPATCHED`], by their UI command. Every other fired command
-    /// is dropped: the app's keymap and the tools' own controls run those. The fires are the last pass's, so a row a canvas
-    /// context menu ran in that pass (`context_menu_ran`) is among them.
+    /// is dropped: the app's keymap and the tools' own controls run those. The fires are all those since the last call, so a
+    /// row a canvas context menu ran since then (`context_menu_ran`) is among them. Those of a frame that applied an agent's
+    /// input stay inside the agent's folders, as the rest of what that input ran does.
     pub(crate) fn run_fired(&mut self, fired: Vec<craft_ui_widgets::runtime::commands::Fired>) {
+        let roots = self.fired_roots.take();
+        designcraft_engine::file_access::confine(roots.as_ref(), || self.run_fired_commands(fired));
+    }
+
+    fn run_fired_commands(&mut self, fired: Vec<craft_ui_widgets::runtime::commands::Fired>) {
         use craft_ui_widgets::runtime::commands::{FirePhase, FireSource};
         let from_context = std::mem::take(&mut self.context_menu_ran);
         for f in fired {

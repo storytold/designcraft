@@ -7,7 +7,8 @@
 //! On the desktop, egui-winit sends egui's Copy, Cut and Paste events in place of the key press for any chord of Cmd with
 //! C, X or V (Ctrl off macOS; on Windows also Shift+Delete, Ctrl+Insert and Shift+Insert). The web build sends the key
 //! press and then the event. The plain clipboard chords (Cmd+C, Cmd+X, Cmd+V, Cmd+Insert, Shift+Delete, Shift+Insert)
-//! stay with the app's canvas and text tools, so bindings on them run only through the menu; an event with more modifiers
+//! stay with the app's canvas and text tools, so bindings on them run only from the macOS menu bar
+//! (`menus::mac_bar`'s `rebound_clipboard_keys_click`); an event with more modifiers
 //! held counts as its chord, read from the frame's modifiers (Cmd+Shift+V), and runs that chord's binding.
 //!
 //! While [`Active::typing`], the text field keeps, without lookup:

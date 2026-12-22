@@ -150,6 +150,7 @@ impl DesignApp {
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
             agent_input_roots: None,
+            fired_roots: None,
             pending_shots: vec![],
             queued_shots: vec![],
             shot_token: 0,
@@ -289,6 +290,9 @@ impl DesignApp {
     /// (shortcuts, clicks on menus and dialogs) stay inside the agent's folders.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let roots = self.agent_input_roots.clone();
+        if roots.is_some() {
+            self.fired_roots.clone_from(&roots);
+        }
         designcraft_engine::file_access::confine(roots.as_ref(), || self.ui_pass(ui));
         self.release_agent_input();
     }
@@ -416,6 +420,15 @@ impl DesignApp {
                     }
                     if ui.input(|i| i.pointer.any_pressed()) {
                         self.focus_pane = 1;
+                    }
+                    // The macOS menu bar hands a key equivalent to the window that has the keys: this one's runs here.
+                    // An embedded viewport shares the main window's input, whose keys have run already.
+                    if self.native_menu
+                        && class != egui::ViewportClass::EmbeddedWindow
+                        && ui.ctx().current_pass_index() == 0
+                        && !screen_picker::busy(self)
+                    {
+                        menus::shortcuts(self, ui.ctx());
                     }
                     canvas::show(self, ui);
                 });

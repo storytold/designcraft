@@ -281,6 +281,9 @@ pub struct DesignApp {
     /// The folders of the agent whose queued input is still being applied: what that input runs is
     /// the agent's, and stays inside them ([`DesignApp::logic`], [`DesignApp::ui`]).
     agent_input_roots: Option<std::sync::Arc<designcraft_engine::file_access::AutomationRoots>>,
+    /// The agent folders the last UI pass that applied an agent's input ran in. The commands its menu rows fired run
+    /// before the next frame (`DesignApp::run_fired`), after `agent_input_roots` is released, and stay in these.
+    fired_roots: Option<std::sync::Arc<designcraft_engine::file_access::AutomationRoots>>,
     pending_shots: Vec<ShotRequest>,
     queued_shots: Vec<(u64, f64, u32)>,
     shot_token: u64,

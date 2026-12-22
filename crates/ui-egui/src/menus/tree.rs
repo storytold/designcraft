@@ -165,6 +165,8 @@ pub fn all_menu_items() -> Vec<(String, String)> {
         for it in items {
             match it {
                 Item::Sub(name, children) => walk(children, &format!("{path}/{name}"), out),
+                // Quit always shows (`model::nodes`).
+                Item::Cmd { id, .. } if id == super::model::QUIT => {}
                 Item::Cmd { label, .. } if out.iter().any(|(p, l)| p == path && l == label) => {}
                 Item::Cmd { label, .. } => out.push((path.to_string(), label.clone())),
                 Item::Sep => {}

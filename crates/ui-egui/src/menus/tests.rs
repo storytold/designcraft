@@ -273,7 +273,7 @@ fn open_menu<'a>(app: &'a mut DesignApp, runs: Vec<(&'static str, Vec<Item>)>, s
         crate::test_window::run_fired(&ctx, app);
         let opener = ui.allocate_response(egui::vec2(8.0, 8.0), egui::Sense::hover());
         let mut open = true;
-        let nodes = super::model::context_nodes(app, &ctx, &runs);
+        let nodes = super::model::context_nodes(app, &runs);
         let _ = craft_ui::menu::Menu::new("Test")
             .id(egui::Id::unique("menus-test-menu"))
             .opened_by(&opener, Trigger::Manual)
@@ -4324,6 +4324,26 @@ fn forwarded_keys_run_shortcuts() {
     app.session.execute("selection.set", &json!({"ids": [frame["id"]]})).unwrap();
     forwarded_shortcuts(&mut app, &ctx, press(Key::Delete), Modifiers::NONE);
     assert!(app.session.active().unwrap().doc.item(designcraft_doc::ItemId(frame["id"].as_u64().unwrap())).is_none(), "Delete clears the selection");
+}
+
+/// With the macOS menu bar, ⌘X and ⌘V pressed while a floating panel's window has the keyboard act at the canvas caret:
+/// the bar takes the key from every window and gives the clipboard event to the one with the keyboard.
+#[test]
+fn forwarded_clipboard_keys_act_at_the_canvas_caret_with_the_mac_menu_bar() {
+    use egui::{Event, Modifiers};
+    let ctx = egui::Context::default();
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.native_menu = true;
+    app.run("file.new", json!({})).unwrap();
+    let story = app.run("frame.create", json!({"rect": [36, 36, 200, 200], "content": "text", "text": "abcd"})).unwrap()["story"].clone();
+    app.run("text.select", json!({"story": story, "anchor": 0, "focus": 2})).unwrap();
+    assert!(app.session.wants_text());
+    let id = designcraft_doc::StoryId(story.as_u64().unwrap());
+    let text = |app: &DesignApp| app.session.active().unwrap().doc.story(id).unwrap().text.clone();
+    forwarded_shortcuts(&mut app, &ctx, vec![Event::Cut], Modifiers::MAC_CMD);
+    assert_eq!(text(&app), "cd");
+    forwarded_shortcuts(&mut app, &ctx, vec![Event::Paste("xy".into())], Modifiers::MAC_CMD);
+    assert_eq!(text(&app), "xycd");
 }
 
 #[test]

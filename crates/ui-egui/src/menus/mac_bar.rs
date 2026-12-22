@@ -15,7 +15,7 @@ use craft_ui::contract::Revision;
 use craft_ui::runtime::windows::WindowHost;
 
 use super::DesignApp;
-use super::model::{APP_NAME, apply_model_state, keymap_key, layout_label, refresh_model, source};
+use super::model::{APP_NAME, apply_model_state, keymap_key, layout_label, refresh, refresh_model, source};
 
 /// The commands the app menu lists just after About, in this order. The model has them in Help.
 const AFTER_ABOUT: [&str; 2] = ["help.checkForUpdates", "help.discord"];
@@ -46,7 +46,33 @@ pub(crate) fn laid_out(app: &DesignApp) -> Layout {
     let empty = MenuBar::new(Vec::new());
     let mut layout = mac_layout(source(app).map_or(&empty, |source| &**source), &options);
     after_about(&mut layout.bar);
+    for menu in &mut layout.bar.menus {
+        rebound_clipboard_keys_click(&mut menu.children);
+    }
     layout
+}
+
+/// Has ⌘C, ⌘X or ⌘V come back as a click of its item when the user gave the chord to another command: craft_menu hands the
+/// chords themselves back to egui as Copy, Cut and Paste, which say nothing of the command that holds them.
+fn rebound_clipboard_keys_click(nodes: &mut [Node]) {
+    use craft_keymap::{Key, Mods};
+    for node in nodes {
+        match node {
+            Node::Item(item) => {
+                let own = match item.shortcut {
+                    Some(chord) if chord == Chord::new(Mods::CMD, Key::C) => "edit.copy",
+                    Some(chord) if chord == Chord::new(Mods::CMD, Key::X) => "edit.cut",
+                    Some(chord) if chord == Chord::new(Mods::CMD, Key::V) => "edit.paste",
+                    _ => continue,
+                };
+                if item.command.id != own {
+                    item.layout_shortcut = true;
+                }
+            }
+            Node::Submenu { children, .. } => rebound_clipboard_keys_click(children),
+            _ => {}
+        }
+    }
 }
 
 /// Moves the [`AFTER_ABOUT`] items from the other menus to just after About in the app menu.
@@ -120,15 +146,16 @@ impl MacMenu {
     }
 
     /// After the frame's pass: sets what may run from the menus (nothing of the app's but Quit while a dialog, About or Quick
-    /// Apply is open or a shortcut is being recorded; a text field's own keys while it has them), gives the model its
+    /// Apply is open or a shortcut is being recorded; a text field's own keys while it has them, or while an input method
+    /// composes at the canvas caret, where ⌘S and ⌘Q still run and ⌘Z is the input method's), gives the model its
     /// state when a menu opened or the model was built again, and brings the menus up to date when the model, the
     /// shortcuts or the language changed.
     pub fn sync(&mut self, app: &mut DesignApp, ctx: &egui::Context) {
-        let typing = typing(ctx);
+        let typing = typing(ctx) || app.session.tool_composing();
         let gate = Gate::default().modal(crate::panel_docking::modal_open(app)).recording_shortcut(app.shortcut_recording()).text_editing(typing);
         self.native.set_gate(gate);
-        refresh_model(app, ctx);
         let opened = self.native.take_opened();
+        refresh(app, ctx, opened);
         if opened || source(app).map(|source| source.revision()) != self.stated {
             apply_native_state(app);
             self.stated = source(app).map(|source| source.revision());
