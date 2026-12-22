@@ -274,9 +274,13 @@ fn lines(doc: &Document, lang: &str) -> Lines {
         trapping::rows(doc)
             .into_iter()
             .map(|r| {
-                let widths = tr(lang, "Trap width {default}, black {black}")
-                    .replace("{default}", &measure(r.settings.width_default))
-                    .replace("{black}", &measure(r.settings.width_black));
+                let effect = if r.name == NO_TRAP {
+                    tr(lang, "No trapping").to_owned()
+                } else {
+                    tr(lang, "Trap width {default}, black {black}")
+                        .replace("{default}", &measure(r.settings.width_default))
+                        .replace("{black}", &measure(r.settings.width_black))
+                };
                 let pages = usage.pages(&r.name);
                 let used = if r.name == DEFAULT && usage.unassigned() > 0 {
                     Some(tr(lang, "Used by all pages without an assignment").to_owned())
@@ -288,7 +292,7 @@ fn lines(doc: &Document, lang: &str) -> Lines {
                 } else {
                     r.overridden.then(|| tr(lang, "Changed in this document").to_owned())
                 };
-                let detail = std::iter::once(widths).chain(own).chain(used).collect::<Vec<_>>().join(" · ");
+                let detail = std::iter::once(effect).chain(own).chain(used).collect::<Vec<_>>().join(" · ");
                 Line { name: r.name, detail }
             })
             .collect(),
