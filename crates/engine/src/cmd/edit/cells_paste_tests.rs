@@ -62,6 +62,22 @@ fn tabbed_text_over_one_cell_fills_right_and_down_and_keeps_cell_formatting() {
     s.doc().unwrap().doc.check().unwrap();
 }
 
+/// #4901: Paste without Formatting put all the text into the first cell, with the cells selected or
+/// with the caret in that cell.
+#[test]
+fn paste_without_formatting_fills_each_cell() {
+    for selected in [true, false] {
+        let (mut s, sid, tid) = table(2, 2);
+        s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+        if !selected {
+            s.active_mut().unwrap().selection.cells = None;
+        }
+        s.execute("edit.pasteWithoutFormatting", &json!({"text": "a\tb\nc\td"})).unwrap();
+        assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]], "cells selected: {selected}");
+        s.doc().unwrap().doc.check().unwrap();
+    }
+}
+
 #[test]
 fn a_grid_that_does_not_fit_changes_nothing() {
     let (mut s, sid, tid) = table(3, 3);

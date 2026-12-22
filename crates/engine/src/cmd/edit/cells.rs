@@ -237,7 +237,8 @@ fn write_text(cell: &mut Cell, field: &str) -> bool {
     true
 }
 
-/// `edit.paste` over table cells. `None`: not a cell paste, so the paste goes on as at any caret.
+/// `edit.paste` and `edit.pasteWithoutFormatting` over table cells. `None`: not a cell paste, so
+/// the paste goes on as at any caret.
 ///
 /// - P2: with cells selected, the clipboard's text (`text`, else the text copied here) fills
 ///   them from the top-left selected cell. Text whose fields are all empty is refused.
@@ -246,8 +247,8 @@ fn write_text(cell: &mut Cell, field: &str) -> bool {
 /// - P1: with cells selected, cells or a whole table copied here replace the cells from the
 ///   top-left selected cell; with text selected in a cell instead, the copy pastes at the caret
 ///   as a table nested in that cell.
-/// - With `formatted` false (`plainText` with its own text) cells or a table copied here paste as
-///   `text`, by P2 and P3.
+/// - With `formatted` false (`plainText` with its own text, or Paste without Formatting) cells
+///   or a table copied here paste as plain text, by P2 and P3.
 pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) -> Result<Option<Value>> {
     if s.active().is_none() {
         return Ok(None);
