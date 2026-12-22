@@ -369,6 +369,10 @@ fn sets_attributes(p: &Value) -> bool {
 pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.cell.edit";
     let name = str_param(p, "name").ok_or_else(|| bad(ID, "missing name"))?.to_string();
+    // [None] stands for "no cell style": it has no settings to edit, only to duplicate.
+    if name == designcraft_doc::NO_CELL_STYLE {
+        return Err(bad(ID, "[None] can't be edited; duplicate it to make a style of your own"));
+    }
     let stroke = stroke_param(s, p.get("stroke"), ID)?;
     let p = p.clone();
     s.edit(|d, _| {
@@ -1121,6 +1125,20 @@ mod style_tests {
     }
 
     #[test]
+    fn the_none_cell_style_can_only_be_duplicated() {
+        let (mut s, _) = with_table();
+        let before = s.doc().unwrap().doc.styles.cell.clone();
+        for p in [json!({"name": "[None]", "fill": "[Black]"}), json!({"name": "[None]", "insets": 9}), json!({"name": "[None]", "rename": "Blank"})]
+        {
+            assert!(s.execute("style.cell.edit", &p).is_err(), "{p}");
+        }
+        assert!(s.execute("style.cell.delete", &json!({"name": "[None]"})).is_err());
+        assert_eq!(s.doc().unwrap().doc.styles.cell, before, "[None] and the style list are unchanged");
+        let copy = s.execute("style.cell.duplicate", &json!({"name": "[None]"})).unwrap()["name"].as_str().unwrap().to_string();
+        assert!(s.execute("style.cell.edit", &json!({"name": copy, "fill": "[Black]"})).is_ok(), "its copy is an ordinary style");
+    }
+
+    #[test]
     fn a_long_based_on_chain_is_still_checked_for_loops() {
         let (mut s, _) = with_table();
         s.execute("style.cell.create", &json!({"name": "A0"})).unwrap();
@@ -1162,7 +1180,6 @@ mod style_tests {
     #[test]
     fn deleting_with_the_built_in_default_keeps_the_look_even_when_the_built_in_was_edited() {
         let (mut s, sid) = with_table();
-        s.execute("style.cell.edit", &json!({"name": "[None]", "fill": "[Black]"})).unwrap();
         s.execute("style.table.edit", &json!({"name": "[Basic Table]", "border": {"weight": 9, "color": "[Black]"}})).unwrap();
         s.execute("style.cell.create", &json!({"name": "Light", "fill": "[Paper]"})).unwrap();
         s.execute("style.table.create", &json!({"name": "Thin", "border": {"weight": 1, "color": "[Black]"}})).unwrap();

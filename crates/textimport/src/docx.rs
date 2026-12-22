@@ -475,6 +475,8 @@ struct ImportContext<'a> {
     warned_objects: bool,
     /// Whether a private-use story marker was removed from the file's text (#4247).
     dropped_markers: bool,
+    /// A link's address was left out.
+    lost_links: bool,
     source: Source,
     notes_done: HashSet<u32>,
     note_bytes: usize,
@@ -498,6 +500,7 @@ struct ImportContext<'a> {
 fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
     let Some(part) = ctx.doc.parts.get(&id) else { return Story::with_text(StoryId(0), "", ParaFormat::default()) };
     if part.blocks.iter().any(|b| matches!(b.as_ref(), Block::Table(_))) {
+        note_cell_links(ctx, &part.blocks);
         return Story::with_text(StoryId(0), &plain_blocks(&part.blocks, &mut ctx.dropped_markers), ParaFormat::default());
     }
     let mut note = Story::new(StoryId(0));
@@ -512,8 +515,26 @@ fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
     note
 }
 
+/// Note the link targets in `p`: its text comes in, but stories have no place for them yet. A
+/// link inside the file itself (a table of contents) is not one to report.
+fn note_links(ctx: &mut ImportContext<'_>, p: &Paragraph) {
+    ctx.lost_links |=
+        p.runs.iter().any(|r| r.len > 0 && r.props.del.is_none() && r.props.link.as_deref().is_some_and(|l| !l.is_empty() && !l.starts_with('#')));
+}
+
+/// [`note_links`] for every paragraph of `blocks`, which come in as plain text.
+fn note_cell_links(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>]) {
+    for block in blocks {
+        match block.as_ref() {
+            Block::Para(p) => note_links(ctx, p),
+            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| note_cell_links(ctx, &c.blocks)),
+        }
+    }
+}
+
 fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) {
     let para_at = st.len();
+    note_links(ctx, p);
     let style = p.props.style.as_ref().and_then(|id| ctx.names.get(id)).cloned().unwrap_or_else(|| ctx.default_para.clone());
 
     let mut attrs = para_attrs(&p.props);
@@ -544,11 +565,6 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         }
     };
     for (at, c) in p.text.char_indices() {
-        // A private-use character from the file is not a marker the importer inserted (#4247).
-        if crate::is_story_marker(c) {
-            ctx.dropped_markers = true;
-            continue;
-        }
         let run = p
             .runs
             .iter()
@@ -564,6 +580,12 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
             if c == craft_wordmodel::para::OBJ {
                 object_i = object_i.saturating_add(1);
             }
+            continue;
+        }
+        // A private-use character from the file is not a marker the importer inserted (#4247).
+        // Recorded only for kept text: a tracked deletion is not the filter's loss.
+        if crate::is_story_marker(c) {
+            ctx.dropped_markers = true;
             continue;
         }
 
@@ -596,10 +618,16 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                             // Importing the footnote moves its lists on and notes its number
                             // mark's style; a footnote past the budget is left empty, so it
                             // must leave none of that behind.
-                            let before = (ctx.note_numbering.clone(), ctx.note_mark_styles.clone(), ctx.warned_objects, ctx.warnings.clone());
+                            let before = (
+                                ctx.note_numbering.clone(),
+                                ctx.note_mark_styles.clone(),
+                                (ctx.warned_objects, ctx.lost_links, ctx.dropped_markers),
+                                ctx.warnings.clone(),
+                            );
                             let note = note_story(ctx, *id);
                             if ctx.note_bytes.saturating_add(note.text.len()) > MAX_NOTE_BYTES {
-                                (ctx.note_numbering, ctx.note_mark_styles, ctx.warned_objects, ctx.warnings) = before;
+                                (ctx.note_numbering, ctx.note_mark_styles, (ctx.warned_objects, ctx.lost_links, ctx.dropped_markers), ctx.warnings) =
+                                    before;
                                 add_warning(
                                     &mut ctx.warnings,
                                     format!(
@@ -724,6 +752,7 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                         for (c, cell) in row.cells.iter().enumerate() {
                             let mut pieces = CellPieces::new();
                             plain_pieces(&cell.blocks, ctx.names, &mut pieces, &mut ctx.dropped_markers);
+                            note_cell_links(ctx, &cell.blocks);
                             if let Some(target) = t.cell_mut(r, c) {
                                 format_cell(&mut target.text, &pieces);
                             }
@@ -780,6 +809,7 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
         default_para,
         warned_objects: false,
         dropped_markers: false,
+        lost_links: false,
         source,
         notes_done: HashSet::new(),
         note_bytes: 0,
@@ -798,17 +828,23 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
         };
         add_warning(&mut ctx.warnings, message.into());
     }
+    // Markdown reports its links itself (`markdown::import`).
+    if ctx.lost_links && ctx.source == Source::Word {
+        add_warning(&mut ctx.warnings, "Links came in as their text: their addresses were not imported.".into());
+    }
     if ctx.dropped_markers {
         let file = match ctx.source {
             Source::Word => "Word",
             Source::Markdown => "Markdown",
         };
-        add_warning(
-            &mut ctx.warnings,
-            format!(
-                "Private-use characters (U+E000–U+E1FF) from the {file} file were removed: stories use them as markers, but a font can also use them for visible symbols."
-            ),
+        let message = format!(
+            "Private-use characters (U+E000–U+E1FF) from the {file} file were removed: stories use them as markers, but a font can also use them for visible symbols."
         );
+        // Appended outside the ordinary cap: unlike the capped warnings, this one reports lost
+        // visible content, so it stays even when other diagnostics filled the list.
+        if !ctx.warnings.contains(&message) {
+            ctx.warnings.push(message);
+        }
     }
     // Styles used in the body and in its footnotes, and on the footnotes' number marks.
     let stories = || std::iter::once(&story).chain(story.notes.iter().map(|n| &n.text));

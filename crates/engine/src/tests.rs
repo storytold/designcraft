@@ -565,6 +565,55 @@ fn pen_draws_and_direct_selection_edits() {
     assert_eq!(a, designcraft_geom::Point::new(90.0, 72.0));
 }
 
+/// #4276: closing a path leaves it selected, yet the pen must immediately start a second path;
+/// the same holds when any other object (including an open path) is already selected.
+#[test]
+fn pen_draws_a_second_path_after_closing_and_with_existing_selection() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.set_tool("pen");
+    let click = |s: &mut Session, x: f64, y: f64| {
+        s.pointer(&PointerEvent::new(PointerKind::Down, x, y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, x, y), v).unwrap();
+    };
+
+    // First closed path (stays selected after closing).
+    click(&mut s, 80.0, 80.0);
+    click(&mut s, 160.0, 80.0);
+    click(&mut s, 120.0, 150.0);
+    click(&mut s, 80.0, 80.0);
+    let first_id = s.doc().unwrap().doc.spreads[0].items[0].id;
+    let first_path = s.doc().unwrap().doc.item(first_id).unwrap().path.clone();
+    assert_eq!(s.doc().unwrap().selection.items, vec![first_id]);
+    assert!(first_path.subpaths[0].closed);
+
+    // Immediately draw a second closed path without deselecting (including a dragged smooth 2nd point).
+    click(&mut s, 260.0, 80.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, 360.0, 80.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 390.0, 110.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 390.0, 110.0), v).unwrap();
+    click(&mut s, 310.0, 170.0);
+    click(&mut s, 260.0, 80.0);
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 2, "second closed path created");
+    let second = &s.doc().unwrap().doc.spreads[0].items[1];
+    assert_ne!(second.id, first_id);
+    assert!(second.path.subpaths[0].closed);
+    assert_eq!(second.path.subpaths[0].anchors.len(), 3);
+    assert_eq!(s.doc().unwrap().doc.item(first_id).unwrap().path, first_path, "first path untouched");
+
+    // With an open path selected, clicking elsewhere starts a new path instead of mutating it.
+    let open_id = designcraft_doc::ItemId(
+        s.execute("path.create", &json!({"anchors": [{"p": [80, 260]}, {"p": [160, 260]}]})).unwrap()["id"].as_u64().unwrap(),
+    );
+    let open_path = s.doc().unwrap().doc.item(open_id).unwrap().path.clone();
+    assert_eq!(s.doc().unwrap().selection.items, vec![open_id]);
+    click(&mut s, 260.0, 260.0);
+    click(&mut s, 360.0, 260.0);
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 4, "new path created alongside selected open path");
+    assert_eq!(s.doc().unwrap().doc.item(open_id).unwrap().path, open_path, "selected open path untouched");
+}
+
 /// Direct Selection shows a selected object's text wrap outline points and drags them; the pen
 /// adds points on that outline. The object's own path stays as it was.
 #[test]
@@ -3598,4 +3647,194 @@ fn multi_chunk_spread_runs_autosize_and_live_caption_passes() {
     assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "First");
     s.execute("object.label", &json!({"ids": [src], "label": "Updated"})).unwrap();
     assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "Updated");
+}
+
+/// Per-spread pasteboards do not enlarge while moving objects in the margins, enlarge after
+/// switching to another view and coming back (for both document and parent spreads), and shrink
+/// back to a reasonable size when a far-away object is moved back or deleted (#4071).
+#[test]
+fn spread_pasteboards_enlarge_on_view_switch_and_shrink_when_distant_items_leave() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
+    let base = s.layout();
+    assert_eq!(base.slots.len(), 3);
+    assert_eq!(base.slots[0].pasteboard.y1, base.slots[1].pasteboard.y0);
+    assert_eq!(base.slots[1].pasteboard.y1, base.slots[2].pasteboard.y0);
+
+    // Create a large object reaching past spread 1's bottom pasteboard margin.
+    let r = s.execute("frame.create", &json!({"spread": 1, "rect": [100, 820, 300, 1250], "content": "unassigned"})).unwrap();
+    let id = r["id"].as_u64().unwrap();
+    // Moving/creating in the margins does NOT enlarge the pasteboard in the current view.
+    let during = s.layout();
+    assert_eq!(during.slots[1].pasteboard, base.slots[1].pasteboard);
+    assert_eq!(during.slots[2].bounds, base.slots[2].bounds);
+
+    // Switching to another view (parents) and coming back enlarges spread 1's pasteboard.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    // Parent spreads also have their own pasteboard and enlarge only after switching away and back.
+    let parent_base = s.layout();
+    assert!(!parent_base.slots.is_empty());
+    s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [100, 820, 300, 1200], "content": "unassigned"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_base.slots[0].pasteboard);
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+
+    let grown = s.layout();
+    assert!(grown.slots[1].pasteboard.height() > base.slots[1].pasteboard.height());
+    assert!(grown.slots[2].bounds.y0 > base.slots[2].bounds.y0);
+    assert_eq!(grown.slots[1].pasteboard.y1, grown.slots[2].pasteboard.y0);
+
+    // Moving the distant object partway back shrinks spread 1's pasteboard smoothly while keeping
+    // the object inside it, and moving it back onto the page returns to the base size.
+    s.execute("transform.move", &json!({"ids": [id], "dx": 0, "dy": -200})).unwrap();
+    let partway = s.layout();
+    assert!(partway.slots[1].pasteboard.height() < grown.slots[1].pasteboard.height());
+    assert!(partway.slots[1].pasteboard.height() > base.slots[1].pasteboard.height());
+    s.execute("transform.move", &json!({"ids": [id], "dx": 0, "dy": -500})).unwrap();
+    let moved_back = s.layout();
+    assert_eq!(moved_back.slots[1].pasteboard, base.slots[1].pasteboard);
+    assert_eq!(moved_back.slots[2].bounds, base.slots[2].bounds);
+
+    // Switching back to parents shows the parent spread's enlarged pasteboard, and deleting its
+    // far-away item returns that parent pasteboard to its base size.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    let parent_grown = s.layout();
+    assert!(parent_grown.slots[0].pasteboard.height() > parent_base.slots[0].pasteboard.height());
+    let pid = s.doc().unwrap().doc.parents[0].items[0].id.0;
+    s.execute("selection.set", &json!({"ids": [pid]})).unwrap();
+    s.execute("edit.clear", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_base.slots[0].pasteboard);
+
+    // Undo after deleting an expanded distant item restores its enlarged pasteboard; redo shrinks it again.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_grown.slots[0].pasteboard);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_base.slots[0].pasteboard);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_grown.slots[0].pasteboard);
+
+    // Back on document spreads: undo moves the distant item back out and restores the enlarged
+    // pasteboard; a bleed-only documentSetup repagination must preserve that expanded pasteboard.
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let restored = s.layout();
+    assert_eq!(restored.slots[1].pasteboard, grown.slots[1].pasteboard);
+    let old_sp_id = s.doc().unwrap().doc.spreads[1].id;
+    s.execute("layout.documentSetup", &json!({"bleed": [9, 9, 9, 9]})).unwrap();
+    assert_ne!(s.doc().unwrap().doc.spreads[1].id, old_sp_id, "documentSetup repaginates spreads");
+    assert!(s.layout().slots[1].pasteboard.height() > base.slots[1].pasteboard.height(), "expanded pasteboard survives repagination");
+
+    // Activating another document while an interaction preview temporarily moves the distant item
+    // onto the page must not shrink the committed pasteboard snapshot when cancelled.
+    let expanded_before_preview = s.layout().slots[1].pasteboard;
+    s.begin_interaction("Move").unwrap();
+    s.preview("transform.move", json!({"ids": [id], "dx": 0, "dy": -700})).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.set_active(0);
+    s.cancel_interaction();
+    assert_eq!(s.layout().slots[1].pasteboard, expanded_before_preview);
+}
+
+#[test]
+fn closing_document_refreshes_newly_active_pasteboard() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let base_a = s.layout().slots[0].pasteboard;
+    s.execute("frame.create", &json!({"rect": [100, 900, 200, 1200], "content": "unassigned"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, base_a);
+
+    // Open B, create C with a distant item, then close B in background: C stays active and unrefreshed.
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let base_c = s.layout().slots[0].pasteboard;
+    s.execute("frame.create", &json!({"rect": [100, 900, 200, 1200], "content": "unassigned"})).unwrap();
+    s.close_document(1);
+    assert_eq!(s.active_index(), Some(1));
+    assert_eq!(s.layout().slots[0].pasteboard, base_c, "background close must not refresh active doc");
+
+    // Closing active C returns to A and refreshes A's pasteboard.
+    s.close_document(1);
+    assert_eq!(s.active_index(), Some(0));
+    assert!(s.layout().slots[0].pasteboard.height() > base_a.height(), "returning to A via close must enlarge pasteboard");
+
+    // Closing index 0 when active switches index 0 to the next doc (same index, different uid) and refreshes it.
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let base_next = s.layout().slots[0].pasteboard;
+    s.execute("frame.create", &json!({"rect": [100, 900, 200, 1200], "content": "unassigned"})).unwrap();
+    s.set_active(0);
+    s.close_document(0);
+    assert_eq!(s.active_index(), Some(0));
+    assert!(s.layout().slots[0].pasteboard.height() > base_next.height());
+}
+
+#[test]
+fn autosize_shrink_updates_pasteboard_and_skips_previews() {
+    let mut s = session();
+    let base_pb = s.layout().slots[0].pasteboard;
+    let long_text = "Line\n".repeat(40);
+    let tf = s.execute("frame.create", &json!({"rect": [50, 700, 180, 760], "content": "text", "text": long_text})).unwrap();
+    let tf_id = designcraft_doc::ItemId(tf["id"].as_u64().unwrap());
+    let sid = s.doc().unwrap().doc.item(tf_id).unwrap().text_frame().unwrap().story;
+    s.execute("object.textFrameOptions", &json!({"ids": [tf_id.0], "autoSize": "heightOnly"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, base_pb);
+
+    // Switch view and back to enlarge the pasteboard around the auto-sized tall frame.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+    let grown_pb = s.layout().slots[0].pasteboard;
+    assert!(grown_pb.height() > base_pb.height());
+
+    // A preview interaction that shrinks text must not shrink the pasteboard until committed.
+    let len = s.doc().unwrap().doc.story(sid).unwrap().text.len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": len})).unwrap();
+    s.begin_interaction("Edit").unwrap();
+    s.preview("text.insert", json!({"text": "Hi"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+    s.cancel_interaction();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+
+    // Replacing the story with short text shrinks the heightOnly frame and updates the pasteboard immediately.
+    let len = s.doc().unwrap().doc.story(sid).unwrap().text.len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": len})).unwrap();
+    s.execute("text.insert", &json!({"text": "Hi"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, base_pb, "pasteboard must shrink after autosize_changed");
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+}
+
+#[test]
+fn transform_resize_on_autosize_frame_defers_pasteboard_shrink() {
+    let mut s = session();
+    let base_pb = s.layout().slots[0].pasteboard;
+    let prose = "Word ".repeat(160);
+    let tf = s.execute("frame.create", &json!({"rect": [50, 700, 180, 760], "content": "text", "text": prose})).unwrap();
+    let tf_id = designcraft_doc::ItemId(tf["id"].as_u64().unwrap());
+    s.execute("object.textFrameOptions", &json!({"ids": [tf_id.0], "autoSize": "heightOnly", "autoSizeReference": "topLeft"})).unwrap();
+
+    // Refresh pasteboards via view switch so the tall auto-sized frame expands the pasteboard.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+    let grown_pb = s.layout().slots[0].pasteboard;
+    assert!(grown_pb.height() > base_pb.height());
+
+    // Temporarily shortening the frame via transform.resize at the same width: autosize restores
+    // the text-driven height, so the pasteboard must retain its pre-command expansion.
+    let b = s.doc().unwrap().doc.item(tf_id).unwrap().bounds();
+    s.execute("transform.resize", &json!({"ids": [tf_id.0], "from": [b.x0, b.y0, b.x1, b.y1], "to": [b.x0, b.y0, b.x1, 760.0]})).unwrap();
+    let after_same_w = s.doc().unwrap().doc.item(tf_id).unwrap().bounds();
+    assert!((after_same_w.y1 - b.y1).abs() < 1.0, "autosize must restore tall frame height");
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb, "intermediate resize must not discard needed pasteboard expansion");
+
+    // Widening the frame lets the text wrap into fewer lines so the final frame is genuinely
+    // shorter, and the pasteboard must shrink to match it.
+    s.execute("transform.resize", &json!({"ids": [tf_id.0], "from": [after_same_w.x0, after_same_w.y0, after_same_w.x1, after_same_w.y1], "to": [after_same_w.x0, after_same_w.y0, after_same_w.x0 + 480.0, 760.0]}))
+        .unwrap();
+    let after_wide = s.doc().unwrap().doc.item(tf_id).unwrap().bounds();
+    assert!(after_wide.height() < after_same_w.height(), "widened frame must end up shorter");
+    assert!(s.layout().slots[0].pasteboard.height() < grown_pb.height(), "genuinely shorter final frame must shrink pasteboard");
+
+    // Undo restores the pre-command expanded pasteboard.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
 }

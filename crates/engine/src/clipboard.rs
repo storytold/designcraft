@@ -1,0 +1,162 @@
+//! What an object copy holds and how it travels: the snapshot a copy keeps for paste in this
+//! process, DesignCraft's own clipboard flavour for paste in another DesignCraft, and the
+//! craft-objects payload for paste in another Craft app ([`objects`]).
+
+use std::sync::Arc;
+
+use designcraft_doc::Document;
+
+pub mod objects;
+
+/// One object copy: the clipping (a document whose spread 0 holds copies of the copied items, in
+/// spread coordinates, with the stories, swatches, styles and assets they use) and the x Paste
+/// measures their distance from (the spine, or the left edge of single-sided pages).
+#[derive(Clone, Debug)]
+pub struct ClipSnapshot {
+    pub doc: Arc<Document>,
+    pub origin: f64,
+}
+
+/// The MIME type of DesignCraft's own clipboard flavour.
+pub const PRIVATE_MIME: &str = "application/x-designcraft-clip-v1";
+
+/// The MIME type of the Craft apps' shared object flavour.
+pub const OBJECTS_MIME: &str = craft_objects::MIME;
+
+/// The private flavour's first bytes. After them: the origin (f64, little-endian), the length of
+/// the clipping's `.designcraft` bytes (u64, little-endian), then those bytes. The length lets a
+/// read ignore what follows the document: a Windows read may pad the data with zero bytes.
+const PRIVATE_MAGIC: &[u8; 8] = b"DCCLIP\x00\x01";
+
+/// DesignCraft's own flavour of `snap`: the clipping as File › Save writes a document, and the
+/// origin. `None` when the document can't be written.
+pub fn encode_private(snap: &ClipSnapshot) -> Option<Vec<u8>> {
+    let doc = crate::cmd::to_bytes(&snap.doc).map_err(|e| log::warn!("the copy's DesignCraft flavour: {e}")).ok()?;
+    let mut out = Vec::with_capacity(PRIVATE_MAGIC.len() + 16 + doc.len());
+    out.extend_from_slice(PRIVATE_MAGIC);
+    out.extend_from_slice(&snap.origin.to_le_bytes());
+    out.extend_from_slice(&(doc.len() as u64).to_le_bytes());
+    out.extend_from_slice(&doc);
+    Some(out)
+}
+
+/// The copy in [`encode_private`]'s bytes. They come from another process, so the document is
+/// read and checked as File › Open reads a file.
+pub fn decode_private(bytes: &[u8]) -> Result<ClipSnapshot, String> {
+    let rest = bytes.strip_prefix(PRIVATE_MAGIC).ok_or("not a DesignCraft clip")?;
+    let (origin, rest) = rest.split_first_chunk::<8>().ok_or("the DesignCraft clip is cut short")?;
+    let (len, rest) = rest.split_first_chunk::<8>().ok_or("the DesignCraft clip is cut short")?;
+    let origin = f64::from_le_bytes(*origin);
+    if !origin.is_finite() {
+        return Err("the DesignCraft clip's origin is not a number".into());
+    }
+    let doc = usize::try_from(u64::from_le_bytes(*len)).ok().and_then(|len| rest.get(..len)).ok_or("the DesignCraft clip is cut short")?;
+    let doc = crate::cmd::from_bytes(doc).map_err(|e| e.to_string())?;
+    Ok(ClipSnapshot { doc: Arc::new(doc), origin })
+}
+
+/// The copy in a craft-objects bundle another Craft app wrote, and the names of what the paste
+/// could not keep, for people ("gradient shape").
+pub fn decode_objects(bytes: &[u8]) -> Result<(ClipSnapshot, Vec<String>), String> {
+    let decoded = craft_objects::bundle::decode(bytes, &craft_objects::Limits::DEFAULT).map_err(|e| e.to_string())?;
+    let (snap, report) = objects::from_objects(decoded)?;
+    Ok((snap, report.dropped().iter().map(|f| f.name().replace('_', " ")).collect()))
+}
+
+/// The formatted text in a craft-objects bundle, for a paste at the caret; `None` when the
+/// bundle can't be read or holds no text.
+pub fn text_from_objects_bundle(bytes: &[u8]) -> Option<TextClip> {
+    let decoded = craft_objects::bundle::decode(bytes, &craft_objects::Limits::DEFAULT).map_err(|e| log::warn!("pasted objects: {e}")).ok()?;
+    objects::text_from_objects(&decoded.payload)
+}
+
+/// Copied text with its formatting: a frameless story slice, its plain text, and the document its
+/// styles, swatches and placed graphics come from.
+pub type TextClip = (Arc<designcraft_doc::Story>, String, Arc<Document>);
+
+/// What a copy made in this process leaves with the system clipboard, by which Paste knows the
+/// clipboard still holds that copy: an object copy's snapshot, or a text copy's slice (the
+/// [`TextClip`]'s).
+#[derive(Clone, Debug)]
+pub enum OwnCopy {
+    Objects(Arc<ClipSnapshot>),
+    Text(Arc<designcraft_doc::Story>),
+}
+
+impl OwnCopy {
+    /// Whether both are the same copy.
+    pub fn is(&self, other: &OwnCopy) -> bool {
+        match (self, other) {
+            (OwnCopy::Objects(a), OwnCopy::Objects(b)) => Arc::ptr_eq(a, b),
+            (OwnCopy::Text(a), OwnCopy::Text(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// A text copy that is exactly one table of a document story: the copied slice (the
+/// [`TextClip`]'s, which the copy is of while that clip is the session's), the document as it was
+/// at the copy, the story and the table.
+pub(crate) struct TableCopy {
+    pub(crate) slice: Arc<designcraft_doc::Story>,
+    pub(crate) doc: Arc<Document>,
+    pub(crate) story: designcraft_doc::StoryId,
+    pub(crate) table: Arc<designcraft_doc::Table>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::Session;
+
+    #[test]
+    fn the_private_flavour_keeps_the_items_their_story_an_embedded_asset_and_the_origin() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
+        let text = s.execute("frame.create", &json!({"rect": [72, 72, 272, 132], "content": "text", "text": "Copied words"})).unwrap()["id"].clone();
+        let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png();
+        let pic =
+            s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "dot.png", "x": 72, "y": 200})).unwrap()["id"].clone();
+        s.execute("selection.set", &json!({"ids": [text, pic]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let snap = s.clipboard.clone().unwrap();
+        // A Windows read may leave zero bytes after the data.
+        let mut bytes = encode_private(&snap).expect("the flavour");
+        bytes.extend([0; 7]);
+        let back = decode_private(&bytes).expect("it decodes");
+        assert_eq!(back.origin, snap.origin);
+        let ids = |d: &Document| d.spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(ids(&back.doc), ids(&snap.doc));
+        assert!(back.doc.stories.values().any(|st| st.text == "Copied words"), "the story's text");
+        let asset = back.doc.assets.values().next().expect("the placed image");
+        assert_eq!(asset.data.load().unwrap().as_slice(), png.as_slice(), "the embedded image's bytes");
+        assert!(decode_private(&bytes[..bytes.len() - 20]).is_err(), "cut short");
+        assert!(decode_private(b"DCCLIP").is_err());
+    }
+
+    #[test]
+    fn the_private_flavour_of_a_copy_from_a_later_spread_pastes_in_place_there() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4, "facingPages": true})).unwrap();
+        let spread = serde_json::to_value(designcraft_doc::SpreadRef::Doc(1)).unwrap();
+        // On the right-hand page of spread 1 (pages 2 and 3).
+        let spine = s.doc().unwrap().doc.spreads[1].pages[1].x;
+        let rect = [spine + 40.0, 60.0, spine + 140.0, 160.0];
+        let id = s.execute("frame.create", &json!({"spread": spread, "rect": rect})).unwrap()["id"].clone();
+        s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let bytes = encode_private(s.clipboard.as_ref().unwrap()).expect("the flavour");
+
+        // Another process: the decoded copy is all it has.
+        let mut other = Session::new();
+        other.execute("file.new", &json!({"pages": 4, "facingPages": true})).unwrap();
+        other.clipboard = Some(decode_private(&bytes).expect("it decodes"));
+        let ids = other.execute("edit.pasteInPlace", &json!({"spread": spread})).unwrap()["ids"].clone();
+        let d = &other.doc().unwrap().doc;
+        let it = d.spreads[1].items.iter().find(|i| json!(i.id.0) == ids[0]).expect("pasted on spread 1");
+        let b = it.bounds();
+        assert!((b.x0 - rect[0]).abs() < 1e-6 && (b.y0 - rect[1]).abs() < 1e-6, "{b:?} for {rect:?}");
+    }
+}

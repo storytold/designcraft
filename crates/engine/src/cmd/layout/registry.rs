@@ -8,9 +8,7 @@ use super::margins::{
     move_column_guide, scale_columns, set_margins_columns, set_page_width, shift_page_boxes_for_repagination,
 };
 use super::pages::{document_setup, page_options, page_size};
-use super::parents::{
-    parent_label_taken, parent_name_param, parent_options, parent_page_size, parent_page_target, parent_prefix_param, parent_ref, parent_spread_index,
-};
+use super::parents::{new_parent, parent_options, parent_page_size, parent_page_target, parent_ref, parent_spread_index};
 use super::sections::{ChapterEdit, SectionEdit, chapter_numbering, start_number};
 use super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Margins, Result, SpreadId, Value, bad, cmd, has_doc, json, ok, str_param};
 
@@ -305,40 +303,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Parent…",
             ["Layout", "Pages"],
             None,
-            "{prefix?: 1–4 characters without `-` (default: the next free letter), name?: \"Parent\", basedOn?: id|\"A-Parent\"|\"A\"|null} → {id, prefix}",
+            "{prefix?: 1–4 characters without `-` (default: the next free letter), name?: \"Parent\", basedOn?: id|\"A-Parent\"|\"A\"|null, pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} → {id, prefix}",
             has_doc,
-            |s, p| {
-                const ID: &str = "layout.parents.new";
-                let name = parent_name_param(ID, p)?.unwrap_or_else(|| "Parent".into());
-                let prefix = parent_prefix_param(ID, p)?;
-                let base = parent_ref(ID, &s.doc()?.doc, p.get("basedOn"))?.flatten();
-                s.edit(|d, _| {
-                    let prefix = prefix.unwrap_or_else(|| d.next_parent_prefix());
-                    let label = designcraft_doc::ParentInfo { prefix: prefix.clone(), name: name.clone(), based_on: None }.label();
-                    if parent_label_taken(d, &label, None) {
-                        return Err(bad(ID, format!("a parent named {label} exists")));
-                    }
-                    let src = d.page(0).cloned();
-                    let (columns, margins) = src
-                        .as_ref()
-                        .map_or_else(|| (designcraft_doc::Columns::default(), Margins::uniform(36.0)), |p| (p.columns.clone(), p.margins));
-                    let id = d.add_parent(&prefix, &name, columns.count, columns.gutter, margins);
-                    // Dragged column guides carry over to the parent pages they still fit, mirrored
-                    // on the parent page across the spine from the first page.
-                    if let (Some(src), Some(sp)) = (&src, d.parents.iter_mut().find(|x| x.id == id)) {
-                        for pg in &mut std::sync::Arc::make_mut(sp).pages {
-                            let columns = pg.columns_from(src);
-                            if columns.valid_positions(pg.margin_rect().width()).is_some() {
-                                pg.columns.positions = columns.positions;
-                            }
-                        }
-                    }
-                    if let Some(info) = d.parents.iter_mut().find(|x| x.id == id).map(std::sync::Arc::make_mut).and_then(|x| x.parent.as_mut()) {
-                        info.based_on = base;
-                    }
-                    Ok(json!({"id": id.0, "prefix": prefix}))
-                })
-            }
+            new_parent
         ),
         cmd!(
             "layout.parents.duplicate",
@@ -378,8 +345,11 @@ pub fn specs() -> Vec<CommandSpec> {
                     ok()
                 })?;
                 let st = s.doc_mut()?;
-                if st.doc.parents.is_empty() {
+                if st.doc.parents.is_empty() && st.editing_parents {
+                    // Back on the document's pages: the local overrides kept as items there may
+                    // reach past a page's stored pasteboard, as on any other view switch.
                     st.editing_parents = false;
+                    st.refresh_pasteboards();
                 }
                 ok()
             }
@@ -406,6 +376,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let on = p.get("on").and_then(Value::as_bool).unwrap_or(parent.is_some() || !was);
                 st.editing_parents = on;
                 st.selection = Default::default();
+                st.refresh_pasteboards();
                 st.bump_revision();
                 // The parent to show: the one asked for, or the first when editing starts.
                 let index = match parent {
@@ -425,7 +396,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Parent Options…",
             [],
             None,
-            "{parent: id|\"B-Parent\"|\"B\", prefix?: 1–4 characters without `-`, name?, basedOn?: id|\"A-Parent\"|\"A\"|null (= [None])} — rename the parent; with a base it shows the base's items under its own, and so do the pages that use it → {parent, prefix, name, basedOn}",
+            "{parent: id|\"B-Parent\"|\"B\", prefix?: 1–4 characters without `-`, name?, basedOn?: id|\"A-Parent\"|\"A\"|null (= [None]), pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} — edit a parent spread's name, base, page count, size and orientation → {parent, prefix, name, basedOn}",
             has_doc,
             parent_options
         ),

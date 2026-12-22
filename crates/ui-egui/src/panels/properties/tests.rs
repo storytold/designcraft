@@ -49,6 +49,7 @@ fn composer_choices_set_the_composer_and_world_ready_together() {
 #[test]
 fn a_panel_link_keeps_its_open_flyout() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("window.workspace", serde_json::json!({"name": "Advanced"})).unwrap();
     show_panel(&mut app, "stroke");
     assert_eq!(app.ui.docking_flyout.as_deref(), Some("stroke"));
     show_panel(&mut app, "stroke");
@@ -240,6 +241,22 @@ fn transform_measures_and_moves_the_selected_points() {
     assert!((corner(&app, right).x - (pr.x + w)).abs() < 1e-9, "spread to twice the width");
 }
 
+/// A dimension edit that moves no point leaves the frame shape unchanged and submits no command.
+#[test]
+fn transform_without_point_movement_keeps_the_frame_shape() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let a = app.run("frame.create", json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].as_u64().unwrap();
+    // The two left corners share an X coordinate, so the selection width is zero.
+    app.run("selection.set", json!({"anchors": [[a, 0, 0], [a, 0, 3]]})).unwrap();
+    app.ui.ref_point = 0;
+    let before = app.session.journal.len();
+    transform_anchors(&mut app, &json!({"width": 120.0})).unwrap();
+    assert_eq!(app.session.journal.len(), before, "no point moves, so no command runs");
+    let frame = app.session.active().unwrap().doc.item(designcraft_doc::ItemId(a)).unwrap();
+    assert_eq!(frame.shape, designcraft_doc::Shape::Rectangle);
+}
+
 /// With the Type tool, the Text Frame section shows the frame Text Frame Options change: the frame
 /// the caret is drawn in, not the caret's stored frame.
 #[test]
@@ -293,4 +310,15 @@ fn relink_to_folder_asks_for_a_folder_and_relinks() {
     let rows = app.session.execute("links.list", &json!({})).unwrap();
     assert_eq!(rows[0]["status"], "ok", "{rows:?}");
     assert!(app.ui.status.contains("Relinked 1"), "status line says what happened: {:?}", app.ui.status);
+}
+
+#[test]
+fn direction_attrs_mirrors_left_right_and_justified_alignments() {
+    use designcraft_doc::Align;
+    assert_eq!(super::mirrored_align(Align::Left), Align::Right);
+    assert_eq!(super::mirrored_align(Align::Right), Align::Left);
+    assert_eq!(super::mirrored_align(Align::LeftJustified), Align::RightJustified);
+    assert_eq!(super::mirrored_align(Align::RightJustified), Align::LeftJustified);
+    assert_eq!(super::mirrored_align(Align::Center), Align::Center);
+    assert_eq!(super::mirrored_align(Align::FullyJustified), Align::FullyJustified);
 }

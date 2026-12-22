@@ -65,6 +65,14 @@ impl Story {
         self.tables.get(&self.paras.get(pi)?.table?)
     }
 
+    /// The table of paragraph `pi` when the paragraph is only the table's anchor (and its
+    /// separator).
+    pub fn lone_table(&self, pi: usize) -> Option<&Arc<Table>> {
+        let table = self.para_table(pi)?;
+        let r = self.para_ranges().get(pi)?.clone();
+        self.text[r].chars().eq([TABLE_ANCHOR]).then_some(table)
+    }
+
     /// Byte offset of a table's anchor character.
     pub fn table_anchor(&self, id: u64) -> Option<usize> {
         let pi = self.paras.iter().position(|p| p.table == Some(id))?;

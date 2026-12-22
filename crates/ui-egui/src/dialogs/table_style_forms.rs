@@ -20,9 +20,9 @@ pub(crate) const CELL_STYLE_OPTIONS: Form = Form::new(cell_style_options).width(
 /// Table Style Options.
 pub(crate) const TABLE_STYLE_OPTIONS: Form = Form::new(table_style_options).width(480.0);
 /// Delete Cell Style: what the cells using it take.
-pub(crate) const DELETE_CELL_STYLE: Form = Form::new(delete_cell_style).width(380.0);
+pub(crate) const DELETE_CELL_STYLE: Form = Form::new(delete_cell_style).width(380.0).fixed_size();
 /// Delete Table Style: what the tables using it take.
-pub(crate) const DELETE_TABLE_STYLE: Form = Form::new(delete_table_style).width(380.0);
+pub(crate) const DELETE_TABLE_STYLE: Form = Form::new(delete_table_style).width(380.0).fixed_size();
 
 /// The form ids and what each is for.
 pub(crate) const IDS: [&str; 4] = ["cellStyleOptions", "tableStyleOptions", "deleteCellStyle", "deleteTableStyle"];

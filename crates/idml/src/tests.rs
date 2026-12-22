@@ -4530,6 +4530,22 @@ fn assert_ruby_round_trip(d: &Document, back: &Document) {
     );
 }
 
+/// A ruby tint is written as the percentage it is, as the other text tints are: 0.85 widened to
+/// f64 before scaling came out as 85.000002384.
+#[test]
+fn ruby_tints_export_without_float_noise() {
+    let mut d = ruby_round_trip_document();
+    let sid = *d.stories.iter().find(|(_, s)| s.text.contains("漢字")).unwrap().0;
+    d.story_mut(sid).unwrap().format_chars(0.."漢字".len(), |f| {
+        f.over.ruby_fill_tint = Some(Some(0.85));
+        f.over.ruby_stroke_tint = Some(Some(0.4));
+    });
+    let stories = zip_text(&export_idml(&d), "Stories/");
+    assert!(stories.contains(r#"RubyTint="85""#) && stories.contains(r#"RubyStrokeTint="40""#), "{stories}");
+    let back = import_idml_with(&export_idml(&d), &|_| None).unwrap();
+    assert_ruby_round_trip(&d, &back);
+}
+
 /// A file's tab list is sanitized as the Tabs commands check theirs: a hostile one imports
 /// within the limits instead of failing the import.
 #[test]
@@ -4755,8 +4771,7 @@ fn imports_and_round_trips_text_wrap_side_and_contour_type() {
         (w.mode, w.side, w.contour),
         (designcraft_doc::WrapMode::Contour, designcraft_doc::WrapSide::LeftSide, designcraft_doc::ContourType::BoundingBox)
     );
-    // Every side and contour type survives export and import (detected edges included, which
-    // composition follows as the frame's path).
+    // The IDML round trip preserves the wrap side and the Detect Edges contour type.
     d.item_mut(id).unwrap().wrap.side = designcraft_doc::WrapSide::AwayFromSpine;
     d.item_mut(id).unwrap().wrap.contour = designcraft_doc::ContourType::DetectEdges;
     let back = import_idml(&export_idml(&d)).unwrap();

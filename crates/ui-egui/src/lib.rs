@@ -18,6 +18,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 pub mod about;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
+pub mod appearance;
 pub mod canvas;
 pub mod channel;
 pub mod chrome;
@@ -29,6 +30,7 @@ pub mod dock;
 pub mod effects_dialog;
 pub mod export_batch_dialog;
 pub mod i18n;
+mod icon_data;
 pub mod icons;
 pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
@@ -97,13 +99,12 @@ pub use app::opens_as_document;
 pub use clock::now_ms;
 pub use key_names::{drop_key_name_text, is_key_name};
 pub use services::{
-    ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services,
-    WindowFrameFn, WriteFn,
+    CLIPBOARD_WAIT, ClipboardFn, ClipboardImage, ClipboardImageFn, ClipboardObjectsFn, ClipboardOwnFn, ClipboardSvgFn, ClipboardWriteFn, DownloadFn,
+    Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services, WindowFrameFn, WriteFn,
 };
-pub(crate) use state::second_window_viewport;
 pub use state::{
-    CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View,
-    next_import_batch,
+    CanvasCache, ControlBarDock, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, PresentationBackground, PropertiesMore,
+    SavedWorkspace, ScreenMode, Shown, UiState, View, next_import_batch,
 };
 
 /// The bounded admission policy for `ui.screenshot` captures.
@@ -195,6 +196,10 @@ pub struct DesignApp {
     /// on a later frame (see `app/file_dialogs.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_dialogs: app::file_dialogs::Dialogs,
+    /// The panels of the framework's file service (`framework_host`): the pickers framework features ask for, such
+    /// as Import Theme… in Preferences, shown with the app's own dialogs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) file_panels: craft_dialogs::service::FilePanels,
     /// The dialogs asked for and not yet answered, in order: the same one isn't asked twice.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) asked: Vec<app::file_dialogs::AskKey>,
@@ -243,6 +248,9 @@ pub struct DesignApp {
     pub pane: u8,
     /// The pane last clicked (menu zoom and scroll go there).
     pub focus_pane: u8,
+    /// The document that was active when Home was pressed: the start screen shows over it until another document is
+    /// opened or a tab is picked.
+    pub(crate) home_over: Option<u64>,
     pub other_pane: Option<(CanvasCache, Option<egui::Rect>)>,
     /// Power Zoom in progress: the zoom to return to and the canvas point it will centre on.
     pub power_zoom: Option<(f64, designcraft_geom::Point)>,
@@ -260,6 +268,8 @@ pub struct DesignApp {
     host_order_frame: Option<u64>,
     control_input_frame: std::sync::Arc<std::sync::atomic::AtomicBool>,
     clipboard_guard_installed: bool,
+    /// What control requests copy to and paste from, in place of the system clipboard.
+    control_clipboard: app::control_clipboard::ControlClipboard,
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
     /// The spelling section of the text context menu, worked out at the right-click.
@@ -311,6 +321,8 @@ pub struct DesignApp {
     /// being cataloged: the fonts are installed again when they are).
     fonts_system: bool,
     pub restyle: bool,
+    /// The suite's theme selection and the look it resolves to.
+    pub appearance: appearance::Appearance,
     fonts_ready: bool,
     /// Files the operating system asked to open (macOS Finder, Dock, Open With), opened once the
     /// window is ready; see [`DesignApp::open_documents_later`].
@@ -342,18 +354,20 @@ pub struct DesignApp {
     /// Recovery data is being written in the background: poll for it, and keep repainting.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) recovery_writing: bool,
-    /// The egui context (set by the first UI pass): copied text goes to the system clipboard through it.
+    /// The egui context (set by the first UI pass).
     egui_ctx: Option<egui::Context>,
     /// A control-channel request is being handled: commands it runs never read or write the
     /// user's system clipboard (a control client must not see or replace it).
     pub(crate) in_control: bool,
-    /// The system clipboard's text that stands for the last object copy: what that copy put there
-    /// (no native menu: without it the paste keys produce no paste event), or what it held then
-    /// (native menu). It is never pasted as text: Paste with it pastes the copied objects.
+    /// The last copy's rendered clipboard formats, being made on a worker thread; they are written
+    /// when they arrive ([`DesignApp::poll_copy`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    copying: Option<app::clipboard::Copying>,
+    /// Web only: the text the last object copy put on the browser clipboard, which has no owner
+    /// signal. Paste with exactly this text pastes the copied objects. Stands in until the shared
+    /// clipboard covers the web.
+    #[cfg(target_arch = "wasm32")]
     object_clip_text: Option<String>,
-    /// The clipboard's change count at the last object copy (native menu). While it is unchanged,
-    /// Paste pastes the copied objects rather than an image the clipboard held before the copy.
-    object_clip_change: Option<i64>,
     /// The marked text the system IME last sent (`None` once it commits or clears). When the
     /// composition ends some other way (a click, a tool switch), the IME is told to drop it.
     pub(crate) ime_marked: Option<String>,
@@ -411,6 +425,7 @@ pub struct DesignApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// What the Data Merge panel's last command reported (a refusal or warnings), shown in the panel.
     pub(crate) data_merge_notice: Option<panels::datamerge::Notice>,
+    pub(crate) clipboard_size_status: Option<app::clipboard::BitmapSizeStatus>,
 }
 
 /// The preview a panel opened with `edit.preview`: it stays open while a panel holds it each frame.
@@ -466,6 +481,9 @@ mod tests;
 #[cfg(test)]
 mod window_frame_tests;
 
+#[cfg(test)]
+pub(crate) mod test_clipboard;
+
 /// The whole window in a headless test harness, at a chosen window size.
 #[cfg(test)]
 pub(crate) mod test_window {
@@ -484,6 +502,7 @@ pub(crate) mod test_window {
         ctx.set_embed_viewports(true);
         crate::framework_transform::install(&ctx);
         crate::cursors::install(&ctx);
+        crate::menus::window_fields::install(&ctx);
         // The framework's services get a frame to route keys and focus in, as `DesignApp::raw_input_hook` gives them
         // each frame in the shipping window; a test that calls the hook replaces it each frame.
         craft_ui_widgets::runtime::frame::set_input(
