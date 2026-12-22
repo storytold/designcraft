@@ -710,3 +710,45 @@ fn refreshing_live_caption_prunes_story_hyperlinks() {
     assert!(s.doc().unwrap().doc.hyperlinks.iter().all(|h| h.id != hid));
     s.doc().unwrap().doc.check().unwrap();
 }
+
+#[test]
+fn a_return_kept_between_two_tables_keeps_later_hyperlinks_on_their_text() {
+    use designcraft_doc::TABLE_ANCHOR;
+    // `mid` is text before the second table, in its paragraph.
+    for mid in ["", "mid"] {
+        let (mut s, sid, _) = fixture("Host\nAfter");
+        let story = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+        let select = |s: &mut Session, a: usize, b: usize| {
+            s.execute("text.select", &json!({"story": sid.0, "anchor": a, "focus": b})).unwrap();
+        };
+        for _ in 0..2 {
+            select(&mut s, 4, 4);
+            s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        }
+        if !mid.is_empty() {
+            let second = story(&s).rfind(TABLE_ANCHOR).unwrap();
+            select(&mut s, second, second);
+            s.execute("text.insert", &json!({"text": format!("{mid}\n"), "raw": true})).unwrap();
+            s.execute("find.change", &json!({"find": format!(r"(?<={mid})\r+"), "change": "", "grep": true})).unwrap();
+        }
+        let text = story(&s);
+        assert_eq!(text, format!("Host\n{TABLE_ANCHOR}\n{mid}{TABLE_ANCHOR}\nAfter"));
+        let mut links = Vec::new();
+        for word in [mid, "After"].into_iter().filter(|w| !w.is_empty()) {
+            let at = text.find(word).unwrap();
+            select(&mut s, at, at + word.len());
+            let id = s.execute("hyperlink.create", &json!({"url": "https://example.com"})).unwrap()["ids"][0].as_u64().unwrap();
+            links.push((word, id));
+        }
+
+        // Two tables can't share a paragraph: the return comes back in front of the second one.
+        let p = json!({"find": format!(r"(?<=\x{{E009}})\r(?={mid}\x{{E009}})"), "change": "", "grep": true});
+        assert_eq!(s.execute("find.change", &p).unwrap()["count"], 1);
+        let text = story(&s);
+        assert_eq!(text, format!("Host\n{TABLE_ANCHOR}{mid}\n{TABLE_ANCHOR}\nAfter"));
+        for (word, id) in links {
+            let (a, b) = text_hyperlink_range(&s, id);
+            assert_eq!(text.get(a..b), Some(word));
+        }
+    }
+}

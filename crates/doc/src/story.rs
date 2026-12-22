@@ -510,10 +510,16 @@ impl Story {
 
     /// Delete the byte range (clamped to char boundaries). Merged paragraphs keep the first one's format.
     pub fn delete(&mut self, range: std::ops::Range<usize>) {
+        self.delete_returns(range);
+    }
+
+    /// [`Story::delete`], giving the byte offsets, before the table fix-up, where it put a
+    /// paragraph return back.
+    fn delete_returns(&mut self, range: std::ops::Range<usize>) -> Vec<usize> {
         let a = floor_char_boundary(&self.text, range.start.min(self.text.len()));
         let b = floor_char_boundary(&self.text, range.end.min(self.text.len())).max(a);
         if a == b {
-            return;
+            return Vec::new();
         }
         let refs = self.text[a..b].matches(crate::notes::FOOTNOTE_REF).count();
         if refs > 0 {
@@ -546,15 +552,30 @@ impl Story {
         self.text.replace_range(a..b, "");
         self.remove_run_bytes(a, b - a);
         self.normalize();
-        self.fix_tables_with(&claims);
+        let returns = self.fix_tables_with(&claims);
         self.rev = self.rev.wrapping_add(1);
+        returns
     }
 
     /// Replace a range with text (delete + insert using the format at the start of the range).
     pub fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
+        self.replace_returns(range, text);
+    }
+
+    /// [`Story::replace`], giving where the table fix-up put paragraph returns besides `text`: byte
+    /// offsets, each in the text with the returns before it in the list already in.
+    pub fn replace_returns(&mut self, range: std::ops::Range<usize>, text: &str) -> Vec<usize> {
         let fmt = if range.start < range.end { self.format_after(range.start).clone() } else { self.insert_format_at(range.start).clone() };
-        self.delete(range.clone());
-        self.insert_with(range.start, text, fmt);
+        let mut returns = self.delete_returns(range.clone());
+        for (k, at) in returns.iter_mut().enumerate() {
+            *at += k;
+            if *at >= range.start {
+                *at += text.len();
+            }
+        }
+        self.insert_with_raw(range.start, text, fmt);
+        returns.extend(self.fix_tables_with(&[]).into_iter().enumerate().map(|(k, at)| at + k));
+        returns
     }
 
     /// Format of the character *starting* at `pos`.

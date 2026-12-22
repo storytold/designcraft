@@ -519,15 +519,17 @@ impl FindContext {
     }
 
     /// After Change put `new_len` bytes in place of `old` in story `sid`: the domain keeps the
-    /// changed text and the search goes on after it.
-    fn after_change(&mut self, st: &DocState, sid: StoryId, cell: Option<CellAddr>, old: &Range<usize>, new_len: usize) {
-        let moved = |x: usize| if x >= old.end { x - old.len() + new_len } else { x };
+    /// changed text and the search goes on after it, and after a return the story kept there
+    /// (`returns`, as [`designcraft_doc::Story::replace_returns`] gives them).
+    fn after_change(&mut self, st: &DocState, sid: StoryId, cell: Option<CellAddr>, old: &Range<usize>, new_len: usize, returns: &[usize]) {
+        let past_returns = |x: usize| returns.iter().fold(x, |x, &at| if at <= x { x + 1 } else { x });
+        let moved = |x: usize| if x >= old.end { past_returns(x - old.len() + new_len) } else { x };
         for (tid, tcell, r) in &mut self.targets {
             if *tid == sid && *tcell == cell {
                 *r = moved(r.start)..moved(r.end);
             }
         }
-        self.offset = old.start + new_len;
+        self.offset = past_returns(old.start + new_len);
         self.last_match_end = Some(self.offset);
         let at = self.offset;
         if let Some(i) = self
@@ -702,6 +704,12 @@ fn repair_selection(t: &mut designcraft_doc::TextSel, st: &designcraft_doc::Stor
     (t.anchor, t.focus) = if t.anchor <= t.focus { (start, end) } else { (end, start) };
 }
 
+/// Where new text that ended at `end` ends once the story put in `returns` (as
+/// [`designcraft_doc::Story::replace_returns`] gives them). A return right at its end stays outside it.
+fn text_end(end: usize, returns: &[usize]) -> usize {
+    returns.iter().fold(end, |end, &at| if at < end { end + 1 } else { end })
+}
+
 /// The character overrides a Change applies to every replacement, from its `attrs` object.
 fn char_overrides(attrs: Option<&Value>) -> Result<designcraft_doc::CharAttrs> {
     let mut over = designcraft_doc::CharAttrs::default();
@@ -804,6 +812,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             if !format_only {
                 built = built.saturating_add(check_normalized_budget(&st.text, &edits, budget)?);
             }
+            // The returns the story put in besides each new text, in the order the edits apply.
+            let mut returns = Vec::with_capacity(edits.len());
             for (range, new) in edits.iter_mut().rev() {
                 let changed = if format_only {
                     range.clone()
@@ -812,8 +822,10 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                     if new.contains(designcraft_doc::is_break_char) {
                         *new = designcraft_doc::end_paragraphs_at_breaks(new, st.text.get(range.end..).and_then(|t| t.chars().next()));
                     }
-                    st.replace(range.clone(), new);
-                    range.start..range.start + new.len()
+                    let put = st.replace_returns(range.clone(), new);
+                    let end = text_end(range.start + new.len(), &put);
+                    returns.push(put);
+                    range.start..end
                 };
                 // A paragraph style goes to the match's paragraphs, an empty match's (`^`) too;
                 // character formatting needs characters.
@@ -839,8 +851,11 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 repair_selection(t, st);
             }
             if cell.is_none() && !format_only {
-                for (range, new) in edits.iter().rev() {
+                for ((range, new), returns) in edits.iter().rev().zip(&returns) {
                     d.adjust_text_ranges(sid, range.clone(), new.len());
+                    for &at in returns {
+                        d.adjust_text_ranges(sid, at..at, 1);
+                    }
                 }
             }
             // Change leaves the changed text selected.
@@ -849,8 +864,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 && let Some(t) = sel.text.as_mut()
             {
                 let len = if format_only { range.len() } else { new.len() };
-                (t.anchor, t.focus) = (range.start, range.start + len);
-                changed = Some(len);
+                let returns = returns.pop().unwrap_or_default();
+                (t.anchor, t.focus) = (range.start, text_end(range.start + len, &returns));
+                changed = Some((len, returns));
             }
             // `first` is the first match of the whole search, not of each story.
             if first_only && count > 0 {
@@ -860,9 +876,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
         Ok((count, changed))
     })?;
     // Change: Find Next goes on after the changed text, in the search's domain.
-    if let (Some((sid, cell, old)), Some(len)) = (&found, changed) {
+    if let (Some((sid, cell, old)), Some((len, returns))) = (&found, changed) {
         let mut context = context;
-        context.after_change(s.doc()?, *sid, *cell, old, len);
+        context.after_change(s.doc()?, *sid, *cell, old, len, &returns);
         s.find_context = Some(context);
     }
     Ok(json!({"count": count}))

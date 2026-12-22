@@ -1202,3 +1202,30 @@ fn find_change_break_codes_end_paragraphs_without_duplicating_existing_returns()
     assert_eq!(st.selection.text.unwrap().range(), 5..end);
     scope_hit(&mut s, &p, sid, end + 4, end + 5);
 }
+
+#[test]
+fn change_goes_on_past_a_return_the_story_keeps_between_two_tables() {
+    use designcraft_doc::TABLE_ANCHOR;
+    for change in ["", "é"] {
+        let (mut s, sid) = scope_session("Host\nAfter\nEnd");
+        for _ in 0..2 {
+            scope_select(&mut s, sid, 4, 4);
+            s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        }
+        let story = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+        let text = story(&s);
+        assert_eq!(text, format!("Host\n{TABLE_ANCHOR}\n{TABLE_ANCHOR}\nAfter\nEnd"));
+        let between = text.find(TABLE_ANCHOR).unwrap() + TABLE_ANCHOR.len_utf8();
+        scope_select(&mut s, sid, 0, 0);
+        let mut p = json!({"find": r"(?<=\x{E009})\r(?=\x{E009})|\r(?=End)", "change": change, "grep": true, "scope": "story"});
+        scope_hit(&mut s, &p, sid, between, between + 1);
+        p["found"] = json!(true);
+        assert_eq!(s.execute("find.change", &p).unwrap()["count"], 1);
+        let text = story(&s);
+        assert_eq!(text, format!("Host\n{TABLE_ANCHOR}{change}\n{TABLE_ANCHOR}\nAfter\nEnd"));
+        assert_eq!(s.doc().unwrap().selection.text.unwrap().range(), between..between + change.len());
+        // The kept return is not found again: the search goes on after it.
+        let next = text.find("\nEnd").unwrap();
+        scope_hit(&mut s, &p, sid, next, next + 1);
+    }
+}
