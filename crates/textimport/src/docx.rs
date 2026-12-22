@@ -174,15 +174,27 @@ impl NumberingState {
                 }
             };
             if restart {
-                *c = LevelCount { value: None, next: start_override(m) };
+                // The level restarts at this instance's override, else at the start of its own
+                // definition of the level, whichever instance counts it next.
+                *c = LevelCount { value: None, next: Some(start_override(m).unwrap_or_else(|| level_start(m))) };
+            }
+        }
+        // A level above that has not counted yet counts its first number here, so its next item
+        // goes on from it: this instance's pending override, else the level's restart value or start.
+        for (k, c) in counters.iter_mut().enumerate().take(lv) {
+            if c.value.is_none() {
+                let first_use = self.used.insert((num.id, k));
+                let pending = start_override(k).filter(|_| first_use);
+                *c = LevelCount { value: Some(pending.or(c.next).unwrap_or_else(|| level_start(k))), next: None };
             }
         }
 
         let used = &self.used;
         let parent = |k: usize| -> String {
+            // Only a level below this one is still uncounted here.
             let count = counters.get(k).copied().unwrap_or_default();
             let pending = || start_override(k).filter(|_| !used.contains(&(num.id, k)));
-            let v = count.value.or(count.next).or_else(pending).unwrap_or_else(|| level_start(k));
+            let v = count.value.or_else(pending).or(count.next).unwrap_or_else(|| level_start(k));
             match level(k).map(|l| l.format) {
                 Some(fmt) if !def.legal => number_style(fmt).map_or_else(String::new, |s| s.format(v)),
                 Some(_) => v.to_string(),

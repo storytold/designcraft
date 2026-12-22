@@ -548,6 +548,48 @@ fn a_start_override_instance_counts_with_its_list() {
     assert_eq!(labels, ["1.\t", "5.\t", "2.\t", "6.\t"]);
 }
 
+/// A level an instance's paragraph restarts goes on from that instance's own start of it, even
+/// when another instance of the list takes the next number.
+#[test]
+fn a_restarted_level_takes_the_restarting_instances_start() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="1">
+                <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+                <w:lvl w:ilvl="1"><w:start w:val="5"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/></w:lvl>
+              </w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="1"><w:startOverride w:val="2"/></w:lvlOverride></w:num>
+              <w:num w:numId="2"><w:abstractNumId w:val="1"/>
+                <w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>
+                <w:lvlOverride w:ilvl="1"><w:lvl w:ilvl="1"><w:start w:val="3"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/></w:lvl></w:lvlOverride>
+              </w:num>
+            </w:numbering>"#
+    );
+    let body = [list_p("1", Some("1"), "a"), list_p("2", Some("0"), "b"), list_p("1", Some("1"), "c")];
+    let st = lists_docx(&numbering, "", &body).story;
+    let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
+    assert_eq!(labels, ["2.\t", "1.\t", "3.\t"]);
+}
+
+/// A level above that a deeper item counted first keeps the number its label showed, so its
+/// next item counts on from it.
+#[test]
+fn an_ancestor_level_keeps_the_number_a_deeper_label_showed() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="1">
+                <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+                <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>
+              </w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="3"/></w:lvlOverride></w:num>
+            </w:numbering>"#
+    );
+    let body = [list_p("1", Some("1"), "a"), list_p("1", Some("0"), "b")];
+    let st = lists_docx(&numbering, "", &body).story;
+    let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
+    assert_eq!(labels, ["3.1\t", "4.\t"]);
+}
+
 /// Parent numbers the model's levels can't give are written as text: a list that starts at
 /// level 1 (level 0 never numbered), and a legal-style label (decimal parents).
 #[test]
@@ -565,7 +607,8 @@ fn parent_numbers_the_model_lacks_are_text() {
     let body = [list_p("1", Some("1"), "A"), list_p("1", Some("0"), "B"), list_p("1", Some("1"), "C"), list_p("1", Some("2"), "D")];
     let st = lists_docx(&numbering, "", &body).story;
     let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
-    assert_eq!(labels, ["I.1\t", "I.\t", "I.1\t", "1.1.1\t"]);
+    // Level 0 never counted before the first level-1 item, which showed I; its next item is II.
+    assert_eq!(labels, ["I.1\t", "II.\t", "II.1\t", "2.1.1\t"]);
     assert_eq!(st.paras[0].para.number_expression.as_deref(), Some("I.^#^t"));
     assert_eq!(st.paras[2].para.number_expression.as_deref(), Some("^1.^#^t"));
 }
