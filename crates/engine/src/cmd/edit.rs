@@ -464,6 +464,10 @@ fn paste_text_or_html(s: &mut Session, text: Option<&str>, html: Option<&str>) -
 fn paste_imported(s: &mut Session, t: TextSel, imp: designcraft_textimport::Imported) -> Result<Value> {
     let mut source = designcraft_doc::Document::clone(&s.doc()?.doc);
     let styles = source.styles_mut();
+    // Imported tables were never styled. Without table and cell styles in their source, the ones
+    // here give their cells and options everything the import leaves unset.
+    styles.table.clear();
+    styles.cell.clear();
     for st in &imp.para_styles {
         if styles.para(&st.name).is_none() {
             styles.paragraph.push(designcraft_doc::ParagraphStyle {
