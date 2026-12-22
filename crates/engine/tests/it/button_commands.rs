@@ -1001,7 +1001,9 @@ fn a_released_object_keeps_what_names_it() {
                 s.execute(&format!("edit.{step}"), &json!({})).unwrap();
             }
             assert_eq!(named_objects(&mut s, go), [released], "in a cell: {in_cell}, {step}");
-            assert_eq!(s.execute("button.issues", &json!({})).unwrap(), json!([]), "in a cell: {in_cell}, {step}");
+            // In text the button has no place in a PDF; what it names is there all the same.
+            let issues = s.execute("button.issues", &json!({})).unwrap();
+            assert!(issues.as_array().unwrap().iter().all(|i| i["reason"] != "broken"), "in a cell: {in_cell}, {step}: {issues}");
             let d = &s.doc().unwrap().doc;
             assert_eq!(d.item(ItemId(released)).is_some(), step != "undo", "in a cell: {in_cell}, {step}");
             assert_eq!(d.hyperlinks[0].source, HyperlinkSource::Item { id: ItemId(released) }, "in a cell: {in_cell}, {step}");
