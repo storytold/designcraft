@@ -201,24 +201,10 @@ fn names(p: &Value, key: &str) -> Result<Option<Vec<String>>> {
     list.map(Some).ok_or_else(|| bad(ID, format!("`{key}` must be a list of style names")))
 }
 
-/// The character styles paragraph attributes name: nested, GREP and nested line styles, the drop
-/// cap style, and the bullet and number styles.
-pub(crate) fn para_char_styles(p: &ParaAttrs) -> impl Iterator<Item = &String> {
-    p.nested_styles
-        .iter()
-        .flatten()
-        .map(|n| &n.style)
-        .chain(p.grep_styles.iter().flatten().map(|g| &g.style))
-        .chain(p.nested_line_styles.iter().flatten().map(|l| &l.style))
-        .chain(&p.drop_cap_style)
-        .chain(&p.bullet_char_style)
-        .chain(&p.number_char_style)
-}
-
 /// The styles a paragraph style names: its base, its next style and the character styles of its
 /// paragraph attributes.
 fn para_refs(s: &ParagraphStyle) -> Vec<(StyleKind, String)> {
-    let chars = para_char_styles(&s.para).map(|n| (StyleKind::Character, n.clone()));
+    let chars = crate::cmd::style::refs::char_refs_in(&s.para).map(|n| (StyleKind::Character, n.clone()));
     s.based_on.iter().chain(&s.next_style).map(|n| (StyleKind::Paragraph, n.clone())).chain(chars).collect()
 }
 
@@ -888,11 +874,7 @@ impl<'a> Merge<'a> {
             let mut style = theirs.clone();
             para.follow(&mut style.name);
             style.based_on.iter_mut().chain(&mut style.next_style).for_each(|n| para.follow(n));
-            let p = &mut style.para;
-            p.nested_styles.iter_mut().flatten().for_each(|n| chars.follow(&mut n.style));
-            p.grep_styles.iter_mut().flatten().for_each(|g| chars.follow(&mut g.style));
-            p.nested_line_styles.iter_mut().flatten().for_each(|l| chars.follow(&mut l.style));
-            p.drop_cap_style.iter_mut().chain(&mut p.bullet_char_style).chain(&mut p.number_char_style).for_each(|n| chars.follow(n));
+            crate::cmd::style::refs::char_refs(&mut style.para).for_each(|n| chars.follow(n));
             self.swatches.extend(char_swatches(&style.chars).chain(para_swatches(&style.para)).cloned());
             self.stroke_styles.extend(para_stroke_styles(&style.para).cloned());
             self.lists.extend(style.para.list_name.iter().cloned());

@@ -2,8 +2,11 @@
 //! selected frame, or a new frame on the page; with autoflow, pages and threaded frames are added
 //! until the whole story fits (InDesign's Shift-click with a loaded text cursor).
 
+use std::collections::BTreeMap;
+
 use designcraft_doc::{
-    CharacterStyle, Content, Document, ParaFormat, ParagraphStyle, SpreadRef, StartParagraph, Story, StoryId, TextDirection, TextFileLink, TextSel,
+    CharacterStyle, Content, Document, ParaFormat, ParagraphStyle, SpreadRef, StartParagraph, Story, StoryId, StyleKind, TextDirection, TextFileLink,
+    TextSel,
 };
 use designcraft_geom::Rect;
 use serde_json::{Value, json};
@@ -47,52 +50,64 @@ impl Conflict {
     }
 }
 
+/// Imported style name → document style, per kind: a file's paragraph and character styles can share a name.
+#[derive(Clone, Default)]
+struct StyleMaps {
+    para: BTreeMap<String, String>,
+    chars: BTreeMap<String, String>,
+}
+
+impl StyleMaps {
+    /// The maps with only the targets the document has in their kind: a style mapped to anything else is imported.
+    fn new(d: &Document, para: &BTreeMap<String, String>, chars: &BTreeMap<String, String>) -> Self {
+        let live = |kind, map| super::style::refs::live_map(&d.styles, kind, map);
+        StyleMaps { para: live(StyleKind::Paragraph, para), chars: live(StyleKind::Character, chars) }
+    }
+}
+
+/// `map` with a new name for each of `imported` that has a style's name in the document (Auto Rename).
+fn auto_rename(map: &mut BTreeMap<String, String>, imported: &[designcraft_textimport::ImportedStyle], count: usize, taken: impl Fn(&str) -> bool) {
+    for s in imported.iter().filter(|s| taken(&s.name)) {
+        if map.contains_key(&s.name) {
+            continue;
+        }
+        if let Some(n) = (1..=count + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| !taken(n)) {
+            map.insert(s.name.clone(), n);
+        }
+    }
+}
+
 /// Map imported style names (`styleMap`) and resolve name clashes in the import before it lands.
-/// Returns `map` with the names Auto Rename chose.
-fn map_styles(
-    d: &Document,
-    imp: &mut designcraft_textimport::Imported,
-    map: &std::collections::HashMap<String, String>,
-    conflict: Conflict,
-) -> std::collections::HashMap<String, String> {
-    let mut rename: std::collections::HashMap<String, String> = map.clone();
+/// Returns `maps` with the names Auto Rename chose.
+fn map_styles(d: &Document, imp: &mut designcraft_textimport::Imported, maps: &StyleMaps, conflict: Conflict) -> StyleMaps {
+    let mut rename = maps.clone();
     if conflict == Conflict::AutoRename {
         let st = &d.styles;
-        for s in imp.para_styles.iter().filter(|s| !map.contains_key(&s.name) && st.para(&s.name).is_some()) {
-            if let Some(n) = (1..=st.paragraph.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| st.para(n).is_none()) {
-                rename.insert(s.name.clone(), n);
-            }
-        }
-        for s in imp.char_styles.iter().filter(|s| !map.contains_key(&s.name) && st.char_style(&s.name).is_some()) {
-            if let Some(n) = (1..=st.character.len() + 1).map(|i| format!("{}_wrd_{i}", s.name)).find(|n| st.char_style(n).is_none()) {
-                rename.insert(s.name.clone(), n);
-            }
-        }
-    }
-    if rename.is_empty() {
-        return rename;
+        auto_rename(&mut rename.para, &imp.para_styles, st.paragraph.len(), |n| st.para(n).is_some());
+        auto_rename(&mut rename.chars, &imp.char_styles, st.character.len(), |n| st.char_style(n).is_some());
     }
     // Mapped styles aren't imported; renamed ones come in under their new name.
-    imp.para_styles.retain(|s| !map.contains_key(&s.name));
-    imp.char_styles.retain(|s| !map.contains_key(&s.name));
-    for s in imp.para_styles.iter_mut().chain(imp.char_styles.iter_mut()) {
-        if let Some(n) = rename.get(&s.name) {
-            s.name = n.clone();
+    for (styles, mapped, rename) in [(&mut imp.para_styles, &maps.para, &rename.para), (&mut imp.char_styles, &maps.chars, &rename.chars)] {
+        styles.retain(|s| !mapped.contains_key(&s.name));
+        for name in styles.iter_mut().flat_map(|s| std::iter::once(&mut s.name).chain(&mut s.based_on)) {
+            if let Some(n) = rename.get(name) {
+                name.clone_from(n);
+            }
         }
-        if let Some(b) = s.based_on.as_ref().and_then(|b| rename.get(b)) {
-            s.based_on = Some(b.clone());
-        }
+    }
+    if rename.para.is_empty() && rename.chars.is_empty() {
+        return rename;
     }
     // The story and every text inside it (table cells, footnotes).
     imp.story.for_each_text_mut(&mut |s| {
         let n = s.len();
         s.format_paras(0..n, |p| {
-            if let Some(m) = rename.get(&p.style) {
+            if let Some(m) = rename.para.get(&p.style) {
                 p.style = m.clone();
             }
         });
         s.format_chars(0..n, |f| {
-            if let Some(m) = rename.get(&f.style) {
+            if let Some(m) = rename.chars.get(&f.style) {
                 f.style = m.clone();
             }
         });
@@ -207,23 +222,23 @@ fn text_link(
     path: &str,
     bytes: &[u8],
     before: Option<designcraft_doc::Fingerprint>,
-    map: std::collections::HashMap<String, String>,
+    maps: StyleMaps,
     conflict: Conflict,
     remove: bool,
     story: &Story,
 ) -> TextFileLink {
-    TextFileLink {
+    let mut link = TextFileLink {
         path: path.to_string(),
         size: bytes.len() as u64,
         hash: super::links::fnv_hex(bytes),
         mtime: before.filter(|f| f.size == bytes.len() as u64 && super::links::settled(f)).map_or(0, |f| f.mtime),
-        style_map: map.into_iter().collect(),
         style_conflicts: conflict.name().into(),
         remove_styles: remove,
         story_hash: super::links::story_hash(story),
-        sheet: None,
-        table: None,
-    }
+        ..Default::default()
+    };
+    link.set_mapped(maps.para, maps.chars);
+    link
 }
 
 /// Update Link of a linked text file: `bytes` (read from `path`) imported again into the story
@@ -252,9 +267,8 @@ pub(crate) fn reimport(
     }
     let conflict = Conflict::parse(&link.style_conflicts)?;
     // A mapping to a style the document no longer has is dropped: that style is imported again.
-    let map: std::collections::HashMap<String, String> =
-        link.style_map.into_iter().filter(|(_, to)| d.styles.para(to).is_some() || d.styles.char_style(to).is_some()).collect();
-    let map = map_styles(d, &mut imp, &map, conflict);
+    let maps = StyleMaps::new(d, link.mapped(false), link.mapped(true));
+    let maps = map_styles(d, &mut imp, &maps, conflict);
     add_styles(d, &imp, conflict);
     if spreadsheet {
         sheet::quotes(d, &mut imp.story, &options);
@@ -289,7 +303,7 @@ pub(crate) fn reimport(
     // A rebuilt story holds only the import, so its first table is the spreadsheet's.
     let table = kept.or_else(|| spreadsheet.then(|| refresh::first_table(story)).flatten());
     let sheet = spreadsheet.then(|| Box::new(options));
-    story.file_link = Some(TextFileLink { sheet, table, ..text_link(path, bytes, before, map, conflict, link.remove_styles, story) });
+    story.file_link = Some(TextFileLink { sheet, table, ..text_link(path, bytes, before, maps, conflict, link.remove_styles, story) });
     Ok((imp.warnings, replaced))
 }
 
@@ -630,12 +644,13 @@ pub(super) fn place_text(
         imp.char_styles.clear();
     }
     let conflict = Conflict::parse(p.get("styleConflicts").and_then(Value::as_str).unwrap_or("useExisting"))?;
-    let map: std::collections::HashMap<String, String> = p
+    let map: BTreeMap<String, String> = p
         .get("styleMap")
         .and_then(Value::as_object)
         .map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
         .unwrap_or_default();
-    let map = map_styles(&s.doc()?.doc, &mut imp, &map, conflict);
+    let maps = StyleMaps::new(&s.doc()?.doc, &map, &map);
+    let maps = map_styles(&s.doc()?.doc, &mut imp, &maps, conflict);
     // Create Links When Placing Text and Spreadsheet Files (only a file on disk can be linked).
     let link = path.filter(|_| p.get("link").and_then(Value::as_bool).unwrap_or(s.prefs.link_text_files));
     // A file too large for the Links panel to check isn't linked.
@@ -679,7 +694,7 @@ pub(super) fn place_text(
             sheet::quotes(d, &mut imp.story, &options);
         }
         if !had_notes {
-            adopt_note_style(d, &imp.story, imp.default_para.as_ref().map(|n| map.get(n).unwrap_or(n).as_str()));
+            adopt_note_style(d, &imp.story, imp.default_para.as_ref().map(|n| maps.para.get(n).unwrap_or(n).as_str()));
         }
         let sid = if let Some(t) = caret {
             // Into the text at the insertion point (replacing the selection); in a cell or a
@@ -754,7 +769,7 @@ pub(super) fn place_text(
                 sheet: spreadsheet.then(|| Box::new(options.clone())),
                 // The story holds only the import, so its first table is the spreadsheet's.
                 table: spreadsheet.then(|| refresh::first_table(story)).flatten(),
-                ..text_link(path, bytes, before, map.clone(), conflict, remove, story)
+                ..text_link(path, bytes, before, maps.clone(), conflict, remove, story)
             });
             *sel = designcraft_doc::Selection::items(vec![fid]);
             sid

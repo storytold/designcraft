@@ -1007,9 +1007,9 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
     crate::cmd::style::delete::delete_as(s, p, designcraft_doc::StyleKind::Cell, "style.cell.delete").map(|_| Value::Null)
 }
 
-/// `style.table.delete`: `style.delete` for one table style.
+/// `style.table.delete`: `style.delete` for one table style, with its warnings.
 pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
-    crate::cmd::style::delete::delete_as(s, p, designcraft_doc::StyleKind::Table, "style.table.delete").map(|_| Value::Null)
+    crate::cmd::style::delete::delete_as(s, p, designcraft_doc::StyleKind::Table, "style.table.delete").map(crate::cmd::style::delete::warnings_only)
 }
 
 /// Delete cell style `name`: the cells using it, the table styles naming it and the styles based

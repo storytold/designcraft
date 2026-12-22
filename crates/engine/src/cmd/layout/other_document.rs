@@ -625,7 +625,7 @@ impl UsedStyles {
         self.conditions.extend(st.chars.iter().flat_map(|c| c.format.over.conditions.iter().flatten().cloned()));
         self.conditions.extend(st.paras.iter().flat_map(|p| p.chars.conditions.iter().flatten().cloned()));
         // The character styles a paragraph's own settings name.
-        self.character.extend(st.paras.iter().flat_map(|p| crate::cmd::load_styles::para_char_styles(&p.para)).cloned());
+        self.character.extend(st.paras.iter().flat_map(|p| crate::cmd::style::refs::char_refs_in(&p.para)).cloned());
         for o in &st.objects {
             self.item(&o.item, stories);
         }

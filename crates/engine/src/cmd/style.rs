@@ -161,7 +161,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Paragraph Style",
             [],
             None,
-            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [No Paragraph Style]: the text keeps its look as local formatting, and the styles based on it keep theirs)} → null, or {warnings: [text], lostLook} (as style.delete gives them) when a table of contents' format named it",
+            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [No Paragraph Style]: the text keeps its look as local formatting, and the styles based on it keep theirs)} → null, or {warnings: [text], lostLook} (as style.delete gives them) when a table of contents, the endnotes or a linked file take their look from it",
             has_doc,
             delete_para
         ),
@@ -188,7 +188,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Character Style",
             [],
             None,
-            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [None]: the text and the styles based on it keep their look)} → null, or {warnings: [text], lostLook} (as style.delete gives them) naming the drop cap, nested, nested line, GREP, bullet and number settings, the footnote reference style and custom marks, and the TOC entries that named it and take [None] as it is",
+            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [None]: the text and the styles based on it keep their look)} → null, or {warnings: [text], lostLook} (as style.delete gives them) naming the drop cap, nested, nested line, GREP, bullet and number settings, the footnote reference style and custom marks, the tables of contents and the linked files that named it and take [None] as it is",
             has_doc,
             delete_char
         ),
@@ -342,7 +342,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Style",
             [],
             None,
-            "{kind, name? | names?: [style], replaceWith?: a style (default [Basic Paragraph] for paragraph, [Basic Table] for table, else [None]), preserveFormatting?: bool (default true; with [No Paragraph Style] / [None] / [Basic Table] as replacement, text keeps its look as local formatting, the text styles based on a deleted one keep theirs, and cells and tables keep the style's settings; false is refused for object styles)} — all or nothing; built-ins can't be deleted; a deleted style can't replace another → {deleted: [names], replacedWith: {name: replacement}, warnings?: [text], lostLook?: [{style, replacedWith, paragraphStyles: [names], paragraphSettings: count, footnoteReference: bool, footnoteMarks: bool, toc: bool}]} (what Preserve Formatting couldn't keep: the settings that hold only a deleted style's name; warnings in English, lostLook as data)",
+            "{kind, name? | names?: [style], replaceWith?: a style (default [Basic Paragraph] for paragraph, [Basic Table] for table, else [None]), preserveFormatting?: bool (default true; with [No Paragraph Style] / [None] / [Basic Table] as replacement, text keeps its look as local formatting, the text styles based on a deleted one keep theirs, and cells and tables keep the style's settings; false is refused for object styles)} — all or nothing; built-ins can't be deleted; a deleted style can't replace another → {deleted: [names], replacedWith: {name: replacement}, warnings?: [text], lostLook?: [{style, replacedWith, paragraphStyles: [names], paragraphSettings: count, footnoteReference: bool, footnoteMarks: bool, toc: bool, endnotes: bool, linkedFiles: bool}]} (what Preserve Formatting couldn't keep: the settings that hold only a deleted style's name, and text that is rebuilt from them: a table of contents on its next update, the endnotes at once, a linked file on Update Link; warnings in English, lostLook as data)",
             has_doc,
             delete::delete
         ),

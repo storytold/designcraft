@@ -1,12 +1,18 @@
-//! Every stored reference to a style, found by one walk ([`walk`]). Renames, the redirect of a deleted style's uses and
-//! the check of what a deletion can't keep all go through it, so none of them sees a reference the others miss.
+//! Every stored name of a document style, found by one walk ([`walk`]). Renames, the redirect of a deleted style's uses
+//! and the check of what a deletion can't keep all go through it, so none of them sees a reference the others miss. That
+//! includes names only a later command reads: a link's import options (Update Link) and the settings a table of contents
+//! or the endnote frame is rebuilt from.
 //!
-//! Left out, because they hold no reference to a document style: a TOC's saved TOC style name (TOC styles are not
-//! style kinds), a composite font entry's font style, the style map of a linked text file (imported names, filtered
-//! against the document's styles when the link is updated) and the table style of a linked spreadsheet (applied only
-//! when the link is updated, and [Basic Table] when it names none).
+//! Lists with one entry per style (XML tag mappings, a table of contents' entries) keep one: [`one_entry_each`] runs
+//! before the walk.
+//!
+//! Left out, because they name no document style: a TOC's saved TOC style name (TOC styles are not style kinds) and a
+//! composite font entry's font style.
 
-use designcraft_doc::{Document, NO_CHAR_STYLE, ParaAttrs, StyleKind, Styles};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use designcraft_doc::{BASIC_TABLE, Document, NO_CHAR_STYLE, ParaAttrs, Story, StoryId, StyleKind, Styles, TextFileLink, TocEntry};
 
 /// Where a reference to a style sits.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,24 +31,29 @@ pub(crate) enum Site {
     TableRegion(String),
     /// The document's default style of the kind (either frame default for object styles).
     Default,
-    /// The footnote and endnote paragraph styles and the endnote heading style.
-    NoteParagraph,
+    /// The paragraph style new footnotes start with.
+    FootnoteParagraph,
+    /// The endnote paragraph or heading style, and the endnote frame's story, rebuilt from them after every change.
+    EndnoteFormat(Option<StoryId>),
     /// The footnote reference's character style.
     FootnoteReference,
     /// A footnote custom mark's character style.
     FootnoteMark,
     /// The paragraph style whose paragraphs a table of contents (or TOC style) entry lists.
     TocEntry,
-    /// A table of contents' (or TOC style's) entry or title paragraph style.
-    TocFormat,
-    /// A TOC entry's page number or separator character style; [None] is stored as none.
-    TocCharFormat,
+    /// A table of contents' (or TOC style's) entry or title paragraph style, or an entry's page number or separator
+    /// character style ([None] is stored as none), and the table's story, which an update rebuilds from them. A TOC
+    /// style has none.
+    TocFormat(Option<StoryId>),
     /// The style a Running Header variable picks up.
     RunningHeader,
     /// The paragraph style EPUB export splits at.
     EpubSplit,
     /// The paragraph style an XML tag is mapped from.
     XmlMap,
+    /// The style a linked text file's style is mapped to, or the table style of a linked spreadsheet ([Basic Table] is
+    /// stored as none), and the linked story, which Update Link rebuilds from them.
+    Link(StoryId),
     /// A paragraph's style, or a run's character style.
     Text,
     /// A paragraph's own drop cap, nested, nested line, GREP, bullet or number character style.
@@ -55,14 +66,41 @@ pub(crate) enum Site {
     Table,
 }
 
+impl Site {
+    /// The story that is rebuilt from the setting: its text has the style's look only until then.
+    pub(crate) fn rebuilds(&self) -> Option<StoryId> {
+        match self {
+            Site::EndnoteFormat(story) | Site::TocFormat(story) => *story,
+            Site::Link(story) => Some(*story),
+            _ => None,
+        }
+    }
+}
+
 /// The character style names in paragraph attributes: nested, nested line and GREP styles, the drop cap style, and the
 /// bullet and number character styles.
+macro_rules! char_names {
+    ($p:ident, $iter:ident $(, $m:tt)?) => {
+        $p.nested_styles
+            .$iter()
+            .flatten()
+            .map(|n| &$($m)? n.style)
+            .chain($p.nested_line_styles.$iter().flatten().map(|n| &$($m)? n.style))
+            .chain($p.grep_styles.$iter().flatten().map(|g| &$($m)? g.style))
+            .chain($p.drop_cap_style.$iter())
+            .chain($p.bullet_char_style.$iter())
+            .chain($p.number_char_style.$iter())
+    };
+}
+
+/// [`char_names`], to change them.
 pub(crate) fn char_refs(p: &mut ParaAttrs) -> impl Iterator<Item = &mut String> {
-    let names = p.nested_styles.iter_mut().flatten().map(|n| &mut n.style);
-    let names = names.chain(p.nested_line_styles.iter_mut().flatten().map(|n| &mut n.style));
-    let names = names.chain(p.drop_cap_style.iter_mut());
-    let names = names.chain(p.bullet_char_style.iter_mut().chain(p.number_char_style.iter_mut()));
-    names.chain(p.grep_styles.iter_mut().flatten().map(|g| &mut g.style))
+    char_names!(p, iter_mut, mut)
+}
+
+/// [`char_names`], to read them.
+pub(crate) fn char_refs_in(p: &ParaAttrs) -> impl Iterator<Item = &String> {
+    char_names!(p, iter)
 }
 
 /// Calls `f` with each reference it was made for.
@@ -73,23 +111,27 @@ struct Visit<'a> {
 
 impl Visit<'_> {
     /// A reference stored as a name: `f` sees it as `Some`, and `None` back leaves it empty.
-    fn name(&mut self, site: impl FnOnce() -> Site, r: &mut String) -> bool {
-        if r != self.name {
-            return false;
+    fn name(&mut self, site: impl FnOnce() -> Site, r: &mut String) {
+        if r == self.name {
+            let mut slot = Some(std::mem::take(r));
+            (self.f)(&site(), &mut slot);
+            *r = slot.unwrap_or_default();
         }
-        let mut slot = Some(std::mem::take(r));
-        (self.f)(&site(), &mut slot);
-        *r = slot.unwrap_or_default();
-        true
     }
 
     /// A reference stored as an optional name.
-    fn opt(&mut self, site: impl FnOnce() -> Site, r: &mut Option<String>) -> bool {
-        if r.as_deref() != Some(self.name) {
-            return false;
+    fn opt(&mut self, site: impl FnOnce() -> Site, r: &mut Option<String>) {
+        if r.as_deref() == Some(self.name) {
+            (self.f)(&site(), r);
         }
-        (self.f)(&site(), r);
-        true
+    }
+
+    /// A reference stored as an optional name, where none stands for the style `none`.
+    fn or(&mut self, site: impl FnOnce() -> Site, r: &mut Option<String>, none: &str) {
+        if r.is_none() && none == self.name {
+            *r = Some(none.to_string());
+        }
+        self.opt(site, r);
     }
 }
 
@@ -100,9 +142,10 @@ pub(crate) fn walk(d: &mut Document, kind: StyleKind, name: &str, f: &mut dyn Fn
     let (para, chars) = (kind == StyleKind::Paragraph, kind == StyleKind::Character);
     catalog(d.styles_mut(), kind, &mut v);
     if para {
-        let (fo, eo) = (&mut d.footnote_options, &mut d.endnote_options);
-        for r in [&mut fo.para_style, &mut eo.para_style, &mut eo.heading_style] {
-            v.name(|| Site::NoteParagraph, r);
+        v.name(|| Site::FootnoteParagraph, &mut d.footnote_options.para_style);
+        let (frame, eo) = (d.endnote_story, &mut d.endnote_options);
+        for r in [&mut eo.para_style, &mut eo.heading_style] {
+            v.name(|| Site::EndnoteFormat(frame), r);
         }
         if let designcraft_doc::EpubSplit::Style(n) = &mut d.settings.epub_split {
             v.name(|| Site::EpubSplit, n);
@@ -118,21 +161,19 @@ pub(crate) fn walk(d: &mut Document, kind: StyleKind, name: &str, f: &mut dyn Fn
         }
     }
     if para || chars {
-        let tocs = d.tocs.iter_mut().map(|t| (&mut t.entries, &mut t.title_style));
-        for (entries, title) in tocs.chain(d.toc_styles.iter_mut().map(|t| (&mut t.entries, &mut t.title_style))) {
+        for (story, entries, title) in tocs(d) {
+            let site = || Site::TocFormat(story);
             if para {
-                v.opt(|| Site::TocFormat, title);
+                v.or(site, title, "TOC Title");
             }
             for e in entries {
                 if para {
                     v.name(|| Site::TocEntry, &mut e.style);
-                    v.opt(|| Site::TocFormat, &mut e.entry_style);
+                    v.or(site, &mut e.entry_style, &format!("TOC Level {}", e.level.max(1)));
                 } else {
                     for n in [&mut e.page_number_style, &mut e.separator_style] {
-                        v.opt(|| Site::TocCharFormat, n);
-                        if n.as_deref() == Some(NO_CHAR_STYLE) {
-                            *n = None;
-                        }
+                        v.opt(site, n);
+                        n.take_if(|n| n == NO_CHAR_STYLE);
                     }
                 }
             }
@@ -146,6 +187,7 @@ pub(crate) fn walk(d: &mut Document, kind: StyleKind, name: &str, f: &mut dyn Fn
             }
         }
         text(d, para, &mut v);
+        link_maps(d, chars, &mut v);
     }
     match kind {
         StyleKind::Object => {
@@ -165,13 +207,24 @@ pub(crate) fn walk(d: &mut Document, kind: StyleKind, name: &str, f: &mut dyn Fn
                 }
             },
         ),
-        StyleKind::Table => crate::cmd::table::change_document_tables(
-            d,
-            |t| t.style == name,
-            |t| {
-                v.name(|| Site::Table, &mut t.style);
-            },
-        ),
+        StyleKind::Table => {
+            crate::cmd::table::change_document_tables(
+                d,
+                |t| t.style == name,
+                |t| {
+                    v.name(|| Site::Table, &mut t.style);
+                },
+            );
+            change_links(
+                d,
+                |l| l.sheet.as_ref().is_some_and(|s| s.table_style.as_deref() == Some(name)),
+                |sid, l| {
+                    let Some(sheet) = &mut l.sheet else { return };
+                    v.opt(|| Site::Link(sid), &mut sheet.table_style);
+                    sheet.table_style.take_if(|n| n == BASIC_TABLE);
+                },
+            );
+        }
         StyleKind::Paragraph | StyleKind::Character => {}
     }
 }
@@ -239,50 +292,153 @@ fn catalog(st: &mut Styles, kind: StyleKind, v: &mut Visit) {
     }
 }
 
+/// Every table of contents and TOC style: the table's story, the entries and the title style.
+fn tocs(d: &mut Document) -> impl Iterator<Item = (Option<StoryId>, &mut Vec<TocEntry>, &mut Option<String>)> {
+    let made = d.tocs.iter_mut().map(|t| (Some(t.story), &mut t.entries, &mut t.title_style));
+    made.chain(d.toc_styles.iter_mut().map(|t| (None, &mut t.entries, &mut t.title_style)))
+}
+
+/// Before `moves` (a style's name → the name its references take) go through [`walk`]: in each list that holds one entry
+/// per style, drop the entries that would be a second one for the new name, since readers take the first. An entry
+/// already under the new name stays when that style is in the document (`keep_own`, a deletion's replacement); a rename's
+/// new name is no style yet, so an entry under it is a leftover. Of several entries moving to one name, the first stays.
+pub(crate) fn one_entry_each(d: &mut Document, kind: StyleKind, moves: &HashMap<&str, &str>, keep_own: bool) {
+    fn thin<T>(list: &mut Vec<T>, name: impl Fn(&T) -> &str, moves: &HashMap<&str, &str>, keep_own: bool) {
+        let new: HashSet<&str> = moves.values().copied().collect();
+        let mut taken: HashSet<&str> = if keep_own { list.iter().filter_map(|e| new.get(name(e)).copied()).collect() } else { HashSet::new() };
+        list.retain(|e| match moves.get(name(e)) {
+            Some(to) => taken.insert(to),
+            None => keep_own || !new.contains(name(e)),
+        });
+    }
+    if kind != StyleKind::Paragraph {
+        return;
+    }
+    thin(&mut d.xml.style_map, |(style, _)| style, moves, keep_own);
+    for (_, entries, _) in tocs(d) {
+        thin(entries, |e| &e.style, moves, keep_own);
+    }
+}
+
+/// Whether the document can name style `name` of `kind`: it has it, or it is the kind's plain style.
+pub(crate) fn nameable(st: &Styles, kind: StyleKind, name: &str) -> bool {
+    name == kind.plain() || st.has(kind, name)
+}
+
+/// `map` (imported name → document style) without the entries that name no style of `kind`.
+pub(crate) fn live_map(st: &Styles, kind: StyleKind, map: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    map.iter().filter(|(_, to)| nameable(st, kind, to)).map(|(from, to)| (from.clone(), to.clone())).collect()
+}
+
+/// Change the links of the stories `pred` picks. A story is copied out of the undo history only when it is picked.
+fn change_links(d: &mut Document, pred: impl Fn(&TextFileLink) -> bool, mut change: impl FnMut(StoryId, &mut TextFileLink)) {
+    let picked = |st: &Arc<Story>| st.file_link.as_ref().is_some_and(&pred);
+    for sid in d.stories.iter().filter(|(_, st)| picked(st)).map(|(sid, _)| *sid).collect::<Vec<_>>() {
+        if let Some(link) = d.story_mut(sid).and_then(|st| st.file_link.as_mut()) {
+            change(sid, link);
+        }
+    }
+}
+
+/// The styles linked text files' paragraph (or `chars`) styles are mapped to. One stored map can serve both kinds, and
+/// the other kind's mappings stay what they are, so the two are told apart by which styles the document has and
+/// stored apart where they differ.
+fn link_maps(d: &mut Document, chars: bool, v: &mut Visit) {
+    let name = v.name;
+    let styles = Arc::clone(&d.styles);
+    change_links(
+        d,
+        |l| l.mapped(chars).values().any(|n| n == name),
+        |sid, l| {
+            let mut own = l.mapped(chars).clone();
+            for to in own.values_mut() {
+                v.name(|| Site::Link(sid), to);
+            }
+            let (this, other) = if chars { (StyleKind::Character, StyleKind::Paragraph) } else { (StyleKind::Paragraph, StyleKind::Character) };
+            let own = live_map(&styles, this, &own);
+            let other = live_map(&styles, other, l.mapped(!chars));
+            let (para, character) = if chars { (other, own) } else { (own, other) };
+            l.set_mapped(para, character);
+        },
+    );
+}
+
+/// Change every text inside `st` (its own, table cells', footnotes' and endnotes') that `holds` picks, copying only
+/// those.
+pub(crate) fn change_texts(st: &mut Story, holds: &impl Fn(&Story) -> bool, change: &mut impl FnMut(&mut Story)) {
+    let any = |st: &Story| {
+        let mut any = false;
+        st.for_each_text(&mut |t| any = any || holds(t));
+        any
+    };
+    if holds(st) {
+        change(st);
+    }
+    for t in st.tables.values_mut().filter(|t| t.cells.iter().any(|c| any(&c.text))) {
+        for c in &mut Arc::make_mut(t).cells {
+            change_texts(&mut c.text, holds, change);
+        }
+    }
+    for n in st.notes.iter_mut().chain(&mut st.endnotes).filter(|n| any(&n.text)) {
+        change_texts(&mut Arc::make_mut(n).text, holds, change);
+    }
+}
+
+/// Whether `st` or a text inside it uses paragraph (`para`) or character style `name` for its text.
+pub(crate) fn text_uses(st: &Story, para: bool, name: &str) -> bool {
+    if para { st.paras.iter().any(|f| f.style == name) } else { st.chars.iter().any(|r| r.format.style == name) }
+}
+
+/// The stories with text or tables in style `name` of `kind`.
+pub(crate) fn stories_using(d: &Document, kind: StyleKind, name: &str) -> HashSet<StoryId> {
+    let uses = |st: &Story| match kind {
+        StyleKind::Paragraph => text_uses(st, true, name),
+        StyleKind::Character => text_uses(st, false, name),
+        StyleKind::Table => st.tables.values().any(|t| t.style == name),
+        StyleKind::Cell => st.tables.values().any(|t| t.cells.iter().any(|c| c.style == name)),
+        StyleKind::Object => false,
+    };
+    let mut out = HashSet::new();
+    for (sid, st) in &d.stories {
+        let mut any = false;
+        st.for_each_text(&mut |t| any = any || uses(t));
+        if any {
+            out.insert(*sid);
+        }
+    }
+    out
+}
+
 /// The references in text: every story, its table cells, footnotes and endnotes. A story is copied out of the undo
 /// history only when it holds one.
 fn text(d: &mut Document, para: bool, v: &mut Visit) {
     let name = v.name;
-    let holds = |st: &designcraft_doc::Story| {
-        if para {
-            st.paras.iter().any(|f| f.style == name)
-        } else {
-            st.chars.iter().any(|r| r.format.style == name) || st.paras.iter().any(|f| char_refs(&mut f.para.clone()).any(|n| n == name))
-        }
-    };
+    let holds = |st: &Story| text_uses(st, para, name) || (!para && st.paras.iter().any(|f| char_refs_in(&f.para).any(|n| n == name)));
     for sid in d.stories.keys().copied().collect::<Vec<_>>() {
         let mut any = false;
         if let Some(story) = d.story(sid) {
-            story.for_each_text(&mut |t| any |= holds(t));
+            story.for_each_text(&mut |t| any = any || holds(t));
         }
         if !any {
             continue;
         }
         let Some(story) = d.story_mut(sid) else { continue };
-        let mut visit = |st: &mut designcraft_doc::Story| {
-            let mut hit = false;
+        change_texts(story, &holds, &mut |st| {
             if para {
                 for f in &mut st.paras {
-                    hit |= v.name(|| Site::Text, &mut f.style);
+                    v.name(|| Site::Text, &mut f.style);
                 }
             } else {
                 for r in &mut st.chars {
-                    hit |= v.name(|| Site::Text, &mut r.format.style);
+                    v.name(|| Site::Text, &mut r.format.style);
                 }
                 for f in &mut st.paras {
                     for n in char_refs(&mut f.para) {
-                        hit |= v.name(|| Site::ParaSetting, n);
+                        v.name(|| Site::ParaSetting, n);
                     }
                 }
             }
-            if hit {
-                st.rev = st.rev.wrapping_add(1);
-            }
-        };
-        story.for_each_text_mut(&mut visit);
-        // `for_each_text_mut` leaves endnotes to its callers.
-        for e in &mut story.endnotes {
-            std::sync::Arc::make_mut(e).text.for_each_text_mut(&mut visit);
-        }
+            st.rev = st.rev.wrapping_add(1);
+        });
     }
 }
