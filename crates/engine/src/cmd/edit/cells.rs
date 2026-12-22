@@ -333,7 +333,7 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
                     Arc::make_mut(t).style.clear();
                 }
             }
-            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells);
+            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells)?;
             let mut copy = super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))?;
             d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
             let chains = from.copied_chains(&regions, &copy.cells);
