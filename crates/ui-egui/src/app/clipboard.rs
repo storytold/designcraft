@@ -127,6 +127,7 @@ impl DesignApp {
         if !typing
             && text.is_none_or(|t| t.trim().is_empty() || is_bare_address(t))
             && let Some(image) = self.services.clipboard_image.as_mut().and_then(|f| f(left()))
+            && !(matches!(image, ClipboardImage::BitmapTooLarge) && text.is_some_and(is_bare_address))
         {
             return Pasted::Image(image);
         }
@@ -406,6 +407,7 @@ impl DesignApp {
                 ClipboardImage::Pixels { width, height, rgba } => {
                     designcraft_engine::cmd::pasted_png(width, height, rgba).map(|png| (png, designcraft_engine::cmd::PASTED_IMAGE_NAME.to_string()))
                 }
+                ClipboardImage::BitmapTooLarge => Err("The clipboard bitmap exceeds the paste size limit.".into()),
                 ClipboardImage::File { name, bytes } => Ok((bytes, name)),
             }
         };

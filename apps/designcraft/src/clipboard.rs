@@ -20,7 +20,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use craft_platform::clipboard::{
-    BITMAP, CRAFT_OBJECTS, ClipCopy, ClipFormat, Clipboard, ClipboardBackend, ClipboardLimits, CopyPart, EPS, Flavor, PDF, PNG, SVG, SystemClipboard,
+    BITMAP, CRAFT_OBJECTS, ClipCopy, ClipFormat, Clipboard, ClipboardBackend, ClipboardError, ClipboardLimits, CopyPart, EPS, Flavor, PDF, PNG, SVG,
+    SystemClipboard,
 };
 use designcraft_engine::clipboard::{OwnCopy, PRIVATE_MIME};
 use designcraft_engine::cmd::ClipboardFormats;
@@ -143,45 +144,54 @@ fn clipboard(backend: impl ClipboardBackend + 'static) -> Clipboard {
 
 /// The clipboard's PDF, else EPS, that Paste can read, else bitmap, else the first image file of copied files.
 fn read_image(clipboard: &mut Clipboard) -> Option<ClipboardImage> {
-    let mut read = |mimes: &[&str]| {
-        let read = clipboard.try_read_later(mimes).map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()?;
-        read().map_err(|e| log::warn!("clipboard image: {e}")).ok().flatten()
+    let mut read = |mimes: &[&str]| -> Result<Option<Flavor>, ClipboardError> {
+        match clipboard.try_read_later(mimes)? {
+            Some(read) => read(),
+            None => Ok(None),
+        }
     };
     // A PDF or EPS that can't be transferred (also one too large) or read leaves the formats after
     // it to paste. One that transfers but can't be read still pastes when nothing after it does,
     // so Paste says why.
-    let mut order: &[&str] = &[PDF, EPS, BITMAP];
     let mut unreadable = None;
-    let flavor = loop {
-        match read(order) {
-            Some(f) if matches!(&*f.mime, PDF | EPS) && !designcraft_engine::cmd::is_readable_vector(&f.data) => {
-                order = order.iter().position(|m| *m == f.mime).map_or(&[][..], |i| &order[i + 1..]);
-                unreadable.get_or_insert(f);
-            }
-            Some(f) => break Some(f),
-            None if order.len() > 1 => order = &[BITMAP],
-            None => break unreadable,
-        }
-        if order.is_empty() {
-            break unreadable;
-        }
-    };
-    let mut rejected_bitmap = None;
-    if let Some(flavor) = flavor {
-        match &*flavor.mime {
-            PDF => return Some(ClipboardImage::File { name: "Pasted graphic.pdf".into(), bytes: flavor.data }),
-            EPS => return Some(ClipboardImage::File { name: "Pasted graphic.eps".into(), bytes: flavor.data }),
-            _ => {
-                if let Some(image) = flavor.rgba8_image().filter(craft_platform::clipboard::ClipboardImage::is_whole) {
-                    if designcraft_engine::cmd::check_pasted_size(image.width, image.height).is_ok() {
-                        return Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: image.rgba });
-                    }
-                    rejected_bitmap = Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: Vec::new() });
+    let mut vectors: &[&str] = &[PDF, EPS];
+    while !vectors.is_empty() {
+        match read(vectors) {
+            Ok(Some(flavor)) => {
+                let readable = designcraft_engine::cmd::is_readable_vector(&flavor.data);
+                let pdf = flavor.mime == PDF;
+                let name = if pdf { "Pasted graphic.pdf" } else { "Pasted graphic.eps" };
+                let file = ClipboardImage::File { name: name.into(), bytes: flavor.data };
+                if readable {
+                    return Some(file);
                 }
+                unreadable.get_or_insert(file);
+                vectors = if vectors.len() == 2 && pdf { &[EPS] } else { &[] };
             }
+            Err(error) => {
+                log::warn!("clipboard image: {error}");
+                break;
+            }
+            Ok(None) => break,
         }
     }
-    clipboard.read_files().ok().flatten().and_then(|paths| first_image_file(&paths)).or(rejected_bitmap)
+    let rejected_bitmap = match read(&[BITMAP]) {
+        Ok(Some(flavor)) => match flavor.rgba8_image().filter(craft_platform::clipboard::ClipboardImage::is_whole) {
+            Some(image) => {
+                if designcraft_engine::cmd::check_pasted_size(image.width, image.height).is_ok() {
+                    return Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: image.rgba });
+                }
+                Some(ClipboardImage::Pixels { width: image.width, height: image.height, rgba: Vec::new() })
+            }
+            None => None,
+        },
+        Err(error) => {
+            log::warn!("clipboard image: {error}");
+            matches!(error, ClipboardError::TooLarge { .. }).then_some(ClipboardImage::BitmapTooLarge)
+        }
+        Ok(None) => None,
+    };
+    clipboard.read_files().ok().flatten().and_then(|paths| first_image_file(&paths)).or(rejected_bitmap).or(unreadable)
 }
 
 /// The first of `mimes` the clipboard holds, read on a thread of its own within `wait`.
@@ -318,6 +328,7 @@ mod tests {
     struct PdfAndBitmap {
         pdf: Vec<u8>,
         bitmap: bool,
+        oversized: bool,
         files: Vec<PathBuf>,
     }
 
@@ -326,9 +337,12 @@ mod tests {
             Err(ClipboardError::Unavailable)
         }
 
-        fn read(&mut self, mimes: &[&str], _: u64) -> Result<Option<Flavor>, ClipboardError> {
+        fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
             if !self.pdf.is_empty() && mimes.contains(&PDF) {
                 return Ok(Some(Flavor::new(PDF, self.pdf.clone())));
+            }
+            if self.oversized && mimes.contains(&BITMAP) {
+                return Err(ClipboardError::TooLarge { limit });
             }
             if !self.files.is_empty() && mimes.contains(&BITMAP) {
                 return Ok(Some(Flavor::new(RGBA8, [2u32.to_le_bytes(), 1u32.to_le_bytes()].concat())));
@@ -353,7 +367,7 @@ mod tests {
 
     #[test]
     fn a_pdf_that_is_too_large_or_unreadable_leaves_the_bitmap_beside_it_to_paste() {
-        let pasted = |pdf: &[u8], bitmap| read_image(&mut clipboard(PdfAndBitmap { pdf: pdf.to_vec(), bitmap, files: Vec::new() }));
+        let pasted = |pdf: &[u8], bitmap| read_image(&mut clipboard(PdfAndBitmap { pdf: pdf.to_vec(), bitmap, oversized: false, files: Vec::new() }));
         let pdf = {
             let mut s = designcraft_engine::Session::new();
             s.execute("file.new", &serde_json::json!({})).unwrap();
@@ -438,7 +452,10 @@ mod tests {
         std::fs::write(&png, b"png bytes").unwrap();
         let picked = first_image_file(&[text, missing, png.clone()]);
         let none = first_image_file(&[dir.join("a.txt")]);
-        let fallback = read_image(&mut clipboard(PdfAndBitmap { pdf: Vec::new(), bitmap: false, files: vec![png] }));
+        let paste = |oversized, files| read_image(&mut clipboard(PdfAndBitmap { pdf: Vec::new(), bitmap: false, oversized, files }));
+        let fallback = paste(false, vec![png.clone()]);
+        let oversized_fallback = paste(true, vec![png]);
+        let oversized_without_file = paste(true, Vec::new());
         let _ = std::fs::remove_dir_all(&dir);
         match picked {
             Some(ClipboardImage::File { name, bytes }) => assert_eq!((name.as_str(), bytes.as_slice()), ("Photo.PNG", b"png bytes".as_slice())),
@@ -449,5 +466,7 @@ mod tests {
             matches!(fallback, Some(ClipboardImage::File { name, .. }) if name == "Photo.PNG"),
             "the copied file outlasts an unreadable bitmap offer"
         );
+        assert!(matches!(oversized_fallback, Some(ClipboardImage::File { name, .. }) if name == "Photo.PNG"));
+        assert!(matches!(oversized_without_file, Some(ClipboardImage::BitmapTooLarge)));
     }
 }
