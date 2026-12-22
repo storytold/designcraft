@@ -821,6 +821,9 @@ pub struct Session {
     /// The active document's selection (by its uid) when the pointer last went down, until the
     /// release: a tool gesture that begins during the press cancels back to it.
     pub(crate) press_selection: Option<(u64, Selection)>,
+    /// The document (by its uid) the tool's last gesture began in: a tool's Cancel ends the
+    /// gesture there, also when another document has become active since.
+    pub(crate) gesture_doc: Option<u64>,
     pub journal: Vec<(String, Value)>,
     /// A document read ahead of `file.open` ([`Session::stage_open`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -926,6 +929,7 @@ impl Session {
             committed_table_gesture: None,
             last_selection_tool: "selection",
             press_selection: None,
+            gesture_doc: None,
             journal: vec![],
             #[cfg(not(target_arch = "wasm32"))]
             staged_open: None,

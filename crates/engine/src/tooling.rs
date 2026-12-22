@@ -395,12 +395,7 @@ impl Session {
                     }
                 }
                 Action::Commit => self.commit_interaction()?,
-                // A tool cancels the gesture it began: a dialog's open preview is not its to end.
-                Action::Cancel => {
-                    if self.active().is_none_or(|st| st.interaction.as_ref().is_none_or(|it| it.tool)) {
-                        self.cancel_interaction();
-                    }
-                }
+                Action::Cancel => self.cancel_gesture(),
                 Action::Exec(cmd, p) => {
                     self.execute(&cmd, &p)?;
                 }
@@ -430,7 +425,22 @@ impl Session {
         }
         let r = self.open_interaction(label, true);
         self.refused_gesture = r.is_err();
+        if r.is_ok() {
+            self.gesture_doc = self.active().map(|st| st.uid);
+        }
         r
+    }
+
+    /// A tool's Cancel: it ends the gesture the tool began, in the document that gesture began in
+    /// (the active one, unless a switch since the Begin made another document active), and only
+    /// when that interaction is a tool's: a dialog's open preview is not the tool's to end.
+    fn cancel_gesture(&mut self) {
+        let uid = self.gesture_doc.take().or_else(|| self.active().map(|st| st.uid));
+        if let Some(uid) = uid
+            && self.docs.iter().any(|st| st.uid == uid && st.interaction.as_ref().is_some_and(|it| it.tool))
+        {
+            self.cancel_interaction_of(uid);
+        }
     }
 
     fn open_interaction(&mut self, label: &str, tool: bool) -> Result<()> {

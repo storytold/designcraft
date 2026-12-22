@@ -187,6 +187,31 @@ fn escape_in_a_drag_restores_the_selection_from_the_press() {
     assert!(s.doc().unwrap().selection.items.is_empty());
 }
 
+/// A drag that carries on after another document became active is cancelled in the document it
+/// began in, and the other document's own gesture is not the one Escape ends.
+#[test]
+fn escape_after_a_document_switch_cancels_the_drag_in_its_own_document() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    let fid = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    let moved = s.doc().unwrap().doc.item(fid).unwrap().bounds().x0;
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    assert_eq!(s.docs.len(), 2);
+    // A dialog's preview open in the new document is not the drag's to end.
+    s.begin_interaction("Dialog").unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert!(s.docs[0].interaction.is_none(), "the drag's own document is rolled back");
+    assert!(s.docs[0].doc.item(fid).unwrap().bounds().x0 < moved, "the move is undone there");
+    assert!(s.docs[1].interaction.is_some(), "the other document's preview is left alone");
+}
+
 /// A tool's Cancel ends the gesture the tool began, not a dialog's open preview.
 #[test]
 fn a_tool_cancel_leaves_a_dialog_preview_open() {
