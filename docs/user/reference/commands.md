@@ -725,7 +725,7 @@ How to read an entry:
 **Clear** · menu: Edit · shortcut: `Delete`
 
 ```text
-{ids?} — delete selected items (or the selected text, points or ruler guides)
+{ids?} — delete selected items (or the selected text, points or ruler guides); selected table cells are emptied (table.clearCells)
 ```
 
 ### `edit.commitPreview`
@@ -741,7 +741,7 @@ How to read an entry:
 **Copy** · menu: Edit · shortcut: `Cmd+C`
 
 ```text
-{} → {text} when text is selected (with formatting, footnotes, markers)
+{} → {text} when text is selected (with formatting, footnotes, markers) or cells are (TAB between cells, LF between rows); whole rows or columns of a table are also kept for Table › Paste Before/After
 ```
 
 ### `edit.cut`
@@ -749,7 +749,7 @@ How to read an entry:
 **Cut** · menu: Edit · shortcut: `Cmd+X`
 
 ```text
-{}
+{} → {text} when text or cells are selected; cut cells are emptied, their rows and columns stay
 ```
 
 ### `edit.deselectAll`
@@ -805,7 +805,7 @@ How to read an entry:
 **Paste** · menu: Edit · shortcut: `Cmd+V`
 
 ```text
-{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}
+{inPlace?: bool, spread?: index (0), text?: clipboard text (formatted when it is the text copied here), plainText?: bool (false; true uses destination formatting for supplied text and ignores html), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes, with a warning when the markup's tables hold more than 250,000 cells together; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coordinates of a new text frame's center)}. The desktop app can supply system clipboard text. If the engine receives no text, it pastes from the session clipboard according to the selection. With plainText false, null or an empty string supplies no text. With plainText true, supplied text must be a nonempty string. With no insertion point, text becomes a new text frame. With cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table or copied cells are nested in that cell as a table (tables nest at most 8 deep). With plainText true and text supplied, copied cells or a copied table paste as that text. Result for a cell paste: {cells, rows, cols, skipped, warnings?}
 ```
 
 ### `edit.pasteImage`
@@ -821,7 +821,7 @@ How to read an entry:
 **Paste in Place** · menu: Edit · shortcut: `Cmd+Alt+Shift+V`
 
 ```text
-{spread?: index (0)}
+{spread?: index (0), text?: nonempty clipboard text at a caret, plainText?: bool (false; true uses destination formatting for supplied text)} — at an insertion point or with cells selected, pastes as edit.paste does
 ```
 
 ### `edit.pasteInto`
@@ -1089,7 +1089,7 @@ How to read an entry:
 **IDML Losses**
 
 ```text
-{} → {editorialNotes, endnotes, hyphenationExceptions}: what saving the document as IDML would lose (editorial notes and hyphenation exceptions aren't written; endnotes become plain text in the endnote frame). A `.idml` save refuses while any is non-zero, unless allowLoss
+{} → {editorialNotes, endnotes, hyphenationExceptions, brokenCellLinks}: what saving the document as IDML would lose (editorial notes and hyphenation exceptions aren't written; endnotes become plain text in the endnote frame; brokenCellLinks counts the table cells whose broken style link isn't written, so they follow their table style again). A `.idml` save refuses while any is non-zero, unless allowLoss
 ```
 
 ### `file.importXml`
@@ -1185,7 +1185,7 @@ How to read an entry:
 **Place…** · menu: File · shortcut: `Cmd+D`
 
 ```text
-{path?|base64?, name?, embed? (keep the file's bytes in the document; default: a graphic placed from a path links to its file, base64 bytes and the web always embed), frame?: id (place into), spread?, x?, y?, width?: finite number > 0 (null: absent), height? (video/audio), pdfPage?: n (1-based, Image Import Options), pdfCrop?: crop|art|trim|bleed|media|contentVisible|contentAll (the box the graphic shows; `width` is the whole page's), loadCursor? (with no frame to fill and no x/y, an image loads into the place cursor, as File › Place), append? (with loadCursor: queue the image after those already loaded instead of replacing them), layoutPage?: n (IDML / .designcraft: that page's objects as a group), page?, rect?: [x0,y0,x1,y1] (text: a new frame there), autoflow? (threads one frame per page column from the first frame on, adding pages until the text fits), removeStyles?, styleMap?: {imported name: document style}, styleConflicts?: useExisting|redefine|autoRename, link? (keep the file linked in the Links panel; default: the linkTextFiles preference)} — places an image into `frame` when given; otherwise any explicit x/y/spread/width creates a new frame; otherwise uses the selected empty or graphic frame, or creates a new frame; text files (.txt, .docx, .rtf, .md) and spreadsheets (.xlsx, .xls, .ods, as a table) go into the insertion point, the selected frame or a new frame on `page`/`rect`
+{path?|base64?, name?, embed? (keep the file's bytes in the document; default: a graphic placed from a path links to its file, base64 bytes and the web always embed), frame?: id (place into), spread?, x?, y?, width?: finite number > 0 (null: absent), height? (video/audio), pdfPage?: n (1-based, Image Import Options), pdfCrop?: crop|art|trim|bleed|media|contentVisible|contentAll (the box the graphic shows; `width` is the whole page's), loadCursor? (with no frame to fill and no x/y, an image loads into the place cursor, as File › Place), append? (with loadCursor: queue the image after those already loaded instead of replacing them), layoutPage?: n (IDML / .designcraft: that page's objects as a group), page?, rect?: [x0,y0,x1,y1] (text: a new frame there), autoflow? (threads one frame per page column from the first frame on, adding pages until the text fits), removeStyles?, styleMap?: {imported name: document style}, styleConflicts?: useExisting|redefine|autoRename, link? (keep the file linked in the Links panel; default: the linkTextFiles preference), sheet?: {sheet? (a worksheet by its exact name; default: the first), range? ("A1:G15", "B3" or a range name; default: the used range), hidden? (include hidden rows and columns; default true), table?: formatted|unformatted|tabbedText|formattedOnce (default unformatted; formattedOnce: Update Link changes only the cell texts), tableStyle? (with unformatted; default [Basic Table]), align?: current|left|center|right (default current), pictures? (pictures in or over cells become graphic cells; default false), decimals?: 0-15 (fraction digits numbers keep; default: as the spreadsheet's General form shows them), quotes? (typographer's quotes in text cells; default false)} (Spreadsheet Import Options; other files ignore it; place.sheets lists a workbook's sheets and range names)} — places an image into `frame` when given; otherwise any explicit x/y/spread/width creates a new frame; otherwise uses the selected empty or graphic frame, or creates a new frame; text files (.txt, .docx, .rtf, .md) and spreadsheets (.xlsx, .xls, .ods) go into the insertion point, the selected frame or a new frame on `page`/`rect`; with the insertion point or a text selection in a table cell, into that cell, where every table (a spreadsheet's too) becomes tabbed text: one paragraph per row, cells joined by tabs. Text placed at an insertion point or in a cell is not linked (a warning says so) → for text, {story, pagesAdded, overset, warnings, cell?: {table, row, col} when it went into a cell}
 ```
 
 ### `file.presets`
@@ -1981,7 +1981,7 @@ How to read an entry:
 **Copy Pages from Document**
 
 ```text
-{document: index of the open document they come from (not this one), pages: [0-based page indices of that document] | 1-based range string, before?: 0-based page index (0: at the start), after?: 0-based page index (neither: at the end)} → {page: the first copy (0-based), pages: how many} — as `layout.pages.moveToDocument` brings them
+{document: index of the open document they come from (not this one), pages: [0-based page indices of that document] | 1-based range string, before?: 0-based page index (0: at the start), after?: 0-based page index (neither: at the end)} → {page: the first copy (0-based), pages: how many, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — as `layout.pages.moveToDocument` brings them
 ```
 
 ### `layout.pages.delete`
@@ -2021,7 +2021,7 @@ How to read an entry:
 **Move Pages to Document…** · menu: Layout › Pages
 
 ```text
-{pages: [0-based page indices] | 1-based range string ("1-3, 5", "all"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is); an undo step in each document
+{pages: [0-based page indices] | 1-based range string ("1-3, 5", "all"), document: index of the open document they go to (not this one), before?: 0-based page index of that document (0: at the start), after?: 0-based page index of that document (neither: at the end), deleteAfterMoving?: bool (default true; false copies them)} → {document, page: the first of them there (0-based), pages: how many, warnings?: [the shortcuts of incoming cell and table styles that were not kept]} — with their objects, and the styles, swatches, graphics, layers and parents those use that the other document lacks (one of the same name there is used as it is; an incoming cell or table style loses a shortcut that is not a valid chord, or that a style there or an earlier incoming style holds); an undo step in each document
 ```
 
 ### `layout.pages.splitSpread`
@@ -2551,7 +2551,7 @@ How to read an entry:
 **Apply Color**
 
 ```text
-{color: "#rrggbb"|{c,m,y,k}(0..100)|[r,g,b](0..255)|{model: rgb|cmyk|gray, r,g,b|c,m,y,k|k}(0..1), target?: fill|stroke, text?: bool, ids?} — an unnamed colour (not in the Swatches panel until Add to Swatches) on the selection (with nothing selected, the colour of new shapes); `text`: on the selected text, or the text of the selected frames (Formatting Affects Text)
+{color: "#rrggbb"|{c,m,y,k}(0..100)|[r,g,b](0..255)|{model: rgb|cmyk|gray, r,g,b|c,m,y,k|k}(0..1), target?: fill|stroke, text?: bool, cells?: bool, edges? (as table.setCell stroke edges), ids?} — an unnamed colour (not in the Swatches panel until Add to Swatches) on the selection (with nothing selected, the colour of new shapes); `text`: on the selected text, or the text of the selected frames (Formatting Affects Text); `cells`: with table cells selected, the cells' fill (target fill) or the chosen edges' stroke colour
 ```
 
 ### `object.content`
@@ -2655,7 +2655,7 @@ How to read an entry:
 **Fitting** · menu: Object › Fitting
 
 ```text
-{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — locked objects and objects on locked layers are left as they are
+{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — a selected anchored graphic supports fitProportionally; locked objects and objects on locked layers are left as they are
 ```
 
 ### `object.fittingOptions`
@@ -2679,7 +2679,7 @@ How to read an entry:
 **Gradient**
 
 ```text
-{kind?: linear|radial, stops?: [{location: 0–100, color: "#rrggbb"|{c,m,y,k}(0..100)|[r,g,b](0..255)|{model: rgb|cmyk|gray, …}(0..1) | swatch: a color swatch's name (as dropped on the Gradient panel: its color on screen, its inks in print), opacity?: 0–100, midpoint?: 13–87}], reverse?: bool, angle?: degrees, from?: [x,y], to?: [x,y] (spread coords: the Gradient Swatch tool's drag), target?: fill|stroke, ids?} → {swatch, kind, stops: [{location, color, swatch?, opacity, midpoint}]} — edits the fill's (or the stroke's) gradient (an unnamed gradient unless it equals a gradient swatch)
+{kind?: linear|radial, stops?: [{location: 0–100, color: "#rrggbb"|{c,m,y,k}(0..100)|[r,g,b](0..255)|{model: rgb|cmyk|gray, …}(0..1) | swatch: a color swatch's name (as dropped on the Gradient panel: its color on screen, its inks in print), opacity?: 0–100, midpoint?: 13–87}], reverse?: bool, angle?: degrees, from?: [x,y], to?: [x,y] (spread coords: the Gradient Swatch tool's drag), target?: fill|stroke, cells?: bool, ids?} → {swatch, kind, stops: [{location, color, swatch?, opacity, midpoint}], cells?} — edits the fill's (or the stroke's) gradient (an unnamed gradient unless it equals a gradient swatch); `cells`: the selected table cells' fill (the first cell's gradient is edited; each cell gets the swatch at full tint and `angle` when given; no from/to, fill only)
 ```
 
 ### `object.gradientFeather`
@@ -3152,6 +3152,14 @@ How to read an entry:
 {path | base64, name?, files?: [{path | base64, name?, embed?}], append? (keep the images already loaded and queue these after them), embed? (keep every image's bytes in the document; default: images read from a path link to their files)} — load up to 1000 images into the place cursor, in order (then click/drag with the placeGun tool)
 ```
 
+### `place.sheets`
+
+**Spreadsheet Import Options: Sheets**
+
+```text
+{path | base64, name} → {format: xlsx|xls|ods, sheets: [{name, hidden, usedRange: "A1:G15" | null}], names: [{name, sheet: the sheet it is scoped to | null (workbook-wide), range: "Sheet1!A1:G15"}], formatting, pictures, hiddenCells} — the worksheets (chart and dialog sheets left out) and the range names that are one rectangular range (hidden names left out) of a workbook, for file.place's `sheet`; formatting, pictures and hiddenCells say what the format gives (false for .ods)
+```
+
 ### `place.skip`
 
 **Skip Loaded Image**
@@ -3185,7 +3193,7 @@ How to read an entry:
 **Preferences**
 
 ```text
-{showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text Files), recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents)} → all application preferences
+{showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text and Spreadsheet Files), recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents), clipboardPaste?: formatted|textOnly (content from other applications pastes with its formatting or as plain text)} → all application preferences
 ```
 
 ## script
@@ -3455,7 +3463,7 @@ How to read an entry:
 **Edit Story**
 
 ```text
-{story, start, end, text} — replace a byte range keeping surrounding formatting
+{story, cell?: {table, row, col} (a table cell of the story; row and col 0-based), start, end, text} — replace a byte range of the story's text, or of the cell's text, keeping surrounding formatting
 ```
 
 ### `story.setDirection`
@@ -3531,7 +3539,31 @@ How to read an entry:
 **Apply Cell Style**
 
 ```text
-{name, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — the target cells (the whole table when the cursor is in it)
+{name, clearOverrides?: bool, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — the target cells (the whole table when the cursor is in it); clearOverrides clears the cells' own values of the attributes the old or new style defines (they take the new style's value, or a new cell's where it leaves one open)
+```
+
+### `style.cell.breakLink`
+
+**Break Link to Style**
+
+```text
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n} — target cells keep their look, lose their cell style and no longer follow the table style's region styles; error when no target cell has a cell style
+```
+
+### `style.cell.clearOverrides`
+
+**Clear Overrides**
+
+```text
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — each target cell takes its styles' values for every attribute they define (direct style over the table style's region styles); an edited edge is cleared in the cell across it too; nothing to clear leaves no undo step
+```
+
+### `style.cell.clearUndefined`
+
+**Clear Attributes Not Defined By Style**
+
+```text
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {cells: n changed} — every attribute but the paragraph style that none of a target cell's styles defines takes a new cell's value; an edited edge is reset in the cell across it too; nothing to reset leaves no undo step
 ```
 
 ### `style.cell.create`
@@ -3539,7 +3571,7 @@ How to read an entry:
 **New Cell Style…**
 
 ```text
-{name, fromSelection?: bool (the target cell's look), fill?, tint?, insets?: n|[t,l,b,r], vj?: top|center|bottom|justify, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?} (all four edges; values as table.setCell's stroke), paragraphStyle?, basedOn?: cell style name, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {name}
+{name (trimmed; not empty and not in brackets as built-in styles are), fromSelection?: bool (the target cell's look), shortcut?: chord such as "Cmd+Alt+1" | "" (a chord belongs to one style of any kind), fill?: swatch, tint?: 0..1, insets?: n|[t,l,b,r]|{top?, left?, bottom?, right?} (0..1000 pt), vj?: top|center|bottom|justify, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?} (all four edges; values as table.setCell's stroke), strokes?: {top?, left?, bottom?, right?} (each a stroke as stroke, over the default edge, or null to leave that edge out of the style; a dropped edge of a uniform stroke keeps the other three), paragraphStyle?, basedOn?: cell style name, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {name} — null for an attribute (an inset side included) leaves it out of the style
 ```
 
 ### `style.cell.delete`
@@ -3547,7 +3579,7 @@ How to read an entry:
 **Delete Cell Style**
 
 ```text
-{name, replaceWith?: cell style (default [None], which keeps the cells' look)} — its cells, the table styles naming it and the styles based on it take the replacement
+{name, replaceWith?: cell style (default [None], which keeps the cells' look), preserveFormatting?: bool (default true; read only with [None]: false returns the attributes the style set and a cell did not override to a new cell's values, paragraph styles kept)} — its cells, the table styles naming it and the styles based on it take the replacement; the styles based on it, and a replacement based on it, keep their look: each holds what it inherited and a new cell's values for what its new parent adds, and the cells on them stay as they are
 ```
 
 ### `style.cell.duplicate`
@@ -3563,7 +3595,15 @@ How to read an entry:
 **Cell Style Options…**
 
 ```text
-{name, rename?: new name (every use follows), basedOn?: a cell style that doesn't descend from this one, fill?, tint?, insets?: n|[t,l,b,r], vj?: top|center|bottom|justify, firstBaseline?, firstBaselineMin?, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, paragraphStyle?} → {name} — cells using the style follow (a rename alone leaves their overrides); [None] can't be edited
+{name, rename?: new name (every use follows), basedOn?: a cell style that doesn't descend from this one, shortcut?: chord | "", fill?, tint?: 0..1, insets?: n|[t,l,b,r]|{top?, left?, bottom?, right?} (0..1000 pt), vj?: top|center|bottom|justify, firstBaseline?, firstBaselineMin?, stroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, strokes?: {top?, left?, bottom?, right?} (each a stroke as stroke, over the default edge, or null to leave that edge out of the style; a dropped edge of a uniform stroke keeps the other three), paragraphStyle?} → {name} — null removes an attribute (an inset side included); cells using the style follow (a rename or shortcut alone leaves their overrides); [None] can't be edited
+```
+
+### `style.cell.redefine`
+
+**Redefine Cell Style**
+
+```text
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {name, attrs: [attribute names]} — the style of the first target cell takes that cell's values for the attributes it sets and the cell overrides (the paragraph style only when all the cell's paragraphs share one); cells using it or a style based on it take those attributes and keep their own others
 ```
 
 ### `style.character.apply`
@@ -3579,7 +3619,7 @@ How to read an entry:
 **New Character Style…**
 
 ```text
-{name, basedOn?: style | "[None]", chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool (default false), shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)} — if true, capture the first selected character's style/local overrides (caret: typing format), then overlay chars (null unsets); only explicit fill names are validated; paragraph formatting stays inherited; no text target: chars only → {name} (made unique)
+{name, basedOn?: style | "[None]", chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool (default false), shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another style holds, Cmd and Ctrl counting as one; "" clears)} — if true, capture the first selected character's style/local overrides (caret: typing format), then overlay chars (null unsets); only explicit fill names are validated; paragraph formatting stays inherited; no text target: chars only → {name} (made unique)
 ```
 
 ### `style.character.delete`
@@ -3595,7 +3635,7 @@ How to read an entry:
 **Character Style Options…**
 
 ```text
-{name, rename?, basedOn?: style | "[None]" | null, chars?: {character attribute (as type.char names them: fontFamily, fontStyle, size, …): value | null (no longer set)}, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)} — renaming updates every use
+{name, rename?, basedOn?: style | "[None]" | null, chars?: {character attribute (as type.char names them: fontFamily, fontStyle, size, …): value | null (no longer set)}, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another style holds, Cmd and Ctrl counting as one; "" clears)} — renaming updates every use
 ```
 
 ### `style.character.redefine`
@@ -3635,7 +3675,7 @@ How to read an entry:
 **Move to Group**
 
 ```text
-{kind: paragraph|character, names: [style names], group: "Heads" | "Heads/Display" | "" (out of any group)} — styles are named Group/Name; every use is renamed → {renamed: {old: new}}
+{kind: paragraph|character|cell|table, names: [style names], group: "Heads" | "Heads/Display" | "" (out of any group)} — styles are named Group/Name; every use is renamed (for cell and table styles: the table styles naming a cell style, the cells and tables using it); built-in styles ([…]) can't be grouped → {renamed: {old: new}}
 ```
 
 ### `style.list`
@@ -3643,7 +3683,7 @@ How to read an entry:
 **List Styles**
 
 ```text
-{} → {paragraph, character, object, cell, table: style names; shortcuts: {paragraph, character: {style name: chord}}}
+{} → {paragraph, character, object, cell, table: style names; shortcuts: {paragraph, character, cell, table: {style name: chord}}, defaultTable: the table style new tables take}
 ```
 
 ### `style.load`
@@ -3651,7 +3691,7 @@ How to read an entry:
 **Load Styles…**
 
 ```text
-{path | base64, name?: the file's name (`.idml` reads IDML), paragraph?: [name], character?: [name], conflicts?: redefine|useExisting|autoRename} — paragraph and character styles of another document (.designcraft or .idml): all of a kind, or the named ones (`[]`: none). The styles, swatches and lists they name come along where this document has none. A style this document defines differently under the same name takes the loaded definition (redefine, the default), stays as it is (useExisting), or the loaded one gets a new name (autoRename) → {paragraph: {added, replaced, renamed: {name: new name}}, character: {…}, swatches: [name], warnings?: [what the import of an .idml file could not keep of the paragraph styles loaded, such as a bullet glyph of a font that is not available], shortcutsDropped?: [a loaded style's shortcut that was not kept, with the reason: another style holds the chord, or it is not one a style may hold]} — a shortcut isn't part of a style's definition: a style that differs only by it is the same, and a replaced style whose loaded copy has no shortcut keeps its own
+{path | base64, name?: the file's name (`.idml` reads IDML), paragraph?: [name], character?: [name], cell?: [name], table?: [name], conflicts?: redefine|useExisting|autoRename} — styles of another document (.designcraft or .idml): the named ones of each kind (`[]`: none); without a list, every paragraph and character style and no cell or table style. The styles, swatches and lists they name come along where this document has none: a table style brings its based-on chain and the cell styles of its regions, a cell style its based-on chain and its paragraph style. A style this document defines differently under the same name takes the loaded definition (redefine, the default: the cells and tables using a redefined cell or table style take it and keep their overrides), stays as it is (useExisting), or the loaded one gets a new name (autoRename; the loaded styles that name it follow) → {paragraph: {added, replaced, renamed: {name: new name}}, character: {…}, cell: {…}, table: {…}, swatches: [name], warnings?: [what the import of an .idml file could not keep of the paragraph styles loaded, such as a bullet glyph of a font that is not available], shortcutsDropped?: [a loaded style's shortcut that was not kept, with the reason: another style holds the chord, or it is not one a style may hold]} — a shortcut isn't part of a style's definition: a style that differs only by it is the same, and a replaced style whose loaded copy has no shortcut keeps its own
 ```
 
 ### `style.load.list`
@@ -3659,7 +3699,7 @@ How to read an entry:
 **List Styles in File**
 
 ```text
-{path | base64, name?} → {paragraph: [{name, conflict}], character: [{name, conflict}]} — the styles `style.load` would bring; `conflict`: this document defines a style of that name differently (shortcuts aside)
+{path | base64, name?} → {paragraph: [{name, conflict}], character: […], cell: […], table: […]} — the styles `style.load` can bring; `conflict`: this document defines a style of that name differently (shortcuts aside)
 ```
 
 ### `style.object.apply`
@@ -3723,7 +3763,7 @@ How to read an entry:
 **New Paragraph Style…**
 
 ```text
-{name, basedOn?, nextStyle?, para?: {paragraph attributes, as type.para names them: align, leftIndent, firstLineIndent, spaceBefore, spaceAfter, ignoreOpticalMargin, …; startAt?: null = continue numbering; grepStyles?: [{style, pattern}]: a pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)}
+{name, basedOn?, nextStyle?, para?: {paragraph attributes, as type.para names them: align, leftIndent, firstLineIndent, spaceBefore, spaceAfter, ignoreOpticalMargin, …; startAt?: null = continue numbering; grepStyles?: [{style, pattern}]: a pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another style holds, Cmd and Ctrl counting as one; "" clears)}
 ```
 
 ### `style.paragraph.delete`
@@ -3739,7 +3779,7 @@ How to read an entry:
 **Paragraph Style Options…**
 
 ```text
-{name, rename?, basedOn?, nextStyle?: style | null ([Same style]), resetToBase?: bool (Reset To Base: the style sets nothing of its own; `para`/`chars` then apply over its Based On), para?: {paragraph attributes, as type.para names them: align, leftIndent, spaceBefore, ignoreOpticalMargin, …; ruleAbove?/ruleBelow?: only the named rule fields change; startAt?: null = continue numbering; kinsoku?: set | null (default rules); a grepStyles pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; "" clears)}
+{name, rename?, basedOn?, nextStyle?: style | null ([Same style]), resetToBase?: bool (Reset To Base: the style sets nothing of its own; `para`/`chars` then apply over its Based On), para?: {paragraph attributes, as type.para names them: align, leftIndent, spaceBefore, ignoreOpticalMargin, …; ruleAbove?/ruleBelow?: only the named rule fields change; startAt?: null = continue numbering; kinsoku?: set | null (default rules); a grepStyles pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, shortcut?: chord text such as "Cmd+Alt+1" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another style holds, Cmd and Ctrl counting as one; "" clears)}
 ```
 
 ### `style.paragraph.redefine`
@@ -3750,12 +3790,36 @@ How to read an entry:
 {name?} — incorporate the first selected paragraph/character's local formatting into its paragraph style; retain character styles; one undo step
 ```
 
+### `style.sort`
+
+**Sort By Name**
+
+```text
+{kind: paragraph|character|object|cell|table} — orders the list by name, case-insensitive (ties by byte order); built-in styles ([…]) stay first in their order, then ungrouped styles, then each group's styles among themselves; nothing changes when already sorted → {order: [names]}
+```
+
 ### `style.table.apply`
 
 **Apply Table Style**
 
 ```text
-{name, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?}
+{name, clearOverrides?: bool, clearCellStyles?: bool, story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — clearOverrides clears the table's and cells' own values of the options and attributes the old or new styles define (they take the new styles' values, or a new table's or cell's where they leave one open); clearCellStyles drops directly applied cell styles
+```
+
+### `style.table.breakLink`
+
+**Break Link to Style**
+
+```text
+{story?, table?} → {} — the target table keeps its look and takes [No table style], so edits of its old style no longer reach it; error when it already has none
+```
+
+### `style.table.clearOverrides`
+
+**Clear Overrides**
+
+```text
+{story?, table?} → {changed: bool} — the target table takes its style's values for every option the style defines; cells are not touched; nothing to clear leaves no undo step
 ```
 
 ### `style.table.create`
@@ -3763,7 +3827,7 @@ How to read an entry:
 **New Table Style…**
 
 ```text
-{name, basedOn?: table style name, header?, body?, footer?, leftColumn?, rightColumn?: cell style names, border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, altRows?: {first, firstColor, next, nextColor}, spaceBefore?, spaceAfter?} → {name}
+{name (trimmed; not empty and not in brackets as built-in styles are), basedOn?: table style name, header?, body?, footer?, leftColumn?, rightColumn?: cell style names, border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, borders?: {top?, left?, bottom?, right?} (each a stroke as border, over the default edge, or null to leave that edge out of the style), altRows?, altCols?: {first, firstColor, firstTint?, next, nextColor, nextTint?, skipFirst?, skipLast?} (tints clamp to 0..1), rowStrokes?, columnStrokes?: {first, next, firstStroke?, nextStroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, skipFirst?, skipLast?}, spaceBefore?, spaceAfter?: pt (clamped to -1000..1000), shortcut?: chord text such as "Cmd+Alt+1" (a chord another style holds is refused; "" clears), fromSelection?: bool (the style starts from the target table's borders, fills, strokes and spacing), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target table; default: the selection)} → {name} — null for border, altRows, altCols, rowStrokes, columnStrokes, spaceBefore, spaceAfter or a region leaves it out of the style
 ```
 
 ### `style.table.delete`
@@ -3771,7 +3835,7 @@ How to read an entry:
 **Delete Table Style**
 
 ```text
-{name, replaceWith?: table style (default [Basic Table], which keeps the tables' look)} — its tables and the styles based on it take the replacement
+{name, replaceWith?: table style (default [Basic Table], which keeps the tables' look), preserveFormatting?: bool (default true; read only with [Basic Table]: false returns the options the style set and a table did not override to a new table's values, and strips the region cell styles it gave cells the same way)} — its tables and the styles based on it take the replacement; the styles based on it, and a replacement based on it, keep their look: each holds what it inherited and a new table's values for what its new parent adds, and the tables on them stay as they are
 ```
 
 ### `style.table.duplicate`
@@ -3787,7 +3851,23 @@ How to read an entry:
 **Table Style Options…**
 
 ```text
-{name, rename?: new name (every use follows), basedOn?: a table style that doesn't descend from this one, header?, body?, footer?, leftColumn?, rightColumn?: cell style names, headerSameAsBody?, footerSameAsBody?, leftColumnSameAsBody?, rightColumnSameAsBody?: bool (the region takes the body's cell style), border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, altRows?: {first, firstColor, next, nextColor}, spaceBefore?, spaceAfter?} → {name} — tables using the style follow (a rename alone leaves their overrides)
+{name, rename?: new name (every use follows), basedOn?: a table style that doesn't descend from this one, header?, body?, footer?, leftColumn?, rightColumn?: cell style names, headerSameAsBody?, footerSameAsBody?, leftColumnSameAsBody?, rightColumnSameAsBody?: bool (the region takes the body's cell style), border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, borders?: {top?, left?, bottom?, right?} (each a stroke as border, over the default edge, or null to leave that edge out of the style), altRows?, altCols?: {first, firstColor, firstTint?, next, nextColor, nextTint?, skipFirst?, skipLast?} (tints clamp to 0..1), rowStrokes?, columnStrokes?: {first, next, firstStroke?, nextStroke?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, skipFirst?, skipLast?}, spaceBefore?, spaceAfter?: pt (clamped to -1000..1000), shortcut?: chord text such as "Cmd+Alt+1" (a chord another style holds is refused; "" clears)} → {name} — null removes an attribute from the style; tables using the style follow (a rename or shortcut alone leaves their overrides)
+```
+
+### `style.table.redefine`
+
+**Redefine Table Style**
+
+```text
+{story?, table?} → {name, attrs: [attribute names]} — the target table's style ([Basic Table] for a table with none) takes the table's values for the options it sets and the table overrides; tables using it or a style based on it take those options and keep their cells and other options
+```
+
+### `style.table.setDefault`
+
+**Set Default Table Style**
+
+```text
+{name: a table style ([Basic Table] resets)} → {name} — the style table.insert and table.convertFromText apply when they name none
 ```
 
 ## swatch
@@ -3898,12 +3978,28 @@ How to read an entry:
 
 ## table
 
+### `table.clearCells`
+
+**Clear Cells**
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selected cells, else the caret's cell, else the table at the caret)} → {cleared: n}: empties each target cell's text, keeping its formatting, and turns graphic cells into empty text cells; rows and columns stay
+```
+
+### `table.convertColumnsToHeader`
+
+**To Header Columns** · menu: Table › Convert Rows
+
+```text
+{story?, table?, cols?: [a, b] | col?, rows?: [a, b] | row? (the target cells; default: the selection)} → {headerColumns, side} — the target columns, at the left or right edge of the table or next to its header columns
+```
+
 ### `table.convertFromText`
 
 **Convert Text to Table** · menu: Table
 
 ```text
-{columnSeparator?: tab|comma|paragraph|text (tab), rowSeparator?: paragraph|tab|comma|text (paragraph), columns?: number of columns when both separators are the same (1, at most 200), tableStyle?: name, width?: table width (default: the column)} — the selected paragraphs become a table, as InDesign's Convert Text to Table; the words tab, comma and paragraph name those separators, any other text is the separator itself
+{columnSeparator?: tab|comma|paragraph|text (tab), rowSeparator?: paragraph|tab|comma|text (paragraph), columns?: number of columns when both separators are the same (1, at most 200), tableStyle?: name | null ([Basic Table]; absent: the default table style), width?: table width (default: the column)} — the selected paragraphs become a table, as InDesign's Convert Text to Table; the words tab, comma and paragraph name those separators, any other text is the separator itself → {table, rows, warnings?: [text] when the table doesn't show}
 ```
 
 ### `table.convertRowsToBody`
@@ -3978,12 +4074,28 @@ How to read an entry:
 {story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} — equal fixed heights preserving the selected rows' composed total height; may overset cell text; unmerge row-spanning cells first
 ```
 
+### `table.dragTracks`
+
+**Add or Remove Rows or Columns**
+
+```text
+{story?, table?, frame?, axis: column|row, index, delta} — the Alt-drag of the border after column/row `index` (logical columns) by `delta` points, toward the end or bottom positive. A delta of 3 or more adds one column/row of that size after `index` (a row keeps its mode); 1.5 times the track or more adds round(delta ÷ size) copies of it. A negative delta on the end or bottom edge removes the trailing columns/rows whose middle lies past the moved edge; one column and one body row stay, header rows are never removed. New tracks are formatted like `index`. Refuses a locked `frame` → {added: n} | {removed: n}
+```
+
 ### `table.dropCells`
 
 **Drag Rows or Columns**
 
 ```text
-{frame, from: [x, y], to: [x, y]} — selected whole rows (or columns) dragged from `from` move to the row (column) at `to`; otherwise a text drag
+{frame, from: [x, y], to: [x, y], copy?: bool (false)} — selected whole rows (or columns) dragged from `from` move to the row (column) at `to`, or with `copy` their copies go before it (when it comes before them) or after it → {moved, to} | {copied, to}; otherwise a text drag
+```
+
+### `table.extendSelection`
+
+**Extend Cell Selection**
+
+```text
+{dir: left|right|up|down} → {range}: moves the selected range's corner opposite the anchor cell one cell that way (with no cells selected, starts from the current cell)
 ```
 
 ### `table.get`
@@ -3991,7 +4103,7 @@ How to read an entry:
 **Get Table**
 
 ```text
-{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, cells (text, spans, fill), options. Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?, cells?: bool (false leaves out the cells)} → rows, columns, headerRows, footerRows, bodyRows, headerColumns, headerColumnsSide, cells (text, spans, fill, style, direct: true when `style` was applied to the cell itself and not given by its table style, unlinked: true when the cell's link to its styles is broken, tables: ids of the tables anchored in the cell), options, caption: {position, paragraphs: [{index, text}]}, parent ({table, row, col} of the cell holding a nested table, else null), oversetCells: [[row, col], …] (owner cells whose contents don't fit, from the composed table). Supplied `story` and `table` values must be nonnegative integer IDs. When a table ID occurs in multiple stories, supply `story` with `table`.
 ```
 
 ### `table.getCellDiagonal`
@@ -3999,7 +4111,15 @@ How to read an entry:
 **Get Cell Diagonal Lines**
 
 ```text
-{story?, table?, rows?, cols?} → {lines, weight, color, tint, type, gapColor, gapTint, inFront} of the target cells' diagonal lines (a value that differs between them is null), with story, table, rows: [a, b] and cols: [a, b] naming the target cells
+{story?, table?, rows?, cols?} → {lines, weight, color, tint, type, gapColor, gapTint, overprint, gapOverprint, inFront} of the target cells' diagonal lines (a value that differs between them is null), with story, table, rows: [a, b] and cols: [a, b] naming the target cells
+```
+
+### `table.getCellOptions`
+
+**Get Cell Options**
+
+```text
+{story?, table?, rows?, cols?} → {insets: [t,l,b,r], graphicInsets: [t,l,b,r] (a graphic cell's content-box insets: the text insets where none are set), vj, paragraphSpacingLimit, firstBaseline, firstBaselineMin, rotation, clipText, clipGraphic, fill, fillTint, fillOverprint, graphicCells: count, rowHeight, rowMode, maxHeight, keepWithNext, start, columnWidth, overset: count of target cells that are overset} of the target cells, their rows and their columns (a value that differs between them is null, each inset side on its own), with story, table, rows: [a, b] and cols: [a, b] naming the target cells
 ```
 
 ### `table.getCellStroke`
@@ -4007,7 +4127,7 @@ How to read an entry:
 **Get Cell Stroke**
 
 ```text
-{story?, table?, rows?, cols?, edges?} → {weight, color, tint, type, gapColor, gapTint, fill, fillTint, edges: count} of the chosen edges of the target cells; a value that differs between them is null
+{story?, table?, rows?, cols?, edges?} → {weight, color, tint, type, gapColor, gapTint, overprint, gapOverprint, fill, fillTint, edges: count} of the chosen edges of the target cells; a value that differs between them is null
 ```
 
 ### `table.goToRow`
@@ -4023,15 +4143,15 @@ How to read an entry:
 **Create Table**
 
 ```text
-{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), tableStyle?: name, width?, direction?: leftToRight|rightToLeft (default: the direction of the paragraph at the insertion point)} — at the text insertion point, styled in the same step
+{rows?: body rows (4, at most 500), cols? | columns? (4, at most 200), headerRows? (0), footerRows? (0, each at most 100), headerColumns? (0 to columns - 1), headerColumnsSide?: left|right, tableStyle?: name | null ([Basic Table]; absent: the default table style), width? (default: the text column less the paragraph's indents), direction?: leftToRight|rightToLeft (default: the direction of the paragraph at the insertion point), rect?: [x0, y0, x1, y1] in spread coordinates, spread? (0)} — at the text insertion point, styled in the same step; in a table cell the table nests in that cell (at most 8 deep); with `rect`, in a new text frame that the table fills (no insertion point needed, `width` ignored, the result adds `frame`) → {story, table, parent: {table, row, col} | null, warnings?: [text] when the table doesn't show}
 ```
 
 ### `table.insertColumn`
 
-**Insert Column**
+**Insert Column** · shortcut: `Cmd+Alt+9`
 
 ```text
-{where?: left|right, count? (1), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{where?: left|right, count? (1; a whole number from 1 to 1000, the column limit), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertColumnLeft`
@@ -4039,7 +4159,7 @@ How to read an entry:
 **Insert Column Left** · menu: Table › Insert
 
 ```text
-{count?, width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 1000, the column limit), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertColumnRight`
@@ -4047,15 +4167,15 @@ How to read an entry:
 **Insert Column Right** · menu: Table › Insert
 
 ```text
-{count?, width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 1000, the column limit), width?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertRow`
 
-**Insert Row**
+**Insert Row** · shortcut: `Cmd+9`
 
 ```text
-{where?: above|below, count? (1), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{where?: above|below, count? (1; a whole number from 1 to 10000, the row limit), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertRowAbove`
@@ -4063,7 +4183,7 @@ How to read an entry:
 **Insert Row Above** · menu: Table › Insert
 
 ```text
-{count?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 10000, the row limit), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
 ### `table.insertRowBelow`
@@ -4071,7 +4191,15 @@ How to read an entry:
 **Insert Row Below** · menu: Table › Insert
 
 ```text
-{count?, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{count? (1; a whole number from 1 to 10000, the row limit), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.layout`
+
+**Get Table Layout**
+
+```text
+{story?, table?} → rows: [{row, kind: header|body|footer, repeated (a repeated header or footer copy), frame, page (document page, from 0; null on a parent page), column (text column in the frame), rect}] in story order; cells: [{row, col, rowSpan, colSpan, repeated, frame, page, rect, overset (the text doesn't fit), clipped (a graphic reaches past the cell's inset box), fill: {color, tint} | null, edges: {top, left, bottom, right}}]; overset: indices of the rows not placed. Read from the composition, as drawn: fills after alternating fills, edges after styles, alternating strokes and overrides. A side is null when nothing is drawn on it, one stroke {weight, color, tint, type, gapColor, gapTint}, or else a list of the drawn stretches, each a stroke with its `page` and `rect` (part of the side is drawn, or its neighbours draw different strokes). Each rect is [x, y, w, h] in points on its page (a rotated frame gives the bounding box); `page` and `rect` are null in a frame no spread places (an anchored frame whose host frame doesn't show it).
 ```
 
 ### `table.merge`
@@ -4098,6 +4226,14 @@ How to read an entry:
 {from?, to, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} (0-based; from defaults to the target row) — like dragging a row
 ```
 
+### `table.moveToCell`
+
+**Move to Cell**
+
+```text
+{to: firstInRow|lastInRow|firstInColumn|lastInColumn|firstRowInFrame|lastRowInFrame} → {row, col, frame}: puts the caret at the start of that cell of the current row, column or frame (header and footer rows repeated in a frame are not counted)
+```
+
 ### `table.nextCell`
 
 **Next Cell**
@@ -4111,7 +4247,23 @@ How to read an entry:
 **Table Options**
 
 ```text
-{direction?: leftToRight|rightToLeft, border?: {weight?, color?, tint?, type?, gapColor?, gapTint?}, spaceBefore?, spaceAfter?, headerRows?, footerRows?, repeatHeader?, repeatFooter?, altRows?: {first, firstColor, firstTint, next, nextColor, nextTint, skipFirst, skipLast} | null, altCols?: … | null, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{direction?: leftToRight|rightToLeft, border?: {weight?, color?, tint?, type?, gapColor?, gapTint?} (each side keeps the properties left out), spaceBefore?, spaceAfter? (-1000 to 1000 pt), bodyRows? (1-500, or up to the current count when larger: added or removed at the end of the body), columns? (1-200, or up to the current count when larger: added or removed at the logical end), headerRows?, footerRows? (0-100: raising adds blank rows at the top or bottom, lowering turns the rows next to the body into body rows), repeatHeader?, repeatFooter? (false: shown once), headerBreak?, footerBreak?: everyColumn|oncePerFrame|oncePerPage, skipFirstHeader?, skipLastFooter?, headerColumns? (0 to columns - 1), headerColumnsSide?: left|right, strokeOrder?: bestJoins|rowsInFront|columnsInFront|legacy, caption?: {paragraphs?: 0-20, position?: before|after, style?: paragraph style name for added paragraphs}, altRows?: {first, firstColor, firstTint, next, nextColor, nextTint, skipFirst, skipLast} | null, altCols?: … | null, rowStrokes?: {first?, next?, firstStroke?: {weight?, type?, color?, tint?, gapColor?, gapTint?}, nextStroke?: {…}, skipFirst?, skipLast?} | null (absent fields keep the current pattern), columnStrokes?: … | null, preserveLocal?: bool | {altRows?, altCols?, rowStrokes?, columnStrokes?, border?: bool} (default true; false clears the cells' own fills and edges where altRows, altCols, rowStrokes, columnStrokes or border, given non-null, govern; the object decides per pattern, a missing key true), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.pasteAfter`
+
+**Paste After** · menu: Table
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target; default: the selection)} — the rows or columns copied with Edit › Copy go in after the target's last row or column: as columns onto whole columns, as rows onto whole rows, else as copied → {pasted, kind: rows|columns, turned}
+```
+
+### `table.pasteBefore`
+
+**Paste Before** · menu: Table
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target; default: the selection)} — the rows or columns copied with Edit › Copy go in before the target's first row or column: as columns onto whole columns, as rows onto whole rows, else as copied → {pasted, kind: rows|columns, turned}
 ```
 
 ### `table.placeGraphic`
@@ -4119,7 +4271,7 @@ How to read an entry:
 **Convert Cell to Graphic Cell** · menu: Table
 
 ```text
-{path? | base64?, name?: with base64, embed? (keep the bytes in the document; default: an image from a path links to its file), fit?: proportional|fill (default proportional), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — an image in the target cell (its text is kept but hidden)
+{path? | base64?, name?: with base64, embed? (keep the bytes in the document; default: an image from a path links to its file), fit?: proportional|fill|none (default proportional; when every row the cell spans is At Least, proportional and fill scale the image to the cell's width and the row grows to it; in a fixed-height row they fit or fill the cell; none places it at 100 % at the top left), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — an image in the target cell (its text is kept but hidden)
 ```
 
 ### `table.prevCell`
@@ -4138,17 +4290,65 @@ How to read an entry:
 {story?, table?, frame?, axis: column|row, index, delta? | size?, keepTableSize?: bool} — moves the border after column/row `index` by `delta` (or makes that column/row `size` wide/high); later columns/rows move along. The last index is the table's end/bottom edge. keepTableSize: on an inner border the next column/row gives or takes the change; on the edge all columns/rows scale proportionally. A dragged row becomes At Least. Refuses a locked `frame`
 ```
 
+### `table.resizeTable`
+
+**Resize Table**
+
+```text
+{story?, table?, frame?, width? | dx?, height? | dy?, proportional?: bool} → {width, height} (the stored totals) — scales the whole table: columns to `width` points in all (or by `dx`), rows' laid-out heights to `height` (or by `dy`); give at least one, `dx`/`dy` win over `width`/`height`. proportional: both use the factor further from 1. No column or row goes below 3 pt or above 10000 pt, and a row keeps its height mode. Refuses a table laid out in more than one frame or column, and a locked `frame`
+```
+
 ### `table.select`
 
 **Select Cells**
 
 ```text
-{story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table}
+{story?, table?, frame?, rows?: [a,b] | row?, cols?: [a,b] | col?, what?: cell|row|column|table|header|body|footer|headerColumns (header, body, footer: all rows of that section; headerColumns: all rows of the header columns)}
+```
+
+### `table.selectBodyRows`
+
+**Body Rows** · menu: Table › Select
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.selectCell`
+
+**Select Cell** · menu: Table › Select · shortcut: `Cmd+/`
+
+```text
+{} → {story, table, range}: selects the cell with the caret (a merged cell as one); with several cells selected, the anchor cell
 ```
 
 ### `table.selectColumn`
 
 **Select Column** · menu: Table › Select
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.selectFooterRows`
+
+**Footer Rows** · menu: Table › Select
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.selectHeaderColumns`
+
+**Header Columns** · menu: Table › Select
+
+```text
+{story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+```
+
+### `table.selectHeaderRows`
+
+**Header Rows** · menu: Table › Select
 
 ```text
 {story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
@@ -4175,7 +4375,7 @@ How to read an entry:
 **Cell Options**
 
 ```text
-{fill?: swatch, tint?: 0..1, insets?: n | [t,l,b,r], vj? | verticalJustification?: top|center|bottom|justify, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, rotation?: 0|90|180|270 (Cell Options › Text › Rotation; kept and written back to IDML, composed horizontally for now), text?, stroke?: {weight?, color?: swatch, tint?: 0..1, type?: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed | {kind:…}, gapColor?: swatch, gapTint?: 0..1, edges?: name | [names] (all|outer|inner|top|left|bottom|right|innerHorizontal|innerVertical; default all)}, diagonal?: {lines?: none|topLeft|topRight|crossed (Cell Options › Diagonal Lines: top left to bottom right, top right to bottom left, or both), weight?, color?, tint?, type?, gapColor?, gapTint? (as stroke), inFront?: bool (true: Diagonal In Front, false: Content In Front)}, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — top/left/bottom/right are the target range's outer sides, innerHorizontal/innerVertical the lines between its rows/columns
+{fill?: swatch, tint?: 0..1, fillOverprint?: bool, insets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} (0..8640; an object sets only the sides it names), graphicInsets?: n | [t,l,b,r] | {top?, left?, bottom?, right?} | null (a graphic cell's content-box insets; null follows insets), clipText?: bool, clipGraphic?: bool (Clip Contents to Cell for text and graphic cells), vj? | verticalJustification?: top|center|bottom|justify, paragraphSpacingLimit?: pt 0..8640, firstBaseline?: ascent|capHeight|leading|xHeight|fixed|emboxHeight, firstBaselineMin?: pt, rotation?: 0|90|180|270 (Cell Options › Text › Rotation, clockwise), text?, stroke?: {weight?, color?: swatch, tint?: 0..1, type?: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed | {kind:…}, gapColor?: swatch, gapTint?: 0..1, overprint?: bool, gapOverprint?: bool, edges?: name | [names] (all|outer|inner|top|left|bottom|right|innerHorizontal|innerVertical; default all)}, diagonal?: {lines?: none|topLeft|topRight|crossed (Cell Options › Diagonal Lines: top left to bottom right, top right to bottom left, or both), weight?, color?, tint?, type?, gapColor?, gapTint?, overprint?, gapOverprint? (as stroke), inFront?: bool (true: Diagonal In Front, false: Content In Front)}, rowOptions?: {height?: 0..10000, mode?: atLeast|exactly, maxHeight?: 0..10000, keepWithNext?: bool, start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage (a table in a story's text, not one nested in a cell: there only anywhere)} (the target rows), columnOptions?: {width?: 3..10000} (the target columns), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — top/left/bottom/right are the target range's outer sides, innerHorizontal/innerVertical the lines between its rows/columns; one undo step
 ```
 
 ### `table.setColumnWidth`
@@ -4186,12 +4386,20 @@ How to read an entry:
 {width, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
 ```
 
+### `table.setKeepOptions`
+
+**Keep Options**
+
+```text
+{start?: anywhere|nextColumn|nextFrame|nextPage|nextOddPage|nextEvenPage, keepWithNext?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} → {rows, changed, skipped (header and footer rows), merged (rows inside cells merged across rows that Start Row skips: they move with the row above), start? (the Start Row set, when it changed a row)} — Start Row and Keep with Next Row of the target body rows; Start Row applies to a table in a story's text, not one nested in a cell (there only anywhere, which clears a stored start)
+```
+
 ### `table.setRowHeight`
 
 **Row Height**
 
 ```text
-{height, mode?: atLeast|exactly, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}
+{height?, mode?: atLeast|exactly, maxHeight?: 0..10000 (the most an At Least row grows to), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection); at least one of height, mode, maxHeight}
 ```
 
 ### `table.sortRows`
@@ -4199,7 +4407,7 @@ How to read an entry:
 **Sort** · menu: Table
 
 ```text
-{column?: 0-based (default: the target cell's), descending?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — body rows by that column's text (numbers numerically)
+{column?: 0-based (default: the target cell's), descending?: bool, thenBy?: 0-based column (second key for rows the first leaves equal; null: none), thenDescending?: bool, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — sorts the body rows inside the target rows when they are two or more, else all body rows; numbers by value, then text (case-insensitive), then empty cells last → {sorted: n}
 ```
 
 ### `table.splitHorizontally`
@@ -4218,6 +4426,14 @@ How to read an entry:
 {story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)} — each target cell becomes two, side by side
 ```
 
+### `table.styleOverrides`
+
+**Table Style Overrides**
+
+```text
+{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → {table: {style, overrides: [table option names]}, cells: {style: name | "(Mixed)", direct: whether `style` was applied to the cells themselves and not given by the table style | "(Mixed)", region: winning region style | null, overrides: [cell attribute names]}} — cell overrides are the union over the target cells; both lists in vocabulary order
+```
+
 ### `table.textCell`
 
 **Convert Cell to Text Cell** · menu: Table
@@ -4231,7 +4447,7 @@ How to read an entry:
 **Toggle Text and Cell Selection**
 
 ```text
-{} — Esc in a table, as InDesign: the insertion point or text in a cell selects that cell; selected cells select the text of the first one
+{} — Esc in a table: the insertion point or text in a cell selects that cell; selected cells select the text of the first one; a graphic cell stays selected as a cell
 ```
 
 ### `table.unmerge`
@@ -4281,7 +4497,7 @@ How to read an entry:
 **Type**
 
 ```text
-{text, raw?: bool (no typographer's quotes)} — replaces the selected text
+{text, raw?: bool (no typographer's quotes)} — replaces the selected text; a lone break character in a body cell of a table in a story's text sets the row's Start Row instead
 ```
 
 ### `text.move`

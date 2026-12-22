@@ -149,7 +149,15 @@ pub struct Cache {
     /// last scan kept (at least [`MAX_WRAP_PATHS`]), so a selection of many live items doesn't
     /// rescan on every new key.
     wrap_prune_at: AtomicUsize,
+    /// The text variables each story shows ([`crate::vars::var_uses`]), with the story allocation
+    /// (held weakly, so its address names no other story while the entry lives) and revision they
+    /// were read from. Reading them walks the text of every table cell and note, which a cache hit
+    /// must not pay for.
+    var_uses: Mutex<HashMap<StoryId, VarUses>>,
 }
+
+/// A [`Cache::var_uses`] entry: the story it was read from, that story's revision, and the uses.
+type VarUses = (Weak<Story>, u64, Arc<[usize]>);
 
 /// A text wrap outline to edit, with what it was made from: the item's allocation (held, so it
 /// can't be edited in place or its address reused), its parent's transform and the document's
@@ -366,7 +374,7 @@ impl Cache {
         let Some(story) = doc.stories.get(&sid) else { return Arc::new(ComposedStory { story: sid, ..Default::default() }) };
         let neighbours = if cross { crate::wrap::neighbours(doc, sid) } else { Vec::new() };
         let Signature { mut sig, keep_items, keep_stories, starts } =
-            composition_signature(doc, sid, story, on, &neighbours, || self.number_starts(doc));
+            composition_signature(doc, sid, story, on, &neighbours, &|sid, st| self.var_uses(sid, st), || self.number_starts(doc));
         // Anchored frames compose where their host story places them, so the host is composed
         // first and the placements are part of the signature.
         let placed = if depth < crate::placed::MAX_DEPTH {
@@ -409,8 +417,9 @@ impl Cache {
         }
         let (page_name, page) = shown_page(doc, on);
         let section_marker = page.map(|p| crate::section_marker(doc, p));
-        let with_vars = crate::vars::has_vars(story);
-        let running = with_vars && crate::vars::has_running(doc, story);
+        let uses = self.var_uses(sid, story);
+        let with_vars = !uses.is_empty();
+        let running = crate::vars::uses_running(doc, &uses);
         let with_xrefs = crate::xref::has_xrefs(story);
         // Parent-page items are composed per page: markers show its name, variables need its index.
         let page = page.filter(|_| with_vars);
@@ -430,6 +439,8 @@ impl Cache {
                 placed,
                 starts,
                 cell: false,
+                list_starts: None,
+                table_depth: 0,
             },
             &others.iter().map(|o| &**o).collect::<Vec<_>>(),
             before.as_ref().map(|(story, composed, trace)| Reuse { story, composed, trace }),
@@ -469,7 +480,8 @@ impl Cache {
         let story = doc.stories.get(&sid)?;
         let neighbours = crate::wrap::neighbours(doc, sid);
         let numbering = Cache::new();
-        Some(composition_signature(doc, sid, story, ShownOn::Own, &neighbours, || numbering.number_starts(doc)).sig)
+        let uses = |_: StoryId, st: &Arc<Story>| -> Arc<[usize]> { crate::vars::var_uses(st).into() };
+        Some(composition_signature(doc, sid, story, ShownOn::Own, &neighbours, &uses, || numbering.number_starts(doc)).sig)
     }
 
     /// The cached composition of `sid` made from exactly this version of `doc` (the current
@@ -535,8 +547,7 @@ impl Cache {
     /// stories' anchored objects (no cycles), and outside the cache when it needs the document-wide
     /// indexes (they compose every story).
     fn neighbour(&self, doc: &Document, sid: StoryId, depth: usize, resolved: &mut Resolved) -> Arc<ComposedStory> {
-        let indexed =
-            doc.stories.get(&sid).is_some_and(|st| crate::xref::has_xrefs(st) || (crate::vars::has_vars(st) && crate::vars::has_running(doc, st)));
+        let indexed = doc.stories.get(&sid).is_some_and(|st| crate::xref::has_xrefs(st) || crate::vars::uses_running(doc, &self.var_uses(sid, st)));
         if indexed {
             Arc::new(crate::wrap::compose_among(doc, sid, &ComposeOptions::default(), &[]))
         } else {
@@ -585,7 +596,8 @@ impl Cache {
     /// undo and redo states. Stories are matched by allocation, not id: ids repeat across
     /// documents, and an entry is only ever valid for the very story allocation it holds. A
     /// dropped entry costs a later composition and is never wrong. The index caches hold no
-    /// compositions, so they stay, except numbering, which holds spreads and styles.
+    /// compositions, so they stay, except numbering, which holds spreads and styles. The variables
+    /// read from a story that is gone are dropped with it.
     pub fn retain_live<'a>(&self, live: impl IntoIterator<Item = &'a Document>) {
         let mut stories = HashSet::new();
         let mut styles = HashSet::new();
@@ -611,10 +623,31 @@ impl Cache {
         if starts.as_ref().is_some_and(|e| !styles.contains(&Arc::as_ptr(&e.styles))) {
             *starts = None;
         }
+        self.var_uses.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, (of, ..)| stories.contains(&(of.as_ptr() as usize)));
+    }
+
+    /// The text variables story `sid` (`story`) shows, read again only when the story changed.
+    fn var_uses(&self, sid: StoryId, story: &Arc<Story>) -> Arc<[usize]> {
+        let read = |cache: &Cache| {
+            let g = cache.var_uses.lock().unwrap_or_else(PoisonError::into_inner);
+            g.get(&sid).filter(|(of, rev, _)| std::ptr::eq(of.as_ptr(), Arc::as_ptr(story)) && *rev == story.rev).map(|(.., uses)| uses.clone())
+        };
+        if let Some(uses) = read(self).or_else(|| self.base.as_deref().and_then(read)) {
+            return uses;
+        }
+        let uses: Arc<[usize]> = crate::vars::var_uses(story).into();
+        let mut g = self.var_uses.lock().unwrap_or_else(PoisonError::into_inner);
+        // One entry per story id; ids of stories no longer in any document go with the rest here.
+        if g.len() > 4096 {
+            g.clear();
+        }
+        g.insert(sid, (Arc::downgrade(story), story.rev, uses.clone()));
+        uses
     }
 
     pub fn clear(&self) {
         self.map.lock().unwrap_or_else(PoisonError::into_inner).0.clear();
+        self.var_uses.lock().unwrap_or_else(PoisonError::into_inner).clear();
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.xrefs.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.starts.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -781,13 +814,15 @@ fn shown_page(doc: &Document, on: ShownOn) -> (Option<String>, Option<usize>) {
 
 /// Every input of a story's composition that does not depend on other compositions: the cache's key
 /// and the engine's comparison ([`Cache::inputs_of`]) share it, so neither needs a composition.
-/// `number_starts` gives the document's numbering when the story or a neighbour continues it.
+/// `var_uses` gives the text variables a story shows ([`crate::vars::var_uses`]), and
+/// `number_starts` the document's numbering when the story or a neighbour continues it.
 fn composition_signature(
     doc: &Document,
     sid: StoryId,
     story: &Arc<Story>,
     on: ShownOn,
     neighbours: &[StoryId],
+    var_uses: &dyn Fn(StoryId, &Arc<Story>) -> Arc<[usize]>,
     number_starts: impl FnOnce() -> Arc<NumberStarts>,
 ) -> Signature {
     let (mut sig, mut keep_items) = signature(doc, story);
@@ -811,7 +846,7 @@ fn composition_signature(
             if let Some(starts) = &starts {
                 sig.push(hash_of(&numbering_signature(starts, ns)));
             }
-            if crate::vars::has_vars(ns) {
+            if !var_uses(*n, ns).is_empty() {
                 sig.extend([doc.page_count(), vars_signature(doc)]);
             }
             keep_items.extend(k.into_iter().filter(|it| kept.insert(Arc::as_ptr(it))));
@@ -835,8 +870,9 @@ fn composition_signature(
         doc.sections.iter().for_each(|s| (s.start, &s.marker).hash(&mut h));
         sig.push(h.finish() as usize);
     }
-    let with_vars = crate::vars::has_vars(story);
-    let running = with_vars && crate::vars::has_running(doc, story);
+    let uses = var_uses(sid, story);
+    let with_vars = !uses.is_empty();
+    let running = crate::vars::uses_running(doc, &uses);
     if with_vars {
         // Variables depend on the page count, title, sections and definitions (and running
         // headers on the whole document).

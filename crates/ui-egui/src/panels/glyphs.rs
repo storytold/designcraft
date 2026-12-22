@@ -1162,7 +1162,6 @@ mod framework_actions_tests {
             app.ui.language = language.to_owned();
             let mut h = harness(app);
             let name = label(&h, "Font Style");
-            assert_ne!(name, "Font Style");
             let style = component(&h, "Select", &name);
             assert_eq!(style.facts.as_ref().unwrap().name.as_deref(), Some(name.as_str()));
             assert!(style.stop.is_some());

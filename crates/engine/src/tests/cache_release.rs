@@ -326,3 +326,13 @@ fn a_previous_composition_keeps_its_story_address_taken() {
     assert_eq!(s.cache.len(), held - 1, "the composition of the dropped version is released");
     assert_eq!(Arc::weak_count(&old), 0, "and so is its address");
 }
+
+#[test]
+fn closing_a_document_forgets_the_variables_read_from_its_stories() {
+    let mut s = Session::new();
+    let sids = open_composed(&mut s, 2);
+    let closed = s.docs[1].doc.stories.get(&sids[1]).unwrap().clone();
+    assert_eq!(Arc::weak_count(&closed), 1, "composing it read its variables");
+    s.close_document(1);
+    assert_eq!((Arc::strong_count(&closed), Arc::weak_count(&closed)), (1, 0), "nothing of the closed document's story is kept");
+}

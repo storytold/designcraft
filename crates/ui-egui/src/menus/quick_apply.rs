@@ -462,8 +462,13 @@ pub fn quick_apply_items(session: &designcraft_engine::Session, query: &str, cjk
 const NOT_SEARCHED: &[&str] = &[
     // The agent settings, which Preferences › AI Agents shows.
     "app.agentSettings",
-    // The Special Characters panel's view, which its menu sets.
+    // The Special Characters panel's view and the Paragraph panel's menu rows, which their panel menus run.
     "window.specialCharactersView",
+    "window.paragraphMenu",
+    // A Story Editor table block's view, which its header row and context menu set.
+    "app.storyEditorTable",
+    // The Presentation background, which B, W and G set while presenting.
+    "view.presentationBackground",
     // The workspace to switch to or delete.
     "window.workspace",
     "window.deleteWorkspace",

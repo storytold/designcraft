@@ -11,6 +11,7 @@ mod linked_paths;
 mod params;
 mod roots;
 mod table;
+mod table_nesting;
 
 fn session() -> Session {
     let mut s = Session::new();
@@ -3838,4 +3839,56 @@ fn transform_resize_on_autosize_frame_defers_pasteboard_shrink() {
     // Undo restores the pre-command expanded pasteboard.
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+}
+
+/// The canvas layout is computed once per document and pasteboard state, and every way the state
+/// changes gives the layout a fresh computation would: a command, undo and redo, a document
+/// changed in place, new pasteboard extents, and parent spreads beside document spreads.
+#[test]
+fn canvas_layout_follows_every_change_of_its_inputs() {
+    use designcraft_tools::CanvasLayout;
+    fn agrees(s: &Session, step: &str) {
+        let st = s.doc().unwrap();
+        for parents in [false, true] {
+            let fresh = CanvasLayout::with_extents(&st.doc, parents, Some(&st.pasteboard_bounds));
+            assert_eq!(*st.canvas_layout_for(parents), fresh, "{step}, parents {parents}");
+        }
+    }
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    agrees(&s, "new document");
+    let first = s.doc().unwrap().canvas_layout();
+    assert!(Arc::ptr_eq(&first, &s.doc().unwrap().canvas_layout()), "an unchanged state reuses its layout");
+
+    s.execute("layout.pageSize", &json!({"pages": [1], "width": 900, "height": 300})).unwrap();
+    agrees(&s, "page size command");
+    assert_ne!(*s.doc().unwrap().canvas_layout(), *first, "the command changed the layout");
+    s.execute("edit.undo", &json!({})).unwrap();
+    agrees(&s, "undo");
+    s.execute("edit.redo", &json!({})).unwrap();
+    agrees(&s, "redo");
+
+    // A document nothing else holds, changed through `Arc::make_mut` after its layout was cached.
+    let st = s.doc_mut().unwrap();
+    st.doc = Arc::new((*st.doc).clone());
+    let before = st.canvas_layout();
+    assert_eq!(Arc::strong_count(&st.doc), 1, "the document is changed in place");
+    let pb = &mut Arc::make_mut(&mut st.doc).settings.pasteboard;
+    pb.1 += 500.0;
+    agrees(&s, "document changed in place");
+    assert_ne!(*s.doc().unwrap().canvas_layout(), *before);
+
+    let st = s.doc_mut().unwrap();
+    let id = st.doc.spreads[0].id;
+    let base = st.doc.spreads[0].bounds();
+    let before = st.canvas_layout();
+    let mut grown = (*st.pasteboard_bounds).clone();
+    grown.insert(id, base.union(base + designcraft_geom::Vec2::new(0.0, base.height() * 3.0)));
+    st.pasteboard_bounds = Arc::new(grown);
+    agrees(&s, "pasteboards grown");
+    assert_ne!(*s.doc().unwrap().canvas_layout(), *before);
+
+    let st = s.doc_mut().unwrap();
+    st.editing_parents = true;
+    assert_eq!(*st.canvas_layout(), *st.canvas_layout_for(true), "editing parents lays out the parents");
 }

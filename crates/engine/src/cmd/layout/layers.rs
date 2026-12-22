@@ -287,6 +287,7 @@ fn renumber_tables(d: &mut designcraft_doc::Document, st: &mut Story) {
     }
     for pf in &mut st.paras {
         pf.table = pf.table.and_then(|t| tables.get(&t).copied());
+        pf.caption_of = pf.caption_of.and_then(|t| tables.get(&t).copied());
     }
     for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
         renumber_tables(d, &mut Arc::make_mut(n).text);
