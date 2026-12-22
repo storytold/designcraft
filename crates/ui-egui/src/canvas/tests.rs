@@ -1561,6 +1561,35 @@ fn the_paste_in_place_shortcut_pastes_in_place_and_plain_paste_offsets() {
 }
 
 #[test]
+fn the_paste_in_place_shortcut_keeps_formatting_at_a_caret() {
+    let (_clip, services) = fake_clipboard(None, None);
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    let source = app.run("frame.create", json!({"rect": [72, 72, 300, 160], "content": "text", "text": "Copied"})).unwrap();
+    let target = app.run("frame.create", json!({"rect": [72, 200, 300, 300], "content": "text", "text": "Target"})).unwrap();
+    let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
+    app.run("tool.select", json!({"tool": "type"})).unwrap();
+    app.run("text.select", json!({"story": source["story"], "anchor": 0, "focus": 6})).unwrap();
+    app.run("type.char", json!({"attrs": {"fontStyle": "Bold"}})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    app.finish_copy();
+    app.run("text.select", json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+
+    let mut h = harness(app);
+    let command = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+    };
+    let in_place = command | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.event_modifiers(egui::Event::Paste("Copied".into()), in_place);
+    h.run_steps(2);
+    let story = h.state().session.doc().unwrap().doc.story(target).unwrap();
+    assert_eq!(story.text, "CopiedTarget");
+    assert_eq!(story.char_format_at(0).over.font_style.as_deref(), Some("Bold"));
+}
+
+#[test]
 fn edit_paste_from_the_menu_pastes_svg_on_the_system_clipboard_as_paths() {
     let services = crate::Services { clipboard_text: Some(Box::new(|| Some(ART.to_string()))), ..Default::default() };
     let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
