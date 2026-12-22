@@ -1000,7 +1000,8 @@ fn change_one_match_at_a_time_gives_what_change_all_gives() {
         (r"(o)(?=\w)", "oo one"),
     ] {
         for scope in ["story", "selection", "document"] {
-            let p = json!({"find": find, "change": "<$1>", "grep": true, "scope": scope});
+            // Letters around the change, so it makes no word boundary that wasn't there.
+            let p = json!({"find": find, "change": "x$1x", "grep": true, "scope": scope});
             let mut all = session(text, scope);
             let count = all.execute("find.change", &p).unwrap()["count"].as_u64().unwrap();
             let mut one = session(text, scope);
