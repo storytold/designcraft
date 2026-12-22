@@ -6252,6 +6252,73 @@ fn closed_path_glyphs_do_not_wrap_overflowed_pinned_line_past_span() {
     assert!(!glyphs.is_empty());
     let bbox = glyphs[0].1.bounding_box();
     assert!(bbox.x1 < 25.0, "overflowed glyphs past span must not wrap onto top edge: {bbox:?}");
+    assert!(cs.is_overset(), "overflowed path line past span must report overset");
+}
+
+#[test]
+fn closed_path_span_reports_overset_when_text_or_no_break_exceeds_span() {
+    // Closed 100x100 square (perimeter = 400). Partial span start=0, end=80.
+    let (mut d, sid, fid) = doc_with("HELLO WORLD FOO BAR BAZ", Rect::new(0.0, 0.0, 100.0, 100.0), ParaAttrs::default());
+    let it = d.item_mut(fid).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 0.0, end: Some(80.0), flip: false, align: designcraft_doc::PathAlign::Baseline });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(cs.is_overset(), "breakable text longer than closed-path span must report overset");
+
+    // A No Break run wider than the partial span stays intact on one line and reports overset.
+    let text = "HELLO WORLD";
+    let (mut d, sid, fid) = doc_with(text, Rect::new(0.0, 0.0, 100.0, 100.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.no_break = Some(true));
+    let it = d.item_mut(fid).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 0.0, end: Some(60.0), flip: false, align: designcraft_doc::PathAlign::Baseline });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(cs.frames[0].lines.len(), 1, "No Break run must not be split");
+    assert_eq!(cs.frames[0].lines[0].range, 0..text.len(), "No Break run stays intact");
+    assert!(cs.is_overset(), "No Break run wider than closed-path span must report overset");
+
+    // Zero-length span (start == end) reports overset even for a single glyph.
+    let (mut d, sid, fid) = doc_with("A", Rect::new(0.0, 0.0, 100.0, 100.0), ParaAttrs::default());
+    let it = d.item_mut(fid).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 100.0, end: Some(100.0), flip: false, align: designcraft_doc::PathAlign::Baseline });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(cs.overset_at, Some(0));
+    let glyphs = path_glyphs(
+        &cs,
+        cs.frame(fid).unwrap(),
+        &d.item(fid).unwrap().path.to_bezpath(),
+        d.item(fid).unwrap().text_frame().unwrap().options.path.as_ref().unwrap(),
+    );
+    assert!(glyphs.is_empty());
+}
+
+#[test]
+fn closed_path_no_break_wider_than_span_continues_into_threaded_frame() {
+    let text = "HELLO WORLD";
+    let (mut d, sid, first) = doc_with(text, Rect::new(0.0, 0.0, 100.0, 100.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.no_break = Some(true));
+    let it = d.item_mut(first).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 300.0, end: Some(350.0), flip: false, align: designcraft_doc::PathAlign::Baseline });
+    let lid = d.default_layer();
+    let (second, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(150.0, 0.0, 450.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(first, second).unwrap();
+
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "No Break run should continue into the wider threaded frame");
+    assert!(cs.frame(first).unwrap().lines.is_empty(), "narrow path frame must not hold the overfull No Break run");
+    let second_ft = cs.frame(second).unwrap();
+    assert_eq!(second_ft.lines.len(), 1);
+    assert_eq!(second_ft.lines[0].range, 0..text.len(), "No Break run must stay intact in threaded frame");
 }
 
 fn two_keep_frames(text: &str) -> (Document, StoryId, ItemId, ItemId) {

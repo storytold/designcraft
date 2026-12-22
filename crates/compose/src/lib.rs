@@ -1603,8 +1603,8 @@ fn frame_text_area(doc: &Document, st: &Story, item: &Item, tf: &designcraft_doc
             };
             let start = pt.start.max(0.0).min(len);
             let end = pt.end.map_or(len, |e| e.max(0.0).min(len));
-            let span = if item.path.is_closed() && end < start { (len - start) + end } else { end - start };
-            (Rect::new(0.0, 0.0, span.max(1.0), size * 1.6), opts)
+            let span = if item.path.is_closed() && end < start { (len - start) + end } else { (end - start).max(0.0) };
+            (Rect::new(0.0, 0.0, span, size * 1.6), opts)
         }
         None => (item.text_area(), tf.options.clone()),
     }
@@ -3187,6 +3187,46 @@ fn place_sub_objects(
     }
 }
 
+/// First glyph byte hidden outside a path frame's `start..end` span, if any.
+fn path_line_overflow_byte(f: &FrameSpec, col: Rect, placed: &[PlacedGlyph], db: &ScopedFonts<'_>) -> Option<usize> {
+    f.opts.path.as_ref()?;
+    placed
+        .iter()
+        .filter(|g| g.visible && !db.outline(&g.face, g.gid).elements().is_empty())
+        .find(|g| !(col.x0..=col.x1).contains(&(g.x + g.adv / 2.0)))
+        .map(|g| g.byte)
+}
+
+fn apply_start_at_top(cur: &mut Cursor, starts: [Option<StartParagraph>; 2], frames: &[FrameSpec], doc: &Document) {
+    for start in starts.into_iter().flatten() {
+        cur.start_at_top(start, frames, doc);
+    }
+}
+
+fn advance_overfull_path_frame(
+    cur: &mut Cursor,
+    spanning: bool,
+    cols: &[Vec<Rect>],
+    line_no: usize,
+    starts: [Option<StartParagraph>; 2],
+    frames: &[FrameSpec],
+    doc: &Document,
+) {
+    advance_placement_column(cur, spanning, cols);
+    if line_no == 0 {
+        apply_start_at_top(cur, starts, frames, doc);
+    }
+}
+
+fn update_ruby_below(cur: &mut Cursor, baseline: f64, below_grow: f64) {
+    let same_row = cur.last_baseline == Some(baseline);
+    if same_row && let Some((fi, column, v)) = cur.ruby_below.filter(|(fi, column, _)| *fi == cur.fi && *column == cur.col) {
+        cur.ruby_below = Some((fi, column, v.max(below_grow)));
+    } else {
+        cur.ruby_below = Some((cur.fi, cur.col, below_grow));
+    }
+}
+
 /// Sets one paragraph's lines, column after column and frame after frame. It stops when the
 /// paragraph ends, when the frames run out, or when an earlier paragraph has to be set again.
 fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLines<'_>) -> LinePlacement {
@@ -3487,9 +3527,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                     // The first line didn't fit where the start option put the paragraph: it still
                     // has to start on a page of the asked parity, not on whatever frame comes next.
                     if line_no == 0 {
-                        for start in after_break.into_iter().chain([para_props.start_paragraph]) {
-                            cur.start_at_top(start, frames, doc);
-                        }
+                        apply_start_at_top(cur, [after_break, Some(para_props.start_paragraph)], frames, doc);
                     }
                     col_first_line = line_no;
                     moved = true;
@@ -3521,6 +3559,15 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // The lines' own direction: a paragraph that isn't World-Ready is set left to right.
             let direction = if rtl { designcraft_doc::TextDirection::RightToLeft } else { designcraft_doc::TextDirection::LeftToRight };
             push_trailing_spaces(&mut placed, glyphs, e, (g0 + b.next).min(glyphs.len()), end_x, direction);
+            let path_overflow_byte = path_line_overflow_byte(f, col, &placed, db);
+            if path_overflow_byte.is_some() && cur.fi + 1 < frames.len() {
+                g0 = s;
+                advance_overfull_path_frame(cur, spanning, cols, line_no, [after_break, Some(para_props.start_paragraph)], frames, doc);
+                col_first_line = line_no;
+                carry.clear();
+                moved = true;
+                break;
+            }
             let mut drop_box = None;
             if line_no == 0
                 && let Some(dc) = &drop_cap
@@ -3551,12 +3598,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             }
             // Segments that share a baseline pool their below-ruby room: the next row clears
             // the largest room any segment of the row needs.
-            let same_row = cur.last_baseline == Some(baseline);
-            if same_row && let Some((fi, column, v)) = cur.ruby_below.filter(|(fi, column, _)| *fi == cur.fi && *column == cur.col) {
-                cur.ruby_below = Some((fi, column, v.max(below_grow)));
-            } else {
-                cur.ruby_below = Some((cur.fi, cur.col, below_grow));
-            }
+            update_ruby_below(cur, baseline, below_grow);
             ft.lines.push(Line {
                 column: cur.col as u32,
                 baseline,
@@ -3611,6 +3653,10 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 .and_then(|i| glyphs.get(..=i)?.iter().rev().find(|g| g.len > 0))
                 .map(|g| g.byte + g.len);
             line_no += 1;
+            if let Some(overset_byte) = path_overflow_byte {
+                out.overset_at = Some(overset_byte);
+                return LinePlacement::Overset;
+            }
             // An Indent to Here character in this line moves the start of the lines after it:
             // break them again with that indent (it holds into the next columns too).
             let reindent = here_props.is_some();
