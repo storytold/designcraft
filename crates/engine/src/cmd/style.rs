@@ -16,7 +16,8 @@ mod swatches;
 use color::{apply_color, apply_gradient, sample_color};
 use object::{apply_object, clear_object_overrides, create_object, delete_object, duplicate_object, edit_object};
 use paragraph::{
-    apply_char, apply_para, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key, group_styles, redefine,
+    apply_char, apply_para, clear_para_overrides, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key,
+    group_styles, redefine,
 };
 pub(crate) use paragraph::{apply_char_style, apply_para_style, check_grep_styles, grep_style_warnings};
 pub(crate) use shortcut::drop_taken as drop_taken_shortcuts;
@@ -103,6 +104,15 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!("style.paragraph.apply", "Apply Paragraph Style", [], None, "{name, clearOverrides?: bool}", has_text_or_frames, apply_para),
+        cmd!(
+            "style.paragraph.clearOverrides",
+            "Clear Paragraph Style Overrides",
+            [],
+            None,
+            "{} — clears local paragraph and character overrides in the selected text; each paragraph keeps its own paragraph style and character styles",
+            has_text_or_frames,
+            clear_para_overrides
+        ),
         cmd!(
             "style.character.apply",
             "Apply Character Style",
