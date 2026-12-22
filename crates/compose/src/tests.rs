@@ -6321,6 +6321,35 @@ fn closed_path_no_break_wider_than_span_continues_into_threaded_frame() {
     assert_eq!(second_ft.lines[0].range, 0..text.len(), "No Break run must stay intact in threaded frame");
 }
 
+#[test]
+fn closed_path_no_break_page_number_overflowing_into_page_two_frame_shows_page_two() {
+    let text = format!("HELLO {} WORLD", story::PAGE_NUMBER);
+    let marker_byte = text.find(story::PAGE_NUMBER).unwrap();
+    let (mut d, sid, first) = doc_with(&text, Rect::new(0.0, 0.0, 100.0, 100.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.no_break = Some(true));
+    let it = d.item_mut(first).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 300.0, end: Some(350.0), flip: false, align: designcraft_doc::PathAlign::Baseline });
+    let lid = d.default_layer();
+    let (second, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(150.0, 0.0, 450.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(first, second).unwrap();
+
+    let mut specs = frame_specs(&d, sid);
+    specs[0].page_name = Some("1".into());
+    specs[1].page_name = Some("2".into());
+
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "No Break run should continue into the wider page-2 frame");
+    assert!(cs.frame(first).unwrap().lines.is_empty(), "narrow page-1 path frame must not hold the overfull No Break run");
+    let second_ft = cs.frame(second).unwrap();
+    assert_eq!(second_ft.lines.len(), 1);
+    assert_eq!(second_ft.lines[0].range, 0..text.len(), "No Break run must stay intact in page-2 frame");
+    let shown: String = second_ft.lines[0].glyphs.iter().filter(|g| g.visible && g.byte == marker_byte).map(|g| g.rendered_char).collect();
+    assert_eq!(shown, "2");
+}
+
 fn two_keep_frames(text: &str) -> (Document, StoryId, ItemId, ItemId) {
     let (mut d, sid, first) = baseline_fit_doc(text, 48.0);
     d.item_mut(first).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 75.0, 48.0));

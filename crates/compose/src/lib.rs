@@ -3496,21 +3496,6 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 sub_objects,
                 carry: &mut carry,
             }) {
-                // The line goes in this frame: its page numbers show this frame's page.
-                LineFit::Ready(_)
-                    if page_relays.record(
-                        story,
-                        opts,
-                        f,
-                        subst,
-                        pi,
-                        drop_cap.filter(|_| line_no == 0).map_or(&[] as &[Glyph], |dc| dc.glyphs.as_slice()),
-                        line_glyphs,
-                    ) =>
-                {
-                    rewind(pi, snaps, note_snaps, notes, out, cur, list_counter, force_col, line_cap, no_hyph);
-                    return LinePlacement::Restart(pi);
-                }
                 LineFit::Ready(line_notes) => line_notes,
                 LineFit::Restart(j) => return LinePlacement::Restart(j),
                 LineFit::NextSub => {
@@ -3567,6 +3552,19 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 carry.clear();
                 moved = true;
                 break;
+            }
+            // The line goes in this frame: its page numbers show this frame's page.
+            if page_relays.record(
+                story,
+                opts,
+                f,
+                subst,
+                pi,
+                drop_cap.filter(|_| line_no == 0).map_or(&[] as &[Glyph], |dc| dc.glyphs.as_slice()),
+                line_glyphs,
+            ) {
+                rewind(pi, snaps, note_snaps, notes, out, cur, list_counter, force_col, line_cap, no_hyph);
+                return LinePlacement::Restart(pi);
             }
             let mut drop_box = None;
             if line_no == 0
