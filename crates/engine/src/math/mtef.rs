@@ -715,6 +715,9 @@ fn emit_root(slots: &[MtefNode], out: &mut String) -> Option<()> {
 }
 
 fn emit_frac(slots: &[MtefNode], out: &mut String) -> Option<()> {
+    if slots.len() != 2 {
+        return None;
+    }
     let num = slot_str(slots.first()?)?;
     let den = slot_str(slots.get(1)?)?;
     push_bounded(out, r"\frac{")?;
@@ -1366,8 +1369,10 @@ mod tests {
         upright.push(0);
         assert_eq!(mtef_to_latex(&upright).as_deref(), Some(r"\cos x\text{a b}"));
 
-        // 3. Fraction with 0 or 1 slot must return None, while explicit LINE_NULL placeholders still succeed.
-        for slots in [vec![], vec![mtef_line(&mtef_char('a'))]] {
+        // 3. Fraction with 0, 1, or 3 slots must return None, while explicit LINE_NULL placeholders still succeed.
+        for slots in
+            [vec![], vec![mtef_line(&mtef_char('a'))], vec![mtef_line(&mtef_char('a')), mtef_line(&mtef_char('b')), mtef_line(&mtef_char('c'))]]
+        {
             let mut bad_frac = mtef_header();
             bad_frac.extend(mtef_line(&mtef_tmpl(11, 0, &slots)));
             bad_frac.push(0);

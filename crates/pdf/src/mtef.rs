@@ -97,20 +97,29 @@ fn is_single_flate_filter(dict: &Dict<'_>) -> bool {
     false
 }
 
-fn decode_bounded(stream: &Stream<'_>) -> Option<Vec<u8>> {
+enum DecodeError {
+    BudgetExceeded,
+    UnsupportedOrInvalid,
+}
+
+fn decode_bounded_with_limit(stream: &Stream<'_>, max_bytes: usize) -> Result<Vec<u8>, DecodeError> {
     let dict = stream.dict();
     let raw = stream.raw_data();
     if !dict.contains_key(b"Filter") {
-        return (raw.len() <= MAX_STREAM_BYTES).then(|| raw.to_vec());
+        return if raw.len() <= max_bytes { Ok(raw.to_vec()) } else { Err(DecodeError::BudgetExceeded) };
     }
     if is_single_flate_filter(dict) {
         let mut out = Vec::new();
-        let mut dec = flate2::read::ZlibDecoder::new(raw.as_ref()).take((MAX_STREAM_BYTES + 1) as u64);
-        dec.read_to_end(&mut out).ok()?;
-        return (out.len() <= MAX_STREAM_BYTES).then_some(out);
+        let mut dec = flate2::read::ZlibDecoder::new(raw.as_ref()).take((max_bytes + 1) as u64);
+        dec.read_to_end(&mut out).map_err(|_| DecodeError::UnsupportedOrInvalid)?;
+        return if out.len() <= max_bytes { Ok(out) } else { Err(DecodeError::BudgetExceeded) };
     }
     // Skip streams with /DecodeParms or other/chained filters so unbounded decompression cannot occur.
-    None
+    Err(DecodeError::UnsupportedOrInvalid)
+}
+
+fn decode_bounded(stream: &Stream<'_>) -> Option<Vec<u8>> {
+    decode_bounded_with_limit(stream, MAX_STREAM_BYTES).ok()
 }
 
 fn scan_stream_for_mtef(stream: &Stream<'_>) -> Option<Vec<u8>> {
@@ -122,7 +131,7 @@ fn scan_stream_for_mtef(stream: &Stream<'_>) -> Option<Vec<u8>> {
 }
 
 fn scan_page_for_mtef(pdf: &Pdf, page_dict: &Dict<'_>) -> Option<Vec<u8>> {
-    let mut content_streams = Vec::new();
+    let mut content_buf = Vec::new();
     if let Some(stream) = page_dict.get::<Stream<'_>>(b"Contents")
         && let Some(decoded) = decode_bounded(&stream)
     {
@@ -132,31 +141,39 @@ fn scan_page_for_mtef(pdf: &Pdf, page_dict: &Dict<'_>) -> Option<Vec<u8>> {
         if looks_like_ole_mtef(&decoded) {
             return Some(decoded);
         }
-        content_streams.push(decoded);
+        content_buf = decoded;
     } else if let Some(arr) = page_dict.get::<Array<'_>>(b"Contents") {
+        let mut remaining = MAX_STREAM_BYTES;
         for item in arr.iter::<Stream<'_>>().take(64) {
-            if let Some(decoded) = decode_bounded(&item) {
-                if let Some(found) = find_mathtype_text(&decoded) {
-                    return Some(found);
+            let needs_sep = !content_buf.is_empty() && !content_buf.last().is_some_and(|b| b.is_ascii_whitespace());
+            let sep_bytes = usize::from(needs_sep);
+            let budget = remaining.checked_sub(sep_bytes)?;
+            match decode_bounded_with_limit(&item, budget) {
+                Ok(decoded) => {
+                    if let Some(found) = find_mathtype_text(&decoded) {
+                        return Some(found);
+                    }
+                    if looks_like_ole_mtef(&decoded) {
+                        return Some(decoded);
+                    }
+                    if needs_sep && !decoded.first().is_some_and(|b| b.is_ascii_whitespace()) {
+                        content_buf.push(b' ');
+                        remaining -= 1;
+                    }
+                    remaining -= decoded.len();
+                    content_buf.extend_from_slice(&decoded);
                 }
-                if looks_like_ole_mtef(&decoded) {
-                    return Some(decoded);
-                }
-                content_streams.push(decoded);
+                Err(DecodeError::BudgetExceeded) => return None,
+                Err(DecodeError::UnsupportedOrInvalid) => {}
             }
         }
     }
-    if content_streams.is_empty() {
+    if content_buf.is_empty() {
         return None;
     }
     let resources = resolve_page_resources(pdf, page_dict)?;
     let mut seen = HashSet::new();
-    for data in &content_streams {
-        if let Some(found) = scan_content_for_mtef(data, &resources, 0, &mut seen) {
-            return Some(found);
-        }
-    }
-    None
+    scan_content_for_mtef(&content_buf, &resources, 0, &mut seen)
 }
 
 fn resolve_page_resources<'a>(pdf: &'a Pdf, page_dict: &Dict<'a>) -> Option<Dict<'a>> {
@@ -426,5 +443,44 @@ mod tests {
         );
         assert!(extract_mtef_payload(&pdf, 0).unwrap().windows(4).any(|w| w == b"aaaa"));
         assert!(extract_mtef_payload(&pdf, 1).is_none());
+    }
+
+    #[test]
+    fn contents_array_preserves_split_do_and_enforces_aggregate_budget() {
+        // 1. `/Fm1` at end of stream 1 and `Do` at start of stream 2 must still resolve `/Fm1`.
+        let eq = b"%MathType!MTEF!2!1!+-\n%split!\n";
+        let pdf_split = build_pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] /Contents [5 0 R 6 0 R] /Resources << /XObject << /Fm1 7 0 R >> >> >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] >>".to_vec(),
+                b"<< /Length 4 >>\nstream\n/Fm1\nendstream".to_vec(),
+                b"<< /Length 2 >>\nstream\nDo\nendstream".to_vec(),
+                flate_stream("/Type /XObject /Subtype /Form /BBox [0 0 60 24]", eq),
+            ],
+            1,
+        );
+        assert!(extract_mtef_payload(&pdf_split, 0).unwrap().windows(5).any(|w| w == b"split"));
+        assert!(extract_mtef_payload(&pdf_split, 1).is_none());
+
+        // 2. Two `/Contents` streams whose individual sizes are <= MAX_STREAM_BYTES but whose
+        //    aggregate decoded size exceeds MAX_STREAM_BYTES must abort and return None.
+        let half_plus = vec![b' '; (MAX_STREAM_BYTES / 2) + 1024];
+        let mut second = vec![b' '; (MAX_STREAM_BYTES / 2) + 1024];
+        second.extend_from_slice(b"/Fm1 Do");
+        let pdf_over_budget = build_pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] /Contents [5 0 R 6 0 R] /Resources << /XObject << /Fm1 7 0 R >> >> >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] >>".to_vec(),
+                flate_stream("", &half_plus),
+                flate_stream("", &second),
+                flate_stream("/Type /XObject /Subtype /Form /BBox [0 0 60 24]", eq),
+            ],
+            1,
+        );
+        assert!(extract_mtef_payload(&pdf_over_budget, 0).is_none());
     }
 }
