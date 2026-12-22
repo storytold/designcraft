@@ -1444,6 +1444,9 @@ pub(in crate::cmd) enum CopySource {
     /// The document they are copied into: an object or anchor an action names that wasn't copied stays named.
     #[default]
     SameDocument,
+    /// The document they are copied into, saved in another folder since: as [`CopySource::SameDocument`], with the
+    /// relative paths to other files, which name them from `from_dir`, rewritten as from another document.
+    SavedElsewhere { from_dir: std::path::PathBuf, to_doc: Option<String> },
     /// Another document: an object an action names that wasn't copied is left out of the copy, and a destination
     /// in it becomes one in `document` (the source as a Go To Destination action names it; `None` when it was
     /// never saved), by the name `anchors` gives its anchor. A relative path to another file, which names it from
@@ -1504,19 +1507,24 @@ pub(super) fn duplicate_from_other_with_story_map(
 }
 
 /// Where the objects on the session's clipboard came from. Only the document a copy made in this session was made
-/// in, still open and not reverted, is [`CopySource::SameDocument`]; any other, its file opened again or open twice
-/// included, is another document, as its ids may have been given to other objects. A copy made in this session
-/// names its source by the source's file and anchors as they were at the copy, also when it comes back from the
-/// system clipboard ([`ClipOrigin::is_of`](crate::clipboard::ClipOrigin::is_of)). A clipping from another process
-/// keeps its document's creation time and title, and an open document with both (the active one first: a file open
-/// twice has two) gives its file and anchors; with none, it is a document that was never saved.
+/// in, still open and not reverted, is [`CopySource::SameDocument`] ([`CopySource::SavedElsewhere`] after a Save As to
+/// another folder); any other, its file opened again or open twice included, is another document, as its ids may have
+/// been given to other objects. A copy made in this session names its source by the source's file and anchors as they
+/// were at the copy, also when it comes back from the system clipboard
+/// ([`ClipOrigin::is_of`](crate::clipboard::ClipOrigin::is_of)). A clipping from another process keeps its document's
+/// creation time and title, and an open document with both (the active one first: a file open twice has two) gives its
+/// file and anchors; with none, it is a document that was never saved.
 pub(in crate::cmd) fn clip_source(s: &Session) -> CopySource {
     let unknown = || CopySource::OtherDocument { document: None, anchors: HashMap::new(), from_dir: None, to_doc: None };
     let Some(clip) = &s.clipboard else { return unknown() };
     let to_doc = s.active().and_then(|a| a.path.as_deref());
     if let Some(origin) = s.clip_origin.as_ref().filter(|o| o.is_of(clip)) {
         if s.active().is_some_and(|st| st.uid == origin.uid && st.identity_epoch == origin.epoch) {
-            return CopySource::SameDocument;
+            let moved = origin.path.as_deref().zip(to_doc).and_then(|(from, to)| super::buttons::folder_left(from.as_ref(), to.as_ref()));
+            return match moved {
+                Some(from_dir) => CopySource::SavedElsewhere { from_dir, to_doc: to_doc.map(str::to_string) },
+                None => CopySource::SameDocument,
+            };
         }
         // The clipping's relative paths and anchors are as they were at the copy, even if the source has been saved
         // elsewhere since.
@@ -1602,12 +1610,14 @@ fn retarget_copied_buttons(
 /// `a` as its copy holds it ([`retarget_copied_buttons`]); `None` when the copy loses it.
 fn retarget_action(a: &designcraft_doc::ButtonAction, op: &CopiedButtons) -> Option<designcraft_doc::ButtonAction> {
     use designcraft_doc::{ButtonAction, VisibilityTarget};
-    let same_document = matches!(op.source, CopySource::SameDocument);
+    let same_document = matches!(op.source, CopySource::SameDocument | CopySource::SavedElsewhere { .. });
     // An object the action names: its copy, else itself within one document.
     let object = |id: &ItemId| op.items.get(id).copied().or(same_document.then_some(*id));
     // A path relative to the source's folder, as the file copied into names the same file.
     let rebased = |path: &str| match &op.source {
-        CopySource::OtherDocument { from_dir: Some(dir), to_doc, .. } => super::buttons::rebase_file_ref(path, dir, to_doc.as_deref()),
+        CopySource::OtherDocument { from_dir: Some(dir), to_doc, .. } | CopySource::SavedElsewhere { from_dir: dir, to_doc } => {
+            super::buttons::rebase_file_ref(path, dir, to_doc.as_deref())
+        }
         _ => path.to_string(),
     };
     Some(match a {
@@ -1626,7 +1636,7 @@ fn retarget_action(a: &designcraft_doc::ButtonAction, op: &CopiedButtons) -> Opt
                 ButtonAction::GoToDestination { anchor: *copy, document: String::new(), anchor_name: anchor_name.clone(), zoom: *zoom }
             } else {
                 match &op.source {
-                    CopySource::SameDocument => a.clone(),
+                    CopySource::SameDocument | CopySource::SavedElsewhere { .. } => a.clone(),
                     CopySource::OtherDocument { document, anchors, .. } => {
                         let name = anchors.get(anchor).filter(|n| !n.is_empty()).or(Some(anchor_name).filter(|n| !n.is_empty()))?;
                         ButtonAction::GoToDestination { anchor: 0, document: document.clone()?, anchor_name: name.clone(), zoom: *zoom }

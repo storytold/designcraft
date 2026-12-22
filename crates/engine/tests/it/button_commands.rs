@@ -1021,3 +1021,123 @@ fn a_released_object_keeps_what_names_it() {
         assert_ne!(own, released, "another object has that id");
     }
 }
+
+/// The files that the actions of every button in `d`, saved at `path`, name, in a fixed order.
+fn files_named(d: &designcraft_doc::Document, path: &std::path::Path) -> Vec<(u64, std::path::PathBuf)> {
+    use designcraft_doc::ButtonAction as A;
+    let mut out = Vec::new();
+    for it in d.placed_items() {
+        for entry in it.button.iter().flat_map(|b| &b.events).flat_map(|e| &e.actions) {
+            let (A::OpenFile { path: file } | A::GoToDestination { document: file, .. }) = &entry.action else { continue };
+            out.push((it.id.0, lexical(&path.parent().unwrap().join(file))));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Save As to another folder and Save a Copy leave every button action naming the file it named, wherever the button
+/// is; so do Undo and Redo across the Save As, and a save that fails changes nothing.
+#[test]
+fn a_document_saved_in_another_folder_names_the_same_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let at = |rel: &str| temp.path().join(rel);
+    for dir in ["a", "b/deep", "copies"] {
+        std::fs::create_dir_all(at(dir)).unwrap();
+    }
+    let load = |path: &std::path::Path| designcraft_format::load(&std::fs::read(path).unwrap()).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let story = s.execute("frame.create", &json!({"rect": [72, 200, 400, 600], "content": "text"})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Before after"})).unwrap();
+    let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].clone();
+    let first = at("a/first.designcraft");
+    let early = frame(&mut s, 20.0);
+    s.execute("button.set", &json!({"ids": [early], "action": "openFile", "path": at("a/early.pdf")})).unwrap();
+    s.execute("file.saveAs", &json!({"path": first})).unwrap();
+    assert_eq!(files_named(&s.doc().unwrap().doc, &first)[0].1, at("a/early.pdf"), "the first save");
+
+    // On the page, on a parent page, in text, in a table cell and in a state that isn't shown.
+    let [page, text, cell, shown, hidden] = [72.0, 140.0, 210.0, 280.0, 350.0].map(|x| frame(&mut s, x));
+    let parent = json!({"spread": {"kind": "parent", "index": 0}, "rect": [72, 72, 100, 100]});
+    let parent = s.execute("frame.create", &parent).unwrap()["id"].as_u64().unwrap();
+    for (n, id) in [page, text, cell, hidden, parent].into_iter().enumerate() {
+        let target = json!({"ids": [id], "action": "destination", "document": format!("target{n}.designcraft"), "anchorName": "Intro"});
+        s.execute("button.set", &target).unwrap();
+        s.execute("button.addAction", &json!({"ids": [id], "action": "openFile", "path": format!("../docs/{n}.pdf")})).unwrap();
+    }
+    s.execute("anchored.insert", &json!({"ids": [text], "story": story, "pos": 0})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [cell], "story": story, "table": table, "row": 1, "col": 0, "pos": 0})).unwrap();
+    s.execute("states.create", &json!({"ids": [shown, hidden]})).unwrap();
+    let named = files_named(&s.doc().unwrap().doc, &first);
+    assert_eq!(named.len(), 11, "{named:?}");
+
+    // The same folder: the paths stay as they are.
+    let relative = |s: &mut Session| button(s, page)["events"].clone();
+    let stored = relative(&mut s);
+    s.execute("file.saveAs", &json!({"path": at("a/second.designcraft")})).unwrap();
+    assert_eq!(relative(&mut s), stored);
+
+    // A failed save, then a copy: the open document keeps its paths.
+    let before = s.doc().unwrap().doc.clone();
+    std::fs::create_dir_all(at("b/taken.designcraft/x")).unwrap();
+    assert!(s.execute("file.saveAs", &json!({"path": at("b/taken.designcraft")})).is_err());
+    let copy = at("copies/copy.designcraft");
+    s.execute("file.saveACopy", &json!({"path": copy})).unwrap();
+    assert_eq!(files_named(&load(&copy), &copy), named, "the copy");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "the open document is as it was");
+
+    // Two steps back, one of them undone, then Save As: every state names the same files.
+    s.execute("button.addAction", &json!({"ids": [page], "action": "openFile", "path": "late.pdf"})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [page], "action": "openFile", "path": "later.pdf"})).unwrap();
+    let later = files_named(&s.doc().unwrap().doc, &first);
+    s.execute("edit.undo", &json!({})).unwrap();
+    let late = files_named(&s.doc().unwrap().doc, &first);
+    assert_eq!((late.len(), later.len()), (12, 13));
+    let moved = at("b/deep/moved.designcraft");
+    s.execute("file.saveAs", &json!({"path": moved})).unwrap();
+    assert_eq!(files_named(&load(&moved), &moved), late, "the file");
+    assert!(!s.doc().unwrap().is_dirty());
+    for (step, expected) in [("undo", &named), ("redo", &late), ("redo", &later), ("undo", &late)] {
+        s.execute(&format!("edit.{step}"), &json!({})).unwrap();
+        assert_eq!(&files_named(&s.doc().unwrap().doc, &moved), expected, "{step}");
+    }
+    // And back to the first folder, from a state Undo brought back.
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("file.saveAs", &json!({"path": first})).unwrap();
+    assert_eq!(files_named(&s.doc().unwrap().doc, &first), named);
+    assert_eq!(relative(&mut s), stored);
+}
+
+/// Objects copied before a Save As to another folder and pasted after it, and those placed from a snippet or a library
+/// into a document in another folder, name the files they named.
+#[test]
+fn clippings_and_snippets_name_the_same_files_from_another_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let at = |rel: &str| temp.path().join(rel);
+    std::fs::create_dir_all(at("a")).unwrap();
+    std::fs::create_dir_all(at("b")).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("file.saveAs", &json!({"path": at("a/a.designcraft")})).unwrap();
+    let [b, other] = [72.0, 200.0].map(|x| frame(&mut s, x));
+    s.execute("button.set", &json!({"ids": [other], "action": "firstPage"})).unwrap();
+    s.execute("button.set", &json!({"ids": [b], "action": "openFile", "path": "x.pdf"})).unwrap();
+    s.execute("button.addAction", &json!({"ids": [b], "action": "showHide", "targets": [{"id": other, "show": true}]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    let snippet = s.execute("snippet.export", &json!({})).unwrap()["base64"].clone();
+    let moved = at("b/b.designcraft");
+    s.execute("file.saveAs", &json!({"path": moved})).unwrap();
+
+    let named = |s: &Session, id: u64| {
+        let files = files_named(&s.doc().unwrap().doc, &moved);
+        files.into_iter().filter(|(i, _)| *i == id).map(|(_, f)| f).collect::<Vec<_>>()
+    };
+    let pasted = s.execute("edit.paste", &json!({})).unwrap()["ids"][0].as_u64().unwrap();
+    assert_eq!(named(&s, pasted), [at("a/x.pdf")], "pasted");
+    let targets = button(&mut s, pasted)["events"][0]["actions"][1]["action"]["targets"].clone();
+    assert_eq!(targets[0]["id"], other, "an object left behind in the same document stays named");
+    let placed = s.execute("snippet.place", &json!({"base64": snippet})).unwrap()["ids"][0].as_u64().unwrap();
+    assert_eq!(named(&s, placed), [at("a/x.pdf")], "placed from the snippet");
+}

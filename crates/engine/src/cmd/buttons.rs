@@ -165,6 +165,54 @@ pub(super) fn rebase_file_ref(path: &str, from_dir: &std::path::Path, to_doc: Op
     if designcraft_doc::is_safe_file_path(&rebased) { rebased } else { path.to_string() }
 }
 
+/// The folder of the file `from`, when the file `to` is in another one: relative paths that name files from it need
+/// [`rebase_file_ref`] in a document saved to `to`.
+pub(super) fn folder_left(from: &std::path::Path, to: &std::path::Path) -> Option<std::path::PathBuf> {
+    let folder = |file: &std::path::Path| std::path::absolute(file).ok()?.parent().map(std::path::Path::to_path_buf);
+    let left = folder(from)?;
+    (folder(to)? != left).then_some(left)
+}
+
+/// `d`, whose button actions name files relative to the folder `from_dir`, with actions that name the same files from
+/// the document file `to_doc` (`None`: by their absolute paths, for a document with no folder of its own). `None` when
+/// that changes nothing.
+pub(super) fn rebase_files(d: &Document, from_dir: &std::path::Path, to_doc: Option<&str>) -> Option<Document> {
+    let rebased =
+        |a: &ButtonAction| {
+            let path = |p: &String| Some(rebase_file_ref(p, from_dir, to_doc)).filter(|new| new != p);
+            match a {
+                ButtonAction::GoToDestination { anchor, document, anchor_name, zoom } => path(document)
+                    .map(|document| ButtonAction::GoToDestination { anchor: *anchor, document, anchor_name: anchor_name.clone(), zoom: *zoom }),
+                ButtonAction::OpenFile { path: file } => path(file).map(|path| ButtonAction::OpenFile { path }),
+                _ => None,
+            }
+        };
+    let names_files = |it: &Item| it.button.iter().flat_map(|b| &b.events).flat_map(|e| &e.actions).any(|e| rebased(&e.action).is_some());
+    if !d.placed_items().into_iter().any(names_files) {
+        return None;
+    }
+    let mut out = d.clone();
+    out.update_placed_items(names_files, |it| {
+        for entry in it.button.iter_mut().flat_map(|b| &mut b.events).flat_map(|e| &mut e.actions) {
+            if let Some(action) = rebased(&entry.action) {
+                entry.action = action;
+            }
+        }
+    });
+    Some(out)
+}
+
+/// After `st`, whose file was in the folder `from_dir`, was saved to `to_doc`: the states that Undo, Redo and
+/// cancelling an open change bring back name the same files from there too.
+pub(super) fn rebase_history(st: &mut DocState, from_dir: &std::path::Path, to_doc: &str) {
+    let steps = st.history.undo.iter_mut().chain(&mut st.history.redo).map(|e| &mut e.doc);
+    for doc in steps.chain(st.interaction.iter_mut().map(|i| &mut i.doc)) {
+        if let Some(rebased) = rebase_files(doc, from_dir, Some(to_doc)) {
+            *doc = std::sync::Arc::new(rebased);
+        }
+    }
+}
+
 /// What an action's params are read against.
 struct ParseCtx<'a> {
     cmd: &'static str,

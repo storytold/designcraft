@@ -6,11 +6,19 @@ use super::{ItemId, Rect, Result, Selection, Session, Value, bad, json, str_para
 
 /// The selection as `.designcraft` snippet bytes.
 pub(crate) fn snippet_bytes(s: &mut Session) -> Result<Vec<u8>> {
-    to_bytes(&crate::cmd::edit::clip_doc(s)?)
+    to_bytes(&snippet_doc(s)?)
+}
+
+/// The selection as a snippet's document. A snippet can be placed from anywhere, so its button actions name files by
+/// their absolute paths.
+fn snippet_doc(s: &Session) -> Result<designcraft_doc::Document> {
+    let d = crate::cmd::edit::clip_doc(s)?;
+    let folder = s.doc()?.path.as_deref().and_then(|p| std::path::absolute(p).ok()).and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    Ok(folder.and_then(|dir| crate::cmd::buttons::rebase_files(&d, &dir, None)).unwrap_or(d))
 }
 
 pub(super) fn snippet_export(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = crate::cmd::edit::clip_doc(s)?;
+    let d = snippet_doc(s)?;
     let bytes = to_bytes(&d)?;
     match str_param(p, "path") {
         Some(path) => {
