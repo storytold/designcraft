@@ -214,7 +214,16 @@ pub(super) const CONTAINER: &str = craft_idml::CONTAINER_XML;
 /// A cross-reference format as InDesign building blocks.
 fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> El {
     let me = xref_format_self(i);
-    crate::xml::from_craft(craft_idml::model::CrossReferenceFormatValues::to_el(&me, &f.name, &f.definition))
+    let mut el = crate::xml::from_craft(craft_idml::model::CrossReferenceFormatValues::to_el(&me, &f.name, &f.definition));
+    for node in &mut el.children {
+        if let crate::xml::Node::El(block) = node
+            && block.local() == "BuildingBlock"
+            && block.get("BlockType") == Some("PartialParagraphBuildingBlock")
+        {
+            block.set("BlockType", "ParagraphTextBuildingBlock");
+        }
+    }
+    el
 }
 /// Package metadata: the creation and modification times that date variables show.
 pub(super) fn metadata_xmp(d: &Document) -> String {

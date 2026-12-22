@@ -162,12 +162,21 @@ impl<'r> Importer<'r> {
         let values = craft_idml::model::CrossReferenceFormatValues::from_el(&crate::xml::to_craft(e));
         let name = values.name;
         let mut def = String::new();
-        for block in values.blocks {
+        let raw_blocks: Vec<&El> = e.elements().filter(|child| child.local() == "BuildingBlock").collect();
+        for (raw_idx, block) in values.blocks.into_iter().enumerate() {
             use craft_idml::model::CrossReferenceBuildingBlock as Block;
             match block {
                 Block::CustomText(text) => def.push_str(&text),
                 Block::FullParagraph => def.push_str("<fullPara />"),
-                Block::ParagraphText => def.push_str("<paraText />"),
+                Block::ParagraphText => {
+                    let delim = raw_blocks.get(raw_idx).and_then(|b| b.get("AppliedDelimiter")).filter(|d| !d.is_empty() && *d != "$ID/");
+                    if let Some(delimiter) = delim {
+                        let include_delimiter = raw_blocks.get(raw_idx).is_some_and(|b| b.get("IncludeDelimiter") == Some("true"));
+                        def.push_str(&format!("<partialPara delim=\"{}\" includeDelim=\"{}\" />", delimiter, include_delimiter));
+                    } else {
+                        def.push_str("<paraText />");
+                    }
+                }
                 Block::ParagraphNumber => def.push_str("<paraNum />"),
                 Block::PageNumber => def.push_str("<pageNum />"),
                 Block::BookmarkName => def.push_str("<txtAnchrName />"),

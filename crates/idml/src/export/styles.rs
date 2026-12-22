@@ -24,7 +24,7 @@ impl<'a> Ex<'a> {
                     Some(b) => props.push(p("BasedOn", "object", names::style_self("CharacterStyle", CHAR_BUILTINS, b))),
                     None => props.push(p("BasedOn", "string", "$ID/[No character style]")),
                 }
-                self.char_attrs(&mut el, &mut props, &cs.chars);
+                self.char_attrs(&mut el, &mut props, &cs.chars, true);
             }
             let mut el = with_props(el, props);
             if let Some(t) = styles.export_tag(&cs.name, true) {
@@ -64,7 +64,7 @@ impl<'a> Ex<'a> {
             };
             let pa = with_list_tab(pa, || (styles.resolve_para_style(&ps.name).0, parent_props));
             self.para_attrs(&mut el, &mut props, &pa, parent);
-            self.char_attrs(&mut el, &mut props, &ca);
+            self.char_attrs(&mut el, &mut props, &ca, true);
             let tag = styles.export_tag(&ps.name, false);
             if tag.is_some_and(|t| t.split) {
                 el.set("SplitDocument", "true");
