@@ -8,8 +8,8 @@ const MAX_EMBELLS: usize = 16;
 const MAX_NESTING: usize = super::MAX_NESTING;
 
 /// MTEF v5 logical typeface indices (`fnTEXT = 1`, `fnFUNCTION = 2`).
-const FN_TEXT: i8 = 1;
-const FN_FUNCTION: i8 = 2;
+const FN_TEXT: i16 = 1;
+const FN_FUNCTION: i16 = 2;
 
 /// Extract raw MTEF binary bytes from a placed graphic given its MIME type, file bytes, and PDF page (0-based).
 pub fn extract_mtef(mime: &str, bytes: &[u8], pdf_page: usize) -> Option<Vec<u8>> {
@@ -190,13 +190,18 @@ pub fn mtef_to_latex(bytes: &[u8]) -> Option<String> {
     let _eqn_options = r.u8()?;
 
     let mut nodes = Vec::new();
+    let mut saw_end = false;
     while !r.eof() {
         let Some(node) = r.read_record(0)? else {
+            saw_end = true;
             break;
         };
         if !matches!(node, MtefNode::Skip) {
             nodes.push(node);
         }
+    }
+    if !saw_end {
+        return None;
     }
 
     let mut out = String::new();
@@ -209,7 +214,7 @@ pub fn mtef_to_latex(bytes: &[u8]) -> Option<String> {
 enum MtefNode {
     Skip,
     Line(Vec<MtefNode>),
-    Char { mtcode: u16, char8: Option<u8>, char16: Option<u16>, typeface: i8, embells: Vec<u8> },
+    Char { mtcode: u16, char8: Option<u8>, char16: Option<u16>, typeface: i16, embells: Vec<u8> },
     Tmpl { selector: u8, variation: u16, slots: Vec<MtefNode> },
     Pile { lines: Vec<MtefNode> },
     Matrix,
@@ -236,6 +241,12 @@ impl<'a> Reader<'a> {
         let lo = self.u8()?;
         let hi = self.u8()?;
         Some(u16::from_le_bytes([lo, hi]))
+    }
+
+    /// Decode an MTEF v5 signed integer (`0..=254` encodes `b - 128`; `255` introduces a 16-bit LE signed integer).
+    fn signed_int(&mut self) -> Option<i16> {
+        let b = self.u8()?;
+        if b == 255 { self.u16_le().map(|v| v as i16) } else { Some(i16::from(b) - 128) }
     }
 
     fn skip(&mut self, n: usize) -> Option<()> {
@@ -416,9 +427,9 @@ impl<'a> Reader<'a> {
     fn read_char(&mut self) -> Option<MtefNode> {
         let options = self.u8()?;
         self.skip_nudge(options)?;
-        // MTEF v5 typeface is a signed byte: positive 1..=127 are logical styles,
-        // negative values (< 0, i.e. high bit set) reference explicit font definitions.
-        let typeface = self.u8()? as i8;
+        // MTEF v5 typeface is a +128-biased signed integer: positive values are logical styles
+        // (e.g. fnTEXT=1 -> 129, fnFUNCTION=2 -> 130), negative values reference explicit fonts.
+        let typeface = self.signed_int()?;
         let mtcode = if options & 0x20 == 0 { self.u16_le()? } else { 0 };
         let char8 = if options & 0x04 != 0 { Some(self.u8()?) } else { None };
         let char16 = if options & 0x10 != 0 { Some(self.u16_le()?) } else { None };
@@ -634,8 +645,8 @@ fn emit_node(node: &MtefNode, out: &mut String) -> Option<()> {
     match node {
         MtefNode::Skip => Some(()),
         MtefNode::Line(items) => emit_seq(items, out),
-        MtefNode::Char { mtcode, char8, char16, embells, .. } => {
-            let mut ch = emit_char(*mtcode, *char8, *char16)?;
+        MtefNode::Char { mtcode, char8, char16, typeface, embells } => {
+            let mut ch = emit_char(*mtcode, *char8, *char16, *typeface)?;
             for &e in embells {
                 ch = apply_embell(&ch, e)?;
             }
@@ -704,8 +715,8 @@ fn emit_root(slots: &[MtefNode], out: &mut String) -> Option<()> {
 }
 
 fn emit_frac(slots: &[MtefNode], out: &mut String) -> Option<()> {
-    let num = opt_slot_str(slots.first())?;
-    let den = opt_slot_str(slots.get(1))?;
+    let num = slot_str(slots.first()?)?;
+    let den = slot_str(slots.get(1)?)?;
     push_bounded(out, r"\frac{")?;
     push_bounded(out, &num)?;
     push_bounded(out, "}{")?;
@@ -814,8 +825,11 @@ fn apply_embell(base: &str, embell: u8) -> Option<String> {
     }
 }
 
-fn emit_char(mtcode: u16, char8: Option<u8>, char16: Option<u16>) -> Option<String> {
+fn emit_char(mtcode: u16, char8: Option<u8>, char16: Option<u16>, typeface: i16) -> Option<String> {
     if mtcode == 0 {
+        if typeface <= 0 {
+            return None;
+        }
         let ascii = char8.map(u16::from).or(char16)?;
         if !(0x20..=0x7E).contains(&ascii) {
             return None;
@@ -850,16 +864,20 @@ fn emit_unicode_char(ch: char) -> String {
         'ϵ' => r"\varepsilon ".into(),
         'ζ' => r"\zeta ".into(),
         'η' => r"\eta ".into(),
-        'θ' | 'ϑ' => r"\theta ".into(),
+        'θ' => r"\theta ".into(),
+        'ϑ' => r"\vartheta ".into(),
         'ι' => r"\iota ".into(),
         'κ' => r"\kappa ".into(),
         'λ' => r"\lambda ".into(),
         'μ' => r"\mu ".into(),
         'ν' => r"\nu ".into(),
         'ξ' => r"\xi ".into(),
-        'π' | 'ϖ' => r"\pi ".into(),
-        'ρ' | 'ϱ' => r"\rho ".into(),
-        'σ' | 'ς' => r"\sigma ".into(),
+        'π' => r"\pi ".into(),
+        'ϖ' => r"\varpi ".into(),
+        'ρ' => r"\rho ".into(),
+        'ϱ' => r"\varrho ".into(),
+        'σ' => r"\sigma ".into(),
+        'ς' => r"\varsigma ".into(),
         'τ' => r"\tau ".into(),
         'φ' => r"\phi ".into(),
         'ϕ' => r"\varphi ".into(),
@@ -962,10 +980,18 @@ mod tests {
         v
     }
 
-    fn mtef_char_tf(ch: char, typeface: i8) -> Vec<u8> {
+    fn mtef_char_tf(ch: char, typeface: i16) -> Vec<u8> {
         let code = ch as u16;
         let [lo, hi] = code.to_le_bytes();
-        vec![2, 0, typeface as u8, lo, hi]
+        let mut v = vec![2, 0];
+        if (-128..=126).contains(&typeface) {
+            v.push((typeface + 128) as u8);
+        } else {
+            v.push(255);
+            v.extend_from_slice(&typeface.to_le_bytes());
+        }
+        v.extend_from_slice(&[lo, hi]);
+        v
     }
 
     fn mtef_char(ch: char) -> Vec<u8> {
@@ -1286,15 +1312,15 @@ mod tests {
             18, 0, 2, 0x12, 0xF3, 0xF0, 0, 0, // EQN_PREFS continuous nibble stream
             9, 100, 0, 128, 0, // SIZE lsize=100 (3 bytes)
             1, 0, // LINE
-            2, 0, 3, b'x', 0, // CHAR 'x'
+            2, 0, 131, b'x', 0, // CHAR 'x' (fnVARIABLE = 3 -> 131)
             3, 0, 28, 0, 0, // TMPL tmSUP (28)
             1, 1, // LINE_NULL (sub absent, no END)
-            1, 0, 2, 0, 8, b'2', 0, 0, // LINE '2' END
+            1, 0, 2, 0, 136, b'2', 0, 0, // LINE '2' (fnNUMBER = 8 -> 136) END
             0, // END TMPL
-            2, 0, 6, b'+', 0, // CHAR '+'
+            2, 0, 134, b'+', 0, // CHAR '+' (fnSYMBOL = 6 -> 134)
             3, 0, 23, 0, 0, // TMPL tmLIM (23)
             1, 1, // main LINE_NULL (defaults to \lim)
-            1, 0, 2, 0, 3, b'n', 0, 0, // lower LINE 'n' END
+            1, 0, 2, 0, 131, b'n', 0, 0, // lower LINE 'n' END
             0, // END TMPL
             0, // END LINE
             0, // END MTEF
@@ -1314,9 +1340,84 @@ mod tests {
         assert!(mtef_to_latex(&dbl_int).is_none());
 
         let mut pua = mtef_header();
-        pua.extend(mtef_line(&[2, 0, 3, 0x23, 0xE1]));
+        pua.extend(mtef_line(&[2, 0, 131, 0x23, 0xE1]));
         pua.push(0);
         assert!(mtef_to_latex(&pua).is_none());
+    }
+
+    #[test]
+    fn coderabbit_regressions_end_typeface_frac_explicit_font_and_greek() {
+        // 1. Missing top-level END record must return None.
+        let mut truncated = sample_fraction_mtef();
+        assert_eq!(truncated.pop(), Some(0));
+        assert!(mtef_to_latex(&truncated).is_none());
+
+        // 2. +128-biased signed int typeface (fnTEXT=129, fnFUNCTION=130) and 255-extended 16-bit signed int.
+        let mut upright = mtef_header();
+        let mut line = Vec::new();
+        for ch in ['c', 'o', 's'] {
+            line.extend(mtef_char_tf(ch, FN_FUNCTION));
+        }
+        line.extend(mtef_char_tf('x', 200)); // extended 16-bit signed int (> 126)
+        for ch in ['a', ' ', 'b'] {
+            line.extend(mtef_char_tf(ch, FN_TEXT));
+        }
+        upright.extend(mtef_line(&line));
+        upright.push(0);
+        assert_eq!(mtef_to_latex(&upright).as_deref(), Some(r"\cos x\text{a b}"));
+
+        // 3. Fraction with 0 or 1 slot must return None, while explicit LINE_NULL placeholders still succeed.
+        for slots in [vec![], vec![mtef_line(&mtef_char('a'))]] {
+            let mut bad_frac = mtef_header();
+            bad_frac.extend(mtef_line(&mtef_tmpl(11, 0, &slots)));
+            bad_frac.push(0);
+            assert!(mtef_to_latex(&bad_frac).is_none());
+        }
+        let mut null_num_frac = mtef_header();
+        null_num_frac.extend(mtef_line(&mtef_tmpl(11, 0, &[vec![1, 1], mtef_line(&mtef_char('b'))])));
+        null_num_frac.push(0);
+        assert_eq!(mtef_to_latex(&null_num_frac).as_deref(), Some(r"\frac{}{b}"));
+
+        // 4. Absent MTCode (options=0x24) with unresolved explicit font (typeface=-1 -> 127) must return None;
+        //    with logical typeface (fnVARIABLE=3 -> 131) or present MTCode it succeeds.
+        let mut explicit_no_mtcode = mtef_header();
+        explicit_no_mtcode.extend(mtef_line(&[2, 0x24, 127, b'a']));
+        explicit_no_mtcode.push(0);
+        assert!(mtef_to_latex(&explicit_no_mtcode).is_none());
+
+        let mut logical_no_mtcode = mtef_header();
+        logical_no_mtcode.extend(mtef_line(&[2, 0x24, 131, b'a']));
+        logical_no_mtcode.push(0);
+        assert_eq!(mtef_to_latex(&logical_no_mtcode).as_deref(), Some("a"));
+
+        let mut explicit_with_mtcode = mtef_header();
+        explicit_with_mtcode.extend(mtef_line(&mtef_char_tf('a', -1)));
+        explicit_with_mtcode.push(0);
+        assert_eq!(mtef_to_latex(&explicit_with_mtcode).as_deref(), Some("a"));
+
+        // 5. Distinct Greek variants must preserve their rendered identity through math::parse.
+        let pairs =
+            [('ε', 'ϵ', "ε", "ϵ"), ('θ', 'ϑ', "θ", "ϑ"), ('π', 'ϖ', "π", "ϖ"), ('ρ', 'ϱ', "ρ", "ϱ"), ('σ', 'ς', "σ", "ς"), ('φ', 'ϕ', "φ", "ϕ")];
+        for (std_ch, var_ch, std_sym, var_sym) in pairs {
+            let mut doc = mtef_header();
+            let mut line = mtef_char(std_ch);
+            line.extend(mtef_char(var_ch));
+            doc.extend(mtef_line(&line));
+            doc.push(0);
+            let latex = mtef_to_latex(&doc).unwrap();
+            let parsed = crate::math::parse(&latex);
+            let crate::math::Node::Group(nodes) = &parsed else {
+                panic!("expected group for {latex}");
+            };
+            let syms: Vec<&str> = nodes
+                .iter()
+                .filter_map(|n| match n {
+                    crate::math::Node::Sym(s, _) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(syms, vec![std_sym, var_sym], "latex={latex}");
+        }
     }
 
     #[test]

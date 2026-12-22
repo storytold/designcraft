@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use std::io::Read as _;
 
 use craft_pdf::syntax::Pdf;
-use craft_pdf::syntax::object::{Array, Dict, Name, Object, Stream, String as PdfString};
+use craft_pdf::syntax::content::UntypedIter;
+use craft_pdf::syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream, String as PdfString};
 
 /// Maximum decoded stream size inspected for MTEF (4 MiB).
 const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
@@ -43,7 +44,7 @@ pub fn extract_mtef_payload(bytes: &[u8], page: usize) -> Option<Vec<u8>> {
 fn extract_from_parsed_pdf(pdf: &Pdf, page: usize) -> Option<Vec<u8>> {
     let pages = pdf.pages();
     if let Some(pg) = pages.get(page) {
-        if let Some(found) = scan_page_for_mtef(pg.raw()) {
+        if let Some(found) = scan_page_for_mtef(pdf, pg.raw()) {
             return Some(found);
         }
         if pages.len() > 1 {
@@ -120,31 +121,82 @@ fn scan_stream_for_mtef(stream: &Stream<'_>) -> Option<Vec<u8>> {
     looks_like_ole_mtef(&decoded).then_some(decoded)
 }
 
-fn scan_page_for_mtef(page_dict: &Dict<'_>) -> Option<Vec<u8>> {
+fn scan_page_for_mtef(pdf: &Pdf, page_dict: &Dict<'_>) -> Option<Vec<u8>> {
+    let mut content_streams = Vec::new();
     if let Some(stream) = page_dict.get::<Stream<'_>>(b"Contents")
-        && let Some(found) = scan_stream_for_mtef(&stream)
+        && let Some(decoded) = decode_bounded(&stream)
     {
-        return Some(found);
-    }
-    if let Some(arr) = page_dict.get::<Array<'_>>(b"Contents") {
+        if let Some(found) = find_mathtype_text(&decoded) {
+            return Some(found);
+        }
+        if looks_like_ole_mtef(&decoded) {
+            return Some(decoded);
+        }
+        content_streams.push(decoded);
+    } else if let Some(arr) = page_dict.get::<Array<'_>>(b"Contents") {
         for item in arr.iter::<Stream<'_>>().take(64) {
-            if let Some(found) = scan_stream_for_mtef(&item) {
-                return Some(found);
+            if let Some(decoded) = decode_bounded(&item) {
+                if let Some(found) = find_mathtype_text(&decoded) {
+                    return Some(found);
+                }
+                if looks_like_ole_mtef(&decoded) {
+                    return Some(decoded);
+                }
+                content_streams.push(decoded);
             }
         }
     }
+    if content_streams.is_empty() {
+        return None;
+    }
+    let resources = resolve_page_resources(pdf, page_dict)?;
     let mut seen = HashSet::new();
-    scan_resources_xobjects(page_dict, 0, &mut seen)
+    for data in &content_streams {
+        if let Some(found) = scan_content_for_mtef(data, &resources, 0, &mut seen) {
+            return Some(found);
+        }
+    }
+    None
 }
 
-fn scan_resources_xobjects(dict: &Dict<'_>, depth: usize, seen: &mut HashSet<usize>) -> Option<Vec<u8>> {
+fn resolve_page_resources<'a>(pdf: &'a Pdf, page_dict: &Dict<'a>) -> Option<Dict<'a>> {
+    if let Some(res) = page_dict.get::<Dict<'_>>(b"Resources") {
+        return Some(res);
+    }
+    let mut parent_ref = page_dict.get_ref(b"Parent");
+    let mut seen_parents = HashSet::new();
+    for _ in 0..MAX_XOBJECT_DEPTH {
+        let r = parent_ref?;
+        let parent_id: ObjectIdentifier = r.into();
+        if !seen_parents.insert(parent_id) {
+            return None;
+        }
+        let parent = pdf.xref().get::<Dict<'_>>(parent_id)?;
+        if let Some(res) = parent.get::<Dict<'_>>(b"Resources") {
+            return Some(res);
+        }
+        parent_ref = parent.get_ref(b"Parent");
+    }
+    None
+}
+
+fn scan_content_for_mtef(data: &[u8], resources: &Dict<'_>, depth: usize, seen: &mut HashSet<usize>) -> Option<Vec<u8>> {
     if depth >= MAX_XOBJECT_DEPTH {
         return None;
     }
-    let res = dict.get::<Dict<'_>>(b"Resources")?;
-    let xobjs = res.get::<Dict<'_>>(b"XObject")?;
-    for (key, _) in xobjs.entries() {
-        let Some(stream) = xobjs.get::<Stream<'_>>(key.as_ref()) else { continue };
+    let xobjs = resources.get::<Dict<'_>>(b"XObject")?;
+    let mut ops = UntypedIter::new(data);
+    while let Some(op) = ops.next() {
+        let operator: &[u8] = op.operator;
+        if operator != b"Do" {
+            continue;
+        }
+        let Some(name) = op.operands().last().cloned().and_then(Object::into_name) else {
+            continue;
+        };
+        let Some(stream) = xobjs.get::<Stream<'_>>(name.as_ref()) else {
+            continue;
+        };
         let subtype = stream.dict().get::<Name<'_>>(b"Subtype");
         if subtype.as_ref().is_some_and(|n| n.as_ref() == b"Image") {
             continue;
@@ -153,13 +205,21 @@ fn scan_resources_xobjects(dict: &Dict<'_>, depth: usize, seen: &mut HashSet<usi
         if !seen.insert(ptr) {
             continue;
         }
-        if let Some(found) = scan_stream_for_mtef(&stream) {
+        let Some(decoded) = decode_bounded(&stream) else {
+            continue;
+        };
+        if let Some(found) = find_mathtype_text(&decoded) {
             return Some(found);
         }
-        if subtype.is_some_and(|n| n.as_ref() == b"Form")
-            && let Some(found) = scan_resources_xobjects(stream.dict(), depth + 1, seen)
-        {
-            return Some(found);
+        if looks_like_ole_mtef(&decoded) {
+            return Some(decoded);
+        }
+        if subtype.is_some_and(|n| n.as_ref() == b"Form") {
+            let form_res = stream.dict().get::<Dict<'_>>(b"Resources");
+            let next_res = form_res.as_ref().unwrap_or(resources);
+            if let Some(found) = scan_content_for_mtef(&decoded, next_res, depth + 1, seen) {
+                return Some(found);
+            }
         }
     }
     None
@@ -294,15 +354,16 @@ mod tests {
         );
         assert!(extract_mtef_payload(&pdf_meta, 0).is_some());
 
-        // 2. Nested Form XObject (/Page -> /Fm1 -> /Fm2)
+        // 2. Nested Form XObject (/Page -> /Fm1 Do -> /Fm2 Do)
         let pdf_nested = build_pdf(
             &[
                 b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
                 b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
-                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] /Resources << /XObject << /Fm1 4 0 R >> >> >>".to_vec(),
-                b"<< /Type /XObject /Subtype /Form /BBox [0 0 60 24] /Resources << /XObject << /Fm2 5 0 R >> >> /Length 0 >>\nstream\n\nendstream"
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] /Contents 6 0 R /Resources << /XObject << /Fm1 4 0 R >> >> >>".to_vec(),
+                b"<< /Type /XObject /Subtype /Form /BBox [0 0 60 24] /Resources << /XObject << /Fm2 5 0 R >> >> /Length 8 >>\nstream\n/Fm2 Do\n\nendstream"
                     .to_vec(),
                 flate_stream("/Type /XObject /Subtype /Form /BBox [0 0 60 24]", b"%MathType!MTEF!2!1!+-\n%feaahqart1!\n"),
+                b"<< /Length 8 >>\nstream\n/Fm1 Do\n\nendstream".to_vec(),
             ],
             1,
         );
@@ -344,5 +405,26 @@ mod tests {
         assert!(extract_mtef_payload(&pdf, 1).unwrap().windows(4).any(|w| w == b"bbbb"));
         assert!(extract_mtef_payload(&pdf, 2).is_none());
         assert!(extract_mtef_payload(&pdf, 99).is_none());
+    }
+
+    #[test]
+    fn multipage_shared_and_inherited_resources_only_scan_invoked_forms() {
+        let eq_p1 = b"%MathType!MTEF!2!1!+-\n%aaaa!\n";
+        // Pages 1 and 2 inherit /Resources from /Pages (obj 2), which contains /Fm1 (obj 5).
+        // Only Page 1 invokes `/Fm1 Do`; Page 2 draws nothing and must return None.
+        let pdf = build_pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /Resources << /XObject << /Fm1 5 0 R >> >> >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] /Contents 6 0 R >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] /Contents 7 0 R >>".to_vec(),
+                flate_stream("/Type /XObject /Subtype /Form /BBox [0 0 60 24]", eq_p1),
+                b"<< /Length 8 >>\nstream\n/Fm1 Do\n\nendstream".to_vec(),
+                b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+            ],
+            1,
+        );
+        assert!(extract_mtef_payload(&pdf, 0).unwrap().windows(4).any(|w| w == b"aaaa"));
+        assert!(extract_mtef_payload(&pdf, 1).is_none());
     }
 }
