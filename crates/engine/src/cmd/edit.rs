@@ -1240,7 +1240,18 @@ pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
     // Graphics on the items and in the kept stories (anchored objects, graphic cells, notes).
     let assets = d.used_assets();
     d.assets.retain(|k, _| assets.contains(k));
-    d.hyperlinks.clear();
+    // The hyperlinks of the copied objects and text come along; a paste copies them with their sources.
+    let mut copied = std::collections::HashSet::new();
+    for it in d.spreads.iter().flat_map(|sp| sp.items.iter()) {
+        it.walk(&mut |i| {
+            copied.insert(i.id);
+        });
+    }
+    copied.extend(d.anchored_items().iter().map(|(_, it)| it.id));
+    d.hyperlinks.retain(|h| match &h.source {
+        designcraft_doc::HyperlinkSource::Item { id } => copied.contains(id),
+        designcraft_doc::HyperlinkSource::Text { story, .. } => d.stories.contains_key(story),
+    });
     d.bookmarks.clear();
     Ok(d)
 }

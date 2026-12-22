@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use designcraft_color::BlendMode;
 use designcraft_doc::{
-    AssetId, Content, Document, Effects, Fill, Guide, GuideSel, Item, ItemId, ItemLoc, Orientation, ParaFormat, Selection, Shape, SpreadRef, Story,
-    StoryId, Stroke, TextFrame, TextFrameOptions, TextSel,
+    AssetId, Content, Document, Effects, Fill, Guide, GuideSel, Hyperlink, HyperlinkSource, Item, ItemId, ItemLoc, Orientation, ParaFormat,
+    Selection, Shape, SpreadRef, Story, StoryId, Stroke, TextFrame, TextFrameOptions, TextSel,
     styles::{BASIC_GRAPHICS_FRAME, BASIC_TEXT_FRAME, NO_OBJECT_STYLE},
 };
 use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
@@ -1248,12 +1248,13 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
 /// Deep-copy items `entries` `(id, target_spread, offset)` from `src` into `dst`, sharing one story-ID map
 /// so threaded stories and cross-references stay connected across spreads.
 pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<Vec<ItemId>> {
-    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|c| c.items)
+    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default(), true).map(|c| c.items)
 }
 
-/// [`duplicate_from_placed`] with all the copy made.
+/// [`duplicate_from_placed`] with all the copy made. Moving pages to another document uses it, and their hyperlinks
+/// stay behind, so it copies none.
 pub(super) fn duplicate_from_placed_with_story_map(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<CopiedItems> {
-    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default())
+    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default(), false)
 }
 
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
@@ -1265,7 +1266,7 @@ pub(super) fn duplicate_from_with_story_map(
     off: Vec2,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default()).map(|c| (c.items, c.stories))
+    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default(), true).map(|c| (c.items, c.stories))
 }
 
 /// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
@@ -1279,7 +1280,7 @@ pub(super) fn duplicate_from_sharing_names(
     names: &mut CopiedFieldNames,
 ) -> Result<Vec<ItemId>> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, names).map(|c| c.items)
+    duplicate_placed_with_story_map(dst, src, &entries, names, true).map(|c| c.items)
 }
 
 /// What a copy of items made.
@@ -1296,6 +1297,7 @@ fn duplicate_placed_with_story_map(
     src: &Document,
     entries: &[(ItemId, SpreadRef, Vec2)],
     field_names: &mut CopiedFieldNames,
+    links: bool,
 ) -> Result<CopiedItems> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
@@ -1319,6 +1321,9 @@ fn duplicate_placed_with_story_map(
     }
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
+    if links {
+        copy_hyperlinks(dst, src, &item_ids, &story_map);
+    }
     // Objects from another document keep their named swatches (#1743) and text styles; a chord
     // a style here holds stays with it.
     let adopted = dst.adopt_styles_and_swatches(src, &out)?;
@@ -1326,6 +1331,23 @@ fn duplicate_placed_with_story_map(
     let dropped = std::mem::take(&mut landing.dropped);
     landing.settle(dst, adopted, None, story_map.values().copied());
     Ok(CopiedItems { items: out, stories: story_map, dropped })
+}
+
+/// Give `dst` copies of the hyperlinks of `src` on the objects `items` maps and in the stories `stories` maps,
+/// each with an id of its own, the same destination, and the copy as its source.
+pub(crate) fn copy_hyperlinks(dst: &mut Document, src: &Document, items: &HashMap<ItemId, ItemId>, stories: &HashMap<StoryId, StoryId>) {
+    for h in &src.hyperlinks {
+        let source = match &h.source {
+            HyperlinkSource::Item { id } => items.get(id).map(|id| HyperlinkSource::Item { id: *id }),
+            HyperlinkSource::Text { story, start, end } => {
+                stories.get(story).map(|story| HyperlinkSource::Text { story: *story, start: *start, end: *end })
+            }
+        };
+        if let Some(source) = source {
+            let id = dst.alloc();
+            dst.hyperlinks.push(Hyperlink { id, source, ..h.clone() });
+        }
+    }
 }
 
 /// Give each form field in the copy `it` (and in the groups below it) a name no field of `dst` has, so the copy
@@ -1444,6 +1466,7 @@ pub(crate) fn renumber_items(dst: &mut Document, src: &Document, items: &mut [It
         complete &= renumber_in(dst, src, item, stories, 0, true, &mut ids);
     }
     reorder_copied_threads(dst, src, stories, &ids);
+    copy_hyperlinks(dst, src, &ids, stories);
     complete
 }
 
@@ -8054,6 +8077,57 @@ mod copy_ids_tests {
         s.execute("edit.copy", &json!({})).unwrap();
         let copy = s.execute("edit.paste", &json!({})).unwrap()["ids"][0].as_u64().unwrap();
         assert_own_marks(&mut s, sid, copy);
+    }
+
+    #[test]
+    fn duplicated_and_pasted_objects_and_text_keep_their_hyperlinks() {
+        use designcraft_doc::{HyperlinkSource, ItemId};
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("hyperlink.create", &json!({"ids": [a], "url": "https://example.com/a"})).unwrap();
+        let text = json!({"rect": [72, 200, 400, 300], "content": "text", "text": "Read more here"});
+        let t = s.execute("frame.create", &text).unwrap()["id"].as_u64().unwrap();
+        let sid = s.doc().unwrap().doc.item(ItemId(t)).unwrap().text_frame().unwrap().story;
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 9})).unwrap();
+        s.execute("hyperlink.create", &json!({"url": "https://example.com/more"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [a, t]})).unwrap();
+
+        // Each command copies the selection, which is then the copies.
+        for commands in [&["edit.duplicate"][..], &["edit.copy", "edit.paste"][..]] {
+            let before = s.doc().unwrap().doc.hyperlinks.clone();
+            for command in commands {
+                s.execute(command, &json!({})).unwrap();
+            }
+            let st = s.doc().unwrap();
+            let d = &st.doc;
+            assert_eq!(d.hyperlinks[..before.len()], before[..], "the earlier hyperlinks are unchanged");
+            let added = &d.hyperlinks[before.len()..];
+            assert_eq!(added.len(), 2, "{commands:?}");
+            for id in &st.selection.items {
+                let source = match d.item(*id).unwrap().text_frame() {
+                    Some(tf) => HyperlinkSource::Text { story: tf.story, start: 5, end: 9 },
+                    None => HyperlinkSource::Item { id: *id },
+                };
+                let original = if matches!(source, HyperlinkSource::Item { .. }) { &before[0] } else { &before[1] };
+                assert!(added.iter().any(|h| h.source == source && h.dest == original.dest && h.id != original.id), "{commands:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn duplicated_parent_spreads_keep_the_hyperlinks_of_their_objects() {
+        use designcraft_doc::HyperlinkSource;
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let parent = json!({"kind": "parent", "index": 0});
+        let a = s.execute("frame.create", &json!({"spread": parent, "rect": [72, 72, 172, 172]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("hyperlink.create", &json!({"ids": [a], "url": "https://example.com/a"})).unwrap();
+        let new = s.execute("layout.parents.duplicate", &json!({"parent": "A-Parent"})).unwrap()["id"].as_u64();
+        let d = &s.doc().unwrap().doc;
+        let copy = d.parents.iter().find(|p| Some(p.id.0) == new).unwrap().items[0].id;
+        assert_eq!(d.hyperlinks.len(), 2);
+        assert_eq!((&d.hyperlinks[1].source, &d.hyperlinks[1].dest), (&HyperlinkSource::Item { id: copy }, &d.hyperlinks[0].dest));
     }
 
     #[test]
