@@ -264,7 +264,8 @@ pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) 
     let text = match (text, own) {
         (Some("\u{FFFC}"), Some((slice, _, _))) if super::plain(&slice).is_empty() => return Ok(None),
         (Some(x), _) => x.to_string(),
-        (None, Some((slice, p, _))) if !super::plain(&slice).is_empty() => p,
+        // A table copied through its anchor has no plain text of its own, but `p` holds its cells.
+        (None, Some((slice, p, _))) if !super::plain(&slice).is_empty() || (p != "\u{FFFC}" && super::lone_table(&slice).is_some()) => p,
         _ => return Ok(None),
     };
     let Some(target) = cell_target(s, text.contains('\t')) else { return Ok(None) };

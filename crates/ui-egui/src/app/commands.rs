@@ -87,7 +87,7 @@ impl DesignApp {
             Err(e) => {
                 self.status(e.clone());
                 // A refused paste happens away from the keyboard focus: say it aloud too.
-                if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") {
+                if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteWithoutFormatting" | "edit.pasteSvg") {
                     self.ui.status_announce = Some(e.clone());
                 }
             }
@@ -103,6 +103,7 @@ impl DesignApp {
                     "edit.paste"
                         | "edit.pasteInPlace"
                         | "edit.pasteInto"
+                        | "edit.pasteWithoutFormatting"
                         | "edit.pasteSvg"
                         | "layout.pages.moveToDocument"
                         | "layout.pages.copyFromDocument"

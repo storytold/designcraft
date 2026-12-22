@@ -78,6 +78,24 @@ fn paste_without_formatting_fills_each_cell() {
     }
 }
 
+/// A table copied by selecting its anchor alone still fills cells when no text is given.
+#[test]
+fn a_table_copied_by_its_anchor_pastes_without_formatting_into_cells() {
+    let (mut s, sid, tid) = table(2, 2);
+    for (r, c, text) in [(0, 0, "a"), (0, 1, "b"), (1, 0, "c"), (1, 1, "d")] {
+        s.execute("table.setCell", &json!({"table": tid, "row": r, "col": c, "text": text})).unwrap();
+    }
+    let anchor = s.doc().unwrap().doc.story(sid).unwrap().table_anchor(tid).unwrap();
+    let end = anchor + designcraft_doc::TABLE_ANCHOR.len_utf8();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": anchor, "focus": end})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.setCell", &json!({"table": tid, "rows": [0, 1], "cols": [0, 1], "text": "old"})).unwrap();
+    s.execute("table.select", &json!({"table": tid, "rows": [0, 1], "cols": [0, 1]})).unwrap();
+    s.execute("edit.pasteWithoutFormatting", &json!({})).unwrap();
+    assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]]);
+    s.doc().unwrap().doc.check().unwrap();
+}
+
 #[test]
 fn a_grid_that_does_not_fit_changes_nothing() {
     let (mut s, sid, tid) = table(3, 3);
