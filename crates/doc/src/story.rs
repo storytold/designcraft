@@ -633,6 +633,14 @@ impl Story {
         // Reapplying unchanged text can span both the title and entries, for
         // example when replacing a formatted selection with a copy of itself.
         let original = (replaces_title && self.text.get(range.clone()) == Some(text)).then(|| (self.generated_toc_title.clone(), self.text.clone()));
+        // Past the title, new text is the title only through as many paragraph breaks as
+        // the title had; what follows it takes the place of entries.
+        let title_breaks = self
+            .generated_toc_title
+            .as_ref()
+            .filter(|title| replaces_title && range.end > title.end)
+            .and_then(|title| self.text.get(title.clone()))
+            .map_or(0, |title| title.matches('\n').count());
         let inserted = edit(self, range);
         let end = inserted.end;
         if let Some((title, before)) = original
@@ -640,7 +648,15 @@ impl Story {
         {
             self.generated_toc_title = title;
         } else if replaces_title {
-            self.include_in_toc_title(inserted);
+            let title_end = title_breaks.checked_sub(1).map_or(inserted.end, |last| {
+                let new = self.text.get(inserted.clone()).unwrap_or_default();
+                let mut ends = new.match_indices('\n').map(|(at, _)| inserted.start + at + 1);
+                // With fewer breaks than the title had, a last line that runs into what is left
+                // of an entry is that entry's.
+                let joins_entry = self.text.get(inserted.end..).is_some_and(|rest| !rest.is_empty() && !rest.starts_with('\n'));
+                ends.clone().nth(last).unwrap_or_else(|| if joins_entry { ends.next_back().unwrap_or(inserted.start) } else { inserted.end })
+            });
+            self.include_in_toc_title(inserted.start..title_end);
         }
         end
     }

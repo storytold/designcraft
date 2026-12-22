@@ -1194,3 +1194,119 @@ fn a_path_frame_does_not_disable_links_in_the_rest_of_a_threaded_toc() {
     frame.options.path = Some(designcraft_doc::PathType::default());
     assert_eq!(destinations(&mut s, json!({})), [2]);
 }
+
+/// A table without page numbers for a short heading on page 2 and one on page 3 that wraps onto
+/// two lines, in a frame with room for the short row and the first line of the long one.
+fn wrapped_row_session() -> Session {
+    wrapped_row_session_with_headings_on([1, 2])
+}
+
+fn wrapped_row_session_with_headings_on(spreads: [usize; 2]) -> Session {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: false, ..NewDocument::default() });
+    let style = ParagraphStyle { name: "Heading".into(), ..d.styles.paragraph[0].clone() };
+    d.styles_mut().paragraph.push(style);
+    let layer = d.default_layer();
+    let texts = ["Short", "A heading long enough to wrap in the table"];
+    for ((spread, text), y) in spreads.into_iter().zip(texts).zip([50.0, 250.0]) {
+        let format = ParaFormat { style: "Heading".into(), ..Default::default() };
+        d.add_text_frame(SpreadRef::Doc(spread), Rect::new(50.0, y, 400.0, y + 150.0), layer, text, format).unwrap();
+    }
+    let mut s = Session::new();
+    s.add_document(DocState::new(d, None));
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "pageNumbers": false, "title": "", "rect": [30, 30, 180, 62]})).unwrap();
+    s
+}
+
+fn thread_new_frame(s: &mut Session, from: designcraft_doc::ItemId, rect: Rect) -> designcraft_doc::ItemId {
+    let d = doc_mut(s);
+    let layer = d.default_layer();
+    let (frame, _) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "", ParaFormat::default()).unwrap();
+    d.thread(from, frame).unwrap();
+    frame
+}
+
+#[test]
+fn a_wrapped_row_links_only_when_all_of_it_is_drawn() {
+    // Overset after the first line: only the short row has a link.
+    let mut s = wrapped_row_session();
+    for tagged in [false, true] {
+        assert_eq!(destinations(&mut s, json!({"tagged": tagged})), [1], "tagged: {tagged}");
+    }
+    // The rest fits a second frame: both parts link.
+    let first = table_frame(&s);
+    let second = thread_new_frame(&mut s, first, Rect::new(30.0, 100.0, 180.0, 160.0));
+    for tagged in [false, true] {
+        assert_eq!(destinations(&mut s, json!({"tagged": tagged})), [1, 2, 2], "tagged: {tagged}");
+    }
+    // That frame is not drawn.
+    doc_mut(&mut s).item_mut(second).unwrap().hidden = true;
+    assert_eq!(destinations(&mut s, json!({})), [1]);
+
+    // A hidden frame too small to hold any of the text does not count against the row.
+    let mut s = wrapped_row_session();
+    let first = table_frame(&s);
+    let empty = thread_new_frame(&mut s, first, Rect::new(30.0, 100.0, 180.0, 102.0));
+    thread_new_frame(&mut s, empty, Rect::new(30.0, 120.0, 180.0, 180.0));
+    doc_mut(&mut s).item_mut(empty).unwrap().hidden = true;
+    assert_eq!(destinations(&mut s, json!({})), [1, 2, 2]);
+}
+
+#[test]
+fn a_wrapped_row_partly_in_a_nonprinting_frame_is_not_linked() {
+    for nonprinting_first in [false, true] {
+        let mut s = wrapped_row_session();
+        let first = table_frame(&s);
+        let second = thread_new_frame(&mut s, first, Rect::new(30.0, 100.0, 180.0, 160.0));
+        let frame = if nonprinting_first { first } else { second };
+        doc_mut(&mut s).item_mut(frame).unwrap().nonprinting = true;
+        // The short row is all in the first frame: a nonprinting frame keeps the links of its own rows.
+        for tagged in [false, true] {
+            assert_eq!(destinations(&mut s, json!({"tagged": tagged})), [1], "first: {nonprinting_first}, tagged: {tagged}");
+        }
+    }
+    // A row that is all in nonprinting frames is linked as before.
+    let mut s = wrapped_row_session();
+    let first = table_frame(&s);
+    let second = thread_new_frame(&mut s, first, Rect::new(30.0, 100.0, 180.0, 160.0));
+    for frame in [first, second] {
+        doc_mut(&mut s).item_mut(frame).unwrap().nonprinting = true;
+    }
+    assert_eq!(destinations(&mut s, json!({})), [1, 2, 2]);
+}
+
+#[test]
+fn a_wrapped_row_whose_rest_is_not_exported_is_not_linked() {
+    let mut s = wrapped_row_session_with_headings_on([2, 2]);
+    let first = table_frame(&s);
+    let (second, _) = {
+        let d = doc_mut(&mut s);
+        let layer = d.default_layer();
+        d.add_text_frame(SpreadRef::Doc(1), Rect::new(30.0, 100.0, 180.0, 160.0), layer, "", ParaFormat::default()).unwrap()
+    };
+    doc_mut(&mut s).thread(first, second).unwrap();
+    assert_eq!(destinations(&mut s, json!({})), [2, 2]);
+    assert_eq!(destinations(&mut s, json!({"pages": "1,2,3"})), [2, 2]);
+    // Page 2 has the rest of the long row. Page 3 is then the second page of the PDF.
+    for tagged in [false, true] {
+        assert_eq!(destinations(&mut s, json!({"pages": "1,3", "tagged": tagged})), [1], "tagged: {tagged}");
+    }
+
+    // The same for a rest that is off the pages.
+    let mut s = wrapped_row_session();
+    let first = table_frame(&s);
+    thread_new_frame(&mut s, first, Rect::new(700.0, 100.0, 850.0, 160.0));
+    assert_eq!(destinations(&mut s, json!({})), [1]);
+}
+
+#[test]
+fn replacing_the_title_and_the_start_of_an_entry_keeps_the_entry_linked() {
+    for (typed, text) in [("Guide\nSum", "Guide\nSummary"), ("Sum", "Summary")] {
+        let mut s = identical_headings(1, false);
+        s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "Contents", "pageNumbers": false, "replace": true})).unwrap();
+        let toc = s.doc().unwrap().doc.tocs.first().unwrap().story;
+        s.execute("text.select", &json!({"story": toc.0, "anchor": 0, "focus": "Contents\nSum".len()})).unwrap();
+        s.execute("text.insert", &json!({"text": typed})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(toc).unwrap().text, text);
+        assert_eq!(destinations(&mut s, json!({})), [1], "{typed:?}");
+    }
+}

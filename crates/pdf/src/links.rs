@@ -164,6 +164,8 @@ struct SheetFrame {
     composed: std::sync::Arc<designcraft_compose::ComposedStory>,
     index: usize,
     on_path: bool,
+    /// The frame's own bounds, in spread space.
+    bounds: Rect,
 }
 
 /// A story's lines as one sheet draws them.
@@ -303,6 +305,10 @@ struct PlacedFrames {
     /// The text of the frames that a hyperlink of the document's has as its source, or a group or
     /// frame around them does: the link covers them.
     covered: Spans,
+    /// The text of the frames the PDF prints, and of those on a spread that are nonprinting: these
+    /// keep their links, but their text is not on the page.
+    printed: Spans,
+    nonprinting: Spans,
     /// A frame of the story's own is on a parent page: those are looked for page by page.
     on_parent: bool,
     /// An anchored frame on a spread is not drawn there.
@@ -316,6 +322,7 @@ impl PlacedFrames {
         let mut locs = locate(doc, &composed.frames.iter().map(|ft| ft.frame).collect());
         let mut by_spread: HashMap<usize, Vec<(usize, FramePlace, bool)>> = HashMap::new();
         let (mut undrawn, mut covered) = (Vec::new(), Vec::new());
+        let (mut printed, mut nonprinting) = (Vec::new(), Vec::new());
         let (mut on_parent, mut anchored_undrawn) = (false, false);
         // The anchored items, looked for when the first anchored frame is met.
         let mut anchored: Option<Vec<(designcraft_doc::StoryId, &designcraft_doc::Item)>> = None;
@@ -329,7 +336,9 @@ impl PlacedFrames {
                         let SpreadRef::Doc(si) = p.spread else { continue };
                         let drawn = anchored_shown(doc, cache, items, ft.frame, 0);
                         anchored_undrawn |= !drawn;
-                        if !drawn {
+                        if drawn {
+                            printed.push(range.clone());
+                        } else {
                             undrawn.push(range.clone());
                         }
                         if !sources.is_empty() && anchored_under_link(doc, cache, items, ft.frame, sources, 0) {
@@ -344,6 +353,10 @@ impl PlacedFrames {
             };
             if !shown(doc, &loc) {
                 undrawn.push(range.clone());
+            } else if shown_with(doc, &loc, true) {
+                printed.push(range.clone());
+            } else {
+                nonprinting.push(range.clone());
             }
             if !sources.is_empty() && loc_under_link(doc, &loc, sources) {
                 covered.push(range);
@@ -354,7 +367,18 @@ impl PlacedFrames {
                 SpreadRef::Parent(_) => on_parent = true,
             }
         }
-        Self { composed, by_spread, undrawn: Spans::new(undrawn.into_iter()), covered: Spans::new(covered.into_iter()), on_parent, anchored_undrawn }
+        // A frame that holds no text says nothing about a row around it.
+        let held = |ranges: Vec<std::ops::Range<usize>>| Spans::new(ranges.into_iter().filter(|r| !r.is_empty()));
+        Self {
+            composed,
+            by_spread,
+            undrawn: held(undrawn),
+            covered: Spans::new(covered.into_iter()),
+            printed: held(printed),
+            nonprinting: held(nonprinting),
+            on_parent,
+            anchored_undrawn,
+        }
     }
 }
 
@@ -371,13 +395,14 @@ fn sheet_lines(
     let mut frames = Vec::new();
     let mut lines = Vec::new();
     let mut ranges = Vec::new();
-    let mut add = |transform, cs: &std::sync::Arc<designcraft_compose::ComposedStory>, index: usize, item: &designcraft_doc::Item| {
+    let mut add = |xf: Affine, cs: &std::sync::Arc<designcraft_compose::ComposedStory>, index: usize, item: &designcraft_doc::Item| {
         for (l, line) in cs.frames[index].lines.iter().enumerate() {
             lines.push((frames.len(), l));
             ranges.push(line.range.clone());
         }
         frames.push(SheetFrame {
-            transform,
+            transform: xf * doc.text_xf(item),
+            bounds: xf.transform_rect_bbox(item.bounds()),
             composed: cs.clone(),
             index,
             on_path: item.text_frame().is_some_and(|frame| frame.options.path.is_some()),
@@ -389,11 +414,11 @@ fn sheet_lines(
                 FramePlace::Item(loc) => {
                     let Some(it) = doc.item_at(loc) else { continue };
                     let Some(xf) = placed_on(doc, loc, si, None) else { continue };
-                    add(xf * doc.text_xf(it), &placed.composed, *index, it);
+                    add(xf, &placed.composed, *index, it);
                 }
                 FramePlace::Anchored(p) => {
                     let Some(it) = doc.anchored_item(placed.composed.frames[*index].frame) else { continue };
-                    add(p.xf * doc.text_xf(it), &placed.composed, *index, it);
+                    add(p.xf, &placed.composed, *index, it);
                 }
             }
         }
@@ -415,7 +440,7 @@ fn sheet_lines(
             let m: Affine = match doc.find(ft.frame) {
                 Some(loc) => {
                     let Some(xf) = placed_on(doc, &loc, si, pi) else { continue };
-                    xf * doc.text_xf(it)
+                    xf
                 }
                 None => {
                     if pi.is_some() {
@@ -428,7 +453,7 @@ fn sheet_lines(
                     if placement.spread != SpreadRef::Doc(si) {
                         continue;
                     }
-                    placement.xf * doc.text_xf(it)
+                    placement.xf
                 }
             };
             add(m, &cs, index, it);
@@ -436,6 +461,36 @@ fn sheet_lines(
     }
     let spans = Spans::new(ranges.into_iter());
     SheetLines { frames, lines, spans }
+}
+
+/// The text of a table's lines on document spreads that no exported page shows: the page is left
+/// out of the export, or the line is off the pages. `bleeds`: each exported spread's sheets.
+fn unexported(
+    doc: &Document,
+    cache: &designcraft_compose::Cache,
+    story: designcraft_doc::StoryId,
+    placed: &PlacedFrames,
+    bleeds: &HashMap<usize, Vec<Rect>>,
+) -> Spans {
+    let mut out = Vec::new();
+    for &si in placed.by_spread.keys() {
+        let sheet = sheet_lines(doc, cache, story, si, Some(placed), true);
+        let bleeds = bleeds.get(&si).map_or(&[][..], Vec::as_slice);
+        for &(f, l) in &sheet.lines {
+            let Some(frame) = sheet.frames.get(f) else { continue };
+            let Some(line) = frame.composed.frames.get(frame.index).and_then(|ft| ft.lines.get(l)) else { continue };
+            // A path's lines are not where their baselines say: its frame stands for them.
+            let area = if frame.on_path {
+                frame.bounds
+            } else {
+                frame.transform.transform_rect_bbox(Rect::new(line.x0, line.baseline - line.ascent, line.x1, line.baseline + line.descent))
+            };
+            if !line.range.is_empty() && !bleeds.iter().any(|bleed| bleed.intersect(area).area() > 0.0) {
+                out.push(line.range.clone());
+            }
+        }
+    }
+    Spans::new(out.into_iter())
 }
 
 /// What one sheet's links look up in each story, gathered once rather than for every link.
@@ -647,13 +702,16 @@ pub(crate) fn toc_links(ex: &crate::export::Exporter, sheets: &[Sheet], index: &
     let toc_stories: HashSet<_> = doc.tocs.iter().map(|toc| toc.story).collect();
     let frame_pages = std::cell::OnceCell::new();
     let mut clips = heading::AncestorClips::default();
+    let mut bleeds: HashMap<usize, Vec<Rect>> = HashMap::new();
+    for sheet in sheets {
+        bleeds.entry(sheet.spread).or_default().push(sheet.bleed);
+    }
     doc.tocs
         .iter()
-        .filter_map(|toc| {
-            let story = doc.story(toc.story)?;
-            Some(links_for_toc(doc, ex.cache, toc, story, &toc_stories, &mut clips, || {
+        .map(|toc| {
+            links_for_toc(doc, ex.cache, toc, &toc_stories, &bleeds, &mut clips, || {
                 frame_pages.get_or_init(|| heading::Headings::new(ex, sheets, index))
-            }))
+            })
         })
         .collect()
 }
@@ -662,8 +720,8 @@ fn links_for_toc<'a>(
     doc: &Document,
     cache: &designcraft_compose::Cache,
     toc: &designcraft_doc::Toc,
-    story: &designcraft_doc::Story,
     toc_stories: &HashSet<designcraft_doc::StoryId>,
+    bleeds: &HashMap<usize, Vec<Rect>>,
     clips: &mut heading::AncestorClips<'a>,
     headings: impl Fn() -> &'a heading::Headings<'a>,
 ) -> TocLinks {
@@ -672,6 +730,7 @@ fn links_for_toc<'a>(
     if !toc.scope.is_current_document() {
         return out;
     }
+    let Some(story) = doc.story(toc.story) else { return out };
     let mut entries = HashMap::new();
     for e in &toc.entries {
         entries.entry(e.style.as_str()).or_insert(e);
@@ -732,6 +791,7 @@ fn links_for_toc<'a>(
         })
         .collect();
     let placed = PlacedFrames::new(doc, cache, toc.story, &sources);
+    let unexported = unexported(doc, cache, toc.story, &placed, bleeds);
     // What the PDF draws of the table's text: not what is track-deleted or hidden by its conditions.
     let shown_text = doc.visible_spans(story);
     let title = story.toc_title_range(&toc.title);
@@ -749,8 +809,14 @@ fn links_for_toc<'a>(
         if !shown_text.get(first).is_some_and(|d| d.start <= range.start && d.end >= range.end) {
             continue;
         }
-        // A line in a frame the PDF does not draw takes no heading from the line that is drawn.
-        if !placed.undrawn.overlapping(range.start, range.start + 1).is_empty() {
+        // The whole line must be drawn: none of it overset, in a frame the PDF does not draw or on a
+        // page it does not have. Nor partly in a nonprinting frame and partly printed.
+        let touches = |spans: &Spans| !spans.overlapping(range.start, range.end).is_empty();
+        if placed.composed.overset_at.is_some_and(|at| at < range.end)
+            || touches(&placed.undrawn)
+            || touches(&unexported)
+            || (touches(&placed.nonprinting) && touches(&placed.printed))
+        {
             continue;
         }
         // A document hyperlink already covers this row.
