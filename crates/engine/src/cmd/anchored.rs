@@ -378,6 +378,87 @@ pub(super) fn fit_graphic(s: &mut Session, anchor: AnchoredSel) -> Result<Value>
     })
 }
 
+/// Close the frame around the part of its graphic already showing.
+pub(super) fn fit_frame_to_graphic(s: &mut Session, anchor: AnchoredSel, width: bool, height: bool) -> Result<Value> {
+    use designcraft_geom::{Rect, pathfinder, shapes};
+
+    const CMD: &str = "object.fit";
+    check_unlocked(s, anchor.story, anchor.index, CMD)?;
+    let object =
+        s.doc()?.doc.story(anchor.story).and_then(|story| story.objects.get(anchor.index)).ok_or_else(|| bad(CMD, "no such anchored object"))?;
+    let item = &object.item;
+    let graphic = item.graphic().ok_or_else(|| bad(CMD, "the anchored object is not a graphic"))?;
+    let frame = item.inner_bounds();
+    let [_, b, c, _, _, _] = graphic.xf.as_coeffs();
+    let rectangular = item.path == shapes::rectangle(frame);
+    let shown = if rectangular && b == 0.0 && c == 0.0 && graphic.clip.is_none() {
+        graphic.shown_bounds(frame)
+    } else {
+        let image = shapes::rectangle(Rect::new(0.0, 0.0, graphic.size.0, graphic.size.1)).transformed(graphic.xf);
+        let visible = pathfinder::combine(pathfinder::Op::Intersect, &[image, item.path.clone()]);
+        visible.and_then(|visible| {
+            if let Some(clip) = graphic.clip.as_ref().filter(|clip| !clip.path.is_empty()) {
+                let op = if clip.invert { pathfinder::Op::Subtract } else { pathfinder::Op::Intersect };
+                pathfinder::combine(op, &[visible, clip.path.transformed(graphic.xf)])?.bounds()
+            } else {
+                visible.bounds()
+            }
+        })
+    };
+    let Some(shown) = shown.filter(|r| r.is_finite() && r.width() > 0.0 && r.height() > 0.0) else {
+        return super::ok();
+    };
+    let target = Rect::new(
+        if width { shown.x0 } else { frame.x0 },
+        if height { shown.y0 } else { frame.y0 },
+        if width { shown.x1 } else { frame.x1 },
+        if height { shown.y1 } else { frame.y1 },
+    );
+    let unchanged = (target.origin() - frame.origin()).hypot() < 1e-8
+        && (designcraft_geom::Point::new(target.x1, target.y1) - designcraft_geom::Point::new(frame.x1, frame.y1)).hypot() < 1e-8;
+    if unchanged {
+        return super::ok();
+    }
+
+    let trim = shapes::rectangle(target);
+    let path = if rectangular {
+        trim
+    } else {
+        let Some(path) = pathfinder::combine(pathfinder::Op::Intersect, &[item.path.clone(), trim]) else { return super::ok() };
+        path
+    };
+    let old = item.bounds();
+    let mut resized = item.clone();
+    resized.path = path;
+    let new = resized.bounds();
+    resized.xf = Affine::translate((-new.x0, -new.y0)) * resized.xf;
+
+    let mut position = object.position.clone();
+    if let AnchorPosition::Custom { x_offset, y_offset, object_point, spine_relative, .. } = &mut position {
+        let mirrored = *spine_relative && {
+            let doc = &s.doc()?.doc;
+            let composed = s.cache.get(doc, anchor.story, None);
+            let host = composed.frames.iter().find(|frame| frame.objects.iter().any(|o| o.index == anchor.index));
+            host.is_some_and(|host| designcraft_compose::frame_specs(doc, anchor.story).iter().any(|f| f.id == host.frame && f.right_page))
+        };
+        let fx = f64::from(*object_point % 3) * 0.5;
+        let fy = f64::from((*object_point / 3).min(2)) * 0.5;
+        let dx = new.x0 - old.x0 + (if mirrored { 1.0 - fx } else { fx }) * (new.width() - old.width());
+        let dy = new.y0 - old.y0 + fy * (new.height() - old.height());
+        *x_offset += if mirrored { -dx } else { dx };
+        *y_offset += dy;
+    }
+    s.edit(|d, _| {
+        let story = d.story_mut(anchor.story).ok_or(designcraft_doc::DocError::NoStory(anchor.story))?;
+        let object = story.objects.get_mut(anchor.index).ok_or_else(|| bad(CMD, "no such anchored object"))?;
+        let object = Arc::make_mut(object);
+        object.item = resized;
+        object.position = position;
+        story.rev = story.rev.wrapping_add(1);
+        super::ok()
+    })
+}
+
 /// `{story, index}`, else the selected anchored object, else the one at (or just before) the text
 /// insertion point.
 fn object_ref(s: &Session, p: &Value, cmd: &str) -> Result<(StoryId, usize)> {
@@ -601,6 +682,60 @@ mod tests {
             let expected = Affine::translate((-10.0, -5.0)) * picture * point;
             assert!((after.xf * g.xf * point - expected).hypot() < 1e-8);
         }
+    }
+
+    #[test]
+    fn fit_uses_the_visible_rotated_image_and_keeps_its_custom_placement() {
+        use designcraft_doc::anchored::AnchorRelative;
+        use designcraft_geom::{Point, Rect, shapes};
+
+        let (mut s, sid) = inline_box();
+        s.edit(|d, _| {
+            let object = Arc::make_mut(&mut d.story_mut(sid).unwrap().objects[0]);
+            object.position = AnchorPosition::Custom {
+                x_relative: AnchorRelative::TextFrame,
+                y_relative: AnchorRelative::TextFrame,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                object_point: 0,
+                ref_point: 0,
+                keep_within_column: false,
+                spine_relative: false,
+            };
+            let item = &mut object.item;
+            item.path = shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0));
+            item.xf = Affine::IDENTITY;
+            item.content = Content::Graphic(designcraft_doc::Graphic {
+                asset: designcraft_doc::AssetId(1),
+                size: (100.0, 100.0),
+                xf: Affine::new([1.0, 1.0, -1.0, 1.0, 100.0, 80.0]),
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+                layer_options: None,
+            });
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let image_to_text = |s: &Session| {
+            let doc = &s.doc().unwrap().doc;
+            let composed = s.cache.get(doc, sid, None);
+            let placed = composed.frames.iter().flat_map(|f| &f.objects).find(|o| o.index == 0).unwrap();
+            let item = &placed.object.item;
+            Affine::translate(placed.origin.to_vec2()) * item.xf * item.graphic().unwrap().xf
+        };
+        let before = image_to_text(&s);
+        s.execute("anchored.select", &json!({"story":sid.0,"index":0})).unwrap();
+        s.execute("object.fit", &json!({"mode":"fitFrameToContent"})).unwrap();
+        let item = &s.doc().unwrap().doc.story(sid).unwrap().objects[0].item;
+        assert!((item.inner_bounds().width() - 20.0).abs() < 0.02);
+        assert!((item.inner_bounds().height() - 20.0).abs() < 0.02);
+        assert!((item.bounds().origin() - Point::ORIGIN).hypot() < 0.02);
+        let after = image_to_text(&s);
+        assert!((before * Point::new(23.0, 45.0) - after * Point::new(23.0, 45.0)).hypot() < 0.02);
     }
 
     #[test]

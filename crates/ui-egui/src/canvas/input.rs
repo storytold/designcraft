@@ -165,7 +165,18 @@ fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::Con
         }
         return ContextMenu::Text;
     }
-    let Some((id, _)) = pick_at(app, p, zoom) else { return ContextMenu::Canvas };
+    let picked = pick_at(app, p, zoom);
+    if let Some(st) = app.session.active()
+        && let Some(placed) = designcraft_tools::anchored::at(&st.doc, &app.session.cache, &st.canvas_layout(), p)
+        && st.doc.story(placed.sel.story).and_then(|story| story.objects.get(placed.sel.index)).is_some_and(|object| object.item.graphic().is_some())
+        && picked.is_none_or(|(id, point)| {
+            st.doc.item(id).and_then(|item| designcraft_doc::hit_descendant(item, point, 0.0, &|_| true)) == Some(placed.frame)
+        })
+        && app.run("anchored.select", json!({"story": placed.sel.story.0, "index": placed.sel.index})).is_ok()
+    {
+        return ContextMenu::AnchoredImage(placed.sel);
+    }
+    let Some((id, _)) = picked else { return ContextMenu::Canvas };
     let direct = app.session.tool_id() == "directSelection";
     let Some((target, selected)) = app.session.active().map(|st| {
         let target = if direct { id } else { st.doc.top_level_of(id).unwrap_or(id) };

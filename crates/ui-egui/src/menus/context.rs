@@ -7,6 +7,8 @@ use super::{DesignApp, Item};
 pub enum ContextMenu {
     /// The selected objects.
     Object,
+    /// A graphic anchored in text.
+    AnchoredImage(designcraft_doc::AnchoredSel),
     /// The text being edited with the Type tool.
     Text,
     /// The page or pasteboard, where nothing was hit.
@@ -115,6 +117,7 @@ pub(super) fn context_entries(app: &DesignApp, kind: ContextMenu) -> Vec<&'stati
             }
             v
         }
+        ContextMenu::AnchoredImage(_) => vec!["ui:fit.contentProportionally", "ui:fit.frameToContent"],
         ContextMenu::Text => CONTEXT_TEXT.to_vec(),
         ContextMenu::Canvas => CONTEXT_CANVAS.to_vec(),
     }
@@ -162,6 +165,7 @@ pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, p
         &lang,
         match kind {
             ContextMenu::Object => "Object",
+            ContextMenu::AnchoredImage(_) => "Image",
             ContextMenu::Text => "Type",
             ContextMenu::Canvas => "View",
         },
@@ -183,6 +187,11 @@ pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, p
             .flatten()
     });
     if let Some(pick) = picked {
+        if let ContextMenu::AnchoredImage(anchor) = kind
+            && app.session.active().is_none_or(|st| st.selection.anchored != Some(anchor))
+        {
+            return;
+        }
         // A command changed the word or made it known; Show All Menu Items only shows more rows.
         if matches!(pick, super::bar::Pick::Run(..)) {
             app.spelling_context = None;

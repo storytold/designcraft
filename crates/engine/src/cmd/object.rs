@@ -760,7 +760,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fitting",
             ["Object", "Fitting"],
             None,
-            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — a selected anchored graphic supports fitProportionally; locked objects and objects on locked layers are left as they are",
+            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — a selected anchored graphic supports fitProportionally and fitFrameToContent (trims to the visible image); locked objects and objects on locked layers are left as they are",
             fit_enabled,
             fit
         ),
@@ -4059,10 +4059,11 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
         && p.get("id").is_none_or(Value::is_null)
         && let Some(anchor) = s.doc()?.selection.anchored
     {
-        if mode != "fitProportionally" {
-            return Err(bad("object.fit", "anchored images support Fit Content Proportionally"));
-        }
-        return super::anchored::fit_graphic(s, anchor);
+        return match mode.as_str() {
+            "fitProportionally" => super::anchored::fit_graphic(s, anchor),
+            "fitFrameToContent" => super::anchored::fit_frame_to_graphic(s, anchor, width, height),
+            _ => Err(bad("object.fit", "anchored images support Fit Content Proportionally and Fit Frame to Content")),
+        };
     }
     let doc = &s.doc()?.doc;
     let ids: Vec<_> =

@@ -2937,7 +2937,7 @@ fn proportional_fitting_contains_the_selected_anchored_image() {
     assert_eq!(picture_bounds(&page_after), page_after.inner_bounds());
     assert_eq!(object(&app).item.content, before.item.content);
     assert!(menu_enabled(&app, "fit.contentProportionally"));
-    assert!(!menu_enabled(&app, "fit.frameToContent"));
+    assert!(menu_enabled(&app, "fit.frameToContent"));
     run_ui(&mut app, "fit.contentProportionally", &json!({})).unwrap().unwrap();
 
     let after = object(&app);
@@ -2950,6 +2950,13 @@ fn proportional_fitting_contains_the_selected_anchored_image() {
     assert!(picture.y0 >= frame.y0 - 1e-8 && picture.y1 <= frame.y1 + 1e-8);
     assert!((picture.width() - frame.width()).abs() < 1e-8);
     assert!((picture.width() / picture.height() - 2.0).abs() < 1e-8);
+    run_ui(&mut app, "fit.frameToContent", &json!({})).unwrap().unwrap();
+    let trimmed = object(&app);
+    assert_eq!(trimmed.item.inner_bounds(), picture);
+    assert_eq!(trimmed.item.content, after.item.content);
+    assert_eq!(trimmed.position, after.position);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(object(&app).item.path, after.item.path);
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(object(&app).item.content, before.item.content);
 
