@@ -156,6 +156,8 @@ pub struct DocState {
     pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
     /// Incremented whenever [`Self::pasteboard_bounds`] changes, so canvas caches re-render.
     pub pasteboard_revision: u64,
+    /// The canvas layouts last computed from this state (see [`Self::canvas_layout_for`]).
+    layouts: LayoutCache,
     /// Ephemeral print options travel with a desktop worker's document snapshot.
     #[cfg(windows)]
     staged_print_driver_settings: StagedPrintDriverSettings,
@@ -169,6 +171,42 @@ struct StagedPrintDriverSettings(Option<craft_print::DriverSettings>);
 impl std::fmt::Debug for StagedPrintDriverSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StagedPrintDriverSettings").field("configured", &self.0.is_some()).finish_non_exhaustive()
+    }
+}
+
+/// The canvas layout for document spreads and the one for parent spreads, each with the document
+/// and pasteboard extents it was computed from. The layout depends on nothing else, and an entry
+/// is used only while both are the same allocations: the `Weak`s keep a freed allocation from
+/// coming back at the same address, and stop `Arc::get_mut` and make `Arc::make_mut` move the value
+/// to a new allocation, so a document changed in place never matches an old entry.
+#[derive(Default)]
+struct LayoutCache(std::sync::Mutex<[Option<CachedLayout>; 2]>);
+
+struct CachedLayout {
+    doc: std::sync::Weak<Document>,
+    pasteboards: std::sync::Weak<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
+    layout: Arc<designcraft_tools::CanvasLayout>,
+}
+
+impl LayoutCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, [Option<CachedLayout>; 2]> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Clone for LayoutCache {
+    fn clone(&self) -> Self {
+        let entries = self.lock();
+        let copy = |e: &Option<CachedLayout>| {
+            e.as_ref().map(|c| CachedLayout { doc: c.doc.clone(), pasteboards: c.pasteboards.clone(), layout: Arc::clone(&c.layout) })
+        };
+        LayoutCache(std::sync::Mutex::new([copy(&entries[0]), copy(&entries[1])]))
+    }
+}
+
+impl std::fmt::Debug for LayoutCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayoutCache").finish_non_exhaustive()
     }
 }
 
@@ -259,6 +297,7 @@ impl DocState {
             page_removed_at: Arc::new(std::collections::HashMap::new()),
             pasteboard_bounds,
             pasteboard_revision: 0,
+            layouts: LayoutCache::default(),
             #[cfg(windows)]
             staged_print_driver_settings: Default::default(),
         }
@@ -266,13 +305,26 @@ impl DocState {
 
     /// Canvas layout for the currently shown spreads (document or parent) using the snapshotted
     /// pasteboard extents.
-    pub fn canvas_layout(&self) -> designcraft_tools::CanvasLayout {
+    pub fn canvas_layout(&self) -> Arc<designcraft_tools::CanvasLayout> {
         self.canvas_layout_for(self.editing_parents)
     }
 
-    /// Canvas layout for either parent spreads (`parents == true`) or document spreads.
-    pub fn canvas_layout_for(&self, parents: bool) -> designcraft_tools::CanvasLayout {
-        designcraft_tools::CanvasLayout::with_extents(&self.doc, parents, Some(&self.pasteboard_bounds))
+    /// Canvas layout for either parent spreads (`parents == true`) or document spreads. Computed
+    /// once per document and pasteboard state: the canvas, rulers and panels ask for it many times
+    /// a frame, and laying out every spread of a long document each time showed in the frame time.
+    pub fn canvas_layout_for(&self, parents: bool) -> Arc<designcraft_tools::CanvasLayout> {
+        let mut entries = self.layouts.lock();
+        let entry = &mut entries[usize::from(parents)];
+        if let Some(c) = entry
+            && std::ptr::eq(c.doc.as_ptr(), Arc::as_ptr(&self.doc))
+            && std::ptr::eq(c.pasteboards.as_ptr(), Arc::as_ptr(&self.pasteboard_bounds))
+        {
+            return Arc::clone(&c.layout);
+        }
+        let layout = Arc::new(designcraft_tools::CanvasLayout::with_extents(&self.doc, parents, Some(&self.pasteboard_bounds)));
+        *entry =
+            Some(CachedLayout { doc: Arc::downgrade(&self.doc), pasteboards: Arc::downgrade(&self.pasteboard_bounds), layout: Arc::clone(&layout) });
+        layout
     }
 
     /// Recompute each spread's pasteboard extent from the document's committed items (called when
@@ -292,7 +344,7 @@ impl DocState {
 
     /// [`Self::refresh_pasteboards`], giving the canvas layout from before when it changed.
     pub fn refresh_pasteboards_shifting(&mut self) -> Option<designcraft_tools::CanvasLayout> {
-        let before = self.canvas_layout();
+        let before = Arc::unwrap_or_clone(self.canvas_layout());
         self.refresh_pasteboards().then_some(before)
     }
 
@@ -406,6 +458,7 @@ impl DocState {
             page_removed_at: Arc::clone(&self.page_removed_at),
             pasteboard_bounds: Arc::clone(&self.pasteboard_bounds),
             pasteboard_revision: self.pasteboard_revision,
+            layouts: self.layouts.clone(),
             #[cfg(windows)]
             staged_print_driver_settings: self.staged_print_driver_settings.clone(),
         }

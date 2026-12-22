@@ -126,8 +126,7 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
             }
         }
     }
-    // Other stories can show this text (cross-references, running headers) or its pages.
-    if changed_text && new.stories.values().any(|s| shows_other_text(new, s)) {
+    if reaches_other_stories(old, new, &stories, changed_text) {
         return None;
     }
     // Parent-page frames aren't in `out` (parents are compared above); anything on a parent
@@ -136,6 +135,23 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
         return None;
     }
     Some(out)
+}
+
+/// Can the changed stories (`moved`: text or frames changed) change what other, unchanged stories
+/// show? Other stories can show their text (cross-references, running headers) or their pages,
+/// which a reflow without an edit (a resized frame) moves too. Footnote numbers run through the
+/// document in the order the stories start: moving a footnoted story's first frame renumbers
+/// the other footnoted stories.
+fn reaches_other_stories(old: &Document, new: &Document, moved: &std::collections::BTreeSet<StoryId>, changed_text: bool) -> bool {
+    if (changed_text || !moved.is_empty()) && new.stories.values().any(|s| shows_other_text(new, s)) {
+        return true;
+    }
+    if !moved.iter().any(|sid| [old, new].iter().any(|d| d.story(*sid).is_some_and(|s| !s.notes.is_empty()))) {
+        return false;
+    }
+    // One numbering walk for each document, not one per footnoted story.
+    let (before, after) = (old.number_starts(), new.number_starts());
+    new.stories.values().filter(|s| !s.notes.is_empty()).any(|s| before.footnote(s.id) != after.footnote(s.id))
 }
 
 /// Stories of the text frames in an item (groups included).
@@ -151,7 +167,16 @@ fn text_stories(it: &Item) -> Vec<StoryId> {
 
 /// Does the story show text generated from other stories or pages?
 fn shows_other_text(d: &Document, s: &Story) -> bool {
-    !s.xrefs.is_empty() || s.text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) || d.toc_of_story(s.id).is_some()
+    !s.xrefs.is_empty()
+        || s.text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some_and(|i| !static_variable(d, i)))
+        || d.toc_of_story(s.id).is_some()
+}
+
+/// A variable whose value comes only from its definition (compared above), never from other
+/// stories or pages: custom text and imported results.
+fn static_variable(d: &Document, i: usize) -> bool {
+    use designcraft_doc::vars::VarKind;
+    d.text_variables.get(i).is_some_and(|v| matches!(v.kind, VarKind::Custom { .. } | VarKind::Imported { .. }))
 }
 
 /// Area an item paints (spread coordinates), or None when it can't be bounded cheaply.
@@ -472,6 +497,59 @@ mod tests {
         let dmg = damage_with(&old, &d, Some(&cache)).unwrap();
         let spreads: Vec<SpreadRef> = dmg.iter().map(|(r, _)| *r).collect();
         assert!(spreads.contains(&SpreadRef::Doc(1)), "{dmg:?}");
+        // A story on another page showing a variable (page numbers, running headers) follows that
+        // reflow: the resize damages everything.
+        let var = designcraft_doc::vars::var_char(0).unwrap();
+        d.add_text_frame(SpreadRef::Doc(2), Rect::new(72.0, 400.0, 300.0, 450.0), lid, &format!("See {var}"), ParaFormat::default()).unwrap();
+        let old = d.clone();
+        let _ = cache.get(&d, sid, None);
+        d.item_mut(f1).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(72.0, 72.0, 300.0, 120.0));
+        assert!(damage_with(&old, &d, Some(&cache)).is_none());
+    }
+
+    /// A custom variable shows the same text wherever it sits: moving a text frame elsewhere still
+    /// damages only that frame.
+    #[test]
+    fn a_custom_variable_does_not_make_a_move_damage_everything() {
+        use designcraft_doc::vars::{TextVariable, VarKind, var_char};
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+        let lid = d.default_layer();
+        d.text_variables.push(TextVariable::new("Client", VarKind::Custom { text: "Acme".into() }));
+        let var = var_char(d.text_variables.len() - 1).unwrap();
+        let (f, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 72.0, 300.0, 200.0), lid, "Moved", ParaFormat::default()).unwrap();
+        d.add_text_frame(SpreadRef::Doc(1), Rect::new(72.0, 72.0, 300.0, 200.0), lid, &format!("For {var}"), ParaFormat::default()).unwrap();
+        let old = d.clone();
+        d.item_mut(f).unwrap().xf = designcraft_geom::Affine::translate((50.0, 0.0));
+        let dmg = damage(&old, &d).expect("bounded damage");
+        assert!(dmg.iter().all(|(r, _)| *r == SpreadRef::Doc(0)), "{dmg:?}");
+    }
+
+    /// Footnotes are numbered through the document in the order the stories start: moving a
+    /// footnoted story past another renumbers that one, wherever it is.
+    #[test]
+    fn moving_a_footnoted_story_past_another_damages_everything() {
+        let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+        let lid = d.default_layer();
+        assert_eq!(d.spreads[1].pages.len(), 2);
+        let (left, right) = (d.spreads[1].pages[0].x, d.spreads[1].pages[1].x);
+        // B is made first (its id sorts first), on the right page; A on the left page.
+        let (_, b) =
+            d.add_text_frame(SpreadRef::Doc(1), Rect::new(right + 72.0, 72.0, right + 300.0, 200.0), lid, "B", ParaFormat::default()).unwrap();
+        let (fa, a) =
+            d.add_text_frame(SpreadRef::Doc(1), Rect::new(left + 72.0, 72.0, left + 300.0, 200.0), lid, "A", ParaFormat::default()).unwrap();
+        for sid in [a, b] {
+            d.story_mut(sid).unwrap().insert_note(1, "note", ParaFormat::default()).unwrap();
+        }
+        assert_eq!(d.footnote_start(b), 2);
+        // A moves onto B's page: now B comes first.
+        let old = d.clone();
+        d.item_mut(fa).unwrap().xf = designcraft_geom::Affine::translate((right - left, 0.0));
+        assert_eq!(d.footnote_start(b), 1);
+        assert!(damage(&old, &d).is_none());
+        // Moving it within its page keeps the numbers: bounded damage.
+        let old = d.clone();
+        d.item_mut(fa).unwrap().xf = designcraft_geom::Affine::translate((right - left + 10.0, 0.0));
+        assert!(damage(&old, &d).is_some());
     }
 
     /// Moving an object with a drop shadow or an outer glow damages where its effect was and is,

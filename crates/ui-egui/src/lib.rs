@@ -428,6 +428,7 @@ pub struct DesignApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// What the Data Merge panel's last command reported (a refusal or warnings), shown in the panel.
     pub(crate) data_merge_notice: Option<panels::datamerge::Notice>,
+    pub(crate) clipboard_size_status: Option<app::clipboard::BitmapSizeStatus>,
 }
 
 /// The preview a panel opened with `edit.preview`: it stays open while a panel holds it each frame.

@@ -195,15 +195,16 @@ fn write_text(cell: &mut Cell, field: &str) -> bool {
 /// - P1: with cells selected, cells or a whole table copied here replace the cells from the
 ///   top-left selected cell; with text selected in a cell instead, the copy pastes at the caret
 ///   as a table nested in that cell.
-/// - Paste without Formatting (`formatted` false) never fills cells.
+/// - With `formatted` false (`plainText` with its own text) cells or a table copied here paste as
+///   `text`, by P2 and P3.
 pub(super) fn paste_cells(s: &mut Session, text: Option<&str>, formatted: bool) -> Result<Option<Value>> {
-    if !formatted || s.active().is_none() {
+    if s.active().is_none() {
         return Ok(None);
     }
     // The text copied here, while the system clipboard still holds it (the rule of `paste_text`).
     let own = s.text_clipboard.clone().filter(|(_, p, _)| text.is_none_or(|x| x.replace("\r\n", "\n") == *p));
     // P1: cells or a whole table copied here.
-    if let Some((slice, _, source)) = own.as_ref().filter(|(slice, _, _)| super::lone_table(slice).is_some()) {
+    if let Some((slice, _, source)) = own.as_ref().filter(|(slice, _, _)| formatted && super::lone_table(slice).is_some()) {
         return paste_copied_cells(s, slice, source);
     }
     // A copy with no plain text (a note reference alone) has only its stand-in, U+FFFC, to give:

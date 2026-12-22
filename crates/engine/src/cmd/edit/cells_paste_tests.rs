@@ -502,3 +502,59 @@ fn covered_cells_of_a_copied_merge_paste_as_blanks_of_their_owner() {
     assert_eq!(landed.fill, owner.fill, "formatted like the copied owner");
     s.doc().unwrap().doc.check().unwrap();
 }
+
+/// `plainText` with its own text is destination formatting wherever a table is involved: the text
+/// fills cells as another app's does, not as the cells copied here, and no HTML table pastes. Text
+/// that isn't valid is refused before any cell is written.
+#[test]
+fn plain_text_pastes_no_formatting_into_or_as_a_table_and_invalid_text_pastes_nothing() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum At {
+        SelectedCell,
+        CellCaret,
+        Outside,
+    }
+    let html = "<table><tr><td>h1</td><td>h2</td></tr><tr><td>h3</td><td>h4</td></tr></table>";
+    let (rows, line) = ("a\tb\nc\td", "one line");
+    for (at, command, params, first) in [
+        (At::SelectedCell, "edit.paste", json!({"plainText": true, "text": rows}), Some("a")),
+        (At::SelectedCell, "edit.paste", json!({"plainText": true, "text": line, "html": html}), Some(line)),
+        (At::SelectedCell, "edit.pasteInPlace", json!({"plainText": true, "text": rows}), Some("a")),
+        (At::CellCaret, "edit.paste", json!({"plainText": true, "text": rows}), Some("a")),
+        (At::Outside, "edit.paste", json!({"plainText": true, "text": rows, "html": html}), Some("old")),
+        (At::SelectedCell, "edit.paste", json!({"text": 42}), None),
+        (At::SelectedCell, "edit.paste", json!({"plainText": true, "text": null}), None),
+        (At::SelectedCell, "edit.paste", json!({"plainText": true, "text": ""}), None),
+        (At::SelectedCell, "edit.paste", json!({"plainText": "yes", "text": rows}), None),
+        (At::SelectedCell, "edit.pasteInPlace", json!({"text": null}), None),
+    ] {
+        let (mut s, sid, tid) = table(4, 2);
+        // The same text copied here from two filled rows, which a formatted paste would bring.
+        s.execute("edit.paste", &json!({"text": rows})).unwrap();
+        s.execute("table.setCell", &json!({"rows": [0, 1], "cols": [0, 1], "fill": "[Black]"})).unwrap();
+        s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+        assert_eq!(s.execute("edit.copy", &json!({})).unwrap()["text"], rows, "the fixture's copy has the pasted text");
+        select(&mut s, 2, 0);
+        if at != At::SelectedCell {
+            let st = s.active_mut().unwrap();
+            st.selection.cells = None;
+            if at == At::Outside {
+                st.selection.text = Some(TextSel { cell: None, ..st.selection.text.unwrap() });
+            }
+        }
+        let before = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        let result = s.execute(command, &params);
+        let case = format!("{at:?} {command} {params}: {result:?}");
+        assert_eq!(result.is_ok(), first.is_some(), "{case}");
+        let story = s.doc().unwrap().doc.story(sid).unwrap();
+        assert_eq!(story.tables.len(), 1, "no table pastes or nests: {case}");
+        assert_eq!(story.text.contains(rows), at == At::Outside, "the text itself at a caret outside cells: {case}");
+        let t = tbl(&s, sid, tid);
+        assert_eq!(t.cell(2, 0).unwrap().text.text, first.unwrap_or("old"), "{case}");
+        assert!(t.cell(2, 0).unwrap().text.tables.is_empty(), "{case}");
+        assert_eq!(t.cell(2, 0).unwrap().fill, before.tables[&tid].cell(2, 0).unwrap().fill, "the cell keeps its fill: {case}");
+        if first.is_none() {
+            assert_eq!(texts(&t), texts(&before.tables[&tid]), "{case}");
+        }
+    }
+}

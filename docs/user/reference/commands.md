@@ -805,7 +805,7 @@ How to read an entry:
 **Paste** · menu: Edit · shortcut: `Cmd+V`
 
 ```text
-{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes, with a warning when the markup's tables hold more than 250,000 cells together; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coords: the new text frame's centre)} — with cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table or copied cells are nested in that cell as a table (tables nest at most 8 deep). Result for a cell paste: {cells, rows, cols, skipped, warnings?}
+{inPlace?: bool, spread?: index (0), text?: clipboard text (formatted when it is the text copied here), plainText?: bool (false; true uses destination formatting for supplied text and ignores html), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes, with a warning when the markup's tables hold more than 250,000 cells together; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coordinates of a new text frame's center)}. The desktop app can supply system clipboard text. If the engine receives no text, it pastes from the session clipboard according to the selection. With plainText false, null or an empty string supplies no text. With plainText true, supplied text must be a nonempty string. With no insertion point, text becomes a new text frame. With cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table or copied cells are nested in that cell as a table (tables nest at most 8 deep). With plainText true and text supplied, copied cells or a copied table paste as that text. Result for a cell paste: {cells, rows, cols, skipped, warnings?}
 ```
 
 ### `edit.pasteImage`
@@ -821,7 +821,7 @@ How to read an entry:
 **Paste in Place** · menu: Edit · shortcut: `Cmd+Alt+Shift+V`
 
 ```text
-{spread?: index (0), text?: the system clipboard's text (at an insertion point)}
+{spread?: index (0), text?: nonempty clipboard text at a caret, plainText?: bool (false; true uses destination formatting for supplied text)} — at an insertion point or with cells selected, pastes as edit.paste does
 ```
 
 ### `edit.pasteInto`
@@ -829,7 +829,7 @@ How to read an entry:
 **Paste Into** · menu: Edit · shortcut: `Cmd+Alt+V`
 
 ```text
-{id?, text?: the system clipboard's text (at an insertion point; as edit.paste)} — the copied objects become the content of the selected frame (or `id`), clipped by it
+{id?} — the copied objects become the content of the selected frame (or `id`), clipped by it
 ```
 
 ### `edit.pasteSvg`
