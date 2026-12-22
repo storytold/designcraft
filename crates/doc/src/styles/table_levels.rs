@@ -8,9 +8,9 @@
 use std::collections::BTreeMap;
 
 use super::table_attrs::same_stroke;
-use super::{BASIC_TABLE, CellAttr, CellStyle, NO_CELL_STYLE, NO_TABLE_STYLE, Styles, TableAttr, TableStyle, resolve_cell_style};
+use super::{BASIC_TABLE, CellAttr, CellStrokeAttrs, CellStyle, NO_CELL_STYLE, NO_TABLE_STYLE, Styles, TableAttr, TableStyle, resolve_cell_style};
 use crate::CellRange;
-use crate::table::{AltFills, Cell, RowKind, Table, TableOptions};
+use crate::table::{AltFills, Cell, CellStroke, RowKind, Table, TableOptions};
 
 /// The resolved cell styles that format one cell, lowest precedence first: the region styles its
 /// table style gives it, then its direct style.
@@ -251,32 +251,32 @@ pub fn restyle_table_cells(
     changed
 }
 
-/// Whether edge `i` of `a` and edge `j` of `b` hold the same stroke, supplied the same way.
-fn same_edge(a: &Cell, i: usize, b: &Cell, j: usize) -> bool {
-    let supplied = |cell: &Cell, i: usize| (cell.stroke_priorities[i], cell.stroke_defined[i], cell.border_overrides[i]);
-    supplied(a, i) == supplied(b, j) && same_stroke(&a.strokes[i], &b.strokes[j])
+/// What `cell`'s styles give it: a new cell's values with those of its chain at `(r, c)` of `t`,
+/// from the cell style catalog and resolved table style `styles`.
+fn given(styles: (&[CellStyle], &TableStyle), t: &Table, cell: &Cell, (r, c): (usize, usize)) -> Cell {
+    CellChain::build(styles.0, styles.1, t, r, c, cell.direct_style(), cell.unlinked).expected()
 }
 
-/// `cell`'s edge `i` becomes edge `j` of `from`.
-fn take_edge(cell: &mut Cell, i: usize, from: &Cell, j: usize) {
-    cell.strokes[i] = from.strokes[j].clone();
-    cell.stroke_defined[i] = from.stroke_defined[j];
-    cell.stroke_priorities[i] = from.stroke_priorities[j];
-    cell.border_overrides[i] = from.border_overrides[j];
+/// The attributes at which `stroke` has the value `given` has.
+fn at_given(stroke: &CellStroke, given: &CellStroke) -> CellStrokeAttrs {
+    let all = CellStrokeAttrs::from_stroke(given);
+    all.without(&all.differing_from(stroke))
+}
+
+/// `cell`'s edge `i` becomes that of `from`.
+fn take_edge(cell: &mut Cell, i: usize, from: &Cell) {
+    cell.strokes[i] = from.strokes[i].clone();
+    cell.stroke_defined[i] = from.stroke_defined[i];
+    cell.stroke_priorities[i] = from.stroke_priorities[i];
+    cell.border_overrides[i] = from.border_overrides[i];
 }
 
 /// The end of a clear of overrides or undefined attributes, which made `t` from `before` in the
-/// cells at `cleared`. An edit of an edge between two cells is stored in both, so a cleared edge
-/// takes the facing cell's copy with it:
-///
-/// - An edge the clear brought to its styles' values has no precedence left from the edit, and
-///   the facing copy goes to that cell's own styles' values.
-/// - An edge that keeps an attribute no style defines is still edited, so the facing copy follows it.
-///
-/// Facing edges are copies of one edit when they have the same priority, which every edit takes
-/// anew; without a priority, when they are equal and not what the cleared cell's styles gave. Any
-/// other facing edge stays, and so does one that runs on past the cleared cell, along cells the
-/// clear does not name.
+/// cells at `cleared`. An edit of an edge between two cells is stored in both, so the clear goes
+/// on in the facing cell: at every attribute where the cleared edge now has what its cell's styles
+/// give, the copy takes what the facing cell's own styles give. The other attributes, which the
+/// clear leaves in place, stay on both. With none of those left the edit is gone, and its priority
+/// with it.
 ///
 /// `old` and `new` are the cell style catalog and resolved table style of `before` and `t`.
 pub fn clear_edge_copies(
@@ -286,48 +286,55 @@ pub fn clear_edge_copies(
     t: &mut Table,
     cleared: impl IntoIterator<Item = (usize, usize)>,
 ) {
-    let expected = |(cells, ts): (&[CellStyle], &TableStyle), t: &Table, cell: &Cell, (r, c): (usize, usize)| {
-        CellChain::build(cells, ts, t, r, c, cell.direct_style(), cell.unlinked).expected()
-    };
     let owners = before.owners();
-    let mut clean: BTreeMap<(usize, usize), [bool; 4]> = BTreeMap::new();
+    // Collected first, so the order of the cells doesn't matter: the attributes each edge gives
+    // up, and whether the edit is gone.
+    let mut gives_up: BTreeMap<(usize, usize), [(CellStrokeAttrs, bool); 4]> = BTreeMap::new();
     for at in cleared {
         let (Some(was), Some(now)) = (before.cell(at.0, at.1), t.cell(at.0, at.1)) else { continue };
-        let changed: Vec<usize> = (0..4).filter(|&i| !same_edge(was, i, now, i)).collect();
+        let supplied = |cell: &Cell, i: usize| (cell.stroke_priorities[i], cell.stroke_defined[i], cell.border_overrides[i]);
+        let changed = (0..4).filter(|&i| supplied(was, i) != supplied(now, i) || !same_stroke(&was.strokes[i], &now.strokes[i]));
+        let changed: Vec<usize> = changed.collect();
         if changed.is_empty() {
             continue;
         }
-        let now = now.clone();
-        let (gave, gives) = (expected(old, before, was, at), expected(new, t, &now, at));
+        let gives = given(new, t, now, at);
         for i in changed {
-            let edited = was.stroke_priorities[i] != 0 || !same_stroke(&was.strokes[i], &gave.strokes[i]);
-            let copies = if edited { edge_copies(before, &owners, at, i) } else { Vec::new() };
-            if same_stroke(&now.strokes[i], &gives.strokes[i]) {
-                for (at, i) in copies.into_iter().chain([(at, i)]) {
-                    clean.entry(at).or_default()[i] = true;
-                }
-            } else {
-                for ((r, c), j) in copies {
-                    if let Some(cell) = t.cell_mut(r, c) {
-                        take_edge(cell, j, &now, i);
-                    }
-                }
+            let cleared = at_given(&now.strokes[i], &gives.strokes[i]);
+            let gone = same_stroke(&now.strokes[i], &gives.strokes[i]);
+            for (at, i) in edge_copies(old, before, &owners, at, i).into_iter().chain([(at, i)]) {
+                let edge = &mut gives_up.entry(at).or_default()[i];
+                edge.0.merge(&cleared);
+                edge.1 |= gone;
             }
         }
     }
-    // Last, so an edge that one of its two cells brought to its styles' values stays there.
-    for ((r, c), edges) in clean {
-        let Some(gives) = t.cell(r, c).map(|cell| expected(new, t, cell, (r, c))) else { continue };
-        if let Some(cell) = t.cell_mut(r, c) {
-            (0..4).filter(|&i| edges[i]).for_each(|i| take_edge(cell, i, &gives, i));
+    for (at, edges) in gives_up {
+        let Some(gives) = t.cell(at.0, at.1).map(|cell| given(new, t, cell, at)) else { continue };
+        let Some(cell) = t.cell_mut(at.0, at.1) else { continue };
+        for (i, (attrs, gone)) in edges.iter().enumerate() {
+            if *gone {
+                take_edge(cell, i, &gives);
+            } else {
+                attrs.taken_from(&gives.strokes[i]).apply_to(&mut cell.strokes[i]);
+            }
         }
     }
 }
 
-/// The edges facing edge `i` (top, left, bottom, right; physical) of the owner cell at `(r, c)`
-/// that lie wholly along it and hold a copy of the same edit, each as its owner cell and edge.
+/// The copies of an edit of edge `i` (top, left, bottom, right; physical) of the owner cell at
+/// `(r, c)` in the cells facing it, each as its owner cell and edge. A copy has the same priority
+/// and the same stroke, but for attributes at which each of the two cells has what its own styles
+/// (`styles`) give, as an earlier clear leaves them. Without a priority an edge is edited when it
+/// isn't what its styles give. An edge that runs on past the cell, along others, is no copy.
 /// `owners` is [`Table::owners`].
-fn edge_copies(t: &Table, owners: &[(usize, usize)], (r, c): (usize, usize), i: usize) -> Vec<((usize, usize), usize)> {
+fn edge_copies(
+    styles: (&[CellStyle], &TableStyle),
+    t: &Table,
+    owners: &[(usize, usize)],
+    (r, c): (usize, usize),
+    i: usize,
+) -> Vec<((usize, usize), usize)> {
     let nc = t.ncols();
     let owner = |r: usize, c: usize| owners.get(r * nc + c).copied().filter(|_| c < nc);
     let Some(cell) = t.cell(r, c).filter(|_| owner(r, c) == Some((r, c))) else { return Vec::new() };
@@ -343,14 +350,23 @@ fn edge_copies(t: &Table, owners: &[(usize, usize)], (r, c): (usize, usize), i: 
     }
     .unwrap_or_default();
     let j = (i + 2) % 4;
+    let (stroke, priority) = (&cell.strokes[i], cell.stroke_priorities[i]);
+    let own = at_given(stroke, &given(styles, t, cell, (r, c)).strokes[i]);
+    if priority == 0 && CellStrokeAttrs::from_stroke(stroke).without(&own).is_empty() {
+        return Vec::new();
+    }
     let mut copies: Vec<((usize, usize), usize)> = facing
         .into_iter()
         .filter(|&(or, oc)| {
             let Some(other) = t.cell(or, oc) else { return false };
             let (or1, oc1) = end(other, or, oc);
             let along = if i.is_multiple_of(2) { oc >= c && oc1 <= c1 } else { or >= r && or1 <= r1 };
-            let priority = cell.stroke_priorities[i];
-            along && if priority == 0 { same_edge(cell, i, other, j) } else { priority == other.stroke_priorities[j] }
+            if !along || priority != other.stroke_priorities[j] {
+                return false;
+            }
+            let differ = CellStrokeAttrs::from_stroke(stroke).differing_from(&other.strokes[j]);
+            let theirs = || at_given(&other.strokes[j], &given(styles, t, other, (or, oc)).strokes[j]);
+            differ.is_empty() || (differ.without(&own).is_empty() && differ.without(&theirs()).is_empty())
         })
         .map(|at| (at, j))
         .collect();

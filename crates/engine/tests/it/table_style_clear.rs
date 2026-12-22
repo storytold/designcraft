@@ -1,6 +1,6 @@
 //! Clearing cell attributes no style defines, and breaking the link to a cell or table style.
 
-use designcraft_doc::{Cell, StoryId, Table};
+use designcraft_doc::{Cell, CellStroke, CellStrokeAttrs, StoryId, Table};
 use designcraft_engine::Session;
 use serde_json::json;
 
@@ -221,4 +221,126 @@ fn clearing_a_cell_leaves_what_is_the_neighbours_own() {
     let before = table(&s, at);
     s.execute("style.cell.clearOverrides", &json!({"table": id, "row": 0, "col": 0})).unwrap();
     assert_eq!(table(&s, at).cell(0, 1), before.cell(0, 1), "its left edge runs along the cell below too");
+}
+
+/// One rule for the edge two cells share, whatever of it was edited and whatever each cell's style
+/// defines: a clear brings every attribute the cleared cell's style defines to that style, and the
+/// copy in the facing cell to the facing cell's own; what no style defines stays on both. It holds
+/// in either order, and clearing again changes nothing. An edge that is no copy (another priority,
+/// or another stroke at the same one, as an opened file can have) stays.
+#[test]
+fn clearing_an_edge_two_cells_share_settles_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Facing {
+        Copy,
+        OtherPriority,
+        OtherStroke,
+    }
+    // The right edge of cell (0, 0) is the left edge of cell (0, 1).
+    let (sides, cells) = ([3, 1], [(0, 0), (0, 1)]);
+    let edge = |t: &Table, k: usize| {
+        let c = t.cell(cells[k].0, cells[k].1).unwrap();
+        (c.strokes[sides[k]].weight, c.strokes[sides[k]].color.clone())
+    };
+    let styles = [(None, None), (Some(3.0), None), (None, Some("[Registration]")), (Some(3.0), Some("[Registration]"))];
+    let others = [
+        (None, None),
+        (Some(3.0), None),
+        (Some(5.0), None),
+        (None, Some("[Black]")),
+        (Some(5.0), Some("[None]")),
+        (Some(3.0), Some("[Registration]")),
+    ];
+    let edits = [json!({"weight": 9}), json!({"color": "[Paper]"}), json!({"weight": 9, "color": "[Paper]"})];
+    let clears: [&[&[usize]]; 5] = [&[&[0]], &[&[1]], &[&[0, 1]], &[&[0], &[1]], &[&[1], &[0]]];
+    for (a, b) in styles.iter().flat_map(|a| others.iter().map(move |b| (*a, *b))) {
+        for (edit, edited_cell, facing) in edits
+            .iter()
+            .flat_map(|e| [(0, Facing::Copy), (1, Facing::Copy), (0, Facing::OtherPriority), (0, Facing::OtherStroke)].map(|(k, f)| (e, k, f)))
+        {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let at = new_table(&mut s);
+            let id = at.1;
+            for (name, (weight, color)) in [("A", a), ("B", b)] {
+                s.execute("style.cell.create", &json!({"name": name})).unwrap();
+                s.edit(|d, _| {
+                    let style = d.styles_mut().cell.iter_mut().find(|c| c.name == name).unwrap();
+                    style.stroke = None;
+                    style.strokes = std::array::from_fn(|_| CellStrokeAttrs { weight, color: color.map(Into::into), ..Default::default() });
+                    Ok(())
+                })
+                .unwrap();
+            }
+            let target = |k: usize| json!({"table": id, "row": cells[k].0, "col": cells[k].1});
+            let with = |mut p: serde_json::Value, key: &str, v: serde_json::Value| {
+                p[key] = v;
+                p
+            };
+            for (k, name) in ["A", "B"].into_iter().enumerate() {
+                s.execute("style.cell.apply", &with(target(k), "name", json!(name))).unwrap();
+            }
+            let drawn = |s: &mut Session| s.execute("table.getCellStroke", &with(target(0), "edges", json!(["right"]))).unwrap();
+            let unedited = drawn(&mut s);
+            let stroke = with(edit.clone(), "edges", json!([["right"], ["left"]][edited_cell]));
+            s.execute("table.setCell", &with(target(edited_cell), "stroke", stroke)).unwrap();
+            if facing != Facing::Copy {
+                s.edit(|d, _| {
+                    let t = std::sync::Arc::make_mut(d.story_mut(at.0).unwrap().tables.get_mut(&id).unwrap());
+                    let c = t.cell_mut(0, 1).unwrap();
+                    match facing {
+                        Facing::OtherPriority => c.stroke_priorities[1] += 1,
+                        _ => c.strokes[1].weight = 7.0,
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            }
+            let before = table(&s, at);
+            for (order, command) in clears.iter().flat_map(|c| [(c, "style.cell.clearOverrides"), (c, "style.cell.clearUndefined")]) {
+                let case = format!("A {a:?}, B {b:?}, {edit} of cell {edited_cell}, {facing:?}, {command} {order:?}");
+                s.edit(|d, _| {
+                    d.story_mut(at.0).unwrap().tables.insert(id, before.clone().into());
+                    Ok(())
+                })
+                .unwrap();
+                let params = |step: &[usize]| json!({"table": id, "rows": [0, 0], "cols": [step[0], step[step.len() - 1]]});
+                let cleared: Vec<bool> = order.iter().map(|step| s.execute(command, &params(step)).unwrap()["cells"] != 0).collect();
+                let after = table(&s, at);
+                // Again: nothing to clear, and no undo step.
+                let doc = s.doc().unwrap().doc.clone();
+                for step in *order {
+                    assert_eq!(s.execute(command, &params(step)).unwrap(), json!({"cells": 0}), "{case}: again");
+                }
+                assert!(std::sync::Arc::ptr_eq(&doc, &s.doc().unwrap().doc), "{case}: clearing again leaves no step");
+                let overrides = |s: &mut Session, k: usize| s.execute("table.styleOverrides", &target(k)).unwrap()["cells"]["overrides"].clone();
+                if command == "style.cell.clearOverrides" {
+                    for k in order.iter().copied().flatten() {
+                        assert_eq!(overrides(&mut s, *k), json!([]), "{case}: cell {k}");
+                    }
+                }
+                // One cell cleared: what each attribute of both sides ends as.
+                let [[k]] = **order else { continue };
+                let (k, o) = (*k, 1 - *k);
+                if facing != Facing::Copy {
+                    assert_eq!(edge(&after, o), edge(&before, o), "{case}: the neighbour's own edge");
+                    continue;
+                }
+                if !cleared[0] || command == "style.cell.clearUndefined" {
+                    continue;
+                }
+                let blank = CellStroke::default();
+                let gives = [a, b].map(|(w, c)| (w.unwrap_or(blank.weight), c.map_or(blank.color.clone(), str::to_string)));
+                let defines = [a, b].map(|(w, c)| (w.is_some(), c.is_some()));
+                let (was, mine, theirs) = (edge(&before, k), edge(&after, k), edge(&after, o));
+                assert_eq!(mine.0, if defines[k].0 { gives[k].0 } else { was.0 }, "{case}: weight");
+                assert_eq!(mine.1, if defines[k].1 { gives[k].1.clone() } else { was.1.clone() }, "{case}: colour");
+                assert_eq!(theirs.0, if mine.0 == gives[k].0 { gives[o].0 } else { was.0 }, "{case}: the facing weight");
+                assert_eq!(theirs.1, if mine.1 == gives[k].1 { gives[o].1.clone() } else { was.1 }, "{case}: the facing colour");
+                if defines[k] == (true, true) {
+                    assert_eq!(drawn(&mut s), unedited, "{case}: as before the edit");
+                }
+            }
+        }
+    }
 }
