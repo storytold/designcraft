@@ -2498,6 +2498,8 @@ fn ragged_paragraph_composer_takes_explicit_soft_hyphen_with_default_weight() {
     assert!(first.hyphenated && first.range.end == soft_end, "expected explicit U+00AD break, got {:?}", &text[first.range.clone()]);
     let hyphen = first.glyphs.last().unwrap();
     assert!(hyphen.visible && hyphen.rendered_char == '-');
+    let expected = designcraft_fonts::first_glyph(&hyphen.face, &['-', '\u{2010}']);
+    assert!(expected != 0 && hyphen.gid == expected, "hyphen gid {} expected {expected}", hyphen.gid);
 }
 
 #[test]
@@ -2538,10 +2540,15 @@ fn ragged_paragraph_composer_scales_by_resolved_run_size() {
         let (mut d_style, sid_style, _) = doc_with(text, Rect::new(0.0, 0.0, f64::from(width), 1000.0), para.clone());
         d_style.story_mut(sid_style).unwrap().paras[0].chars.size = Some(15.0);
 
-        let ranges_run: Vec<_> =
-            all_lines(&compose_story(&d_run, sid_run, &ComposeOptions::default())).into_iter().map(|l| l.range.clone()).collect();
-        let ranges_style: Vec<_> =
-            all_lines(&compose_story(&d_style, sid_style, &ComposeOptions::default())).into_iter().map(|l| l.range.clone()).collect();
+        let cs_run = compose_story(&d_run, sid_run, &ComposeOptions::default());
+        let cs_style = compose_story(&d_style, sid_style, &ComposeOptions::default());
+        for (kind, cs) in [("run", &cs_run), ("style", &cs_style)] {
+            let first_glyph = &all_lines(cs)[0].glyphs[0];
+            let resolved_size = cs.styles[first_glyph.style as usize].size;
+            assert!((resolved_size - 15.0).abs() < 1e-6, "width={width} {kind}: expected 15 pt, got {resolved_size}");
+        }
+        let ranges_run: Vec<_> = all_lines(&cs_run).into_iter().map(|l| l.range.clone()).collect();
+        let ranges_style: Vec<_> = all_lines(&cs_style).into_iter().map(|l| l.range.clone()).collect();
         assert_eq!(ranges_run, ranges_style, "width={width}: run size override should match style size");
     }
 }
