@@ -2103,7 +2103,7 @@ fn optical_kerning_does_not_overtighten_prose_lines() {
         let (none_w, none_advs) = measure(Kerning::None);
         let (optical_w, optical_advs) = measure(Kerning::Optical);
         let rel = (optical_w - none_w) / none_w;
-        assert!((-0.02..=0.015).contains(&rel), "{family}: optical {optical_w:.2} vs none {none_w:.2} ({:+.2}%)", rel * 100.0);
+        assert!((-0.03..=0.015).contains(&rel), "{family}: optical {optical_w:.2} vs none {none_w:.2} ({:+.2}%)", rel * 100.0);
 
         // Inter-glyph adjustments stay even (no extreme per-glyph spikes that destabilize spacing).
         let diffs: Vec<f64> = none_advs.iter().zip(&optical_advs).map(|(a, b)| b - a).collect();

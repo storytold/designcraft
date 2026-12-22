@@ -46,12 +46,12 @@ const DEEP: f64 = 0.262;
 const OPEN_SIDE: f64 = 1.26;
 /// The target white in em for a font whose `n` advances `TARGET_N` em; it grows by
 /// `TARGET_WIDTH` per em of a wider `n`.
-const TARGET: f64 = 0.165;
+const TARGET: f64 = 0.143;
 const TARGET_N: f64 = 0.55;
 const TARGET_WIDTH: f64 = 0.15;
 /// How far a pair moves towards the target: closing an open pair, opening a tight one.
-const CLOSE: f64 = 0.28;
-const OPEN: f64 = 0.45;
+const CLOSE: f64 = 0.23;
+const OPEN: f64 = 0.39;
 /// The extra close-up per em of white the bands hold between `DEPTH` and `DEEP`.
 const DEEP_CLOSE: f64 = 1.2;
 /// The ink gap a pair keeps at least, in em.
@@ -375,21 +375,21 @@ mod tests {
         let t_cond = target_for_n_width(0.40, 1000.0);
         let t_reg = target_for_n_width(0.55, 1000.0);
         let t_wide = target_for_n_width(0.68, 1000.0);
-        assert!((0.135 * 1000.0..=0.150 * 1000.0).contains(&t_cond), "condensed target: {t_cond:.1}");
-        assert!((0.160 * 1000.0..=0.170 * 1000.0).contains(&t_reg), "regular target: {t_reg:.1}");
-        assert!((0.180 * 1000.0..=0.195 * 1000.0).contains(&t_wide), "wide target: {t_wide:.1}");
+        assert!((0.115 * 1000.0..=0.130 * 1000.0).contains(&t_cond), "condensed target: {t_cond:.1}");
+        assert!((0.138 * 1000.0..=0.148 * 1000.0).contains(&t_reg), "regular target: {t_reg:.1}");
+        assert!((0.155 * 1000.0..=0.170 * 1000.0).contains(&t_wide), "wide target: {t_wide:.1}");
         assert!(t_cond < t_reg && t_reg < t_wide);
 
-        // On a condensed face (n = 0.40), a normal pair with 0.145 em white closes slightly rather than hitting MAX_LOOSEN.
-        let cond_normal = adjustment(t_cond, 145.0, 145.0, 90.0, 1000.0);
+        // On a condensed face (n = 0.40), a normal pair with 0.125 em white closes slightly rather than hitting MAX_LOOSEN.
+        let cond_normal = adjustment(t_cond, 125.0, 125.0, 90.0, 1000.0);
         assert!(cond_normal <= 0.0 && cond_normal > -5.0, "condensed normal: {cond_normal:.2}");
 
         // Wide open pairs (`AV`, `To`, `P.`) with deep white (`far = DEEP`) tighten strongly (> 0.065 em).
         let open_pair = adjustment(t_reg, DEPTH * 1000.0, DEEP * 1000.0, 300.0, 1000.0);
         assert!((MAX_TIGHTEN * 1000.0..-65.0).contains(&open_pair), "open pair: {open_pair:.2}");
 
-        // Tight lowercase pair (0.13 em, like `am` in serif) opens mildly; moderate pair (0.19 em, like `Ad`) closes gently.
-        let tight = adjustment(t_reg, 130.0, 130.0, 60.0, 1000.0);
+        // Tight lowercase pair (0.11 em, like `am` in serif) opens mildly; moderate pair (0.19 em, like `Ad`) closes gently.
+        let tight = adjustment(t_reg, 110.0, 110.0, 60.0, 1000.0);
         assert!(tight > 10.0 && tight < MAX_LOOSEN * 1000.0, "tight: {tight:.2}");
         let moderate = adjustment(t_reg, 190.0, 190.0, 100.0, 1000.0);
         assert!(moderate < -3.0 && moderate > -15.0, "moderate: {moderate:.2}");
