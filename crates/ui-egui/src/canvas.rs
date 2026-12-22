@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::{DesignApp, ScreenMode, View, theme::Tokens};
 
+mod anchored_preview;
 mod caret;
 mod column_guides;
 mod frames;
@@ -387,6 +388,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     // Rendered content.
     render_texture(app, ui.ctx(), rect, &xf, &layout, preview);
     paint_render(app, &painter, &xf, &doc, &layout, screen, preview);
+    let overlays = if presenting { Vec::new() } else { app.session.overlays(app.view_info()) };
+    anchored_preview::paint(app, &painter, &xf, &doc, &layout, &overlays, bg);
     crate::separations::paint(app, ui.ctx(), &painter, &xf, &layout, screen);
     let hair = 1.0 / ui.ctx().pixels_per_point();
     for slot in &in_sight {
@@ -440,7 +443,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
         draw_link_badges(app, ui.ctx(), &painter, &doc, &layout, &xf);
     }
-    draw_tool_overlays(app, &painter, &xf);
+    draw_tool_overlays(app, &painter, &xf, overlays);
     ime_canvas_pass(app, ui.ctx(), &xf);
     if rulers {
         draw_rulers(app, ui, full, rect, &xf, &doc, &layout, &t);

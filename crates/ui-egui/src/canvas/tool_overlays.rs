@@ -18,7 +18,7 @@ fn overlay_color(role: OverlayRole) -> Color32 {
     }
 }
 
-pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, xf: &Xf) {
+pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, xf: &Xf, overlays: Vec<Overlay>) {
     if let (Some((z, c)), Some(rect)) = (app.power_zoom, app.canvas_rect) {
         // The view that releasing returns to.
         let (w, h) = (rect.width() as f64 / z, rect.height() as f64 / z);
@@ -26,11 +26,10 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
         painter.rect_stroke(r, 0.0, egui::Stroke::new(1.5, super::marks::PAGE_TOOL), egui::StrokeKind::Middle);
     }
     let tok = Tokens::get(painter.ctx());
-    let ov = app.session.overlays(app.view_info());
     let doc = app.session.active().map(|st| st.doc.clone());
     let layout = app.session.layout();
     let sel_color = selection_color(app);
-    for o in ov {
+    for o in overlays {
         match o {
             Overlay::Marquee(r) => {
                 let r = xf.rect(r);
@@ -77,6 +76,7 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                     draw_content_ghost(painter, xf, doc, &layout, id);
                 }
             }
+            Overlay::AnchoredResize { .. } | Overlay::AnchoredImageMove { .. } => {}
             Overlay::LiveCornerWidget(p) => {
                 let r = Rect::from_center_size(xf.to_screen(p), vec2(6.0, 6.0));
                 painter.rect_filled(r, 0.0, LIVE_CORNER);

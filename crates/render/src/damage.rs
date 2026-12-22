@@ -94,6 +94,14 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
         if !edited && !stories.contains(&sid) {
             continue;
         }
+        if edited
+            && !stories.contains(&sid)
+            && let (Some(cache), Some(a), Some(b)) = (cache, a, b)
+            && let Some(regions) = anchored_image_transform_damage(new, cache, a, b)
+        {
+            out.extend(regions);
+            continue;
+        }
         changed_text |= edited;
         // Footnote numbers continue across stories.
         if a.map_or(0, |s| s.notes.len()) != b.map_or(0, |s| s.notes.len()) {
@@ -135,6 +143,64 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
         return None;
     }
     Some(out)
+}
+
+/// Moving pixels within an anchored frame leaves its placement, text, and wrapping unchanged.
+fn anchored_image_transform_damage(
+    doc: &Document,
+    cache: &designcraft_compose::Cache,
+    old: &designcraft_doc::Story,
+    new: &designcraft_doc::Story,
+) -> Option<Vec<(SpreadRef, Rect)>> {
+    if old.objects.len() != new.objects.len() {
+        return None;
+    }
+    let mut changed = Vec::new();
+    for (index, (a, b)) in old.objects.iter().zip(&new.objects).enumerate() {
+        if Arc::ptr_eq(a, b) {
+            continue;
+        }
+        let (Some(a_graphic), Some(_)) = (a.item.graphic(), b.item.graphic()) else { return None };
+        if b.item.has_wrap() {
+            return None;
+        }
+        let mut comparable = (**b).clone();
+        let designcraft_doc::Content::Graphic(graphic) = &mut comparable.item.content else { return None };
+        graphic.xf = a_graphic.xf;
+        if comparable != **a {
+            return None;
+        }
+        changed.push(index);
+    }
+    if changed.is_empty() {
+        return None;
+    }
+    let mut comparable = new.clone();
+    comparable.rev = old.rev;
+    comparable.objects.clone_from(&old.objects);
+    if comparable != *old {
+        return None;
+    }
+
+    let mut regions = Vec::new();
+    let composed = cache.get(doc, new.id, None);
+    for frame in &composed.frames {
+        for placed in frame.objects.iter().filter(|o| changed.contains(&o.index)) {
+            let loc = doc.find(frame.frame)?;
+            let host = doc.item(frame.frame)?;
+            let mut ancestor = loc.clone();
+            while !ancestor.path.is_empty() {
+                if doc.item_at(&ancestor)?.effects.any() {
+                    return None;
+                }
+                ancestor.path.pop();
+            }
+            let mut item = placed.object.item.clone();
+            item.xf = doc.parent_xf(&loc) * doc.text_xf(host) * designcraft_geom::Affine::translate(placed.origin.to_vec2()) * item.xf;
+            regions.push((loc.spread, item_area(&item)?));
+        }
+    }
+    Some(regions)
 }
 
 /// Can the changed stories (`moved`: text or frames changed) change what other, unchanged stories
