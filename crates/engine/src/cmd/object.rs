@@ -1761,6 +1761,42 @@ pub(in crate::cmd) fn retarget_buttons_of_copies(
     retarget_copied_buttons(dst, src, ids, stories, found, &mut op);
 }
 
+/// Point the actions of the buttons `on` at the objects that stand in for the ones they name: `now` maps an object
+/// to the one to name instead. An object `now` lacks stays named. A Show/Hide action lists each object once (the
+/// later entry wins) and never its own button.
+pub(in crate::cmd) fn retarget_buttons(dst: &mut Document, on: &HashSet<ItemId>, now: &HashMap<ItemId, ItemId>) {
+    use designcraft_doc::{ButtonAction, VisibilityTarget};
+    let op = CopiedButtons { items: now.clone(), ..CopiedButtons::default() };
+    let stale = |it: &Item| {
+        on.contains(&it.id) && it.button.iter().flat_map(|b| &b.events).flat_map(|e| &e.actions).any(|entry| names_any(&entry.action, now))
+    };
+    dst.update_placed_items(stale, |it| {
+        let own = it.id;
+        for entry in it.button.iter_mut().flat_map(|b| &mut b.events).flat_map(|e| &mut e.actions) {
+            let Some(mut action) = names_any(&entry.action, now).then(|| retarget_action(&entry.action, &op)).flatten() else { continue };
+            if let ButtonAction::ShowHide { targets } = &mut action {
+                let mut once: Vec<VisibilityTarget> = Vec::with_capacity(targets.len());
+                for t in targets.iter().filter(|t| t.id != own) {
+                    once.retain(|o| o.id != t.id);
+                    once.push(*t);
+                }
+                *targets = once;
+            }
+            entry.action = action;
+        }
+    });
+}
+
+/// Whether `a` names one of the objects `ids` maps.
+fn names_any(a: &designcraft_doc::ButtonAction, ids: &HashMap<ItemId, ItemId>) -> bool {
+    use designcraft_doc::ButtonAction as A;
+    match a {
+        A::ShowHide { targets } => targets.iter().any(|t| ids.contains_key(&t.id)),
+        A::GoToState { object, .. } | A::GoToNextState { object, .. } | A::GoToPreviousState { object, .. } => ids.contains_key(object),
+        _ => false,
+    }
+}
+
 /// [`renumber`] for an item `depth` groups deep. `adopt` is false inside a story copy, whose asset references the copy
 /// has already adopted.
 #[must_use = "false means the copy is incomplete and must not be inserted"]

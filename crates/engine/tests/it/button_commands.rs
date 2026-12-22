@@ -865,3 +865,105 @@ fn a_document_made_from_history_has_its_own_id_floor() {
     made.id_floor.raise(above);
     assert!(source.id_base() < above, "the new document's floor is not the source's");
 }
+
+/// The objects the Show/Hide and state actions of button `id` name.
+fn named_objects(s: &mut Session, id: u64) -> Vec<u64> {
+    let b = button(s, id);
+    let actions = b["events"].as_array().unwrap().iter().flat_map(|e| e["actions"].as_array().unwrap().clone());
+    actions
+        .flat_map(|a| match a["action"]["targets"].as_array() {
+            Some(targets) => targets.iter().map(|t| t["id"].as_u64().unwrap()).collect(),
+            None => vec![a["action"]["object"].as_u64().unwrap()],
+        })
+        .collect()
+}
+
+/// A parent item's override on a page is what the buttons on that page name, in whatever order and in how many
+/// steps the button and what it names were overridden.
+#[test]
+fn buttons_name_the_overrides_on_their_page_whatever_the_order() {
+    fn on_parent(s: &mut Session, parent: usize, x: f64, y: f64) -> u64 {
+        let p = json!({"spread": {"kind": "parent", "index": parent}, "rect": [x, y, x + 30.0, y + 30.0]});
+        s.execute("frame.create", &p).unwrap()["id"].as_u64().unwrap()
+    }
+    // The copies on `page` of the parent items `ids`, in that order.
+    fn override_on(s: &mut Session, page: usize, ids: &[u64]) -> Vec<u64> {
+        s.execute("layout.overrideParentItems", &json!({"page": page, "ids": ids})).unwrap();
+        ids.iter().map(|id| copy_on(s, page, *id).unwrap()).collect()
+    }
+    fn copy_on(s: &Session, page: usize, id: u64) -> Option<u64> {
+        let d = &s.doc().unwrap().doc;
+        let mut copies = d.all_items().into_iter().filter(|i| d.item(*i).unwrap().overrides.is_some_and(|o| o.0 == id));
+        copies.find(|i| d.page_of_item(*i) == Some(page)).map(|i| i.0)
+    }
+    // On the second page of the parent: `go` names `near`, `inner` (in a group with a button before it), a
+    // multi-state object and `far`, on a parent the pages don't show.
+    for facing in [false, true] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 5, "facingPages": facing})).unwrap();
+        s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap();
+        let left = if facing { 612.0 } else { 0.0 };
+        let [go, near, first, inner, one, two] = [60.0, 100.0, 140.0, 180.0, 220.0, 260.0].map(|x| on_parent(&mut s, 0, left + x, 72.0));
+        let far = on_parent(&mut s, 1, left + 60.0, 72.0);
+        s.execute("button.set", &json!({"ids": [near, first, inner, far], "action": "firstPage"})).unwrap();
+        let group = s.execute("object.group", &json!({"ids": [first, inner]})).unwrap()["id"].as_u64().unwrap();
+        let states = s.execute("states.create", &json!({"ids": [one, two]})).unwrap()["id"].as_u64().unwrap();
+        let show = |ids: &[u64]| ids.iter().map(|id| json!({"id": id, "show": true})).collect::<Vec<_>>();
+        s.execute("button.set", &json!({"ids": [go], "action": "showHide", "targets": show(&[near, inner, far])})).unwrap();
+        s.execute("button.addAction", &json!({"ids": [go], "event": "rollOver", "action": "nextState", "object": states})).unwrap();
+        // The second object in the group copied to `page`.
+        let inside = |s: &Session, page: usize| {
+            let d = &s.doc().unwrap().doc;
+            d.item(designcraft_doc::ItemId(copy_on(s, page, group).unwrap())).unwrap().children()[1].id.0
+        };
+
+        let all = [near, group, states];
+        let steps: [&[&[u64]]; 4] =
+            [&[&[near], &[group, states], &[go]], &[&[go], &[near], &[group], &[states]], &[&[go, near, group, states]], &[&all, &[go]]];
+        // Pages 1, 3 and 5 show the parent's right page (its only one without facing pages).
+        for steps in steps {
+            for page in [0, 2] {
+                for ids in steps {
+                    override_on(&mut s, page, ids);
+                }
+            }
+            for page in [0, 2] {
+                let [button, near, states] = [go, near, states].map(|id| copy_on(&s, page, id).unwrap());
+                let expected = [near, inside(&s, page), far, states];
+                assert_eq!(named_objects(&mut s, button), expected, "facing {facing}, page {page}, {steps:?}");
+            }
+            assert_eq!(named_objects(&mut s, go), [near, inner, far, states], "the parent's button keeps its own");
+            for page in [0, 2] {
+                s.execute("layout.removeOverrides", &json!({"page": page})).unwrap();
+            }
+        }
+
+        // With the overrides removed, a new override of the button names the parent items again; Undo of the step that
+        // overrides what it names takes the names back too.
+        let [button] = override_on(&mut s, 4, &[go])[..] else { panic!() };
+        assert_eq!(named_objects(&mut s, button), [near, inner, far, states]);
+        let [copy] = override_on(&mut s, 4, &[near])[..] else { panic!() };
+        assert_eq!(named_objects(&mut s, button), [copy, inner, far, states]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(named_objects(&mut s, button), [near, inner, far, states]);
+        s.execute("edit.redo", &json!({})).unwrap();
+
+        // A page's own button that names both the parent item and its override names it once.
+        let own = s.execute("frame.create", &json!({"spread": {"kind": "doc", "index": s.doc().unwrap().doc.page_loc(4).unwrap().0}, "rect": [left + 72.0, 300, left + 100.0, 330]})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(s.doc().unwrap().doc.page_of_item(designcraft_doc::ItemId(own)), Some(4));
+        s.execute("button.set", &json!({"ids": [own], "action": "showHide", "targets": show(&[inner, near, copy])})).unwrap();
+        override_on(&mut s, 4, &[group]);
+        let inner_copy = inside(&s, 4);
+        assert_eq!(named_objects(&mut s, own), [inner_copy, copy], "facing {facing}");
+        // It stays when the overrides go, and names the parent items that show again.
+        s.execute("layout.removeOverrides", &json!({"page": 4})).unwrap();
+        assert_eq!(named_objects(&mut s, own), [inner, near], "facing {facing}");
+
+        // A group whose copy was changed doesn't pair with the parent's by place alone.
+        override_on(&mut s, 2, &[group]);
+        let moved = inside(&s, 2);
+        s.execute("edit.clear", &json!({"ids": [moved]})).unwrap();
+        let [button] = override_on(&mut s, 2, &[go])[..] else { panic!() };
+        assert_eq!(named_objects(&mut s, button), [near, inner, far, states], "nothing on the page stands in for the deleted object");
+    }
+}
