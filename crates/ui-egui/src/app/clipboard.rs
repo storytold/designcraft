@@ -66,6 +66,17 @@ impl DesignApp {
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
         let started = web_time::Instant::now();
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
+        if matches!(id, "edit.paste" | "edit.pasteInPlace")
+            && params.get("plainText").is_some_and(|flag| {
+                !flag.is_boolean()
+                    || (flag.as_bool() == Some(true) && params.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty()))
+            })
+        {
+            if !typing {
+                self.text_paste_view(&mut params);
+            }
+            return Pasted::Params { params, dropped: Vec::new() };
+        }
         let into = id == "edit.pasteInto";
         if into && params.get("text").is_some_and(|text| !text.is_null()) {
             return Pasted::Params { params, dropped: Vec::new() };
@@ -151,14 +162,8 @@ impl DesignApp {
         {
             return Pasted::Image(image);
         }
-        if !typing
-            && params.get("text").and_then(Value::as_str).is_some_and(|t| !t.is_empty())
-            && let Some((spread, at)) = canvas::view_centre(self)
-            && let Ok(spread) = serde_json::to_value(spread)
-            && let Some(o) = params.as_object_mut()
-        {
-            o.entry("spread").or_insert(spread);
-            o.entry("at").or_insert(json!([at.x, at.y]));
+        if !typing {
+            self.text_paste_view(&mut params);
         }
         let has_text = params.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty());
         let elsewhere_copy = self.clipboard_is_elsewhere();
@@ -175,6 +180,17 @@ impl DesignApp {
             object.insert("plainText".into(), Value::Bool(true));
         }
         Pasted::Params { params, dropped: Vec::new() }
+    }
+
+    fn text_paste_view(&self, params: &mut Value) {
+        if params.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty())
+            && let Some((spread, at)) = canvas::view_centre(self)
+            && let Ok(spread) = serde_json::to_value(spread)
+            && let Some(object) = params.as_object_mut()
+        {
+            object.entry("spread").or_insert(spread);
+            object.entry("at").or_insert(json!([at.x, at.y]));
+        }
     }
 
     /// Whether the system clipboard holds no copy made in this process, so the session's
