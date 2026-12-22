@@ -174,16 +174,55 @@ fn doc_signature(doc: &Document) -> u64 {
 }
 
 /// Document-wide inputs composition reads directly: hidden conditions, note options, and the
-/// advanced type settings.
+/// advanced type settings. Hashes the fields themselves, so an unchanged lookup allocates nothing.
 fn composition_inputs_hash(doc: &Document) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    format!("{:?}", doc.conditions).hash(&mut h);
-    format!("{:?}", doc.footnote_options).hash(&mut h);
-    format!("{:?}", doc.endnote_options).hash(&mut h);
-    format!("{:?}", doc.settings.advanced_type).hash(&mut h);
+    doc.conditions.len().hash(&mut h);
+    for c in &doc.conditions {
+        (&c.name, c.color, c.visible).hash(&mut h);
+    }
+    hash_footnote_options(&doc.footnote_options, &mut h);
+    hash_endnote_options(&doc.endnote_options, &mut h);
+    let a = doc.settings.advanced_type;
+    [a.superscript_size, a.superscript_position, a.subscript_size, a.subscript_position].map(f64::to_bits).hash(&mut h);
     doc.settings.glyph_fallback.hash(&mut h);
     h.finish()
+}
+
+/// Structured hash of [`FootnoteOptions`] (all fields; a change to any of them recomposes).
+fn hash_footnote_options(o: &designcraft_doc::FootnoteOptions, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    use std::mem::discriminant;
+    discriminant(&o.style).hash(h);
+    o.start_at.hash(h);
+    discriminant(&o.restart).hash(h);
+    (&o.prefix, &o.suffix).hash(h);
+    discriminant(&o.affix_in).hash(h);
+    discriminant(&o.ref_position).hash(h);
+    (&o.ref_char_style, &o.para_style, &o.separator).hash(h);
+    [o.space_before.to_bits(), o.space_between.to_bits(), o.first_baseline_min.to_bits()].hash(h);
+    discriminant(&o.first_baseline).hash(h);
+    o.span_columns.hash(h);
+    let r = &o.rule;
+    (r.on, r.weight.to_bits(), &r.color, r.tint.to_bits(), r.width.to_bits(), r.offset.to_bits(), r.left_indent.to_bits()).hash(h);
+    o.custom_marks.is_some().hash(h);
+    if let Some(c) = &o.custom_marks {
+        c.marks.len().hash(h);
+        for m in &c.marks {
+            (&m.text, &m.char_style).hash(h);
+        }
+        discriminant(&c.after).hash(h);
+    }
+}
+
+/// Structured hash of [`EndnoteOptions`] (all fields; a change to any of them recomposes).
+fn hash_endnote_options(o: &designcraft_doc::EndnoteOptions, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    use std::mem::discriminant;
+    discriminant(&o.style).hash(h);
+    o.start_at.hash(h);
+    (&o.prefix, &o.suffix, &o.heading, &o.heading_style, &o.para_style, &o.separator).hash(h);
 }
 
 /// The Alpha Channel outlines text wraps around: a relink traces a new one while the items and
@@ -416,7 +455,7 @@ impl Cache {
     /// entry or the one it replaced), without composing anything.
     pub fn composed_for(&self, doc: &Document, sid: StoryId) -> Option<Arc<ComposedStory>> {
         let story = doc.stories.get(&sid)?;
-        let (sig, _) = signature(doc, story);
+        let (sig, _) = signature(doc, story, composition_inputs_hash(doc));
         // Only the geometry/story part of the signature (variables etc. add to it).
         let matches = |s: &[usize]| s.len() >= sig.len() && s[..sig.len()] == sig[..];
         {
@@ -519,7 +558,12 @@ impl Cache {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             doc_signature(doc).hash(&mut h);
-            format!("{:?}{:?}{:?}", doc.settings.lists, doc.footnote_options, doc.endnote_options).hash(&mut h);
+            doc.settings.lists.len().hash(&mut h);
+            for l in &doc.settings.lists {
+                (&l.name, l.continue_across_stories).hash(&mut h);
+            }
+            hash_footnote_options(&doc.footnote_options, &mut h);
+            hash_endnote_options(&doc.endnote_options, &mut h);
             h.finish()
         };
         if let Some(e) = &*self.starts.lock().unwrap_or_else(PoisonError::into_inner)
@@ -565,7 +609,7 @@ fn bits(v: f64) -> [usize; 2] {
     [(b & 0xffff_ffff) as usize, (b >> 32) as usize]
 }
 
-fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>) {
+fn signature(doc: &Document, story: &Arc<Story>, doc_inputs: u64) -> (Vec<usize>, Vec<Arc<Item>>) {
     // The document's font scope: another document's fonts of the same name set it differently.
     // Sections name the pages under the frames (page-number and section markers).
     let g = &doc.settings.baseline_grid;
@@ -580,7 +624,7 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
         usize::from(designcraft_fonts::FontDb::global().system_fonts_cataloged()),
         usize::from(g.relative_to == designcraft_doc::GridRelative::TopMargin),
         outlines_hash(doc) as usize,
-        composition_inputs_hash(doc) as usize,
+        doc_inputs as usize,
     ];
     sig.extend([g.start, g.increment].into_iter().flat_map(bits));
     let mut keep = Vec::new();
@@ -662,7 +706,10 @@ fn composition_signature(
     neighbours: &[StoryId],
     number_starts: impl FnOnce() -> Arc<NumberStarts>,
 ) -> Signature {
-    let (mut sig, mut keep_items) = signature(doc, story);
+    // The document-wide inputs are the same for this story and its neighbours: hash them once
+    // for this signature build instead of once per story signed.
+    let doc_inputs = composition_inputs_hash(doc);
+    let (mut sig, mut keep_items) = signature(doc, story, doc_inputs);
     // Numbering that continues from stories on earlier pages: this story's, and its
     // neighbours' (their numbers move their text, and with it the objects that wrap this one).
     let has_notes = |st: &Story| !st.notes.is_empty() || !st.endnotes.is_empty();
@@ -677,7 +724,7 @@ fn composition_signature(
     let mut kept: HashSet<*const Item> = keep_items.iter().map(Arc::as_ptr).collect();
     for n in neighbours {
         if let Some(ns) = doc.stories.get(n) {
-            let (s, k) = signature(doc, ns);
+            let (s, k) = signature(doc, ns, doc_inputs);
             sig.push(usize::MAX - 1);
             sig.push(hash_of(&s));
             if let Some(starts) = &starts {
@@ -728,9 +775,9 @@ fn composition_signature(
     }
     if !story.notes.is_empty() {
         // Footnote numbers continue from earlier stories; layout follows the options.
-        use std::hash::{Hash, Hasher};
+        use std::hash::Hasher;
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        format!("{:?}", doc.footnote_options).hash(&mut h);
+        hash_footnote_options(&doc.footnote_options, &mut h);
         let start = starts.as_ref().map_or(doc.footnote_options.start_at, |s| s.footnote(sid));
         sig.extend([start as usize, h.finish() as usize]);
     }
