@@ -3276,9 +3276,15 @@ fn dotted_polyline_with_zero_length_trimmed_segment_does_not_hang_or_emit_zero_p
     d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
     let s = uncompressed(&d, PdfOptions::default());
     assert!(!s.contains("[0 0]"), "zero dash pitch must never be emitted:\n{s}");
-    let pitch_str = s.split("1 J[0 ").nth(1).and_then(|rest| rest.split(']').next()).expect("expected dash array on dotted polyline");
-    let pitch: f64 = pitch_str.parse().expect("numeric pitch");
-    assert!(pitch > 0.0 && pitch.is_finite(), "expected positive finite dash pitch, got {pitch} in:\n{s}");
-    assert!(s.contains(&format!("1 J[0 {pitch_str}]0 d")), "expected dash operator in:\n{s}");
-    assert!(s.split_whitespace().any(|tok| tok == "S"), "expected stroke operator S in:\n{s}");
+    let strokes: Vec<_> = s
+        .split("[0 ")
+        .skip(1)
+        .filter(|chunk| chunk.split(']').next().is_some_and(|p| p.parse::<f64>().is_ok_and(|v| v > 0.0 && v.is_finite())))
+        .collect();
+    assert_eq!(strokes.len(), 1, "expected the non-zero-length dotted segment to be stroked in:\n{s}");
+    for chunk in strokes {
+        let pitch_str = chunk.split(']').next().expect("closing dash bracket");
+        assert!(chunk.starts_with(&format!("{pitch_str}]0 d")), "expected dash operator in:\n{s}");
+        assert!(chunk.split_whitespace().any(|tok| tok == "S"), "expected stroke operator S in:\n{s}");
+    }
 }
