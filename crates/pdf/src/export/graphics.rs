@@ -144,9 +144,13 @@ impl Exporter<'_> {
             self.image_conversions += 1;
         }
         // Many small files that decode to large CMYK rasters: charge the decoded size first.
+        // A TIFF the CMYK decoder rejects (other inks, past its size limit) takes the RGB fallback,
+        // which keeps no CMYK samples unless it converts into an Output destination.
         let cmyk_source = !self.rgb_only
             && (designcraft_images::is_cmyk_psd(data)
-                || (matches!(fmt, Some(craft_image_codecs::Format::Tiff)) && designcraft_images::is_cmyk_tiff(data)));
+                || (matches!(fmt, Some(craft_image_codecs::Format::Tiff))
+                    && designcraft_images::is_cmyk_tiff(data)
+                    && (self.to_cmyk.is_some() || designcraft_images::cmyk_tiff_is_decodable(data))));
         let charged = if cmyk_source { self.charge_cmyk_decode(data) } else { Some(0) };
         let Some(charged) = charged else {
             self.warn(format!("image `{}` could not be decoded and was skipped: the export's CMYK image memory budget is used up", asset.name));
@@ -178,7 +182,10 @@ impl Exporter<'_> {
                     None => {
                         // Output conversion takes the RGB on to the destination.
                         let (w, img) = if compression.to_cmyk.is_some() {
-                            (CMYK_FALLBACK_CONVERTED_WARNING, raster(data, fmt, mode, &compression))
+                            let img = raster(data, fmt, mode, &compression);
+                            // The RGB went into the destination CMYK: those samples are kept.
+                            kept_cmyk = img.is_some();
+                            (CMYK_FALLBACK_CONVERTED_WARNING, img)
                         } else {
                             (CMYK_FALLBACK_WARNING, lossless(data, fmt, mode))
                         };
@@ -192,12 +199,17 @@ impl Exporter<'_> {
             _ if !self.rgb_only && designcraft_images::is_cmyk_psd(data) => {
                 let cmyk = cmyk_psd(data, mode, &compression);
                 kept_cmyk = cmyk.is_some();
-                cmyk.or_else(|| raster(data, fmt, mode, &compression))
+                cmyk.or_else(|| {
+                    // Converted into an Output destination, the fallback keeps CMYK samples too.
+                    let img = raster(data, fmt, mode, &compression);
+                    kept_cmyk = compression.to_cmyk.is_some() && img.is_some();
+                    img
+                })
             }
             _ => raster(data, fmt, mode, &compression),
         };
-        // A rejected or failed CMYK decode (other inks, past the decode limits) keeps no samples:
-        // it must not use up the allowance later images need.
+        // A rejected or failed CMYK decode (other inks, past the decode limits) that falls back to
+        // RGB, or to nothing, keeps no samples: it must not use up the allowance later images need.
         if !kept_cmyk {
             self.cmyk_decode.give_back(charged);
         }

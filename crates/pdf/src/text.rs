@@ -219,6 +219,8 @@ impl Exporter<'_> {
                 .inspect_err(|error| log::warn!("PDF font `{} {}` could not be embedded: {error}", face.family, face.style))
                 .ok();
             if embedded.is_none() {
+                // The writer kept no copy of the file, so the allowance it took is still there.
+                self.font_copy.give_back(copy);
                 self.warn(format!("font `{} {}` could not be embedded; its text was drawn as outlines", face.family, face.style));
             }
             embedded

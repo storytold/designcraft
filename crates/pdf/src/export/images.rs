@@ -1114,6 +1114,36 @@ mod image_content_cache_tests {
         assert!(!ex.warnings.iter().any(|w| w.contains("budget")), "{:?}", ex.warnings);
     }
     #[test]
+    fn other_inks_take_the_rgb_fallback_even_with_no_decode_budget_left() {
+        let mut d = Document::new(&Default::default());
+        let other = asset(&mut d, other_inks_tiff(), "other-inks");
+        let cache = Cache::new();
+        let opts = PdfOptions::default();
+        let mut ex = exporter(&d, &cache, &opts);
+        ex.cmyk_decode = crate::export::Budget::new(0);
+        assert!(ex.load_image(other).is_some(), "the fallback keeps no CMYK samples, so it needs no allowance");
+        assert!(!ex.warnings.iter().any(|w| w.contains("budget")), "{:?}", ex.warnings);
+    }
+    #[test]
+    fn a_fallback_into_the_destination_keeps_its_decode_budget_charge() {
+        let mut d = Document::new(&Default::default());
+        let other = asset(&mut d, other_inks_tiff(), "other-inks");
+        let ok = asset(&mut d, cmyk_tiff_of(1), "ok");
+        let cache = Cache::new();
+        let opts = PdfOptions::default();
+        let output = crate::OutputSettings {
+            conversion: crate::ColorConversion::Destination,
+            destination: designcraft_color::cms::GENERIC_CMYK.into(),
+            ..Default::default()
+        };
+        let mut ex = exporter(&d, &cache, &opts);
+        ex.to_cmyk = crate::color_out::CmykConverter::with_source(&output, Arc::new(designcraft_color::cms::Cms::default())).unwrap();
+        assert!(ex.to_cmyk.is_some());
+        ex.cmyk_decode = crate::export::Budget::new(16);
+        assert!(ex.load_image(other).is_some(), "other inks go on to the destination");
+        assert!(ex.load_image(ok).is_none(), "the converted CMYK samples are kept, so they use the allowance");
+    }
+    #[test]
     fn successful_content_cache_does_not_suppress_failure_names() {
         let mut d = Document::new(&Default::default());
         let a = asset(&mut d, vec![0, 1, 2, 3], "broken-a.png");
