@@ -994,6 +994,56 @@ mod style_link_tests {
 
     use crate::Session;
 
+    /// Break Link over two paragraphs with different inherited character defaults keeps each
+    /// paragraph's look, clears the selected character-style links, and leaves unselected text linked.
+    #[test]
+    fn breaking_character_links_across_two_paragraphs_keeps_both_looks() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Big", "chars": {"size": 18}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Small", "chars": {"size": 10}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Em", "chars": {"fontStyle": "Italic", "tracking": 20}})).unwrap();
+        let text = "keep one two\nthree four keep";
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": text})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        let ret = text.find('\n').unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 2, "focus": 2})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Big"})).unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": ret + 2, "focus": ret + 2})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Small"})).unwrap();
+        // Link both paragraphs (not the return) to the character style first.
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": ret})).unwrap();
+        s.execute("style.character.apply", &json!({"name": "Em"})).unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": ret + 1, "focus": text.len()})).unwrap();
+        s.execute("style.character.apply", &json!({"name": "Em"})).unwrap();
+        let attrs_at = |s: &mut Session, at: usize| {
+            s.execute("text.select", &json!({"story": sid, "anchor": at, "focus": at + 1})).unwrap();
+            s.execute("type.selectionAttrs", &json!({})).unwrap()
+        };
+        let selected = [5, 10, ret + 1, ret + 7];
+        let adjacent = [0, text.len() - 3];
+        let before: Vec<_> = selected.iter().chain(adjacent.iter()).map(|&at| attrs_at(&mut s, at)).collect();
+        assert_eq!(before[0]["chars"]["size"], 18.0, "the first paragraph inherits 18pt");
+        assert_eq!(before[2]["chars"]["size"], 10.0, "the second paragraph inherits 10pt");
+
+        // The selection spans the paragraph return: 5..23 = "one two\nthree four".
+        s.execute("text.select", &json!({"story": sid, "anchor": 5, "focus": 23})).unwrap();
+        s.execute("style.breakLink", &json!({"kind": "character"})).unwrap();
+
+        for (i, &at) in selected.iter().enumerate() {
+            let a = attrs_at(&mut s, at);
+            assert_eq!(a["characterStyle"], "[None]", "the selected link is gone at {at}");
+            assert_eq!(a["chars"], before[i]["chars"], "the look is kept at {at}");
+        }
+        assert_eq!(attrs_at(&mut s, selected[0])["paragraphStyle"], "Big");
+        assert_eq!(attrs_at(&mut s, selected[2])["paragraphStyle"], "Small");
+        for (i, &at) in adjacent.iter().enumerate() {
+            let a = attrs_at(&mut s, at);
+            assert_eq!(a["characterStyle"], "Em", "the unselected text keeps its link at {at}");
+            assert_eq!(a["chars"], before[selected.len() + i]["chars"], "the unselected text looks the same at {at}");
+        }
+    }
+
     #[test]
     fn bold_and_italic_follow_the_family_and_toggle() {
         let mut s = Session::new();
