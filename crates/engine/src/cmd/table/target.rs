@@ -59,13 +59,30 @@ fn id_param(p: &Value, key: &str, cmd: &str) -> Result<Option<u64>> {
     }
 }
 
-fn pair(p: &Value, many: &str, one: &str) -> Option<(usize, usize)> {
-    if let Some(a) = p.get(many).and_then(Value::as_array) {
-        let a0 = a.first()?.as_u64()? as usize;
-        let a1 = a.get(1).and_then(Value::as_u64).map_or(a0, |v| v as usize);
-        return Some((a0.min(a1), a0.max(a1)));
+fn index(value: &Value, key: &str, cmd: &str) -> Result<usize> {
+    value.as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad(cmd, format!("`{key}` must be a nonnegative integer")))
+}
+
+fn pair(p: &Value, many: &str, one: &str, cmd: &str) -> Result<Option<(usize, usize)>> {
+    if let Some(value) = p.get(many) {
+        let a = value
+            .as_array()
+            .filter(|a| (1..=2).contains(&a.len()))
+            .ok_or_else(|| bad(cmd, format!("`{many}` must be an array of one or two nonnegative integers")))?;
+        let a0 = index(&a[0], many, cmd)?;
+        let a1 = match a.get(1) {
+            Some(v) => index(v, many, cmd)?,
+            None => a0,
+        };
+        return Ok(Some((a0.min(a1), a0.max(a1))));
     }
-    p.get(one).and_then(Value::as_u64).map(|v| (v as usize, v as usize))
+    match p.get(one) {
+        Some(value) => {
+            let v = index(value, one, cmd)?;
+            Ok(Some((v, v)))
+        }
+        None => Ok(None),
+    }
 }
 
 pub(super) fn target(s: &Session, p: &Value, cmd: &str) -> Result<Tgt> {
@@ -96,11 +113,11 @@ pub(super) fn target(s: &Session, p: &Value, cmd: &str) -> Result<Tgt> {
     let t = doc.story(story).and_then(|x| x.tables.get(&table)).ok_or_else(|| bad(cmd, format!("no table {table}")))?;
     let (nr, nc) = (t.nrows(), t.ncols());
     let mut range = range.unwrap_or(CellRange { r0: 0, c0: 0, r1: nr - 1, c1: nc - 1 });
-    if let Some((a, b)) = pair(p, "rows", "row") {
+    if let Some((a, b)) = pair(p, "rows", "row", cmd)? {
         range.r0 = a;
         range.r1 = b;
     }
-    if let Some((a, b)) = pair(p, "cols", "col") {
+    if let Some((a, b)) = pair(p, "cols", "col", cmd)? {
         range.c0 = a;
         range.c1 = b;
     }
@@ -183,4 +200,59 @@ pub(super) fn para_direction(d: &Document, story: StoryId, offset: usize) -> des
     d.story(story)
         .and_then(|st| st.paras.get(st.para_at(offset)))
         .map_or(designcraft_doc::TextDirection::LeftToRight, |pf| d.styles.resolve_para(pf).0.direction)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn session() -> Session {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+        s
+    }
+
+    fn table(s: &mut Session) -> serde_json::Value {
+        s.execute("table.get", &json!({"cells": false})).unwrap()
+    }
+
+    #[test]
+    fn invalid_row_and_column_indices_are_errors_not_the_whole_table() {
+        let mut s = session();
+        let before = table(&mut s);
+        for params in [
+            json!({"row": -1}),
+            json!({"row": "1"}),
+            json!({"row": 1.5}),
+            json!({"row": null}),
+            json!({"rows": [-1, 1]}),
+            json!({"rows": ["0", 1]}),
+            json!({"rows": [0, 1.5]}),
+            json!({"rows": "all"}),
+            json!({"rows": []}),
+            json!({"rows": [0, 1, 1]}),
+            json!({"col": -1}),
+            json!({"cols": [0, "1"]}),
+        ] {
+            let mut p = params.clone();
+            p["height"] = json!(10);
+            let e = s.execute("table.setRowHeight", &p).unwrap_err().to_string();
+            assert!(e.contains("must be"), "{params}: {e}");
+            let mut p = params.clone();
+            p["width"] = json!(10);
+            let e = s.execute("table.setColumnWidth", &p).unwrap_err().to_string();
+            assert!(e.contains("must be"), "{params}: {e}");
+            assert_eq!(table(&mut s), before, "{params}");
+        }
+        s.execute("table.setRowHeight", &json!({"row": 1, "height": 10, "mode": "exactly"})).unwrap();
+        assert_eq!(table(&mut s)["rows"][1]["height"], json!(10.0));
+        assert_eq!(table(&mut s)["rows"][0]["height"], before["rows"][0]["height"]);
+        s.execute("table.setColumnWidth", &json!({"cols": [0, 1], "width": 44})).unwrap();
+        assert_eq!(table(&mut s)["columns"][1]["width"], json!(44.0));
+    }
 }
