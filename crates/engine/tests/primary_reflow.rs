@@ -149,6 +149,19 @@ fn screen_only_condition_color_keeps_the_removal_hold() {
 }
 
 #[test]
+fn paint_only_note_rule_tint_keeps_the_removal_hold() {
+    let (mut s, sid, last) = primary_chain();
+    let before = s.doc().unwrap().doc.clone();
+    let pages = before.page_count() - 1;
+    remove(&mut s, last, Removal::Page);
+    assert_removed(&s, &before, sid, last, pages);
+    // A footnote rule tint only paints: the removed page stays removed even though the story is
+    // still overset.
+    s.execute("footnote.options", &json!({"rule": {"tint": 0.5}})).unwrap();
+    assert_removed(&s, &before, sid, last, pages);
+}
+
+#[test]
 fn undoing_a_later_removal_keeps_the_earlier_one() {
     let (mut s, sid, last) = primary_chain();
     let before = s.doc().unwrap().doc.clone();

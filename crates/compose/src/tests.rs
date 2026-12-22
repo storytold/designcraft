@@ -12066,6 +12066,8 @@ fn cache_recomposes_when_conditions_note_options_or_type_settings_change() {
     changed(&cache, &d, "footnote options");
     d.endnote_options.start_at += 1;
     changed(&cache, &d, "endnote options");
+    d.footnote_options.rule.tint = 0.5;
+    changed(&cache, &d, "footnote rule");
     d.settings.advanced_type.superscript_size += 10.0;
     changed(&cache, &d, "advanced type");
     d.settings.glyph_fallback = !d.settings.glyph_fallback;

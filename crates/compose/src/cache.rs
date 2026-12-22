@@ -169,7 +169,7 @@ fn doc_signature(doc: &Document) -> u64 {
     let g = &doc.settings.baseline_grid;
     (doc.font_scope, g.relative_to == designcraft_doc::GridRelative::TopMargin, g.start.to_bits(), g.increment.to_bits()).hash(&mut h);
     outlines_hash(doc).hash(&mut h);
-    composition_inputs_hash(doc).hash(&mut h);
+    composition_inputs_hash(doc, true).hash(&mut h);
     h.finish()
 }
 
@@ -179,15 +179,18 @@ fn doc_signature(doc: &Document) -> u64 {
 /// Conditions count only while hidden: composition reads the names of `!visible` conditions and
 /// nothing else of them. The indicator colour is screen-only, and a visible condition's name
 /// reaches the layout only through the text that names it (whose story revision then changes).
-/// So a colour-only edit does not invalidate compositions, nor release a Smart Text Reflow hold.
-fn composition_inputs_hash(doc: &Document) -> u64 {
+///
+/// With `paint` false the footnote rule (drawn above the notes, laid out by nothing) is left out:
+/// the Smart Text Reflow hold compares layout inputs, and a rule-only edit does not change layout.
+/// The cache key and damage check keep the rule, so a repaint or changed decoration is still made.
+fn composition_inputs_hash(doc: &Document, paint: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     doc.conditions.iter().filter(|c| !c.visible).count().hash(&mut h);
     for c in doc.conditions.iter().filter(|c| !c.visible) {
         c.name.hash(&mut h);
     }
-    hash_footnote_options(&doc.footnote_options, &mut h);
+    hash_footnote_options(&doc.footnote_options, paint, &mut h);
     hash_endnote_options(&doc.endnote_options, &mut h);
     let a = doc.settings.advanced_type;
     [a.superscript_size, a.superscript_position, a.subscript_size, a.subscript_position].map(f64::to_bits).hash(&mut h);
@@ -195,8 +198,9 @@ fn composition_inputs_hash(doc: &Document) -> u64 {
     h.finish()
 }
 
-/// Structured hash of [`FootnoteOptions`] (all fields; a change to any of them recomposes).
-fn hash_footnote_options(o: &designcraft_doc::FootnoteOptions, h: &mut impl std::hash::Hasher) {
+/// Structured hash of [`FootnoteOptions`]. With `rule` false the paint-only footnote rule is
+/// left out; every other field can change layout.
+fn hash_footnote_options(o: &designcraft_doc::FootnoteOptions, rule: bool, h: &mut impl std::hash::Hasher) {
     use std::hash::Hash;
     use std::mem::discriminant;
     discriminant(&o.style).hash(h);
@@ -209,8 +213,10 @@ fn hash_footnote_options(o: &designcraft_doc::FootnoteOptions, h: &mut impl std:
     [o.space_before.to_bits(), o.space_between.to_bits(), o.first_baseline_min.to_bits()].hash(h);
     discriminant(&o.first_baseline).hash(h);
     o.span_columns.hash(h);
-    let r = &o.rule;
-    (r.on, r.weight.to_bits(), &r.color, r.tint.to_bits(), r.width.to_bits(), r.offset.to_bits(), r.left_indent.to_bits()).hash(h);
+    if rule {
+        let r = &o.rule;
+        (r.on, r.weight.to_bits(), &r.color, r.tint.to_bits(), r.width.to_bits(), r.offset.to_bits(), r.left_indent.to_bits()).hash(h);
+    }
     o.custom_marks.is_some().hash(h);
     if let Some(c) = &o.custom_marks {
         c.marks.len().hash(h);
@@ -351,7 +357,7 @@ impl Cache {
         let Some(story) = doc.stories.get(&sid) else { return Arc::new(ComposedStory { story: sid, ..Default::default() }) };
         let neighbours = if cross { crate::wrap::neighbours(doc, sid) } else { Vec::new() };
         let Signature { mut sig, keep_items, keep_stories, starts } =
-            composition_signature(doc, sid, story, on, &neighbours, || self.number_starts(doc));
+            composition_signature(doc, sid, story, on, &neighbours, false, || self.number_starts(doc));
         // Anchored frames compose where their host story places them, so the host is composed
         // first and the placements are part of the signature.
         let placed = if depth < crate::placed::MAX_DEPTH {
@@ -444,23 +450,25 @@ impl Cache {
         out
     }
 
-    /// What a story's composition is made from under the composition cache's conservative
-    /// invalidation policy: two documents give equal values exactly when the cache would treat
-    /// the story's inputs as the same. This neither composes nor changes cache state; a document
-    /// retains the allocations whose identities appear in the value, so keep it only along with
-    /// the document.
+    /// The layout inputs of a story's composition: two documents give equal values when every
+    /// input that can move text or change its layout is the same. Paint-only settings (a
+    /// condition's indicator colour, the footnote rule) are left out, so changing only one of
+    /// them does not release a Smart Text Reflow hold. The cache key still includes them
+    /// (`signature`), so cached output and repaints still follow those changes. This neither
+    /// composes nor changes cache state; a document retains the allocations whose identities
+    /// appear in the value, so keep it only along with the document.
     pub fn inputs_of(doc: &Document, sid: StoryId) -> Option<Vec<usize>> {
         let story = doc.stories.get(&sid)?;
         let neighbours = crate::wrap::neighbours(doc, sid);
         let numbering = Cache::new();
-        Some(composition_signature(doc, sid, story, ShownOn::Own, &neighbours, || numbering.number_starts(doc)).sig)
+        Some(composition_signature(doc, sid, story, ShownOn::Own, &neighbours, true, || numbering.number_starts(doc)).sig)
     }
 
     /// The cached composition of `sid` made from exactly this version of `doc` (the current
     /// entry or the one it replaced), without composing anything.
     pub fn composed_for(&self, doc: &Document, sid: StoryId) -> Option<Arc<ComposedStory>> {
         let story = doc.stories.get(&sid)?;
-        let (sig, _) = signature(doc, story, composition_inputs_hash(doc));
+        let (sig, _) = signature(doc, story, composition_inputs_hash(doc, true));
         // Only the geometry/story part of the signature (variables etc. add to it).
         let matches = |s: &[usize]| s.len() >= sig.len() && s[..sig.len()] == sig[..];
         {
@@ -567,7 +575,7 @@ impl Cache {
             for l in &doc.settings.lists {
                 (&l.name, l.continue_across_stories).hash(&mut h);
             }
-            hash_footnote_options(&doc.footnote_options, &mut h);
+            hash_footnote_options(&doc.footnote_options, true, &mut h);
             hash_endnote_options(&doc.endnote_options, &mut h);
             h.finish()
         };
@@ -709,11 +717,12 @@ fn composition_signature(
     story: &Arc<Story>,
     on: ShownOn,
     neighbours: &[StoryId],
+    layout_only: bool,
     number_starts: impl FnOnce() -> Arc<NumberStarts>,
 ) -> Signature {
     // The document-wide inputs are the same for this story and its neighbours: hash them once
     // for this signature build instead of once per story signed.
-    let doc_inputs = composition_inputs_hash(doc);
+    let doc_inputs = composition_inputs_hash(doc, !layout_only);
     let (mut sig, mut keep_items) = signature(doc, story, doc_inputs);
     // Numbering that continues from stories on earlier pages: this story's, and its
     // neighbours' (their numbers move their text, and with it the objects that wrap this one).
@@ -782,7 +791,7 @@ fn composition_signature(
         // Footnote numbers continue from earlier stories; layout follows the options.
         use std::hash::Hasher;
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        hash_footnote_options(&doc.footnote_options, &mut h);
+        hash_footnote_options(&doc.footnote_options, !layout_only, &mut h);
         let start = starts.as_ref().map_or(doc.footnote_options.start_at, |s| s.footnote(sid));
         sig.extend([start as usize, h.finish() as usize]);
     }
