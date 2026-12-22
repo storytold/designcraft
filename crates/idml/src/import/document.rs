@@ -159,10 +159,28 @@ impl<'r> Importer<'r> {
     }
 
     pub(super) fn xref_format(&mut self, e: &El) {
+        fn push_partial_para(def: &mut String, delimiter: &str, include_delimiter: bool) {
+            let escaped = delimiter.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+            def.push_str(&format!("<partialPara delim=\"{escaped}\" includeDelim=\"{include_delimiter}\" />"));
+        }
+        const KNOWN_BLOCK_TYPES: &[&str] = &[
+            "CustomStringBuildingBlock",
+            "FullParagraphBuildingBlock",
+            "ParagraphTextBuildingBlock",
+            "ParagraphNumberBuildingBlock",
+            "PageNumberBuildingBlock",
+            "BookmarkNameBuildingBlock",
+            "ChapterNumberBuildingBlock",
+            "FileNameBuildingBlock",
+            "PartialParagraphBuildingBlock",
+        ];
         let values = craft_idml::model::CrossReferenceFormatValues::from_el(&crate::xml::to_craft(e));
         let name = values.name;
         let mut def = String::new();
-        let raw_blocks: Vec<&El> = e.elements().filter(|child| child.local() == "BuildingBlock").collect();
+        let raw_blocks: Vec<&El> = e
+            .elements()
+            .filter(|child| child.local() == "BuildingBlock" && child.get("BlockType").is_some_and(|bt| KNOWN_BLOCK_TYPES.contains(&bt)))
+            .collect();
         for (raw_idx, block) in values.blocks.into_iter().enumerate() {
             use craft_idml::model::CrossReferenceBuildingBlock as Block;
             match block {
@@ -172,7 +190,7 @@ impl<'r> Importer<'r> {
                     let delim = raw_blocks.get(raw_idx).and_then(|b| b.get("AppliedDelimiter")).filter(|d| !d.is_empty() && *d != "$ID/");
                     if let Some(delimiter) = delim {
                         let include_delimiter = raw_blocks.get(raw_idx).is_some_and(|b| b.get("IncludeDelimiter") == Some("true"));
-                        def.push_str(&format!("<partialPara delim=\"{}\" includeDelim=\"{}\" />", delimiter, include_delimiter));
+                        push_partial_para(&mut def, delimiter, include_delimiter);
                     } else {
                         def.push_str("<paraText />");
                     }
@@ -183,7 +201,7 @@ impl<'r> Importer<'r> {
                 Block::ChapterNumber => def.push_str("<chapNum />"),
                 Block::FileName => def.push_str("<fileName />"),
                 Block::PartialParagraph { delimiter, include_delimiter } => {
-                    def.push_str(&format!("<partialPara delim=\"{}\" includeDelim=\"{}\" />", delimiter, include_delimiter))
+                    push_partial_para(&mut def, &delimiter, include_delimiter);
                 }
             }
         }

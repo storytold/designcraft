@@ -7363,7 +7363,15 @@ fn exported_styles_and_designmap_conform_to_relaxng_rules() {
         },
         shortcut: String::new(),
     });
+    styles.character.push(designcraft_doc::CharacterStyle {
+        name: "ResetUnderline".into(),
+        based_on: Some("Accent".into()),
+        chars: CharAttrs { underline_color: Some(String::new()), ..Default::default() },
+        shortcut: String::new(),
+    });
     d.styles = std::sync::Arc::new(styles);
+    d.xref_formats
+        .push(designcraft_doc::XrefFormat { name: "PartialColon".into(), definition: "(<partialPara delim=\":\" includeDelim=\"true\" />)".into() });
     let sid = designcraft_doc::StoryId(1);
     d.stories
         .insert(sid, std::sync::Arc::new(designcraft_doc::Story::with_text(sid, "Hello", ParaFormat { style: "Body".into(), ..Default::default() })));
@@ -7466,11 +7474,37 @@ fn exported_styles_and_designmap_conform_to_relaxng_rules() {
         }
     }
 
-    // Round-trip preserves strikethrough options and Accent style.
+    // Round-trip preserves strikethrough/underline options, Accent/ResetUnderline styles, and partialPara format.
     let back = import_idml(&bytes).unwrap();
     let accent = back.styles.char_style("Accent").unwrap();
     assert_eq!(accent.chars.strikethrough_weight, Some(Some(1.5)));
     assert_eq!(accent.chars.strikethrough_offset, Some(Some(3.0)));
     assert_eq!(accent.chars.strikethrough_tint, Some(0.5));
     assert_eq!(accent.chars.strikethrough_color.as_deref(), Some("[Black]"));
+    assert_eq!(accent.chars.underline_color.as_deref(), Some("[Black]"));
+    let reset = back.styles.char_style("ResetUnderline").unwrap();
+    assert_eq!(reset.chars.underline_color.as_deref(), Some(""));
+    assert_eq!(back.xref_format("PartialColon").unwrap().definition, "(<partialPara delim=\":\" includeDelim=\"true\" />)");
+}
+
+#[test]
+fn xref_format_import_escapes_delimiter_and_aligns_unknown_blocks() {
+    let dm_special = DESIGNMAP.replace(
+        "</Document>",
+        r#"<CrossReferenceFormat Self="xf0" Name="SpecialDelim" AppliedCharacterStyle="n">
+            <BuildingBlock Self="xf0b0" BlockType="UnknownFutureBlock" AppliedCharacterStyle="n"/>
+            <BuildingBlock Self="xf0b1" BlockType="ParagraphTextBuildingBlock" AppliedCharacterStyle="n" CustomText="$ID/" AppliedDelimiter="&quot;&amp;&lt;&gt;" IncludeDelimiter="true"/>
+        </CrossReferenceFormat></Document>"#,
+    );
+    let special_doc = import_idml(&zip_files(&[
+        ("designmap.xml", &dm_special),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]))
+    .unwrap();
+    assert_eq!(special_doc.xref_format("SpecialDelim").unwrap().definition, r#"<partialPara delim="&quot;&amp;&lt;&gt;" includeDelim="true" />"#);
 }
