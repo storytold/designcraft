@@ -371,10 +371,13 @@ impl Renderer {
             .flatten();
         let draw_with_stroke = |ctx: &mut RenderContext, base: kurbo::Stroke| {
             if let Some(segs) = &dotted_segs {
+                let tol = (0.05 * f.px).min(0.05 * st.weight).max(1e-4);
+                let mut combined = BezPath::new();
                 for (seg_bp, pitch) in segs {
-                    ctx.set_stroke(dotted_with_pitch(base.clone(), st.weight, *pitch));
-                    ctx.stroke_path(seg_bp);
+                    let seg_stroke = dotted_with_pitch(base.clone(), st.weight, *pitch);
+                    combined.extend(kurbo::stroke(seg_bp.iter(), &seg_stroke, &kurbo::StrokeOpts::default(), tol));
                 }
+                ctx.fill_path(&combined);
             } else {
                 ctx.set_stroke(base);
                 ctx.stroke_path(bp);

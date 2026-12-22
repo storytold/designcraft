@@ -1054,6 +1054,45 @@ fn dotted_flattened_curve_and_aligned_strokes_use_uniform_three_weight_pitch() {
     }
 }
 
+#[test]
+fn dotted_closed_rectangle_with_transparent_gradient_paints_corner_dots_once() {
+    use designcraft_color::swatch::{Swatch, SwatchValue};
+    use designcraft_color::{Color, Gradient, GradientKind, GradientStop};
+
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch {
+        name: "HalfBlack".into(),
+        value: SwatchValue::Gradient {
+            gradient: Gradient {
+                kind: GradientKind::Linear,
+                stops: vec![
+                    GradientStop { opacity: 0.5, ..GradientStop::new(0.0, Color::BLACK) },
+                    GradientStop { opacity: 0.5, ..GradientStop::new(1.0, Color::BLACK) },
+                ],
+            },
+        },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let rect = Rect::new(50.0, 50.0, 150.0, 90.0);
+    let mut item = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
+    item.stroke =
+        designcraft_doc::Stroke { swatch: "HalfBlack".into(), weight: 4.0, kind: designcraft_doc::StrokeType::Dotted, ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    // Corner (50, 50) and interior dot (~62, 50) must both have ~50% black (~128), not 75% (~64).
+    let corner = img.pixel(50, 50)[0];
+    let interior = img.pixel(62, 50)[0];
+    assert!((corner as i32 - 128).abs() <= 4, "corner dot must not double-blend: got {corner}");
+    assert!((corner as i32 - interior as i32).abs() <= 2, "corner ({corner}) vs interior ({interior})");
+}
+
 /// An IDML `StrokeStyle/$ID/Dashed` names no dash array, and `type: "dashed"` on a cell
 /// stroke sets none either, so the stroke drew **solid** — a dashed rule came back solid from
 /// an IDML round trip (#1467). With no pattern of its own it draws three weights on, two off,
