@@ -971,6 +971,141 @@ fn rasters_past_the_rgba_budget_are_refused_before_decoding() {
     assert_eq!(small.get_pixel(8, 8).0, [0, 0, 0, 255]);
 }
 
+/// A 1-bit gray PNG of `side` x `side`: black and transparent (`tRNS`) on the left half, white on
+/// the right. Small, though it expands past the full decode's budget.
+fn half_clear_png(side: u32) -> Vec<u8> {
+    use std::io::Write;
+    let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+        out.extend((data.len() as u32).to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        out.extend(kind);
+        out.extend(data);
+        out.extend(crc.sum().to_be_bytes());
+    };
+    let bytes = side.div_ceil(8) as usize;
+    let mut row = vec![0u8; 1 + bytes];
+    row[1 + bytes / 2..].fill(0xFF);
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    for _ in 0..side {
+        z.write_all(&row).unwrap();
+    }
+    let mut ihdr = [side.to_be_bytes(), side.to_be_bytes()].concat();
+    ihdr.extend([1, 0, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"tRNS", &[0, 0]);
+    chunk(&mut png, b"IDAT", &z.finish().unwrap());
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// A PNG past the full decode's budget still decodes at a fraction of its size, its rows
+/// streamed, with its transparency; the full decode stays refused.
+#[test]
+fn a_png_past_the_rgba_budget_decodes_reduced() {
+    let png = half_clear_png(16_400);
+    assert!(png.len() < 4 << 20, "{} bytes", png.len());
+    assert!(too_large_to_decode(&png) && decode_rgba(&png).is_none());
+    assert!(supports_reduced_decode(&png));
+    let (w, h, peak) = reduced_estimate(&png, 1).expect("an estimate");
+    assert_eq!((w, h), (8_200, 8_200));
+    assert!(peak < 16_400 * 16_400 * 4 / 2, "peak {peak}");
+    let half = decode_rgba_reduced(&png, 1).expect("a reduced decode");
+    assert_eq!(half.dimensions(), (8_200, 8_200));
+    assert_eq!(half.get_pixel(100, 4_000).0[3], 0, "the clear half");
+    assert_eq!(half.get_pixel(8_000, 4_000).0, [255, 255, 255, 255], "the white half");
+    assert!(!supports_reduced_decode(&half_clear_png(64)), "a PNG the full decode reads keeps it");
+}
+
+/// The reduced PNG's box filter weights colour by alpha, as halving a premultiplied image does,
+/// and averages a narrower last column over the pixels it has.
+#[test]
+fn the_reduced_png_filter_keeps_colour_beside_clear_pixels() {
+    let (red, clear, white, green) = ([255, 0, 0, 255], [0, 0, 0, 0], [255, 255, 255, 255], [0, 255, 0, 255]);
+    let rows = [[red, clear, white, white, green], [clear, clear, white, white, green]];
+    let rgba: Vec<u8> = rows.iter().flatten().flatten().copied().collect();
+    let png = png_from_rgba(5, 2, rgba).unwrap();
+    let half = png_reduced::reduce(&png, 1).unwrap();
+    assert_eq!(half.dimensions(), (3, 1));
+    let [r, g, b, a] = half.get_pixel(0, 0).0;
+    assert_eq!([r, g, b], [255, 0, 0], "the red is not darkened by the clear pixels");
+    assert!((63..=64).contains(&a), "a quarter covered: {a}");
+    assert_eq!(half.get_pixel(1, 0).0, white);
+    assert_eq!(half.get_pixel(2, 0).0, green, "the one-pixel-wide last column");
+}
+
+/// The reduced PNG holds one group of rows at a time, so a limit below the full-size image (the
+/// 32-bit build's 1 GiB against a PNG past it) doesn't refuse it.
+#[test]
+fn the_reduced_png_streams_past_a_limit_on_the_whole_image() {
+    let png = png_from_rgba(64, 64, vec![255; 64 * 64 * 4]).unwrap();
+    let limits = craft_image_codecs::Limits { max_alloc: 64 * 4 * 4, ..Default::default() };
+    let quarter = png_reduced::reduce_within(&png, 2, &limits).unwrap();
+    assert_eq!(quarter.dimensions(), (16, 16));
+    assert_eq!(quarter.get_pixel(8, 8).0, [255, 255, 255, 255]);
+}
+
+/// A limit below the full-size image (the 32-bit build's 1 GiB against a 16400 x 16400 RGBA8
+/// image; here a 16400 x 16400 gray one against 128 MiB) must refuse neither the estimate nor the
+/// reduced decode of its half size.
+#[test]
+fn a_reduced_png_past_the_32_bit_limit_is_estimated_and_decoded() {
+    let png = half_clear_png(16_400);
+    let wasm32 = craft_image_codecs::Limits { max_alloc: 128 << 20, ..Default::default() };
+    assert!(16_400u64 * 16_400 > wasm32.max_alloc);
+    let (w, h, _) = png_reduced::reduced_estimate_within(&png, 1, &wasm32).expect("an estimate under the 32-bit limit");
+    assert_eq!((w, h), (8_200, 8_200));
+    let half = png_reduced::reduce_within(&png, 1, &wasm32).expect("a reduced decode under the 32-bit limit");
+    assert_eq!(half.dimensions(), (8_200, 8_200));
+    assert_eq!(half.get_pixel(8_000, 4_000).0, [255, 255, 255, 255]);
+}
+
+/// `png` with a `zTXt` chunk of `len` zero bytes of text before its `IEND`.
+fn with_ztxt(png: &[u8], len: usize) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    z.write_all(&vec![b'a'; len]).unwrap();
+    let mut data = b"Comment\x00\x00".to_vec();
+    data.extend(z.finish().unwrap());
+    let (head, iend) = png.split_at(png.len() - 12);
+    let mut out = head.to_vec();
+    out.extend((data.len() as u32).to_be_bytes());
+    let mut crc = flate2::Crc::new();
+    crc.update(b"zTXt");
+    crc.update(&data);
+    out.extend(b"zTXt");
+    out.extend(&data);
+    out.extend(crc.sum().to_be_bytes());
+    out.extend(iend);
+    out
+}
+
+/// The text a PNG's rows stream past is held beside the reduced output, so it is bounded: a few
+/// kilobytes of `zTXt` that inflate to tens of megabytes refuse the reduced decode, while a
+/// small comment still decodes.
+#[test]
+fn a_reduced_png_bounds_its_text_metadata() {
+    let png = half_clear_png(16_400);
+    let bomb = with_ztxt(&png, 48 << 20);
+    assert!(bomb.len() < png.len() + (1 << 20), "{} bytes", bomb.len());
+    assert!(decode_rgba_reduced(&bomb, 1).is_none());
+    let noted = with_ztxt(&png, 1 << 10);
+    assert_eq!(decode_rgba_reduced(&noted, 1).expect("a reduced decode").dimensions(), (8_200, 8_200));
+}
+
+/// The reduced output is reserved once at its size, the figure the estimate counts, not grown by
+/// doubling past it.
+#[test]
+fn the_reduced_png_holds_no_more_than_its_estimated_output() {
+    let png = png_from_rgba(100, 100, vec![255; 100 * 100 * 4]).unwrap();
+    let half = png_reduced::reduce(&png, 1).unwrap();
+    let bytes = half.into_raw();
+    assert_eq!(bytes.len(), 50 * 50 * 4);
+    assert_eq!(bytes.capacity(), bytes.len());
+}
+
 /// A GIF whose logical screen is `side` x `side`, holding one black 1x1 frame.
 fn gif_screen(side: u16) -> Vec<u8> {
     let mut gif = b"GIF89a".to_vec();

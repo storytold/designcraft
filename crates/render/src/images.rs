@@ -364,6 +364,13 @@ fn level_for(size: (u32, u32), width_pt: f64, on_screen: f64) -> u8 {
     level.max(finest_level(size))
 }
 
+/// The size of the copy the renderer draws a raster of `size` pixels from, `width_pt` points wide
+/// at `on_screen` device pixels per point: its mip level halved from the full size.
+pub fn drawn_size(size: (u32, u32), width_pt: f64, on_screen: f64) -> ((u32, u32), u8) {
+    let level = level_for(size, width_pt, on_screen);
+    (halved(size, level), level)
+}
+
 /// `size` halved `times` times, as [`halve`] does.
 fn halved((mut w, mut h): (u32, u32), times: u8) -> (u32, u32) {
     for _ in 0..times {

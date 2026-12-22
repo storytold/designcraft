@@ -1,4 +1,4 @@
-use super::flatten::{flatten, rasterize_effects, rasterize_layered, shadow_masks, transparent, undecodable_in_effects};
+use super::flatten::{effects_image_warnings, flatten, rasterize_effects, rasterize_layered, shadow_masks, transparent};
 use super::formats::write_file;
 use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, bad, json, str_param};
 use designcraft_pdf::{CompressionSettings, ImageCodec, ImageCompression, MonoCompression, OutputSettings};
@@ -351,7 +351,7 @@ pub(crate) fn print_pdf(
     let base2: &designcraft_doc::Document = layered.as_ref().unwrap_or(base);
     let shadows = if x1a { shadow_masks(base2, cache, f64::from(opts.flatten_dpi)) } else { Default::default() };
     let (fx_doc, fx_count) = rasterize_effects(base2, cache, &shadows);
-    let undecodable = if fx_count > 0 { undecodable_in_effects(base2, &shadows) } else { Vec::new() };
+    let fx_warnings = if fx_count > 0 { effects_image_warnings(base2, &shadows) } else { Vec::new() };
     opts.shadows = std::sync::Arc::new(shadows);
     let opts = &opts;
     let doc: &designcraft_doc::Document = fx_doc.as_ref().unwrap_or(base2);
@@ -382,8 +382,7 @@ pub(crate) fn print_pdf(
     if fx_count > 0 {
         r.warnings.push(format!("{fx_count} object(s) with soft effects (shadows, glows, feathers, bevels) exported as images"));
     }
-    for name in undecodable {
-        let w = format!("image `{name}` could not be decoded and was skipped");
+    for w in fx_warnings {
         if !r.warnings.contains(&w) {
             r.warnings.push(w);
         }

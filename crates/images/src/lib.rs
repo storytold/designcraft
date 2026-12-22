@@ -11,6 +11,7 @@ pub mod colour;
 mod eps;
 mod jpeg;
 mod paths;
+mod png_reduced;
 mod psd;
 mod resolution;
 mod tiff_reduced;
@@ -533,15 +534,22 @@ pub fn reduced_jpeg_estimate(bytes: &[u8], shrink: u8) -> Option<(u32, u32, usiz
     jpeg::reduced_estimate(bytes, shrink)
 }
 
-/// Whether [`decode_rgba_reduced`] handles this format (JPEGs and TIFFs).
+/// Whether [`decode_rgba_reduced`] handles this format (JPEGs, TIFFs, and PNGs too large for
+/// [`decode_rgba`]).
 pub fn supports_reduced_decode(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0xFF, 0xD8]) || tiff_reduced::is_tiff(bytes)
+    bytes.starts_with(&[0xFF, 0xD8]) || tiff_reduced::is_tiff(bytes) || png_reduced::applies(bytes)
 }
 
 /// Dimensions and estimated peak bytes for an image decoded at `1/2^shrink`, without decoding its
 /// pixels. `None` when [`decode_rgba_reduced`] cannot handle the image.
 pub fn reduced_estimate(bytes: &[u8], shrink: u8) -> Option<(u32, u32, usize)> {
-    if tiff_reduced::is_tiff(bytes) { tiff_reduced::reduced_estimate(bytes, shrink) } else { jpeg::reduced_estimate(bytes, shrink) }
+    if tiff_reduced::is_tiff(bytes) {
+        tiff_reduced::reduced_estimate(bytes, shrink)
+    } else if png_reduced::is_png(bytes) {
+        png_reduced::reduced_estimate(bytes, shrink)
+    } else {
+        jpeg::reduced_estimate(bytes, shrink)
+    }
 }
 
 /// False when `bytes` is a WebP whose `ICCP` chunk declares more bytes than the file holds or than
@@ -582,6 +590,9 @@ pub fn decode_rgba_reduced(bytes: &[u8], shrink: u8) -> Option<image::RgbaImage>
     use colour::{DisplayColour, Pixels, to_display_rgba};
     if tiff_reduced::is_tiff(bytes) {
         return tiff_reduced::decode_reduced(bytes, shrink);
+    }
+    if png_reduced::is_png(bytes) {
+        return png_reduced::decode_reduced(bytes, shrink);
     }
     // The size check must have a size to check: a header only the JPEG decoder reads is refused.
     pixel_size(bytes)?;
