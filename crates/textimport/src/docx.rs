@@ -674,8 +674,19 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                             }
                         } else {
                             // Field-result page and column breaks are body text: map them after the
-                            // marker filter, since converter breaks are private-use characters.
-                            let text: String = text.chars().map(word_text).collect();
+                            // marker filter, since converter breaks are private-use characters. In a
+                            // footnote a page or column break is a forced line break, as in the
+                            // footnote's ordinary text.
+                            let text: String = text
+                                .chars()
+                                .map(|c| {
+                                    if ctx.note.is_some() && matches!(c, craft_wordmodel::para::PAGE_BREAK | craft_wordmodel::para::COLUMN_BREAK) {
+                                        designcraft_doc::FORCED_LINE_BREAK
+                                    } else {
+                                        word_text(c)
+                                    }
+                                })
+                                .collect();
                             st.insert_with(st.len(), &text, last_format.clone().unwrap_or_default());
                         }
                     }

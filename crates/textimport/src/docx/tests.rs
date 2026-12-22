@@ -699,6 +699,22 @@ fn field_result_breaks_become_story_breaks_in_body_text() {
     assert_eq!(i.story.text, format!("p{pb}\nq{cb}\nr"));
 }
 
+/// A page or column break in a footnote's field result is a forced line break, so the text after
+/// it stays in the same footnote paragraph and numbered item; body field results keep story breaks.
+#[test]
+fn field_result_breaks_become_forced_line_breaks_in_footnotes() {
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>p</w:t><w:br w:type="page"/><w:t>q</w:t><w:br w:type="column"/><w:t>r</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let document = format!(r#"<w:document {W}><w:body><w:p><w:r><w:footnoteReference w:id="1"/></w:r>{field}</w:p></w:body></w:document>"#);
+    let footnotes = format!(r#"<w:footnotes {W}><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r>{field}</w:p></w:footnote></w:footnotes>"#);
+    let i = import(&docx(&document, "", &footnotes)).unwrap();
+    let note = &i.story.notes[0].text;
+    note.check().unwrap();
+    assert_eq!(note.text, format!("p{}q{}r", designcraft_doc::FORCED_LINE_BREAK, designcraft_doc::FORCED_LINE_BREAK));
+    assert_eq!(note.para_ranges().len(), 1, "the footnote stays one paragraph");
+    let (pb, cb) = (designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK);
+    assert_eq!(i.story.text, format!("{}p{pb}\nq{cb}\nr", designcraft_doc::FOOTNOTE_REF), "body keeps its story breaks");
+}
+
 /// A private-use character in a tracked deletion is removed by the deletion, not by the marker
 /// filter, so it adds no loss warning.
 #[test]
