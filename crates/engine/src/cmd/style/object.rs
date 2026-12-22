@@ -560,7 +560,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
         // Each paragraph of the frames using the style takes the new paragraph style (or chain)
         // while it is in the old one's; when the style set none before, every paragraph does.
         // The stories the edit restyled, each counted once.
-        let mut restyled: Vec<designcraft_doc::StoryId> = Vec::new();
+        let mut restyled = std::collections::HashSet::new();
         if new.paragraph_style.is_some() && (new.paragraph_style != old.paragraph_style || new.apply_next_style != old.apply_next_style) {
             // Frames on spreads and parents, in groups, and anchored in stories, table cells and
             // notes (as IDML import places them).
@@ -580,7 +580,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
                         }
                     }
                     st.rev = st.rev.wrapping_add(1);
-                    restyled.push(sid);
+                    restyled.insert(sid);
                 }
             }
         }
@@ -612,9 +612,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 if changed {
                     st.rev = st.rev.wrapping_add(1);
-                    if !restyled.contains(&sid) {
-                        restyled.push(sid);
-                    }
+                    restyled.insert(sid);
                 }
             }
         }
