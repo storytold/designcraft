@@ -1385,6 +1385,151 @@ fn word_break_after(last: Option<(usize, f64)>, a: &Glyph, b: &Glyph, pos: usize
     if overrun_word_break(a, b, sp) { Some((pos, x)) } else { last }
 }
 
+/// Candidate break evaluated by [`GreedyElastic::consider_break`].
+struct GreedyCandidate {
+    w: f64,
+    x_line: f64,
+    shrink_avail: f64,
+    eps: f64,
+    edge: [f64; 2],
+    pos: usize,
+    hyphen: bool,
+}
+
+/// Elastic material accumulated on the current line of [`greedy`], for rating breaks that
+/// close up word spaces past `word_min` against the previous break's stretch.
+struct GreedyElastic {
+    sp: Spacing,
+    y: [f64; 3],
+    z: [f64; 3],
+    over: f64,
+    cjk_over: f64,
+    has_space_box: bool,
+    ws_shrink: f64,
+    under: (f64, f64),
+    last_ok_ratio: f64,
+    disabled_after_rit: bool,
+}
+
+impl GreedyElastic {
+    fn new(sp: Spacing, start_el: [f64; 2]) -> Self {
+        Self {
+            sp,
+            y: [start_el[0], 0.0, 0.0],
+            z: [start_el[1], 0.0, 0.0],
+            over: 0.0,
+            cjk_over: 0.0,
+            has_space_box: false,
+            ws_shrink: 0.0,
+            under: (0.0, 0.0),
+            last_ok_ratio: INF,
+            disabled_after_rit: false,
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.sp.justify && self.sp.close_up_past_min && !self.disabled_after_rit
+    }
+
+    fn reset_at_tab(&mut self, is_right_indent_tab: bool, shrink: &mut f64) {
+        if self.active() {
+            *shrink = 0.0;
+        }
+        self.y = [0.0; 3];
+        self.z = [0.0; 3];
+        self.over = 0.0;
+        self.cjk_over = 0.0;
+        self.has_space_box = false;
+        self.ws_shrink = 0.0;
+        self.under = (0.0, 0.0);
+        self.last_ok_ratio = INF;
+        if is_right_indent_tab {
+            self.disabled_after_rit = true;
+        }
+    }
+
+    fn add_space(&mut self, g: &Glyph) {
+        if !self.active() {
+            return;
+        }
+        let (st, sh) = self.sp.space_elastic(g);
+        self.y[0] += st;
+        self.z[0] += sh;
+        self.over += self.sp.space_overflow(g);
+        self.ws_shrink += sh;
+        self.under = self.sp.space_underflow(self.ws_shrink);
+    }
+
+    fn add_box(&mut self, g: &Glyph, box_st: [f64; 3], box_sh: [f64; 3], shrink: &mut f64) {
+        if g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB {
+            self.reset_at_tab(g.ch == designcraft_doc::story::RIGHT_INDENT_TAB, shrink);
+            return;
+        }
+        if !self.active() {
+            return;
+        }
+        for t in 0..3 {
+            self.y[t] += box_st[t];
+            self.z[t] += box_sh[t];
+        }
+        self.cjk_over += self.sp.cjk_overflow(g);
+        if g.is_justify_space() {
+            self.has_space_box = true;
+            self.ws_shrink += self.sp.space_elastic(g).1;
+            self.under = self.sp.space_underflow(self.ws_shrink);
+        }
+    }
+
+    /// Evaluate `c` against `w`: when inactive, records `last_ok` unconditionally (preserving
+    /// exact baseline behavior); when active, prefers breaks within `word_min` or underflow
+    /// breaks whose `|r|` beats `last_ok_ratio`, falling back to `last_ok.get_or_insert` so an
+    /// unlucky rounding edge never forces an emergency mid-word split.
+    fn consider_break(&mut self, c: GreedyCandidate, last_ok: &mut Option<(usize, bool)>) -> bool {
+        let cand = (c.pos, c.hyphen);
+        if !self.active() {
+            *last_ok = Some(cand);
+            return true;
+        }
+        let y_end = [(self.y[0] + c.edge[0]).max(0.0), self.y[1], self.y[2]];
+        let z_end = [(self.z[0] + c.edge[1]).max(0.0), self.z[1], self.z[2]];
+        let ov = if self.over > 1e-9 || self.has_space_box { self.over } else { self.cjk_over };
+        let (r, ok) = tiered_ratio(c.w - c.x_line, y_end, z_end, ov, self.under);
+        if c.x_line <= c.w + c.shrink_avail.max(0.0) + c.eps || (ok && r.abs() < self.last_ok_ratio) {
+            *last_ok = Some(cand);
+            self.last_ok_ratio = r.abs();
+            true
+        } else {
+            last_ok.get_or_insert(cand);
+            false
+        }
+    }
+
+    fn consider_hyphen(&mut self, w: f64, x_hy: f64, shrink: f64, pos: usize, last_ok: &mut Option<(usize, bool)>) {
+        if x_hy <= w + shrink + FIT_EPS || (self.active() && x_hy <= w + shrink + self.under.1 + FIT_EPS) {
+            self.consider_break(GreedyCandidate { w, x_line: x_hy, shrink_avail: shrink, eps: FIT_EPS, edge: [0.0; 2], pos, hyphen: true }, last_ok);
+        }
+    }
+}
+
+fn greedy_overflow_break(
+    last_ok: Option<(usize, bool)>,
+    glyphs: &[Glyph],
+    sp: &Spacing,
+    start: usize,
+    i: usize,
+    last_space: Option<(usize, f64)>,
+    w: f64,
+) -> (usize, bool, bool) {
+    match last_ok {
+        // Hyphenation zone: break before the word if that leaves little space.
+        Some((_, true)) if !sp.justify && sp.hyph_zone > 0.0 && last_space.is_some_and(|(_, xs)| w - xs < sp.hyph_zone) => {
+            (last_space.map_or(i, |s| s.0), false, false)
+        }
+        Some((p, h)) => (p, h, false),
+        None => (emergency_split(glyphs, start, i), false, false),
+    }
+}
+
 /// Greedy first-fit breaking (single-line composer; also used for paragraphs with tabs).
 ///
 /// `tab(line, x, i)` is the advance of the tab glyph `i` when it starts `x` from the start of
@@ -1413,7 +1558,9 @@ pub fn greedy(
     while start < n {
         let w = width(line).max(1.0);
         let mut x = -hang_left(&glyphs[start], sp) + glyphs[start].moji.start;
-        let mut shrink = crate::mojikumi::start_elastic(&glyphs[start], sp.justify, !sp.push_out_only())[1];
+        let start_el = crate::mojikumi::start_elastic(&glyphs[start], sp.justify, !sp.push_out_only());
+        let mut shrink = start_el[1];
+        let mut el = GreedyElastic::new(*sp, start_el);
         let mut last_natural: Option<(usize, bool)> = None;
         let mut last_ok: Option<(usize, bool)> = None; // (break position = end glyph, hyphen)
         let mut last_space: Option<(usize, f64)> = None; // (break position, line width there)
@@ -1435,17 +1582,33 @@ pub fn greedy(
                 break;
             }
             if is_break_space(g) {
+                let prev = i.checked_sub(1).filter(|&j| j >= start).and_then(|j| glyphs.get(j));
+                // The tracking after the glyph before the space hangs, as at a hyphen below.
+                let hang_before =
+                    prev.map_or(0.0, |p| right_hang(p, track_hang(glyphs[start..i].iter().rev().find(|v| is_visible(v)), sp, false), sp));
+                let end_el_before = prev.map_or([0.0; 2], |p| crate::mojikumi::end_elastic(p, sp.justify, !sp.push_out_only()));
+                let eps_before = glyph_fit_eps(glyphs[start..i].last());
+                if !el.consider_break(
+                    GreedyCandidate {
+                        w,
+                        x_line: x - hang_before,
+                        shrink_avail: shrink + end_el_before[1],
+                        eps: eps_before,
+                        edge: end_el_before,
+                        pos: i,
+                        hyphen: false,
+                    },
+                    &mut last_ok,
+                ) && let Some((p, h)) = last_ok
+                {
+                    brk = Some((p, h, false));
+                    break;
+                }
                 if sp.justify {
                     shrink += sp.space_elastic(g).1;
+                    el.add_space(g);
                 }
-                last_ok = Some((i, false));
-                // The tracking after the glyph before the space hangs, as at a hyphen below.
-                let hang_before = i
-                    .checked_sub(1)
-                    .filter(|&j| j >= start)
-                    .and_then(|j| glyphs.get(j))
-                    .map_or(0.0, |p| right_hang(p, track_hang(glyphs[start..i].iter().rev().find(|v| is_visible(v)), sp, false), sp));
-                if x - hang_before <= w + glyph_fit_eps(glyphs[start..i].last()) {
+                if x - hang_before <= w + eps_before {
                     last_natural = last_ok;
                 }
                 last_space = Some((i, x));
@@ -1455,8 +1618,10 @@ pub fn greedy(
             }
             let hang_r = right_hang(g, track_hang(glyphs[start..=i].iter().rev().find(|v| is_visible(v)), sp, i + 1 == n), sp);
             let adv = if g.ch == '\t' { tab(line, x, i) } else { g.adv };
-            let end_shrink = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only())[1];
-            let available = shrink + sp.box_elastic(g, glyphs.get(i + 1)).1.iter().sum::<f64>() + end_shrink;
+            let end_el = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
+            let end_shrink = end_el[1];
+            let (box_st, box_sh) = sp.box_elastic(g, glyphs.get(i + 1));
+            let available = shrink + box_sh.iter().sum::<f64>() + end_shrink;
             // InDesign tolerates a ragged line overrunning its measure by 1% of the word being
             // completed together with the space before it. A CJK character is a word of its own,
             // so a CJK run after the space counts from its last character, not as one long word.
@@ -1475,23 +1640,18 @@ pub fn greedy(
                 brk = Some((end, hyphen, false));
                 break;
             }
-            if x + adv - hang_r > w + available.max(0.0) + fit_eps
+            let under_room = if el.active() { el.under.1 } else { 0.0 };
+            if x + adv - hang_r > w + (available + under_room).max(0.0) + fit_eps
                 && i > start
                 && (last_ok.is_some() || glyphs.get(i - 1).is_none_or(|p| p.break_after != Some(false) && !p.no_break))
             {
                 // Overflow: break at the last opportunity, else before this glyph.
-                brk = Some(match last_ok {
-                    // Hyphenation zone: break before the word if that leaves little space.
-                    Some((_, true)) if !sp.justify && sp.hyph_zone > 0.0 && last_space.is_some_and(|(_, xs)| w - xs < sp.hyph_zone) => {
-                        (last_space.map_or(i, |s| s.0), false, false)
-                    }
-                    Some((p, h)) => (p, h, false),
-                    None => (emergency_split(glyphs, start, i), false, false),
-                });
+                brk = Some(greedy_overflow_break(last_ok, glyphs, sp, start, i, last_space, w));
                 break;
             }
             x += adv;
-            shrink += sp.box_elastic(g, glyphs.get(i + 1)).1.iter().sum::<f64>();
+            shrink += box_sh.iter().sum::<f64>();
+            el.add_box(g, box_st, box_sh, &mut shrink);
             if i + 1 < n && !glyphs[i + 1].is_space() && !g.no_break && g.break_after != Some(false) {
                 if g.ch == SOFT_HYPHEN {
                     if may_hyphenate(hyphens) {
@@ -1501,25 +1661,28 @@ pub fn greedy(
                         let indic = before.is_some_and(|b| crate::shape::breaks_without_hyphen(&glyphs[b]));
                         let hw = if indic { 0.0 } else { hyphen_width(g, &mut hy_cache) };
                         let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
-                        if x + hy <= w + shrink + FIT_EPS {
-                            last_ok = Some((i + 1, true));
-                        }
+                        el.consider_hyphen(w, x + hy, shrink, i + 1, &mut last_ok);
                     }
                 } else if matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/')
                     || dot_break(text, glyphs, i)
                     || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
                 {
                     last_word_break = word_break_after(last_word_break, g, &glyphs[i + 1], i + 1, x, sp);
-                    last_ok = Some((i + 1, false));
+                    if !el.consider_break(
+                        GreedyCandidate { w, x_line: x - hang_r, shrink_avail: shrink + end_shrink, eps, edge: end_el, pos: i + 1, hyphen: false },
+                        &mut last_ok,
+                    ) && let Some((p, h)) = last_ok
+                    {
+                        brk = Some((p, h, false));
+                        break;
+                    }
                     if x - hang_r <= w + eps {
                         last_natural = last_ok;
                     }
                 } else if hyph_after[i] && may_hyphenate(hyphens) {
                     let hw = hyphen_width(g, &mut hy_cache);
                     let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
-                    if x + hy <= w + shrink + FIT_EPS {
-                        last_ok = Some((i + 1, true));
-                    }
+                    el.consider_hyphen(w, x + hy, shrink, i + 1, &mut last_ok);
                 }
             }
             i += 1;

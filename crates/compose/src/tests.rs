@@ -17496,3 +17496,106 @@ fn japanese_composer_does_not_close_up_past_minimum_word_spacing() {
         assert_ne!(first, format!("{head}\u{2028}"), "{composer:?} should not close up past minimum");
     }
 }
+
+#[test]
+fn justified_paragraph_and_single_line_composers_close_up_past_min_word_spacing() {
+    let text = "aaaa bbbb cccc dddd eeee ffff gggg";
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        let para = ParaAttrs {
+            align: Some(Align::LeftJustified),
+            hyphenate: Some(false),
+            composer: Some(composer),
+            world_ready: Some(false),
+            word_space_min: Some(0.8),
+            word_space_desired: Some(1.0),
+            word_space_max: Some(1.33),
+            ..Default::default()
+        };
+        let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 153.0, 500.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert_eq!(lines.len(), 2, "{composer:?}: expected 2 lines, got {lines:?}");
+        let first_text = text[lines[0].range.clone()].trim_end();
+        assert_eq!(
+            first_text, "aaaa bbbb cccc dddd eeee ffff",
+            "{composer:?}: expected first line to close up past 80% to fit 6 words, got {first_text:?}"
+        );
+        let spaces: Vec<f64> = lines[0].glyphs.iter().filter(|g| g.visible && g.rendered_char == ' ').map(|g| g.adv).collect();
+        assert_eq!(spaces.len(), 5);
+        assert!(spaces.iter().all(|&s| s > 0.6 && s < 2.2), "{composer:?}: expected compressed word spaces below 80% of natural, got {spaces:?}");
+    }
+}
+
+#[test]
+fn single_line_composer_only_closes_up_past_min_when_it_beats_stretching() {
+    let head = "aaaa bbbb cccc dddd eeee";
+    let full = "aaaa bbbb cccc dddd eeee ffff";
+    let (w_head, _) = natural_width_and_space(head);
+    let (w_full, space) = natural_width_and_space(full);
+    let min_w_full = w_full - 5.0 * 0.2 * space;
+
+    // When breaking before "ffff" fits within word_space_max (<= +0.33 * 4 * space), SingleLine
+    // must NOT close up past 80% to fit "ffff".
+    let fits_within_max = w_head + 4.0 * 0.25 * space;
+    assert!(fits_within_max < min_w_full);
+    let text = format!("{full} gggg");
+    let base = ParaAttrs {
+        align: Some(Align::LeftJustified),
+        hyphenate: Some(false),
+        composer: Some(Composer::SingleLine),
+        world_ready: Some(false),
+        ..Default::default()
+    };
+    let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, fits_within_max, 500.0), base.clone());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(text[all_lines(&cs)[0].range.clone()].trim_end(), head);
+
+    // When breaking before "ffff" would stretch far past word_space_max, SingleLine closes up
+    // past 80% — unless World-Ready, JapaneseSingleLine, or ragged.
+    let tight = min_w_full - 1.5 * space;
+    for (label, para) in [
+        ("world_ready", ParaAttrs { world_ready: Some(true), ..base.clone() }),
+        ("japanese_single", ParaAttrs { composer: Some(Composer::JapaneseSingleLine), ..base.clone() }),
+        ("ragged", ParaAttrs { align: Some(Align::Left), ..base }),
+    ] {
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, tight, 500.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert_ne!(text[all_lines(&cs)[0].range.clone()].trim_end(), full, "{label} must not close up past 80%");
+    }
+}
+
+#[test]
+fn single_line_composer_resets_close_up_elasticity_at_tabs_and_right_indent_tabs() {
+    use designcraft_doc::story::RIGHT_INDENT_TAB;
+    use designcraft_doc::{TabAlign, TabStop};
+    // Pre-tab text has 4 word spaces; post-tab text has 1 space and two words ("xxxx yyyy")
+    // that fit only if pre-tab spaces were illegally counted toward post-tab underflow.
+    let pre = "a b c d";
+    let post = "xxxx yyyy";
+    let (w_post, space) = natural_width_and_space(post);
+    let tab_pos = 72.0;
+    let measure = tab_pos + w_post - 0.8 * space;
+
+    let mut para = ParaAttrs {
+        align: Some(Align::LeftJustified),
+        hyphenate: Some(false),
+        composer: Some(Composer::SingleLine),
+        world_ready: Some(false),
+        tabs: Some(vec![TabStop { position: tab_pos, align: TabAlign::Left, leader: String::new(), align_on: String::new() }]),
+        ..Default::default()
+    };
+
+    let tab_text = format!("{pre}\t{post} zzzz");
+    let (d, sid, _) = doc_with(&tab_text, Rect::new(0.0, 0.0, measure, 500.0), para.clone());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line0 = tab_text[all_lines(&cs)[0].range.clone()].trim_end();
+    assert_eq!(line0, format!("{pre}\txxxx"), "pre-tab spaces must not fund post-tab underflow");
+
+    // A right-indent tab leaves the line unjustified, so it must not close up past 80% either.
+    para.tabs = None;
+    let rit_text = format!("{pre}{RIGHT_INDENT_TAB}xxxx yyyy zzzz");
+    let (d, sid, _) = doc_with(&rit_text, Rect::new(0.0, 0.0, measure, 500.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line0 = rit_text[all_lines(&cs)[0].range.clone()].trim_end();
+    assert_ne!(line0, format!("{pre}{RIGHT_INDENT_TAB}{post}"), "right-indent tab line must not close up past 80%");
+}
