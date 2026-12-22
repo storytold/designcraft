@@ -627,9 +627,10 @@ fn separators_in_outside_text_are_the_same_in_a_cell_as_in_a_story() {
     ] {
         for command in ["edit.paste", "edit.pasteWithoutFormatting"] {
             let (mut s, sid, tid) = table(2, 2);
+            let plain_text = command != "edit.paste";
             let caret = |s: &mut Session| s.active_mut().unwrap().selection.cells = None;
             let new_frame = |s: &mut Session| {
-                let r = s.execute(command, &json!({"text": outside})).unwrap();
+                let r = s.execute("edit.paste", &json!({"plainText": plain_text, "text": outside})).unwrap();
                 let doc = &s.doc().unwrap().doc;
                 let story = doc.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
                 doc.story(story).unwrap().text.clone()
@@ -645,7 +646,6 @@ fn separators_in_outside_text_are_the_same_in_a_cell_as_in_a_story() {
             }
             // A quoted field over the selected cells, with formatting and as plain text.
             s.execute("table.select", &json!({"story": sid.0, "table": tid, "rows": [0, 0], "cols": [0, 0]})).unwrap();
-            let plain_text = command != "edit.paste";
             s.execute("edit.paste", &json!({"plainText": plain_text, "text": format!("\"{outside}\"\tx")})).unwrap();
             assert_eq!(tbl(&s, sid, tid).cell(0, 0).unwrap().text.text, story, "{command} quoted {outside:?}");
             // At a caret in an empty cell.
