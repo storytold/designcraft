@@ -64,6 +64,11 @@ fn index(value: &Value, key: &str, cmd: &str) -> Result<usize> {
 }
 
 fn pair(p: &Value, many: &str, one: &str, cmd: &str) -> Result<Option<(usize, usize)>> {
+    // A supplied singular selector is validated even when the plural one is there and takes precedence.
+    let single = match p.get(one) {
+        Some(value) => Some(index(value, one, cmd)?),
+        None => None,
+    };
     if let Some(value) = p.get(many) {
         let a = value
             .as_array()
@@ -76,13 +81,7 @@ fn pair(p: &Value, many: &str, one: &str, cmd: &str) -> Result<Option<(usize, us
         };
         return Ok(Some((a0.min(a1), a0.max(a1))));
     }
-    match p.get(one) {
-        Some(value) => {
-            let v = index(value, one, cmd)?;
-            Ok(Some((v, v)))
-        }
-        None => Ok(None),
-    }
+    Ok(single.map(|v| (v, v)))
 }
 
 pub(super) fn target(s: &Session, p: &Value, cmd: &str) -> Result<Tgt> {
@@ -238,6 +237,9 @@ mod tests {
             json!({"rows": [0, 1, 1]}),
             json!({"col": -1}),
             json!({"cols": [0, "1"]}),
+            json!({"rows": [0, 1], "row": -1}),
+            json!({"rows": [0, 1], "row": null}),
+            json!({"cols": [0, 1], "col": "0"}),
         ] {
             let mut p = params.clone();
             p["height"] = json!(10);
@@ -253,6 +255,13 @@ mod tests {
         assert_eq!(table(&mut s)["rows"][1]["height"], json!(10.0));
         assert_eq!(table(&mut s)["rows"][0]["height"], before["rows"][0]["height"]);
         s.execute("table.setColumnWidth", &json!({"cols": [0, 1], "width": 44})).unwrap();
+        assert_eq!(table(&mut s)["columns"][1]["width"], json!(44.0));
+        // Both aliases valid: the plural selector wins over the singular one.
+        s.execute("table.setRowHeight", &json!({"rows": [0, 0], "row": 1, "height": 12, "mode": "exactly"})).unwrap();
+        assert_eq!(table(&mut s)["rows"][0]["height"], json!(12.0));
+        assert_eq!(table(&mut s)["rows"][1]["height"], json!(10.0));
+        s.execute("table.setColumnWidth", &json!({"cols": [0, 0], "col": 1, "width": 33})).unwrap();
+        assert_eq!(table(&mut s)["columns"][0]["width"], json!(33.0));
         assert_eq!(table(&mut s)["columns"][1]["width"], json!(44.0));
     }
 }
