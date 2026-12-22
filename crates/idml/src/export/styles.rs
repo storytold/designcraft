@@ -291,7 +291,11 @@ impl<'a> Ex<'a> {
                 paragraph_style: cs.paragraph_style.as_deref().map(|ps| names::style_self("ParagraphStyle", PARA_BUILTINS, ps)),
                 edge_strokes,
             };
-            cells = cells.child(crate::xml::from_craft(model.to_el()));
+            let mut el = crate::xml::from_craft(model.to_el());
+            for (attrs, side) in cs.strokes.iter().zip(["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"]) {
+                set_stroke_overprints(&mut el, side, cs.stroke.as_ref(), attrs);
+            }
+            cells = cells.child(el);
         }
         root.push(cells);
     }
@@ -370,7 +374,15 @@ impl<'a> Ex<'a> {
                 column_strokes: self.map_alt_stroke_attrs(&ts.column_strokes),
             };
             let self_id = names::style_self("TableStyle", names::TABLE_BUILTINS, &ts.name);
-            tables = tables.child(crate::xml::from_craft(model.to_el(&self_id)));
+            let mut el = crate::xml::from_craft(model.to_el(&self_id));
+            for (attrs, side) in ts.borders.iter().zip(["TopBorder", "LeftBorder", "BottomBorder", "RightBorder"]) {
+                set_stroke_overprints(&mut el, side, ts.border.as_ref(), attrs);
+            }
+            for (strokes, kind) in [(&ts.row_strokes, "Row"), (&ts.column_strokes, "Column")] {
+                set_stroke_overprints(&mut el, &format!("Start{kind}"), None, &strokes.first_stroke);
+                set_stroke_overprints(&mut el, &format!("End{kind}"), None, &strokes.next_stroke);
+            }
+            tables = tables.child(el);
         }
         root.push(tables);
     }
@@ -538,4 +550,17 @@ pub(super) fn toc_styles_out(d: &designcraft_doc::Document) -> Vec<TocOut> {
         out.push(TocOut { self_id, name, settings, stories: vec![toc.story], generated: Some(toc.style.clone().unwrap_or_default()) });
     }
     out
+}
+
+/// A style's `{prefix}StrokeOverprint` and `{prefix}StrokeGapOverprint`: its own value, else the one of the stroke
+/// `base` it sets on every side. A false is written too, so it overrides a parent style's true; a flag the style
+/// leaves unset is left out.
+fn set_stroke_overprints(el: &mut El, prefix: &str, base: Option<&designcraft_doc::CellStroke>, attrs: &designcraft_doc::CellStrokeAttrs) {
+    let flags =
+        [(attrs.overprint, base.map(|b| b.overprint), "StrokeOverprint"), (attrs.gap_overprint, base.map(|b| b.gap_overprint), "StrokeGapOverprint")];
+    for (own, from_base, key) in flags {
+        if let Some(on) = own.or(from_base) {
+            el.set(&format!("{prefix}{key}"), if on { "true" } else { "false" });
+        }
+    }
 }

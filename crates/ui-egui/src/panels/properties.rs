@@ -44,6 +44,10 @@ use text::{
     text_style_section,
 };
 pub use typography::{DIGIT_OPTIONS, character_panel, digit_label, paragraph_panel, show_typography_panel};
+/// The Paragraph panel menu, which the dock shows on the panel's tab strip.
+pub mod paragraph_menu {
+    pub use super::typography::{MENU_COMMAND, MenuEntry, menu_command_def, panel_menu, panel_menu_rows, run_menu_row, set_menu_states};
+}
 pub(crate) use typography::{DROP_CAP_CHARS_SET, composer_entries, drop_cap_attrs, no_drop_cap_chars, para_field_min, set_drop_cap};
 #[cfg(test)]
 use typography::{axis_step, usable_axes, variable_font_style};
@@ -52,6 +56,7 @@ use typography::{axis_step, usable_axes, variable_font_style};
 /// bar as well as this panel.
 pub(crate) use {
     object::framework::{corner_shape_select, reference_point, stroke_type_select},
+    object::transform_anchors,
     text::framework::{kerning_field, language_select},
 };
 

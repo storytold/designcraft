@@ -165,6 +165,23 @@ pub(crate) fn in_own_window(dialog: craft_ui_panels::dialog::Dialog<'_>, own: bo
     }
 }
 
+/// The most a tall form's scrolling body takes of a dialog's height, so the form scrolls inside the dialog's window.
+const BODY_HEIGHT: f32 = 440.0;
+
+/// What a dialog's title, footer and padding take of the window's height.
+const DIALOG_CHROME_HEIGHT: f32 = 150.0;
+
+/// The most of the main window's height a dialog takes (craft-libs' dialog share), in the window or in its own.
+const DIALOG_HEIGHT_SHARE: f32 = 0.9;
+
+/// The height a tall form's body keeps before it scrolls: [`BODY_HEIGHT`], or what a small main window's dialog leaves
+/// under its title and footer. The form scrolls in a `Stack` of its own, because the dialog's own body scroll takes no
+/// wheel while the dialog is in an OS window of its own; the body stays shorter than that window, so its scroll is the
+/// only one.
+pub(crate) fn body_room(ui: &Ui) -> f32 {
+    (main_window_rect(ui.ctx()).height() * DIALOG_HEIGHT_SHARE - DIALOG_CHROME_HEIGHT).clamp(120.0, BODY_HEIGHT)
+}
+
 /// The main window's content rect, which a dialog sizes itself against: a dialog in a window of its own is in another
 /// viewport, whose content is the dialog itself.
 pub(crate) fn main_window_rect(ctx: &egui::Context) -> egui::Rect {
@@ -271,12 +288,15 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "userDictionary" => Some(super::find_forms::USER_DICTIONARY),
         "menus" => Some(super::import_forms::MENUS),
         "importOptions" => Some(super::import_forms::IMPORT_OPTIONS),
+        "spreadsheetImportOptions" => Some(super::import_forms::SPREADSHEET_IMPORT_OPTIONS),
         "contactSheet" => Some(super::import_forms::CONTACT_SHEET),
         "pdfImport" => Some(super::import_forms::PDF_IMPORT),
         crate::effects_dialog::ID => Some(crate::effects_dialog::FORM),
         crate::object_style_dialog::ID => Some(crate::object_style_dialog::FORM),
-        "cellOptions" | "diagonalLines" => Some(super::cell_options_form::FORM),
-        super::table_forms::ALTERNATING_FILLS_ID => Some(super::table_forms::ALTERNATING_FILLS),
+        "cellOptions" => Some(super::cell_options_form::FORM),
+        super::table_forms::TABLE_OPTIONS_ID => Some(super::table_forms::TABLE_OPTIONS),
+        super::table_forms::INSERT_ROWS_ID | super::table_forms::INSERT_COLUMNS_ID => Some(super::table_forms::INSERT_TRACKS),
+        super::table_sort_form::ID => Some(super::table_sort_form::FORM),
         "colorPicker" => Some(super::color_forms::COLOR_PICKER),
         "swatchOptions" => Some(super::color_forms::SWATCH_OPTIONS),
         "colorGroupOptions" => Some(super::color_forms::COLOR_GROUP_OPTIONS),

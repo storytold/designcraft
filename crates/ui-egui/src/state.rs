@@ -95,6 +95,61 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// The set of controls the Control panel shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlBarMode {
+    /// The Page tool's page controls.
+    Page,
+    /// The Character or Paragraph Formatting Controls.
+    Text,
+    /// The Table Formatting Controls (cells selected, or chosen in a table).
+    Table,
+    /// The object controls.
+    Object,
+}
+
+impl ControlBarMode {
+    /// The name `ui.inspect` reports.
+    pub fn id(self) -> &'static str {
+        match self {
+            ControlBarMode::Page => "page",
+            ControlBarMode::Text => "text",
+            ControlBarMode::Table => "table",
+            ControlBarMode::Object => "object",
+        }
+    }
+}
+
+/// The colour around the spread in Presentation: B, W and G pick it while presenting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PresentationBackground {
+    #[default]
+    Black,
+    White,
+    Gray,
+}
+
+impl PresentationBackground {
+    pub const ALL: [Self; 3] = [Self::Black, Self::White, Self::Gray];
+
+    /// The name `view.presentationBackground` takes and returns.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Black => "black",
+            Self::White => "white",
+            Self::Gray => "gray",
+        }
+    }
+
+    pub fn color(self) -> egui::Color32 {
+        match self {
+            Self::Black => egui::Color32::BLACK,
+            Self::White => egui::Color32::WHITE,
+            Self::Gray => egui::Color32::from_gray(128),
+        }
+    }
+}
+
 /// Where the Control panel docks in the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -405,6 +460,18 @@ pub struct UiState {
     /// That view's Go Back / Go Forward history; leaving puts it back with one jump added.
     #[serde(skip)]
     pub(crate) presentation_history: Option<page_history::PageHistory>,
+    /// The text and cell selection before a menu command or a key forwarded from a floating panel
+    /// changed it; the canvas announces the change on its next frame.
+    #[serde(skip)]
+    pub(crate) table_announce_from: Option<crate::canvas::TableSelection>,
+    /// A status line message said aloud on the next frame through the polite live region: one
+    /// that comes away from the keyboard focus, such as a refused or partial paste or a table note
+    /// on the canvas.
+    #[serde(skip)]
+    pub(crate) status_announce: Option<String>,
+    /// Presentation's background, kept for the session only.
+    #[serde(skip)]
+    pub presentation_background: PresentationBackground,
     pub frame_edges: bool,
     pub rulers: bool,
     pub guides: bool,
@@ -452,6 +519,16 @@ pub struct UiState {
     pub pages_panel: panels::pages::PanelOptions,
     /// The Special Characters panel shows a grid of cells, not a list with a description per row.
     pub special_characters_grid: bool,
+    /// The Paragraph panel menu for the selection: the rows its group's menu lists and their states on the framework's
+    /// board. Read at the start of each frame when the dock asked for the rows in the last frame that drew the window,
+    /// else `None`; when the dock asks for them in a frame that began with `None`, they are read in the pass, and their
+    /// states reach the board the frame after.
+    #[serde(skip)]
+    pub paragraph_menu: Option<Vec<Vec<crate::panels::properties::paragraph_menu::MenuEntry>>>,
+    /// The dock asked for the Paragraph panel's menu rows in the last frame that drew the window (cleared as a frame's
+    /// first pass starts).
+    #[serde(skip)]
+    pub paragraph_menu_asked: bool,
     /// Edit › Color Settings (re-applied at start).
     pub color_settings: Option<designcraft_color::cms::ColorSettings>,
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
@@ -517,6 +594,17 @@ pub struct UiState {
     /// Set by Control Panel Focus: the Control panel moves keyboard focus to its first focusable control on its next pass.
     #[serde(skip)]
     pub control_bar_focus_pending: bool,
+    /// The mode the user chose with the mode strip for one table: ((document uid, epoch), story, table) and true for
+    /// the Table Formatting Controls, false for the text controls. Session state; cleared when the selection leaves
+    /// that table.
+    #[serde(skip)]
+    pub control_bar_table_choice: Option<(((u64, u64), designcraft_doc::StoryId, u64), bool)>,
+    /// The mode the Control panel showed on its last pass, so a change made by the selection is announced once.
+    #[serde(skip)]
+    pub control_bar_last_mode: Option<ControlBarMode>,
+    /// Set by `window.controlBarMode`: the next mode change came from the user's choice and is not announced.
+    #[serde(skip)]
+    pub control_bar_mode_chosen: bool,
     pub tools_double_column: bool,
     /// The front tab of the default layout's Properties · Pages · Layers · Links group. `dock_tab`,
     /// `open_panel`, `floating`, `dock_expanded`, `icon_groups` and `rail` describe a workspace's
@@ -585,6 +673,12 @@ pub struct UiState {
     pub workspace_layouts: Vec<SavedWorkspace>,
     /// File › New › Document › Recent: the settings of the last documents made, newest first.
     pub recent_new_documents: Vec<designcraft_doc::build::NewDocument>,
+    /// The kinds of item Quick Apply leaves out (`QuickType::key`); a kind a later version adds is listed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quick_apply_hidden: Vec<String>,
+    /// The commands last picked in Quick Apply, newest first, by id (a style's names the style).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quick_apply_recent: Vec<String>,
     /// The folder of the last file saved or exported: where the save dialog starts for a
     /// document never saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -671,6 +765,9 @@ pub struct UiState {
     pub history_wake_at_ms: Option<f64>,
     #[serde(skip)]
     pub dialog: Option<dialogs::Dialog>,
+    /// Table › Create Table's armed table cursor: the next drag on the canvas draws the table's frame.
+    #[serde(skip)]
+    pub table_cursor: Option<crate::canvas::table_cursor::TableCursor>,
     #[serde(skip)]
     pub palette: Option<String>,
     #[serde(skip)]
@@ -700,6 +797,9 @@ impl Default for UiState {
             presentation_view: None,
             presentation_page: None,
             presentation_history: None,
+            table_announce_from: None,
+            status_announce: None,
+            presentation_background: PresentationBackground::Black,
             frame_edges: true,
             rulers: true,
             guides: true,
@@ -732,6 +832,8 @@ impl Default for UiState {
             pages_selection: None,
             pages_panel: Default::default(),
             special_characters_grid: false,
+            paragraph_menu: None,
+            paragraph_menu_asked: false,
             color_settings: None,
             color_profiles: Vec::new(),
             proof_colors: false,
@@ -753,6 +855,9 @@ impl Default for UiState {
             control_bar_dock: ControlBarDock::Top,
             control_bar_para_mode: false,
             control_bar_focus_pending: false,
+            control_bar_table_choice: None,
+            control_bar_last_mode: None,
+            control_bar_mode_chosen: false,
             tools_double_column: false,
             dock_tab: "properties".into(),
             open_panel: None,
@@ -775,6 +880,8 @@ impl Default for UiState {
             custom_workspaces: Vec::new(),
             workspace_layouts: Vec::new(),
             recent_new_documents: Vec::new(),
+            quick_apply_hidden: Vec::new(),
+            quick_apply_recent: Vec::new(),
             last_save_folder: None,
             font_sample: "selected".into(),
             font_preview_size: 1,
@@ -813,6 +920,7 @@ impl Default for UiState {
             #[cfg(test)]
             history_wake_at_ms: None,
             dialog: None,
+            table_cursor: None,
             palette: None,
             flyout: None,
             tabs_panel: Default::default(),
@@ -829,7 +937,8 @@ impl UiState {
         SnapView {
             snap_to_guides: self.snap_to_guides,
             snap_to_document_grid: self.snap_to_document_grid,
-            show_guides: self.guides,
+            // Ruler guides are drawn only in the normal view; the preview modes hide them (#4263).
+            show_guides: self.guides && self.screen_mode == ScreenMode::Normal,
             smart_guides: self.smart_guides,
             align_edges: self.align_edges,
             align_centers: self.align_centers,
@@ -865,6 +974,8 @@ pub struct Shown {
     pub doc: (u64, u64, u64, bool),
     /// Parent and document spreads have different canvas placement and content.
     pub editing_parents: bool,
+    /// Pasteboard layout revision: changes when a spread's pasteboard enlarges or shrinks.
+    pub pasteboard_revision: u64,
     /// Canvas point at the texture's top-left, zoom, and texture size in screen points.
     pub origin: Point,
     pub zoom: f64,

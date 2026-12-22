@@ -13,6 +13,7 @@ use designcraft_doc::{
 use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
 use serde_json::{Value, json};
 
+use super::table::landing::{Copied, TableLanding};
 use super::{
     CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, has_text_or_selection, ok, point_param, rect_param,
     spread_param, str_param, targets,
@@ -760,8 +761,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fitting",
             ["Object", "Fitting"],
             None,
-            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — locked objects and objects on locked layers are left as they are",
-            has_selection,
+            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — a selected anchored graphic supports fitProportionally; locked objects and objects on locked layers are left as they are",
+            fit_enabled,
             fit
         ),
         cmd!(
@@ -1239,7 +1240,7 @@ fn line_create(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Deep-copy items `ids` from `src` into `dst` spread `to` (fresh ids; text frames get story copies;
-/// the swatches they name that `dst` lacks come along).
+/// the styles and swatches they name that `dst` lacks come along, and their tables take the styles of `dst`).
 pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2) -> Result<Vec<ItemId>> {
     duplicate_from_with_story_map(dst, src, ids, to, off).map(|(items, _)| items)
 }
@@ -1247,15 +1248,11 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
 /// Deep-copy items `entries` `(id, target_spread, offset)` from `src` into `dst`, sharing one story-ID map
 /// so threaded stories and cross-references stay connected across spreads.
 pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<Vec<ItemId>> {
-    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|(items, _)| items)
+    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|c| c.items)
 }
 
-/// [`duplicate_from_placed`] that also returns the map from each copied story of `src` to its copy.
-pub(super) fn duplicate_from_placed_with_story_map(
-    dst: &mut Document,
-    src: &Document,
-    entries: &[(ItemId, SpreadRef, Vec2)],
-) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+/// [`duplicate_from_placed`] with all the copy made.
+pub(super) fn duplicate_from_placed_with_story_map(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<CopiedItems> {
     duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default())
 }
 
@@ -1268,7 +1265,7 @@ pub(super) fn duplicate_from_with_story_map(
     off: Vec2,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default())
+    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default()).map(|c| (c.items, c.stories))
 }
 
 /// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
@@ -1282,7 +1279,16 @@ pub(super) fn duplicate_from_sharing_names(
     names: &mut CopiedFieldNames,
 ) -> Result<Vec<ItemId>> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, names).map(|(items, _)| items)
+    duplicate_placed_with_story_map(dst, src, &entries, names).map(|c| c.items)
+}
+
+/// What a copy of items made.
+pub(super) struct CopiedItems {
+    pub(super) items: Vec<ItemId>,
+    /// Each copied story of the source, with its copy.
+    pub(super) stories: HashMap<StoryId, StoryId>,
+    /// A sentence for each shortcut of a style that came with the copied tables that was not kept.
+    pub(super) dropped: Vec<String>,
 }
 
 fn duplicate_placed_with_story_map(
@@ -1290,10 +1296,12 @@ fn duplicate_placed_with_story_map(
     src: &Document,
     entries: &[(ItemId, SpreadRef, Vec2)],
     field_names: &mut CopiedFieldNames,
-) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+) -> Result<CopiedItems> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
+    let items = entries.iter().filter_map(|&(id, ..)| src.item(id)).collect();
+    let mut landing = TableLanding::begin(dst, src, &Copied { items, ..Default::default() });
     for &(id, to, off) in entries {
         let Some(it) = src.item(id) else { continue };
         let mut copy = it.clone();
@@ -1311,9 +1319,13 @@ fn duplicate_placed_with_story_map(
     }
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
-    // Objects from another document keep their named swatches (#1743).
-    dst.adopt_swatches(src, &out);
-    Ok((out, story_map))
+    // Objects from another document keep their named swatches (#1743) and text styles; a chord
+    // a style here holds stays with it.
+    let adopted = dst.adopt_styles_and_swatches(src, &out)?;
+    super::style::drop_adopted_taken_shortcuts(dst, &adopted);
+    let dropped = std::mem::take(&mut landing.dropped);
+    landing.settle(dst, adopted, None, story_map.values().copied());
+    Ok(CopiedItems { items: out, stories: story_map, dropped })
 }
 
 /// Give each form field in the copy `it` (and in the groups below it) a name no field of `dst` has, so the copy
@@ -1567,6 +1579,7 @@ fn renumber_tables(dst: &mut Document, st: &mut Story, depth: usize) -> bool {
     }
     for pf in &mut st.paras {
         pf.table = pf.table.map(|t| tables.get(&t).copied().unwrap_or(t));
+        pf.caption_of = pf.caption_of.and_then(|t| tables.get(&t).copied());
     }
     if depth >= MAX_COPY_DEPTH {
         // The stories below keep the ids of their tables, so the copy is incomplete when they hold tables or notes.
@@ -3374,7 +3387,7 @@ fn takes_graphic_x(it: &Item) -> bool {
 }
 
 /// The most columns a text frame takes.
-const MAX_FRAME_COLUMNS: u64 = 40;
+pub(crate) const MAX_FRAME_COLUMNS: u64 = 40;
 /// The frames `object.textFrameOptions` changes when the call names none: the selected objects,
 /// or with the Type tool the frame that shows the caret or every frame holding part of the
 /// selected text.
@@ -3650,7 +3663,10 @@ fn text_selection_frames(s: &Session, t: &TextSel) -> Vec<ItemId> {
     if let Some(c) = t.cell {
         let (drawn, anchor) = match c.footnote_id() {
             Some(id) => (designcraft_compose::find_note(&cs, id).map(|(fi, _)| fi), story.note_anchor(id)),
-            None => (designcraft_compose::find_cell(&cs, c.table, c.row, c.col).map(|(fi, ..)| fi), story.table_anchor(c.table)),
+            None => (
+                designcraft_compose::find_cell(&cs, c.table, c.row, c.col).map(|(fi, ..)| fi),
+                story.outer_table(c.table).and_then(|o| story.table_anchor(o)),
+            ),
         };
         return drawn
             .or_else(|| anchor.and_then(|a| designcraft_compose::caret(&cs, a)).map(|(fi, ..)| fi))
@@ -4039,6 +4055,13 @@ fn fit_ref_param(p: &Value) -> Result<Option<usize>> {
     Ok(Some(r))
 }
 
+fn fit_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.active().and_then(|st| st.selection.anchored).is_some_and(|anchor| super::anchored::fit_available(s, anchor)) {
+        return Ok(());
+    }
+    has_selection(s)
+}
+
 fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     let ref_pt = fit_ref_param(p)?;
     let (height, width) = match str_param(p, "axis").unwrap_or("both") {
@@ -4048,6 +4071,15 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad("object.fit", format!("unknown axis `{other}`"))),
     };
     let mode = str_param(p, "mode").unwrap_or("fitProportionally").to_string();
+    if p.get("ids").is_none_or(Value::is_null)
+        && p.get("id").is_none_or(Value::is_null)
+        && let Some(anchor) = s.doc()?.selection.anchored
+    {
+        if mode != "fitProportionally" {
+            return Err(bad("object.fit", "anchored images support Fit Content Proportionally"));
+        }
+        return super::anchored::fit_graphic(s, anchor);
+    }
     let doc = &s.doc()?.doc;
     let ids: Vec<_> =
         targets(s, p)?.into_iter().filter(|id| doc.item(*id).is_some_and(|it| !it.locked && doc.layer(it.layer).is_none_or(|l| !l.locked))).collect();

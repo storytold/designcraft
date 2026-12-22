@@ -5,7 +5,7 @@
 
 use craft_behavior::{EditEvents, Value as Bindable};
 use craft_theme::{Rgba, Srgba};
-use craft_ui_widgets::choice::{Checkbox, Swatch};
+use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft_ui_widgets::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::form::Field;
@@ -31,6 +31,7 @@ const DOCUMENT_SECTIONS: &[(&str, &str)] = &[
     ("general", "General"),
     ("interface", "Interface"),
     ("uiScaling", "UI Scaling"),
+    ("quickApply", "Quick Apply"),
     ("type", "Type"),
     ("advancedType", "Advanced Type"),
     ("composition", "Composition"),
@@ -46,6 +47,7 @@ const DOCUMENT_SECTIONS: &[(&str, &str)] = &[
     ("display", "Display Performance"),
     ("black", "Appearance of Black"),
     ("files", "File Handling"),
+    ("clipboard", "Clipboard Handling"),
 ];
 
 /// The sections with no document open: application options, and Units & Increments for new documents.
@@ -53,6 +55,7 @@ const APP_SECTIONS: &[(&str, &str)] = &[
     ("general", "General"),
     ("interface", "Interface"),
     ("uiScaling", "UI Scaling"),
+    ("quickApply", "Quick Apply"),
     ("type", "Type"),
     ("composition", "Composition"),
     ("units", "Units & Increments"),
@@ -63,6 +66,7 @@ const APP_SECTIONS: &[(&str, &str)] = &[
     ("storyEditor", "Story Editor Display"),
     ("display", "Display Performance"),
     ("files", "File Handling"),
+    ("clipboard", "Clipboard Handling"),
 ];
 
 /// The AI Agents section: the shared Agents page of the Craft apps, listed while this window takes agents. Without the
@@ -148,16 +152,6 @@ fn agents_section(app: &mut DesignApp, ui: &mut Ui, lang: &str) {
 #[cfg(target_arch = "wasm32")]
 fn agents_section(_: &mut DesignApp, _: &mut Ui, _: &str) {}
 
-/// The height both panes keep, so a lower section's options stay in view.
-const PANE_HEIGHT: f32 = 440.0;
-/// What the dialog's title, footer and padding take of the window's height: the panes stay within what is left, and scroll.
-const CHROME_HEIGHT: f32 = 150.0;
-
-/// The height of the section list and the options pane: [`PANE_HEIGHT`], or what a small window leaves of it.
-fn pane_height(ui: &Ui) -> f32 {
-    (super::framework::main_window_rect(ui.ctx()).height() - CHROME_HEIGHT).clamp(120.0, PANE_HEIGHT)
-}
-
 /// The value after a control's `events`, when they changed `before`.
 fn edited<T: Bindable>(events: EditEvents<T>, before: T) -> Option<T> {
     let mut next = before.clone();
@@ -183,7 +177,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     Row::new().id_salt("preferences_form").fill_width().show(ui, |ui, _| {
         // The sections read as navigation, as the native window's selectable list did: one Tab stop, the arrow keys
         // move through it and pick, and the picked row is highlighted. The column scrolls to the sections past the fold.
-        Stack::new().id_salt("preferences_sections").scroll(Scroll::vertical()).room_height(pane_height(ui)).show(ui, |ui, _| {
+        Stack::new().id_salt("preferences_sections").scroll(Scroll::vertical()).room_height(super::framework::body_room(ui)).show(ui, |ui, _| {
             let captions: Vec<(&str, String)> = sections.iter().map(|(id, label)| (*id, tr(label))).collect();
             if let Some(next) = crate::dialogs::framework::section_list(ui, "preferences", tr("Preferences"), &captions, current) {
                 d.fields.insert("section".into(), json!(next));
@@ -196,7 +190,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             .id_salt(("preferences_options", current))
             .fill_width()
             .scroll(Scroll::vertical())
-            .room_height(pane_height(ui))
+            .room_height(super::framework::body_room(ui))
             .pad(Pad::Control)
             .gap(Gap::Section)
             .show(ui, |ui, _| {
@@ -212,6 +206,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                         slider(ui, d, "storyEditorSize", &tr("Font Size:"), Range { default: 14.0, min: 8.0, max: 36.0, step: 1.0 }, " pt");
                     }),
                     "files" => files(ui, d, &lang),
+                    "clipboard" => clipboard(ui, d, &lang),
                     "type" => type_options(ui, d, &lang),
                     "composition" => composition(ui, d, &lang),
                     "advancedType" => advanced_type(ui, d, &lang),
@@ -223,6 +218,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                         });
                         group(ui, &tr("Panels"), |ui| check(ui, d, "autoCollapseIconicPanels", &tr("Auto-Collapse Iconic Panels")));
                     }
+                    "quickApply" => quick_apply(ui, d, &lang),
                     "grids" => grids(ui, d, &lang),
                     "guides" => guides(ui, d, &lang),
                     "display" => group(ui, &tr("Options"), |ui| {
@@ -419,8 +415,8 @@ fn general(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     group(ui, &tr("Page Numbering"), |ui| check(ui, d, "absolutePageNumbers", &tr("Absolute Numbering (instead of Section Numbering)")));
 }
 
-/// Interface: the Appearance page over the suite's themes (a pick shows at once; OK keeps it, Cancel goes back to what
-/// Preferences opened with), then the Tools panel's columns.
+/// Interface: the suite's Appearance group (a pick shows at once; OK keeps it, Cancel goes back to what Preferences
+/// opened with), then the Tools and Control panels' placement.
 fn interface(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
@@ -433,41 +429,33 @@ fn interface(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     });
 }
 
-/// The Appearance page. Its picks go into the appearance draft ([`crate::appearance::Draft`]), which the app shows at
-/// once; OK writes it and Cancel drops it.
+/// Quick Apply: which lists Quick Apply searches.
+fn quick_apply(ui: &mut Ui, d: &mut Dialog, lang: &str) {
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+    group(ui, &tr("Quick Apply Lists"), |ui| {
+        for kind in crate::menus::QuickType::ALL {
+            check(ui, d, &format!("quickApply.{}", kind.key()), &tr(kind.label()));
+        }
+    });
+}
+
+/// The suite's Appearance group. Its edits go into the appearance draft ([`AppearanceDraft`](craft_theme_store::AppearanceDraft)),
+/// which the app shows at once; OK writes it and Cancel drops it. Import Theme…, Remove… and favourites change the
+/// suite's library at once.
 fn appearance(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
-    use craft_theme::ThemeId;
     use craft_theme::variant::Tone;
-    use craft_theme_store::ui::AppearancePage;
+    use craft_ui::patterns::preferences::appearance::AppearanceGroup;
     use craft_ui_widgets::notices::{Notice, NoticeAction, NoticeLayout};
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
-    app.appearance.draft_mut(&app.ui.theme);
 
-    // Whose choice the page edits: the suite's, or DesignCraft's alone.
-    let own = app.appearance.own_on(&app.ui.theme);
-    let label = tr("Use a different theme in DesignCraft");
-    let out = Checkbox::new(Bind::given(own)).label(label).id_salt("preferences_theme_own").show(ui);
-    if let Some(on) = edited(out.events, own) {
-        app.appearance.set_draft_own(on, &app.ui.theme);
+    let view = app.appearance.view(&app.ui.theme);
+    let out = AppearanceGroup::new(&view, Bind::bound(app.appearance.draft_mut())).show(ui);
+    if out.changed {
+        app.appearance.draft_changed();
         d.fields.remove("status");
     }
-
-    let view = app.appearance.page_view(&app.ui.theme);
-    let favorites: Vec<ThemeId> = app.ui.theme.favorite_themes.iter().filter_map(|id| ThemeId::parse(id).ok()).collect();
-    // Unknown OS answer previews as the other mode does at start (dark), which is what Auto resolves to then.
-    let system_dark = craft_ui_widgets::runtime::env::system_appearance(ui.ctx()).appearance.mode != Some(craft_theme::Mode::Light);
-    let mut change = craft_theme_store::SelectionChange::default();
-    let page =
-        AppearancePage::new(&view, Bind::bound(&mut change)).favorites(&favorites).size(false).text_size(false).system_dark(system_dark).show(ui);
-    app.appearance.edit_draft(change, &app.ui.theme);
-    if let Some(id) = page.favorite_toggled {
-        let saved = &mut app.ui.theme.favorite_themes;
-        match saved.iter().position(|f| f == id.as_str()) {
-            Some(at) => {
-                saved.remove(at);
-            }
-            None => saved.push(id.as_str().to_owned()),
-        }
+    if let Some(action) = out.action {
+        app.appearance.run(action);
     }
 
     // The suite's own news, under the rows.
@@ -535,7 +523,7 @@ fn files(ui: &mut Ui, d: &mut Dialog, lang: &str) {
         let recent = Range { default: 20.0, min: 0.0, max: f64::from(designcraft_engine::MAX_RECENT_FILES), step: 1.0 };
         number(ui, d, "recentFilesMax", &tr("Number of Recent Items to Display:"), recent, 0, None);
     });
-    group(ui, &tr("Links"), |ui| check(ui, d, "linkTextFiles", &tr("Create Links When Placing Text Files")));
+    group(ui, &tr("Links"), |ui| check(ui, d, "linkTextFiles", &tr("Create Links When Placing Text and Spreadsheet Files")));
     group(ui, &tr("Saving"), |ui| {
         let save_format = d.s("saveFormat");
         choose_text(
@@ -550,6 +538,32 @@ fn files(ui: &mut Ui, d: &mut Dialog, lang: &str) {
         Text::new(tr("InDesign Markup: new documents are saved as .idml, and an opened .idml file is saved back to itself."))
             .shade(Shade::Muted)
             .show(ui);
+    });
+}
+
+/// Clipboard Handling: whether content from other applications pastes with its formatting or as plain text.
+fn clipboard(ui: &mut Ui, d: &mut Dialog, lang: &str) {
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+    group(ui, &tr("When Pasting from Other Applications"), |ui| {
+        // Anything but Text Only shows as the default, Text and Formatting.
+        let current: &'static str = if d.s("clipboardPaste") == "textOnly" { "textOnly" } else { "formatted" };
+        Row::new().id_salt("preferences_clipboard_paste_row").show(ui, |ui, _| {
+            Text::new(tr("Paste:")).show(ui);
+            let shown = RadioGroup::new(tr("Paste"), Bind::given(current)).id_salt("preferences_clipboard_paste").show(ui, |ui, _| {
+                Stack::new().id_salt("preferences_clipboard_paste_choices").show(ui, |ui, _| {
+                    Radio::new("formatted").label(tr("Text and Formatting")).show(ui);
+                    Radio::new("textOnly").label(tr("Text Only")).show(ui);
+                });
+            });
+            if let Some(next) = edited(shown.output.events, current) {
+                d.fields.insert("clipboardPaste".into(), json!(next));
+            }
+        });
+        Text::new(tr(
+            "Text Only pastes tables from other applications as tab-separated text, which can fill selected table cells or be converted with Table › Convert Text to Table.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
     });
 }
 
@@ -697,12 +711,17 @@ mod tests {
     }
 
     /// The app's dialog host with the framework installed, as the desktop shell runs it.
-    fn open(mut app: DesignApp) -> Window {
+    fn open(app: DesignApp) -> Window {
+        open_at(app, 1.0)
+    }
+
+    /// [`open`] on a display of `pixels_per_point`.
+    fn open_at(mut app: DesignApp, pixels_per_point: f32) -> Window {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         app.raw_input_hook(&ctx, &mut egui::RawInput::default());
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(vec2(1100.0, 900.0)).build_ui_state(
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(1100.0, 900.0)).with_pixels_per_point(pixels_per_point).build_ui_state(
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
@@ -762,6 +781,9 @@ mod tests {
 
     /// Chooses `option` in the select named `label`: opens it, then clicks the listed entry.
     fn pick(h: &mut Window, label: &str, option: &str) {
+        // A page taller than the window scrolls the select into view first.
+        h.get_by_role_and_label(Role::ComboBox, label).scroll_to_me();
+        steps(h, 2);
         click(h, Role::ComboBox, label);
         let at = h.query_all_by_label(option).last().unwrap_or_else(|| panic!("{option} is listed")).rect().center();
         click_at(h, at);
@@ -812,6 +834,24 @@ mod tests {
         assert!(h.query_by_role_and_label(Role::ListItem, "Units & Increments").is_some());
     }
 
+    /// The theme list's "Built-in" heading under the pointer: the list gives every row its "More" button, revealed on
+    /// hover, and a heading row declares no parts, so the hovered heading must not paint one (a debug assertion in
+    /// `PaintUi::face_with`). The pointer comes in from the page's right edge, where its scroll bar is, at 2x.
+    #[test]
+    fn hovering_the_theme_lists_heading_paints_no_undeclared_part() {
+        let mut h = open_at(with_preferences("interface"), 2.0);
+        h.set_size(vec2(1100.0, 520.0));
+        steps(&mut h, 4);
+        let heading = h.query_all_by_label("Built-in").next().expect("the theme list's Built-in heading").rect();
+        let dialog = h.query_all_by_role(Role::Dialog).next().expect("Preferences").rect();
+        let mut x = dialog.right();
+        while x > heading.left() {
+            event(&mut h, Event::PointerMoved(egui::pos2(x, heading.center().y)));
+            steps(&mut h, 1);
+            x -= 4.0;
+        }
+    }
+
     #[test]
     fn a_check_box_edits_the_draft_and_ok_saves_it() {
         let mut h = open(with_preferences("general"));
@@ -824,27 +864,42 @@ mod tests {
         assert_eq!(h.state().session.prefs.scale_strokes, !before);
     }
 
-    /// Picks the theme chip named `name` in the Dark Theme row (the last such chip: the Light Theme row comes first).
-    fn pick_dark_chip(h: &mut Window, name: &str) {
-        let at = h.query_all_by_role_and_label(Role::RadioButton, name).last().unwrap_or_else(|| panic!("no chip named {name}")).rect().center();
+    /// Quick Apply's lists have a page of their own, not the Interface page; OK saves a toggled one.
+    #[test]
+    fn the_quick_apply_page_holds_the_lists_and_ok_saves_a_toggle() {
+        let h = open(with_preferences("interface"));
+        assert!(!shows(&h, "Quick Apply Lists"), "Interface no longer lists them");
+        let mut h = open(with_preferences("quickApply"));
+        assert!(shows(&h, "Quick Apply Lists"));
+        assert!(crate::menus::shown_types(&h.state().ui).contains(&crate::menus::QuickType::CellStyles));
+        click(&mut h, Role::CheckBox, "Cell Styles");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert!(!crate::menus::shown_types(&h.state().ui).contains(&crate::menus::QuickType::CellStyles));
+    }
+
+    /// Picks the theme named `name` in the Appearance group's theme list.
+    fn pick_theme(h: &mut Window, name: &str) {
+        let at = h.query_all_by_label(name).last().unwrap_or_else(|| panic!("no theme row named {name}")).rect().center();
         click_at(h, at);
     }
 
-    /// The Appearance page: a chip pick shows its theme at once without a suite write, Cancel goes back, OK writes
-    /// one suite change; with "Use a different theme in DesignCraft" on, OK keeps the pick for DesignCraft alone.
+    /// The Appearance group: a theme pick shows at once without a suite write, Cancel goes back; OK writes
+    /// DesignCraft's own choice (Apply to starts on DesignCraft), or the suite's with All Apps.
     #[test]
-    fn an_appearance_pick_shows_at_once_cancel_goes_back_and_ok_writes_the_suite_or_the_app_choice_with_the_tools_columns() {
+    fn an_appearance_pick_shows_at_once_cancel_goes_back_and_ok_writes_the_app_or_the_suite_choice_with_the_tools_columns() {
+        use craft_theme_store::Scope;
         let mut h = open(with_preferences("interface"));
-        for label in ["Appearance", "Use a different theme in DesignCraft", "Panels", "Tools Panel:"] {
+        for label in ["Appearance", "Apply to", "All Apps", "Panels", "Tools Panel:"] {
             assert!(shows(&h, label), "{label}");
         }
         steps(&mut h, 3);
         let opened = h.state().appearance.look().theme.clone();
-        let suite = h.state().appearance.client().accepted().suite.clone();
+        let accepted = h.state().appearance.client().accepted().clone();
         let name = if opened.as_str() == "craft.graphite" { "Pro" } else { "Graphite" };
-        pick_dark_chip(&mut h, name);
+        pick_theme(&mut h, name);
         assert_ne!(h.state().appearance.look().theme, opened, "a pick shows at once");
-        assert_eq!(h.state().appearance.client().accepted().suite, suite, "nothing reaches the suite before OK");
+        assert_eq!(h.state().appearance.client().accepted().suite, accepted.suite, "nothing reaches the suite before OK");
         click(&mut h, Role::Button, "Cancel");
         assert!(h.state().ui.dialog.is_none());
         steps(&mut h, 2);
@@ -852,21 +907,23 @@ mod tests {
 
         let mut h = open(with_preferences("interface"));
         steps(&mut h, 3);
-        pick_dark_chip(&mut h, name);
+        pick_theme(&mut h, name);
         pick(&mut h, "Tools Panel:", "Double Column");
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
-        assert_ne!(h.state().appearance.client().accepted().suite, suite, "OK writes the pick to the suite");
+        let app = Scope::App(crate::appearance::designcraft());
+        assert_eq!(h.state().appearance.client().accepted().suite, accepted.suite, "for DesignCraft the suite is unchanged");
+        assert_ne!(h.state().appearance.client().accepted().entry(&app), accepted.entry(&app), "OK writes DesignCraft's own choice");
         assert!(h.state().ui.tools_double_column);
 
         let mut h = open(with_preferences("interface"));
         steps(&mut h, 3);
         let suite = h.state().appearance.client().accepted().suite.clone();
-        click(&mut h, Role::CheckBox, "Use a different theme in DesignCraft");
-        pick_dark_chip(&mut h, name);
+        let at = h.query_all_by_label("All Apps").last().expect("Apply to › All Apps").rect().center();
+        click_at(&mut h, at);
+        pick_theme(&mut h, name);
         click(&mut h, Role::Button, "OK");
-        assert_eq!(h.state().appearance.client().accepted().suite, suite, "with the switch on the suite is unchanged");
-        assert!(h.state().ui.theme.app_theme.is_some(), "DesignCraft keeps the pick");
+        assert_ne!(h.state().appearance.client().accepted().suite, suite, "with All Apps OK writes the suite's choice");
     }
 
     #[test]

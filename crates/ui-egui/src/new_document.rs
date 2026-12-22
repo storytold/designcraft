@@ -272,6 +272,7 @@ pub(crate) fn create(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String
 pub(crate) fn end_preview(app: &mut DesignApp) {
     let uid = app.session.end_new_document_preview();
     forget_view(app, uid);
+    crate::canvas::apply_view_shifts(app);
 }
 
 /// End a preview whose New Document window has gone or no longer previews (closed over the

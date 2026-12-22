@@ -10,9 +10,10 @@ use super::{
     updates_ui,
 };
 
-mod clipboard;
+pub(crate) mod clipboard;
 mod commands;
 mod control;
+pub(crate) mod control_clipboard;
 pub(crate) mod file_dialogs;
 mod files;
 mod frame;
@@ -90,11 +91,24 @@ impl DesignApp {
         let now = now_ms() / 1000.0;
         #[cfg(not(target_arch = "wasm32"))]
         let dialog_wake = std::sync::Arc::new(std::sync::OnceLock::new());
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_panels = {
+            let wake = dialog_wake.clone();
+            let (service, panels) = craft_dialogs::service::FileService::new(craft_dialogs::Wake::new(move || {
+                if let Some(ctx) = wake.get() {
+                    egui::Context::request_repaint(ctx);
+                }
+            }));
+            crate::framework_host::set_files(std::sync::Arc::new(service));
+            panels
+        };
         DesignApp {
             pending_pdf: None,
             pending_pdf_rest: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             file_dialogs: file_dialogs::new_dialogs(dialog_wake.clone()),
+            #[cfg(not(target_arch = "wasm32"))]
+            file_panels,
             #[cfg(not(target_arch = "wasm32"))]
             asked: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -131,7 +145,9 @@ impl DesignApp {
             host_order_frame: None,
             control_input_frame: Default::default(),
             clipboard_guard_installed: false,
+            control_clipboard: Default::default(),
             story_editor: None,
+            story_editor_view: Default::default(),
             spelling_context: None,
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -184,8 +200,11 @@ impl DesignApp {
             recovery_writing: false,
             egui_ctx: None,
             in_control: false,
+            copy_from_elsewhere: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            copying: None,
+            #[cfg(target_arch = "wasm32")]
             object_clip_text: None,
-            object_clip_change: None,
             ime_marked: None,
             input_source: None,
             ime_discard: false,
@@ -208,12 +227,21 @@ impl DesignApp {
             live_preview: LivePreview::default(),
             updates_rt: updates_ui::Runtime::default(),
             data_merge_notice: None,
+            clipboard_size_status: None,
         }
     }
 
     pub fn status(&mut self, s: impl Into<String>) {
         self.ui.status_since_ms = now_ms();
         self.ui.status = s.into();
+        self.clipboard_size_status = None;
+    }
+
+    /// [`DesignApp::status`] for a message that comes away from the keyboard focus: the status
+    /// line shows it and the polite live region says it on the next frame.
+    pub fn status_announced(&mut self, s: impl Into<String>) {
+        self.status(s);
+        self.ui.status_announce = Some(self.ui.status.clone());
     }
 
     /// "<feature>: <error>" in the status bar: the feature name is translated, the engine's own
@@ -282,6 +310,11 @@ impl DesignApp {
             self.input_ticks += 1;
         }
         let ctx = ui.ctx().clone();
+        // The dock asks for the Paragraph panel menu's rows again in this window's passes; a frame with no pass (a
+        // minimized window) keeps what the last one asked.
+        if ctx.current_pass_index() == 0 {
+            self.ui.paragraph_menu_asked = false;
+        }
         // The Transform pilot's field rects are this frame's only: a frame that draws no pilot field
         // (bespoke units, no selection, Properties hidden) reports none rather than the last ones.
         self.framework_fields.clear();
@@ -330,6 +363,14 @@ impl DesignApp {
         // Presentation began first) lapses instead of taking focus later, unasked.
         if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
             self.ui.control_bar_focus_pending = false;
+        }
+        // Settled every frame, drawn or not, so a hidden Control panel doesn't bring back a stale choice.
+        crate::selection_context::settle_table_choice(self);
+        // A hidden Control panel announces nothing on its return, and a choice made meanwhile doesn't silence the
+        // next change.
+        if presenting || !self.ui.control_bar || self.session.active().is_none() || self.ui.hidden_panels != 0 {
+            self.ui.control_bar_last_mode = None;
+            self.ui.control_bar_mode_chosen = false;
         }
         if !presenting {
             chrome::app_bar(self, ui);

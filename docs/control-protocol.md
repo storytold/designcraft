@@ -47,17 +47,18 @@ are not checked; the package it writes is), as is input it queues that would, an
 | `engine.execute` / `ui.menu.invoke` | `{command, params}` | Run any engine or UI command (see `engine.commands`). `ui.menu.invoke` without `params` acts like choosing the menu item: a command labelled "…" that takes parameters opens its dialog. A key the command's params description doesn't name is an error (`unknown parameter …`), not ignored |
 | `engine.commands` | — | Every command: id, label, menu path, shortcut, params doc, enabled |
 | `document.inspect` | — | Pages, spreads, items, stories (overset), styles, swatches, selection |
-| `ui.inspect` | — | Tool, UI state, view (zoom/origin), canvas rect, panel layout (`docking`), perf, Separations Preview (`separations`: plate, ink limit, each separated spread's plates), interface theme (`appearance`: the `window.appearance` report) |
+| `ui.inspect` | — | Tool, UI state, view (zoom/origin), canvas rect, panel layout (`docking`), perf, Separations Preview (`separations`: plate, ink limit, each separated spread's plates), interface theme (`appearance`: the `window.appearance` report), the Control panel's mode (`controlBar.mode`: `page`, `text`, `table` or `object`) |
 | `ui.docking` | — | The panel layout in use, the focused panel and the docking hit rects (see Shared panel docking) |
 | `ui.menu.list` / `ui.tool.list` | — | Menu tree / Tools panel groups |
 | `ui.tool.select` | `{tool}` | Select a tool (`selection`, `type`, `rectangleFrame`, …) |
-| `ui.pointer` | `{events:[{kind: down\|drag\|up\|move\|doubleclick, x, y, space?: "screen"\|"canvas", clicks?}], mods?}` | Drive the active tool through the same code path as the mouse; `clicks` on a `down` is the press count (3 = triple click); returns the selection, the tool and its cursor at the last event (e.g. `LoadedText`, `ThreadLink`, `Unthread`) |
+| `ui.pointer` | `{events:[{kind: down\|drag\|up\|move\|doubleclick, x, y, space?: "screen"\|"canvas", clicks?, mods?}], mods?}` | Drive the active tool through the same code path as the mouse; `clicks` on a `down` is the press count (3 = triple click); `mods` is `{shift?, alt?, cmd?, ctrl?, space?}`, and an event's own `mods` replace the request's for that event, so one request can change modifiers between events; an unknown key or non-boolean value is an error and runs no event; returns the selection, the tool and its cursor at the last event (e.g. `LoadedText`, `ThreadLink`, `Unthread`) |
 | `ui.key` / `ui.text` | `{key, shift?, alt?, cmd?}` / `{text}` | Synthetic keyboard input (typing into a text frame) |
 | `ui.ime` | `{preedit?, active?: [start, end], commit?}` | Input method events as the system IME sends them: marked text (shown in place, `active` is the clause being converted, in characters) and the committed text (typed as one `text.insert`) |
 | `ui.paste` | `{text}` or `{image}` | What Ctrl/Cmd+V delivers from the system clipboard: text into the text being edited, SVG markup (vector art copied in Illustrator, VectorCraft or Figma) as editable paths in the middle of the view, or an image (`image`: an image file as base64) as an embedded image in the selected empty frame or in the middle of the view (`edit.pasteImage`) |
-| `ui.move` / `ui.click` / `ui.drag` | screen points, `button?: left\|right\|middle`, `count?: 1–255` (click/drag, default 1), `steps?: positive integer` (drag, default 8) | Real egui pointer input — reaches every widget, menu and panel |
+| `ui.clipboard.set` / `ui.clipboard.get` | `{text}` / — | The clipboard control requests use in place of the system clipboard, which they never read or write. `set` is another application's copy: Edit › Paste and the other Paste commands run afterwards by control read it, until a Copy or Cut under control replaces it. `get` returns `{text}`, the text of that last Copy or Cut or of `set`; `null` when it holds none. Until the first `set`, Paste under control takes the session's own copy as before |
+| `ui.move` / `ui.click` / `ui.drag` | screen points, `button?: left\|right\|middle`, `count?: 1–255` (click/drag, default 1), `steps?: positive integer` (drag, default 8), `mods?: {shift?, alt?, cmd?, ctrl?}` (click/drag), `modsAt?: [{step, mods}]` (drag) | Real egui pointer input — reaches every widget, menu and panel. `mods` are held from the press; `modsAt` changes them from drag step `step` on (0 is the press, `steps` the last move before the release; steps must increase). Each change reaches egui as a modifier change ahead of that step's pointer event, and the modifiers are released after the gesture. An unknown key, a step past `steps` or steps that do not increase are errors and queue nothing |
 | `ui.set` | `{brightness?, theme?, appearanceMode?, contrast?, motion?, scope?, panel?, status?, rulers?, guides?, frameEdges?, baselineGrid?, documentGrid?, textThreads?, linkBadge?, screenMode?, zoom?, page?, fit?, controlBar?, controlBarDock?, closePanel?, dockExpanded?}` | UI state. Every key given applies; the reply carries the error of each one that fails, in order |
-| `ui.dialog.open` | `{id, fields?}` | Open a dialog by id (e.g. `paragraphStyleOptions` or `characterStyleOptions` with `{name, section}`, or `{new: true}` for a new style) |
+| `ui.dialog.open` | `{id, fields?}` | Open a dialog by id (e.g. `paragraphStyleOptions` or `characterStyleOptions` with `{name, section}`, or `{new: true}` for a new style; `cellOptions` with `{tab: "rowsColumns"}` opens Cell Options on the target cells at that tab, with Diagonal Lines values under `diagonal`, and `diagonalLines` opens it at Diagonal Lines with those values at the top level; in `ui.dialog.set` on Cell Options, inset fields are `insetTop`…`insetRight` and `graphicInsetTop`…`graphicInsetRight`, and Diagonal Lines fields are `lines`, `inFront` and `diagonal.<key>`) |
 | `ui.dialog.set` / `ui.dialog.confirm` / `ui.dialog.cancel` | `{field, value}` | Fill and confirm the open dialog |
 | `ui.resize`, `ui.focus` | | Window control |
 | `ui.screenshot` | `{path?, inline?}` | PNG of the whole window, written to `path`; with `inline: true` and no `path`, in the reply as `pngBase64` |
@@ -89,7 +90,7 @@ The MCP server (`designcraft-cli mcp`) wraps the same methods for Claude and oth
 most 10,003 pending synthetic events, including control input already waiting for native frames. A
 click uses `1 + 2 * count` events; a drag uses `1 + steps + 2 * count`. The count includes the
 initial click or drag; further clicks occur at its endpoint. An empty queue therefore accepts
-a single drag with up to 10,000 steps. `count` is a JSON integer from 1 through 255 and `steps` a
+a single drag with up to 10,000 steps. Modifier changes count as events too: with `mods` or `modsAt`, one event sets the modifiers before the press (even when none are held), one more is added for each step where they change, and one releases them after the gesture if any are still held. `count` is a JSON integer from 1 through 255 and `steps` a
 positive JSON integer when supplied; invalid or over-budget requests return `ok: false` and leave pending
 input unchanged. Oversized gestures are rejected rather than truncated. Wait for queued input
 to finish before retrying a request that would exceed the pending-event limit.
@@ -105,19 +106,32 @@ has a draft or a Cancel.
 |---|---|---|
 | `window.theme` | `{theme, slot?: light\|dark\|both, mode?: light\|dark\|system, scope?: suite\|app}` | Picks theme `theme` (an id from `window.appearance`'s `themes`). Without `slot`, a theme with both variants goes in both slots and a single-variant theme in its own, and the mode (in the same scope) switches to that variant when the other one shows, so the pick shows. `mode` sets the mode in the same pick: an Appearance menu row is `{theme, slot: "dark", mode: "dark"}` (or light). A slot the theme has no variant for, an unknown id or a library theme that can't be loaded is an error that names it, and nothing changes |
 | `window.appearanceMode` | `{mode: light\|dark\|system\|next, scope?}` | The mode. `next` is the other of light and dark from the mode shown (Appearance › Next Mode) |
-| `window.contrast` | `{contrast: standard\|high\|system\|toggle}` | The contrast, always for the suite: `scope: "app"` is an error. `toggle` sets high, or standard while high is chosen |
-| `window.motion` | `{motion: full\|reduced\|system}` | Motion, always for the suite: `scope: "app"` is an error |
-| `window.appearance` | — | `{suite, app, applies, shown, notices, conflict, themes}`: the suite's choice with defaults filled in (`themeLight`, `themeDark`, `mode`, `contrast`, `motion`); DesignCraft's own choice (`themeLight`, `themeDark`, `mode`, each null when not set) or null; `applies` (`app` while DesignCraft has its own choice); what shows (`theme`, `name`, `mode`, `contrast`, `motion`); `notices` (`unknownTheme`, `onlyVariant`, `systemSilent`: why the theme or mode shown differs from the choice); `conflict` (another Craft app's choice blocked the last change); `themes` (`id`, `name`, `variants`, `source: builtin\|library`) |
+| `window.contrast` | `{contrast: standard\|high\|system\|toggle, scope?}` | The contrast (scope as below). `toggle` sets high, or standard while high is chosen |
+| `window.motion` | `{motion: full\|reduced\|system, scope?}` | Motion (scope as below) |
+| `window.appearance` | — | `{suite, app, applies, shown, notices, conflict, themes}`: the suite's choice with defaults filled in (`themeLight`, `themeDark`, `mode`, `contrast`, `motion`); DesignCraft's own choice (`themeLight`, `themeDark`, `mode`, `contrast`, `motion`, each null when not set) or null; `applies` (`app` while DesignCraft has its own choice); what shows (`theme`, `name`, `mode`, `contrast`, `motion`); `notices` (`unknownTheme`, `onlyVariant`, `systemSilent`: why the theme or mode shown differs from the choice); `conflict` (another Craft app's choice blocked the last change); `favorites` (the suite's favourite theme ids, shared by every Craft app); `themes` (`id`, `name`, `variants`, `source: builtin\|library`) |
 | `window.appearanceApplyMine` | — | Sends the change another app's choice blocked again, as Preferences' Apply Mine does; an error when nothing was blocked |
-| `window.brightness` | `{brightness: dark\|mediumDark\|mediumLight\|light\|highContrast, scope?}` | The earlier interface levels: each picks its theme and mode, and the suite's contrast (with `scope: "app"`, contrast is written only when the level needs another one than shows). An unknown level is an error |
+| `window.brightness` | `{brightness: dark\|mediumDark\|mediumLight\|light\|highContrast, scope?}` | The earlier interface levels: each picks its theme, mode and contrast. An unknown level is an error |
 
-`scope: "suite"` changes every Craft app that follows the suite. `scope: "app"` changes DesignCraft alone: its own
-theme and mode lie over the suite's, and a field it doesn't set follows the suite. Without `scope`, `window.theme`,
+`scope: "suite"` changes every Craft app that follows the suite, and clears the fields it sets from every app's own
+choice. `scope: "app"` changes DesignCraft alone: its own choice is its entry in the suite's selection, its fields lie
+over the suite's, and a field it doesn't set follows the suite. Without `scope`, `window.theme`,
 `window.appearanceMode` and `window.brightness` change DesignCraft's own choice while it has one (`window.appearance`
-reports `applies: "app"`, Preferences' "Use a different theme in DesignCraft" is on), so a pick always shows; else the
-suite's. The Window menu and `ui.set` follow the same rule.
-`window.theme {theme: null, scope: "app"}` turns DesignCraft's own choice off again, so it follows the suite.
-Contrast and motion have no app scope.
+reports `applies: "app"`), so a pick always shows; else the suite's. `window.contrast` and `window.motion` change
+DesignCraft's own field while it sets one, else the suite's. `ui.set` follows the same rule. The Appearance menu's rows always change DesignCraft's own choice
+(`scope: "app"`); Preferences' Appearance group chooses with its Apply to row.
+`window.theme {theme: null, scope: "app"}` clears DesignCraft's own choice, so it follows the suite in every field.
+
+## Control panel
+
+`ui.inspect` reports the controls the Control panel shows as `controlBar.mode`: `page` with the Page tool, `table`
+while cells are selected (or the table controls were chosen inside the table), `text` for text and the insertion
+point, `object` otherwise. `window.controlBarMode {mode}` picks among them:
+
+| `mode` | Result |
+|---|---|
+| `character`, `paragraph` | The text controls with A or ¶ (`"character"` or `"paragraph"`). Inside a table the text controls stay chosen while the selection stays in that table |
+| `table` | The Table Formatting Controls while the insertion point or a cell selection is in a table: `{mode: "table"}`, held while the selection stays in that table. Outside a table it is an error and nothing changes |
+| none | Toggles A and ¶ |
 
 ## Shared panel docking
 

@@ -31,6 +31,8 @@ impl DesignApp {
         self.announce_history_trim();
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
+        self.poll_copy();
+        #[cfg(not(target_arch = "wasm32"))]
         let _ = self.dialog_wake.set(ctx.clone());
         // Host-ordered work (an injected batch, a native menu action) holds the deliveries back for the rest of the frame
         // it was seen in, not only for the pass: they resume with the next host iteration. A frame can run a second pass
@@ -104,6 +106,9 @@ impl DesignApp {
             let theme = crate::i18n::tr(lang, "Theme");
             let variant = crate::i18n::tr(lang, if mode == craft_theme::Mode::Dark { "Dark" } else { "Light" });
             announce(ctx, format!("{theme}: {name}, {variant}"), Politeness::Polite);
+        }
+        if let Some(message) = self.ui.status_announce.take() {
+            craft_ui::runtime::access::announce(ctx, message, craft_ui::runtime::access::Politeness::Polite);
         }
         if self.restyle {
             self.ui.brightness = self.appearance.look().level();

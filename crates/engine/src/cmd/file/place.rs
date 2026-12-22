@@ -860,10 +860,11 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
     const ID: &str = "file.place";
     // The page's graphics link to the files the package names unless `embed`.
     let embed = p.get("embed").and_then(Value::as_bool) == Some(true);
-    let src = if format == Some(craft_file_formats::Format::Idml) && embed {
-        crate::cmd::interchange::import_idml_confined(bytes, str_param(p, "path").map(std::path::Path::new), 0).map_err(|e| bad(ID, e.to_string()))?
+    let (src, story_warnings) = if format == Some(craft_file_formats::Format::Idml) && embed {
+        crate::cmd::interchange::import_idml_confined_report(bytes, str_param(p, "path").map(std::path::Path::new), 0)
+            .map_err(|e| bad(ID, e.to_string()))?
     } else if format == Some(craft_file_formats::Format::Idml) {
-        let mut src = crate::cmd::interchange::import_idml_linking(bytes, str_param(p, "path").map(std::path::Path::new))
+        let (mut src, story_warnings) = crate::cmd::interchange::import_idml_linking(bytes, str_param(p, "path").map(std::path::Path::new))
             .map_err(|e| bad(ID, e.to_string()))?;
         let dst_doc = document_of(s);
         for asset in src.assets.values_mut() {
@@ -878,9 +879,9 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
                 }
             }
         }
-        src
+        (src, story_warnings)
     } else {
-        from_bytes(bytes)?
+        (from_bytes(bytes)?, Default::default())
     };
     let n = src.page_count();
     let page = p.get("layoutPage").and_then(Value::as_u64).unwrap_or(1) as usize;
@@ -899,7 +900,7 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
         (Some(x), Some(y)) => designcraft_geom::Vec2::new(x - pr.x0, y - pr.y0),
         _ => designcraft_geom::Vec2::new(-pr.x0, -pr.y0),
     };
-    let placed = s.edit(|d, sel| {
+    let (placed, warnings) = s.edit(|d, sel| {
         for sw in &src.swatches {
             if d.swatch(&sw.name).is_none() {
                 d.swatches.push(sw.clone());
@@ -925,13 +926,22 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
             }
         }
         *sel = Selection::items(new.clone());
-        Ok(new)
+        // What the import said about the stories placed (tables set as text on a path), not the rest.
+        let mut placed_stories: Vec<_> = story_map.keys().copied().collect();
+        placed_stories.sort_by_key(|sid| sid.0);
+        let warnings: Vec<String> = placed_stories.iter().filter_map(|sid| story_warnings.get(sid)).flatten().cloned().collect();
+        Ok((new, warnings))
     })?;
-    if placed.len() > 1 {
+    let mut out = if placed.len() > 1 {
         let g = s.execute("object.group", &json!({"ids": placed.iter().map(|i| i.0).collect::<Vec<_>>()}))?;
-        return Ok(json!({"id": g["id"], "items": placed.len()}));
+        json!({"id": g["id"], "items": placed.len()})
+    } else {
+        json!({"id": placed[0].0, "items": 1})
+    };
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
     }
-    Ok(json!({"id": placed[0].0, "items": 1}))
+    Ok(out)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
