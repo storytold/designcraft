@@ -268,10 +268,10 @@ impl DesignApp {
     }
 
     /// Run a paste command, then put back the copies the session held before it, also when it
-    /// fails. The person's clipboard and the control clipboard can each hold a copy made here, and
-    /// the session keeps the copies of both, so a paste that reads one of them must not lose the
-    /// other's. What a paste brings from another process stays in the session only while the
-    /// session holds no copy made here, until a later paste brings something else.
+    /// fails: the session may hold a copy that only the other clipboard (the person's or control's)
+    /// still has, and a paste that reads one of them must not lose it. What a paste brings from
+    /// another process stays in the session only while the session holds no copy made here, until a
+    /// later paste brings something else.
     pub(super) fn keeping_copies<R>(&mut self, paste: impl FnOnce(&mut Self) -> R) -> R {
         let s = &self.session;
         let held = (s.clipboard.clone(), s.text_clipboard.clone(), s.copied_tracks.clone());
@@ -1347,6 +1347,31 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_copy_made_after_pasting_another_process_s_objects_outlasts_a_paste_by_control() {
+        let foreign = copied().1.borrow().private.clone();
+        let (mut app, clip) = app_over(None);
+        clip.borrow_mut().private = foreign;
+        assert_eq!(pasted(&run_by(&mut app, false, "edit.paste", json!({})).unwrap()).len(), 2, "the other process's items");
+        let mut frame = |y: f64, text: &str| {
+            let rect = json!([72.0, y, 400.0, y + 60.0]);
+            app.session.execute("frame.create", &json!({"rect": rect, "content": "text", "text": text})).unwrap()["story"].as_u64().unwrap()
+        };
+        let (source, target) = (frame(72.0, "Bold"), frame(150.0, "target"));
+        app.session.execute("text.select", &json!({"story": source, "anchor": 0, "focus": 4})).unwrap();
+        app.run("type.bold", json!({})).unwrap();
+        run_by(&mut app, false, "edit.copy", json!({})).unwrap();
+        app.control_clipboard.set_from_elsewhere("Bold".into());
+        for (control, style) in [(true, None), (false, Some("Bold"))] {
+            app.session.execute("text.select", &json!({"story": target, "anchor": 0, "focus": 0})).unwrap();
+            run_by(&mut app, control, "edit.paste", json!({})).unwrap();
+            let doc = app.session.active().unwrap().doc.clone();
+            let st = doc.story(designcraft_doc::StoryId(target)).unwrap();
+            assert!(st.text.starts_with("Bold"), "control: {control}: {}", st.text);
+            assert_eq!(st.char_format_at(0).over.font_style.as_deref(), style, "control: {control}");
+        }
     }
 
     #[test]
