@@ -264,7 +264,7 @@ fn rows() -> Vec<Row> {
         // Adjacent matches at an anchor, where one edit sees what the other leaves.
         row(r"\r|Cap", "", "caption", "A\n▦\nB§link", (2, 0, 2)),
         row(r"\r|Cap", "", "between", "A\n▦\n▦\nB§link", (2, 0, 3)),
-        row(r"\r|Cap", "X", "caption", "AX\n▦\nXXXB§link", (4, 0, 0)),
+        cap(r"\r|Cap", "X", "AX\n▦\nXXXB§link", (4, 0, 0), "XXXB§link"),
         row(r"\r|Cap", "X", "between", "AX\n▦\nXXX\n▦\nXB§link", (5, 0, 0)),
         cap(r"\r|C", "", "A\n▦\napB§link", (2, 0, 2), "apB§link"),
         row(r"\r|C", "", "between", "A\n▦\nap\n▦\nB§link", (1, 0, 4)),
