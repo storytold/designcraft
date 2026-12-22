@@ -294,7 +294,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 let st = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
                 let del = r.start.min(st.len())..r.end.min(st.len());
-                st.delete(del.clone());
+                st.delete_before_insert(del.clone());
                 d.adjust_text_ranges(t.story, del, 0);
                 // Fresh ids, story and asset copies for every paste, as on the page.
                 let mut stories = std::collections::HashMap::new();
@@ -360,7 +360,7 @@ fn paste_slice(
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
             let r = r.start.min(st.len())..r.end.min(st.len());
-            st.delete(r.clone());
+            st.delete_before_insert(r.clone());
             // The tables still anchored once the selection is gone: a deleted table's id may
             // be handed to a pasted one.
             let before = anchored_table_ids(st);

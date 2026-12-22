@@ -229,8 +229,7 @@ pub(super) fn remove(st: &mut Story, table: u64) -> Option<Range<usize>> {
     let anchor_fmt = st.paras[anchor].clone();
     let r = if first < anchor { ranges[first].start..ranges[anchor].start } else { ranges[anchor].end..ranges[last].end };
     st.delete(r.clone());
-    // Deleting a `before` caption merges it into the anchor paragraph, which took the first
-    // caption paragraph's format.
+    // The anchor paragraph keeps its own format, whichever side the caption was on.
     if let Ok(anchor) = anchor_para(st, table) {
         st.paras[anchor] = ParaFormat { caption_of: None, ..anchor_fmt };
     }

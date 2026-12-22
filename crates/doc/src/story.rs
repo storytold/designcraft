@@ -635,8 +635,20 @@ impl Story {
         }
     }
 
-    /// Delete the byte range (clamped to char boundaries). Merged paragraphs keep the first one's format.
+    /// Delete the byte range (clamped to char boundaries). Merged paragraphs keep the first one's
+    /// format, unless the range is whole paragraphs with their returns: then nothing of them is
+    /// left, and the paragraph after them keeps its own.
     pub fn delete(&mut self, range: std::ops::Range<usize>) {
+        self.delete_range(range, true);
+    }
+
+    /// [`Story::delete`] as the first half of a replacement: the merged paragraph always keeps the
+    /// first one's format, which the text inserted in its place takes.
+    pub fn delete_before_insert(&mut self, range: std::ops::Range<usize>) {
+        self.delete_range(range, false);
+    }
+
+    fn delete_range(&mut self, range: std::ops::Range<usize>, drop_whole: bool) {
         let a = floor_char_boundary(&self.text, range.start.min(self.text.len()));
         let b = floor_char_boundary(&self.text, range.end.min(self.text.len())).max(a);
         if a == b {
@@ -655,6 +667,9 @@ impl Story {
         self.marks_deleted(a, b);
         let pi = self.para_at(a);
         let removed = self.text[a..b].bytes().filter(|c| *c == b'\n').count();
+        let whole = drop_whole && self.text[a..b].ends_with('\n') && (a == 0 || self.text[..a].ends_with('\n'));
+        // The paragraph whose format the merged one keeps.
+        let kept = if whole { pi + removed } else { pi };
         // Merged paragraphs keep the tables whose anchors survive the deletion (the fix-up gives
         // each its own paragraph again).
         let mut claims = Vec::new();
@@ -666,7 +681,7 @@ impl Story {
             let first = anchor(pi, ranges[pi].start..a);
             let end = ranges[pi + removed].end;
             let last = anchor(pi + removed, b.min(end)..end).map(|(at, id)| (at.saturating_sub(b - a), id));
-            self.paras[pi].table = first.or(last).map(|(_, id)| id);
+            self.paras[kept].table = first.or(last).map(|(_, id)| id);
             claims.extend(first.into_iter().chain(last));
         }
         // When only the last paragraph's text survives, it stays the caption it was, or stays no
@@ -677,7 +692,8 @@ impl Story {
         {
             self.paras[pi].caption_of = last;
         }
-        self.paras.drain(pi + 1..pi + 1 + removed);
+        let from = if whole { pi } else { pi + 1 };
+        self.paras.drain(from..from + removed);
         self.text.replace_range(a..b, "");
         self.remove_run_bytes(a, b - a);
         self.normalize();
@@ -688,7 +704,11 @@ impl Story {
     /// Replace a range with text (delete + insert using the format at the start of the range).
     pub fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
         let fmt = if range.start < range.end { self.format_after(range.start).clone() } else { self.insert_format_at(range.start).clone() };
-        self.delete(range.clone());
+        if text.is_empty() {
+            self.delete(range.clone());
+        } else {
+            self.delete_before_insert(range.clone());
+        }
         self.insert_with(range.start, text, fmt);
     }
 
@@ -992,6 +1012,33 @@ last");
         s.format_chars(0..12, |f| f.over.size = Some(20.0));
         assert_eq!(s.chars.len(), 1);
         s.check().unwrap();
+    }
+
+    #[test]
+    fn deleting_whole_paragraphs_keeps_the_next_ones_format() {
+        let styled = || {
+            let mut s = st("Head\n\nBody\nBlink");
+            for (i, p) in s.paras.iter_mut().enumerate() {
+                p.style = format!("P{i}");
+            }
+            s
+        };
+        let styles = |s: &Story| s.paras.iter().map(|p| p.style.clone()).collect::<Vec<_>>();
+        // The empty line, then "Body", each with its return.
+        let mut s = styled();
+        s.delete(5..6);
+        assert_eq!((s.text.as_str(), styles(&s)), ("Head\nBody\nBlink", vec!["P0".into(), "P2".into(), "P3".into()]));
+        let mut s = styled();
+        s.replace(6..11, "");
+        assert_eq!(styles(&s), ["P0", "P1", "P3"]);
+        s.check().unwrap();
+        // Joining two paragraphs, or replacing one with text, keeps the first one's format.
+        let mut s = styled();
+        s.delete(4..5);
+        assert_eq!(styles(&s), ["P0", "P2", "P3"]);
+        let mut s = styled();
+        s.replace(6..11, "New ");
+        assert_eq!((s.text.as_str(), styles(&s)), ("Head\n\nNew Blink", vec!["P0".into(), "P1".into(), "P2".into()]));
     }
 
     #[test]

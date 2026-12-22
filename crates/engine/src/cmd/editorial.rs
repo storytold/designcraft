@@ -175,7 +175,7 @@ fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(ID, "the selection holds a table, an anchored object, a note, a footnote, an endnote or a marker"));
             }
             let fmt = story.format_after(r.start).clone();
-            story.delete(r.clone());
+            story.delete_before_insert(r.clone());
             story.insert_with(r.start, &NOTE_MARK.to_string(), fmt);
             story.fix_marks();
             let k = story.text[..r.start].matches(NOTE_MARK).count();
