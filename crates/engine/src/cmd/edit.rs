@@ -351,7 +351,7 @@ fn paste_slice(
     source: &designcraft_doc::Document,
     tables: CopiedTables,
 ) -> Result<Value> {
-    // Type on a path can't hold a table: its tables come in as their text.
+    // A story only on paths can't hold a table: the tables come in as their text.
     let tables_as_text = if story_on_path(&s.doc()?.doc, t.story) { slice.tables_to_text().len() } else { 0 };
     check_paste_depth(s, &t, &slice)?;
     s.edit(|d, sel| {
@@ -696,12 +696,12 @@ pub(crate) fn tables_as_text_warning(n: usize) -> String {
     format!("text on a path can't hold a table; {n} table(s) converted to text")
 }
 
-/// Whether `story` runs through a frame of type on a path, which can't hold a table.
+/// Whether every frame of `story` is type on a path, so none can hold a table
+/// ([`designcraft_doc::TextFrameOptions::holds_tables`]). A story without a frame may still get one.
 pub(crate) fn story_on_path(doc: &designcraft_doc::Document, story: designcraft_doc::StoryId) -> bool {
     doc.story(story).is_some_and(|st| {
-        st.frames
-            .iter()
-            .any(|&id| doc.item(id).or_else(|| doc.anchored_item(id)).and_then(|it| it.text_frame()).is_some_and(|tf| tf.options.path.is_some()))
+        let mut frames = st.frames.iter().filter_map(|&id| doc.item(id).or_else(|| doc.anchored_item(id))?.text_frame()).peekable();
+        frames.peek().is_some() && !frames.any(|tf| tf.options.holds_tables())
     })
 }
 

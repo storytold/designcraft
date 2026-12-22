@@ -3706,6 +3706,56 @@ fn text_on_a_path_threads_into_a_frame_whose_table_stays_in_that_frame() {
     assert_eq!(with_table, [1], "the table is set in the frame, not on the path");
 }
 
+/// A story that runs along a path and through a frame takes a table wherever the caret is, and
+/// keeps it through IDML; only a story with no frame but paths turns tables into text.
+#[test]
+fn a_story_on_a_path_and_in_a_frame_takes_tables() {
+    for path_first in [true, false] {
+        let (mut s, _, _) = session_with_frame();
+        let table = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        let (source, id) = (table["story"].as_u64().unwrap(), table["table"].as_u64().unwrap());
+        let a = s.doc().unwrap().doc.story(doc::StoryId(source)).unwrap().table_anchor(id).unwrap();
+        // The path is longer than the frame is wide.
+        let line = s.execute("line.create", &json!({"a": [36, 700], "b": [536, 700]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("type.onPath", &json!({"id": line, "text": "On"})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [360, 36, 560, 400], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.insert", &json!({"text": "In"})).unwrap();
+        let (from, to) = if path_first { (line, frame) } else { (frame, line) };
+        let sid = s.execute("text.thread", &json!({"from": from, "to": to})).unwrap()["story"].as_u64().unwrap();
+        let story = |s: &Session| s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+
+        s.execute("text.select", &json!({"story": source, "anchor": a, "focus": a + designcraft_doc::TABLE_ANCHOR.len_utf8()})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        s.edit(|_, sel| {
+            *sel = crate::Selection::text(designcraft_doc::TextSel {
+                frame: Some(doc::ItemId(line)),
+                ..designcraft_doc::TextSel::caret(doc::StoryId(sid), 1)
+            });
+            Ok(())
+        })
+        .unwrap();
+        let caret = s.doc().unwrap().selection.clone();
+        let pasted = s.execute("edit.paste", &json!({})).unwrap();
+        assert!(pasted["warnings"].as_array().is_none_or(Vec::is_empty), "{pasted}");
+        s.edit(|_, sel| {
+            *sel = caret;
+            Ok(())
+        })
+        .unwrap();
+        let made = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        check(&s);
+        let st = story(&s);
+        assert_eq!(st.tables.len(), 2, "path first: {path_first}: {:?}", st.text);
+        assert!(st.find_table(made).unwrap().width() <= 200.0, "path first: {path_first}: as wide as the frame, not the path");
+
+        let d = &s.doc().unwrap().doc;
+        let back = designcraft_idml::import_idml_report(&designcraft_idml::export_idml(d), &|_| None).unwrap();
+        assert!(!back.warnings.iter().any(|w| w.contains("converted to text")), "{:?}", back.warnings);
+        let kept = back.document.stories.values().any(|b| b.frames.len() == 2 && b.tables.len() == 2);
+        assert!(kept, "path first: {path_first}: the tables are read back");
+    }
+}
+
 /// The footnote command refuses table cells, but an opened file can put a note there.
 #[test]
 fn convert_table_to_text_keeps_what_a_cells_footnote_holds() {
