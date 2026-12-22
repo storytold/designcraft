@@ -592,7 +592,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "{spread?: index (0), text?: clipboard text at a caret}",
             has_doc,
             |s, p| {
-                let text = p.get("text").filter(|value| !value.is_null());
+                let text = p.get("text");
                 if text.is_some_and(|value| !value.is_string()) {
                     return Err(super::bad("edit.pasteInPlace", "clipboard text must be a string"));
                 }

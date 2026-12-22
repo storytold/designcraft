@@ -11,7 +11,7 @@ impl DesignApp {
         }
         // Only user-initiated runs touch the system clipboard, never the control channel's.
         let system_clipboard = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
-        let (mut params, dropped) = match self.paste_input(id, params, system_clipboard) {
+        let (mut params, dropped, external_text) = match self.paste_input(id, params, system_clipboard) {
             Ok(input) => input,
             Err(done) => return done,
         };
@@ -34,7 +34,11 @@ impl DesignApp {
         {
             p.entry("spread").or_insert(json!(spread));
         }
+        let formatted = external_text.then(|| self.session.text_clipboard.take()).flatten();
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
+        if external_text {
+            self.session.text_clipboard = formatted;
+        }
         self.after_engine();
         // Where a save or an open gave the document its file, that path is resolved once here, in
         // the I/O path that just ran (#2712): resolving can block on an unreachable share, and the

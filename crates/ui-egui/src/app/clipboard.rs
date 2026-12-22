@@ -15,6 +15,8 @@ pub(super) enum Pasted {
     /// The command's params, with the clipboard's text when it has some, and the names of what
     /// objects pasted from another Craft app lost on the way ("gradient shape").
     Params { params: Value, dropped: Vec<String> },
+    /// Plain text supplied by a clipboard that no longer holds this process's formatted copy.
+    ExternalText(Value),
     /// An image, pasted as a placed image instead.
     Image(ClipboardImage),
     /// The clipboard holds another app's copy that nothing here can paste: Paste doesn't fall back
@@ -72,7 +74,7 @@ impl DesignApp {
         }
         let caret_paste = typing && !into;
         let objects_only = into || (id == "edit.pasteInPlace" && !typing);
-        if id == "edit.pasteInPlace" && params.get("text").is_some_and(|text| !text.is_null() && (!typing || !text.is_string())) {
+        if id == "edit.pasteInPlace" && params.get("text").is_some_and(|text| !typing || !text.is_string()) {
             return Pasted::Params { params, dropped: Vec::new() };
         }
         let into_target = || {
@@ -160,8 +162,13 @@ impl DesignApp {
             o.entry("spread").or_insert(spread);
             o.entry("at").or_insert(json!([at.x, at.y]));
         }
-        if params.get("text").and_then(Value::as_str).is_none_or(str::is_empty) && self.clipboard_is_elsewhere() {
+        let has_text = params.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty());
+        let elsewhere_copy = self.clipboard_is_elsewhere();
+        if !has_text && elsewhere_copy {
             return Pasted::Nothing;
+        }
+        if has_text && caret_paste && elsewhere && !own_text && elsewhere_copy {
+            return Pasted::ExternalText(params);
         }
         Pasted::Params { params, dropped: Vec::new() }
     }
@@ -678,6 +685,26 @@ mod tests {
         let story = app.session.active().unwrap().doc.story(target).unwrap();
         assert_eq!(story.text, "New target");
         assert!(story.objects.is_empty());
+    }
+
+    #[test]
+    fn paste_in_place_does_not_reuse_formatting_for_matching_external_text() {
+        let (mut app, clip) = app_over(None);
+        let source = app.run("frame.create", json!({"rect": [72, 72, 300, 160], "content": "text", "text": "Copied"})).unwrap();
+        let target = app.run("frame.create", json!({"rect": [72, 200, 300, 300], "content": "text", "text": "Target"})).unwrap();
+        let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
+        app.run("tool.select", json!({"tool": "type"})).unwrap();
+        app.run("text.select", json!({"story": source["story"], "anchor": 0, "focus": 6})).unwrap();
+        app.run("type.char", json!({"attrs": {"fontStyle": "Bold"}})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+        crate::test_clipboard::copy_elsewhere(&clip, Some("Copied"), None);
+
+        app.run("text.select", json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        app.run("edit.pasteInPlace", json!({})).unwrap();
+        let story = app.session.doc().unwrap().doc.story(target).unwrap();
+        assert_eq!(story.text, "CopiedTarget");
+        assert_eq!(story.char_format_at(0).over.font_style, None);
     }
 
     #[test]

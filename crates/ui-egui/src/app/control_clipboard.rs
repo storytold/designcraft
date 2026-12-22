@@ -69,16 +69,22 @@ impl DesignApp {
     /// person's runs, the control clipboard for control's once a script set it, none otherwise.
     /// A paste that brings its own text (`ui.paste`, not empty) pastes that text. `Err` is the
     /// finished result of a paste that became another command or found nothing.
-    pub(super) fn paste_input(&mut self, id: &str, params: Value, system_clipboard: bool) -> Result<(Value, Vec<String>), Result<Value, String>> {
+    pub(super) fn paste_input(
+        &mut self,
+        id: &str,
+        params: Value,
+        system_clipboard: bool,
+    ) -> Result<(Value, Vec<String>, bool), Result<Value, String>> {
         let pasted = if system_clipboard {
             self.with_system_clipboard(id, params)
         } else if self.control_clipboard.routed && !params.get("text").and_then(Value::as_str).is_some_and(|t| !t.is_empty()) {
             self.with_control_clipboard(id, params)
         } else {
-            return Ok((params, Vec::new()));
+            return Ok((params, Vec::new(), false));
         };
         match pasted {
-            Pasted::Params { params, dropped } => Ok((params, dropped)),
+            Pasted::Params { params, dropped } => Ok((params, dropped, false)),
+            Pasted::ExternalText(params) => Ok((params, Vec::new(), true)),
             Pasted::Image(image) => Err(self.paste_clipboard_image(image)),
             Pasted::Nothing => Err(self.nothing_to_paste()),
         }
