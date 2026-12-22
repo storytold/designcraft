@@ -2496,6 +2496,8 @@ fn ragged_paragraph_composer_takes_explicit_soft_hyphen_with_default_weight() {
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let first = all_lines(&cs)[0];
     assert!(first.hyphenated && first.range.end == soft_end, "expected explicit U+00AD break, got {:?}", &text[first.range.clone()]);
+    let hyphen = first.glyphs.last().unwrap();
+    assert!(hyphen.visible && hyphen.rendered_char == '-');
 }
 
 #[test]
