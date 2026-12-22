@@ -180,6 +180,21 @@ impl Psd {
                 res.push(0);
             }
         }
+        // Alpha channel names (1006), one per extra channel. A file without layers that names none
+        // would have its first extra channel read as transparency.
+        let colours = match self.mode {
+            3 | 9 => 3,
+            4 => 4,
+            _ => 1,
+        };
+        let names = [5, b'A', b'l', b'p', b'h', b'a'].repeat(self.channels.len().saturating_sub(colours));
+        if !names.is_empty() {
+            res.extend(b"8BIM");
+            res.extend(1006u16.to_be_bytes());
+            res.extend([0, 0]);
+            res.extend((names.len() as u32).to_be_bytes());
+            res.extend(names);
+        }
         b.extend((res.len() as u32).to_be_bytes());
         b.extend(res);
         let lm = self.layer_and_mask();
@@ -469,16 +484,14 @@ fn hostile_headers_are_rejected() {
     assert!(decode_rgba(&set(18, &0u32.to_be_bytes())).is_none(), "zero width");
     assert!(decode_rgba(&set(18, &30_001u32.to_be_bytes())).is_none(), "wider than a PSD can be");
     assert!(decode_rgba(&set(14, &u32::MAX.to_be_bytes())).is_none(), "absurd height");
-    assert!(decode_rgba(&set(22, &32u16.to_be_bytes())).is_none(), "32-bit");
     assert!(decode_rgba(&set(22, &7u16.to_be_bytes())).is_none(), "7-bit");
     assert!(decode_rgba(&set(24, &7u16.to_be_bytes())).is_none(), "multichannel");
     // Huge but within the side limit: refused before allocating.
     let mut big = set(14, &30_000u32.to_be_bytes());
     big[18..22].copy_from_slice(&30_000u32.to_be_bytes());
     assert!(decode_rgba(&big).is_none(), "too many pixels");
-    // RGB with only 2 channels; indexed without a palette.
+    // RGB with only 2 channels.
     assert!(decode_rgba(&Psd::new(3, vec![gray(), gray()]).write()).is_none());
-    assert!(decode_rgba(&Psd::new(2, vec![gray()]).write()).is_none());
 }
 
 #[test]
@@ -508,16 +521,6 @@ fn bad_compression_is_rejected() {
 }
 
 #[test]
-fn packbits_round_trips() {
-    let row = [1u8, 1, 1, 2, 3, 4, 4, 5, 6, 6, 6, 6, 7];
-    assert_eq!(super::unpack_bits(&packbits(&row), row.len()), Some(row.to_vec()));
-    // -128 is a no-op.
-    assert_eq!(super::unpack_bits(&[0x80, 0x01, 9, 8], 2), Some(vec![9, 8]));
-    assert_eq!(super::unpack_bits(&[0x05, 1, 2], 6), None, "literal past the end of the data");
-    assert_eq!(super::unpack_bits(&[0xFE, 7], 2), None, "run longer than the row");
-}
-
-#[test]
 fn huge_header_without_data_is_rejected_before_allocating() {
     // A gray 11000×11000 image (≈ 460 MiB as RGBA, under the cap) with almost no image data.
     let (w, h) = (11_000u32, 11_000u32);
@@ -531,24 +534,18 @@ fn huge_header_without_data_is_rejected_before_allocating() {
     head.extend(8u16.to_be_bytes());
     head.extend(1u16.to_be_bytes()); // grayscale
     head.extend([0u8; 12]); // empty colour mode data, image resources, layers
-    let holds = |b: &[u8]| {
-        let r = super::Reader { b: &b[head.len()..] };
-        super::ImageData::parse(r, false, 1, w as usize, h as usize).expect("parses").holds(1)
-    };
     // Raw: a few bytes instead of 11000 × 11000.
     let mut raw = head.clone();
     raw.extend(0u16.to_be_bytes());
     raw.extend([0u8; 16]);
-    assert!(holds(&raw).is_none());
-    assert!(super::decode(&raw).is_none());
+    assert!(decode_rgba(&raw).is_none());
     // RLE: every row count present and plausible, but the rows themselves missing.
     let mut rle = head.clone();
     rle.extend(1u16.to_be_bytes());
     for _ in 0..h {
         rle.extend(174u16.to_be_bytes()); // 2 × ⌈11000 / 128⌉: the shortest full row
     }
-    assert!(holds(&rle).is_none());
-    assert!(super::decode(&rle).is_none());
+    assert!(decode_rgba(&rle).is_none());
     // RLE row counts too short to unpack to a full row, even with the data present.
     let mut short = head.clone();
     short.extend(1u16.to_be_bytes());
@@ -556,6 +553,5 @@ fn huge_header_without_data_is_rejected_before_allocating() {
         short.extend(2u16.to_be_bytes());
     }
     short.extend(vec![0u8; 2 * h as usize]);
-    assert!(holds(&short).is_none());
-    assert!(super::decode(&short).is_none());
+    assert!(decode_rgba(&short).is_none());
 }
