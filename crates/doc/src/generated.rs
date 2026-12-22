@@ -5,8 +5,9 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use crate::numbering::NumberStarts;
+use crate::numbering::{ListCounters, NumberStarts};
 use crate::story::ParaFormat;
 use crate::xref::XrefValues;
 use crate::{ANCHOR_MARK, CrossRef, Document, ListCounter, ListType, ParaProps, Story, StoryId, XREF_MARK, xref};
@@ -40,12 +41,36 @@ pub struct ListLabels<'a> {
     named: HashMap<String, ListCounter>,
     /// A story's paragraphs mostly repeat a few formats: the first few are resolved once each.
     resolved: Vec<(&'a ParaFormat, ParaProps)>,
+    /// By table id, where each cell's named lists start (by cell index), once its anchor
+    /// paragraph is counted.
+    cells: HashMap<u64, Vec<Option<Arc<ListCounters>>>>,
 }
 
 impl<'a> ListLabels<'a> {
     /// `ranges` are `st`'s paragraphs.
     pub fn new(doc: &'a Document, st: &'a Story, ranges: &[Range<usize>]) -> Self {
-        ListLabels { doc, st, deleted: st.deleted_paras(ranges), unnamed: ListCounter::default(), named: HashMap::new(), resolved: Vec::new() }
+        ListLabels {
+            doc,
+            st,
+            deleted: st.deleted_paras(ranges),
+            unnamed: ListCounter::default(),
+            named: HashMap::new(),
+            resolved: Vec::new(),
+            cells: HashMap::new(),
+        }
+    }
+
+    /// Named lists start from `counters`: a table cell's text continues its host story's lists.
+    #[must_use]
+    pub fn starting_from(mut self, counters: &ListCounters) -> Self {
+        self.named = counters.clone();
+        self
+    }
+
+    /// Where each cell of table `table` starts its named lists (by cell index; see
+    /// [`crate::numbering::cell_list_starts`]), once the table's anchor paragraph is counted.
+    pub fn cell_starts(&self, table: u64) -> &[Option<Arc<ListCounters>>] {
+        self.cells.get(&table).map_or(&[], Vec::as_slice)
     }
 
     /// Counts paragraph `k` (the bytes `r`) and returns its label, if it has one and it is
@@ -81,14 +106,12 @@ impl<'a> ListLabels<'a> {
                 &local
             }
         };
-        match pp.list_type {
+        let label = match pp.list_type {
             ListType::None => None,
             ListType::Bullets => Some(f(pp, None)),
+            ListType::Numbers if pp.list_name.is_empty() && self.st.para_table(k).is_some() => None,
             ListType::Numbers => {
                 let counter = if pp.list_name.is_empty() {
-                    if self.st.para_table(k).is_some() {
-                        return None;
-                    }
                     &mut self.unnamed
                 } else {
                     let (doc, st) = (self.doc, self.st);
@@ -100,7 +123,18 @@ impl<'a> ListLabels<'a> {
                 counter.advance(pp);
                 Some(f(pp, Some(counter)))
             }
+        };
+        // A table's cells number on from its anchor paragraph.
+        if let Some(table) = self.st.para_table(k) {
+            let (doc, st) = (self.doc, self.st);
+            let init = |name: &str| {
+                let continues = doc.settings.lists.iter().any(|l| l.name == name && l.continue_across_stories);
+                if continues { starts().list(st.id, name) } else { ListCounter::default() }
+            };
+            let cells = crate::numbering::cell_list_starts(doc, table, &mut self.named, &init);
+            self.cells.insert(table.id, cells);
         }
+        label
     }
 }
 

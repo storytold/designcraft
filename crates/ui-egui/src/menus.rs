@@ -43,8 +43,8 @@ pub(crate) use run::{LossyAnswer, LossySave, answer_idml_loss, save_then};
 pub use spelling::SpellingContext;
 pub(crate) use spelling::prepare_context as prepare_spelling_context;
 pub use state::{
-    checked, default_shortcut, enabled, menu_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of, shortcut_text,
-    tool_shortcut_label,
+    checked, default_shortcut, enabled, menu_enabled, menu_item_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of,
+    shortcut_text, tool_shortcut_label,
 };
 pub use tables::{CLASSIC_GROUPS, MENUS, TYPOGRAPHY_GROUPS, WORKSPACES, workspace_groups};
 pub(crate) use tree::shared_menu_tree;

@@ -21,6 +21,7 @@ mod guides;
 pub(crate) mod hidden_marks;
 mod ime;
 mod input;
+mod locked_rows;
 pub(crate) mod marks;
 mod page_decor;
 mod place_cursor;
@@ -28,6 +29,7 @@ mod render;
 mod rulers;
 mod scroll;
 mod swatch_drop;
+pub(crate) mod table_cursor;
 mod text_overlay;
 mod tool_overlays;
 mod view;
@@ -43,7 +45,7 @@ use guides::{GUIDE_DRAG, GUIDE_PRESS, GuideDrag, GuidePress, guide_readout, guid
 use guides::{guide_at, guide_drag_delta, guide_measure};
 use ime::ime_canvas_pass;
 pub(crate) use ime::{CanvasIme, ime_observe};
-pub(crate) use input::forwarded_keys;
+pub(crate) use input::{TableSelection, announce_table_change_later, forwarded_keys, table_selection};
 pub use input::{begin_frame, context_menu_open, drop_frame};
 use input::{context_menu, draw_cursor_badge, handle_input, pointer_elsewhere};
 #[cfg(test)]
@@ -426,6 +428,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         return;
     }
     let sel_rect = draw_selection(app, &painter, &xf, &doc, &layout);
+    locked_rows::note_hidden_row(app, ui.ctx());
     // Where the pointer moved on to another of the app's windows, this window's last pointer
     // position is stale: no hover feedback or tool cursor there.
     let elsewhere = pointer_elsewhere(app, ui.ctx());
@@ -458,6 +461,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     // Cursor.
     if let Some(p) = resp.hover_pos().filter(|p| screen.contains(*p) && !elsewhere) {
         let c = pointer_cursor(app, ui, &xf, p);
+        let c = locked_rows::lock_cursor(app, &resp, &xf, p, c);
+        let c = table_cursor::cursor(app, c);
         let icon = crate::cursors::show(ui.ctx(), &mut app.cursors, c, p);
         ui.ctx().set_cursor_icon(icon);
         draw_cursor_badge(&painter, p, c);
@@ -465,6 +470,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             draw_loaded_thumbnail(app, &painter, p);
         }
     }
+    table_cursor::draw(app, &painter, &xf);
     // A second viewport has no panels, dialogs or Quick Apply after its canvas: observe here,
     // once, as the end of its pass. The root viewport observes at the end of `DesignApp::ui`.
     if ui.ctx().viewport_id() != egui::ViewportId::ROOT {

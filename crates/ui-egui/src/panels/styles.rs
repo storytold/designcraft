@@ -12,7 +12,7 @@ pub fn character(app: &mut DesignApp, ui: &mut egui::Ui) {
 
 /// The Paragraph, Character and Object Styles panels: rows, menus, commands and Undo steps, drawn with the framework's
 /// components. Each pass collects what the user asked for and runs it after the components are shown.
-mod framework {
+pub(super) mod framework {
     use craft_ui_panels::sections::Section;
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
@@ -28,12 +28,12 @@ mod framework {
     use super::{object_style_of_selection, selection_overrides_styles};
 
     /// The look of the row of the current style: a tinted accent fill, which reads as the selected row.
-    const CURRENT: Variant = Variant::look(craft_theme::variant::Emphasis::Soft, craft_theme::variant::Tone::Accent);
+    pub(in crate::panels) const CURRENT: Variant = Variant::look(craft_theme::variant::Emphasis::Soft, craft_theme::variant::Tone::Accent);
     use crate::DesignApp;
     use crate::theme::Tokens;
 
     /// What a pass of a panel asks for.
-    enum Act {
+    pub(in crate::panels) enum Act {
         /// A command.
         Run(&'static str, Value),
         /// The options dialog of a text style (paragraph when true).
@@ -46,7 +46,7 @@ mod framework {
         Delete(&'static str, String),
     }
 
-    fn finish(app: &mut DesignApp, acts: Vec<Act>) {
+    pub(in crate::panels) fn finish(app: &mut DesignApp, acts: Vec<Act>) {
         for act in acts {
             match act {
                 Act::Run(id, params) => {
@@ -70,12 +70,12 @@ mod framework {
     }
 
     /// A row of a style menu; whether it ran.
-    fn item(ui: &mut egui::Ui, salt: &str, label: String, enabled: bool) -> bool {
+    pub(in crate::panels) fn item(ui: &mut egui::Ui, salt: &str, label: String, enabled: bool) -> bool {
         MenuItem::new(label).id_salt(salt.to_owned()).enabled(enabled).show(ui).ran
     }
 
     /// A button at a panel's foot with the app's glyph; one that opens a menu says so.
-    fn glyph_button(
+    pub(in crate::panels) fn glyph_button(
         ui: &mut egui::Ui,
         salt: &str,
         glyph: &'static str,

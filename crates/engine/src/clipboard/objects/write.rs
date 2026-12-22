@@ -96,11 +96,12 @@ pub(super) fn table_payload(doc: &Document, cache: &designcraft_compose::Cache, 
 /// own space (origin at its top left) into the spread.
 fn laid_out(doc: &Document, cache: &designcraft_compose::Cache, host: StoryId, id: u64) -> Option<(SpreadRef, Affine)> {
     let cs = cache.get(doc, host, None);
-    let (frame, frag) = cs.frames.iter().find_map(|f| f.tables.iter().find(|t| t.table == id).map(|t| (f.frame, t)))?;
+    let (frame, frag, place) =
+        cs.frames.iter().find_map(|f| designcraft_compose::placed_table_frags(f, id).into_iter().next().map(|(t, place, _)| (f.frame, t, place)))?;
     let loc = doc.find(frame)?;
     let it = doc.item_at(&loc)?;
     let to_spread = doc.parent_xf(&loc) * it.xf * doc.text_local(it);
-    Some((loc.spread, to_spread * Affine::translate(frag.rect.origin().to_vec2())))
+    Some((loc.spread, to_spread * place * Affine::translate(frag.rect.origin().to_vec2())))
 }
 
 /// `table` drawn alone at the copy PNG's resolution and limits, with the map from the PNG's pixels

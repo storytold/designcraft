@@ -624,18 +624,15 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
             vec![(t.story, None, r)]
         }
         // Table cells and footnotes hold their own text outside `stories`; search them right after the story that anchors them.
-        Domain::Document => d
-            .stories
-            .values()
-            .flat_map(|x| {
-                let cells = x.tables.iter().flat_map(move |(id, t)| {
-                    let cols = t.ncols().max(1);
-                    t.cells.iter().enumerate().map(move |(i, c)| (x.id, Some(CellAddr { table: *id, row: i / cols, col: i % cols }), 0..c.text.len()))
-                });
-                let notes = x.notes.iter().map(move |n| (x.id, Some(CellAddr::footnote(n.id)), 0..n.text.len()));
-                std::iter::once((x.id, None, 0..x.len())).chain(cells).chain(notes)
-            })
-            .collect(),
+        Domain::Document => {
+            let mut targets = Vec::new();
+            for x in d.stories.values() {
+                targets.push((x.id, None, 0..x.len()));
+                cell_targets(x.id, x, 1, &mut targets);
+                targets.extend(x.notes.iter().map(|n| (x.id, Some(CellAddr::footnote(n.id)), 0..n.text.len())));
+            }
+            targets
+        }
     };
     let mut context = FindContext {
         document: Arc::downgrade(d),
@@ -652,6 +649,25 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
     };
     context.restart(st)?;
     Ok(context)
+}
+
+/// A target per cell of the tables in `st` (a story of `sid`'s tree whose tables are `depth`
+/// deep), each table's cells row-major, with the cells of the tables nested in a cell right after
+/// it. Below the story's own text only anchored tables count: [`Document::text_story`] finds no
+/// other.
+fn cell_targets(sid: StoryId, st: &Story, depth: usize, out: &mut Vec<Target>) {
+    for (id, t) in &st.tables {
+        if depth > 1 && !st.paras.iter().any(|p| p.table == Some(*id)) {
+            continue;
+        }
+        let cols = t.ncols().max(1);
+        for (i, c) in t.cells.iter().enumerate() {
+            out.push((sid, Some(CellAddr { table: *id, row: i / cols, col: i % cols }), 0..c.text.len()));
+            if depth < designcraft_doc::TABLE_LOOKUP_DEPTH {
+                cell_targets(sid, &c.text, depth + 1, out);
+            }
+        }
+    }
 }
 
 /// Most matches `find.find` returns.
