@@ -1350,28 +1350,30 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_made_after_pasting_another_process_s_objects_outlasts_a_paste_by_control() {
+    fn a_copy_by_control_between_two_pastes_of_another_process_s_objects_stays() {
         let foreign = copied().1.borrow().private.clone();
         let (mut app, clip) = app_over(None);
         clip.borrow_mut().private = foreign;
-        assert_eq!(pasted(&run_by(&mut app, false, "edit.paste", json!({})).unwrap()).len(), 2, "the other process's items");
+        let paste_foreign = |app: &mut DesignApp| {
+            app.session.active_mut().unwrap().selection = Default::default();
+            assert_eq!(pasted(&run_by(app, false, "edit.paste", json!({})).unwrap()).len(), 2, "the other process's items");
+        };
         let mut frame = |y: f64, text: &str| {
             let rect = json!([72.0, y, 400.0, y + 60.0]);
             app.session.execute("frame.create", &json!({"rect": rect, "content": "text", "text": text})).unwrap()["story"].as_u64().unwrap()
         };
         let (source, target) = (frame(72.0, "Bold"), frame(150.0, "target"));
+        paste_foreign(&mut app);
         app.session.execute("text.select", &json!({"story": source, "anchor": 0, "focus": 4})).unwrap();
         app.run("type.bold", json!({})).unwrap();
-        run_by(&mut app, false, "edit.copy", json!({})).unwrap();
-        app.control_clipboard.set_from_elsewhere("Bold".into());
-        for (control, style) in [(true, None), (false, Some("Bold"))] {
-            app.session.execute("text.select", &json!({"story": target, "anchor": 0, "focus": 0})).unwrap();
-            run_by(&mut app, control, "edit.paste", json!({})).unwrap();
-            let doc = app.session.active().unwrap().doc.clone();
-            let st = doc.story(designcraft_doc::StoryId(target)).unwrap();
-            assert!(st.text.starts_with("Bold"), "control: {control}: {}", st.text);
-            assert_eq!(st.char_format_at(0).over.font_style.as_deref(), style, "control: {control}");
-        }
+        run_by(&mut app, true, "edit.copy", json!({})).unwrap();
+        paste_foreign(&mut app);
+        app.session.execute("text.select", &json!({"story": target, "anchor": 0, "focus": 0})).unwrap();
+        run_by(&mut app, true, "edit.paste", json!({})).unwrap();
+        let doc = app.session.active().unwrap().doc.clone();
+        let st = doc.story(designcraft_doc::StoryId(target)).unwrap();
+        assert!(st.text.starts_with("Bold"), "{}", st.text);
+        assert_eq!(st.char_format_at(0).over.font_style.as_deref(), Some("Bold"));
     }
 
     #[test]
