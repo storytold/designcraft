@@ -43,9 +43,18 @@ const MAX_IN_FLIGHT: usize = 4;
 /// others as they were: those thumbnails are still current. They are not kept alive for this.
 type Source = (Weak<Document>, Weak<designcraft_compose::Cache>);
 
-/// Whether a thumbnail of `of` drawn from `drawn` still shows `doc` composed in `cache`: the same
-/// document in the same cache, or one whose changes are known (see [`changed_spreads`]) and, for a
-/// page, all on other spreads, with the page still at the same place.
+/// Whether a thumbnail of `of` drawn from `drawn` still shows `doc` composed in `cache`.
+///
+/// It does when the document is the same `Arc` in the same cache (a caret move or selection), or
+/// when the changes between the drawn document and `doc` are known (see [`changed_spreads`]) and:
+/// for a page, none is on the page's spread and the page is still at the same place; for a parent,
+/// nothing more is checked, as a change to a parent spread gives no known changes.
+///
+/// It does not when the document it was drawn from or its cache is gone, when the cache was
+/// replaced (reloaded fonts), or when the changes are not known: conditions, stroke styles, inks,
+/// document fonts, hyphenation exceptions, endnote options or alpha outlines differ, any story has
+/// endnotes or a list continues across stories, or the damage is the whole document (a parent,
+/// style, section or footnote change, or text shown from other stories).
 fn still_current(drawn: &Source, doc: &Arc<Document>, cache: &Arc<designcraft_compose::Cache>, of: ThumbOf) -> bool {
     let (Some(old), Some(old_cache)) = (drawn.0.upgrade(), drawn.1.upgrade()) else { return false };
     // Reloaded fonts compose the same document in a new cache.
