@@ -80,6 +80,18 @@ Data merge runs through `engine.execute` like any command: `data.source.select`,
 `.remove`, `data.options`, `data.preview` / `data.preview.stop`, `data.merge`. `data.merge` creates and activates a new
 merged document; the template stays as it was ([agents.md](agents.md#data-merge)).
 
+**Reading an exported PDF.** `file.inspectPdf {path, page?}` (through `engine.execute`) reads back what a PDF's pages
+paint, so a test can check an export without a viewer: each filled or stroked path with its bounds and whether that
+fill or stroke overprints (`/op`, `/OP`), each text-showing operator's position and whether its fill or stroke overprints,
+and each clip path. `clip` on a path or text is the area the active clips leave. Rects are `[x, y, w, h]` in points from
+the page's TrimBox corner, as `table.layout` gives them, so a test can compare the two: "a clip lies inside the cell's
+rect", "the strokes on the cell's edges overprint and the others don't". The PDF must lie inside the read folders.
+
+```json
+{"id": 2, "method": "engine.execute", "params": {"command": "file.inspectPdf", "params": {"path": "/work/out/table.pdf", "page": 0}}}
+{"id": 2, "ok": true, "result": {"pages": [{"page": 0, "size": [612, 792], "clips": [[0, 0, 612, 792], [36, 36, 60, 18.5]], "paths": [{"rect": [36, 36, 60, 0], "fill": false, "stroke": true, "overprintFill": false, "overprintStroke": true, "clip": [0, 0, 612, 792]}], "texts": [{"at": [40, 50.2], "fill": true, "stroke": false, "overprintFill": false, "overprintStroke": false, "clip": [36, 36, 60, 18.5]}], "truncated": false}]}}
+```
+
 Headless window screenshots (locked screen, hidden window): `cargo run -p designcraft-ui-egui --example ui_shot -- script.jsonl`, where each line is one of the requests above, `{"shot": "/abs/out.png"}` or `{"steps": n}` (renders the whole UI offscreen with wgpu).
 
 The MCP server (`designcraft-cli mcp`) wraps the same methods for Claude and other agents.
