@@ -546,18 +546,22 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: the system clipboard's text (left out when the caller takes objects from it; formatted when it is the text copied here; with no insertion point it becomes a new text frame), at?: [x, y] (spread coords: the new text frame's centre)}",
+            "{inPlace?: bool, spread?: index (0), text?: clipboard text, plainText?: bool (false; true uses destination formatting for supplied nonempty text), at?: [x, y] (spread coordinates of a new text frame's center)}. Omit text to paste objects.",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
+                let plain = match p.get("plainText") {
+                    None => false,
+                    Some(value) => value.as_bool().ok_or_else(|| super::bad("edit.paste", "plainText must be a boolean"))?,
+                };
                 let text = super::str_param(p, "text").filter(|t| !t.is_empty());
                 if s.doc()?.selection.text.is_some() {
-                    return paste_text(s, text.map(str::to_string), true);
+                    return paste_text(s, text.map(str::to_string), !plain || text.is_none());
                 }
                 // No text: the system clipboard still holds the object copy (the caller leaves it out then).
                 if let Some(text) = text {
                     // What our own text copy put on the clipboard keeps its formatting.
-                    let clip = s.text_clipboard.clone().filter(|(_, plain, _)| text.replace("\r\n", "\n") == *plain);
+                    let clip = s.text_clipboard.clone().filter(|(_, copied, _)| !plain && text.replace("\r\n", "\n") == *copied);
                     return paste_text_frame(s, p, text, clip.as_ref().map(|(slice, _, source)| (&**slice, &**source)));
                 }
                 let Some(crate::clipboard::ClipSnapshot { doc: clip, origin: from }) = s.clipboard.clone() else {
@@ -589,7 +593,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste in Place",
             ["Edit"],
             Some("Cmd+Alt+Shift+V"),
-            "{spread?: index (0), text?: clipboard text at a caret}",
+            "{spread?: index (0), text?: clipboard text at a caret, plainText?: bool (false; true uses destination formatting for supplied nonempty text)}",
             has_doc,
             |s, p| {
                 let text = p.get("text");
@@ -599,7 +603,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 if text.is_some() && s.doc()?.selection.text.is_none() {
                     return Err(super::bad("edit.pasteInPlace", "clipboard text requires a text insertion point"));
                 }
-                s.execute("edit.paste", &json!({"inPlace": true, "spread": p.get("spread"), "text": text}))
+                let mut params = json!({"inPlace": true, "spread": p.get("spread"), "text": text});
+                if let Some(plain) = p.get("plainText") {
+                    params["plainText"] = plain.clone();
+                }
+                s.execute("edit.paste", &params)
             }
         ),
         cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+Alt+Shift+D"), "{}", has_selection, |s, _| s

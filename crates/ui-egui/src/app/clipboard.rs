@@ -15,8 +15,6 @@ pub(super) enum Pasted {
     /// The command's params, with the clipboard's text when it has some, and the names of what
     /// objects pasted from another Craft app lost on the way ("gradient shape").
     Params { params: Value, dropped: Vec<String> },
-    /// Plain text supplied by a clipboard that no longer holds this process's formatted copy.
-    ExternalText(Value),
     /// An image, pasted as a placed image instead.
     Image(ClipboardImage),
     /// The clipboard holds another app's copy that nothing here can paste: Paste doesn't fall back
@@ -167,8 +165,14 @@ impl DesignApp {
         if !has_text && elsewhere_copy {
             return Pasted::Nothing;
         }
-        if has_text && caret_paste && elsewhere && !own_text && elsewhere_copy {
-            return Pasted::ExternalText(params);
+        if has_text
+            && caret_paste
+            && elsewhere
+            && !own_text
+            && elsewhere_copy
+            && let Some(object) = params.as_object_mut()
+        {
+            object.insert("plainText".into(), Value::Bool(true));
         }
         Pasted::Params { params, dropped: Vec::new() }
     }
