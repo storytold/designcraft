@@ -82,11 +82,17 @@ fn dotted_straight_segments(bp: &BezPath, weight: f64) -> Option<Vec<(Path, f32)
         p.move_to(pa);
         p.line_to(pb);
         let kp = to_path(&p)?;
-        let mut p32 = pitch as f32;
-        if n_drawn > 0.0 {
-            while f64::from(p32) * n_drawn > drawn_len && p32 > 0.0 {
+        let mut p32 = if n_drawn > 0.0 && drawn_len > 0.0 { pitch.min(drawn_len / n_drawn) as f32 } else { pitch as f32 };
+        if n_drawn > 0.0 && drawn_len > 0.0 {
+            for _ in 0..4 {
+                if f64::from(p32) * n_drawn <= drawn_len || p32 <= 0.0 {
+                    break;
+                }
                 p32 = f32::from_bits(p32.to_bits() - 1);
             }
+        }
+        if p32 <= 0.0 || !StrokeType::expandable_dashes(&[0.0, f64::from(p32)], drawn_len.max(len)) {
+            return None;
         }
         segs.push((kp, p32));
     }
