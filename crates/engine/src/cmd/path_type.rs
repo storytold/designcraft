@@ -107,13 +107,18 @@ fn path_options(s: &mut Session, p: &Value) -> Result<Value> {
             }
             None => {}
         }
-        // The brackets can't cross: the one being moved stops at the other.
-        if let Some(e) = pt.end
+        // On open paths the brackets can't cross: the one being moved stops at the other.
+        // Closed paths allow wrapped spans where `end < start`.
+        if !it.path.is_closed()
+            && let Some(e) = pt.end
             && pt.start > e
         {
             if p.get("end").is_some() {
                 pt.end = Some(pt.start);
+            } else if p.get("start").is_some() {
+                pt.start = e;
             } else {
+                pt.end = Some(pt.start);
                 pt.start = e;
             }
         }
@@ -267,5 +272,49 @@ mod tests {
             let back = map.to_line(map.to_path(designcraft_geom::Point::new(123.0, l.baseline)));
             assert!((back.x - 123.0).abs() < 0.01, "{back:?}");
         }
+    }
+
+    #[test]
+    fn closed_path_options_preserve_wrapped_brackets_across_edits() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("type.onPath", &json!({"id": id, "text": "Wrapped"})).unwrap();
+
+        // Set a wrapped span (start=350, end=50 on a 400pt square).
+        let r = s.execute("type.pathOptions", &json!({"id": id, "start": 350, "end": 50})).unwrap();
+        assert_eq!(r["start"], 350.0);
+        assert_eq!(r["end"], 50.0);
+
+        // An align-only update must not collapse start to end.
+        let r = s.execute("type.pathOptions", &json!({"id": id, "align": "center"})).unwrap();
+        assert_eq!(r["start"], 350.0);
+        assert_eq!(r["end"], 50.0);
+        assert_eq!(r["align"], "center");
+
+        // Dragging start past end (or end before start) on a closed path keeps the wrapped span.
+        let r = s.execute("type.pathOptions", &json!({"id": id, "start": 300})).unwrap();
+        assert_eq!(r["start"], 300.0);
+        assert_eq!(r["end"], 50.0);
+
+        // Open paths still collapse crossed brackets.
+        let open_id = s.execute("line.create", &json!({"a": [0, 0], "b": [200, 0]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("type.onPath", &json!({"id": open_id, "text": "Open"})).unwrap();
+        let r = s.execute("type.pathOptions", &json!({"id": open_id, "start": 120, "end": 50})).unwrap();
+        assert_eq!(r["start"], 120.0);
+        assert_eq!(r["end"], 120.0);
+
+        // An open path with leftover wrapped brackets (from closing -> opening) normalizes on flip/align edit.
+        s.edit(|d, _| {
+            let it = d.item_mut(designcraft_doc::ItemId(open_id)).unwrap();
+            let pt = it.text_frame_mut().unwrap().options.path.as_mut().unwrap();
+            pt.start = 150.0;
+            pt.end = Some(40.0);
+            Ok(())
+        })
+        .unwrap();
+        let r = s.execute("type.pathOptions", &json!({"id": open_id, "flip": true})).unwrap();
+        assert_eq!(r["start"], 40.0);
+        assert_eq!(r["end"], 150.0);
     }
 }
