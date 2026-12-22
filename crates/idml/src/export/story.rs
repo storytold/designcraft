@@ -356,6 +356,9 @@ impl<'a> Ex<'a> {
                     st::EVEN_PAGE_BREAK => Some("NextEvenPage"),
                     _ => None,
                 };
+                if matches!(ch, st::NEXT_PAGE_NUMBER | st::PREV_PAGE_NUMBER) {
+                    self.retyped_page_markers += 1;
+                }
                 if let Some(code) = ace {
                     flush_text(&mut cur, &mut pending);
                     pending.push(Node::Pi("ACE".into(), code.into()));

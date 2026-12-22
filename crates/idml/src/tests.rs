@@ -7709,3 +7709,17 @@ fn table_caption_import_is_bounded_by_the_story_not_the_command_limit() {
         }
     }
 }
+
+#[test]
+fn export_warns_about_next_and_previous_page_number_markers() {
+    let export = |text: &str| {
+        let mut d = Document::new(&NewDocument { pages: 2, ..Default::default() });
+        let lid = d.default_layer();
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 300.0, 200.0), lid, text, ParaFormat::default()).unwrap();
+        export_idml_report(&d, &ExportOptions::default()).1
+    };
+    let warnings = export(&format!("Continued on page {}, from page {}", st::NEXT_PAGE_NUMBER, st::PREV_PAGE_NUMBER));
+    assert!(warnings.iter().any(|w| w.starts_with("2 next or previous page number marker(s)")), "{warnings:?}");
+    let warnings = export(&format!("Page {}", st::PAGE_NUMBER));
+    assert!(!warnings.iter().any(|w| w.contains("page number marker")), "{warnings:?}");
+}
