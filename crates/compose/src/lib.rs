@@ -1952,6 +1952,14 @@ struct PageRelays {
     cap: usize,
 }
 
+fn is_page_marker(story: &Story, g: &Glyph) -> bool {
+    story
+        .text
+        .get(g.byte..)
+        .and_then(|t| t.chars().next())
+        .is_some_and(|c| matches!(c, story::PAGE_NUMBER | story::NEXT_PAGE_NUMBER | story::PREV_PAGE_NUMBER))
+}
+
 impl PageRelays {
     fn new(paragraphs: usize, frames: usize) -> Self {
         Self { from: vec![Vec::new(); paragraphs], count: 0, cap: paragraphs.saturating_add(frames).saturating_mul(2).saturating_add(64) }
@@ -1976,14 +1984,7 @@ impl PageRelays {
             return false;
         }
         let shown = opts.page_name.as_deref().or(f.page_name.as_deref());
-        let is_marker = |g: &Glyph| {
-            story
-                .text
-                .get(g.byte..)
-                .and_then(|t| t.chars().next())
-                .is_some_and(|c| matches!(c, story::PAGE_NUMBER | story::NEXT_PAGE_NUMBER | story::PREV_PAGE_NUMBER))
-        };
-        if !lead.iter().chain(line).any(|g| is_marker(g) && sub.page_name_at(g.byte) != shown) {
+        if !lead.iter().chain(line).any(|g| is_page_marker(story, g) && sub.page_name_at(g.byte) != shown) {
             return false;
         }
         let (Some(start), Some(from)) = (lead.iter().chain(line).map(|g| g.byte).min(), self.from.get_mut(paragraph)) else { return false };
@@ -3197,6 +3198,164 @@ fn path_line_overflow_byte(f: &FrameSpec, col: Rect, placed: &[PlacedGlyph], db:
         .map(|g| g.byte)
 }
 
+struct CandidatePathOverflowInput<'a, 'font> {
+    doc: &'a Document,
+    story: &'a Story,
+    opts: &'a ComposeOptions,
+    db: &'a ScopedFonts<'font>,
+    styles_tab: &'a mut Vec<RunStyle>,
+    frame: &'a FrameSpec,
+    column: Rect,
+    range: &'a Range<usize>,
+    props: &'a ParaProps,
+    base_chars: &'a designcraft_doc::CharProps,
+    subst: &'a SubstCtx,
+    glyphs: &'a [Glyph],
+    lead: &'a [Glyph],
+    line_glyphs: &'a [Glyph],
+    placed: &'a [PlacedGlyph],
+    s: usize,
+    e: usize,
+    next_glyph: usize,
+    hyphen: bool,
+    line_no: usize,
+    lx0: f64,
+    lx1: f64,
+    spacing: &'a Spacing,
+    ends_para: bool,
+    forced_mid: bool,
+    hang_left: bool,
+    label_aligned: usize,
+    label_tab: bool,
+    list_align: ListAlign,
+    direction: designcraft_doc::TextDirection,
+}
+
+/// First glyph byte hidden outside `frame`'s path span when its page-number markers are measured
+/// with `frame`'s own page name, without mutating `PageRelays`.
+fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) -> Option<usize> {
+    let CandidatePathOverflowInput {
+        doc,
+        story,
+        opts,
+        db,
+        styles_tab,
+        frame,
+        column,
+        range,
+        props,
+        base_chars,
+        subst,
+        glyphs,
+        lead,
+        line_glyphs,
+        placed,
+        s,
+        e,
+        next_glyph,
+        hyphen,
+        line_no,
+        lx0,
+        lx1,
+        spacing,
+        ends_para,
+        forced_mid,
+        hang_left,
+        label_aligned,
+        label_tab,
+        list_align,
+        direction,
+    } = input;
+    let initial_overflow = path_line_overflow_byte(frame, column, placed, db)?;
+    let shown = opts.page_name.as_deref().or(frame.page_name.as_deref());
+    if !line_glyphs.iter().any(|g| is_page_marker(story, g) && subst.page_name_at(g.byte) != shown) {
+        return Some(initial_overflow);
+    }
+    let mut candidate_subst = subst.clone();
+    if let Some(start) = lead.iter().chain(line_glyphs).map(|g| g.byte).min() {
+        candidate_subst.page_names_from.retain(|(b, _)| *b < start);
+        candidate_subst.page_names_from.push((start, shown.map(str::to_owned)));
+    }
+    let drop_end = drop_cap_end(&story.text, range.clone(), props, candidate_subst.vertical);
+    let mut missing = HashMap::new();
+    let mut table = StyleTable { styles: styles_tab, missing: &mut missing };
+    let env = shape::TypeEnv {
+        auto_leading: props.auto_leading,
+        adv: doc.settings.advanced_type,
+        glyph_fallback: doc.settings.glyph_fallback,
+        unjoined: !props.is_world_ready(),
+    };
+    let mut sp = shape::shape_para(
+        shape::ShapeInput {
+            db,
+            styles: &doc.styles,
+            story,
+            range: range.clone(),
+            para_chars: base_chars,
+            auto_leading: env,
+            sub: &candidate_subst,
+            nested: &props.nested_styles,
+            grep: &props.grep_styles,
+            lines: &[],
+            drop_cap: (drop_end, &props.drop_cap_style),
+        },
+        &mut table,
+    );
+    if !props.composer.japanese() {
+        for g in &mut sp.glyphs {
+            g.leading_model = designcraft_doc::cjk::LeadingModel::Roman;
+            g.character_alignment = designcraft_doc::cjk::CharacterAlignment::Baseline;
+        }
+    }
+    apply_desired_spacing(&mut sp.glyphs, props);
+    mojikumi::apply(&mut sp.glyphs, &doc.styles, &props.mojikumi);
+    let mut cand_line = Vec::with_capacity(line_glyphs.len());
+    let mut i = 0;
+    while i < line_glyphs.len() {
+        let g = &line_glyphs[i];
+        if is_page_marker(story, g) && subst.page_name_at(g.byte) != shown {
+            let marker_byte = g.byte;
+            let inherit_no_break = g.no_break;
+            while i < line_glyphs.len() && line_glyphs[i].byte == marker_byte {
+                i += 1;
+            }
+            for cg in sp.glyphs.iter().filter(|cg| cg.byte == marker_byte) {
+                let mut cg = cg.clone();
+                if inherit_no_break {
+                    cg.no_break = true;
+                }
+                cand_line.push(cg);
+            }
+        } else {
+            cand_line.push(g.clone());
+            i += 1;
+        }
+    }
+    let cand_bidi_text = paragraph_bidi(&mut cand_line, &story.text, props);
+    let cand_bidi = unicode_bidi::BidiInfo::new(&cand_bidi_text, Some(bidi_level(props)));
+    let (mut cand_placed, cand_end_x, _, _) = layout_line(
+        &cand_line,
+        0,
+        cand_line.len(),
+        hyphen,
+        lx0,
+        lx1,
+        column.x0,
+        props,
+        spacing,
+        ends_para,
+        forced_mid,
+        frame.left_page,
+        hang_left,
+        &cand_bidi,
+    );
+    let cand_end_x =
+        if line_no == 0 && s == 0 { align_label(&mut cand_placed, label_aligned, label_tab, list_align, cand_end_x) } else { cand_end_x };
+    let cand_end_x = cand_end_x + warichu::place(styles_tab, &mut cand_placed);
+    push_trailing_spaces(&mut cand_placed, glyphs, e, next_glyph, cand_end_x, direction);
+    path_line_overflow_byte(frame, column, &cand_placed, db)
+}
+
 fn apply_start_at_top(cur: &mut Cursor, starts: [Option<StartParagraph>; 2], frames: &[FrameSpec], doc: &Document) {
     for start in starts.into_iter().flatten() {
         cur.start_at_top(start, frames, doc);
@@ -3544,7 +3703,39 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // The lines' own direction: a paragraph that isn't World-Ready is set left to right.
             let direction = if rtl { designcraft_doc::TextDirection::RightToLeft } else { designcraft_doc::TextDirection::LeftToRight };
             push_trailing_spaces(&mut placed, glyphs, e, (g0 + b.next).min(glyphs.len()), end_x, direction);
-            let path_overflow_byte = path_line_overflow_byte(f, col, &placed, db);
+            let lead = drop_cap.filter(|_| line_no == 0).map_or(&[] as &[Glyph], |dc| dc.glyphs.as_slice());
+            let path_overflow_byte = path_line_overflow_byte_for_frame(CandidatePathOverflowInput {
+                doc,
+                story,
+                opts,
+                db,
+                styles_tab,
+                frame: f,
+                column: col,
+                range: &prange,
+                props: pp,
+                base_chars,
+                subst,
+                glyphs,
+                lead,
+                line_glyphs,
+                placed: &placed,
+                s,
+                e,
+                next_glyph: (g0 + b.next).min(glyphs.len()),
+                hyphen: b.hyphen,
+                line_no,
+                lx0,
+                lx1,
+                spacing,
+                ends_para,
+                forced_mid,
+                hang_left,
+                label_aligned,
+                label_tab,
+                list_align,
+                direction,
+            });
             if path_overflow_byte.is_some() && cur.fi + 1 < frames.len() {
                 g0 = s;
                 advance_overfull_path_frame(cur, spanning, cols, line_no, [after_break, Some(para_props.start_paragraph)], frames, doc);
@@ -3554,15 +3745,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 break;
             }
             // The line goes in this frame: its page numbers show this frame's page.
-            if page_relays.record(
-                story,
-                opts,
-                f,
-                subst,
-                pi,
-                drop_cap.filter(|_| line_no == 0).map_or(&[] as &[Glyph], |dc| dc.glyphs.as_slice()),
-                line_glyphs,
-            ) {
+            if page_relays.record(story, opts, f, subst, pi, lead, line_glyphs) {
                 rewind(pi, snaps, note_snaps, notes, out, cur, list_counter, force_col, line_cap, no_hyph);
                 return LinePlacement::Restart(pi);
             }

@@ -6350,6 +6350,98 @@ fn closed_path_no_break_page_number_overflowing_into_page_two_frame_shows_page_t
     assert_eq!(shown, "2");
 }
 
+#[test]
+fn closed_path_no_break_narrower_candidate_page_number_fits_and_lands_on_second_frame() {
+    let text = format!("HELLO {} WORLD", story::PAGE_NUMBER);
+    let marker_byte = text.find(story::PAGE_NUMBER).unwrap();
+
+    // Measure the last visible glyph center for page "2" vs page "10" so the second path frame's
+    // span is strictly between them: "10" overflows it, while "2" fits it.
+    let last_center = |page: &str| {
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 100.0), ParaAttrs::default());
+        let mut specs = frame_specs(&d, sid);
+        specs[0].page_name = Some(page.into());
+        let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+        cs.frames[0].lines[0].glyphs.iter().filter(|g| g.visible && g.adv > 0.0).map(|g| g.x + g.adv / 2.0).fold(0.0_f64, f64::max)
+    };
+    let mid_span = (last_center("2") + last_center("10")) / 2.0;
+
+    let (mut d, sid, first) = doc_with(&text, Rect::new(0.0, 0.0, 100.0, 100.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.no_break = Some(true));
+    let it = d.item_mut(first).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 300.0, end: Some(320.0), flip: false, align: designcraft_doc::PathAlign::Baseline });
+
+    let lid = d.default_layer();
+    let (second, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(150.0, 0.0, 350.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+    let it2 = d.item_mut(second).unwrap();
+    it2.shape = designcraft_doc::Shape::Path;
+    it2.path = designcraft_geom::shapes::rectangle(Rect::new(150.0, 0.0, 350.0, 200.0));
+    it2.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 300.0, end: Some(300.0 + mid_span), flip: false, align: designcraft_doc::PathAlign::Baseline });
+
+    let (third, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(400.0, 0.0, 800.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(first, second).unwrap();
+    d.thread(second, third).unwrap();
+
+    let mut specs = frame_specs(&d, sid);
+    specs[0].page_name = Some("10".into());
+    specs[1].page_name = Some("2".into());
+    specs[2].page_name = Some("20".into());
+
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "No Break run should fit on the second path frame with page 2");
+    assert!(cs.frame(first).unwrap().lines.is_empty(), "narrow page-10 path frame must not hold the overfull No Break run");
+    assert!(cs.frame(third).unwrap().lines.is_empty(), "fallback third frame must not be reached when page-2 path frame fits");
+    let second_ft = cs.frame(second).unwrap();
+    assert_eq!(second_ft.lines.len(), 1);
+    assert_eq!(second_ft.lines[0].range, 0..text.len(), "No Break run must stay intact in page-2 path frame");
+    let shown: String = second_ft.lines[0].glyphs.iter().filter(|g| g.visible && g.byte == marker_byte).map(|g| g.rendered_char).collect();
+    assert_eq!(shown, "2");
+}
+
+#[test]
+fn closed_path_no_break_still_overfull_candidate_page_number_skips_without_oscillation() {
+    let text = format!("HELLO {} WORLD", story::PAGE_NUMBER);
+    let marker_byte = text.find(story::PAGE_NUMBER).unwrap();
+    let (mut d, sid, first) = doc_with(&text, Rect::new(0.0, 0.0, 100.0, 100.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.no_break = Some(true));
+    let it = d.item_mut(first).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 300.0, end: Some(320.0), flip: false, align: designcraft_doc::PathAlign::Baseline });
+
+    let lid = d.default_layer();
+    let (second, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(150.0, 0.0, 250.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    let it2 = d.item_mut(second).unwrap();
+    it2.shape = designcraft_doc::Shape::Path;
+    it2.path = designcraft_geom::shapes::rectangle(Rect::new(150.0, 0.0, 250.0, 100.0));
+    it2.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 300.0, end: Some(320.0), flip: false, align: designcraft_doc::PathAlign::Baseline });
+
+    let (third, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(300.0, 0.0, 700.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(first, second).unwrap();
+    d.thread(second, third).unwrap();
+
+    let mut specs = frame_specs(&d, sid);
+    specs[0].page_name = Some("10".into());
+    specs[1].page_name = Some("2".into());
+    specs[2].page_name = Some("100".into());
+
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "No Break run should skip both overfull path frames and land in third frame");
+    assert!(cs.frame(first).unwrap().lines.is_empty());
+    assert!(cs.frame(second).unwrap().lines.is_empty());
+    let third_ft = cs.frame(third).unwrap();
+    assert_eq!(third_ft.lines.len(), 1);
+    assert_eq!(third_ft.lines[0].range, 0..text.len(), "No Break run must stay intact in third frame");
+    let shown: String = third_ft.lines[0].glyphs.iter().filter(|g| g.visible && g.byte == marker_byte).map(|g| g.rendered_char).collect();
+    assert_eq!(shown, "100");
+}
+
 fn two_keep_frames(text: &str) -> (Document, StoryId, ItemId, ItemId) {
     let (mut d, sid, first) = baseline_fit_doc(text, 48.0);
     d.item_mut(first).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 75.0, 48.0));
