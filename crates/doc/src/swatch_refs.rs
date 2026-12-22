@@ -426,6 +426,10 @@ impl Document {
         if let Some(st) = slice.as_deref() {
             collect_names(&n, st, 0, &mut stories);
             style_names(st, 0, &mut paras, &mut chars);
+            // A running-header variable the paste adopts names a style the slice need not use.
+            let (vp, vc) = self.running_header_styles_to_adopt(src, st);
+            paras.extend(vp);
+            chars.extend(vc);
         }
         // Text frames anchored in those stories bring their own stories' text too.
         let mut todo: Vec<crate::StoryId> = stories.iter().copied().collect();

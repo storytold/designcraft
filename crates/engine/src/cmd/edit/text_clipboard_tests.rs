@@ -379,3 +379,398 @@ fn a_note_reference_cut_on_its_own_pastes_back_with_its_note() {
         assert_eq!(notes(&s), vec!["The note.".to_string()], "{insert}: with its note's text");
     }
 }
+
+/// Formatted text copied from another document brings the text variables it names: a name this
+/// document lacks comes in as a copy of the source's definition, a name it has keeps its own
+/// definition, and the pasted instance markers follow.
+#[test]
+fn pasted_text_adopts_text_variables_from_another_document() {
+    use designcraft_doc::vars::var_char;
+    for into_frame in [true, false] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("variables.define", &json!({"name": "Greeting", "type": "custom", "text": "Hello"})).unwrap();
+        s.execute("variables.define", &json!({"name": "Shared", "type": "custom", "text": "Source Shared"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let (g, sh) = (d.variable("Greeting").unwrap(), d.variable("Shared").unwrap());
+        let source = frame(&mut s, &format!("A{}B{}C", var_char(g).unwrap(), var_char(sh).unwrap()));
+        let len = s.doc().unwrap().doc.story(source).unwrap().len();
+        s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+        let copied = s.execute("edit.copy", &json!({})).unwrap();
+        assert_eq!(copied["text"], "ABC");
+
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("variables.define", &json!({"name": "Other", "type": "custom", "text": "Wrong"})).unwrap();
+        s.execute("variables.define", &json!({"name": "Another", "type": "custom", "text": "Wrong too"})).unwrap();
+        s.execute("variables.define", &json!({"name": "Shared", "type": "custom", "text": "Target Shared"})).unwrap();
+        let before = s.doc().unwrap().doc.text_variables.clone();
+        let target = if into_frame {
+            s.execute("selection.set", &json!({"ids": []})).unwrap();
+            let r = s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+            s.doc().unwrap().doc.item(ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story
+        } else {
+            let sid = frame(&mut s, "X");
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 1})).unwrap();
+            s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+            sid
+        };
+        let d = &s.doc().unwrap().doc;
+        let names: Vec<&str> = d.text_variables.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names.iter().filter(|n| **n == "Greeting").count(), 1, "into a new frame: {into_frame}");
+        assert_eq!(names.iter().filter(|n| **n == "Shared").count(), 1);
+        let g = d.variable("Greeting").unwrap();
+        let sh = d.variable("Shared").unwrap();
+        assert_eq!(d.variable_value(g, Some(0)).as_deref(), Some("Hello"));
+        assert_eq!(d.variable_value(sh, Some(0)).as_deref(), Some("Target Shared"), "a name this document has keeps its definition");
+        assert_eq!(d.variable_value(d.variable("Other").unwrap(), Some(0)).as_deref(), Some("Wrong"));
+        let want = format!("A{}B{}C", var_char(g).unwrap(), var_char(sh).unwrap());
+        assert_eq!(d.story(target).unwrap().text, want, "into a new frame: {into_frame}");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.text_variables, before, "undo takes the adopted variables away");
+    }
+}
+
+/// Variables in a pasted footnote are remapped like the story text.
+#[test]
+fn pasted_text_variables_in_a_note_are_remapped() {
+    use designcraft_doc::vars::var_char;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Note Var", "type": "custom", "text": "Note value"})).unwrap();
+    let i = s.doc().unwrap().doc.variable("Note Var").unwrap();
+    let source = frame(&mut s, "ab");
+    s.execute("text.select", &json!({"story": source.0, "anchor": 1, "focus": 1})).unwrap();
+    s.execute("footnote.insert", &json!({"text": format!("note {}", var_char(i).unwrap())})).unwrap();
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Other", "type": "custom", "text": "Wrong"})).unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let ni = d.variable("Note Var").expect("the note's variable came along");
+    let st = d.story(target).unwrap();
+    assert_eq!(st.notes.len(), 1);
+    assert_eq!(st.notes[0].text.text, format!("note {}", var_char(ni).unwrap()));
+    assert_eq!(d.variable_value(ni, Some(0)).as_deref(), Some("Note value"));
+}
+
+/// A pasted running header uses the destination's style when it has one, brings the source's
+/// named style when it lacks it, and shows no text when neither document defines the style.
+#[test]
+fn pasted_running_header_adopts_or_uses_its_named_style() {
+    use designcraft_doc::vars::var_char;
+    for (dest_style, source_style, want_style, want_text) in [
+        (None, Some("Italic"), Some("Italic"), "[Destination]"),
+        (Some("Bold"), Some("Italic"), Some("Bold"), "[Destination]"),
+        (None, None, None, "[]"),
+    ] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        if let Some(f) = source_style {
+            s.execute("style.paragraph.create", &json!({"name": "Heading", "chars": {"fontStyle": f}})).unwrap();
+        }
+        s.execute("variables.define", &json!({"name": "Head", "type": "runningHeader", "style": "Heading"})).unwrap();
+        let i = s.doc().unwrap().doc.variable("Head").unwrap();
+        let source = frame(&mut s, &format!("[{}]", var_char(i).unwrap()));
+        let len = s.doc().unwrap().doc.story(source).unwrap().len();
+        s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+        let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+        s.execute("file.new", &json!({})).unwrap();
+        if let Some(f) = dest_style {
+            s.execute("style.paragraph.create", &json!({"name": "Heading", "chars": {"fontStyle": f}})).unwrap();
+        }
+        let target = frame(&mut s, "");
+        s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert!(d.variable("Head").is_some(), "the running header came along");
+        assert_eq!(d.styles.para("Heading").and_then(|st| st.chars.font_style.clone()).as_deref(), want_style);
+        if want_style.is_none() {
+            assert!(d.styles.para("Heading").is_none(), "no style is made up for a missing one");
+        }
+        // A paragraph in the named style on the target page gives the running header its text.
+        let heading = frame(&mut s, "Destination");
+        if s.doc().unwrap().doc.styles.para("Heading").is_some() {
+            let hlen = s.doc().unwrap().doc.story(heading).unwrap().len();
+            s.execute("text.select", &json!({"story": heading.0, "anchor": 0, "focus": hlen})).unwrap();
+            s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+        }
+        let d = s.doc().unwrap().doc.clone();
+        let shown: String = s
+            .cache
+            .get(&d, target, Some(0))
+            .frames
+            .iter()
+            .flat_map(|f| &f.lines)
+            .flat_map(|l| &l.glyphs)
+            .filter(|g| g.visible && g.adv > 0.0)
+            .map(|g| g.rendered_char)
+            .collect();
+        assert_eq!(shown, want_text, "style {want_style:?}");
+    }
+}
+
+/// When the target document has no free variable index, a pasted instance becomes plain text
+/// instead of naming an unrelated variable at the source index.
+#[test]
+fn pasted_text_variable_with_no_free_index_becomes_plain_text() {
+    use designcraft_doc::vars::{TextVariable, VAR_MAX, VarKind, var_char};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Overflow", "type": "custom", "text": "plain value"})).unwrap();
+    let i = s.doc().unwrap().doc.variable("Overflow").unwrap();
+    let source = frame(&mut s, &format!("[{}]", var_char(i).unwrap()));
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    s.edit(|d, _| {
+        d.text_variables = (0..VAR_MAX).map(|k| TextVariable::new(&format!("V{k}"), VarKind::Custom { text: format!("value {k}") })).collect();
+        Ok(())
+    })
+    .unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_variables.len(), VAR_MAX);
+    assert_eq!(d.story(target).unwrap().text, "[plain value]");
+}
+
+/// A new definition must not land on an index that another story's marker already names: that
+/// marker was unbound before the paste and stays unbound, while the pasted instance becomes text.
+#[test]
+fn pasted_text_variable_does_not_bind_a_stray_marker_in_another_story() {
+    use designcraft_doc::vars::var_char;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "New", "type": "custom", "text": "new value"})).unwrap();
+    let i = s.doc().unwrap().doc.variable("New").unwrap();
+    let source = frame(&mut s, &format!("[{}]", var_char(i).unwrap()));
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Old", "type": "custom", "text": "old value"})).unwrap();
+    let free = s.doc().unwrap().doc.text_variables.len();
+    // A marker for the next free index, with no definition (a base paste could leave one).
+    let stray = frame(&mut s, "S");
+    s.execute("text.select", &json!({"story": stray.0, "anchor": 1, "focus": 1})).unwrap();
+    s.execute("text.insert", &json!({"text": var_char(free).unwrap().to_string(), "raw": true})).unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_variables.len(), free, "the new definition must not fill the stray marker's index");
+    assert_eq!(d.story(target).unwrap().text, "[new value]", "the instance becomes plain text instead");
+    assert_eq!(d.story(stray).unwrap().text, format!("S{}", var_char(free).unwrap()));
+    assert_eq!(d.variable_value(free, Some(0)), None, "the stray marker stays unbound");
+}
+
+/// A footnote chain `depth` levels deep whose leaf holds `leaf`.
+fn nested_note(depth: usize, leaf: &str) -> designcraft_doc::Story {
+    use designcraft_doc::{FOOTNOTE_REF, Footnote, ParaFormat, Story, StoryId};
+    let mut st = Story::with_text(StoryId(0), leaf, ParaFormat::default());
+    for _ in 0..depth {
+        let mut outer = Story::with_text(StoryId(0), &FOOTNOTE_REF.to_string(), ParaFormat::default());
+        outer.notes = vec![std::sync::Arc::new(Footnote { id: 1, text: st })];
+        st = outer;
+    }
+    st
+}
+
+/// A variable scan that cannot reach every nesting level refuses the paste: a stray marker in a
+/// footnote deeper than the scan limit must not receive a pasted definition.
+#[test]
+fn deeply_nested_stray_marker_is_not_bound_by_pasting_a_variable() {
+    use designcraft_doc::vars::var_char;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "New", "type": "custom", "text": "new value"})).unwrap();
+    let i = s.doc().unwrap().doc.variable("New").unwrap();
+    let source = frame(&mut s, &format!("[{}]", var_char(i).unwrap()));
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Old", "type": "custom", "text": "old value"})).unwrap();
+    let free = s.doc().unwrap().doc.text_variables.len();
+    let stray_id = s
+        .edit(|d, _| {
+            let sid = designcraft_doc::StoryId(d.alloc());
+            let mut st = nested_note(33, &var_char(free).unwrap().to_string());
+            st.id = sid;
+            d.stories.insert(sid, std::sync::Arc::new(st));
+            Ok(sid)
+        })
+        .unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let error = s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap_err();
+    assert!(error.to_string().contains("nest"), "{error}");
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_variables, before.text_variables, "no variable is adopted");
+    assert_eq!(d.story(target).unwrap().text, "", "the paste changes nothing");
+    assert_eq!(d.variable_value(free, Some(0)), None, "the deep stray marker stays unbound");
+    assert_eq!(d.story(stray_id).unwrap().text, designcraft_doc::FOOTNOTE_REF.to_string());
+}
+
+/// A pasted marker deeper than the scan limit refuses the paste instead of keeping its source
+/// index, which can name another variable here.
+#[test]
+fn deeply_nested_pasted_variable_marker_is_not_left_at_its_source_index() {
+    use designcraft_doc::vars::var_char;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "New", "type": "custom", "text": "new value"})).unwrap();
+    let source = frame(&mut s, "x");
+    s.edit(|d, _| {
+        let st = d.story_mut(source).unwrap();
+        let frames = st.frames.clone();
+        *st = nested_note(33, &var_char(0).unwrap().to_string());
+        st.id = source;
+        st.frames = frames;
+        Ok(())
+    })
+    .unwrap();
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Old", "type": "custom", "text": "old value"})).unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let error = s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap_err();
+    assert!(error.to_string().contains("nest"), "{error}");
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_variables, before.text_variables);
+    assert_eq!(d.story(target).unwrap().text, "", "the paste changes nothing");
+}
+
+/// With no free variable index, a running header or section last page number has no source page
+/// to take its value from, so the paste fails instead of writing empty or wrong text.
+#[test]
+fn pasted_page_dependent_variable_with_no_free_index_refuses_the_paste() {
+    use designcraft_doc::vars::{TextVariable, VAR_MAX, VarKind, var_char};
+    for (define, kind) in [
+        (json!({"name": "Head", "type": "runningHeader", "style": "Heading"}), "running header"),
+        (json!({"name": "Section Last", "type": "lastPageNumber", "section": true}), "section last page"),
+    ] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("variables.define", &define).unwrap();
+        let i = s.doc().unwrap().doc.variable(define["name"].as_str().unwrap()).unwrap();
+        let source = frame(&mut s, &format!("[{}]", var_char(i).unwrap()));
+        let len = s.doc().unwrap().doc.story(source).unwrap().len();
+        s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+        let copied = s.execute("edit.copy", &json!({})).unwrap();
+        s.execute("file.new", &json!({})).unwrap();
+        s.edit(|d, _| {
+            d.text_variables = (0..VAR_MAX).map(|k| TextVariable::new(&format!("V{k}"), VarKind::Custom { text: format!("value {k}") })).collect();
+            Ok(())
+        })
+        .unwrap();
+        let target = frame(&mut s, "");
+        s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        let before = s.doc().unwrap().doc.text_variables.clone();
+        assert!(s.execute("edit.paste", &json!({"text": copied["text"]})).is_err(), "{kind}: the value needs its page");
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.text_variables, before, "{kind}: the paste changes nothing");
+        assert_eq!(d.story(target).unwrap().text, "", "{kind}: the paste changes nothing");
+    }
+}
+
+/// A refused paste rolls back a variable that filled the last free slot before the error.
+#[test]
+fn failed_paste_that_fills_a_slot_adds_no_variable() {
+    use designcraft_doc::vars::{TextVariable, VAR_MAX, VarKind, var_char};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "New Custom", "type": "custom", "text": "value"})).unwrap();
+    s.execute("variables.define", &json!({"name": "Head", "type": "runningHeader", "style": "Heading"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let (a, b) = (d.variable("New Custom").unwrap(), d.variable("Head").unwrap());
+    let source = frame(&mut s, &format!("{}{}", var_char(a).unwrap(), var_char(b).unwrap()));
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    s.edit(|d, _| {
+        d.text_variables = (0..VAR_MAX - 1).map(|k| TextVariable::new(&format!("V{k}"), VarKind::Custom { text: format!("value {k}") })).collect();
+        Ok(())
+    })
+    .unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    let before = s.doc().unwrap().doc.text_variables.clone();
+    assert!(s.execute("edit.paste", &json!({"text": copied["text"]})).is_err(), "the running header refuses the paste");
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_variables, before, "the custom variable that filled the last slot is rolled back");
+    assert_eq!(d.story(target).unwrap().text, "", "the paste changes nothing");
+}
+
+/// A formatted paste of a running-header variable into a story that holds headings keeps the
+/// story's unchanged headings in the document-wide running-header index.
+#[test]
+fn pasting_a_running_header_into_a_heading_story_keeps_its_headings_indexed() {
+    use designcraft_doc::vars::var_char;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
+    // Source document: the running header at index 0.
+    s.execute("variables.define", &json!({"name": "Head", "type": "runningHeader", "style": "Heading"})).unwrap();
+    let i = s.doc().unwrap().doc.variable("Head").unwrap();
+    let source = frame(&mut s, &var_char(i).unwrap().to_string());
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+    // Destination: another variable comes first, so source index 0 names that one here.
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
+    s.execute("variables.define", &json!({"name": "Other", "type": "custom", "text": "o"})).unwrap();
+    s.execute("variables.define", &json!({"name": "Head", "type": "runningHeader", "style": "Heading"})).unwrap();
+    let target = frame(&mut s, "Title\nEnd");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 5})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+    // Paste the running header into the second paragraph, apart from the heading.
+    s.execute("text.select", &json!({"story": target.0, "anchor": 6, "focus": 6})).unwrap();
+    s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+    let d = s.doc().unwrap().doc.clone();
+    let head = d.variable("Head").unwrap();
+    assert!(d.story(target).unwrap().text.contains(&var_char(head).unwrap().to_string()), "the pasted marker names Head");
+    assert_eq!(s.cache.running_index(&d).value("Heading", false, Default::default(), 0), "Title");
+}
+
+/// A heading after a running-header marker in the same story does not get the page of the
+/// provisional composition (which shows the header with no text); the heading before the marker
+/// still does. A header that gets longer can wrap a line and move later text to another page.
+#[test]
+fn headings_after_a_running_header_marker_stay_out_of_the_index() {
+    use designcraft_doc::vars::Use;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
+    s.execute("variables.define", &json!({"name": "Head", "type": "runningHeader", "style": "Heading"})).unwrap();
+    let target = frame(&mut s, "Title\n\nLater");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 5})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+    s.execute("text.select", &json!({"story": target.0, "anchor": 7, "focus": 12})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+    // Put the running header in the second paragraph, between the two headings.
+    s.execute("text.select", &json!({"story": target.0, "anchor": 6, "focus": 6})).unwrap();
+    s.execute("variables.insert", &json!({"name": "Head"})).unwrap();
+    let d = s.doc().unwrap().doc.clone();
+    let index = s.cache.running_index(&d);
+    assert_eq!(index.value("Heading", false, Use::FirstOnPage, 0), "Title");
+    assert_eq!(index.value("Heading", false, Use::LastOnPage, 0), "Title", "Later is not indexed");
+}
