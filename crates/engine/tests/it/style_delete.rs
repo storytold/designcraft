@@ -805,7 +805,7 @@ fn every_style_reference_follows_rename_and_delete() {
         Reference {
             what: "Running Header's paragraph style",
             kind: "paragraph",
-            set: |s| edit(s, |d| running_headers(d)),
+            set: |s| edit(s, running_headers),
             get: |d| running_header(d, false),
             deleted: Some(NO_PARA_STYLE),
             lost: "",
@@ -813,7 +813,7 @@ fn every_style_reference_follows_rename_and_delete() {
         Reference {
             what: "Running Header's character style",
             kind: "character",
-            set: |s| edit(s, |d| running_headers(d)),
+            set: |s| edit(s, running_headers),
             get: |d| running_header(d, true),
             deleted: Some(NO_CHAR_STYLE),
             lost: "",
