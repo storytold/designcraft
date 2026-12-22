@@ -2602,6 +2602,21 @@ fn cjk_character_attributes_import_from_independent_xml_and_round_trip() {
 }
 
 #[test]
+fn kenten_off_with_a_custom_mark_stays_off_after_a_round_trip() {
+    let story = r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="s1">
+      <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/[No paragraph style]">
+        <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" KentenKind="None" KentenCustomCharacter="★"><Content>甲乙</Content></CharacterStyleRange>
+      </ParagraphStyleRange></Story></idPkg:Story>"#;
+    let doc = import_idml(&fixture_with_story(story)).unwrap();
+    let back = import_idml(&export_idml(&doc)).unwrap();
+    for d in [&doc, &back] {
+        let st = d.stories.values().find(|s| s.text.contains("甲乙")).unwrap();
+        let a = &st.runs().next().unwrap().1.over;
+        assert_eq!((a.kenten, a.kenten_character.as_deref()), (Some(false), Some("★")));
+    }
+}
+
+#[test]
 fn composers_import_by_kind_and_round_trip() {
     use designcraft_doc::Composer as C;
     let para = |composer: &str, text: &str| {
