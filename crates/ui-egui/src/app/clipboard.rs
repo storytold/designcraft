@@ -40,6 +40,29 @@ impl Drop for Copying {
 
 /// The object flavours Paste reads, best first.
 const OBJECT_FLAVOURS: &[&str] = &[PRIVATE_MIME, OBJECTS_MIME];
+const BITMAP_SIZE_ERROR: &str = "The clipboard bitmap exceeds the paste size limit.";
+
+pub(crate) struct BitmapSizeStatus {
+    text: String,
+    dimensions: Option<(u32, u32)>,
+}
+
+impl BitmapSizeStatus {
+    pub(crate) fn localized(&self, language: &str, status: &str) -> Option<String> {
+        if status != self.text {
+            return None;
+        }
+        let Some((width, height)) = self.dimensions else {
+            return Some(crate::i18n::tr(language, BITMAP_SIZE_ERROR).to_string());
+        };
+        let key = "The clipboard image is {width} × {height} pixels. Paste supports up to 64 million pixels. Save the image and use File › Place.";
+        let translated = crate::i18n::tr(language, key);
+        if translated == key {
+            return None;
+        }
+        Some(translated.replace("{width}", &width.to_string()).replace("{height}", &height.to_string()))
+    }
+}
 
 /// Text that is only the address of a file or a web page: what a browser puts beside a copied
 /// image. Paste prefers the image to such text.
@@ -158,6 +181,7 @@ impl DesignApp {
         if !typing
             && text.is_none_or(|t| t.trim().is_empty() || is_bare_address(t))
             && let Some(image) = self.services.clipboard_image.as_mut().and_then(|f| f(left()))
+            && !(text.is_some_and(is_bare_address) && matches!(image, ClipboardImage::BitmapTooLarge { .. }))
         {
             return Pasted::Image(image);
         }
@@ -453,6 +477,14 @@ impl DesignApp {
                 ClipboardImage::Pixels { width, height, rgba } => {
                     designcraft_engine::cmd::pasted_png(width, height, rgba).map(|png| (png, designcraft_engine::cmd::PASTED_IMAGE_NAME.to_string()))
                 }
+                ClipboardImage::BitmapTooLarge { dimensions } => {
+                    let error = dimensions
+                        .and_then(|(width, height)| designcraft_engine::cmd::check_pasted_size(width, height).err())
+                        .unwrap_or_else(|| BITMAP_SIZE_ERROR.into());
+                    self.status(&error);
+                    self.clipboard_size_status = Some(BitmapSizeStatus { text: error.clone(), dimensions });
+                    return Err(error);
+                }
                 ClipboardImage::File { name, bytes } => Ok((bytes, name)),
             }
         };
@@ -550,6 +582,20 @@ mod tests {
         let r = app.run("edit.paste", json!({})).unwrap();
         assert_eq!(pasted(&r).len(), 2, "{r}");
         assert_eq!(clip.borrow().object_reads, 0, "no flavour is read");
+    }
+
+    #[test]
+    fn oversized_bitmap_does_not_hide_a_bare_clipboard_address() {
+        let (mut app, clip) = app_over(None);
+        let address = "https://example.com/image.png";
+        crate::test_clipboard::copy_elsewhere(&clip, Some(address), None);
+        for dimensions in [None, Some((8_001, 8_000))] {
+            app.services.clipboard_image = Some(Box::new(move |_| Some(crate::ClipboardImage::BitmapTooLarge { dimensions })));
+            let super::Pasted::Params { params, .. } = app.with_system_clipboard("edit.paste", json!({})) else {
+                panic!("Paste should keep the clipboard address");
+            };
+            assert_eq!(params["text"], address);
+        }
     }
 
     #[test]
