@@ -462,7 +462,11 @@ fn border_in(r: &mut Reader, s: Option<&co::Stroke>, bounds: Rect) -> CellStroke
     }
     // The Stroke weight field's range.
     let weight = within(s.width, 0.0, 1000.0);
-    let dotted = s.dash.len() == 2 && s.dash[0] == 0.0 && (s.dash[1] - 2.0 * weight).abs() <= 1e-6 * weight.max(1.0) && s.cap == co::Cap::Round;
+    let tol = 1e-6 * weight.max(1.0);
+    let dotted = s.dash.len() == 2
+        && s.dash[0] == 0.0
+        && s.cap == co::Cap::Round
+        && ((s.dash[1] - 3.0 * weight).abs() <= tol || (s.dash[1] - 2.0 * weight).abs() <= tol);
     let kind = if s.dash.is_empty() {
         StrokeType::Solid
     } else if dotted {

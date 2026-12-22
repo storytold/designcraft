@@ -5,7 +5,9 @@ use craft_objects::{Limits, bundle, fixtures};
 use designcraft_color::Color;
 use designcraft_color::swatch::{Swatch, SwatchValue};
 use designcraft_doc::build::NewDocument;
-use designcraft_doc::{Align, CellRange, CellStroke, Document, ItemId, ParaFormat, RowKind, SpreadRef, Story, TABLE_ANCHOR, Table, TextDirection};
+use designcraft_doc::{
+    Align, CellRange, CellStroke, Document, ItemId, ParaFormat, RowKind, SpreadRef, Story, StrokeType, TABLE_ANCHOR, Table, TextDirection,
+};
 use designcraft_geom::Rect;
 use serde_json::json;
 use std::sync::Arc;
@@ -374,4 +376,55 @@ fn a_foreign_right_to_left_table_with_a_merged_cell_reads_in_reading_order() {
     assert_eq!((wide.row_span, wide.col_span), (1, 2), "the merged cell spans the last two columns in reading order");
     assert_eq!(t.owner(0, 2), (0, 1));
     assert_eq!([text(1, 0), text(1, 1), text(1, 2)], ["E", "D", "C"]);
+}
+
+/// Dotted table cell borders export with a 3x weight pitch and round-trip back as `StrokeType::Dotted`,
+/// while legacy 2x weight dotted borders also read back as `StrokeType::Dotted`.
+#[test]
+fn dotted_table_borders_round_trip_and_accept_legacy_pitch() {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 436.0, 436.0), layer, "", ParaFormat::default()).unwrap();
+    let mut source = Table::new(7, 1, 1, 0, 0, 120.0);
+    let cell = source.cell_mut(0, 0).unwrap();
+    cell.strokes[0] = CellStroke { weight: 4.0, kind: StrokeType::Dotted, ..Default::default() };
+    cell.border_overrides[0] = true;
+    cell.stroke_defined[0] = true;
+    d.story_mut(sid).unwrap().insert_table(0, source);
+    let source = d.story(sid).unwrap().tables[&7].clone();
+
+    let cache = designcraft_compose::Cache::new();
+    let generator = co::Generator { app: "DesignCraft".into(), version: "test".into() };
+    let mut w = Writer::new(&d, &cache, generator);
+    let (written, lost) = table_out(&mut w, sid, &source);
+    assert!(!lost);
+    let fmt_id = written.cells[0].format.expect("top cell format");
+    let top_stroke = written.formats[fmt_id.0 as usize].borders.top.as_ref().expect("top border stroke");
+    assert_eq!(top_stroke.cap, co::Cap::Round);
+    assert_eq!(top_stroke.dash, vec![0.0, 12.0]);
+
+    let node = w.node(co::NodeKind::Table(written));
+    w.payload.nodes.push(node);
+    let bytes = bundle::encode(&w.payload, &Limits::DEFAULT).expect("encodes");
+    let decoded = bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes");
+    let mut r = Reader::new(Document::new(&NewDocument::default()), &decoded.payload, decoded.report.clone());
+    let co::NodeKind::Table(pasted) = &decoded.payload.nodes[0].kind else { panic!("a table node") };
+    let round_tripped = table_in(&mut r, pasted, 9).expect("reads");
+    assert_eq!(round_tripped.cell(0, 0).unwrap().strokes[0].kind, StrokeType::Dotted);
+
+    let legacy = decoded_table(|_| {
+        let mut t = co::Table::new(vec![120.0], vec![co::TableRow::new(24.0)]);
+        let mut s = co::Stroke::new(co::Paint::Solid(co::Solid::default()), 4.0);
+        s.cap = co::Cap::Round;
+        s.dash = vec![0.0, 8.0];
+        let mut fmt = co::CellFormat::default();
+        fmt.borders.top = Some(s);
+        t.formats.push(fmt);
+        t.cells[0].format = Some(co::CellFormatId(0));
+        t
+    });
+    let mut r = Reader::new(Document::new(&NewDocument::default()), &legacy.payload, legacy.report.clone());
+    let co::NodeKind::Table(pasted) = &legacy.payload.nodes[0].kind else { panic!("a table node") };
+    let legacy_in = table_in(&mut r, pasted, 10).expect("reads legacy");
+    assert_eq!(legacy_in.cell(0, 0).unwrap().strokes[0].kind, StrokeType::Dotted);
 }
