@@ -66,20 +66,20 @@ pub static INFO: [Info; 27] = [
         "rgbColor",
         "RGB swatch",
         "The document is for print and this swatch is mixed from red, green and blue. It is converted to process inks on output, and the result can look different.",
-        &["Edit the swatch and set its colour mode to CMYK, or use a spot colour."],
+        &["Edit the swatch and set its color mode to CMYK, or use a spot color."],
     )
     .styled(),
     info(
         "whiteOverprint",
         "White overprint",
-        "White or [Paper] puts no ink on the page. Set to overprint, it leaves the colours under it as they are, so the object disappears in print.",
-        &["Turn off its overprint setting in the Attributes panel, or in the ruby or kenten settings of the text.", "Or give it a colour that prints."],
+        "White or [Paper] puts no ink on the page. Set to overprint, it leaves the colors under it as they are, so the object disappears in print.",
+        &["Turn off its overprint setting in the Attributes panel, or in the ruby or kenten settings of the text.", "Or give it a color that prints."],
     )
     .styled(),
     info(
         "blendSpace",
         "Transparency blend space",
-        "Transparent objects are blended in a colour space the profile does not allow, which can shift the colours where they overlap.",
+        "Transparent objects are blended in a color space the profile does not allow, which can shift the colors where they overlap.",
         &["Choose the required space in Edit › Transparency Blend Space."],
     ),
     info(
@@ -97,8 +97,8 @@ pub static INFO: [Info; 27] = [
     info(
         "registrationUsed",
         "[Registration] in use",
-        "[Registration] prints at full strength on every plate. On an object of the page it uses far too much ink, and any plate that is slightly off shows as coloured edges.",
-        &["Use a process or spot colour, such as [Black].", "Keep [Registration] for printer's marks."],
+        "[Registration] prints at full strength on every plate. On an object of the page it uses far too much ink, and any plate that is slightly off shows as colored edges.",
+        &["Use a process or spot color, such as [Black].", "Keep [Registration] for printer's marks."],
     ),
     info(
         "lowResolution",
@@ -208,7 +208,7 @@ pub static INFO: [Info; 27] = [
     info(
         "bleed",
         "Bleed",
-        "The bleed is narrower than the profile asks for. Colour that runs to the page edge can then leave a white line where the paper is cut.",
+        "The bleed is narrower than the profile asks for. Color that runs to the page edge can then leave a white line where the paper is cut.",
         &["Set the bleed in File › Document Setup.", "Extend objects at the page edge to the new bleed."],
     ),
     info(

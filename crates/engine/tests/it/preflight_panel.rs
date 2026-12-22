@@ -204,20 +204,20 @@ const PAINTS: &[(&str, &str, fn(&mut Paint))] = &[
     ("fill", "fill", |p| p.dashed(|it, s| it.fill = designcraft_doc::Fill::swatch(s))),
     ("stroke", "stroke", |p| p.dashed(|it, s| it.stroke.swatch = s.into())),
     ("stroke gap", "stroke gap", |p| p.dashed(|it, s| it.stroke.gap_swatch = s.into())),
-    ("image", "image colour", |p| {
+    ("image", "image color", |p| {
         let fill = designcraft_doc::Fill::swatch(&p.swatch);
         let designcraft_doc::Content::Graphic(g) = &mut p.d.item_mut(p.image).unwrap().content else { panic!("an image") };
         g.fill = fill;
     }),
-    ("shadow of the object", "effect colour", |p| p.shadow(p.dashed, designcraft_doc::Level::Object)),
-    ("shadow of the fill", "effect colour", |p| {
+    ("shadow of the object", "effect color", |p| p.shadow(p.dashed, designcraft_doc::Level::Object)),
+    ("shadow of the fill", "effect color", |p| {
         p.dashed(|it, _| it.fill = designcraft_doc::Fill::swatch("[Black]"));
         p.shadow(p.dashed, designcraft_doc::Level::Fill);
     }),
-    ("shadow of the stroke", "effect colour", |p| p.shadow(p.dashed, designcraft_doc::Level::Stroke)),
-    ("shadow of the text", "effect colour", |p| p.shadow(p.frame, designcraft_doc::Level::Text)),
-    ("shadow of the graphic", "effect colour", |p| p.shadow(p.image, designcraft_doc::Level::Graphic)),
-    ("bevel shadow", "effect colour", |p| {
+    ("shadow of the stroke", "effect color", |p| p.shadow(p.dashed, designcraft_doc::Level::Stroke)),
+    ("shadow of the text", "effect color", |p| p.shadow(p.frame, designcraft_doc::Level::Text)),
+    ("shadow of the graphic", "effect color", |p| p.shadow(p.image, designcraft_doc::Level::Graphic)),
+    ("bevel shadow", "effect color", |p| {
         p.dashed(|it, s| {
             it.effects.bevel.on = true;
             it.effects.bevel.shadow = s.into();
@@ -229,15 +229,15 @@ const PAINTS: &[(&str, &str, fn(&mut Paint))] = &[
         options.column_rule = true;
         options.column_rule_color = swatch;
     }),
-    ("text stroke", "text colour", |p| p.chars(|c, s| c.stroke = Some(s.into()))),
+    ("text stroke", "text color", |p| p.chars(|c, s| c.stroke = Some(s.into()))),
     ("underline", "underline or strikethrough", |p| {
         p.chars(|c, s| (c.underline, c.underline_color) = (Some(true), Some(s.into())));
     }),
     ("strikethrough", "underline or strikethrough", |p| {
         p.chars(|c, s| (c.strikethrough, c.strikethrough_color) = (Some(true), Some(s.into())));
     }),
-    ("ruby", "ruby colour", |p| p.chars(|c, s| (c.ruby, c.ruby_fill) = (Some("ruby".into()), Some(s.into())))),
-    ("kenten", "kenten colour", |p| p.chars(|c, s| (c.kenten, c.kenten_fill) = (Some(true), Some(s.into())))),
+    ("ruby", "ruby color", |p| p.chars(|c, s| (c.ruby, c.ruby_fill) = (Some("ruby".into()), Some(s.into())))),
+    ("kenten", "kenten color", |p| p.chars(|c, s| (c.kenten, c.kenten_fill) = (Some(true), Some(s.into())))),
     ("rule above", "rule, shading or border", |p| {
         p.para(|a, s| a.rule_above = Some(designcraft_doc::Rule { on: true, weight: 2.0, color: s.into(), ..Default::default() }));
     }),
@@ -245,7 +245,7 @@ const PAINTS: &[(&str, &str, fn(&mut Paint))] = &[
         p.para(|a, s| (a.shading_on, a.shading_color) = (Some(true), Some(s.into())));
     }),
     ("border", "rule, shading or border", |p| p.para(|a, s| (a.border_on, a.border_color) = (Some(true), Some(s.into())))),
-    ("bullet style", "text colour", |p| {
+    ("bullet style", "text color", |p| {
         let mut style = p.d.styles.character[0].clone();
         (style.name, style.chars.fill) = ("Marks".into(), Some(p.swatch.clone()));
         p.d.styles_mut().character.push(style);
@@ -266,7 +266,7 @@ const PAINTS: &[(&str, &str, fn(&mut Paint))] = &[
         let stroke = p.cell_stroke();
         p.table(|t, _| t.options.border = stroke);
     }),
-    ("text of a nested table", "text colour", |p| {
+    ("text of a nested table", "text color", |p| {
         let swatch = p.swatch.clone();
         p.table(|t, _| {
             let mut inner = designcraft_doc::Table::new(2, 1, 1, 0, 0, 40.0);
@@ -275,7 +275,7 @@ const PAINTS: &[(&str, &str, fn(&mut Paint))] = &[
             t.cells[0].text.insert_table(0, inner);
         });
     }),
-    ("tab leader", "text colour", |p| {
+    ("tab leader", "text color", |p| {
         let swatch = p.swatch.clone();
         p.para(|a, _| {
             a.tabs = Some(vec![designcraft_doc::TabStop { position: 150.0, align: Default::default(), leader: ".".into(), align_on: String::new() }]);
@@ -284,10 +284,10 @@ const PAINTS: &[(&str, &str, fn(&mut Paint))] = &[
         story.insert(0, "\t");
         story.format_chars(0..1, |run| run.over.fill = Some(swatch.clone()));
     }),
-    ("ruby in the colour of text at 0%", "ruby colour", |p| {
+    ("ruby in the colour of text at 0%", "ruby color", |p| {
         p.chars(|c, s| (c.ruby, c.fill, c.fill_tint, c.ruby_fill_tint) = (Some("ruby".into()), Some(s.into()), Some(0.0), Some(1.0)));
     }),
-    ("footnote text", "text colour", |p| {
+    ("footnote text", "text color", |p| {
         let swatch = p.swatch.clone();
         let story = p.d.story_mut(p.story).unwrap();
         story.insert_note(5, "Note", designcraft_doc::ParaFormat::default());
