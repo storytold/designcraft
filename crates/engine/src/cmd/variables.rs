@@ -217,6 +217,11 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
         let d = &s.doc()?.doc;
         let st = d.story(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         let text = d.text_story(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
+        // Check for instances before any placement or composition work.
+        let at = instances(&text.text, range.clone(), None);
+        if at.is_empty() {
+            return Err(bad(ID, "no text variable selected"));
+        }
         // A cell's text is on the page the cell is placed on (the table's anchor page for a cell
         // not placed in a frame); a footnote's text is on the page of its reference.
         let anchor = match t.cell {
@@ -225,34 +230,28 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
             Some(c) => table_anchor(st, c.table),
         };
         let cs = s.cache.get(d, t.story, None);
-        // Only a table cell uses a cell's placement page; ordinary text and footnotes do not.
-        let placed = match t.cell {
-            Some(c) if c.table != designcraft_doc::FOOTNOTE_TABLE => placed_cell_pages(d, &s.cache, t.story, &cs),
-            _ => Default::default(),
-        };
         let mut pv = PageValues { doc: d, running: s.cache.running_index(d), pages: Default::default() };
-        let at = instances(&text.text, range.clone(), None);
+        // The selected frame's copy of a table cell (a repeated footer row shows a copy on each
+        // page) is what the user sees selected, and is the same page for the whole selection.
+        let cell = t.cell.filter(|c| c.table != designcraft_doc::FOOTNOTE_TABLE);
+        let cell_page = cell.map(|c| {
+            selected_cell_page(d, &s.cache, t.story, &cs, t.frame, c).or_else(|| {
+                let placed = placed_cell_pages(d, &s.cache, t.story, &cs, Some(c.table));
+                placed.get(&(c.table, c.row, c.col)).copied()
+            })
+        });
         let values: std::collections::HashMap<usize, String> = at
             .iter()
             .map(|&(pos, i)| {
-                let page = match t.cell {
-                    Some(c) if c.table != designcraft_doc::FOOTNOTE_TABLE => {
-                        // The selected frame's copy of the cell (a repeated footer row shows a copy on
-                        // each page) is what the user sees selected; fall back to the cell's own page.
-                        selected_cell_page(d, &s.cache, t.story, &cs, t.frame, c).unwrap_or_else(|| {
-                            placed.get(&(c.table, c.row, c.col)).copied().unwrap_or_else(|| shown_page(d, &cs, anchor.unwrap_or(pos)))
-                        })
-                    }
-                    _ => shown_page(d, &cs, anchor.unwrap_or(pos)),
+                let page = match cell {
+                    Some(_) => cell_page.flatten().unwrap_or_else(|| shown_page(d, &cs, anchor.unwrap_or(pos))),
+                    None => shown_page(d, &cs, anchor.unwrap_or(pos)),
                 };
                 (pos, pv.get(i, page))
             })
             .collect();
         (at, values)
     };
-    if at.is_empty() {
-        return Err(bad(ID, "no text variable selected"));
-    }
     s.edit(|d, sel| {
         let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         let grown = replace_instances(st, &at, &|pos| values.get(&pos).cloned().unwrap_or_default());
@@ -319,7 +318,8 @@ fn selected_cell_page(
     Some(frame_page(d, cache, sid, frame))
 }
 
-/// The page each cell of every table in `cs` is shown on, by `(table id, row, col)`.
+/// The page each cell of every table in `cs` (or of table `only_table`, when given) is shown on,
+/// by `(table id, row, col)`.
 /// A cell's page is that of its first non-repeated placement: a repeated header or footer row
 /// shows the cell again on later pages, but the cell text holds one value, for the page the
 /// cell is set on in its own right (a footer row's is in the last fragment). A cell hidden
@@ -330,11 +330,15 @@ fn placed_cell_pages(
     cache: &designcraft_compose::Cache,
     sid: designcraft_doc::StoryId,
     cs: &designcraft_compose::ComposedStory,
+    only_table: Option<u64>,
 ) -> std::collections::HashMap<(u64, usize, usize), Option<usize>> {
     let mut found: std::collections::HashMap<(u64, usize, usize), (Option<usize>, bool)> = std::collections::HashMap::new();
     for ft in &cs.frames {
         let page = frame_page(d, cache, sid, ft.frame);
         for frag in &ft.tables {
+            if only_table.is_some_and(|id| id != frag.table) {
+                continue;
+            }
             for cell in &frag.cells {
                 let e = found.entry((frag.table, cell.row, cell.col)).or_insert((page, cell.repeated));
                 if e.1 && !cell.repeated {
@@ -348,6 +352,9 @@ fn placed_cell_pages(
     // owner whose text and fill cover it.
     if let Some(st) = d.story(sid) {
         for (&id, table) in &st.tables {
+            if only_table.is_some_and(|t| t != id) {
+                continue;
+            }
             let (nr, nc) = (table.nrows(), table.ncols());
             if nr == 0 || nc == 0 {
                 continue;
@@ -381,7 +388,7 @@ fn convert_all(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
             let cs = s.cache.get(d, *sid, None);
-            let placed = placed_cell_pages(d, &s.cache, *sid, &cs);
+            let placed = placed_cell_pages(d, &s.cache, *sid, &cs, None);
             let own = instances(&st.text, 0..st.text.len(), Some(i)).into_iter().map(|(pos, _)| (pos, pv.get(i, shown_page(d, &cs, pos)))).collect();
             let tables = st
                 .tables
