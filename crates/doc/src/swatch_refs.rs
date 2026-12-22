@@ -890,7 +890,7 @@ mod tests {
         table.cells[0].graphic = Some(Graphic { transparency: Box::new(glow("Varnish")), ..image() });
         d.story_mut(sid).unwrap().insert_table(0, table);
         let mut other = Document::new(&Default::default());
-        other.adopt_text_styles_and_swatches(&d, &mut d.story(sid).unwrap().clone());
+        other.adopt_text_styles_and_swatches(&d, &mut d.story(sid).unwrap().clone()).unwrap();
         assert!(other.swatch("Varnish").is_some(), "cell image: the paste brings the swatch");
         d.rename_swatch_refs("Varnish", "Gloss");
         let cell = &d.story(sid).unwrap().tables.values().next().unwrap().cells[0];
