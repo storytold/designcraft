@@ -33,7 +33,7 @@ fn ui_command_available(app: &DesignApp, id: &str) -> Option<bool> {
     if matches!(id, "app.preflightBook" | "app.openBookMemberWithErrors") {
         return Some(app.session.book.as_ref().is_some_and(|b| !b.documents.is_empty()));
     }
-    if id == "app.inkManager" {
+    if id == "app.inkManager" || id.starts_with("view.separations") {
         return Some(app.session.active().is_some());
     }
     if matches!(id, "links.editOriginal" | "links.reveal") {

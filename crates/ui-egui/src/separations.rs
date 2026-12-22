@@ -943,6 +943,9 @@ mod tests {
         let mut empty = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         assert!(empty.run("view.separationsPlate1", json!({})).is_err() && empty.ui.separations.is_none(), "no document");
         let mut app = gold_on_the_first_page();
+        for id in ["view.separations", "view.separationsAll", "view.separationsPlate1", "view.separationsPlate5"] {
+            assert!(!crate::menus::enabled(&empty, id) && crate::menus::enabled(&app, id), "{id}");
+        }
         super::current_sheet(&mut app).unwrap();
         for (id, plate) in [("view.separationsPlate4", "Black"), ("view.separationsPlate5", "Gold"), ("view.separationsAll", "all")] {
             let r = app.run(id, json!({})).unwrap();
