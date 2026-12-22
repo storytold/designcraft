@@ -49,13 +49,15 @@ fn the_preflight_key_warns_about_errors_or_stops_the_output() {
 
     assert!(export(&mut s, json!("maybe")).unwrap_err().to_string().contains("off, warn or block"));
     let refused = export(&mut s, json!("block")).unwrap_err().to_string();
-    assert!(refused.contains("1 errors") && refused.contains("[Basic]"), "{refused}");
+    assert!(refused.contains("found 1 error (profile [Basic])"), "{refused}");
     let packed = s.execute("file.package", &json!({"dir": package.to_string_lossy(), "preflight": "block"}));
     assert!(packed.is_err());
     assert!(s.execute("file.print", &json!({"dryRun": true, "preflight": "block"})).is_err());
     assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "a refused output writes nothing");
 
-    assert_eq!(preflight_warnings(&export(&mut s, json!("warn")).unwrap()), 1);
+    let warned = export(&mut s, json!("warn")).unwrap();
+    assert_eq!(preflight_warnings(&warned), 1);
+    assert!(warned["warnings"].to_string().contains("Preflight: 1 error, 1 warning (profile [Basic])"), "{warned}");
     assert_eq!(preflight_warnings(&export(&mut s, Value::Null).unwrap()), 0, "no check without the key");
 
     // Only the warning is left.

@@ -99,6 +99,16 @@ pub fn counts(issues: &[Issue]) -> (usize, usize) {
     (errors, issues.len() - errors)
 }
 
+/// "1 error, 2 warnings", as results and reports word the counts.
+pub(crate) fn counts_text(errors: usize, warnings: usize) -> String {
+    format!("{}, {}", counted(errors, "error"), counted(warnings, "warning"))
+}
+
+/// "1 error", "2 errors": `n` of `noun`, given in the singular.
+pub(crate) fn counted(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
 /// Where `issue` of `d` is, as a list of issues says it: its page (`page_name` names pages), or
 /// the parent page of an object there ("parent A-Parent"). `None` for one that has no place.
 pub fn place_name(d: &Document, issue: &Issue, page_name: impl Fn(usize) -> String) -> Option<String> {

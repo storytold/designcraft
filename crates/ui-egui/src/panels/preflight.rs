@@ -518,6 +518,16 @@ mod ui_preflight_navigation_tests {
     }
 
     #[test]
+    fn ui_preflight_status_line_counts_one_of_each_in_the_singular() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 1})).unwrap();
+        for (rect, text) in [([72, 72, 200, 100], "Words that do not fit the frame. ".repeat(40)), ([72, 400, 200, 500], String::new())] {
+            app.run("frame.create", json!({"rect": rect, "content": "text", "text": text})).unwrap();
+        }
+        assert!(harness(app).query_by_label("1 error, 1 warning").is_some());
+    }
+
+    #[test]
     fn ui_preflight_status_counts_and_no_document_remain_real() {
         let (mut app, items) = fixture();
         let ctx = egui::Context::default();

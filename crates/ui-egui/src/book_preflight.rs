@@ -259,18 +259,15 @@ impl Mark {
 pub(crate) fn mark(lang: &str, document: &Value) -> Mark {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     let preflight = &document["preflight"];
-    let count = |key: &str| preflight[key].as_u64().unwrap_or(0);
+    let count = |key: &str| preflight[key].as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    let counted = |noun: &str| crate::i18n::count_label(lang, noun, count(noun));
     let (sign, mut words) = match preflight["status"].as_str() {
         None => ("?", tr("Not checked")),
         Some("clean") => {
-            let warnings = count("warnings");
-            let words = match warnings {
-                0 => tr("No errors"),
-                n => counted(lang, n, "No errors, 1 warning", "No errors, {n} warnings"),
-            };
+            let words = if count("warnings") == 0 { tr("No errors") } else { format!("{}, {}", tr("No errors"), counted("warnings")) };
             ("✓", words)
         }
-        Some("errors") => ("×", counted(lang, count("errors"), "1 error", "{n} errors")),
+        Some("errors") => ("×", counted("errors")),
         Some(_) => ("?", tr("Not known")),
     };
     let mut why =

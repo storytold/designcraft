@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use super::{full_check, resolved};
+use super::{counted, counts_text, full_check, resolved};
 use crate::cmd::bad;
 use crate::{EngineError, Result, Session};
 
@@ -39,9 +39,10 @@ impl Gate {
     /// `profile` names the profile, or the profiles of a book's documents.
     pub fn settle(self, errors: usize, warnings: usize, profile: &str) -> Result<Option<String>> {
         match self {
-            Gate::Warn if errors + warnings > 0 => Ok(Some(format!("Preflight: {errors} errors, {warnings} warnings (profile {profile})"))),
+            Gate::Warn if errors + warnings > 0 => Ok(Some(format!("Preflight: {} (profile {profile})", counts_text(errors, warnings)))),
             Gate::Block if errors > 0 => {
-                Err(EngineError::Other(format!("Preflight found {errors} errors (profile {profile}); fix them, or pass preflight \"warn\"")))
+                let (found, them) = (counted(errors, "error"), if errors == 1 { "it" } else { "them" });
+                Err(EngineError::Other(format!("Preflight found {found} (profile {profile}); fix {them}, or pass preflight \"warn\"")))
             }
             _ => Ok(None),
         }

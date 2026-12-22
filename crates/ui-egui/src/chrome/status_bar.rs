@@ -255,7 +255,7 @@ mod framework {
                 // The active document's first check hasn't ended.
                 None => tr("Checking"),
                 Some(0) => tr("No errors"),
-                Some(n) => crate::i18n::count_label(&lang, if n == 1 && !crate::i18n::category_first(&lang) { "error" } else { "errors" }, n),
+                Some(n) => crate::i18n::count_label(&lang, "errors", n),
             }
         };
         // The bar is as tall as its small controls: a panel given less (the native bar's 17 pt) hides members that don't fit it whole.
