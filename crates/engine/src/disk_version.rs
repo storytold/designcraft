@@ -26,8 +26,8 @@ impl FileStamp {
     }
 }
 
-impl From<&std::fs::Metadata> for FileStamp {
-    fn from(m: &std::fs::Metadata) -> Self {
+impl From<&crate::io::Metadata> for FileStamp {
+    fn from(m: &crate::io::Metadata) -> Self {
         FileStamp { len: m.len(), modified: m.modified().ok() }
     }
 }

@@ -1475,7 +1475,7 @@ impl MemberStatus {
 
 /// What the file system says about the member file at `path` (resolved), or why there is none to load.
 #[cfg(not(target_arch = "wasm32"))]
-fn regular_file(path: &str) -> std::result::Result<std::fs::Metadata, MemberStatus> {
+fn regular_file(path: &str) -> std::result::Result<crate::io::Metadata, MemberStatus> {
     if let Err(e) = crate::file_access::check_read(path) {
         return Err(MemberStatus::Refused(format!("{path}: {e}")));
     }
