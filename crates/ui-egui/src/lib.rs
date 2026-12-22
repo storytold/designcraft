@@ -49,6 +49,7 @@ pub mod render_worker;
 mod rtl;
 mod screen_picker;
 mod section_options;
+mod selection_context;
 pub mod separations;
 mod shortcut_import;
 mod shortcuts_dialog;
@@ -272,6 +273,8 @@ pub struct DesignApp {
     control_clipboard: app::control_clipboard::ControlClipboard,
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
+    /// The Story Editor's table views and focus moves.
+    pub story_editor_view: story_editor::EditorView,
     /// The spelling section of the text context menu, worked out at the right-click.
     pub spelling_context: Option<menus::SpellingContext>,
     control_rx: Option<Receiver<ControlRequest>>,
@@ -368,6 +371,9 @@ pub struct DesignApp {
     /// A control-channel request is being handled: commands it runs never read or write the
     /// user's system clipboard (a control client must not see or replace it).
     pub(crate) in_control: bool,
+    /// The session's clipboards hold what a paste brought from another process, not a copy made here
+    /// ([`DesignApp::keeping_copies`]).
+    copy_from_elsewhere: bool,
     /// The last copy's rendered clipboard formats, being made on a worker thread; they are written
     /// when they arrive ([`DesignApp::poll_copy`]).
     #[cfg(not(target_arch = "wasm32"))]

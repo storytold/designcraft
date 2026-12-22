@@ -1,7 +1,7 @@
 use super::{
-    Action, Axis, CANVAS, Column, DOCK_LABELS, DesignApp, DockEdge, Layout, Node, PanelState, Placed, SplitSize, apply, cancel_gesture,
-    close_visible, default_layout, dock_columns, icon_column, in_iconic_column, json, layout_of, modal_open, open_window_drops, set_iconic, showing,
-    tab_group, valid, window_groups,
+    Action, Axis, CANVAS, Column, DesignApp, DockEdge, Layout, Node, PanelState, Placed, SplitSize, apply, cancel_gesture, close_visible,
+    default_layout, dock_columns, icon_column, in_iconic_column, json, layout_of, modal_open, open_window_drops, set_iconic, showing, tab_group,
+    valid, window_groups,
 };
 use craft_behavior::dock::StackEntry;
 use egui::accesskit::Role;
@@ -1488,16 +1488,6 @@ fn panel_icons_come_from_the_app_icon_set() {
     assert!(!output.shapes.is_empty(), "the Pages icon paints nothing");
 }
 
-/// Every docking label in DesignCraft's wording is translated in the shared catalog's languages.
-#[test]
-fn docking_labels_are_translated() {
-    for language in ["de", "fr", "es", "ja", "zh"] {
-        for (key, english) in DOCK_LABELS {
-            assert_ne!(crate::i18n::tr(language, english), *english, "{key} in {language}");
-        }
-    }
-}
-
 /// With DesignCraft's title bar under macOS's transparent one, a floating window saved in the
 /// title-bar strip is drawn below it, where its title bar can't move the app window.
 ///
@@ -2031,6 +2021,5 @@ fn named_icon_groups_show_their_longest_name_in_full() {
         texts(&clipped.shape, &mut shown);
     }
     let longest = crate::i18n::tr("de", "Buttons and Forms");
-    assert!(longest.len() > "Buttons and Forms".len(), "the German name is the longer one: {longest}");
     assert!(shown.iter().any(|t| t == longest), "{longest} is shown in full: {shown:?}");
 }

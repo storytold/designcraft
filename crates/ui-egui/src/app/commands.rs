@@ -1,3 +1,4 @@
+use super::clipboard::PASTES;
 use super::{DesignApp, UiRequest, Value, canvas, dialogs, json, menus};
 
 impl DesignApp {
@@ -12,6 +13,17 @@ impl DesignApp {
     }
 
     fn run_with_clipboard_event(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
+        if PASTES.contains(&id) {
+            return self.keeping_copies(|app| app.run_command(id, params, clipboard_event));
+        }
+        let r = self.run_command(id, params, clipboard_event);
+        if r.is_ok() && matches!(id, "edit.copy" | "edit.cut") {
+            self.copy_from_elsewhere = false;
+        }
+        r
+    }
+
+    fn run_command(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
         if let Some(r) = menus::run_ui(self, id, &params) {
             return r;
         }
@@ -27,23 +39,7 @@ impl DesignApp {
             Ok(input) => input,
             Err(done) => return done,
         };
-        // Vector art copied in another app (Illustrator, VectorCraft, Figma) is SVG markup on the
-        // system clipboard: with no insertion point it pastes as editable paths where text would go.
-        let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
-        let id = match params.as_object_mut() {
-            Some(o)
-                if id == "edit.paste"
-                    && !typing
-                    && use_svg
-                    && o.get("text").and_then(Value::as_str).is_some_and(designcraft_engine::cmd::is_svg_markup) =>
-            {
-                if let Some(svg) = o.remove("text") {
-                    o.insert("svg".into(), svg);
-                }
-                "edit.pasteSvg"
-            }
-            _ => id,
-        };
+        let id = self.svg_paste(id, &mut params, use_svg);
         // Copied objects paste on the spread in view.
         if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteSvg")
             && let Some(spread) = canvas::current_spread(self)
@@ -88,15 +84,35 @@ impl DesignApp {
             self.ui.status.clear();
         }
         match &r {
-            Err(e) => self.status(e.clone()),
+            Err(e) => {
+                self.status(e.clone());
+                // A refused paste happens away from the keyboard focus: say it aloud too.
+                if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") {
+                    self.ui.status_announce = Some(e.clone());
+                }
+            }
             // What was copied goes to the system clipboard too, whichever way Copy was chosen.
             Ok(v) if system_clipboard && matches!(id, "edit.copy" | "edit.cut") => self.copy_to_system_clipboard(v),
             // Under control it goes to the control clipboard, never the user's.
             Ok(v) if matches!(id, "edit.copy" | "edit.cut") => self.copy_to_control_clipboard(v),
-            Ok(v) if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") => {
+            // Pages brought from another document report, as a paste does, what came without its shortcut;
+            // a new table reports that it doesn't show.
+            Ok(v)
+                if matches!(
+                    id,
+                    "edit.paste"
+                        | "edit.pasteInPlace"
+                        | "edit.pasteInto"
+                        | "edit.pasteSvg"
+                        | "layout.pages.moveToDocument"
+                        | "layout.pages.copyFromDocument"
+                        | "table.insert"
+                        | "table.convertFromText"
+                ) =>
+            {
                 self.paste_notice(&dropped, v.get("warnings"))
             }
-            Ok(_) => {}
+            Ok(v) => self.row_start_notice(id, v),
         }
         if r.is_ok() && matches!(id, "file.open" | "file.openIdml" | "file.openBytes") {
             if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findFont") {
@@ -168,5 +184,69 @@ impl DesignApp {
     pub fn select_tool(&mut self, id: &str) {
         let _ = self.run("tool.select", json!({"tool": id}));
         self.ui.flyout = None;
+    }
+
+    /// Vector art copied in another app (Illustrator, VectorCraft, Figma) is SVG markup on the
+    /// system clipboard: with no insertion point it pastes as editable paths where text would go,
+    /// unless the caller gave the text as plain text (`use_svg` false).
+    fn svg_paste<'a>(&self, id: &'a str, params: &mut Value, use_svg: bool) -> &'a str {
+        let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
+        match params.as_object_mut() {
+            Some(o)
+                if id == "edit.paste"
+                    && !typing
+                    && use_svg
+                    && o.get("text").and_then(Value::as_str).is_some_and(designcraft_engine::cmd::is_svg_markup) =>
+            {
+                if let Some(svg) = o.remove("text") {
+                    o.insert("svg".into(), svg);
+                }
+                "edit.pasteSvg"
+            }
+            _ => id,
+        }
+    }
+
+    /// A Start Row change from a shortcut happens away from focus: say it in the status bar.
+    fn row_start_notice(&mut self, id: &str, result: &Value) {
+        if let Some(msg) = row_start_message(id, result) {
+            self.status(crate::i18n::tr(&self.ui.language, msg));
+        }
+    }
+}
+
+/// What a Start Row change says in the status bar: only a change, which the result names in
+/// `start` (a typed break character's result also has `startRow`).
+fn row_start_message(id: &str, result: &Value) -> Option<&'static str> {
+    let start = match id {
+        "table.setKeepOptions" => result.get("start")?,
+        "text.insert" => result.get("startRow").and(result.get("start"))?,
+        _ => return None,
+    };
+    Some(match start.as_str()? {
+        "anywhere" => "Row starts anywhere",
+        "nextColumn" => "Row starts in next column",
+        "nextFrame" => "Row starts in next frame",
+        "nextPage" => "Row starts on next page",
+        "nextOddPage" => "Row starts on next odd page",
+        "nextEvenPage" => "Row starts on next even page",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A break character that set no new Start Row (the row had it already) is not announced.
+    #[test]
+    fn only_a_start_row_change_is_announced() {
+        let unchanged = json!({"rows": [1, 1], "changed": 0, "skipped": 0, "merged": 0, "startRow": "nextFrame"});
+        assert_eq!(row_start_message("text.insert", &unchanged), None);
+        assert_eq!(row_start_message("table.setKeepOptions", &unchanged), None);
+        let set = json!({"rows": [1, 1], "changed": 1, "skipped": 0, "merged": 0, "start": "nextFrame", "startRow": "nextFrame"});
+        assert!(row_start_message("text.insert", &set).is_some());
+        assert!(row_start_message("table.setKeepOptions", &set).is_some());
+        assert_eq!(row_start_message("text.insert", &json!({"start": "nextFrame"})), None, "typing that set no Start Row");
     }
 }

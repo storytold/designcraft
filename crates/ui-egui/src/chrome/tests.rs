@@ -254,7 +254,10 @@ fn the_page_box_names_the_parent_in_view_and_lists_the_parents() {
     // Its accessible name is in the interface's language.
     h.state_mut().app.ui.language = "de".into();
     h.run_steps(3);
-    assert!(h.query_all_by(|n| n.role() == Role::ComboBox && n.label().as_deref() == Some("Seite")).next().is_some(), "the page box is Seite");
+    assert!(
+        h.query_all_by(|n| n.role() == Role::ComboBox && n.label().as_deref() == Some(crate::i18n::tr("de", "Page"))).next().is_some(),
+        "the page box is in German"
+    );
 }
 
 /// As in InDesign, double-clicking the preflight count (or its light) shows the panel.

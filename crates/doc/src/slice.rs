@@ -141,19 +141,30 @@ impl Story {
                 *slot = Arc::new(crate::xref::TextAnchor { id, name: a.name.clone() });
             }
         }
-        // Tables: re-attach at their anchors (fresh ids so a pasted copy never shares an id).
+        // Tables: re-attach at their anchors, with the tables nested in them, under ids free in
+        // this story's tree, so a pasted copy never shares an id with anything in it.
+        let mut ids = std::collections::HashMap::new();
         if !src.tables.is_empty() {
-            let mut next = self.tables.keys().max().copied().unwrap_or(0) + 1;
+            let mut free = crate::table::FreeTableIds::of(self);
             let ranges = src.para_ranges();
             for (pf, r) in src.paras.iter().zip(ranges) {
                 let Some(tid) = pf.table else { continue };
                 let Some(t) = src.tables.get(&tid) else { continue };
                 let Some(k) = src.text.get(r.clone()).and_then(|t| t.find(TABLE_ANCHOR)) else { continue };
                 let mut t = (**t).clone();
-                t.id = next;
-                next += 1;
+                t.id = free.take();
+                for c in &mut t.cells {
+                    c.text.fresh_table_ids(&mut || free.take());
+                }
                 claims.push((pos + r.start + k, t.id));
+                ids.insert(tid, t.id);
                 self.tables.insert(t.id, Arc::new(t));
+            }
+        }
+        // Pasted caption paragraphs follow their table to its new id.
+        for k in 1..src.paras.len() {
+            if let Some(p) = self.paras.get_mut(p0 + k) {
+                p.caption_of = p.caption_of.and_then(|id| ids.get(&id).copied());
             }
         }
         let splits = self.fix_tables_with(&claims);
@@ -162,10 +173,33 @@ impl Story {
         end + splits.iter().filter(|&&s| s < end).count()
     }
 
+    /// [`Story::insert_story`] for text moved inside this story: `src` was extracted from it and
+    /// its range deleted. Its text anchors keep their ids, so cross-references and hyperlinks to
+    /// them still resolve; its footnotes, endnotes and editorial notes keep theirs where no other
+    /// note holds them, so a selection in a note still finds it.
+    pub fn insert_moved(&mut self, pos: usize, src: &Story) -> usize {
+        let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
+        let first = |m: char| self.text[..pos].matches(m).count();
+        let (before, nf, ne, nn) = (first(ANCHOR_MARK), first(FOOTNOTE_REF), first(ENDNOTE_REF), first(NOTE_MARK));
+        let end = self.insert_story(pos, src);
+        for (k, a) in src.anchors.iter().take(src.text.matches(ANCHOR_MARK).count()).enumerate() {
+            if let Some(slot) = self.anchors.get_mut(before + k) {
+                *slot = a.clone();
+            }
+        }
+        let moved = |list: &[Arc<crate::notes::Footnote>], m: char| list.iter().take(src.text.matches(m).count()).map(|n| n.id).collect::<Vec<_>>();
+        keep_ids(&mut self.notes, nf, &moved(&src.notes, FOOTNOTE_REF), |n| n.id, |n, id| n.id = id);
+        keep_ids(&mut self.endnotes, ne, &moved(&src.endnotes, ENDNOTE_REF), |n| n.id, |n, id| n.id = id);
+        let editorial: Vec<u64> = src.editorial.iter().take(src.text.matches(NOTE_MARK).count()).map(|n| n.id).collect();
+        keep_ids(&mut self.editorial, nn, &editorial, |n| n.id, |n, id| n.id = id);
+        end
+    }
+
     /// Append the whole of `other` as new paragraphs after this story's text (threading two
     /// stories merges them this way). Its formatting, notes, endnotes, editorial notes, markers,
-    /// anchored objects and tables come along; footnotes, endnotes, editorial notes and tables get
-    /// ids that are free in this story. An empty story simply takes `other`'s content. Frames stay.
+    /// anchored objects and tables come along; footnotes, endnotes and editorial notes get ids
+    /// that are free in this story, tables (and the tables nested in them) ids free in its tree.
+    /// An empty story simply takes `other`'s content. Frames stay.
     pub fn append_story(&mut self, mut other: Story) {
         if other.text.is_empty() {
             return;
@@ -178,25 +212,26 @@ impl Story {
             *self = Story { id, frames, rev: rev.saturating_add(1), link, ..other };
             return;
         }
+        let mut ids = std::collections::HashMap::new();
         if !other.tables.is_empty() {
-            let mut ids = std::collections::HashMap::new();
-            let mut next = crate::ids::next_local_id(self.tables.keys().copied());
+            // Ids free in this story's tree, for the tables and the tables nested in them.
+            let mut free = crate::table::FreeTableIds::of(self);
             for (old, t) in std::mem::take(&mut other.tables) {
-                let new = next;
+                let new = free.take();
                 let mut t = Arc::unwrap_or_clone(t);
                 t.id = new;
+                for c in &mut t.cells {
+                    c.text.fresh_table_ids(&mut || free.take());
+                }
                 ids.insert(old, new);
                 self.tables.insert(new, Arc::new(t));
-                // Continue through free ids without rescanning the table map for its maximum.
-                // On exhaustion wrap to gaps; an allocated map cannot occupy every u64 id.
-                next = next.checked_add(1).unwrap_or(1);
-                while self.tables.contains_key(&next) {
-                    next = next.checked_add(1).unwrap_or(1);
-                }
             }
             for p in &mut other.paras {
                 p.table = p.table.and_then(|id| ids.get(&id).copied());
             }
+        }
+        for p in &mut other.paras {
+            p.caption_of = p.caption_of.and_then(|id| ids.get(&id).copied());
         }
         self.text.push('\n');
         self.text.push_str(&other.text);
@@ -223,6 +258,34 @@ impl Story {
         self.index_refs.extend(other.index_refs);
         self.objects.extend(other.objects);
         self.rev = self.rev.saturating_add(1);
+    }
+}
+
+/// Give entries `at..` of `list` the ids `ids`, in order, each where no entry outside them holds
+/// it. The moved entries settle their ids together, so the id one of them took while it moved
+/// never stops another from getting its old id back; one that can't keep its id gets a free one.
+fn keep_ids<T: Clone>(list: &mut [Arc<T>], at: usize, ids: &[u64], id: impl Fn(&T) -> u64, set: impl Fn(&mut T, u64)) {
+    let end = at.saturating_add(ids.len()).min(list.len());
+    if at >= end {
+        return;
+    }
+    let mut taken: std::collections::HashSet<u64> = list[..at].iter().chain(&list[end..]).map(|n| id(n)).collect();
+    let kept: Vec<bool> = ids[..end - at].iter().map(|&old| taken.insert(old)).collect();
+    for (k, &old) in ids[..end - at].iter().enumerate() {
+        let entry = &mut list[at + k];
+        let now = id(entry);
+        let new = if kept[k] {
+            old
+        } else if taken.insert(now) {
+            now
+        } else {
+            let free = crate::ids::next_local_id(taken.iter().copied());
+            taken.insert(free);
+            free
+        };
+        if new != now {
+            set(Arc::make_mut(entry), new);
+        }
     }
 }
 

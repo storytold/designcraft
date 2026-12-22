@@ -9,7 +9,7 @@ use craft_keymap::{Chord, CommandRef, PressKind, Trigger};
 use craft_menu::{ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuRole, Node, Platforms};
 use craft_ui::contract::Tracked;
 
-use super::state::{checked, menu_enabled, presentation_allows, shortcut_command};
+use super::state::{checked, menu_item_enabled, presentation_allows, shortcut_command};
 use super::tree::{APPEARANCE, OPEN_RECENT, menu_key, recent_items, shared_menu_tree};
 use super::ui_commands::shown;
 use super::{DesignApp, Item, Value};
@@ -315,7 +315,11 @@ pub fn item_state(app: &DesignApp, command: &CommandRef) -> ItemState {
     match id {
         SHOW_ALL_MENU_ITEMS => ItemState::default(),
         "app.openRecent" => ItemState::default().enabled(presentation_allows(app, id)),
-        _ => ItemState::default().enabled(menu_enabled(app, id) && presentation_allows(app, id)).checked(checked(app, id, &command.params)),
+        _ => ItemState::default().enabled(menu_item_enabled(app, id, &command.params) && presentation_allows(app, id)).checked(checked(
+            app,
+            id,
+            &command.params,
+        )),
     }
 }
 

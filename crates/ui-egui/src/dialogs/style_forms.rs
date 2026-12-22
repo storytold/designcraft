@@ -246,7 +246,7 @@ fn paragraph_general(
                     d.fields.insert("nextStyle".into(), if picked.is_empty() { Value::Null } else { json!(picked) });
                 }
             });
-            shortcut_field(app, ui, d, &doc.styles, (true, name.as_str()), &style.shortcut);
+            shortcut_field(app, ui, d, &doc.styles, (ShortcutKind::Paragraph, name.as_str()), &style.shortcut);
         });
         // Reset To Base: the style keeps nothing of its own (the edits made here stay).
         if !new && push(ui, "reset_to_base", &tr(app, "Reset To Base"), !based_name.is_empty() && based_name != designcraft_doc::NO_PARA_STYLE) {
@@ -464,18 +464,34 @@ fn character_general(
                     d.fields.insert("basedOn".into(), json!(picked));
                 }
             });
-            shortcut_field(app, ui, d, styles, (false, name.as_str()), &style.shortcut);
+            shortcut_field(app, ui, d, styles, (ShortcutKind::Character, name.as_str()), &style.shortcut);
         });
         heading(ui, &tr(app, "Style Settings:"));
         message(ui, &parts.join(" + "), false);
     });
 }
 
-/// The Shortcut field of both style dialogs, held in the `shortcut` field once changed. A click or Enter on the
+/// The kinds of style that take a shortcut. One chord belongs to at most one style of any kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutKind {
+    Paragraph,
+    Character,
+    Cell,
+    Table,
+}
+
+/// The Shortcut field of the style dialogs, held in the `shortcut` field once changed. A click or Enter on the
 /// recorder starts recording (`shortcutRecording`); the next chord with Cmd or Ctrl held, or a function key, becomes
 /// the shortcut, and Escape stops. Clear leaves the style without one. A chord an app command or another style holds
 /// is refused, naming its holder, and recording goes on.
-fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designcraft_doc::Styles, own: (bool, &str), stored: &str) {
+pub(crate) fn shortcut_field(
+    app: &DesignApp,
+    ui: &mut Ui,
+    d: &mut Dialog,
+    styles: &designcraft_doc::Styles,
+    own: (ShortcutKind, &str),
+    stored: &str,
+) {
     use craft_keymap::{Chord, Key};
     let platform = app.keymap.platform();
     let current = match d.fields.get("shortcut") {
@@ -574,7 +590,7 @@ fn cmd_folded(c: craft_keymap::Chord) -> craft_keymap::Chord {
 
 /// Why `chord` can't be the style's shortcut: no Cmd or Ctrl and not a function key (typing keeps those keys), a
 /// text-editing chord, a chord the system keeps, or one an app command or another style holds.
-fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (bool, &str), chord: craft_keymap::Chord) -> Option<String> {
+fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (ShortcutKind, &str), chord: craft_keymap::Chord) -> Option<String> {
     let keymap = &app.keymap;
     let platform = keymap.platform();
     let chord = chord.effective(platform);
@@ -600,12 +616,21 @@ fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (boo
         let label = keymap.bindable(command).map_or_else(|| command.id.to_string(), |c| tr(app, &c.label));
         return Some(tr(app, "{chord} is the shortcut of {command}.").replace("{chord}", &shown).replace("{command}", &label));
     }
-    let paragraphs = styles.paragraph.iter().map(|s| (true, &s.name, &s.shortcut));
-    let holder = paragraphs
-        .chain(styles.character.iter().map(|s| (false, &s.name, &s.shortcut)))
-        .find(|(para, name, sc)| (*para, name.as_str()) != own && craft_keymap::Chord::parse(sc).is_ok_and(|c| cmd_folded(c) == cmd_folded(chord)));
-    holder.map(|(para, name, _)| {
-        let message = if para { "{chord} is the shortcut of paragraph style {name}." } else { "{chord} is the shortcut of character style {name}." };
+    let holder = styles
+        .paragraph
+        .iter()
+        .map(|s| (ShortcutKind::Paragraph, &s.name, &s.shortcut))
+        .chain(styles.character.iter().map(|s| (ShortcutKind::Character, &s.name, &s.shortcut)))
+        .chain(styles.cell.iter().map(|s| (ShortcutKind::Cell, &s.name, &s.shortcut)))
+        .chain(styles.table.iter().map(|s| (ShortcutKind::Table, &s.name, &s.shortcut)))
+        .find(|(kind, name, sc)| (*kind, name.as_str()) != own && craft_keymap::Chord::parse(sc).is_ok_and(|c| cmd_folded(c) == cmd_folded(chord)));
+    holder.map(|(kind, name, _)| {
+        let message = match kind {
+            ShortcutKind::Paragraph => "{chord} is the shortcut of paragraph style {name}.",
+            ShortcutKind::Character => "{chord} is the shortcut of character style {name}.",
+            ShortcutKind::Cell => "{chord} is the shortcut of cell style {name}.",
+            ShortcutKind::Table => "{chord} is the shortcut of table style {name}.",
+        };
         tr(app, message).replace("{chord}", &shown).replace("{name}", crate::i18n::style_name(&app.ui.language, name))
     })
 }
@@ -708,7 +733,7 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
             })
             .collect()
     };
-    let groups = [("paragraph", "Paragraph Styles"), ("character", "Character Styles")];
+    let groups = [("paragraph", "Paragraph Styles"), ("character", "Character Styles"), ("table", "Table Styles"), ("cell", "Cell Styles")];
     let listed: Vec<(&str, &str, Vec<(String, bool, bool)>)> = groups.iter().map(|(key, title)| (*key, *title, rows_of(d, key))).collect();
     let conflicts = listed.iter().flat_map(|(_, _, rows)| rows).filter(|(_, on, conflict)| *on && *conflict).count();
     let mut set_all = None;
@@ -768,8 +793,9 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
         });
         chosen = shown.output.events.committed().cloned().filter(|next| *next != policy);
     });
+    status_line(ui, d, &lang);
     if let Some(on) = set_all {
-        for key in ["paragraph", "character"] {
+        for (key, _) in groups {
             for row in d.fields.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
                 row.insert("on".into(), json!(on));
             }

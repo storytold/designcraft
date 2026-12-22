@@ -2834,6 +2834,47 @@ fn run_ui_pass(app: &mut DesignApp, ctx: &egui::Context, raw: egui::RawInput) {
     .clear();
 }
 
+/// A paste refused away from the keyboard focus (cells too few for the copied rows) is said
+/// aloud through the live region, not only shown in the status bar.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refused_paste_is_announced() {
+    let (mut app, ctx, _) = screenshot_app();
+    app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text"})).unwrap();
+    app.run("text.insert", json!({"text": "Intro"})).unwrap();
+    app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+    app.run("table.select", json!({"rows": [0, 0], "cols": [1, 1]})).unwrap();
+    assert!(app.run("edit.paste", json!({"text": "a\tb\nc\td"})).is_err());
+    run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+    let said = craft_ui::runtime::frame::take_output(&ctx).announcements;
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "{said:?}");
+}
+
+/// The table notes the status bar shows away from the keyboard focus are said aloud through the
+/// live region: a text cursor in a header row Skip First hides, and Create Table's arming text.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn table_status_notes_are_announced() {
+    let (mut app, ctx, _) = screenshot_app();
+    app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text"})).unwrap();
+    app.run("text.insert", json!({"text": "Intro"})).unwrap();
+    app.run("table.insert", json!({"rows": 2, "cols": 1, "headerRows": 1})).unwrap();
+    app.run("table.options", json!({"skipFirstHeader": true})).unwrap();
+    assert!(app.session.hidden_row_note().is_some(), "the caret is in the hidden header row");
+    // The canvas notes the row as it draws; the next pass says it.
+    let mut said = Vec::new();
+    for _ in 0..2 {
+        run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+        said.extend(craft_ui::runtime::frame::take_output(&ctx).announcements);
+    }
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "hidden row: {:?} not in {said:?}", app.ui.status);
+
+    canvas::table_cursor::arm(&mut app, json!({"rows": 2, "cols": 2})).unwrap();
+    run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+    let said = craft_ui::runtime::frame::take_output(&ctx).announcements;
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "arming: {:?} not in {said:?}", app.ui.status);
+}
+
 /// A reliable position fills the existing ellipse; an unknown one leaves the layout alone and
 /// loads the image for an explicit placement instead of guessing the centre of the view.
 #[cfg(not(target_arch = "wasm32"))]

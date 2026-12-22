@@ -48,10 +48,16 @@ pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
             out.push(Item::Sub(APPEARANCE.into(), appearance_items()));
         } else {
             let (_, id) = e.split_once(':').unwrap_or(("cmd", e));
-            // `id|Label|{params}`: a fixed-parameter variant of a command.
+            // `id|Label|{params}`: a fixed-parameter variant of a command; `id|Label`: the command
+            // under a menu label of its own.
             let mut parts = id.splitn(3, '|');
             let id = parts.next().unwrap_or(id);
-            match (parts.next(), parts.next().and_then(|j| serde_json::from_str::<Value>(j).ok())) {
+            let label = parts.next();
+            let params = match parts.next() {
+                Some(j) => serde_json::from_str::<Value>(j).ok(),
+                None => label.map(|_| Value::Null),
+            };
+            match (label, params) {
                 (Some(label), Some(params)) => {
                     let mut it = cmd_item(id, params);
                     if let Item::Cmd { label: l, .. } = &mut it {

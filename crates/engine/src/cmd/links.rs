@@ -237,8 +237,14 @@ impl serde::Serialize for HashCell<'_> {
             text,
             fill,
             fill_tint,
+            fill_overprint,
+            gradient_angle,
             insets,
             vj,
+            paragraph_spacing_limit,
+            clip_text,
+            clip_graphic,
+            graphic_insets,
             first_baseline,
             first_baseline_min,
             rotation,
@@ -247,14 +253,27 @@ impl serde::Serialize for HashCell<'_> {
             stroke_defined,
             stroke_priorities,
             style,
+            // Not part of the fingerprint: files read before the flag existed get it inferred, and
+            // their links must stay as fresh as they were.
+            style_direct: _,
             graphic,
             diagonal,
+            unlinked,
         } = self.0;
-        (
-            (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min),
-            (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal),
-        )
-            .serialize(s)
+        let head = (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min);
+        let tail = (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal);
+        // A linked cell with its options at their defaults serializes as before cell options and
+        // `unlinked` existed, so files saved earlier keep their fingerprints.
+        let options = (fill_overprint, paragraph_spacing_limit, clip_text, clip_graphic, graphic_insets);
+        let defaults = (*fill_overprint, *paragraph_spacing_limit, *clip_text, *clip_graphic, *graphic_insets) == (false, 0.0, false, true, None);
+        match (gradient_angle, defaults, *unlinked) {
+            (Some(angle), _, false) => (head, tail, options, angle).serialize(s),
+            (Some(angle), _, true) => (head, tail, options, angle, true).serialize(s),
+            (None, true, false) => (head, tail).serialize(s),
+            (None, true, true) => (head, tail, true).serialize(s),
+            (None, false, false) => (head, tail, options).serialize(s),
+            (None, false, true) => (head, tail, options, true).serialize(s),
+        }
     }
 }
 
@@ -314,6 +333,22 @@ fn story_edited(st: &Arc<Story>, stored: &str) -> bool {
         story_hash_tables(st, true) != hex
     } else {
         story_hash_v1(st) != stored
+    }
+}
+
+/// Cells of stories of `d` took other style names without an edit, at open or when styles came
+/// with a copy; `before` holds those stories as they were. A story placed from a file that nobody had edited in the layout keeps reading as
+/// unedited: its link takes the fingerprint of the story as it is now.
+pub(crate) fn keep_unedited(d: &mut Document, before: &[Arc<Story>]) {
+    for old in before {
+        if old.file_link.as_ref().is_some_and(|l| !story_edited(old, &l.story_hash))
+            && let Some(st) = d.story_mut(old.id)
+        {
+            let hash = story_hash(st);
+            if let Some(link) = &mut st.file_link {
+                link.story_hash = hash;
+            }
+        }
     }
 }
 
@@ -1182,10 +1217,13 @@ fn read_text(path: impl AsRef<Path>) -> Result<(Vec<u8>, Fingerprint)> {
 }
 
 /// Import a linked text file again; a warning says when edits made in the layout were replaced.
+/// A spreadsheet table placed Formatted on First Import keeps the layout's formatting and takes
+/// only the file's cell texts, as that option promises, so it warns only when a text it held
+/// changed or a row or column went.
 fn reimport(d: &mut Document, sid: StoryId, path: &str, bytes: &[u8], before: Fingerprint) -> Result<Vec<String>> {
     let edited = d.stories.get(&sid).is_some_and(|st| st.file_link.as_ref().is_some_and(|l| story_edited(st, &l.story_hash)));
-    let mut warnings = super::place_text::reimport(d, sid, path, bytes, Some(before))?;
-    if edited {
+    let (mut warnings, replaced) = super::place_text::reimport(d, sid, path, bytes, Some(before))?;
+    if edited && replaced {
         warnings.insert(0, format!("{}: edits made to story {} in the layout were replaced by the file's text", file_name(path), sid.0));
     }
     Ok(warnings)
@@ -2717,6 +2755,70 @@ mod text_link_tests {
         assert_eq!(text_rows(&mut s)[0]["edited"], false);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Opening a file gives cells the name of their region's style. That is no edit of a placed
+    /// story in the layout; one made before the save still reads as an edit.
+    #[test]
+    fn naming_region_cells_at_open_does_not_mark_a_placed_story_as_edited() {
+        for edited in [false, true] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let made = s.execute("frame.create", &json!({"rect": [36, 36, 336, 300], "content": "text", "text": ""})).unwrap();
+            let sid = StoryId(made["story"].as_u64().unwrap());
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+            let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+            s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
+            s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+            s.execute("style.table.apply", &json!({"name": "Data", "table": tid})).unwrap();
+            let mut d = (*s.doc().unwrap().doc).clone();
+            let st = d.story_mut(sid).unwrap();
+            std::sync::Arc::make_mut(st.tables.get_mut(&tid).unwrap()).cells[0].style.clear();
+            st.file_link = Some(designcraft_doc::TextFileLink { path: "prices.ods".into(), story_hash: super::story_hash(st), ..Default::default() });
+            if edited {
+                std::sync::Arc::make_mut(st.tables.get_mut(&tid).unwrap()).cells[0].fill = "[Paper]".into();
+            }
+            let back = crate::cmd::from_bytes(&crate::cmd::to_bytes(&d).unwrap()).unwrap();
+            let st = &back.stories[&sid];
+            assert_eq!(st.tables[&tid].cells[0].style, "Body");
+            assert_eq!(super::story_edited(st, &st.file_link.as_ref().unwrap().story_hash), edited);
+        }
+    }
+
+    /// A pasted table brings the styles that the table of a placed story names and the document
+    /// lacks. The placed story is no more edited than before.
+    #[test]
+    fn a_style_that_comes_with_a_paste_does_not_mark_a_placed_story_as_edited() {
+        for edited in [false, true] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let made = s.execute("frame.create", &json!({"rect": [36, 36, 336, 300], "content": "text", "text": ""})).unwrap();
+            let sid = StoryId(made["story"].as_u64().unwrap());
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+            let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+            s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]"})).unwrap();
+            s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+            s.execute("style.table.apply", &json!({"name": "Data", "table": tid})).unwrap();
+            let mut there = (*s.doc().unwrap().doc).clone();
+            there.styles_mut().table.retain(|t| t.name != "Data");
+            there.styles_mut().cell.retain(|c| c.name != "Body");
+            let st = there.story_mut(sid).unwrap();
+            let cell = &mut std::sync::Arc::make_mut(st.tables.get_mut(&tid).unwrap()).cells[0];
+            cell.style.clear();
+            cell.fill = "[Paper]".into();
+            st.file_link = Some(designcraft_doc::TextFileLink { path: "prices.ods".into(), story_hash: super::story_hash(st), ..Default::default() });
+            if edited {
+                std::sync::Arc::make_mut(st.tables.get_mut(&tid).unwrap()).cells[0].insets = [9.0; 4];
+            }
+
+            s.execute("selection.set", &json!({"ids": [made["id"]]})).unwrap();
+            s.execute("edit.copy", &json!({})).unwrap();
+            s.add_document(crate::DocState::new(there, None));
+            s.execute("edit.paste", &json!({})).unwrap();
+            let st = &s.doc().unwrap().doc.stories[&sid];
+            assert_eq!((st.tables[&tid].cells[0].style.as_str(), st.tables[&tid].cells[0].fill.as_str()), ("Body", "[Paper]"));
+            assert_eq!(super::story_edited(st, &st.file_link.as_ref().unwrap().story_hash), edited);
+        }
     }
 }
 
