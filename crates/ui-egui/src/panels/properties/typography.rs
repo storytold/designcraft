@@ -422,11 +422,18 @@ mod framework {
         Letters, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle, letters_button, number_field,
         swatch_select,
     };
+    use crate::framework_transform::{icon_tip, text_edit_target};
     use crate::panels::properties::text::framework::{kerning_field, language_select};
+    use crate::panels::properties::text::{SCALES, TRACKING};
     use craft_behavior::EditEvent;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
     use craft_ui_widgets::controls::disclosure::Disclosure;
     use craft_ui_widgets::value_drag::Slider;
+
+    /// The width an icon and its gap take before the field it names.
+    const ICON_W: f32 = 24.0;
+    /// The room between the size and spacing fields and the scale and shift fields.
+    const GROUP_GAP: f32 = 6.0;
 
     /// The type sizes the Leading list offers.
     const LEADING_SIZES: &[f64] = &[6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 21.0, 24.0, 30.0, 36.0, 48.0, 60.0, 72.0];
@@ -473,6 +480,8 @@ mod framework {
             let _ = app.run("type.char", json!({"attrs": {"fontStyle": style}}));
         }
         variable_font_axes(app, ui, &fam, &sty);
+        let target = text_edit_target(app);
+        icon_fields(app, ui, &a, target);
         // Language (hyphenation, spelling and typographer's quotes follow it), and Digits (World-Ready): how the
         // figures 0-9 are drawn.
         let label_w = caption_width(app, ui, &["Language", "Digits"]);
@@ -491,48 +500,6 @@ mod framework {
         if let Some(d) = choice(ui, Some(field), id, &tr("Digits"), Some(held), &choices, None) {
             let _ = app.run("type.char", json!({"attrs": {"digits": d}}));
         }
-        // Two columns: Size, Kerning and Baseline on the left, Leading and Tracking on the right; a column's captions
-        // share the width of its widest one.
-        let auto = c["leading"]["kind"].as_str() != Some("points");
-        let lv = if auto { c["size"].as_f64().map(|s| s * a["para"]["autoLeading"].as_f64().unwrap_or(1.2)) } else { c["leading"]["value"].as_f64() };
-        let (left_w, right_w) = (caption_width(app, ui, &["Size", "Kerning", "Baseline"]), caption_width(app, ui, &["Leading", "Tracking"]));
-        let col = (full_width(ui) - 10.0) / 2.0;
-        // Two columns when each field keeps room for its value (automatic leading reads "(14.4 pt)"), else one column of rows.
-        let two = col - left_w.max(right_w) - 6.0 >= 96.0;
-        let wide = left_w.max(right_w);
-        let b = block(ui, if two { 3.0 * row } else { 5.0 * row });
-        let left = |y: f32| if two { cells(b, 0.0, y, col, left_w) } else { cells(b, 0.0, y, b.width().min(wide + 6.0 + 130.0), wide) };
-        let right = |y: f32| if two { cells(b, col + 10.0, y, col, right_w) } else { cells(b, 0.0, y, b.width().min(wide + 6.0 + 130.0), wide) };
-        // The rows' places: the one column puts Leading under Size, and Tracking after Baseline.
-        let (size_y, leading_y, kerning_y, baseline_y, tracking_y) =
-            if two { (0.0, 0.0, row, 2.0 * row, 2.0 * row) } else { (0.0, row, 2.0 * row, 3.0 * row, 4.0 * row) };
-        for (k, (cell, name, value, quantity, attrs)) in [
-            (left(size_y), "Size", c["size"].as_f64(), Quantity::Points, "size"),
-            (left(baseline_y), "Baseline", c["baselineShift"].as_f64(), Quantity::Points, "baselineShift"),
-            (right(leading_y), "Leading", lv, Quantity::Points, "leading"),
-            (right(tracking_y), "Tracking", c["tracking"].as_f64(), Quantity::Plain { decimals: 0 }, "tracking"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let (cap, field) = cell;
-            let label = tr(name);
-            cell_label(ui, Some(cap), &label);
-            let id = cid(ui, ("char-field", k, auto));
-            // Automatic leading shows the value it works out to in parentheses, with the type sizes as its list.
-            let n = Number::new(&label, value, quantity);
-            let n = if attrs == "leading" { n.presets(LEADING_SIZES).range(0.0, 5000.0).derived(auto) } else { n };
-            if let Some(Some(v)) = number_field(ui, Some(field), id, n) {
-                let v = if attrs == "leading" { json!({"kind": "points", "value": v}) } else { json!(v) };
-                let _ = app.run("type.char", json!({"attrs": {attrs: v}}));
-            }
-        }
-        // Kerning keeps a row of its own: its Metrics and Optical words need more room than a column's field has.
-        let kerning_label_w = if two { left_w } else { wide };
-        let (cap, field) = cells(b, 0.0, kerning_y, (kerning_label_w + 6.0 + 130.0).min(b.width()), kerning_label_w);
-        cell_label(ui, Some(cap), &tr("Kerning"));
-        let id = cid(ui, "kerning");
-        kerning_field(app, ui, Some(field), id, &c["kerning"]);
         // The text colour.
         if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
             let label_w = caption_width(app, ui, &["Color:"]);
@@ -591,6 +558,88 @@ mod framework {
         }
         // Room under the last row, so the panel does not end at the window's edge.
         ui.add_space(8.0);
+    }
+
+    /// The size, spacing and shape fields, each a number field after its icon (the icon's tooltip and the field's
+    /// accessible name are the field's name), two to a row: size and leading, kerning and tracking, then after a gap
+    /// vertical and horizontal scale, baseline shift and skew. A panel too narrow for two keeps one field to a row in
+    /// the same order. Every field's draft belongs to `target`, the text it was started for.
+    fn icon_fields(app: &mut DesignApp, ui: &mut Ui, a: &Value, target: Option<egui::Id>) {
+        let lang = app.ui.language.clone();
+        let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+        let c = &a["chars"];
+        let row = FIELD_H + 5.0;
+        let col = (full_width(ui) - 10.0) / 2.0;
+        // Two to a row while a field keeps 80 pt. The default dock column gives about 86, where the usual long values
+        // ("(14.75 pt)", "Optical", "1000%", "-1234.5 pt") show whole beside the step arrows and list button; a
+        // narrower field, or a longer value, cuts off the end of the value.
+        let two = col - ICON_W >= 80.0;
+        let rows = if two { 4.0 } else { 8.0 };
+        let b = block(ui, rows * row + GROUP_GAP);
+        let field_w = if two { col - ICON_W } else { (b.width() - ICON_W).clamp(40.0, 160.0) };
+        // The place of the `k`th field (0 to 7, in reading order): its icon's rect and its field's rect.
+        let at = |k: usize| {
+            let (line, right) = if two { (k / 2, k % 2 == 1) } else { (k, false) };
+            let gap = if line >= if two { 2 } else { 4 } { GROUP_GAP } else { 0.0 };
+            let (x, y) = (if right { col + 10.0 } else { 0.0 }, line as f32 * row + gap);
+            (sub(b, x, y + 1.0, 19.0, 19.0), sub(b, x + ICON_W, y, field_w, FIELD_H))
+        };
+        let auto = c["leading"]["kind"].as_str() != Some("points");
+        let lv = if auto { c["size"].as_f64().map(|s| s * a["para"]["autoLeading"].as_f64().unwrap_or(1.2)) } else { c["leading"]["value"].as_f64() };
+        let pct = |key: &str| c[key].as_f64().map(|s| (s * 1000.0).round() / 10.0);
+        let names = ["Font Size", "Leading", "Tracking", "Vertical Scale", "Horizontal Scale", "Baseline Shift", "Skew (False Italic)"].map(tr);
+        let [size_l, leading_l, tracking_l, vscale_l, hscale_l, baseline_l, skew_l] = &names;
+        // Automatic leading shows the value it works out to in parentheses, with the type sizes as its list.
+        let fields = [
+            (0, "size", "font-size", Number::new(size_l, c["size"].as_f64(), Quantity::Points).range(0.1, 1296.0)),
+            (
+                1,
+                "leading",
+                "leading",
+                Number::new(leading_l, lv.map(|v| (v * 100.0).round() / 100.0), Quantity::Points)
+                    .presets(LEADING_SIZES)
+                    .range(0.0, 5000.0)
+                    .derived(auto),
+            ),
+            (
+                3,
+                "tracking",
+                "tracking",
+                Number::new(tracking_l, c["tracking"].as_f64(), Quantity::Plain { decimals: 0 }).presets(TRACKING).step(5.0).range(-1000.0, 10000.0),
+            ),
+            (4, "vScale", "vscale", Number::new(vscale_l, pct("vScale"), Quantity::Percent).presets(SCALES).range(1.0, 1000.0)),
+            (5, "hScale", "hscale", Number::new(hscale_l, pct("hScale"), Quantity::Percent).presets(SCALES).range(1.0, 1000.0)),
+            (6, "baselineShift", "baseline-shift", Number::new(baseline_l, c["baselineShift"].as_f64(), Quantity::Points).range(-5000.0, 5000.0)),
+            (7, "skew", "skew", Number::new(skew_l, c["skew"].as_f64(), Quantity::Degrees).range(-85.0, 85.0)),
+        ];
+        // Kerning, the one field of its own kind, is drawn in its place among the others, so Tab and assistive
+        // technology meet the fields in reading order.
+        const KERNING: usize = 2;
+        let kerning = |app: &mut DesignApp, ui: &mut Ui| {
+            let (icon_at, field_at) = at(KERNING);
+            icon_tip(ui, icon_at, "kerning", &tr("Kerning"), true);
+            let id = cid(ui, "kerning");
+            kerning_field(app, ui, Some(field_at), id, &c["kerning"], target);
+        };
+        let mut kerning_drawn = false;
+        for (k, key, artwork, n) in fields {
+            if k > KERNING && !kerning_drawn {
+                kerning(app, ui);
+                kerning_drawn = true;
+            }
+            let (icon_at, field_at) = at(k);
+            let id = cid(ui, ("char-field", key, key == "leading" && auto));
+            let Some(Some(v)) = icon_number(ui, icon_at, field_at, id, artwork, n.edit_target(target)) else { continue };
+            let v = match key {
+                "leading" => json!({"kind": "points", "value": v}),
+                "vScale" | "hScale" => json!(v / 100.0),
+                _ => json!(v),
+            };
+            let _ = app.run("type.char", json!({"attrs": {key: v}}));
+        }
+        if !kerning_drawn {
+            kerning(app, ui);
+        }
     }
 
     /// The options of the underline or strikethrough `key`, under a disclosure titled `title`: weight, offset and
@@ -865,7 +914,7 @@ mod framework_tests {
         assert_eq!(journal(&h, "type.char").last(), Some(&json!({"attrs": {"underline": true}})));
         assert_eq!(undo_steps(&h), steps + 1);
         assert!(h.query_all_by_label("Underline Options").next().is_some(), "an underline shows its options");
-        type_into(&mut h, "Size", "18");
+        type_into(&mut h, "Font Size", "18");
         assert_eq!(text_attrs(&mut h)["chars"]["size"].as_f64(), Some(18.0));
         assert_eq!(undo_steps(&h), steps + 2);
     }

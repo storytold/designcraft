@@ -3,6 +3,15 @@ use super::{DesignApp, UiRequest, Value, canvas, dialogs, json, menus};
 impl DesignApp {
     /// THE entry point for every action (menus, shortcuts, palette, panels, control channel).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        self.run_with_clipboard_event(id, params, false)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn run_clipboard_paste_event(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        self.run_with_clipboard_event(id, params, true)
+    }
+
+    fn run_with_clipboard_event(&mut self, id: &str, params: Value, clipboard_event: bool) -> Result<Value, String> {
         if let Some(r) = menus::run_ui(self, id, &params) {
             return r;
         }
@@ -11,7 +20,10 @@ impl DesignApp {
         }
         // Only user-initiated runs touch the system clipboard, never the control channel's.
         let system_clipboard = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
-        let (mut params, dropped) = match self.paste_input(id, params, system_clipboard) {
+        let use_svg = params
+            .get("plainText")
+            .is_none_or(|flag| flag.as_bool().is_some_and(|plain| !plain || params.get("text").and_then(Value::as_str).is_none_or(str::is_empty)));
+        let (mut params, dropped) = match self.paste_input(id, params, system_clipboard, clipboard_event) {
             Ok(input) => input,
             Err(done) => return done,
         };
@@ -19,7 +31,12 @@ impl DesignApp {
         // system clipboard: with no insertion point it pastes as editable paths where text would go.
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
         let id = match params.as_object_mut() {
-            Some(o) if id == "edit.paste" && !typing && o.get("text").and_then(Value::as_str).is_some_and(designcraft_engine::cmd::is_svg_markup) => {
+            Some(o)
+                if id == "edit.paste"
+                    && !typing
+                    && use_svg
+                    && o.get("text").and_then(Value::as_str).is_some_and(designcraft_engine::cmd::is_svg_markup) =>
+            {
                 if let Some(svg) = o.remove("text") {
                     o.insert("svg".into(), svg);
                 }
