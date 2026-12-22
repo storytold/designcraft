@@ -889,7 +889,7 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
         add_warning(&mut ctx.warnings, message.into());
     }
     // Markdown reports its links itself (`markdown::import`).
-    if ctx.lost_links && ctx.source == Source::Word {
+    if ctx.lost_links && ctx.source != Source::Markdown {
         add_warning(&mut ctx.warnings, "Links came in as their text: their addresses were not imported.".into());
     }
     // Styles used in the body and in its footnotes, and on the footnotes' number marks.

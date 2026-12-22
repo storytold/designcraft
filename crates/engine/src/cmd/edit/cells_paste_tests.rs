@@ -287,6 +287,24 @@ fn text_only_paste_ignores_the_html_flavour() {
     assert_eq!(tables_after_paste("formatted"), (1, false), "the HTML's table; its text is in the cells");
 }
 
+#[test]
+fn pasted_html_says_its_link_addresses_were_left_out() {
+    let paste = |html: &str| {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        let r = s.execute("edit.paste", &json!({"text": "see site", "html": html})).unwrap();
+        (s.doc().unwrap().doc.story(sid).unwrap().clone(), r["warnings"].to_string().contains("addresses were not imported"))
+    };
+    let (story, warned) = paste(r#"<p>see <a href="https://example.com/">site</a></p>"#);
+    assert_eq!(story.text, "see site");
+    assert!(warned, "without a table the text pastes, and the lost address is said");
+    let (story, warned) = paste(r#"<table><tr><td>see <a href="https://example.com/">site</a></td></tr></table>"#);
+    assert!(!story.tables.is_empty() && warned, "a link in a table's cell is said too");
+    assert!(!paste("<p>see site</p>").1, "nothing was lost");
+}
+
 /// Copied cells pasted at an insertion point in the story, outside every table, make a table of
 /// their own there, and the insertion point is in it, so the table commands act on the new table.
 #[test]
