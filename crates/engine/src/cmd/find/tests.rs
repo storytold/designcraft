@@ -962,6 +962,108 @@ fn change_takes_any_selection_find_next_made() {
     }
 }
 
+/// Find Next then Change, up to the last match, gives what Change All gives, for patterns that match from before the
+/// text they select or look at the text around it, in a story, a selection of it, a table cell and a footnote.
+#[test]
+fn change_one_match_at_a_time_gives_what_change_all_gives() {
+    let texts = |s: &Session| -> Vec<String> {
+        let d = &s.doc().unwrap().doc;
+        super::document_targets(d).into_iter().map(|(sid, cell, r)| super::target_text(d, sid, cell, &r).unwrap().to_string()).collect()
+    };
+    let session = |text: &str, scope: &str| {
+        let (mut s, sid) = scope_session(if scope == "document" { "body" } else { text });
+        match scope {
+            "document" => {
+                scope_select(&mut s, sid, 0, 0);
+                s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap();
+                s.execute("table.setCell", &json!({"row": 0, "col": 1, "text": text})).unwrap();
+                let end = s.doc().unwrap().doc.story(sid).unwrap().len();
+                scope_select(&mut s, sid, end, end);
+                s.execute("footnote.insert", &json!({"text": text})).unwrap();
+                scope_select(&mut s, sid, 0, 0);
+            }
+            "selection" => scope_select(&mut s, sid, 1, text.len()),
+            _ => scope_select(&mut s, sid, 0, 0),
+        }
+        s
+    };
+    for (find, text) in [
+        (r"(\d+)\K%", "50% off 60%"),
+        (r"(\d+)\K%", "50% 60%%"),
+        (r"(\d*)\K%", "%50%"),
+        (r"(?<=(\d))%", "50% off 60%"),
+        (r"^(\w)", "50% off\n60%"),
+        (r"^\K(%)", "%%\n%"),
+        (r"\b(\d)", "50% off 60%"),
+        (r"\G(\d)", "500% 6"),
+        (r"(one)\n\K\w+", "one\ntwo\none\ntwo"),
+        (r"(o)(?=\w)", "oo one"),
+    ] {
+        for scope in ["story", "selection", "document"] {
+            let p = json!({"find": find, "change": "<$1>", "grep": true, "scope": scope});
+            let mut all = session(text, scope);
+            let count = all.execute("find.change", &p).unwrap()["count"].as_u64().unwrap();
+            let mut one = session(text, scope);
+            let mut change = p.clone();
+            change["found"] = json!(true);
+            let mut changed = 0;
+            while !one.execute("find.next", &p).unwrap().is_null() {
+                assert_eq!(one.execute("find.change", &change).unwrap()["count"], 1, "{find} in {text:?}, {scope}, match {changed}");
+                changed += 1;
+                assert!(changed <= count, "{find} in {text:?}, {scope}");
+            }
+            assert_eq!((changed, texts(&one)), (count, texts(&all)), "{find} in {text:?}, {scope}");
+        }
+    }
+}
+
+/// A selection Find Next didn't just make (selected by hand, or back after Undo) is changed while it is a match of its
+/// paragraph, with what the match holds before it, and not once the text before it no longer matches.
+#[test]
+fn change_takes_a_match_whose_text_before_it_is_not_selected() {
+    let (mut s, sid) = scope_session("x% 50% y");
+    let text = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+    let p = json!({"find": r"(\d+)\K%", "change": " of $1", "grep": true, "scope": "story"});
+    let mut change = p.clone();
+    change["found"] = json!(true);
+    let count = |s: &mut Session| s.execute("find.change", &change).unwrap()["count"].clone();
+    scope_select(&mut s, sid, 1, 2);
+    assert_eq!(count(&mut s), 0, "no digits before this one");
+    scope_select(&mut s, sid, 5, 6);
+    assert_eq!(count(&mut s), 1);
+    assert_eq!(text(&s), "x% 50 of 50 y");
+    s.execute("edit.undo", &json!({})).unwrap();
+    scope_select(&mut s, sid, 0, 0);
+    scope_hit(&mut s, &p, sid, 5, 6);
+    assert_eq!(count(&mut s), 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.text.unwrap().range(), 5..6, "Undo gives the found text back, selected");
+    assert_eq!(count(&mut s), 1);
+    assert_eq!(text(&s), "x% 50 of 50 y");
+    s.execute("edit.undo", &json!({})).unwrap();
+
+    // The digits go: what was found is no longer a match.
+    scope_select(&mut s, sid, 0, 0);
+    scope_hit(&mut s, &p, sid, 5, 6);
+    scope_select(&mut s, sid, 3, 5);
+    s.execute("text.insert", &json!({"text": "ab"})).unwrap();
+    scope_select(&mut s, sid, 5, 6);
+    assert_eq!(count(&mut s), 0);
+    assert_eq!(text(&s), "x% ab% y");
+
+    // Only text with the Find Format counts, though the pattern also matches before it.
+    let (mut s, sid) = scope_session("5% 6%");
+    s.execute("style.character.create", &json!({"name": "Strong", "chars": {"fontStyle": "Bold"}})).unwrap();
+    scope_select(&mut s, sid, 3, 5);
+    s.execute("style.character.apply", &json!({"name": "Strong"})).unwrap();
+    scope_select(&mut s, sid, 0, 0);
+    let mut p = json!({"find": r"(\d)\K%", "change": "$1", "grep": true, "scope": "story", "findFormat": {"charStyle": "Strong"}});
+    scope_hit(&mut s, &p, sid, 4, 5);
+    p["found"] = json!(true);
+    assert_eq!(s.execute("find.change", &p).unwrap()["count"], 1);
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "5% 66");
+}
+
 /// Change All with a long change and many matches is refused before any copy of the change is
 /// made, not after the memory for all of them has gone.
 #[test]

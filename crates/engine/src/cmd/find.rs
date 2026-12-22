@@ -316,32 +316,33 @@ impl Search {
         Ok(re.find_all(text, usize::MAX).map_err(|e| bad("find", e))?.into_iter().filter(|m| within(&spans, m)).take(limit).collect())
     }
 
-    /// The first match in `text` (target `r` of story `sid`) at or after byte `from`.
-    fn find_at(&self, d: &Document, sid: StoryId, cell: Option<CellAddr>, r: &Range<usize>, text: &str, from: usize) -> Result<Option<Range<usize>>> {
+    /// The first match in `text` (target `r` of story `sid`) at or after byte `from`, with where the pattern found it
+    /// from ([`next_match`]).
+    fn find_at(
+        &self,
+        d: &Document,
+        sid: StoryId,
+        cell: Option<CellAddr>,
+        r: &Range<usize>,
+        text: &str,
+        from: usize,
+    ) -> Result<Option<(usize, Range<usize>)>> {
         let spans = self.spans(d, sid, cell, r);
         let Some(re) = &self.re else {
             // From inside a stretch, the rest of it.
-            return Ok(spans.unwrap_or_default().into_iter().find(|s| s.end > from).map(|s| s.start.max(from)..s.end));
+            return Ok(spans.unwrap_or_default().into_iter().find(|s| s.end > from).map(|s| (from, s.start.max(from)..s.end)));
         };
-        let mut at = from;
-        loop {
-            let Some(m) = re.find_at(text, at).map_err(|e| bad("find.next", e))? else { return Ok(None) };
-            if spans.as_ref().is_none_or(|s| within(s, &m)) {
-                return Ok(Some(m));
-            }
-            // On past it: its end, or a character on from an empty match.
-            at = if m.is_empty() { text.get(m.end..).and_then(|t| t.chars().next()).map_or(text.len() + 1, |c| m.end + c.len_utf8()) } else { m.end };
-            if at > text.len() {
-                return Ok(None);
-            }
-        }
+        next_match(re, text, from, spans.as_deref())
     }
 
     /// The edit Change makes when the selection `range` (offsets in `text`, target `r` of story
     /// `sid`) is what Find Next found there, so the two commands agree on what a match is. With
     /// no pattern: a selection inside one stretch with the Find Format (Find Next selects the rest
-    /// of a stretch from inside it). With a pattern: the match it makes from the selection's start
-    /// must be the selection, overlapping matches Find Next can select included.
+    /// of a stretch from inside it). With a pattern: the match it makes from `from`, where Find Next
+    /// found the selection from, must be the selection, overlapping matches Find Next can select
+    /// included. The search doesn't begin at the selection, as a match can begin before the text
+    /// it selects (`\d+\K%`). `None` (a selection not made by Find Next, or an edit since): the
+    /// matches of its paragraph up to it, then from the selection's start.
     #[allow(clippy::too_many_arguments)]
     fn found_edit(
         &self,
@@ -351,6 +352,7 @@ impl Search {
         r: &Range<usize>,
         text: &str,
         range: &Range<usize>,
+        from: Option<usize>,
         rep: &Replacement,
         clip: ClipText<'_>,
         grep: bool,
@@ -361,10 +363,14 @@ impl Search {
             let inside = !range.is_empty() && spans.unwrap_or_default().iter().any(|s| s.start <= range.start && range.end <= s.end);
             return if inside { fixed().map(|e| Some((range.clone(), e))).map_err(|e| grep_change_err(e, MAX_CHANGE_BYTES)) } else { Ok(None) };
         };
+        let from = match from {
+            Some(from) => from,
+            None => begins_in_paragraph(re, text, range, spans.as_deref())?.unwrap_or(range.start),
+        };
         let found = if grep {
-            re.replacement_at(text, range.start, rep, clip, MAX_CHANGE_BYTES)
+            re.replacement_at(text, from, rep, clip, MAX_CHANGE_BYTES)
         } else {
-            re.find_at(text, range.start).and_then(|m| m.map(|m| fixed().map(|e| (m, e))).transpose())
+            re.find_at(text, from).and_then(|m| m.map(|m| fixed().map(|e| (m, e))).transpose())
         };
         let found = found.map_err(|e| grep_change_err(e, MAX_CHANGE_BYTES))?;
         Ok(found.filter(|(m, _)| m == range && spans.as_ref().is_none_or(|s| within(s, m))))
@@ -408,6 +414,39 @@ impl Search {
             }
         }
     }
+}
+
+/// The first match of `re` in `text` at or after byte `from` that lies in one of `spans` (`None`: any), with where the
+/// search that made it began: past the matches outside them.
+fn next_match(re: &Grep, text: &str, from: usize, spans: Option<&[Range<usize>]>) -> Result<Option<(usize, Range<usize>)>> {
+    let mut at = from;
+    while at <= text.len() {
+        let Some(m) = re.find_at(text, at).map_err(|e| bad("find.next", e))? else { return Ok(None) };
+        if spans.is_none_or(|s| within(s, &m)) {
+            return Ok(Some((at, m)));
+        }
+        at = past(text, &m);
+    }
+    Ok(None)
+}
+
+/// Where the search goes on after match `m`: its end, or a character on from an empty match.
+fn past(text: &str, m: &Range<usize>) -> usize {
+    if m.is_empty() { text.get(m.end..).and_then(|t| t.chars().next()).map_or(text.len() + 1, |c| m.end + c.len_utf8()) } else { m.end }
+}
+
+/// Where the search that makes the match `range` begins when the matches are counted from the start of its paragraph
+/// (`None`: it isn't one of them).
+fn begins_in_paragraph(re: &Grep, text: &str, range: &Range<usize>, spans: Option<&[Range<usize>]>) -> Result<Option<usize>> {
+    let mut at = text.get(..range.start).and_then(|t| t.rfind('\n')).map_or(0, |i| i + 1);
+    while at <= range.start {
+        match next_match(re, text, at, spans)? {
+            Some((began, m)) if m == *range => return Ok(Some(began)),
+            Some((_, m)) if m.start < range.start => at = past(text, &m),
+            _ => break,
+        }
+    }
+    Ok(None)
 }
 
 /// The most text one Change All may put into a document across all its stories and cells.
@@ -533,6 +572,8 @@ pub(crate) struct FindContext {
     target: usize,
     offset: usize,
     last_match_end: Option<usize>,
+    /// Where the pattern found the selected match from ([`next_match`]); `None` when the selection isn't Find Next's.
+    found_from: Option<usize>,
     /// All Documents: the uids of the documents Find Next has still to search after this one.
     docs_left: Vec<u64>,
 }
@@ -560,6 +601,7 @@ impl FindContext {
         self.refresh(&st.doc, removed);
         self.offset = old.start + new_len;
         self.last_match_end = Some(self.offset);
+        self.found_from = None;
         let at = self.offset;
         if let Some(i) = self
             .order
@@ -591,6 +633,7 @@ impl FindContext {
     fn restart(&mut self, st: &DocState) -> Result<()> {
         self.target = 0;
         self.last_match_end = None;
+        self.found_from = None;
         self.order = (0..self.targets.len()).collect();
         let caret = st.selection.text.filter(|_| st.selection.cells.is_none());
         // A caret in a searched cell or footnote starts there.
@@ -630,6 +673,7 @@ impl FindContext {
         self.order = (0..self.targets.len()).collect();
         self.target = 0;
         self.last_match_end = None;
+        self.found_from = None;
         self.offset = self.targets.first().map_or(0, |(_, _, r)| r.start);
     }
 
@@ -695,6 +739,7 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
         target: 0,
         offset: 0,
         last_match_end: None,
+        found_from: None,
         docs_left,
     };
     context.restart(st)?;
@@ -1232,7 +1277,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let Ok(text) = target_text(&st.doc, *tid, cell, r) else { continue };
                 let local = range.start - r.start..range.end - r.start;
-                if let Some((m, out)) = re.found_edit(&st.doc, *tid, cell, r, text, &local, &rep, clip.text(), grep)? {
+                let from = context.found_from.and_then(|at| at.checked_sub(r.start));
+                if let Some((m, out)) = re.found_edit(&st.doc, *tid, cell, r, text, &local, from, &rep, clip.text(), grep)? {
                     hit = Some(((sid, cell, r.start + m.start..r.start + m.end), in_story(out, r.start)));
                     break;
                 }
@@ -1441,7 +1487,7 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
         if text.get(from..).is_none() {
             return Err(bad("find", "invalid UTF-8 search cursor"));
         }
-        if let Some(m) = re.find_at(&st.doc, sid, cell, &r, text, from)? {
+        if let Some((began, m)) = re.find_at(&st.doc, sid, cell, &r, text, from)? {
             let (a, b) = (r.start + m.start, r.start + m.end);
             // Match find_iter/captures_iter: suppress an empty match adjacent to the
             // previous match's end, but keep adjacent nonempty matches.
@@ -1450,6 +1496,7 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
             hit = Some((sid, cell, a, b));
+            context.found_from = Some(r.start + began);
             context.last_match_end = Some(b);
             if m.is_empty() {
                 context.advance_empty(text, m.end, b);
