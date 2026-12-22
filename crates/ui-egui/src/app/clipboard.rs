@@ -698,11 +698,11 @@ mod tests {
         let reads = clip.borrow().object_reads;
 
         for id in ["edit.paste", "edit.pasteInPlace"] {
-            for text in [Value::Null, json!(42)] {
-                assert!(app.run(id, json!({"text": text})).unwrap_err().contains("clipboard text must be a string"));
-            }
+            assert!(app.run(id, json!({"text": 42})).unwrap_err().contains("clipboard text must be a string"));
         }
+        assert!(app.run("edit.pasteInPlace", json!({"text": null})).unwrap_err().contains("clipboard text must be a string"));
         assert!(app.run("edit.pasteInto", json!({"id": frame["id"], "text": null})).unwrap_err().contains("Paste Into requires clipboard objects"));
+        assert!(app.run("edit.paste", json!({"plainText": true, "text": null})).unwrap_err().contains("clipboard text must be a string"));
         assert!(app.run("edit.paste", json!({"plainText": true, "text": ""})).unwrap_err().contains("clipboard text must not be empty"));
 
         assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), count);
@@ -724,6 +724,10 @@ mod tests {
         let story = app.session.active().unwrap().doc.story(target).unwrap();
         assert_eq!(story.text, "New Explicit target");
         assert!(story.objects.is_empty());
+
+        app.session.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        app.run("edit.paste", json!({"text": null})).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.story(target).unwrap().text, "New New Explicit target");
     }
 
     #[test]

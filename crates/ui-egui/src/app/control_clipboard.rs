@@ -76,6 +76,13 @@ impl DesignApp {
         system_clipboard: bool,
         clipboard_event: bool,
     ) -> Result<(Value, Vec<String>), Result<Value, String>> {
+        if id == "edit.paste"
+            && params.get("text").is_some_and(Value::is_null)
+            && params.get("plainText").is_none_or(|flag| flag.as_bool() == Some(false))
+            && let Some(object) = params.as_object_mut()
+        {
+            object.remove("text");
+        }
         if id == "edit.pasteInPlace" && !clipboard_event && params.get("text").is_some() {
             if self.session.active().is_some_and(|doc| doc.selection.text.is_some())
                 && params.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty())
@@ -105,7 +112,7 @@ impl DesignApp {
             return self.own_text_copy();
         }
         let Some((slice, _, _)) = self.session.text_clipboard.as_ref() else { return false };
-        self.control_clipboard.clip.borrow().own.as_ref().is_some_and(|own| own.is(&OwnCopy::Text(slice.clone())))
+        !self.control_clipboard.routed || self.control_clipboard.clip.borrow().own.as_ref().is_some_and(|own| own.is(&OwnCopy::Text(slice.clone())))
     }
 
     /// [`Self::with_system_clipboard`] over the control clipboard.

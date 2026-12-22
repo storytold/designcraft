@@ -546,7 +546,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: clipboard text, plainText?: bool (false; true uses destination formatting for supplied nonempty text), at?: [x, y] (spread coordinates of a new text frame's center)}. Omit text to paste objects.",
+            "{inPlace?: bool, spread?: index (0), text?: clipboard text or null, plainText?: bool (false; true uses destination formatting for supplied nonempty text), at?: [x, y] (spread coordinates of a new text frame's center)}. Omit text or pass null to paste objects.",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
@@ -556,6 +556,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 let text = p
                     .get("text")
+                    .filter(|value| plain || !value.is_null())
                     .map(|value| value.as_str().ok_or_else(|| super::bad("edit.paste", "clipboard text must be a string")))
                     .transpose()?;
                 if plain && text == Some("") {
