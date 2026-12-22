@@ -1025,6 +1025,22 @@ fn right_click(h: &mut Harness<'_, DesignApp>, p: Pos2) {
     h.run_steps(3);
 }
 
+#[test]
+fn presentation_click_shows_the_next_spread_and_right_click_the_previous() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 3, "facingPages": false})).unwrap();
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    let mut h = harness(app);
+    assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(0)));
+    let middle = h.state().canvas_rect.unwrap().center();
+    click(&mut h, middle);
+    h.run_steps(2);
+    assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(1)), "a click shows the next spread");
+    right_click(&mut h, middle);
+    assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(0)), "a right-click shows the previous spread");
+    assert!(!crate::canvas::context_menu_open(&h.ctx), "Presentation opens no context menu");
+}
+
 fn new_document() -> Harness<'static, DesignApp> {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
@@ -1439,6 +1455,75 @@ fn pressing_a_guide_in_a_preview_mode_explains_nothing() {
     assert!(press_guide(&mut h, ScreenMode::Preview).is_empty(), "guides are not drawn in Preview");
 }
 
+/// A ruler guide is grabbed only in the normal view, where it is drawn (#4263).
+#[test]
+fn a_ruler_guide_is_not_grabbed_in_preview_modes() {
+    let (app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    let mut h = harness(app);
+    let xf = Xf::new(h.state().canvas_rect.unwrap(), h.state().view().unwrap());
+    let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    let p = xf.to_screen(slot.xf * Point::new(100.0, 300.0));
+    let drag = |h: &mut Harness<'static, DesignApp>, mode| {
+        h.state_mut().ui.screen_mode = mode;
+        h.state_mut().run("guide.deselect", json!({})).unwrap();
+        h.hover_at(p);
+        h.step();
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.step();
+        for k in 1..=4 {
+            h.hover_at(p + vec2(30.0 * k as f32 / 4.0, 0.0));
+            h.step();
+        }
+        let end = p + vec2(30.0, 0.0);
+        h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.run_steps(2);
+        let doc = h.state().session.doc().unwrap();
+        (doc.selection.guides.len(), doc.doc.spreads[0].pages[0].guides[0].position)
+    };
+    for mode in [ScreenMode::Preview, ScreenMode::Bleed, ScreenMode::Slug] {
+        let (selected, pos) = drag(&mut h, mode);
+        assert_eq!(selected, 0, "{mode:?}: an invisible guide is not selected");
+        assert_eq!(pos, 100.0, "{mode:?}: an invisible guide does not move");
+    }
+    let (selected, pos) = drag(&mut h, ScreenMode::Normal);
+    assert_eq!(selected, 1, "the normal view selects the grabbed guide");
+    assert!(pos > 110.0, "the normal view moves the grabbed guide: {pos}");
+}
+
+/// With snapping on, a frame dragged past a ruler guide is attracted to it only in the normal
+/// view, where the guide is drawn (#4263).
+#[test]
+fn an_object_snaps_to_a_ruler_guide_only_in_the_normal_view() {
+    let (mut app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [140, 100, 240, 160]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    let mut h = harness(app);
+    assert!(h.state().ui.snap_to_guides && h.state().ui.guides, "snapping to shown guides is on");
+    let xf = Xf::new(h.state().canvas_rect.unwrap(), h.state().view().unwrap());
+    let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    // Drag the frame so its left edge lands 3 pt right of the guide at x = 100 (inside the
+    // 4-screen-pixel snap zone).
+    let (a, b) = (xf.to_screen(slot.xf * Point::new(190.0, 130.0)), xf.to_screen(slot.xf * Point::new(153.0, 130.0)));
+    let left = |h: &Harness<'_, DesignApp>| h.state().session.doc().unwrap().doc.item(id).unwrap().bounds().x0;
+    let dragged_left = |h: &mut Harness<'static, DesignApp>, mode| {
+        h.state_mut().ui.screen_mode = mode;
+        h.state_mut().run("selection.set", json!({"ids": [id.0]})).unwrap();
+        h.run_steps(2);
+        drag(h, a, b);
+        let x0 = left(h);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(2);
+        assert!((left(h) - 140.0).abs() < 0.01, "undo restores the frame: {}", left(h));
+        x0
+    };
+    let preview = dragged_left(&mut h, ScreenMode::Preview);
+    assert!(preview > 101.0, "Preview hides the guide, so it does not attract the frame: left {preview}");
+    let normal = dragged_left(&mut h, ScreenMode::Normal);
+    assert!((normal - 100.0).abs() < 0.01, "the normal view snaps the frame to the guide: left {normal}");
+}
+
 #[test]
 fn mouse_double_clicking_a_frame_handle_fits_with_one_undo_step() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -1542,6 +1627,35 @@ fn the_paste_in_place_shortcut_pastes_in_place_and_plain_paste_offsets() {
     let st = h.state().session.doc().unwrap();
     let pasted = *st.selection.items.first().expect("the copy is selected");
     assert_eq!(st.doc.item(pasted).unwrap().bounds(), original);
+}
+
+#[test]
+fn the_paste_in_place_shortcut_keeps_formatting_at_a_caret() {
+    let (_clip, services) = fake_clipboard(None, None);
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    let source = app.run("frame.create", json!({"rect": [72, 72, 300, 160], "content": "text", "text": "Copied"})).unwrap();
+    let target = app.run("frame.create", json!({"rect": [72, 200, 300, 300], "content": "text", "text": "Target"})).unwrap();
+    let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
+    app.run("tool.select", json!({"tool": "type"})).unwrap();
+    app.run("text.select", json!({"story": source["story"], "anchor": 0, "focus": 6})).unwrap();
+    app.run("type.char", json!({"attrs": {"fontStyle": "Bold"}})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    app.finish_copy();
+    app.run("text.select", json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+
+    let mut h = harness(app);
+    let command = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+    };
+    let in_place = command | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.event_modifiers(egui::Event::Paste("Copied".into()), in_place);
+    h.run_steps(2);
+    let story = h.state().session.doc().unwrap().doc.story(target).unwrap();
+    assert_eq!(story.text, "CopiedTarget");
+    assert_eq!(story.char_format_at(0).over.font_style.as_deref(), Some("Bold"));
 }
 
 #[test]
@@ -4694,6 +4808,30 @@ fn space_follows_the_selected_input_source() {
     source(&mut app, None, vec![space.clone()]);
     source(&mut app, japanese, vec![egui::Event::Text("a".into()), space]);
     assert_eq!(story_text(&mut app, &sid), "\u{3000}     a\u{3000}");
+}
+
+/// A space an automation step types is the space it sent, whatever input source the Mac it runs
+/// on has selected (#3501): only a key the user presses is the input method's to change.
+#[test]
+fn an_automation_space_is_plain_in_a_japanese_input_mode() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    // As `ui.key` with `text` queues it.
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), ..Default::default() };
+    app.raw_input_hook(&ctx, &mut raw);
+    assert_eq!(raw.events, vec![egui::Event::Text(" ".into())], "the step is in this pass");
+    ctx.run_ui(raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    })
+    .textures_delta
+    .clear();
+    // The user's own Space after it is still the input method's.
+    ime_frame(&mut app, &ctx, vec![egui::Event::Text(" ".into())]);
+    assert_eq!(story_text(&mut app, &sid), " \u{3000}");
 }
 
 /// Typing in one story must not re-proof the others; a language or dictionary change must.

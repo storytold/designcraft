@@ -90,12 +90,20 @@ impl DesignApp {
             if f.source == FireSource::Menu && f.target.is_none() && menus::is_menu_command(&f.command.id) {
                 menus::run_menu_command(self, &f.command.id, &f.command.params, from_context);
             } else if f.source != FireSource::Key
-                && APP_DISPATCHED.contains(&f.command.id.as_str())
+                && let Some((_, feature)) = APP_DISPATCHED.iter().find(|(id, _)| *id == f.command.id)
                 && let Some(Err(e)) = crate::menus::run_ui(self, &f.command.id, &f.command.params)
             {
-                self.status_error("Special Characters", e);
+                self.status_error(feature, e);
             }
         }
+    }
+
+    /// Reads the Paragraph panel menu for this frame when the dock asked for its rows in the last frame that drew the
+    /// window (the panel is its group's front tab, the group minimized or not), so the rows the dock lists and their
+    /// states on the board agree; else nothing is read.
+    fn read_paragraph_menu(&mut self) {
+        let asked = self.ui.paragraph_menu_asked;
+        self.ui.paragraph_menu = asked.then(|| crate::panels::properties::paragraph_menu::panel_menu(self));
     }
 
     /// Inject synthetic events (one pointer event per host iteration), retaining control
@@ -112,9 +120,13 @@ impl DesignApp {
         if crate::panel_docking::runtime_on(ctx) {
             use craft_ui_widgets::runtime::frame::{set_input, take_output};
             let mut output = take_output(ctx);
-            // `.crafttheme` files dropped on a window install into the suite's library.
-            self.appearance.take_dropped(&mut output);
+            // `.crafttheme` files dropped on a window install into the suite's library; one dropped on a presentation is
+            // let go, as other files are.
+            if self.ui.screen_mode != crate::ScreenMode::Presentation {
+                self.appearance.take_dropped(&mut output);
+            }
             self.run_fired(output.fired);
+            self.read_paragraph_menu();
             let mut input = self.frame_input();
             self.appearance.frame(ctx, &mut input);
             set_input(ctx, input);
@@ -273,9 +285,14 @@ impl DesignApp {
 
     /// Open or place the files dropped since the last UI pass, at the pointer. Files dropped
     /// without pointer events (dragged in from another application) are placed where the system
-    /// said the pointer was when they arrived, so one dropped on a frame still fills it.
+    /// said the pointer was when they arrived, so one dropped on a frame still fills it. Presentation is for viewing: files
+    /// dropped there are let go.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take_pending_drops(&mut self) {
+        if self.ui.screen_mode == crate::ScreenMode::Presentation {
+            self.pending_drops.clear();
+            return;
+        }
         // Sample the generation once for the whole batch: placing the first valid file must not
         // suppress later files that belong to the same captured batch.
         let current = self.input_generation();
@@ -374,12 +391,17 @@ fn screen_to_window(at: egui::Pos2, zoom: f32, inner: egui::Rect) -> Option<egui
     (local.x.is_finite() && local.y.is_finite()).then_some(local)
 }
 
-/// The commands on the framework's board that the app runs when a menu row or button fires them, by their UI command.
-const APP_DISPATCHED: &[&str] = &[crate::panels::special_characters::VIEW_COMMAND];
+/// The commands on the framework's board that the app runs when a menu row or button fires them, by their UI command,
+/// with the feature an error is reported under.
+const APP_DISPATCHED: &[(&str, &str)] = &[
+    (crate::panels::special_characters::VIEW_COMMAND, "Special Characters"),
+    (crate::panels::properties::paragraph_menu::MENU_COMMAND, "Paragraph"),
+];
 
 /// Runs `with` on the state of the board's commands for this frame: the Special Characters view that is on is checked,
-/// and each editing command a menu row runs (`menus::edit_menu_commands`) is enabled when the menus would run it. The
-/// same `Tracked` every frame while those hold, so the framework reads the states again only when one changes.
+/// the Paragraph panel menu's rows have their labels, checks and enabled states, and each editing command a menu row
+/// runs (`menus::edit_menu_commands`) is enabled when the menus would run it. The same `Tracked` every frame while
+/// those hold, so the framework reads the states again only when one changes.
 fn with_framework_command_states<R>(
     app: &DesignApp,
     with: impl FnOnce(&craft_ui_widgets::contract::Tracked<craft_ui_widgets::runtime::commands::CommandStates>) -> R,
@@ -388,11 +410,12 @@ fn with_framework_command_states<R>(
     use craft_ui_widgets::contract::Tracked;
     use craft_ui_widgets::runtime::commands::{CommandState, CommandStates};
     use std::sync::{Mutex, PoisonError};
-    type Key = (bool, Vec<bool>);
+    type Paragraph = Option<Vec<Vec<crate::panels::properties::paragraph_menu::MenuEntry>>>;
+    type Key = (bool, Paragraph, Vec<bool>);
     static HELD: Mutex<Option<(Key, Tracked<CommandStates>)>> = Mutex::new(None);
     let grid = app.ui.special_characters_grid;
     let edits = menus::edit_menu_commands();
-    let key: Key = (grid, edits.iter().map(|command| menus::menu_enabled(app, &command.id)).collect());
+    let key: Key = (grid, app.ui.paragraph_menu.clone(), edits.iter().map(|command| menus::menu_enabled(app, &command.id)).collect());
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((held_key, states)) = held.as_ref()
         && *held_key == key
@@ -404,7 +427,10 @@ fn with_framework_command_states<R>(
         let command = CommandRef::with_params(crate::panels::special_characters::VIEW_COMMAND, serde_json::json!({ "view": view }));
         states.set(command, CommandState::new().checked(grid == on));
     }
-    for (command, enabled) in edits.iter().zip(&key.1) {
+    if let Some(menu) = &key.1 {
+        crate::panels::properties::paragraph_menu::set_menu_states(menu, &mut states);
+    }
+    for (command, enabled) in edits.iter().zip(&key.2) {
         states.set(command.clone(), CommandState::new().enabled(*enabled));
     }
     let (_, states) = held.insert((key, Tracked::new(states)));

@@ -260,6 +260,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.characterPanel", "Character", Some("Cmd+T"), "{} — the Character panel"),
     ("app.paragraphPanel", "Paragraph", Some("Cmd+Alt+T"), "{} — the Paragraph panel"),
     (
+        "window.paragraphMenu",
+        "Paragraph Panel Menu",
+        None,
+        "{row: \"<row>\"} — the row of the Paragraph panel menu with this English label, for the selected text (\"Balance Ragged Lines\", \"Hyphenation…\")",
+    ),
+    (
         "window.specialCharactersView",
         "Special Characters View",
         None,
@@ -285,10 +291,16 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("view.screenMode", "Screen Mode", None, "{mode: normal|preview|bleed|slug|presentation}"),
     ("view.togglePreview", "Toggle Normal/Preview", Some("W"), "{}"),
     (
+        "view.presentationBackground",
+        "Presentation Background",
+        None,
+        "{color?: black|white|gray} — the colour around the spread in Presentation, for this session (B, W and G set it while presenting); returns the colour in effect",
+    ),
+    (
         "view.togglePresentation",
         "Toggle Presentation",
         Some("Shift+W"),
-        "{} — enters Presentation, or returns to the mode it was entered from; Esc also leaves it",
+        "{} — enters Presentation, or returns to the mode it was entered from; Esc also leaves it. While presenting, a click, Right Arrow, Down Arrow or Page Down shows the next spread; Shift-click, right-click, Left Arrow, Up Arrow or Page Up the previous one; Home and End the first and last",
     ),
     (
         "app.formattingAffectsText",

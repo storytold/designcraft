@@ -1,5 +1,5 @@
 use super::bar::{in_app_env, menu_bar_submenu, row_label};
-use super::tree::{menu_tree, parse_entries};
+use super::tree::{parse_entries, shared_menu_tree};
 use super::{DesignApp, Item};
 
 /// What a right-click on the canvas opens a menu for.
@@ -124,14 +124,14 @@ pub(super) fn context_entries(app: &DesignApp, kind: ContextMenu) -> Vec<&'stati
 /// submenu). Returns runs of items with the menu path they are hidden by: `Context`, or for an
 /// inserted submenu its menu bar menu, so hiding a row in the menu bar hides it here too.
 pub(super) fn context_parse(entries: &[&str]) -> Vec<(String, Vec<Item>)> {
-    let tree = menu_tree();
+    let tree = shared_menu_tree();
     let mut out = Vec::new();
     let mut run: Vec<&str> = Vec::new();
     for e in entries {
         if let Some(path) = e.strip_prefix("menu:") {
             out.push((CONTEXT_PATH.to_owned(), parse_entries(&std::mem::take(&mut run))));
             let menu = path.rsplit_once('/').map_or(path, |(menu, _)| menu);
-            out.push((menu.to_owned(), menu_bar_submenu(&tree, path).into_iter().collect()));
+            out.push((menu.to_owned(), menu_bar_submenu(tree, path).into_iter().collect()));
         } else {
             run.push(e);
         }
@@ -150,7 +150,8 @@ pub struct ContextPlace<'a> {
 
 /// A canvas context menu of `kind` while `open` holds: the framework's `Menu` at the right-click, with the menu bar's
 /// rows (labels, shortcuts, check marks, greyed when they can't run; `model::context_nodes`) drawn by
-/// `craft_menu::context::rows`, scrolling when taller than the window. Escape, a press outside or a row that runs closes
+/// `craft_menu::context::rows_with_state`, each row's state asked of [`super::item_state`] as it is drawn, scrolling when
+/// taller than the window. Escape, a press outside or a row that runs closes
 /// it through `open`. A row of the menu's own fires its command, which the next frame runs (`DesignApp::run_fired`); a
 /// row of the spelling section runs before this returns.
 pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, place: &ContextPlace<'_>, open: &mut bool) {
@@ -180,7 +181,7 @@ pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, p
             .open(Bind::bound(open))
             .show(ui, |ui, _| {
                 let spelled = spelling.as_ref().and_then(|(context, active)| super::spelling::context_section(ui, context, *active, &lang));
-                craft_menu::context::rows(ui, &nodes);
+                craft_menu::context::rows_with_state(ui, &nodes, &|command| super::item_state(app, command));
                 spelled
             })
     });

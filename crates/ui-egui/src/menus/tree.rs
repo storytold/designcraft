@@ -116,7 +116,17 @@ pub fn appearance_items() -> Vec<Item> {
 
 /// The whole menu tree (InDesign order).
 pub fn menu_tree() -> Vec<(&'static str, Vec<Item>)> {
-    MENUS.iter().map(|(m, e)| (*m, parse_entries(e))).collect()
+    shared_menu_tree().to_vec()
+}
+
+/// [`menu_tree`], parsed once for the whole run, for the menu model and the context menus. The tree comes only
+/// from static tables: labels are translated, enabled and checked states read and the rows that
+/// change (Open Recent, the current workspace) added where the menu model is built (`super::model`), so it
+/// holds for every language, document and preference.
+pub(crate) fn shared_menu_tree() -> &'static [(&'static str, Vec<Item>)] {
+    static TREE: std::sync::LazyLock<Vec<(&'static str, Vec<Item>)>> =
+        std::sync::LazyLock::new(|| MENUS.iter().map(|(m, e)| (*m, parse_entries(e))).collect());
+    &TREE
 }
 
 /// The key a menu item is hidden by (Edit › Menus).
@@ -162,8 +172,8 @@ pub fn all_menu_items() -> Vec<(String, String)> {
         }
     }
     let mut out = Vec::new();
-    for (menu, entries) in menu_tree() {
-        walk(&entries, menu, &mut out);
+    for (menu, entries) in shared_menu_tree() {
+        walk(entries, menu, &mut out);
     }
     out
 }

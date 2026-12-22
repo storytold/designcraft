@@ -4,11 +4,13 @@
 //! craft_menu owns the layout, the clash rules (⌘H stays the system's Hide while nothing in DesignCraft holds it), the key
 //! equivalents and the driver. A key equivalent comes back to egui as the key press it was, so DesignCraft's keymap runs
 //! it as it runs every key. A click goes to the app's native action queue and runs like an in-window row
-//! ([`super::activate_native`]). The menus show the model's checked state, set when a menu opens and when the model is built
-//! again; their rows stay enabled whatever the state of their command ([`native_item_state`]).
+//! ([`super::activate_native`]). The menus show the model's state ([`super::item_state`]), set when a menu opens and when
+//! the model is built again; a frame runs as a menu opens, so the open menu shows that state. With no menu open craft_menu
+//! keeps the app's rows enabled (but what the gate forbids), so a key equivalent always reaches egui, whose keymap checks
+//! the command's state.
 
 use craft_menu::mac::MacOptions;
-use craft_menu::{Chord, CommandRef, Gate, ItemRole, ItemState, Layout, LayoutOptions, MenuBar, MenuRole, ModalRules, NativeMenu, Node, mac_layout};
+use craft_menu::{Chord, Gate, ItemRole, Layout, LayoutOptions, MenuBar, MenuRole, ModalRules, NativeMenu, Node, mac_layout};
 use craft_ui::contract::Revision;
 use craft_ui::runtime::windows::WindowHost;
 
@@ -65,21 +67,9 @@ fn after_about(bar: &mut MenuBar) {
     app_menu.children.splice(at..at, moved);
 }
 
-/// The state a Mac menu item shows: the in-window row's ([`super::item_state`]) with `enabled` always true.
-///
-/// The native menu takes a state change only after the menu closes and keeps it until the next opening, and AppKit
-/// never passes a disabled item's key equivalent on. An item greyed at the last opening would swallow its shortcut
-/// after the document changed. With every item enabled the key reaches egui, where DesignCraft's keymap checks the
-/// real state, and a click is checked by [`super::activate_native`]. A craft-libs repin that sets
-/// `MacOptions::update_while_open` brings the greying back, with the state applied while a menu is open. The gate's
-/// greying (dialogs, shortcut recording) is set separately by [`MacMenu::sync`].
-pub(super) fn native_item_state(app: &DesignApp, command: &CommandRef) -> ItemState {
-    super::item_state(app, command).enabled(true)
-}
-
-/// Gives the model the state the Mac menu shows ([`native_item_state`]).
+/// Gives the model the state the Mac menu shows ([`super::item_state`]).
 pub(super) fn apply_native_state(app: &mut DesignApp) {
-    apply_model_state(app, native_item_state);
+    apply_model_state(app, super::item_state);
 }
 
 /// Whether a text field has the keys, in the window that has them.
@@ -95,10 +85,14 @@ impl MacMenu {
         apply_native_state(app);
         let stated = source(app).map(|source| source.revision());
         let layout = laid_out(app);
-        // After the craft-libs repin: `.update_while_open(true)`, so the frame a menu opens on runs while it is open
-        // and the state it applies shows in that menu.
-        let options = MacOptions::default();
-        let mut native = craft_menu::mac::install_with(ctx, &layout.bar, options)?;
+        // The frame a menu opens on runs while it is open, and the state it applies shows in that menu.
+        let options = MacOptions::default().update_while_open(true);
+        let native = craft_menu::mac::install_with(ctx, &layout.bar, options)?;
+        Some(MacMenu::with_native(app, ctx, native, stated))
+    }
+
+    /// The menu bar shown by `native`, with the model's state applied at `stated`.
+    fn with_native(app: &mut DesignApp, ctx: &egui::Context, mut native: NativeMenu, stated: Option<Revision>) -> MacMenu {
         native.set_modal_rules(modal_rules());
         // A click arrives between frames: note it, so the host keeps its order with synthetic input, and wake egui. The
         // click itself comes back from `take_clicks`.
@@ -108,13 +102,19 @@ impl MacMenu {
             false
         }));
         app.native_menu = true;
-        Some(MacMenu { native, stated })
+        MacMenu { native, stated }
     }
 
-    /// Before the frame's pass: reads the menu's events (key equivalents become egui key presses inside the driver) and
-    /// queues the clicks the gate allows as native actions, which run once synthetic input has settled.
-    pub fn poll(&mut self, app: &mut DesignApp, ctx: &egui::Context) {
+    /// From eframe's `raw_input_hook`, before the frame's input is taken: reads the menu's events. A key equivalent goes
+    /// into that input as the key press it was. DesignCraft's keymap reads keys in a frame's first pass only, so a key
+    /// equivalent read once a pass runs would reach a repeated pass and run nothing. A click waits for [`MacMenu::run_clicks`].
+    pub fn before_input(&mut self, ctx: &egui::Context) {
         self.native.poll(ctx);
+    }
+
+    /// In the frame's first pass: queues the clicks the gate allows as native actions, which run once synthetic input has
+    /// settled.
+    pub fn run_clicks(&mut self, app: &mut DesignApp, ctx: &egui::Context) {
         let mut clicks = self.native.take_clicks(ctx).into_iter();
         app.poll_native_actions(ctx, || clicks.next().map(|command| (command.id, command.params)));
     }

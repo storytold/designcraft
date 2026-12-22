@@ -949,6 +949,16 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             set_screen_mode(app, mode);
             Ok(Value::Null)
         }
+        "view.presentationBackground" => {
+            if let Some(color) = p.get("color").filter(|c| !c.is_null()) {
+                let pick = color.as_str().and_then(|c| crate::PresentationBackground::ALL.into_iter().find(|b| b.name() == c));
+                let Some(pick) = pick else {
+                    return Some(Err(format!("view.presentationBackground: color must be black, white or gray, not {color}")));
+                };
+                app.ui.presentation_background = pick;
+            }
+            Ok(json!(app.ui.presentation_background.name()))
+        }
         "color.defaultFillStroke" => crate::toolbar::default_fill_stroke(app),
         "color.swapFillStroke" => crate::toolbar::swap_fill_stroke(app),
         "color.toggleFillStroke" => crate::toolbar::toggle_fill_stroke(app),
@@ -1159,6 +1169,7 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             };
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))
         }
+        "window.paragraphMenu" => crate::panels::properties::paragraph_menu::run_menu_row(app, p),
         "window.specialCharactersView" => match crate::panels::special_characters::view_is_grid(p) {
             Some(grid) => {
                 app.ui.special_characters_grid = grid;
@@ -1667,6 +1678,8 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
         app.ui.presentation_view = app.view_key().zip(app.view().copied());
         app.ui.presentation_page = crate::canvas::page_in_view(app);
         app.ui.presentation_history = app.page_history().cloned();
+        // Presentation is for viewing: Quick Apply, open from the menu bar, would apply its pick there.
+        app.ui.palette = None;
     }
     if mode != ScreenMode::Presentation
         && presenting

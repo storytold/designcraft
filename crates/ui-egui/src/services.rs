@@ -22,6 +22,8 @@ pub enum ClipboardImage {
     /// A bitmap (a screenshot, an image copied in a browser): unpremultiplied RGBA, rows top to
     /// bottom.
     Pixels { width: u32, height: u32, rgba: Vec<u8> },
+    /// A bitmap that exceeds the clipboard byte limit or the paste pixel limit.
+    BitmapTooLarge { dimensions: Option<(u32, u32)> },
     /// An image file copied in a file manager, or a PDF or EPS the clipboard holds under its own
     /// type: its name and contents.
     File { name: String, bytes: Vec<u8> },

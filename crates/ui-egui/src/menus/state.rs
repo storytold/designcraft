@@ -198,13 +198,12 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             params.get("mode").is_some_and(|m| Some(m) == mode.as_ref())
         }
         "type.storyDirection" => {
-            let st = app.session.active()?;
-            let sid = st
-                .selection
-                .text
-                .map(|t| t.story)
-                .or_else(|| st.selection.items.iter().find_map(|i| st.doc.item(*i)?.text_frame().map(|t| t.story)))?;
-            st.doc.story(sid)?.vertical == params.get("vertical").and_then(Value::as_bool)?
+            let vertical = params.get("vertical").and_then(Value::as_bool)?;
+            // No story selected: a check row all the same, so the native menu bar builds it as one.
+            let Some(st) = app.session.active() else { return Some(false) };
+            let sid =
+                st.selection.text.map(|t| t.story).or_else(|| st.selection.items.iter().find_map(|i| st.doc.item(*i)?.text_frame().map(|t| t.story)));
+            sid.and_then(|sid| st.doc.story(sid)).is_some_and(|story| story.vertical == vertical)
         }
         // The rows that set a direction show the one the selection has.
         "type.para" => {
@@ -253,6 +252,9 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
         });
     }
     if id.starts_with("fit.") || id == "object.clearFittingOptions" {
+        if app.session.active().is_some_and(|st| st.selection.anchored.is_some()) {
+            return id == "fit.contentProportionally" && enabled(app, "object.fit");
+        }
         let command = if id == "object.clearFittingOptions" { id } else { "object.fit" };
         return enabled(app, command)
             && (id == "fit.frameToContent"
@@ -296,6 +298,45 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
         return app.session.active().is_some() || id.starts_with("app.") || id.starts_with("window.") || id.starts_with("help.");
     }
     enabled(app, id)
+}
+
+/// The commands keys and the macOS menu bar run while presenting: screen modes and Presentation's own, zoom and fit,
+/// pages and spreads, the display quality, Save and Quit. None of them changes the document; Go to Page, Save and Quit
+/// may open their dialogs.
+const PRESENTATION_COMMANDS: &[&str] = &[
+    "view.screenMode",
+    "view.togglePreview",
+    "view.togglePresentation",
+    "view.presentationBackground",
+    "view.zoomIn",
+    "view.zoomOut",
+    "view.zoom",
+    "view.actualSize",
+    "view.fitPage",
+    "view.fitSpread",
+    "view.entirePasteboard",
+    "view.firstPage",
+    "view.lastPage",
+    "view.nextPage",
+    "view.previousPage",
+    "view.nextSpread",
+    "view.previousSpread",
+    "view.goBack",
+    "view.goForward",
+    "view.goToPage",
+    "view.typicalDisplay",
+    "view.highQualityDisplay",
+    "view.fastDisplay",
+    "app.save",
+    "app.quit",
+];
+
+/// Whether a key or the macOS menu bar may run command `id` now; the menus grey a row it refuses
+/// ([`super::item_state`]). Presentation is for viewing: there they run only [`PRESENTATION_COMMANDS`] and the window
+/// controls; editing, tools, panels and the other View commands wait until it ends. Automation (`DesignApp::run`, the
+/// control channel) is not limited.
+pub fn presentation_allows(app: &DesignApp, id: &str) -> bool {
+    app.ui.screen_mode != crate::ScreenMode::Presentation || PRESENTATION_COMMANDS.contains(&id) || is_window_control(id)
 }
 
 #[cfg(test)]

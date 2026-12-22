@@ -66,17 +66,23 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.startup.enter();
         // Queue/deadline work only. A hidden `run_logic` tick also reports pass index zero, so
-        // startup counters and native-menu polling must not live here.
+        // startup counters and native-menu clicks must not live here. The menu's events are read in
+        // `raw_input_hook`, which a hidden tick also calls: there they are only queued.
         self.app.logic(ctx);
         self.startup.leave();
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.app.raw_input_hook(ctx, raw);
+        // Before the input is taken: the menu's key equivalents join this frame's input.
+        #[cfg(target_os = "macos")]
+        if let Some(m) = &mut self.menu {
+            m.before_input(ctx);
+        }
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.startup.enter();
         // `App::ui` is the only signal that a real layout pass ran. A discarded multipass first
-        // pass reports index 0 once, so these once-per-frame counters/menu polls still run once.
+        // pass reports index 0 once, so these once-per-frame counters and menu clicks still run once.
         if ui.ctx().current_pass_index() == 0 {
             if let Some(note) = self.startup.take_notice() {
                 self.app.status(note);
@@ -99,7 +105,7 @@ impl eframe::App for App {
             #[cfg(target_os = "macos")]
             {
                 if let Some(m) = &mut self.menu {
-                    m.poll(&mut self.app, ui.ctx());
+                    m.run_clicks(&mut self.app, ui.ctx());
                 }
                 // Noted for a start again after a graphics failure, which reopens them (`gpu::restart`).
                 self.startup.opening(apple_events::poll(&self.apple_events, &mut self.app, ui.ctx()));

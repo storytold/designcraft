@@ -26,9 +26,9 @@ const TEXT_STROKE_WEIGHTS: &[f64] = &[0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 3.0, 4.0, 
 /// The type sizes (and leadings) the size field's presets list offers, in points.
 const TYPE_SIZES: &[f64] = &[6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 21.0, 24.0, 30.0, 36.0, 48.0, 60.0, 72.0];
 /// The trackings the tracking field's presets list offers, in 1/1000 em.
-const TRACKING: &[f64] = &[-100.0, -75.0, -50.0, -25.0, -10.0, -5.0, 0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0];
+pub(super) const TRACKING: &[f64] = &[-100.0, -75.0, -50.0, -25.0, -10.0, -5.0, 0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0];
 /// The horizontal and vertical scales the scale fields' presets lists offer, in percent.
-const SCALES: &[f64] = &[25.0, 50.0, 75.0, 80.0, 90.0, 100.0, 110.0, 120.0, 125.0, 150.0, 200.0];
+pub(super) const SCALES: &[f64] = &[25.0, 50.0, 75.0, 80.0, 90.0, 100.0, 110.0, 120.0, 125.0, 150.0, 200.0];
 /// The paragraph alignment buttons, in InDesign's order.
 const PARA_ALIGN_BUTTONS: [(Align, &str); 9] = [
     (Align::Left, "palign-left"),
@@ -408,7 +408,7 @@ pub(crate) mod framework {
         }
         icon_tip(ui, sub(b, 0.0, 27.0, 19.0, 19.0), "kerning", crate::i18n::tr(&lang, "Kerning"), true);
         let id = cid(ui, "kerning");
-        kerning_field(app, ui, Some(sub(b, 24.0, 26.0, field_w, FIELD_H)), id, &c["kerning"]);
+        kerning_field(app, ui, Some(sub(b, 24.0, 26.0, field_w, FIELD_H)), id, &c["kerning"], None);
         let id = cid(ui, "tracking");
         let n = Number::new(crate::i18n::tr(&lang, "Tracking"), c["tracking"].as_f64(), Quantity::Plain { decimals: 0 })
             .presets(TRACKING)
@@ -781,7 +781,8 @@ pub(crate) mod framework {
 
     /// Kerning for the text selection, or at a caret for the pair at the caret, at `at` (or in the flow): Metrics,
     /// Optical or 0 from its presets list, or a manual value in 1/1000 em typed or stepped.
-    pub(crate) fn kerning_field(app: &mut DesignApp, ui: &mut Ui, at: Option<Rect>, id: egui::Id, k: &Value) {
+    /// `target` binds an unfinished edit to the text it was started for (see `text_edit_target`).
+    pub(crate) fn kerning_field(app: &mut DesignApp, ui: &mut Ui, at: Option<Rect>, id: egui::Id, k: &Value, target: Option<egui::Id>) {
         let lang = app.ui.language.clone();
         let kind = k["kind"].as_str().unwrap_or("metrics");
         let value = match (kind, k["value"].as_f64().filter(|v| v.is_finite())) {
@@ -801,6 +802,10 @@ pub(crate) mod framework {
             .step(5.0)
             .commit_decimals(0)
             .range(-1000.0..=10000.0);
+        let field = match target {
+            Some(owner) => field.edit_target(owner),
+            None => field,
+        };
         let out = match at {
             Some(at) => field.show_at(ui, at),
             None => field.show(ui),

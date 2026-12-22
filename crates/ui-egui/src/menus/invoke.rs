@@ -190,8 +190,8 @@ pub(super) fn guide_spread(app: &DesignApp) -> Option<Value> {
 }
 
 /// A macOS menu bar item was clicked: it runs as an in-window row does ([`super::run_menu_command`]) when its command can
-/// run now. The Mac menu shows every app row enabled ([`super::mac_bar::native_item_state`]), so a click on a command
-/// that can't run does nothing but say so in the status bar. A key equivalent comes here only while a text field has the keys (craft_menu turns it into a click
+/// run now. The Mac menu shows the state of its last opening, so a click can name a command that can't run any more; it
+/// does nothing but say so in the status bar. A key equivalent comes here only while a text field has the keys (craft_menu turns it into a click
 /// then); otherwise the menu hands it back to egui as the key press it was, for the keymap. A click on Undo, Copy, Paste
 /// or another item whose key a text field handles itself also comes back as that key press while a field has the keys.
 pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, params: &Value) {
@@ -201,8 +201,13 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
     if id != "app.quit" && crate::panel_docking::modal_open(app) {
         return;
     }
+    // Presentation runs only its viewing commands from the menu bar, as from keys, and says nothing for the others.
+    if !super::state::presentation_allows(app, id) {
+        return;
+    }
     if !super::item_state(app, &crate::keys::command_ref(id, params)).enabled {
-        // The menu shows the row enabled, so say why nothing happened.
+        // The row was enabled when the menu last showed it, or a key equivalent came back as a click: say why nothing
+        // happened.
         let lang = app.ui.language.clone();
         let label = crate::i18n::tr(&lang, super::model::menu_label(id).unwrap_or(id)).to_owned();
         app.ui.status = crate::i18n::tr(&lang, "{command} isn't available right now.").replace("{command}", &label);

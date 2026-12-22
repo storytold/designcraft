@@ -376,9 +376,12 @@ fn note_release(ui: &egui::Ui, clicks_id: egui::Id, latest: Option<Pos2>, now: f
     }
 }
 
-/// Text typed with no composition: into the story the caret is in now.
+/// Text typed with no composition: into the story the caret is in now. Text an automation step
+/// injected is what the script sent: no key was pressed, so the input method the user has
+/// selected says nothing about it.
 fn insert_typed(app: &mut DesignApp, t: &str, shift: bool) {
-    let japanese = app.input_source.as_deref().is_some_and(japanese_input_source);
+    let injected = app.synthetic_injected && app.injected_events.iter().any(|e| matches!(e, egui::Event::Text(sent) if sent == t));
+    let japanese = !injected && app.input_source.as_deref().is_some_and(japanese_input_source);
     let _ = app.run("text.insert", json!({"text": typed_text(t, japanese, shift)}));
 }
 
@@ -580,6 +583,19 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
             | egui::Event::Cut
             | egui::Event::Key { .. }
                 if composing => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            egui::Event::Paste(t) if chord.is_some() => {
+                if let Some(id) = chord
+                    && crate::menus::enabled(app, id)
+                {
+                    if id == "edit.pasteInPlace" && wants_text && !t.is_empty() {
+                        let _ = app.run_clipboard_paste_event(id, json!({"text": t}));
+                    } else {
+                        let params = if wants_text && !t.is_empty() { json!({"text": t}) } else { serde_json::Value::Null };
+                        crate::menus::activate(app, id, &params);
+                    }
+                }
+            }
             egui::Event::Paste(t) if wants_text => {
                 // Formatted when the system clipboard still holds what was copied here;
                 // Shift (⇧⌘V) pastes without formatting.
@@ -595,15 +611,6 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
                 // `run` puts the copied text on the system clipboard.
                 let id = if matches!(e, egui::Event::Cut) { "edit.cut" } else { "edit.copy" };
                 let _ = app.run(id, json!({}));
-            }
-            // Paste in Place's chord (⌘⌥⇧V unless rebound) arrives as a paste too.
-            #[cfg(not(target_arch = "wasm32"))]
-            egui::Event::Paste(_) if chord.is_some() => {
-                if let Some(id) = chord
-                    && crate::menus::enabled(app, id)
-                {
-                    crate::menus::activate(app, id, &serde_json::Value::Null);
-                }
             }
             // The copy and paste keys arrive only as these events, also from the macOS menu bar.
             egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => {
@@ -655,7 +662,13 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
 /// `modifiers` are those held in that window; egui-winit sends ⌘C, ⌘X and ⌘V as `Copy`, `Cut`
 /// and `Paste` without their key press.
 pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
-    if !keyboard_pane(app) || modal_open(app) || app.session.wants_text() || app.session.tool_composing() {
+    // Presentation is for viewing: the canvas takes no keys there.
+    if !keyboard_pane(app)
+        || modal_open(app)
+        || app.session.wants_text()
+        || app.session.tool_composing()
+        || app.ui.screen_mode == ScreenMode::Presentation
+    {
         return;
     }
     let vi = app.view_info();

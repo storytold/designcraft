@@ -582,7 +582,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 r = both(r, app.run("window.panel", json!({"panel": pn})));
             }
             if let Some(st) = s("status") {
-                app.ui.status = st.to_string();
+                app.status(st);
             }
             for (k, flag) in [
                 ("rulers", "view.rulers"),

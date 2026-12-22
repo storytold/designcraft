@@ -108,7 +108,8 @@ pub(super) fn in_app_env<R>(ui: &mut egui::Ui, lang: &str, body: impl FnOnce(&mu
 
 /// The menu bar (inside the app bar; macOS uses the native menu instead): the menu model laid out for this platform as
 /// [`super::refresh_model`] last built it, drawn by `craft_menu::MenuBarUi` in the interface language's words and
-/// reading order (a right-to-left interface lays the titles out from the right). A chosen row is a command the framework
+/// reading order (a right-to-left interface lays the titles out from the right). Each drawn row of an open menu takes
+/// its greying and check mark from [`super::item_state`] in every pass. A chosen row is a command the framework
 /// fires from `FireSource::Menu`; the next frame runs it (`DesignApp::run_fired`). Help has no search field: the app bar
 /// has its own command search. The bar takes F10 and a lone Alt to its titles, and Alt with a title's letter opens that
 /// menu.
@@ -118,8 +119,13 @@ pub fn menu_bar(app: &DesignApp, ui: &mut egui::Ui) {
     let lang = &app.ui.language;
     // The bar's accessible name is the app's "Menu".
     let name = WordRows::new().row(craft_i18n::Word::keyed("menuBar.label", "Main menu"), crate::i18n::tr(lang, "Menu"));
+    let state = |command: &craft_keymap::CommandRef| super::item_state(app, command);
     let _ = in_app_env(ui, lang, |ui| {
-        with_env(ui, |env| env.words = Some(WordsOverride::Overlay(name)), |ui| craft_menu::MenuBarUi::new(bar).help_search(false).show(ui))
+        with_env(
+            ui,
+            |env| env.words = Some(WordsOverride::Overlay(name)),
+            |ui| craft_menu::MenuBarUi::new(bar).state(&state).help_search(false).show(ui),
+        )
     });
 }
 

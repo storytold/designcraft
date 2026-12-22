@@ -184,10 +184,10 @@ impl Session {
         }
     }
 
-    pub fn layout(&self) -> CanvasLayout {
+    pub fn layout(&self) -> Arc<CanvasLayout> {
         match self.active() {
             Some(st) => st.canvas_layout(),
-            None => CanvasLayout::default(),
+            None => Arc::default(),
         }
     }
 

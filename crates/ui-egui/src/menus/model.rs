@@ -1,4 +1,4 @@
-//! The menus as a `craft_menu` model: [`menu_tree`] with translated labels, the shortcuts in effect, the CJK and Edit ›
+//! The menus as a `craft_menu` model: [`super::menu_tree`] with translated labels, the shortcuts in effect, the CJK and Edit ›
 //! Menus filtering, Open Recent's files and the workspace labels, built again only when one of those inputs changes.
 
 use std::collections::HashSet;
@@ -9,8 +9,8 @@ use craft_keymap::{Chord, CommandRef, PressKind, Trigger};
 use craft_menu::{ItemRole, ItemState, LayoutOptions, Menu, MenuBar, MenuRole, Node, Platforms};
 use craft_ui::contract::Tracked;
 
-use super::state::{checked, menu_enabled, shortcut_command};
-use super::tree::{APPEARANCE, OPEN_RECENT, menu_key, menu_tree, recent_items};
+use super::state::{checked, menu_enabled, presentation_allows, shortcut_command};
+use super::tree::{APPEARANCE, OPEN_RECENT, menu_key, recent_items, shared_menu_tree};
 use super::ui_commands::shown;
 use super::{DesignApp, Item, Value};
 
@@ -156,16 +156,16 @@ fn menu_role(title: &str) -> MenuRole {
     }
 }
 
-/// The whole model: one menu per entry of [`menu_tree`], each ending with Show All Menu Items when Edit › Menus hid a row
+/// The whole model: one menu per entry of [`super::menu_tree`], each ending with Show All Menu Items when Edit › Menus hid a row
 /// of it, with the roles the layouts place About, Preferences, Quit and Appearance by. Edit also holds the Language
 /// submenu, which only the macOS layout shows (in the app menu).
 fn build(app: &DesignApp, ctx: &egui::Context) -> MenuBar {
     let lang = &app.ui.language;
-    let menus = menu_tree()
-        .into_iter()
-        .map(|(title, entries)| {
+    let menus = shared_menu_tree()
+        .iter()
+        .map(|&(title, ref entries)| {
             let mut hidden = 0;
-            let mut children = nodes(app, ctx, &entries, title, &mut hidden);
+            let mut children = nodes(app, ctx, entries, title, &mut hidden);
             if title == "Edit" {
                 children.push(language_node(app));
             }
@@ -271,32 +271,36 @@ fn recent_nodes(app: &DesignApp, ctx: &egui::Context) -> Vec<Node> {
             Item::Cmd { label, id, params, .. } => {
                 let path = params["index"].as_u64().and_then(|i| app.session.prefs.recent_files.get(i as usize)).cloned().unwrap_or_default();
                 let missing = !crate::chrome::recent_file_stat(ctx, &path).exists;
-                missing_recent(craft_menu::Item::new(command_ref(&id, &params), label).tooltip(path), missing).into()
+                missing_recent(craft_menu::Item::new(command_ref(&id, &params), label).tooltip(path), missing, &app.ui.language).into()
             }
             Item::Sep | Item::Sub(..) => Node::Separator,
         })
         .collect()
 }
 
-/// A recent file's item, marked "Not found" when the file is gone. `craft_menu::Item` has no detail line at the pinned
-/// craft-libs revision, so the item is returned as it is; choosing it still says the file is not found.
-fn missing_recent(item: craft_menu::Item, _missing: bool) -> craft_menu::Item {
-    item
+/// A recent file's item, with "Not found" in `lang` under its name when the file is gone. Choosing it still says so.
+fn missing_recent(item: craft_menu::Item, missing: bool, lang: &str) -> craft_menu::Item {
+    if missing { item.detail(crate::i18n::tr(lang, "Not found")) } else { item }
 }
 
-/// The Show All Menu Items row that ends a menu (or a canvas context menu) with rows Edit › Menus hid.
+/// The Show All Menu Items row that ends a menu (or a canvas context menu) with rows Edit › Menus hid. Choosing it leaves
+/// the menu open, showing the rows that were hidden.
 pub(super) fn show_all_item(lang: &str) -> craft_menu::Item {
     craft_menu::Item::new(CommandRef::new(SHOW_ALL_MENU_ITEMS), crate::i18n::tr(lang, "Show All Menu Items"))
         .english("Show All Menu Items")
         .role(ItemRole::ShowAllMenuItems)
+        .keep_open(true)
 }
 
-/// The state DesignCraft gives a menu row's command: greyed when it can't run, checked for a toggle that is on. A recent
-/// file and Show All Menu Items can always be chosen.
+/// The state DesignCraft gives a menu row's command: greyed when it can't run or Presentation doesn't run it
+/// ([`presentation_allows`]), checked for a toggle that is on. Show All Menu Items can always be chosen, and a recent
+/// file whenever Presentation allows it.
 pub fn item_state(app: &DesignApp, command: &CommandRef) -> ItemState {
-    match command.id.as_str() {
-        SHOW_ALL_MENU_ITEMS | "app.openRecent" => ItemState::default(),
-        id => ItemState::default().enabled(menu_enabled(app, id)).checked(checked(app, id, &command.params)),
+    let id = command.id.as_str();
+    match id {
+        SHOW_ALL_MENU_ITEMS => ItemState::default(),
+        "app.openRecent" => ItemState::default().enabled(presentation_allows(app, id)),
+        _ => ItemState::default().enabled(menu_enabled(app, id) && presentation_allows(app, id)).checked(checked(app, id, &command.params)),
     }
 }
 
@@ -317,8 +321,8 @@ fn menu_commands() -> &'static [(String, String)] {
         use super::context::{CONTEXT_CANVAS, CONTEXT_FITTING, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse};
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for (_, entries) in menu_tree() {
-            walk(&entries, &mut seen, &mut out);
+        for (_, entries) in shared_menu_tree() {
+            walk(entries, &mut seen, &mut out);
         }
         for table in [CONTEXT_OBJECT, CONTEXT_FITTING, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
             for (_, items) in context_parse(table) {
@@ -372,8 +376,9 @@ pub fn run_menu_command(app: &mut DesignApp, id: &str, params: &Value, from_cont
 
 /// A canvas context menu's nodes: each run of `runs` built as the menu bar's rows ([`nodes`]) with the menu path Edit ›
 /// Menus hides its rows by, then Show All Menu Items when a row is hidden. Separators left at an end or doubled by a
-/// left-out row are dropped, and so is a submenu with no row left. The menu is built for each pass it is open, so each
-/// row's greying and check mark are the app's state now.
+/// left-out row are dropped, and so is a submenu with no row left. The menu is built for each pass it is open; each
+/// item is greyed by [`item_state`] here too, so a submenu whose rows are all greyed is greyed itself (the drawn rows ask
+/// [`item_state`] again, `craft_menu::context::rows_with_state`).
 pub(super) fn context_nodes<P: AsRef<str>, I: AsRef<[Item]>>(app: &DesignApp, ctx: &egui::Context, runs: &[(P, I)]) -> Vec<Node> {
     let mut hidden = 0;
     let mut out: Vec<Node> = Vec::new();
@@ -389,8 +394,8 @@ pub(super) fn context_nodes<P: AsRef<str>, I: AsRef<[Item]>>(app: &DesignApp, ct
     out
 }
 
-/// `nodes` with each item greyed when its command can't run now ([`item_state`]), submenus included. Their check marks
-/// are the app's already: [`nodes`] reads them as it builds.
+/// `nodes` with each item greyed when its command can't run now ([`item_state`]), submenus included, so that a submenu
+/// row is greyed when all of its rows are. Their check marks are the app's already: [`nodes`] reads them as it builds.
 fn with_state(app: &DesignApp, nodes: &mut [Node]) {
     for node in nodes {
         match node {

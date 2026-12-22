@@ -369,6 +369,10 @@ impl DesignApp {
             }
         }
         let Some(inbox) = self.services.inbox.clone() else { return };
+        if self.ui.screen_mode == crate::ScreenMode::Presentation {
+            // Presentation is for viewing: files and folders dropped on it in the browser are let go.
+            inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|f| !matches!(f.request.purpose.as_str(), "drop" | "folder:drop"));
+        }
         self.import_folders(&inbox);
         let files = std::mem::take(&mut *inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let files = self.relink_from_inbox(files);
@@ -2150,6 +2154,30 @@ mod folder_tests {
         app.drain_inbox();
         assert_eq!(app.session.documents().len(), 2, "the dropped package folder opens");
         assert!(!missing(&mut app, FAMILY));
+    }
+
+    /// Presentation is for viewing: a file or folder dropped on it in the browser changes nothing, and isn't kept for later.
+    #[test]
+    fn files_dropped_in_presentation_in_the_browser_change_nothing() {
+        let (mut app, _) = app_with_folder(Vec::new());
+        app.run("file.new", json!({})).unwrap();
+        app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        let dropped = |purpose: &str, name: &str, bytes: Vec<u8>| ImportedFile {
+            request: ImportRequest { purpose: purpose.into(), target, ..Default::default() },
+            name: name.into(),
+            bytes,
+        };
+        inbox.lock().unwrap().extend([
+            dropped("drop", "notes.txt", b"Dropped words".to_vec()),
+            dropped("folder:drop", "Issue/Issue.designcraft", document_bytes("UI Presentation Drop Family")),
+        ]);
+        app.drain_inbox();
+        assert!(inbox.lock().unwrap().is_empty(), "the drops are let go");
+        assert_eq!(app.session.documents().len(), 1, "the dropped folder opens no document");
+        assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
+        assert!(app.session.doc().unwrap().doc.spreads.iter().all(|s| s.items.is_empty()), "nothing is placed");
     }
 
     /// Two folders handed over before the inbox is read stay two folders: each package opens.

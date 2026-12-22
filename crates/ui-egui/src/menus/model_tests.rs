@@ -87,6 +87,42 @@ fn item_state_follows_the_app() {
     assert_eq!(item_state(&app, &CommandRef::new("app.preferences")).checked, None, "not a toggle");
 }
 
+/// In Presentation the menus grey what keys and the menu bar don't run there (Undo) and leave the viewing commands, Save
+/// and Quit.
+#[test]
+fn presentation_greys_the_rows_it_does_not_run() {
+    let mut app = app();
+    app.run("file.new", json!({})).unwrap();
+    app.run("frame.create", json!({"rect": [0, 0, 100, 100]})).unwrap();
+    let enabled = |app: &DesignApp, id: &str| item_state(app, &CommandRef::new(id)).enabled;
+    assert!(enabled(&app, "edit.undo"), "something to undo");
+    app.ui.screen_mode = crate::ScreenMode::Presentation;
+    assert!(!enabled(&app, "edit.undo"));
+    for id in ["view.zoomIn", "app.save", "app.quit"] {
+        assert!(enabled(&app, id), "{id} runs in Presentation");
+    }
+}
+
+/// Every row whose state can ever be checked is a check or radio row in the model from the start: a state that turns a
+/// plain row into a check row changes the native menu's structure, which waits until the menu closes. The model is
+/// built with no document; the rows are asked with a selected text frame.
+#[test]
+fn rows_that_can_be_checked_are_check_rows_from_the_start() {
+    let mut app = app();
+    app.session.prefs.cjk_features = Some(true);
+    refresh_model(&mut app, &egui::Context::default());
+    let rows: Vec<craft_menu::Item> = source(&app).expect("the model is built").items().into_iter().cloned().collect();
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [0, 0, 100, 100], "content": "text", "text": "a"})).unwrap();
+    app.run("selection.set", json!({"ids": [frame["id"].as_u64().unwrap()]})).unwrap();
+    let plain: Vec<String> = rows
+        .iter()
+        .filter(|row| row.kind == craft_menu::ItemKind::Plain && item_state(&app, &row.command).checked.is_some())
+        .map(|row| row.command.key_text().into_owned())
+        .collect();
+    assert!(plain.is_empty(), "plain rows that a state checks: {plain:?}");
+}
+
 /// Every command in the model (the Language rows only the Mac layout shows included) is one a fired menu row runs: a
 /// command `is_menu_command` doesn't know has its fire dropped.
 #[test]

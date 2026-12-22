@@ -227,7 +227,7 @@ pub(crate) fn spread_png(doc: &Document, cache: &Cache, bounds: Rect) -> Option<
     let opts = designcraft_render::RenderOptions { printing_only: true, background: None, paper: false, ..Default::default() };
     let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
     let img = designcraft_render::Renderer::new().render(doc, cache, &placed, (w, h), view, &opts);
-    let png = Some(img.to_png()).filter(|png| !png.is_empty())?;
+    let png = img.to_png_as(designcraft_render::ImageColor::Rgb, Some(scale * 72.0)).ok()?;
     Some((png, (w, h), view))
 }
 
@@ -316,7 +316,10 @@ mod tests {
             .clone();
         s.execute("selection.set", &json!({"ids": [id, text]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
-        let img = png_pixels(&copied_objects(&s).unwrap().formats(&AtomicBool::default()).png.expect("a PNG"));
+        let png = copied_objects(&s).unwrap().formats(&AtomicBool::default()).png.expect("a PNG");
+        let (dpi_x, dpi_y) = designcraft_images::raster_resolution(&png).expect("the copy carries its print resolution");
+        assert!((dpi_x - 300.0).abs() < 0.05 && (dpi_y - 300.0).abs() < 0.05, "{dpi_x} × {dpi_y}");
+        let img = png_pixels(&png);
         let side = (36.0 * PNG_SCALE).round() as u32;
         assert_eq!((img.width(), img.height()), (side, (100.0 * PNG_SCALE).round() as u32));
         let px = img.get_pixel(side / 2, side / 2);
