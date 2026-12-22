@@ -7488,12 +7488,12 @@ fn exported_styles_and_designmap_conform_to_relaxng_rules() {
 }
 
 #[test]
-fn xref_format_import_escapes_delimiter_and_aligns_unknown_blocks() {
+fn xref_format_import_preserves_delimiter_and_aligns_unknown_blocks() {
     let dm_special = DESIGNMAP.replace(
         "</Document>",
         r#"<CrossReferenceFormat Self="xf0" Name="SpecialDelim" AppliedCharacterStyle="n">
             <BuildingBlock Self="xf0b0" BlockType="UnknownFutureBlock" AppliedCharacterStyle="n"/>
-            <BuildingBlock Self="xf0b1" BlockType="ParagraphTextBuildingBlock" AppliedCharacterStyle="n" CustomText="$ID/" AppliedDelimiter="&quot;&amp;&lt;&gt;" IncludeDelimiter="true"/>
+            <BuildingBlock Self="xf0b1" BlockType="ParagraphTextBuildingBlock" AppliedCharacterStyle="n" CustomText="$ID/" AppliedDelimiter="&gt;&amp;" IncludeDelimiter="true"/>
         </CrossReferenceFormat></Document>"#,
     );
     let special_doc = import_idml(&zip_files(&[
@@ -7506,5 +7506,8 @@ fn xref_format_import_escapes_delimiter_and_aligns_unknown_blocks() {
         ("Stories/Story_s1.xml", STORY),
     ]))
     .unwrap();
-    assert_eq!(special_doc.xref_format("SpecialDelim").unwrap().definition, r#"<partialPara delim="&quot;&amp;&lt;&gt;" includeDelim="true" />"#);
+    let def = &special_doc.xref_format("SpecialDelim").unwrap().definition;
+    assert_eq!(def, r#"<partialPara delim=">&" includeDelim="true" />"#);
+    let values = designcraft_doc::xref::XrefValues { para: "Intro >& rest".into(), ..Default::default() };
+    assert_eq!(designcraft_doc::xref::expand(def, &values), "Intro >&");
 }

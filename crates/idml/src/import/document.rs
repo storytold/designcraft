@@ -160,8 +160,7 @@ impl<'r> Importer<'r> {
 
     pub(super) fn xref_format(&mut self, e: &El) {
         fn push_partial_para(def: &mut String, delimiter: &str, include_delimiter: bool) {
-            let escaped = delimiter.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
-            def.push_str(&format!("<partialPara delim=\"{escaped}\" includeDelim=\"{include_delimiter}\" />"));
+            def.push_str(&format!("<partialPara delim=\"{delimiter}\" includeDelim=\"{include_delimiter}\" />"));
         }
         const KNOWN_BLOCK_TYPES: &[&str] = &[
             "CustomStringBuildingBlock",
