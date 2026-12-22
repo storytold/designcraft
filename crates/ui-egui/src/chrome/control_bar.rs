@@ -1137,6 +1137,27 @@ mod framework_tests {
         assert_eq!(undo_depth(&h), before + 1);
     }
 
+    #[test]
+    fn installed_object_control_panel_moves_only_selected_anchor_points() {
+        let mut session = designcraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        let id = session.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].as_u64().unwrap();
+        session.execute("selection.set", &json!({"anchors": [[id, 0, 0]]})).unwrap();
+        let mut h = harness(DesignApp::new_for_panel_tests(session, crate::Services::default()));
+        let at = control(&h, "Y", FIELDS, 0).center();
+        click_at(&mut h, at);
+        let start = h.state().app.session.journal.len();
+        type_text(&mut h, "10p");
+        let ran = h.state().app.session.journal[start..].to_vec();
+        assert_eq!(ran.len(), 1, "one anchor move: {ran:?}");
+        assert_eq!(ran[0].0, "path.moveAnchors", "the selected point moves, not the frame");
+        let frame = h.state().app.session.active().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap();
+        let p0 = frame.xf * frame.path.subpaths[0].anchors[0].p;
+        let p2 = frame.xf * frame.path.subpaths[0].anchors[2].p;
+        assert!((p0.y - 120.0).abs() < 1e-6, "the selected corner moved: {p0:?}");
+        assert_eq!((p2.x, p2.y), (172.0, 172.0), "the opposite corner stayed");
+    }
+
     /// A new document with one frame selected (and the Selection tool): the object Control panel.
     fn object_app(select: bool) -> (DesignApp, u64) {
         let mut session = designcraft_engine::Session::new();

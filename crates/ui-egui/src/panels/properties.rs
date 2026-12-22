@@ -56,6 +56,7 @@ use typography::{axis_step, usable_axes, variable_font_style};
 /// bar as well as this panel.
 pub(crate) use {
     object::framework::{corner_shape_select, reference_point, stroke_type_select},
+    object::transform_anchors,
     text::framework::{kerning_field, language_select},
 };
 

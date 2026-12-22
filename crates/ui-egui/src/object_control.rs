@@ -186,6 +186,9 @@ pub(crate) mod framework {
         let selected = info.is_some();
         let reference = app.ui.ref_point.min(8);
         let geometry = info.as_ref().map(|i| i.page_rect);
+        let object_size = info.as_ref().map(|i| i.object_size);
+        let anchors = panels::selected_anchor_points(app);
+        let single_anchor = anchors.len() == 1;
         // One ruler guide selected: X (vertical guide) or Y (horizontal guide) is where it is.
         let guide = panels::guide_field(app);
         let object_target = kit::object_edit_target(app);
@@ -199,7 +202,10 @@ pub(crate) mod framework {
         group(ui, "dimensions", 236.0, |ui, rect| {
             let constrain = link(ui, rect, 216.0, "constrain_wh", &tr("Constrain proportions"));
             let (fx, fy) = ((reference % 3) as f64 / 2.0, (reference / 3) as f64 / 2.0);
-            let values = geometry.map(|r| [r.x0 + r.width() * fx, r.y0 + r.height() * fy, r.width(), r.height()]);
+            let values = geometry.map(|r| {
+                let (w, h) = if single_anchor { object_size.unwrap_or((r.width(), r.height())) } else { (r.width(), r.height()) };
+                [r.x0 + r.width() * fx, r.y0 + r.height() * fy, w, h]
+            });
             let mut set = serde_json::Map::new();
             for (row, fields) in [[("X:", "x", 0), ("W:", "width", 2)], [("Y:", "y", 1), ("H:", "height", 3)]].into_iter().enumerate() {
                 for (column, (label, key, index)) in fields.into_iter().enumerate() {
@@ -207,7 +213,7 @@ pub(crate) mod framework {
                     cell(ui, rect, x, row, 14.0, true, |ui, at| kit::caption(ui, Some(at), label));
                     let on_guide = guide.filter(|g| g.row() == index);
                     let value = if guide.is_some() { on_guide.map(|g| g.value) } else { values.map(|v| v[index]) };
-                    let enabled = selected || on_guide.is_some();
+                    let enabled = (selected || on_guide.is_some()) && !(single_anchor && index >= 2);
                     let unit = on_guide.map_or(units, |g| g.unit);
                     let name = tr(label.trim_end_matches(':'));
                     let committed = cell(ui, rect, x + 15.0, row, 86.0, enabled, |ui, at| {
@@ -232,7 +238,11 @@ pub(crate) mod framework {
             }
             if !set.is_empty() {
                 set.insert("ref".into(), json!(reference));
-                let _ = app.run("transform.set", Value::Object(set));
+                if anchors.is_empty() {
+                    let _ = app.run("transform.set", Value::Object(set));
+                } else {
+                    let _ = properties::transform_anchors(app, &Value::Object(set));
+                }
             }
         });
         separator(ui);
