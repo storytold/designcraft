@@ -554,7 +554,11 @@ pub fn specs() -> Vec<CommandSpec> {
                     None => false,
                     Some(value) => value.as_bool().ok_or_else(|| super::bad("edit.paste", "plainText must be a boolean"))?,
                 };
-                let text = super::str_param(p, "text").filter(|t| !t.is_empty());
+                let text = p
+                    .get("text")
+                    .map(|value| value.as_str().ok_or_else(|| super::bad("edit.paste", "clipboard text must be a string")))
+                    .transpose()?
+                    .filter(|t| !t.is_empty());
                 if s.doc()?.selection.text.is_some() {
                     return paste_text(s, text.map(str::to_string), !plain || text.is_none());
                 }
@@ -603,7 +607,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 if text.is_some() && s.doc()?.selection.text.is_none() {
                     return Err(super::bad("edit.pasteInPlace", "clipboard text requires a text insertion point"));
                 }
-                let mut params = json!({"inPlace": true, "spread": p.get("spread"), "text": text});
+                let mut params = json!({"inPlace": true, "spread": p.get("spread")});
+                if let Some(text) = text {
+                    params["text"] = text.clone();
+                }
                 if let Some(plain) = p.get("plainText") {
                     params["plainText"] = plain.clone();
                 }

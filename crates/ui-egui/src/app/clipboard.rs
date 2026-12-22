@@ -66,11 +66,12 @@ impl DesignApp {
     pub(super) fn with_system_clipboard(&mut self, id: &str, mut params: Value) -> Pasted {
         let started = web_time::Instant::now();
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
+        let text = params.get("text");
         if matches!(id, "edit.paste" | "edit.pasteInPlace")
-            && params.get("plainText").is_some_and(|flag| {
-                !flag.is_boolean()
-                    || (flag.as_bool() == Some(true) && params.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty()))
-            })
+            && (text.is_some_and(|value| !value.is_string())
+                || params.get("plainText").is_some_and(|flag| {
+                    !flag.is_boolean() || (flag.as_bool() == Some(true) && text.and_then(Value::as_str).is_some_and(|text| !text.is_empty()))
+                }))
         {
             if !typing {
                 self.text_paste_view(&mut params);
@@ -691,6 +692,22 @@ mod tests {
         }
         let story = app.session.active().unwrap().doc.story(target).unwrap();
         assert!(story.objects.is_empty() && story.text == "target", "nothing anchored: {:?}", story.text);
+    }
+
+    #[test]
+    fn paste_rejects_invalid_text_before_using_the_current_copy() {
+        let (mut app, clip, _, _) = copied();
+        let count = app.session.doc().unwrap().doc.spreads[0].items.len();
+        let reads = clip.borrow().object_reads;
+
+        for id in ["edit.paste", "edit.pasteInPlace"] {
+            for text in [Value::Null, json!(42)] {
+                assert!(app.run(id, json!({"text": text})).unwrap_err().contains("clipboard text must be a string"));
+            }
+        }
+
+        assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), count);
+        assert_eq!(clip.borrow().object_reads, reads);
     }
 
     #[test]

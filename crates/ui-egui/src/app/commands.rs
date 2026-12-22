@@ -11,11 +11,9 @@ impl DesignApp {
         }
         // Only user-initiated runs touch the system clipboard, never the control channel's.
         let system_clipboard = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
-        let use_svg = params.get("plainText").is_none_or(|flag| {
-            flag.as_bool().is_some_and(|plain| {
-                !plain || params.get("text").and_then(Value::as_str).is_none_or(str::is_empty)
-            })
-        });
+        let use_svg = params
+            .get("plainText")
+            .is_none_or(|flag| flag.as_bool().is_some_and(|plain| !plain || params.get("text").and_then(Value::as_str).is_none_or(str::is_empty)));
         let (mut params, dropped) = match self.paste_input(id, params, system_clipboard) {
             Ok(input) => input,
             Err(done) => return done,
