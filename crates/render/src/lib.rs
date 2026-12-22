@@ -42,6 +42,7 @@ mod pdf_raster;
 mod prepare;
 mod stroke;
 pub use stroke::{StrokeBand, stroke_bands, stroked_path};
+pub use text::{EdgeLine, EdgeMark, edge_marks};
 mod types;
 
 use color::{PLATE, rect_overlaps, set_fill_paint};
@@ -168,8 +169,10 @@ impl Default for RenderOptions {
             overprint_preview: false,
             blend_space_view: false,
             document_grid: vec![],
+            spread_clips: vec![],
             defer_images: false,
             proxies: false,
+            proof: None,
         }
     }
 }

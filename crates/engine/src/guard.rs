@@ -35,7 +35,7 @@ pub fn install_panic_hook() {
 /// Rollback record for a document's [`crate::History`] mutated while [`Session::guarded`] is live.
 pub(crate) enum HistoryRollback {
     /// One undo entry pushed via [`Session::record_undo_entry`].
-    Pushed { uid: u64, evicted: Option<Box<crate::HistoryEntry>>, old_redo: Vec<crate::HistoryEntry> },
+    Pushed { uid: u64, pushed: Box<crate::PushedUndo> },
     /// One undo entry popped from `undo` and pushed to `redo` by `edit.undo`.
     Undone { uid: u64, entry: Box<crate::HistoryEntry> },
     /// One redo entry popped from `redo` and pushed to `undo` by `edit.redo`.
@@ -114,11 +114,11 @@ impl Session {
     }
 
     /// Record a `push_undo` rollback if a [`Self::guarded`] call is active.
-    pub(crate) fn guard_record_push(&mut self, uid: u64, evicted: Option<crate::HistoryEntry>, old_redo: Vec<crate::HistoryEntry>) {
+    pub(crate) fn guard_record_push(&mut self, uid: u64, pushed: crate::PushedUndo) {
         if let Some(frame) = self.guard_history.last_mut()
             && frame.needs(uid)
         {
-            frame.push(HistoryRollback::Pushed { uid, evicted: evicted.map(Box::new), old_redo });
+            frame.push(HistoryRollback::Pushed { uid, pushed: Box::new(pushed) });
         }
     }
 
@@ -222,13 +222,13 @@ impl Session {
                 }
                 for entry in entries.into_iter().rev() {
                     match entry {
-                        HistoryRollback::Pushed { uid, evicted, old_redo } => {
+                        HistoryRollback::Pushed { uid, pushed } => {
                             if let Some(d) = docs.iter_mut().find(|d| d.uid == uid) {
+                                let crate::PushedUndo { evicted, old_redo, origin } = *pushed;
                                 d.history.undo.pop();
-                                if let Some(old) = evicted {
-                                    d.history.undo.insert(0, *old);
-                                }
+                                d.history.undo.splice(0..0, evicted);
                                 d.history.redo = old_redo;
+                                d.history.origin = origin;
                             }
                         }
                         HistoryRollback::Undone { uid, entry } => {
@@ -443,6 +443,31 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&st.history.undo[0].doc, &first_doc));
         assert!(std::sync::Arc::ptr_eq(&st.history.undo[1].doc, &second_doc));
         assert!(st.history.redo.is_empty());
+    }
+
+    /// A limit lowered below the undo count drops several entries in one push; a panic after it
+    /// puts every one back, with the history's origin.
+    #[test]
+    fn a_panicking_command_restores_every_entry_a_lowered_limit_dropped() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        for x in [10, 60, 110] {
+            s.execute("frame.create", &json!({"rect": [x, 10, x + 40, 50]})).unwrap();
+        }
+        let before: Vec<_> = s.active().unwrap().history.undo.iter().map(|e| e.doc.clone()).collect();
+        s.active_mut().unwrap().history.limit = 1;
+        let err = s
+            .guarded("test.evict.many", |s| {
+                s.execute("frame.create", &json!({"rect": [160, 10, 200, 50]}))?;
+                assert!(s.active().unwrap().history.origin.is_some(), "the push dropped entries");
+                panic!("boom");
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("boom"), "{err}");
+        let st = s.active().unwrap();
+        assert_eq!(st.history.undo.len(), before.len());
+        assert!(st.history.undo.iter().zip(&before).all(|(e, d)| std::sync::Arc::ptr_eq(&e.doc, d)));
+        assert!(st.history.origin.is_none());
     }
 
     /// Alternating `edit.undo` / `edit.redo` inside a `script.run`-style outer guard keeps the

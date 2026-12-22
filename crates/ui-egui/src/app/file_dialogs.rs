@@ -373,6 +373,7 @@ impl DesignApp {
             }),
         );
         self.file_dialogs.show_pending(parent);
+        self.file_panels.pump(parent);
     }
 
     /// Runs the continuations of the dialogs that have answered, and of answers held until the

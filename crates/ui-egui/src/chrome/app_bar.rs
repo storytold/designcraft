@@ -217,7 +217,7 @@ mod framework {
                         }
                         _ => crate::i18n::tr(lang, label).to_owned(),
                     };
-                    let mut row = MenuItem::new(text).id_salt(("cmd", path.to_owned(), i)).enabled(menus::menu_enabled(app, id));
+                    let mut row = MenuItem::new(text).id_salt(("cmd", path.to_owned(), i)).enabled(menus::menu_item_enabled(app, id, params));
                     // A command that is not a toggle has no mark.
                     if let Some(on) = menus::checked(app, id, params) {
                         row = row.check(on);
@@ -237,12 +237,12 @@ mod framework {
     /// The menu bar: a title for each menu of the tree (the Windows and Linux in-window bar; macOS uses the native menu).
     fn menu_bar(app: &DesignApp, ui: &mut egui::Ui, asks: Asks<'_>) {
         let lang = app.ui.language.clone();
-        let titles: Vec<MenuTitle<'_>> = menus::menu_tree()
-            .into_iter()
-            .map(|(menu, entries)| {
+        let titles: Vec<MenuTitle<'_>> = menus::shared_menu_tree()
+            .iter()
+            .map(|&(menu, ref entries)| {
                 let label = crate::i18n::tr(&lang, menu).to_owned();
                 MenuTitle::new(label, move |ui: &mut egui::Ui| {
-                    let hidden = rows(app, ui, &entries, menu, asks);
+                    let hidden = rows(app, ui, entries, menu, asks);
                     if hidden > 0 && !app.ui.show_full_menus {
                         Divider::horizontal().show(ui);
                         if MenuItem::new(crate::i18n::tr(&app.ui.language, "Show All Menu Items").to_owned()).id_salt("show_all").show(ui).ran {

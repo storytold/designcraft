@@ -59,6 +59,7 @@ egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"
 tempfile = { workspace = true }
 designcraft-idml = { workspace = true }
 zip = { workspace = true }
+craft-objects = { workspace = true }
 # Headless (offscreen wgpu) rendering of the whole window for UI screenshots: `examples/ui_shot.rs`.
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
 egui-wgpu = { version = "0.37", default-features = false }
