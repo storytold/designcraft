@@ -1892,6 +1892,18 @@ fn type_tool_alt_arrows_follow_the_story_direction() {
     assert_eq!(t.key(&cx, ToolKey::Down, alt), exec("type.kernStep", "steps", 1.0));
     assert_eq!(t.key(&cx, ToolKey::Left, alt), exec("type.leadingStep", "amount", 2.0));
     assert_eq!(t.key(&cx, ToolKey::Right, alt), exec("type.leadingStep", "amount", -2.0));
+    // Table cell and footnote text stays horizontal in a vertical story.
+    let (mut d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let table = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    d.story_mut(sid).unwrap().vertical = true;
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    for cell in [designcraft_doc::CellAddr { table, row: 1, col: 1 }, designcraft_doc::CellAddr::footnote(1)] {
+        let s = Selection::text(designcraft_doc::TextSel { cell: Some(cell), ..designcraft_doc::TextSel::caret(sid, 0) });
+        let cx = ctx(&d, &s, &c, &l);
+        assert_eq!(t.key(&cx, ToolKey::Up, alt), exec("type.leadingStep", "amount", -2.0), "{cell:?}");
+        assert_eq!(t.key(&cx, ToolKey::Left, alt), exec("type.kernStep", "steps", -1.0), "{cell:?}");
+    }
 }
 
 /// A text frame holding a 3×3 table of 80 pt columns, optionally rotated about its centre.

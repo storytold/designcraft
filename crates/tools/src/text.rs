@@ -702,8 +702,9 @@ impl Tool for TypeTool {
         // A table cell's text, not a footnote's (which is addressed as a cell too).
         let in_cell = cx.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none()));
         // In a vertical story the lines run along the other axis: Alt+Up/Down kern and track, and
-        // Alt+Left/Right step the leading (the next line lies to the left, so Left widens it).
-        let vertical = cx.selection.text.and_then(|t| cx.doc.story(t.story)).is_some_and(|s| s.vertical);
+        // Alt+Left/Right step the leading (the next line lies to the left, so Left widens it). Table
+        // cell and footnote text is set horizontally even there.
+        let vertical = cx.selection.text.filter(|t| t.cell.is_none()).and_then(|t| cx.doc.story(t.story)).is_some_and(|s| s.vertical);
         match key {
             ToolKey::Left if mods.alt && !mods.shift && vertical => lead(1.0),
             ToolKey::Right if mods.alt && !mods.shift && vertical => lead(-1.0),
