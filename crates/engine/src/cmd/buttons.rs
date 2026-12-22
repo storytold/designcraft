@@ -225,11 +225,33 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_layer_renames_copied_form_fields() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [72, 72, 200, 120]})).unwrap()["id"].clone();
+        s.execute("form.set", &json!({"ids": [id], "kind": "textField", "name": "Email"})).unwrap();
+        let layer_id = s.doc().unwrap().doc.default_layer().0;
+        s.execute("layer.duplicate", &json!({"id": layer_id})).unwrap();
+        let mut names: Vec<String> =
+            s.execute("form.list", &json!({})).unwrap().as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+        names.sort();
+        assert_eq!(names, ["Email", "Email 2"]);
+    }
+
+    #[test]
     fn a_copied_field_name_counts_on_from_its_number() {
         let taken: std::collections::HashSet<String> = ["text_1", "text_2", "Name"].map(String::from).into();
         assert_eq!(super::super::object::unique_field_name("text_1", &taken), "text_3");
         assert_eq!(super::super::object::unique_field_name("Name", &taken), "Name 2");
         assert_eq!(super::super::object::unique_field_name("Fresh", &taken), "Fresh");
+    }
+
+    #[test]
+    fn a_copied_field_name_at_the_counter_limit_still_gets_a_free_name() {
+        let name = "text_18446744073709551615";
+        let taken: std::collections::HashSet<String> = [name].map(String::from).into();
+        let new = super::super::object::unique_field_name(name, &taken);
+        assert!(!taken.contains(&new));
     }
 
     #[test]

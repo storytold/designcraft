@@ -1,3 +1,8 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use designcraft_doc::{Story, Table};
+
 use super::cell::{StrokeEdit, first_baseline_params};
 use super::target::{color_param, edit_table, target};
 use super::{CellStroke, Document, Result, Session, Value, bad, json, ok, str_param};
@@ -33,6 +38,19 @@ fn cell_style_fields(cs: &mut designcraft_doc::CellStyle, p: &Value, stroke: Opt
             let v: Vec<f64> = a.iter().map(|x| x.as_f64().unwrap_or(0.0).max(0.0)).collect();
             cs.insets = Some([v[0], v[1], v[2], v[3]]);
             cs.inset_overrides = Default::default();
+        }
+        // Only the sides named change; the others keep their value and what they inherit.
+        Some(Value::Object(o)) => {
+            const SIDES: [&str; 4] = ["top", "left", "bottom", "right"];
+            if let Some(key) = o.keys().find(|k| !SIDES.contains(&k.as_str())) {
+                return Err(bad(cmd, format!("insets: unknown side `{key}` (top, left, bottom, right)")));
+            }
+            for (slot, side) in cs.inset_overrides.iter_mut().zip(SIDES) {
+                if let Some(v) = o.get(side) {
+                    let v = v.as_f64().ok_or_else(|| bad(cmd, format!("insets: `{side}` must be a number")))?;
+                    *slot = Some(v.max(0.0));
+                }
+            }
         }
         _ => {}
     }
@@ -109,32 +127,114 @@ pub(super) fn cell_style_apply(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Whether a table of `story`, or of a story nested in its table cells, footnotes or endnotes at
+/// any depth, satisfies `pred`. The walk keeps its own stack, so a deeply nested document can't
+/// exhaust the call stack.
+fn story_has_table(story: &Story, pred: &impl Fn(&Table) -> bool) -> bool {
+    let mut pending = vec![story];
+    while let Some(story) = pending.pop() {
+        for t in story.tables.values() {
+            if pred(t) {
+                return true;
+            }
+            pending.extend(t.cells.iter().map(|c| &c.text));
+        }
+        pending.extend(story.notes.iter().chain(&story.endnotes).map(|n| &n.text));
+    }
+    false
+}
+
+/// Runs `change` on every table of `story` and of the stories nested in its table cells,
+/// footnotes and endnotes that satisfies `pred`; true when any changed. Only tables that satisfy
+/// `pred`, or hold one that does, are made unique, so the others stay shared with the undo history.
+fn change_tables(story: &mut Story, pred: &impl Fn(&Table) -> bool, change: &mut impl FnMut(&mut Table)) -> bool {
+    let mut changed = false;
+    for t in story.tables.values_mut() {
+        let own = pred(t);
+        if !own && !t.cells.iter().any(|c| story_has_table(&c.text, pred)) {
+            continue;
+        }
+        let t = Arc::make_mut(t);
+        if own {
+            change(t);
+            changed = true;
+        }
+        for cell in &mut t.cells {
+            changed |= change_tables(&mut cell.text, pred, change);
+        }
+    }
+    for n in story.notes.iter_mut().chain(story.endnotes.iter_mut()) {
+        if story_has_table(&n.text, pred) {
+            changed |= change_tables(&mut Arc::make_mut(n).text, pred, change);
+        }
+    }
+    changed
+}
+
+/// [`change_tables`] over every story of the document, bumping the `rev` of each story with a change.
+fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> bool, mut change: impl FnMut(&mut Table)) {
+    for sid in d.stories.keys().copied().collect::<Vec<_>>() {
+        // Checked before `story_mut`, which copies a story still shared with the undo history.
+        if !d.story(sid).is_some_and(|st| story_has_table(st, &pred)) {
+            continue;
+        }
+        let Some(st) = d.story_mut(sid) else { continue };
+        if change_tables(st, &pred, &mut change) {
+            st.rev = st.rev.wrapping_add(1);
+        }
+    }
+}
+
+/// `name` and every style based on it through any number of styles, in list order. A loop in the
+/// chain ends the walk. Deleting a style changes what every one of these resolves to, however deep.
+fn all_descendants<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
+    let styles: Vec<_> = styles.collect();
+    // The first style of a name is the one, as the resolver's lookup finds it.
+    let mut based_on: HashMap<&str, Option<&str>> = HashMap::new();
+    for (n, base) in &styles {
+        based_on.entry(n).or_insert(*base);
+    }
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (n, base) in &based_on {
+        if let Some(b) = base {
+            children.entry(b).or_default().push(n);
+        }
+    }
+    let mut family: HashSet<&str> = HashSet::from([name]);
+    let mut pending = vec![name];
+    while let Some(parent) = pending.pop() {
+        for child in children.get(parent).into_iter().flatten() {
+            if family.insert(child) {
+                pending.push(child);
+            }
+        }
+    }
+    styles.iter().map(|(n, _)| *n).filter(|n| family.contains(n)).map(str::to_string).collect()
+}
+
 /// Re-apply cell styles named in `names` to every cell using them (after a style edit).
 fn reapply_cell_styles(d: &mut Document, names: &[String]) {
     let styles: Vec<_> = names.iter().map(|name| designcraft_doc::resolve_cell_style(&d.styles.cell, name)).collect();
-    for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-        let Some(st) = d.story_mut(sid) else { continue };
-        for t in st.tables.values_mut() {
-            if !t.cells.iter().any(|c| names.contains(&c.style)) {
-                continue;
-            }
-            for cell in &mut std::sync::Arc::make_mut(t).cells {
+    change_document_tables(
+        d,
+        |t| t.cells.iter().any(|c| names.contains(&c.style)),
+        |t| {
+            for cell in &mut t.cells {
                 if names.contains(&cell.style)
                     && let Some(cs) = styles.iter().find(|x| x.name == cell.style)
                 {
                     cs.apply_to(cell);
                 }
             }
-        }
-        st.rev = st.rev.wrapping_add(1);
-    }
+        },
+    );
 }
 
 /// Include descendants when editing an inherited style, with the resolver's depth limit.
 fn dependent_styles<'a>(name: &str, styles: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<String> {
     let styles: Vec<_> = styles.collect();
     // The first style of a name is the one, as the resolver's lookup finds it.
-    let mut based_on: std::collections::HashMap<&str, Option<&str>> = std::collections::HashMap::new();
+    let mut based_on: HashMap<&str, Option<&str>> = HashMap::new();
     for (n, base) in &styles {
         based_on.entry(n).or_insert(*base);
     }
@@ -196,10 +296,66 @@ fn check_based_on<'a>(p: &Value, name: &str, cmd: &str, kind: &str, styles: impl
     if !styles.iter().any(|(n, _)| *n == base) {
         return Err(bad(cmd, format!("no {kind} style `{base}`")));
     }
-    if descends_from(base, name, &styles) {
+    // A base the style already has creates no loop: edits that leave it alone must not be refused for a loop it is in.
+    let unchanged = styles.iter().any(|(n, b)| *n == name && *b == Some(base));
+    if !unchanged && descends_from(base, name, &styles) {
         return Err(bad(cmd, "based-on would create a cycle"));
     }
     Ok(())
+}
+
+/// Whether the style `name` is based on itself in `styles`, the catalog as it will be after the edit.
+/// A new loop always passes through the style that changed (its name or its base), so the walk starts there.
+fn loops_back(name: &str, styles: &[(String, Option<String>)]) -> bool {
+    let pairs: Vec<(&str, Option<&str>)> = styles.iter().map(|(n, b)| (n.as_str(), b.as_deref())).collect();
+    let base = pairs.iter().find(|(n, _)| *n == name).and_then(|(_, b)| *b);
+    base.is_some_and(|b| descends_from(b, name, &pairs))
+}
+
+/// Refuse a style edit whose final catalog has `name` based on itself: a rename to the name another
+/// style's missing base has, or a base that now loops. `styles` is the catalog after the edit.
+fn check_no_loop(cmd: &str, name: &str, styles: &[(String, Option<String>)]) -> Result<()> {
+    if loops_back(name, styles) { Err(bad(cmd, "based-on would create a cycle")) } else { Ok(()) }
+}
+
+/// Refuse an edit of the style `name` only for a loop the edit creates: a style already in a loop can still
+/// have its other settings edited.
+fn check_edit_no_loop<'a>(
+    cmd: &str,
+    name: &str,
+    rename: Option<&str>,
+    p: &Value,
+    styles: impl Iterator<Item = (&'a str, Option<&'a str>)> + Clone,
+) -> Result<()> {
+    let before: Vec<(String, Option<String>)> = styles.clone().map(|(n, b)| (n.to_string(), b.map(str::to_string))).collect();
+    if loops_back(name, &before) {
+        return Ok(());
+    }
+    check_no_loop(cmd, rename.unwrap_or(name), &catalog_after_edit(styles, name, rename, p))
+}
+
+/// The catalog `styles` as an edit of `name` leaves it: `rename` and the `basedOn` of `p` applied, and every
+/// base that named the old name following the rename.
+fn catalog_after_edit<'a>(
+    styles: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+    name: &str,
+    rename: Option<&str>,
+    p: &Value,
+) -> Vec<(String, Option<String>)> {
+    let new_name = rename.unwrap_or(name);
+    styles
+        .map(|(n, base)| {
+            let base = if n == name
+                && let Some(v) = p.get("basedOn")
+            {
+                v.as_str()
+            } else {
+                base
+            };
+            let base = base.map(|b| if b == name { new_name } else { b }.to_string());
+            ((if n == name { new_name } else { n }).to_string(), base)
+        })
+        .collect()
 }
 
 /// Whether an edit sets anything of the style besides its name: only then do the cells and tables
@@ -213,11 +369,16 @@ fn sets_attributes(p: &Value) -> bool {
 pub(super) fn cell_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "style.cell.edit";
     let name = str_param(p, "name").ok_or_else(|| bad(ID, "missing name"))?.to_string();
+    // [None] stands for "no cell style": it has no settings to edit, only to duplicate.
+    if name == designcraft_doc::NO_CELL_STYLE {
+        return Err(bad(ID, "[None] can't be edited; duplicate it to make a style of your own"));
+    }
     let stroke = stroke_param(s, p.get("stroke"), ID)?;
     let p = p.clone();
     s.edit(|d, _| {
         let rename = rename_param(&p, &name, ID, "cell", designcraft_doc::NO_CELL_STYLE, |n| d.styles.cell.iter().any(|c| c.name == n))?;
         check_based_on(&p, &name, ID, "cell", d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
+        check_edit_no_loop(ID, &name, rename.as_deref(), &p, d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())))?;
         let cs = d.styles_mut().cell.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
         cell_style_fields(cs, &p, stroke, ID)?;
         if sets_attributes(&p) {
@@ -251,19 +412,15 @@ fn rename_cell_style(d: &mut Document, from: &str, to: &str) {
             }
         }
     }
-    for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-        let Some(st) = d.story_mut(sid) else { continue };
-        let mut changed = false;
-        for t in st.tables.values_mut().filter(|t| t.cells.iter().any(|c| c.style == from)) {
-            for cell in std::sync::Arc::make_mut(t).cells.iter_mut().filter(|c| c.style == from) {
+    change_document_tables(
+        d,
+        |t| t.cells.iter().any(|c| c.style == from),
+        |t| {
+            for cell in t.cells.iter_mut().filter(|c| c.style == from) {
                 cell.style = to.to_string();
             }
-            changed = true;
-        }
-        if changed {
-            st.rev = st.rev.wrapping_add(1);
-        }
-    }
+        },
+    );
 }
 
 /// `style.cell.duplicate`: a copy of a cell style, under `to` or "<name> copy" (made unique).
@@ -279,6 +436,9 @@ pub(super) fn cell_style_duplicate(s: &mut Session, p: &Value) -> Result<Value> 
         let mut copy = d.styles.cell.iter().find(|c| c.name == name).cloned().ok_or_else(|| bad(ID, format!("no cell style `{name}`")))?;
         copy.name = designcraft_doc::Styles::unique_name(|n| d.styles.cell.iter().any(|c| c.name == n), &base);
         let made = copy.name.clone();
+        let mut after: Vec<_> = d.styles.cell.iter().map(|c| (c.name.clone(), c.based_on.clone())).collect();
+        after.push((made.clone(), copy.based_on.clone()));
+        check_no_loop(ID, &made, &after)?;
         d.styles_mut().cell.push(copy);
         Ok(json!({"name": made}))
     })
@@ -297,6 +457,21 @@ fn table_style_fields(ts: &mut designcraft_doc::TableStyle, p: &Value, border: O
     ] {
         if let Some(v) = p.get(k) {
             *f = v.as_str().map(str::to_string);
+        }
+    }
+    // Naming a cell style for a region takes the region off Same as Body; regions not named keep their flag. A
+    // `<region>SameAsBody` flag sent with it wins.
+    for (k, same, flag) in [
+        ("header", "headerSameAsBody", &mut ts.header_same_as_body),
+        ("footer", "footerSameAsBody", &mut ts.footer_same_as_body),
+        ("leftColumn", "leftColumnSameAsBody", &mut ts.left_column_same_as_body),
+        ("rightColumn", "rightColumnSameAsBody", &mut ts.right_column_same_as_body),
+    ] {
+        if p.get(k).is_some_and(Value::is_string) {
+            *flag = Some(false);
+        }
+        if let Some(b) = p.get(same).and_then(Value::as_bool) {
+            *flag = Some(b);
         }
     }
     if let Some(b) = border {
@@ -364,21 +539,22 @@ pub(super) fn table_style_edit(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         let rename = rename_param(&p, &name, ID, "table", designcraft_doc::BASIC_TABLE, |n| d.styles.table.iter().any(|t| t.name == n))?;
         check_based_on(&p, &name, ID, "table", d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
+        check_edit_no_loop(ID, &name, rename.as_deref(), &p, d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())))?;
         let ts = d.styles_mut().table.iter_mut().find(|c| c.name == name).ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
         table_style_fields(ts, &p, border);
         if sets_attributes(&p) {
             let names = dependent_styles(&name, d.styles.table.iter().map(|ts| (ts.name.as_str(), ts.based_on.as_deref())));
             let styles: Vec<_> = names.iter().map(|name| d.styles.resolve_table_style(name)).collect();
             let cells = d.styles.cell.clone();
-            for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-                let Some(st) = d.story_mut(sid) else { continue };
-                for t in st.tables.values_mut() {
+            change_document_tables(
+                d,
+                |t| styles.iter().any(|ts| ts.name == t.style),
+                |t| {
                     if let Some(ts) = styles.iter().find(|ts| ts.name == t.style) {
-                        ts.apply_to(std::sync::Arc::make_mut(t), &cells);
+                        ts.apply_to(t, &cells);
                     }
-                }
-                st.rev = st.rev.wrapping_add(1);
-            }
+                },
+            );
         }
         // Last: the tables just re-applied carry the old name.
         if let Some(new) = &rename {
@@ -399,17 +575,7 @@ fn rename_table_style(d: &mut Document, from: &str, to: &str) {
             t.based_on = Some(to.to_string());
         }
     }
-    for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-        let Some(st) = d.story_mut(sid) else { continue };
-        let mut changed = false;
-        for t in st.tables.values_mut().filter(|t| t.style == from) {
-            std::sync::Arc::make_mut(t).style = to.to_string();
-            changed = true;
-        }
-        if changed {
-            st.rev = st.rev.wrapping_add(1);
-        }
-    }
+    change_document_tables(d, |t| t.style == from, |t| t.style = to.to_string());
 }
 
 /// `style.table.duplicate`: a copy of a table style, under `to` or "<name> copy" (made unique).
@@ -425,6 +591,9 @@ pub(super) fn table_style_duplicate(s: &mut Session, p: &Value) -> Result<Value>
         let mut copy = d.styles.table.iter().find(|t| t.name == name).cloned().ok_or_else(|| bad(ID, format!("no table style `{name}`")))?;
         copy.name = designcraft_doc::Styles::unique_name(|n| d.styles.table.iter().any(|t| t.name == n), &base);
         let made = copy.name.clone();
+        let mut after: Vec<_> = d.styles.table.iter().map(|t| (t.name.clone(), t.based_on.clone())).collect();
+        after.push((made.clone(), copy.based_on.clone()));
+        check_no_loop(ID, &made, &after)?;
         d.styles_mut().table.push(copy);
         Ok(json!({"name": made}))
     })
@@ -454,10 +623,11 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(ID, format!("no cell style `{repl}`")));
         }
         let chain: Vec<_> = d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())).collect();
-        let based = dependent_styles(&name, chain.iter().copied());
+        let based = all_descendants(&name, chain.iter().copied());
         // A replacement based on the deleted style, directly or through others, takes the deleted
         // style's parent, so the styles based on the deleted one can be based on it.
         let detach = descends_from(&repl, &name, &chain);
+        let before = d.styles.clone();
         let st = d.styles_mut();
         if detach && let Some(r) = st.cell.iter_mut().find(|c| c.name == repl) {
             r.based_on = parent.clone().filter(|b| *b != repl);
@@ -473,17 +643,28 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         st.cell.retain(|c| c.name != name);
+        let mut based = based;
+        if detach {
+            // The replacement took the deleted style's parent, so it and the styles below it resolve
+            // differently, also beyond the resolver's depth from the deleted style.
+            let after = dependent_styles(&repl, d.styles.cell.iter().map(|c| (c.name.as_str(), c.based_on.as_deref())));
+            // Only users whose resolved style changed: re-applying the others would drop their own overrides.
+            let extra: Vec<_> = after
+                .into_iter()
+                .filter(|n| !based.contains(n))
+                .filter(|n| designcraft_doc::resolve_cell_style(&before.cell, n) != designcraft_doc::resolve_cell_style(&d.styles.cell, n))
+                .collect();
+            based.extend(extra);
+        }
         // Its cells take the replacement; cells of the styles based on it follow their new parent.
         let to = designcraft_doc::resolve_cell_style(&d.styles.cell, &repl);
         let based: Vec<_> = based.iter().filter(|n| **n != name).map(|n| designcraft_doc::resolve_cell_style(&d.styles.cell, n)).collect();
         let uses = |c: &designcraft_doc::Cell| c.style == name || based.iter().any(|b| b.name == c.style);
-        for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-            if !d.story(sid).is_some_and(|st| st.tables.values().any(|t| t.cells.iter().any(uses))) {
-                continue;
-            }
-            let Some(st) = d.story_mut(sid) else { continue };
-            for t in st.tables.values_mut().filter(|t| t.cells.iter().any(uses)) {
-                for cell in &mut std::sync::Arc::make_mut(t).cells {
+        change_document_tables(
+            d,
+            |t| t.cells.iter().any(uses),
+            |t| {
+                for cell in &mut t.cells {
                     if cell.style == name {
                         // The built-in style is no style: the cells keep their look, even when it was edited.
                         if repl == designcraft_doc::NO_CELL_STYLE {
@@ -495,9 +676,8 @@ pub(super) fn cell_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
                         b.apply_to(cell);
                     }
                 }
-            }
-            st.rev = st.rev.wrapping_add(1);
-        }
+            },
+        );
         ok()
     })
 }
@@ -513,8 +693,9 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(ID, format!("no table style `{repl}`")));
         }
         let chain: Vec<_> = d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())).collect();
-        let based = dependent_styles(&name, chain.iter().copied());
+        let based = all_descendants(&name, chain.iter().copied());
         let detach = descends_from(&repl, &name, &chain);
+        let before = d.styles.clone();
         let st = d.styles_mut();
         if detach && let Some(r) = st.table.iter_mut().find(|t| t.name == repl) {
             r.based_on = parent.clone().filter(|b| *b != repl);
@@ -523,29 +704,33 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
             t.based_on = Some(repl.clone());
         }
         st.table.retain(|t| t.name != name);
+        let mut based = based;
+        if detach {
+            // As for cell styles: the replacement and what is based on it resolve differently now.
+            let after = dependent_styles(&repl, d.styles.table.iter().map(|t| (t.name.as_str(), t.based_on.as_deref())));
+            let extra: Vec<_> = after
+                .into_iter()
+                .filter(|n| !based.contains(n))
+                .filter(|n| before.resolve_table_style(n) != d.styles.resolve_table_style(n))
+                .collect();
+            based.extend(extra);
+        }
         // Its tables take the replacement; tables of the styles based on it follow their new parent.
         let to = d.styles.resolve_table_style(&repl);
         let based: Vec<_> = based.iter().filter(|n| **n != name).map(|n| d.styles.resolve_table_style(n)).collect();
         let cells = d.styles.cell.clone();
         let uses = |t: &designcraft_doc::Table| t.style == name || based.iter().any(|b| b.name == t.style);
-        for sid in d.stories.keys().copied().collect::<Vec<_>>() {
-            if !d.story(sid).is_some_and(|st| st.tables.values().any(|t| uses(t))) {
-                continue;
+        change_document_tables(d, uses, |t| {
+            if t.style == name && repl == designcraft_doc::BASIC_TABLE {
+                // The built-in style is no style: the tables keep their look, even when it was edited.
+                t.style.clear();
+                return;
             }
-            let Some(st) = d.story_mut(sid) else { continue };
-            for t in st.tables.values_mut().filter(|t| uses(t)) {
-                if t.style == name && repl == designcraft_doc::BASIC_TABLE {
-                    // The built-in style is no style: the tables keep their look, even when it was edited.
-                    std::sync::Arc::make_mut(t).style.clear();
-                    continue;
-                }
-                let style = if t.style == name { Some(&to) } else { based.iter().find(|b| b.name == t.style) };
-                if let Some(style) = style {
-                    style.apply_to(std::sync::Arc::make_mut(t), &cells);
-                }
+            let style = if t.style == name { Some(&to) } else { based.iter().find(|b| b.name == t.style) };
+            if let Some(style) = style {
+                style.apply_to(t, &cells);
             }
-            st.rev = st.rev.wrapping_add(1);
-        }
+        });
         ok()
     })
 }
@@ -730,6 +915,181 @@ mod style_tests {
         }
     }
 
+    /// Puts a copy of the story's table, its cell (0, 0) in cell style `cell` and the table in
+    /// table style `table`, inside the cell (1, 1) of that table, and returns a reader of the copy.
+    fn nest_table(s: &mut Session, sid: u64, cell: &str, table_style: &str) -> impl Fn(&Session) -> designcraft_doc::Table + use<> {
+        s.edit(|d, _| {
+            let st = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+            let outer = std::sync::Arc::make_mut(st.tables.values_mut().next().unwrap());
+            let mut inner = designcraft_doc::Table::clone(&outer.clone());
+            inner.cells[0].style = cell.to_string();
+            inner.style = table_style.to_string();
+            let idx = outer.cells.len() - 1;
+            outer.cells[idx].text.tables.insert(1, std::sync::Arc::new(inner));
+            Ok(())
+        })
+        .unwrap();
+        move |s: &Session| {
+            let outer = table(s, sid);
+            (**outer.cells.last().unwrap().text.tables.get(&1).unwrap()).clone()
+        }
+    }
+
+    #[test]
+    fn style_renames_and_deletes_reach_tables_nested_in_cells() {
+        let (mut s, sid) = with_table();
+        s.execute("style.cell.create", &json!({"name": "A", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Plain", "fill": "[Paper]"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "T", "border": {"weight": 3}})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Other", "border": {"weight": 5}})).unwrap();
+        let inner = nest_table(&mut s, sid, "A", "T");
+
+        s.execute("style.cell.edit", &json!({"name": "A", "rename": "B"})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "T", "rename": "U"})).unwrap();
+        assert_eq!((inner(&s).cells[0].style.as_str(), inner(&s).style.as_str()), ("B", "U"));
+
+        s.execute("style.cell.edit", &json!({"name": "B", "fill": "[Paper]"})).unwrap();
+        assert_eq!(inner(&s).cells[0].fill, "[Paper]", "an edit reaches the nested cell");
+
+        s.execute("style.cell.delete", &json!({"name": "B", "replaceWith": "Plain"})).unwrap();
+        s.execute("style.table.delete", &json!({"name": "U", "replaceWith": "Other"})).unwrap();
+        assert_eq!((inner(&s).cells[0].style.as_str(), inner(&s).style.as_str()), ("Plain", "Other"));
+        assert_eq!(inner(&s).options.border.weight, 5.0);
+    }
+
+    /// A copy of `t` with its cell (0, 0) in cell style `cell` and the table in `table_style`.
+    fn styled_copy(t: &designcraft_doc::Table, cell: &str, table_style: &str) -> std::sync::Arc<designcraft_doc::Table> {
+        let mut copy = t.clone();
+        copy.cells[0].style = cell.to_string();
+        copy.style = table_style.to_string();
+        std::sync::Arc::new(copy)
+    }
+
+    #[test]
+    fn style_renames_edits_and_deletes_reach_tables_in_footnotes_and_endnotes() {
+        let (mut s, sid) = with_table();
+        s.execute("style.cell.create", &json!({"name": "A", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Plain", "fill": "[Paper]"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "T", "border": {"weight": 3}})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Other", "border": {"weight": 5}})).unwrap();
+        s.edit(|d, _| {
+            let st = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+            let outer = (**st.tables.values().next().unwrap()).clone();
+            let mut note = designcraft_doc::Story::new(st.id);
+            note.tables.insert(1, styled_copy(&outer, "A", "T"));
+            st.notes.push(std::sync::Arc::new(designcraft_doc::Footnote { id: 1, text: note.clone() }));
+            st.endnotes.push(std::sync::Arc::new(designcraft_doc::Footnote { id: 2, text: note }));
+            Ok(())
+        })
+        .unwrap();
+        let in_notes = |s: &Session| -> [designcraft_doc::Table; 2] {
+            let st = s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap();
+            [(*st.notes[0].text.tables[&1]).clone(), (*st.endnotes[0].text.tables[&1]).clone()]
+        };
+        let looks = |s: &Session| in_notes(s).map(|t| (t.cells[0].style.clone(), t.cells[0].fill.clone(), t.style.clone(), t.options.border.weight));
+        let both = |style: &str, fill: &str, table: &str, weight: f64| {
+            std::array::from_fn::<_, 2, _>(|_| (style.to_string(), fill.to_string(), table.to_string(), weight))
+        };
+
+        s.execute("style.cell.edit", &json!({"name": "A", "rename": "B"})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "T", "rename": "U"})).unwrap();
+        assert!(looks(&s).iter().all(|l| (l.0.as_str(), l.2.as_str()) == ("B", "U")), "renames reach footnotes and endnotes");
+
+        s.execute("style.cell.edit", &json!({"name": "B", "fill": "[Paper]"})).unwrap();
+        assert!(looks(&s).iter().all(|l| l.1 == "[Paper]"), "an edit reaches the cells in notes");
+
+        s.execute("style.cell.delete", &json!({"name": "B", "replaceWith": "Plain"})).unwrap();
+        s.execute("style.table.delete", &json!({"name": "U", "replaceWith": "Other"})).unwrap();
+        assert_eq!(looks(&s), both("Plain", "[Paper]", "Other", 5.0), "deletes reach footnotes and endnotes");
+    }
+
+    #[test]
+    fn style_renames_edits_and_deletes_reach_tables_nested_two_levels_deep() {
+        let (mut s, sid) = with_table();
+        s.execute("style.cell.create", &json!({"name": "A", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Plain", "fill": "[Paper]"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "T", "border": {"weight": 3}})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Other", "border": {"weight": 5}})).unwrap();
+        // The table in the cell uses neither style; only the one inside it does.
+        let _middle = nest_table(&mut s, sid, "Plain", "");
+        s.edit(|d, _| {
+            let st = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+            let outer = std::sync::Arc::make_mut(st.tables.values_mut().next().unwrap());
+            let middle = std::sync::Arc::make_mut(outer.cells.last_mut().unwrap().text.tables.get_mut(&1).unwrap());
+            let deep = styled_copy(middle, "A", "T");
+            middle.cells.last_mut().unwrap().text.tables.insert(1, deep);
+            Ok(())
+        })
+        .unwrap();
+        let deep = |s: &Session| -> designcraft_doc::Table {
+            let middle = table(s, sid).cells.last().unwrap().text.tables[&1].clone();
+            (*middle.cells.last().unwrap().text.tables[&1]).clone()
+        };
+        let look = |s: &Session| {
+            let t = deep(s);
+            (t.cells[0].style.clone(), t.cells[0].fill.clone(), t.style.clone(), t.options.border.weight)
+        };
+
+        s.execute("style.cell.edit", &json!({"name": "A", "rename": "B"})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "T", "rename": "U"})).unwrap();
+        assert_eq!((look(&s).0.as_str(), look(&s).2.as_str()), ("B", "U"));
+
+        s.execute("style.cell.edit", &json!({"name": "B", "fill": "[Paper]"})).unwrap();
+        assert_eq!(look(&s).1, "[Paper]", "an edit reaches the cell two levels down");
+
+        s.execute("style.cell.delete", &json!({"name": "B", "replaceWith": "Plain"})).unwrap();
+        s.execute("style.table.delete", &json!({"name": "U", "replaceWith": "Other"})).unwrap();
+        assert_eq!(look(&s), ("Plain".to_string(), "[Paper]".to_string(), "Other".to_string(), 5.0));
+    }
+
+    #[test]
+    fn deleting_a_style_leaves_alone_a_second_style_of_a_name_based_on_it() {
+        // Of two styles named `Other`, the first is the one cells resolve to; the second, based
+        // on the deleted style, doesn't make the cells using `Other` take a new look.
+        let (mut s, sid) = with_table();
+        s.execute("style.cell.create", &json!({"name": "Gone"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Plain"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Other", "fill": "[Paper]"})).unwrap();
+        s.edit(|d, _| {
+            let styles = d.styles_mut();
+            let mut second = styles.cell.iter().find(|c| c.name == "Other").unwrap().clone();
+            second.based_on = Some("Gone".into());
+            styles.cell.push(second);
+            let st = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+            let t = std::sync::Arc::make_mut(st.tables.values_mut().next().unwrap());
+            t.cells[0].style = "Other".into();
+            t.cells[0].fill = "[Black]".into();
+            Ok(())
+        })
+        .unwrap();
+        s.execute("style.cell.delete", &json!({"name": "Gone", "replaceWith": "Plain"})).unwrap();
+        assert_eq!(table(&s, sid).cells[0].fill, "[Black]", "the cell keeps its own fill");
+    }
+
+    #[test]
+    fn deleting_a_style_updates_styles_based_on_it_beyond_the_resolver_depth() {
+        let (mut s, sid) = with_table();
+        // Root (fill [Black]) <- Gone <- M1..M20 <- Keep <- T1..T20: after Gone is deleted and Keep
+        // takes its parent, T20 resolves through Root, which was beyond the resolver's 32 levels before.
+        s.execute("style.cell.create", &json!({"name": "Root", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Gone", "basedOn": "Root"})).unwrap();
+        let mut prev = "Gone".to_string();
+        for (stem, n) in [("M", 20), ("Keep", 0), ("T", 20)] {
+            for i in 1..=n.max(1) {
+                let name = if n == 0 { stem.to_string() } else { format!("{stem}{i}") };
+                s.execute("style.cell.create", &json!({"name": name, "basedOn": prev})).unwrap();
+                prev = name;
+            }
+        }
+        assert_eq!(prev, "T20");
+        s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+        s.execute("style.cell.apply", &json!({"name": "T20"})).unwrap();
+        assert_ne!(table(&s, sid).cell(0, 0).unwrap().fill, "[Black]");
+
+        s.execute("style.cell.delete", &json!({"name": "Gone", "replaceWith": "Keep"})).unwrap();
+        assert_eq!(table(&s, sid).cell(0, 0).unwrap().fill, "[Black]");
+    }
+
     #[test]
     fn a_style_cannot_be_based_on_itself_or_a_descendant() {
         let (mut s, _) = with_table();
@@ -762,6 +1122,20 @@ mod style_tests {
         s.execute("style.cell.delete", &json!({"name": "[Again]"})).unwrap();
         assert!(s.execute("style.cell.delete", &json!({"name": "[None]"})).is_err());
         assert!(s.execute("style.table.edit", &json!({"name": "[Basic Table]", "rename": "Plain"})).is_err());
+    }
+
+    #[test]
+    fn the_none_cell_style_can_only_be_duplicated() {
+        let (mut s, _) = with_table();
+        let before = s.doc().unwrap().doc.styles.cell.clone();
+        for p in [json!({"name": "[None]", "fill": "[Black]"}), json!({"name": "[None]", "insets": 9}), json!({"name": "[None]", "rename": "Blank"})]
+        {
+            assert!(s.execute("style.cell.edit", &p).is_err(), "{p}");
+        }
+        assert!(s.execute("style.cell.delete", &json!({"name": "[None]"})).is_err());
+        assert_eq!(s.doc().unwrap().doc.styles.cell, before, "[None] and the style list are unchanged");
+        let copy = s.execute("style.cell.duplicate", &json!({"name": "[None]"})).unwrap()["name"].as_str().unwrap().to_string();
+        assert!(s.execute("style.cell.edit", &json!({"name": copy, "fill": "[Black]"})).is_ok(), "its copy is an ordinary style");
     }
 
     #[test]
@@ -806,7 +1180,6 @@ mod style_tests {
     #[test]
     fn deleting_with_the_built_in_default_keeps_the_look_even_when_the_built_in_was_edited() {
         let (mut s, sid) = with_table();
-        s.execute("style.cell.edit", &json!({"name": "[None]", "fill": "[Black]"})).unwrap();
         s.execute("style.table.edit", &json!({"name": "[Basic Table]", "border": {"weight": 9, "color": "[Black]"}})).unwrap();
         s.execute("style.cell.create", &json!({"name": "Light", "fill": "[Paper]"})).unwrap();
         s.execute("style.table.create", &json!({"name": "Thin", "border": {"weight": 1, "color": "[Black]"}})).unwrap();
@@ -921,6 +1294,131 @@ mod style_tests {
 
         for bad in [json!({"name": "[Basic Table]"}), json!({"name": "Ruled Wide", "replaceWith": "Ruled Wide"}), json!({"name": "Nope"})] {
             assert!(s.execute("style.table.delete", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_rename_or_copy_that_loops_the_based_on_chain_is_refused() {
+        let (mut s, _) = with_table();
+        for kind in ["cell", "table"] {
+            let create = format!("style.{kind}.create");
+            let edit = format!("style.{kind}.edit");
+            let dup = format!("style.{kind}.duplicate");
+            // `A` is based on a base `M` that does not exist (an imported file can do this).
+            s.execute(&create, &json!({"name": "A", "basedOn": "M"})).unwrap();
+            assert!(s.execute(&edit, &json!({"name": "A", "rename": "M"})).is_err(), "{kind}: A renamed to its own base");
+            assert!(s.execute(&dup, &json!({"name": "A", "to": "M"})).is_err(), "{kind}: A copied under its own base");
+            // `C` is based on missing `N`; renaming `B` (based on `C`) to `N` closes the loop through C.
+            s.execute(&create, &json!({"name": "C", "basedOn": "N"})).unwrap();
+            s.execute(&create, &json!({"name": "B", "basedOn": "C"})).unwrap();
+            assert!(s.execute(&edit, &json!({"name": "B", "rename": "N"})).is_err(), "{kind}: loop through another style");
+            // Ordinary renames and copies still work.
+            s.execute(&edit, &json!({"name": "A", "rename": "A2"})).unwrap();
+            s.execute(&dup, &json!({"name": "A2", "to": "A3"})).unwrap();
+        }
+    }
+
+    #[test]
+    fn naming_a_region_style_takes_the_region_off_same_as_body() {
+        let (mut s, _) = with_table();
+        s.execute("style.cell.create", &json!({"name": "Head"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Data"})).unwrap();
+        {
+            let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            for t in &mut d.styles_mut().table {
+                (t.header_same_as_body, t.footer_same_as_body) = (Some(true), Some(true));
+            }
+        }
+        s.execute("style.table.edit", &json!({"name": "Data", "header": "Head"})).unwrap();
+        let ts = s.doc().unwrap().doc.styles.table.iter().find(|t| t.name == "Data").cloned().unwrap();
+        assert_eq!((ts.header_same_as_body, ts.footer_same_as_body), (Some(false), Some(true)), "only the region named");
+    }
+
+    #[test]
+    fn editing_one_inset_side_keeps_the_others_and_what_they_inherit() {
+        let (mut s, sid) = with_table();
+        s.execute("style.cell.create", &json!({"name": "Base", "insets": [6, 7, 8, 9]})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "Roomy", "basedOn": "Base"})).unwrap();
+        s.execute("style.cell.edit", &json!({"name": "Roomy", "insets": {"top": 4}})).unwrap();
+        s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+        s.execute("style.cell.apply", &json!({"name": "Roomy"})).unwrap();
+        assert_eq!(table(&s, sid).cell(0, 0).unwrap().insets, [4.0, 7.0, 8.0, 9.0]);
+        // The base changing still reaches the sides Roomy does not set.
+        s.execute("style.cell.edit", &json!({"name": "Base", "insets": [1, 2, 3, 4]})).unwrap();
+        assert_eq!(table(&s, sid).cell(0, 0).unwrap().insets, [4.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn a_style_already_in_a_loop_can_still_have_its_other_settings_edited() {
+        let (mut s, _) = with_table();
+        s.execute("style.cell.create", &json!({"name": "A"})).unwrap();
+        s.execute("style.cell.create", &json!({"name": "B", "basedOn": "A"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "TA"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "TB", "basedOn": "TA"})).unwrap();
+        {
+            // An imported file can hold a loop the commands would refuse.
+            let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            d.styles_mut().cell.iter_mut().find(|c| c.name == "A").unwrap().based_on = Some("B".into());
+            d.styles_mut().table.iter_mut().find(|t| t.name == "TA").unwrap().based_on = Some("TB".into());
+        }
+        s.execute("style.cell.edit", &json!({"name": "A", "fill": "[Black]"})).unwrap();
+        s.execute("style.cell.edit", &json!({"name": "A", "basedOn": "B"})).unwrap();
+        s.execute("style.cell.edit", &json!({"name": "A", "basedOn": null})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "TA", "spaceBefore": 3})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "TA", "basedOn": "TB"})).unwrap();
+        // A loop the edit would make is still refused.
+        assert!(s.execute("style.cell.edit", &json!({"name": "A", "basedOn": "B"})).is_err());
+    }
+
+    #[test]
+    fn an_inset_side_that_is_not_one_or_not_a_number_is_refused() {
+        let (mut s, _) = with_table();
+        s.execute("style.cell.create", &json!({"name": "Roomy"})).unwrap();
+        for bad in [json!({"tpo": 4}), json!({"top": "4"}), json!({"top": 4, "side": 1})] {
+            assert!(s.execute("style.cell.edit", &json!({"name": "Roomy", "insets": bad.clone()})).is_err(), "{bad}");
+        }
+        let roomy = s.doc().unwrap().doc.styles.cell.iter().find(|c| c.name == "Roomy").cloned().unwrap();
+        assert_eq!(roomy.inset_overrides, [None; 4], "nothing changed");
+    }
+
+    #[test]
+    fn a_region_can_be_put_back_on_the_body_style() {
+        let (mut s, _) = with_table();
+        s.execute("style.cell.create", &json!({"name": "Head"})).unwrap();
+        s.execute("style.table.create", &json!({"name": "Data", "header": "Head"})).unwrap();
+        s.execute("style.table.edit", &json!({"name": "Data", "headerSameAsBody": true})).unwrap();
+        let ts = s.doc().unwrap().doc.styles.table.iter().find(|t| t.name == "Data").cloned().unwrap();
+        assert_eq!(ts.header_same_as_body, Some(true));
+        s.execute("style.table.edit", &json!({"name": "Data", "header": "Head"})).unwrap();
+        let ts = s.doc().unwrap().doc.styles.table.iter().find(|t| t.name == "Data").cloned().unwrap();
+        assert_eq!(ts.header_same_as_body, Some(false), "naming a style takes it off again");
+    }
+
+    #[test]
+    fn deleting_a_style_refreshes_users_beyond_the_resolver_depth_of_the_deleted_one() {
+        let (mut s, sid) = with_table();
+        for kind in ["cell", "table"] {
+            let (create, edit, delete, apply) =
+                (format!("style.{kind}.create"), format!("style.{kind}.edit"), format!("style.{kind}.delete"), format!("style.{kind}.apply"));
+            let (low, high) = if kind == "cell" { ("fill", ["[Paper]", "[Black]"]) } else { ("spaceBefore", ["1", "2"]) };
+            let value = |v: &str| if kind == "cell" { json!(v) } else { json!(v.parse::<f64>().unwrap()) };
+            s.execute(&create, &json!({"name": "P", low: value(high[0])})).unwrap();
+            s.execute(&create, &json!({"name": "L0", "basedOn": "P"})).unwrap();
+            for i in 1..=36 {
+                s.execute(&create, &json!({"name": format!("L{i}"), "basedOn": format!("L{}", i - 1)})).unwrap();
+            }
+            s.execute(&edit, &json!({"name": "L34", low: value(high[1])})).unwrap();
+            s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+            s.execute(&apply, &json!({"name": "L36"})).unwrap();
+            let seen = |s: &Session| {
+                let t = table(s, sid);
+                if kind == "cell" { t.cell(0, 0).unwrap().fill.clone() } else { t.options.space_before.to_string() }
+            };
+            // The resolver reads 32 styles, so L36 sees L34's value, not P's.
+            assert_eq!(seen(&s), high[1], "{kind}");
+            // L35 takes L0's parent; L36 now reaches P.
+            s.execute(&delete, &json!({"name": "L0", "replaceWith": "L35"})).unwrap();
+            assert_eq!(seen(&s), high[0], "{kind}: the user of L36 follows its new chain");
         }
     }
 }

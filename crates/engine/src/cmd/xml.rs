@@ -10,7 +10,13 @@ use crate::{Result, Session};
 const COLORS: [[u8; 3]; 6] = [[230, 120, 40], [60, 140, 220], [70, 170, 90], [200, 70, 160], [150, 110, 220], [200, 170, 40]];
 
 fn root_name(d: &Document) -> String {
-    if d.xml.root.is_empty() { "Root".into() } else { d.xml.root.clone() }
+    safe_name(&d.xml.root, "Root")
+}
+
+/// A name from the document written into exported markup: names a file brought along are not trusted,
+/// so one that is not a valid XML name (`a><evil x="1`) is replaced by `fallback`.
+fn safe_name(n: &str, fallback: &str) -> String {
+    if valid_name(n) { n.to_string() } else { fallback.to_string() }
 }
 
 fn valid_name(n: &str) -> bool {
@@ -71,7 +77,7 @@ fn para_xml(st: &designcraft_doc::Story, runs: &[(std::ops::Range<usize>, &desig
         if a >= b {
             continue;
         }
-        let tag = f.over.xml_tag.clone().filter(|t| !t.is_empty());
+        let tag = f.over.xml_tag.as_deref().filter(|t| !t.is_empty()).map(|t| safe_name(t, "Span"));
         if tag != open {
             if let Some(t) = open.take() {
                 out.push_str(&format!("</{t}>"));
@@ -94,11 +100,11 @@ pub fn export_xml(d: &Document) -> String {
     let mut out = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<{}>\n", root_name(d));
     for id in tagged(d) {
         let Some(it) = d.item(id) else { continue };
-        let tag = &it.xml_tag;
+        let tag = safe_name(&it.xml_tag, "Object");
         match &it.content {
             Content::Text(tf) => {
                 let Some(st) = d.story(tf.story) else { continue };
-                let mapped = |style: &str| d.xml.style_map.iter().find(|(s, _)| s == style).map(|(_, t)| t.clone());
+                let mapped = |style: &str| d.xml.style_map.iter().find(|(s, _)| s == style).map(|(_, t)| safe_name(t, "Paragraph"));
                 // Paragraph text with inline tags already escaped.
                 let paras: Vec<(Option<String>, String)> = {
                     let runs: Vec<_> = st.runs().collect();
@@ -487,6 +493,28 @@ mod tests {
         s.execute("xml.tag", &json!({"tag": "story", "ids": [a["id"]]})).unwrap();
         let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
         assert!(x.contains("<story>ABC</story>"), "{x:?}");
+    }
+
+    #[test]
+    fn export_xml_replaces_invalid_names_from_the_document() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 150], "content": "text", "text": "Hello", "caret": false})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
+        s.execute("xml.tag", &json!({"tag": "story", "ids": [a["id"]]})).unwrap();
+        let evil = "a><evil x=\"1";
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 5})).unwrap();
+        s.execute("type.char", &json!({"xmlTag": evil})).unwrap();
+        let id = designcraft_doc::ItemId(a["id"].as_u64().unwrap());
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        d.xml.root = evil.into();
+        d.xml.style_map.push(("Head".into(), evil.into()));
+        d.item_mut(id).unwrap().xml_tag = evil.into();
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(!x.contains("<evil"), "{x}");
+        assert!(x.contains("<Root>") && x.contains("<Object>") && x.contains("<Paragraph><Span>Hello</Span></Paragraph>"), "{x}");
     }
 
     #[test]

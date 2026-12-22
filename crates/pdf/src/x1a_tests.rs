@@ -416,3 +416,27 @@ fn x1a_checks_ignore_whitespace_between_tokens() {
     objects[6] = b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Custom) /DestOutputProfile 4 0 R >>".to_vec();
     assert_eq!(check_pdfx1a(&assemble(&objects)), Vec::<String>::new());
 }
+
+/// PDF/X-1a with Output › Convert to Destination into another CMYK than the working one (with
+/// black point compensation, so the export has its own RGB conversion too) converts an RGB fill
+/// into the destination once: the fill is the converter's own conversion of it.
+#[test]
+fn x1a_with_a_destination_converts_rgb_once() {
+    use designcraft_color::cms::{COATED_FOGRA39, Cms, ColorSettings, GENERIC_CMYK};
+    let rgb = Color::rgb(40.0 / 255.0, 60.0 / 255.0, 180.0 / 255.0);
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(Swatch::color("Blue", rgb));
+    add(&mut d, Rect::new(72.0, 72.0, 172.0, 172.0), "Blue", |_| {});
+    // PDF/X-1a takes only an ICC v2 destination: the working CMYK is the v4 Generic one.
+    let cms = Arc::new(Cms::new(&ColorSettings { cmyk: GENERIC_CMYK.into(), bpc: true, ..ColorSettings::default() }).unwrap());
+    let output = crate::OutputSettings { conversion: crate::ColorConversion::Destination, destination: COATED_FOGRA39.into(), ..Default::default() };
+    let opts = PdfOptions { standard: Standard::PdfX1a, output: output.clone(), ..PdfOptions::default() };
+    let r = crate::export::export_pdf_with_cms(&d, &Cache::new(), &opts, &cms).unwrap();
+    let fills = cmyk_fills(&r.bytes);
+    let [fill] = &fills[..] else { panic!("one CMYK fill: {fills:?}") };
+    let conv = crate::color_out::CmykConverter::with_source(&output, cms).unwrap().unwrap();
+    let Color::Cmyk { c, m, y, k } = conv.color(&rgb) else { panic!("converted to CMYK") };
+    for (got, want) in fill.iter().zip([c, m, y, k]) {
+        assert!((got - want).abs() < 0.01, "fill {fill:?}, converter {:?}", [c, m, y, k]);
+    }
+}

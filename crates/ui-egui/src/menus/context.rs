@@ -166,6 +166,8 @@ pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, p
             ContextMenu::Canvas => "View",
         },
     );
+    // A text menu on a misspelled word opens with its suggestions (`spelling::context_section`).
+    let spelling = if kind == ContextMenu::Text { super::spelling::current(app) } else { None };
     let shown: &DesignApp = app;
     let picked = in_app_env(ui, &lang, |ui| {
         Menu::new(row_label(label))
@@ -173,11 +175,18 @@ pub fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, kind: ContextMenu, p
             .opened_by(place.opener, Trigger::Manual)
             .anchor(Anchor::Point(place.at))
             .open(Bind::bound(open))
-            .show(ui, |ui, _| menu_column(shown, ui, &runs))
+            .show(ui, |ui, _| {
+                let spelled = spelling.as_ref().and_then(|(context, active)| super::spelling::context_section(ui, context, *active, &lang));
+                menu_column(shown, ui, &runs).or(spelled)
+            })
             .inner
             .flatten()
     });
     if let Some(pick) = picked {
+        // A command changed the word or made it known; Show All Menu Items only shows more rows.
+        if matches!(pick, super::bar::Pick::Run(..)) {
+            app.spelling_context = None;
+        }
         pick.apply(app);
     }
 }

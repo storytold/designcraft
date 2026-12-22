@@ -1,8 +1,10 @@
 //! Insert Table, Convert Text to Table and Convert Table to Text on the framework's form components. Each form edits the
 //! same `Dialog` draft the native bodies (`insert_table_dialog`, `convert_table_dialog`) edit, so OK runs the same
-//! `table.insert`, `table.convertFromText` or `table.convertToText` with the same parameters.
+//! `table.insert`, `table.convertFromText` or `table.convertToText` with the same parameters. Also Table › Table
+//! Options › Alternating Fills, which sets the table's row and column fill patterns through `table.options`.
 
 use craft_ui_panels::sections::GroupBox;
+use craft_ui_widgets::choice::Checkbox;
 use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui_widgets::form::{Field, FieldGroup};
 use craft_ui_widgets::layout_components::Stack;
@@ -10,16 +12,21 @@ use craft_ui_widgets::pickers::{ComboBox, Select};
 use craft_ui_widgets::text::{NumberField, StepArrows};
 use designcraft_engine::cmd::table::{MAX_BODY_ROWS, MAX_COLUMNS, MAX_HEADER_FOOTER_ROWS};
 use egui::Ui;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use super::framework::Form;
 use super::{Dialog, SEPARATORS, same_separators, table_style_field};
 use crate::DesignApp;
+use crate::panels::cell_stroke::framework as stroke;
 
 /// Table › Insert Table.
 pub(crate) const INSERT: Form = Form::new(insert_table);
 /// Table › Convert Text to Table and Convert Table to Text.
 pub(crate) const CONVERT: Form = Form::new(convert_table);
+/// Table › Table Options › Alternating Fills.
+pub(crate) const ALTERNATING_FILLS: Form = Form::new(alternating_fills);
+/// The Alternating Fills dialog's id.
+pub(crate) const ALTERNATING_FILLS_ID: &str = "alternatingFills";
 
 /// The names of the document's table styles.
 fn table_styles(app: &DesignApp) -> Vec<String> {
@@ -152,6 +159,182 @@ fn separator_field(ui: &mut Ui, d: &mut Dialog, lang: &str, key: &str, label: &s
     }
 }
 
+/// One direction of Alternating Fills: the draft keys of its pattern and its switch, its `table.options` parameter, and
+/// its labels.
+struct FillAxis {
+    pattern: &'static str,
+    on: &'static str,
+    option: &'static str,
+    title: &'static str,
+    switch: &'static str,
+    first: &'static str,
+    next: &'static str,
+    skip_first: &'static str,
+    skip_last: &'static str,
+}
+
+const FILL_AXES: [FillAxis; 2] = [
+    FillAxis {
+        pattern: "rows",
+        on: "rowsOn",
+        option: "altRows",
+        title: "Rows",
+        switch: "Alternating Row Fills",
+        first: "First Rows",
+        next: "Next Rows",
+        skip_first: "Skip First Rows",
+        skip_last: "Skip Last Rows",
+    },
+    FillAxis {
+        pattern: "cols",
+        on: "colsOn",
+        option: "altCols",
+        title: "Columns",
+        switch: "Alternating Column Fills",
+        first: "First Columns",
+        next: "Next Columns",
+        skip_first: "Skip First Columns",
+        skip_last: "Skip Last Columns",
+    },
+];
+
+/// The largest count a pattern field takes: the rows or columns in a run, or skipped at either end.
+const MAX_FILL_COUNT: f64 = 9999.0;
+
+/// The pattern a direction starts with when it is switched on: one row or column of 10% black, then one unfilled.
+fn default_fill_pattern() -> Value {
+    json!({"first": 1, "firstColor": "[Black]", "firstTint": 0.1, "next": 1, "nextColor": "[None]", "nextTint": 1.0, "skipFirst": 0, "skipLast": 0})
+}
+
+/// Table › Table Options › Alternating Fills… for the table at the selection. The draft holds each direction's pattern
+/// (the table's own, or the default pattern while it has none) and whether it is on; `seed` holds the table's values,
+/// so OK changes only what was edited. The draft also names the table and keeps the document as it opened, so OK edits
+/// that table and refuses once the document has changed.
+pub(crate) fn open_alternating_fills(app: &mut DesignApp) -> Result<Value, String> {
+    // Read the table first: when there is none, the open dialog keeps its preview.
+    let table = app.session.execute("table.get", &json!({"cells": false})).map_err(|e| e.to_string())?;
+    // A previewing dialog's interaction would otherwise stay open, and OK's edit would get no undo step.
+    super::end_open_dialog_preview(app);
+    let st = app.session.active().ok_or("no document open")?;
+    let (document, contents) = (json!({"uid": st.uid, "epoch": st.identity_epoch}), st.doc.clone());
+    let mut fields = Map::new();
+    let mut seed = Map::new();
+    for axis in &FILL_AXES {
+        let current = table["options"][axis.option].clone();
+        fields.insert(axis.on.into(), json!(!current.is_null()));
+        fields.insert(axis.pattern.into(), if current.is_null() { default_fill_pattern() } else { current.clone() });
+        seed.insert(axis.option.into(), current);
+    }
+    fields.insert("seed".into(), Value::Object(seed));
+    fields.insert("story".into(), table["story"].clone());
+    fields.insert("table".into(), table["table"].clone());
+    fields.insert("document".into(), document);
+    let mut d = super::Dialog::new(ALTERNATING_FILLS_ID, Value::Object(fields));
+    d.contents = Some(contents);
+    app.ui.dialog = Some(d);
+    Ok(Value::Null)
+}
+
+/// Apply the Alternating Fills directions that differ from the table's, as one `table.options`.
+pub(crate) fn confirm_alternating_fills(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    // The saved table id may name another table once the document has changed (undo restores the id counter).
+    match super::dialog_document(app, d) {
+        super::DialogDocument::Ready => {}
+        super::DialogDocument::Inactive => return Err("Alternating Fills: the document the dialog opened in is not the active document".into()),
+        super::DialogDocument::Changed => return Err("Alternating Fills: the document changed while the dialog was open".into()),
+        super::DialogDocument::Gone => return Err("Alternating Fills: the document the dialog opened in was closed or reverted".into()),
+    }
+    let seed = d.fields.get("seed").cloned().unwrap_or(Value::Null);
+    let mut params = Map::new();
+    for axis in &FILL_AXES {
+        let value = if d.b(axis.on) { d.fields.get(axis.pattern).cloned().unwrap_or(Value::Null) } else { Value::Null };
+        if seed[axis.option] != value {
+            params.insert(axis.option.into(), value);
+        }
+    }
+    if params.is_empty() {
+        return Ok(Value::Null);
+    }
+    for key in ["story", "table"] {
+        params.insert(key.into(), d.fields.get(key).cloned().unwrap_or(Value::Null));
+    }
+    app.run("table.options", Value::Object(params))
+}
+
+/// Rows, then Columns: each a switch and its pattern (the first run's count, colour and tint, the next run's, and the
+/// rows or columns skipped at the start and end), the pattern disabled while the switch is off.
+fn alternating_fills(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let lang = app.ui.language.clone();
+    let tr = |s: &'static str| crate::i18n::tr(&lang, s).to_owned();
+    Stack::new().id_salt("alternating_fills_form").fill_width().show(ui, |ui, _| {
+        for axis in &FILL_AXES {
+            GroupBox::new(tr(axis.title), None).id_salt(("alternating_fills", axis.pattern)).show(ui, |ui, _| {
+                let on = d.b(axis.on);
+                let out = Checkbox::new(Bind::given(on)).label(tr(axis.switch)).id_salt(("alternating_fills_on", axis.pattern)).show(ui);
+                let mut next = on;
+                for event in out.events {
+                    event.apply(&mut next);
+                }
+                if next != on {
+                    d.fields.insert(axis.on.into(), json!(next));
+                }
+                let mut pattern = d.fields.get(axis.pattern).and_then(Value::as_object).cloned().unwrap_or_default();
+                let before = pattern.clone();
+                FieldGroup::new(tr(axis.switch)).id_salt(("alternating_fills_fields", axis.pattern)).enabled(next).show(ui, |ui, _| {
+                    for (run, label, min) in [("first", axis.first, 1.0), ("next", axis.next, 0.0)] {
+                        Field::new(tr(label)).id_salt(("alternating_fills_count", axis.pattern, run)).show(ui, |ui, _| {
+                            pattern_count(ui, &mut pattern, (axis.pattern, run), &tr(label), min);
+                        });
+                        let (color, tint) = if run == "first" { ("firstColor", "firstTint") } else { ("nextColor", "nextTint") };
+                        Field::new(tr("Color")).id_salt(("alternating_fills_color", axis.pattern, run)).show(ui, |ui, _| {
+                            let current = pattern.get(color).and_then(Value::as_str).map(str::to_owned);
+                            let id = format!("alternating_fills_{}_{run}", axis.pattern);
+                            if let Some(name) = stroke::swatch_select(app, ui, &id, &tr("Color"), current.as_deref()) {
+                                pattern.insert(color.into(), json!(name));
+                            }
+                        });
+                        Field::new(tr("Tint")).id_salt(("alternating_fills_tint", axis.pattern, run)).show(ui, |ui, _| {
+                            let id = format!("alternating_fills_{}_{run}", axis.pattern);
+                            if let Some(t) = stroke::percent_field(ui, &id, &tr("Tint"), pattern.get(tint).and_then(Value::as_f64)) {
+                                pattern.insert(tint.into(), json!(t / 100.0));
+                            }
+                        });
+                    }
+                    for (key, label) in [("skipFirst", axis.skip_first), ("skipLast", axis.skip_last)] {
+                        Field::new(tr(label)).id_salt(("alternating_fills_count", axis.pattern, key)).show(ui, |ui, _| {
+                            pattern_count(ui, &mut pattern, (axis.pattern, key), &tr(label), 0.0);
+                        });
+                    }
+                });
+                if pattern != before {
+                    d.fields.insert(axis.pattern.into(), Value::Object(pattern));
+                }
+            });
+        }
+    });
+    None
+}
+
+/// A whole number in the pattern's `key.1`, from `min` to [`MAX_FILL_COUNT`].
+fn pattern_count(ui: &mut Ui, pattern: &mut Map<String, Value>, key: (&str, &'static str), label: &str, min: f64) {
+    let shown = pattern.get(key.1).and_then(Value::as_f64);
+    let out = NumberField::new(label.to_owned(), Bind::given(shown))
+        .id_salt(("alternating_fills_number", key.0, key.1))
+        .range(min..=MAX_FILL_COUNT)
+        .step(1.0)
+        .step_arrows(StepArrows::Leading)
+        .snap_typed(true)
+        .fixed_decimals(0)
+        .commit_decimals(0)
+        .show(ui);
+    let landed = out.edit.events.landed().copied().flatten().filter(|v| v.is_finite());
+    if let Some(value) = landed
+        && shown != Some(value.round())
+    {
+        pattern.insert(key.1.into(), json!(value.round() as u64));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::table_layout_kit as kit;
@@ -276,5 +459,57 @@ mod tests {
         );
         let text = h.state().session.active().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().text.clone();
         assert_eq!(text.trim_end(), "Name:, Address:\nCity:, State:");
+    }
+
+    /// Guards Alternating Fills: the form starts from the table's row pattern, edits only the draft, and OK applies the
+    /// edited row pattern and the newly switched-on column pattern to that table as one undo step.
+    #[test]
+    fn alternating_fills_form_applies_the_edited_patterns_on_ok() {
+        let mut app = kit::app(1, false);
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        app.run("table.insert", json!({"rows": 6, "cols": 3})).unwrap();
+        app.run("table.options", json!({"altRows": {"first": 1, "firstColor": "[Black]", "next": 1, "nextColor": "[None]"}})).unwrap();
+        app.run("app.alternatingFillsDialog", json!({})).unwrap();
+        let mut h = kit::harness_sized(app, egui::vec2(1200.0, 1600.0));
+        kit::steps(&mut h, 3);
+        assert!(kit::draft(&h).b("rowsOn") && !kit::draft(&h).b("colsOn"), "the table fills rows only");
+        assert!(kit::disabled(&h, kit::FIELD, "First Columns", 0), "an unused direction's pattern is disabled");
+        let undo = kit::undo_steps(&h);
+        let before = kit::journal(&h, "table.options").len();
+        kit::type_and_commit(&mut h, "First Rows", 0, "2");
+        kit::type_and_commit(&mut h, "Skip First Rows", 0, "1");
+        kit::click(&mut h, &[Role::CheckBox], "Alternating Column Fills", 0);
+        kit::steps(&mut h, 2);
+        // Colour pickers in order: rows first and next, then columns first and next.
+        kit::pick_named_like(&mut h, "Color", 2, "[Paper]");
+        kit::steps(&mut h, 2);
+        assert_eq!(kit::journal(&h, "table.options").len(), before, "the fields only edit the draft");
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        assert!(h.state().ui.dialog.is_none());
+        let options = h.state_mut().run("table.get", json!({"cells": false})).unwrap()["options"].clone();
+        assert_eq!((options["altRows"]["first"].as_u64(), options["altRows"]["skipFirst"].as_u64()), (Some(2), Some(1)), "{options}");
+        assert_eq!(options["altRows"]["firstColor"], "[Black]", "untouched fields keep the table's values");
+        assert_eq!(options["altCols"]["firstColor"], "[Paper]", "{options}");
+        assert_eq!(kit::undo_steps(&h), undo + 1, "one OK is one undo step");
+    }
+
+    /// Alternating Fills names its table by id, and undo can give that id to another table: once the document has
+    /// changed, OK refuses and edits nothing.
+    #[test]
+    fn alternating_fills_refuses_once_the_document_changed() {
+        let mut app = kit::app(1, false);
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        app.run("table.insert", json!({"rows": 4, "cols": 2})).unwrap();
+        app.run("app.alternatingFillsDialog", json!({})).unwrap();
+        let mut h = kit::harness_sized(app, egui::vec2(1200.0, 1600.0));
+        kit::steps(&mut h, 3);
+        kit::click(&mut h, &[Role::CheckBox], "Alternating Row Fills", 0);
+        kit::steps(&mut h, 2);
+        h.state_mut().run("table.options", json!({"headerRows": 1})).unwrap();
+        let before = kit::journal(&h, "table.options").len();
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        assert!(h.state().ui.dialog.is_none(), "a dialog whose document changed closes");
+        assert_eq!(kit::journal(&h, "table.options").len(), before, "nothing is applied");
+        assert!(h.state_mut().run("table.get", json!({"cells": false})).unwrap()["options"]["altRows"].is_null());
     }
 }
