@@ -957,7 +957,8 @@ impl UiState {
         SnapView {
             snap_to_guides: self.snap_to_guides,
             snap_to_document_grid: self.snap_to_document_grid,
-            show_guides: self.guides,
+            // Ruler guides are drawn only in the normal view; the preview modes hide them (#4263).
+            show_guides: self.guides && self.screen_mode == ScreenMode::Normal,
             smart_guides: self.smart_guides,
             align_edges: self.align_edges,
             align_centers: self.align_centers,

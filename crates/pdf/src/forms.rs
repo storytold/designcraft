@@ -144,6 +144,7 @@ pub(crate) mod unreadable_tests {
 
     thread_local! {
         static UNREADABLE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Clears the fault when dropped, so a failing assertion can't leak it into another test.
@@ -152,6 +153,7 @@ pub(crate) mod unreadable_tests {
     impl Drop for Unreadable {
         fn drop(&mut self) {
             UNREADABLE.set(false);
+            FAIL_NEXT.set(false);
         }
     }
 
@@ -161,8 +163,14 @@ pub(crate) mod unreadable_tests {
         Unreadable
     }
 
+    /// Make only the next form-field insertion fail; later calls read the file as written.
+    pub(crate) fn fail_next() -> Unreadable {
+        FAIL_NEXT.set(true);
+        Unreadable
+    }
+
     pub(super) fn failing() -> bool {
-        UNREADABLE.get()
+        UNREADABLE.get() || FAIL_NEXT.replace(false)
     }
 }
 

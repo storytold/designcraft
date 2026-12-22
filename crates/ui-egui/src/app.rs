@@ -206,6 +206,7 @@ impl DesignApp {
             recovery_writing: false,
             egui_ctx: None,
             in_control: false,
+            copy_from_elsewhere: false,
             #[cfg(not(target_arch = "wasm32"))]
             copying: None,
             #[cfg(target_arch = "wasm32")]
@@ -232,11 +233,13 @@ impl DesignApp {
             live_preview: LivePreview::default(),
             updates_rt: updates_ui::Runtime::default(),
             data_merge_notice: None,
+            clipboard_size_status: None,
         }
     }
 
     pub fn status(&mut self, s: impl Into<String>) {
         self.ui.status = s.into();
+        self.clipboard_size_status = None;
     }
 
     /// [`DesignApp::status`] for a message that comes away from the keyboard focus: the status
@@ -249,7 +252,7 @@ impl DesignApp {
     /// "<feature>: <error>" in the status bar: the feature name is translated, the engine's own
     /// error text stays as the engine wrote it.
     pub fn status_error(&mut self, feature: &str, error: impl std::fmt::Display) {
-        self.ui.status = format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature));
+        self.status(format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature)));
     }
 
     /// Once, before the first file opens (desktop startup) or else on the first frame: load the saved colour profiles,

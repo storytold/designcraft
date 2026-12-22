@@ -1,5 +1,5 @@
 use super::bar::{in_app_env, menu_bar_submenu, menu_column, row_label};
-use super::tree::{menu_tree, parse_entries};
+use super::tree::{parse_entries, shared_menu_tree};
 use super::{DesignApp, Item};
 
 /// What a right-click on the canvas opens a menu for.
@@ -131,14 +131,14 @@ pub(super) fn context_entries(app: &DesignApp, kind: ContextMenu) -> Vec<&'stati
 /// submenu). Returns runs of items with the menu path they are hidden by: `Context`, or for an
 /// inserted submenu its menu bar menu, so hiding a row in the menu bar hides it here too.
 pub(super) fn context_parse(entries: &[&str]) -> Vec<(String, Vec<Item>)> {
-    let tree = menu_tree();
+    let tree = shared_menu_tree();
     let mut out = Vec::new();
     let mut run: Vec<&str> = Vec::new();
     for e in entries {
         if let Some(path) = e.strip_prefix("menu:") {
             out.push((CONTEXT_PATH.to_owned(), parse_entries(&std::mem::take(&mut run))));
             let menu = path.rsplit_once('/').map_or(path, |(menu, _)| menu);
-            out.push((menu.to_owned(), menu_bar_submenu(&tree, path).into_iter().collect()));
+            out.push((menu.to_owned(), menu_bar_submenu(tree, path).into_iter().collect()));
         } else {
             run.push(e);
         }
