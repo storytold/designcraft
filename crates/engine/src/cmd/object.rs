@@ -1289,18 +1289,20 @@ pub(super) fn duplicate_from_sharing_names(
 }
 
 /// Deep-copy parent-page items for an override: the copy keeps its form fields' names when no other
-/// field in the document holds them, because the overridden parent item is hidden on the page and
-/// is not exported. Names held by any other item stay taken, so the override is renamed then.
+/// visible field in the document holds them, because the overridden parent items are hidden on the
+/// page and are not exported. Names held by any other item stay taken, so the override is renamed
+/// then. `names` carries the form-field names across the calls of one override command, so fields
+/// that shared a name on purpose stay linked.
 pub(super) fn duplicate_from_keeping_field_names(
     dst: &mut Document,
     src: &Document,
     ids: &[ItemId],
     to: SpreadRef,
     off: Vec2,
+    names: &mut CopiedFieldNames,
 ) -> Result<Vec<ItemId>> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    let mut names = CopiedFieldNames::excluding(ids);
-    duplicate_placed_with_story_map(dst, src, &entries, Some(&mut names)).map(|(items, _)| items)
+    duplicate_placed_with_story_map(dst, src, &entries, Some(names)).map(|(items, _)| items)
 }
 
 fn duplicate_placed_with_story_map(
@@ -1368,16 +1370,39 @@ pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names:
     }
     let taken = names.taken.get_or_insert_with(|| {
         let excluded = &names.excluded;
-        let mut names = HashSet::new();
-        for sp in dst.spreads.iter().chain(dst.parents.iter()) {
+        let mut taken = HashSet::new();
+        for sp in &dst.spreads {
+            for item in &sp.items {
+                if !excluded.contains(&item.id) {
+                    item.walk(&mut |i| taken.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+                }
+            }
+        }
+        // An override reserves only names of parent templates that a document page shows: a parent
+        // that no page uses is never exported.
+        let shown = names.shown_parents_only.then(|| {
+            let mut shown = HashSet::new();
+            for (si, sp) in dst.spreads.iter().enumerate() {
+                for (pi, pg) in sp.pages.iter().enumerate() {
+                    if pg.show_parent_items {
+                        shown.extend(dst.shown_parent_pages(SpreadRef::Doc(si), pi).into_iter().map(|(ppi, _)| ppi));
+                    }
+                }
+            }
+            shown
+        });
+        for (ppi, sp) in dst.parents.iter().enumerate() {
+            if shown.as_ref().is_some_and(|shown| !shown.contains(&ppi)) {
+                continue;
+            }
             for item in &sp.items {
                 if excluded.contains(&item.id) {
                     continue;
                 }
-                item.walk(&mut |i| names.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+                item.walk(&mut |i| taken.extend(i.form_field.as_ref().map(|f| f.name.clone())));
             }
         }
-        names
+        taken
     });
     rename(it, taken, &mut names.renamed);
 }
@@ -1390,12 +1415,15 @@ pub(in crate::cmd) struct CopiedFieldNames {
     renamed: HashMap<String, String>,
     /// Items in `dst` whose field names do not count as taken (the parent items an override hides).
     excluded: HashSet<ItemId>,
+    /// Only count names of parent templates that a document page shows (the override path).
+    shown_parents_only: bool,
 }
 
 impl CopiedFieldNames {
-    /// Names from `dst` except those of the top-level items `excluded`.
-    fn excluding(excluded: &[ItemId]) -> Self {
-        Self { excluded: excluded.iter().copied().collect(), ..Self::default() }
+    /// Names from `dst` except those of the top-level items `excluded`, counting parent templates
+    /// only when a document page shows them.
+    pub(in crate::cmd) fn excluding(excluded: &[ItemId]) -> Self {
+        Self { excluded: excluded.iter().copied().collect(), shown_parents_only: true, ..Self::default() }
     }
 }
 
