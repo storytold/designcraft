@@ -258,6 +258,21 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
     let mut by_pair: std::collections::HashMap<(String, String), (String, String)> = std::collections::HashMap::new();
     let mut by_family: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
     for ((fam, style), ps) in font_postscript {
+        // A family and style that already name a face (installed, or a document font of that
+        // family) are drawn with it, as InDesign does: the PostScript name only rescues squashed
+        // or legacy names. Remapping them anyway could trade a complete installed face for a
+        // PDF subset in Document Fonts (`ABCDEF+Name`) whose unembedded glyphs are empty.
+        if fonts.has_style(fam, style) {
+            by_family
+                .entry(fam.to_lowercase())
+                .and_modify(|existing| {
+                    if existing.as_ref().is_some_and(|e| !e.eq_ignore_ascii_case(fam)) {
+                        *existing = None;
+                    }
+                })
+                .or_insert(Some(fam.clone()));
+            continue;
+        }
         let Some((resolved_fam, resolved_style)) = fonts.postscript_face(ps) else {
             by_family.insert(fam.to_lowercase(), None);
             continue;
@@ -3354,6 +3369,38 @@ mod nested_layer_tests {
             end_after.chars[0].format.over.font_family.as_deref(),
             Some("DC NestedEndFam Actual"),
             "endnote nested inside a footnote must have its font resolved"
+        );
+    }
+
+    #[test]
+    fn idml_fonts_xml_keeps_resolved_style_instead_of_subset_document_font() {
+        add_font(&[(1, "DC KeepInstalled"), (2, "Regular"), (6, "DCKeepInstalled-OtherPS")]);
+        let root = std::env::temp_dir().join(format!("dc-keep-installed-{}", std::process::id()));
+        let folder = root.join(designcraft_fonts::DOCUMENT_FONTS_FOLDER);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&folder).unwrap();
+        let subset_bytes = designcraft_fonts::testing::font_with_names(
+            &[(1, "ABCDEF+DCKeepInstalled-Regular"), (2, "Regular"), (6, "ABCDEF+DCKeepInstalled-Regular")],
+            &['a'],
+        )
+        .unwrap();
+        std::fs::write(folder.join("DCKeepInstalled-Regular.ttf"), subset_bytes).unwrap();
+
+        let db = designcraft_fonts::FontDb::global();
+        let loaded = db.load_document_fonts(&folder, &|_| Ok(()));
+        let fonts = fonts_xml(&[("DC KeepInstalled", "Regular", "DCKeepInstalled-Regular")]);
+        let para = para_style("KeepPara", None, Some("DC KeepInstalled"), Some("Regular"));
+        let mut doc = font_doc(vec![para], vec![], "abc", &["KeepPara"], vec![run(3, "", None)]);
+
+        resolve_idml_postscript_fonts(&mut doc, &fonts, loaded.scope);
+        db.close_scope(loaded.scope);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let para_after = doc.styles.paragraph.iter().find(|p| p.name == "KeepPara").unwrap();
+        assert_eq!(
+            (para_after.chars.font_family.as_deref(), para_after.chars.font_style.as_deref()),
+            (Some("DC KeepInstalled"), Some("Regular")),
+            "existing family+style must not be remapped to a PDF subset in Document fonts"
         );
     }
 }
