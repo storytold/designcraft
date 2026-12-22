@@ -951,31 +951,49 @@ pub fn to_svg(latex: &str, size: f64) -> (Vec<u8>, (f64, f64)) {
 }
 
 /// The LaTeX and point size of an equation placed by `math.insert` (an SVG graphic named
-/// `math.svg` whose alt text is the LaTeX), so it can be edited. `None` for any other item.
+/// `math.svg` whose alt text is the LaTeX), or a placed EPS, PDF, or SVG graphic carrying
+/// MathType (MTEF) data, so it can be edited. `None` for any other item.
 pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) -> Option<(String, f64)> {
     let it = doc.item(id)?;
     let g = it.graphic()?;
     let asset = doc.assets.get(&g.asset)?;
-    if asset.mime != "image/svg+xml" || asset.name != "math.svg" || it.alt_text.trim().is_empty() {
+    let latex = if asset.mime == "image/svg+xml" && asset.name == "math.svg" && !it.alt_text.trim().is_empty() {
+        it.alt_text.clone()
+    } else if matches!(asset.mime.as_str(), "application/postscript" | "application/pdf" | "image/svg+xml") {
+        let bytes = asset.data.load().ok()?;
+        mtef::graphic_to_latex(&asset.mime, &bytes, asset.page as usize)?
+    } else {
         return None;
-    }
+    };
+    let [_, _, c, d, _, _] = g.xf.as_coeffs();
+    let scale_y = c.hypot(d);
+    let target_h = if scale_y.is_finite() && scale_y > 0.0 { g.size.1 * scale_y } else { g.size.1 };
+    Some((latex.clone(), estimate_size(&latex, target_h)))
+}
+
+/// Estimate the point size of a LaTeX equation from its rendered height.
+pub(crate) fn estimate_size(latex: &str, target_height: f64) -> f64 {
     // Start from the height compared with 12 pt's, then refine: rules keep a minimum thickness,
     // so small sizes are not quite linear.
-    let (_, (_, h12)) = to_svg(&it.alt_text, 12.0);
-    let mut size = 12.0 * g.size.1 / h12;
+    let (_, (_, h12)) = to_svg(latex, 12.0);
+    if !h12.is_finite() || h12 <= 0.0 || !target_height.is_finite() || target_height <= 0.0 {
+        return 12.0;
+    }
+    let mut size = 12.0 * target_height / h12;
     for _ in 0..4 {
         if !size.is_finite() {
             break;
         }
-        let (_, (_, h)) = to_svg(&it.alt_text, size.clamp(2.0, 400.0));
+        let (_, (_, h)) = to_svg(latex, size.clamp(2.0, 400.0));
         if h.is_nan() || h <= 0.0 {
             break;
         }
-        size *= g.size.1 / h;
+        size *= target_height / h;
     }
-    let size = if size.is_finite() { ((size * 100.0).round() / 100.0).clamp(2.0, 400.0) } else { 12.0 };
-    Some((it.alt_text.clone(), size))
+    if size.is_finite() { ((size * 100.0).round() / 100.0).clamp(2.0, 400.0) } else { 12.0 }
 }
+
+pub mod mtef;
 
 #[cfg(test)]
 mod tests;

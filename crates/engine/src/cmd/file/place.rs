@@ -123,20 +123,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
         _ => PdfCrop::Crop,
     };
     let mime = designcraft_render::image_mime(&bytes).to_string();
-    let file = link.as_deref().map(|l| FileLink::of(std::path::Path::new(l), before));
-    let mut asset = Asset { page: pdf_page, name, mime, pixels: Some((pw, ph)), pdf_crop, ..Default::default() };
-    // The graphic's natural size: the box in points (the whole page when the box can't be found,
-    // and then the document says so).
-    let cropped = crop_pdf_from(&mut asset, &bytes);
-    let color = color.or_else(|| policy_color(&bytes));
-    let pending = give_placed(&mut asset, bytes, file, embed, document.as_deref());
-    let (bw, bh) = match cropped {
-        Some(size) => size,
-        None => {
-            asset.pdf_crop = PdfCrop::Crop;
-            (nw, nh)
-        }
-    };
+    let open_as_equation = p.get("equation").and_then(Value::as_bool) == Some(true);
     // A file joining the place cursor's queue goes after the ones already there, whatever is selected.
     let load_cursor_param = p.get("loadCursor").and_then(Value::as_bool) == Some(true);
     let append = p.get("append").and_then(Value::as_bool) == Some(true);
@@ -155,6 +142,27 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     let lid = s.doc()?.active_layer;
     let px = p.get("x").and_then(Value::as_f64);
     let py = p.get("y").and_then(Value::as_f64);
+    if open_as_equation
+        && target_frame.is_none()
+        && !load_cursor_param
+        && let Some(res) = try_place_equation(s, (&mime, &bytes, pdf_page as usize), (want_w, nw, nh), (spread, lid, px, py))?
+    {
+        return Ok(res);
+    }
+    let file = link.as_deref().map(|l| FileLink::of(std::path::Path::new(l), before));
+    let mut asset = Asset { page: pdf_page, name, mime, pixels: Some((pw, ph)), pdf_crop, ..Default::default() };
+    // The graphic's natural size: the box in points (the whole page when the box can't be found,
+    // and then the document says so).
+    let cropped = crop_pdf_from(&mut asset, &bytes);
+    let color = color.or_else(|| policy_color(&bytes));
+    let pending = give_placed(&mut asset, bytes, file, embed, document.as_deref());
+    let (bw, bh) = match cropped {
+        Some(size) => size,
+        None => {
+            asset.pdf_crop = PdfCrop::Crop;
+            (nw, nh)
+        }
+    };
     if target_frame.is_none() && px.is_none() && py.is_none() && load_cursor_param {
         let r = load_cursor(s, asset, (bw, bh), append)?;
         prepare_placed(s, pending);
@@ -242,6 +250,33 @@ pub(crate) fn policy_color(bytes: &[u8]) -> Option<ImageColor> {
 /// [`policy_color`] for the image of asset `aid` in `d` (one loaded into the place cursor).
 fn asset_policy_color(d: &designcraft_doc::Document, aid: AssetId) -> Option<ImageColor> {
     policy_color(&d.assets.get(&aid)?.data.load().ok()?)
+}
+
+fn try_place_equation(
+    s: &mut Session,
+    (mime, bytes, pdf_page): (&str, &[u8], usize),
+    (want_w, nw, nh): (Option<f64>, f64, f64),
+    (spread, lid, px, py): (designcraft_doc::SpreadRef, designcraft_doc::LayerId, Option<f64>, Option<f64>),
+) -> Result<Option<Value>> {
+    let Some(latex) = crate::math::mtef::graphic_to_latex(mime, bytes, pdf_page) else {
+        return Ok(None);
+    };
+    let target_h = match want_w {
+        Some(w) if nw > 0.0 => nh * (w / nw),
+        _ => nh,
+    };
+    let size = crate::math::estimate_size(&latex, target_h);
+    let r = s.edit(|d, sel| {
+        let sp = d.spread(spread).ok_or_else(|| bad("file.place", "no such spread"))?;
+        let pr = sp.pages.first().map(|pg| pg.margin_rect()).unwrap_or(Rect::new(36.0, 36.0, 300.0, 300.0));
+        let (x, y) = (px.unwrap_or(pr.x0), py.unwrap_or(pr.y0));
+        let it = crate::cmd::mathexpr::math_item(d, &latex, size, lid, (x, y));
+        let id = it.id;
+        d.insert_item(spread, it, None)?;
+        *sel = Selection::items(vec![id]);
+        Ok(json!({"id": id.0, "equation": true, "latex": latex}))
+    })?;
+    Ok(Some(r))
 }
 
 /// The placed PDF `id` shows: its asset, and its bytes when they can be read as a PDF. `None`

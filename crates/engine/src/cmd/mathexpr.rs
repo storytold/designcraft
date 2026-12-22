@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
 use crate::{Result, Session};
 
-fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f64, lid: designcraft_doc::LayerId, at: (f64, f64)) -> Item {
+pub(crate) fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f64, lid: designcraft_doc::LayerId, at: (f64, f64)) -> Item {
     let (svg, (w, h)) = crate::math::to_svg(latex, size);
     let fresh = AssetId(d.alloc());
     let aid = d.add_asset(Asset {
@@ -62,7 +62,62 @@ pub fn specs() -> Vec<CommandSpec> {
             let (svg, (w, h)) = crate::math::to_svg(latex, size_param(p));
             Ok(json!({"svg": String::from_utf8_lossy(&svg), "width": w, "height": h}))
         }),
+        cmd!(
+            "math.convert",
+            "Convert Graphic to Equation",
+            ["Type"],
+            None,
+            "{ids?} → {converted, skipped} — convert placed EPS/PDF/SVG graphics with MathType (MTEF) data into editable equations, keeping graphics without convertible MTEF",
+            super::has_selection,
+            convert
+        ),
     ]
+}
+
+fn convert(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = super::targets(s, p)?;
+    let lid = s.doc()?.active_layer;
+    let mut plan: Vec<(ItemId, String, f64, (f64, f64))> = Vec::new();
+    let mut skipped: Vec<u64> = Vec::new();
+    {
+        let d = &s.doc()?.doc;
+        for id in ids {
+            let Some(old) = d.item(id) else {
+                skipped.push(id.0);
+                continue;
+            };
+            let is_math_svg = old
+                .graphic()
+                .and_then(|g| d.assets.get(&g.asset))
+                .is_some_and(|a| a.mime == "image/svg+xml" && a.name == "math.svg" && !old.alt_text.trim().is_empty());
+            if is_math_svg {
+                skipped.push(id.0);
+                continue;
+            }
+            if let Some((latex, size)) = crate::math::equation(d, id)
+                && let Some(at) = old.path.bounds()
+            {
+                plan.push((id, latex, size, (at.x0, at.y0)));
+            } else {
+                skipped.push(id.0);
+            }
+        }
+    }
+    if plan.is_empty() {
+        return Ok(json!({"converted": [], "skipped": skipped}));
+    }
+    let converted: Vec<u64> = plan.iter().map(|(id, ..)| id.0).collect();
+    s.edit(|d, _| {
+        for (id, latex, size, at) in plan {
+            let it = math_item(d, &latex, size, lid, at);
+            let target = d.item_mut(id).ok_or_else(|| bad("math.convert", "no such object"))?;
+            target.path = it.path;
+            target.content = it.content;
+            target.alt_text = latex;
+            target.name = it.name;
+        }
+        Ok(json!({"converted": converted, "skipped": skipped}))
+    })
 }
 
 fn insert(s: &mut Session, p: &Value) -> Result<Value> {
