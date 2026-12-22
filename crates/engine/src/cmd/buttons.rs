@@ -126,13 +126,31 @@ pub(super) fn document_ref(document: &str, this_doc: Option<&str>) -> String {
     if cfg!(windows) { relative.replace('\\', "/") } else { relative }
 }
 
+/// Whether `path` names its file in full, whatever folder the document is in: an absolute path, or one that is
+/// absolute on Windows (`C:\a`, `\a`) read on another system.
+fn names_in_full(path: &str) -> bool {
+    let drive = path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && path.as_bytes().get(1) == Some(&b':');
+    std::path::Path::new(path).is_absolute() || (!cfg!(windows) && (drive || path.starts_with('\\')))
+}
+
+/// `path`, a file that an action of a button coming into the document saved at `to_doc` names, as that document
+/// stores it when the file is chosen there ([`document_ref`]). `from_dir` is the folder that a relative path names it
+/// from; with none known, such a path stays as it is, and so does one an export won't write.
+pub(super) fn incoming_file_ref(path: &str, from_dir: Option<&std::path::Path>, to_doc: Option<&str>) -> String {
+    if !designcraft_doc::is_safe_file_path(path) || !names_in_full(path) {
+        return from_dir.map_or_else(|| path.to_string(), |dir| rebase_file_ref(path, dir, to_doc));
+    }
+    let stored = document_ref(path, to_doc);
+    if designcraft_doc::is_safe_file_path(&stored) { stored } else { path.to_string() }
+}
+
 /// `path`, a file an action names relative to the folder `from_dir`, as the document saved at
 /// `to_doc` names the same file ([`document_ref`]). An absolute path, or one an export won't write,
 /// stays as it is, and so does one whose rebased path an export won't write (`from_dir` on a
 /// network share): stored paths pass [`designcraft_doc::is_safe_file_path`].
 pub(super) fn rebase_file_ref(path: &str, from_dir: &std::path::Path, to_doc: Option<&str>) -> String {
     use std::path::{Component, PathBuf};
-    if path.is_empty() || std::path::Path::new(path).is_absolute() || !designcraft_doc::is_safe_file_path(path) {
+    if path.is_empty() || names_in_full(path) || !designcraft_doc::is_safe_file_path(path) {
         return path.to_string();
     }
     // `document_ref` compares the paths component by component, so the leading `..` steps are taken
@@ -1004,6 +1022,35 @@ mod tests {
         assert_eq!(named.canonicalize().ok(), original.canonicalize().ok(), "{rebased}");
         assert!(named.exists(), "{rebased}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The paths of a button that comes in from a file made on Windows, read on another system: each names its file in
+    /// full, so none is taken as relative to a folder here.
+    #[cfg(not(windows))]
+    #[test]
+    fn windows_paths_stay_as_they_are_on_another_system() {
+        for path in [r"C:\docs\x.pdf", "C:/docs/x.pdf", r"\docs\x.pdf", r"\\host\share\x.pdf", "//host/share/x.pdf"] {
+            for from in [None, Some(std::path::Path::new("/home/a"))] {
+                assert_eq!(super::incoming_file_ref(path, from, Some("/home/b/b.designcraft")), path, "from {from:?}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_that_comes_in_is_relative_on_the_same_drive_and_full_on_another() {
+        let to = Some(r"C:\work\b\b.designcraft");
+        for (path, from, stored) in [
+            (r"C:\work\a\x.pdf", None, "../a/x.pdf"),
+            (r"C:\work\b\docs\x.pdf", None, "docs/x.pdf"),
+            (r"D:\a\x.pdf", None, r"D:\a\x.pdf"),
+            ("x.pdf", None, "x.pdf"),
+            ("x.pdf", Some(r"C:\work\a"), "../a/x.pdf"),
+        ] {
+            assert_eq!(super::incoming_file_ref(path, from.map(std::path::Path::new), to), stored, "{path} from {from:?}");
+        }
+        let other = super::incoming_file_ref("x.pdf", Some(std::path::Path::new(r"D:\a")), to);
+        assert_eq!(std::path::Path::new(&other), std::path::Path::new(r"D:\a\x.pdf"));
     }
 
     /// A relative path pasted from a document saved on a network share keeps its relative form:

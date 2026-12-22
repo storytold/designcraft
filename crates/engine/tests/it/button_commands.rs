@@ -1141,3 +1141,113 @@ fn clippings_and_snippets_name_the_same_files_from_another_folder() {
     let placed = s.execute("snippet.place", &json!({"base64": snippet})).unwrap()["ids"][0].as_u64().unwrap();
     assert_eq!(named(&s, placed), [at("a/x.pdf")], "placed from the snippet");
 }
+
+/// However a button comes into a document, the files its actions name are stored as that document stores a file chosen
+/// there: relative to its folder, or in full while it was never saved. A relative path from a document that was never
+/// saved stays as typed.
+#[test]
+fn a_button_that_comes_in_stores_paths_as_the_document_does() {
+    use designcraft_doc::{ButtonAction as A, ItemId, Selection, StoryId, TextSel};
+    let entries = [
+        "snippet.place",
+        "library.place",
+        "conveyor.place",
+        "edit.paste",
+        "edit.pasteInPlace",
+        "text",
+        "edit.pasteInto",
+        "layout.pages.moveToDocument",
+        "layout.pages.copyFromDocument",
+        "file.place",
+    ];
+    for (entry, saved, target) in entries
+        .into_iter()
+        .flat_map(|e| [true, false].into_iter().flat_map(move |saved| ["same folder", "other folder", "never saved"].map(move |t| (e, saved, t))))
+    {
+        // Only a file can be placed.
+        if entry == "file.place" && !saved {
+            continue;
+        }
+        let label = format!("{entry}, source saved: {saved}, target: {target}");
+        let temp = tempfile::tempdir().unwrap();
+        let at = |rel: &str| temp.path().join(rel);
+        std::fs::create_dir_all(at("a")).unwrap();
+        std::fs::create_dir_all(at("b")).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+        let source = at("a/source.designcraft");
+        if saved {
+            s.execute("file.saveAs", &json!({"path": source})).unwrap();
+        }
+        let b = frame(&mut s, 72.0);
+        let to = json!({"ids": [b], "action": "destination", "document": "docs/t.designcraft", "anchorName": "Intro"});
+        s.execute("button.set", &to).unwrap();
+        s.execute("button.addAction", &json!({"ids": [b], "action": "openFile", "path": "docs/x.pdf"})).unwrap();
+        s.execute("button.addAction", &json!({"ids": [b], "action": "openFile", "path": at("a/full.pdf")})).unwrap();
+        if saved {
+            s.execute("file.save", &json!({})).unwrap();
+        }
+        s.doc_mut().unwrap().selection = Selection::items(vec![ItemId(b)]);
+        let snippet = s.execute("snippet.export", &json!({})).unwrap()["base64"].clone();
+        s.execute("library.new", &json!({})).unwrap();
+        s.execute("library.add", &json!({"name": "Go"})).unwrap();
+        s.execute("conveyor.collect", &json!({})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        if target != "never saved" {
+            let folder = if target == "same folder" { "a" } else { "b" };
+            s.execute("file.saveAs", &json!({"path": at(folder).join("target.designcraft")})).unwrap();
+        }
+        match entry {
+            "snippet.place" => s.execute(entry, &json!({"base64": snippet})),
+            "library.place" => s.execute(entry, &json!({"index": 0})),
+            "text" => {
+                let host = s.execute("frame.create", &json!({"rect": [72, 200, 400, 600], "content": "text", "text": "Host"})).unwrap();
+                let story = StoryId(host["story"].as_u64().unwrap());
+                s.doc_mut().unwrap().selection = Selection::text(TextSel { story, anchor: 0, focus: 0, frame: None, cell: None });
+                s.execute("edit.paste", &json!({}))
+            }
+            "edit.pasteInto" => {
+                let into = frame(&mut s, 300.0);
+                s.doc_mut().unwrap().selection = Selection::items(vec![ItemId(into)]);
+                s.execute(entry, &json!({}))
+            }
+            "layout.pages.moveToDocument" => {
+                s.set_active(0);
+                let moved = s.execute(entry, &json!({"pages": [0], "document": 1}));
+                s.set_active(1);
+                moved
+            }
+            "layout.pages.copyFromDocument" => s.execute(entry, &json!({"pages": [0], "document": 0})),
+            "file.place" => s.execute(entry, &json!({"path": source})),
+            _ => s.execute(entry, &json!({})),
+        }
+        .unwrap_or_else(|e| panic!("{label}: {e}"));
+
+        let d = s.doc().unwrap().doc.clone();
+        let actions = d.placed_items().into_iter().flat_map(|i| &i.button).flat_map(|b| &b.events).flat_map(|e| &e.actions);
+        let stored: Vec<String> = actions
+            .filter_map(|a| match &a.action {
+                A::OpenFile { path } | A::GoToDestination { document: path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let named = |file: &str| match target {
+            "same folder" => file.to_string(),
+            "other folder" => format!("../a/{file}"),
+            _ => at("a").join(file).to_string_lossy().into_owned(),
+        };
+        let relative = |file: &str| if saved { named(file) } else { file.to_string() };
+        assert_eq!(stored, [relative("docs/t.designcraft"), relative("docs/x.pdf"), named("full.pdf")], "{label}");
+
+        if matches!(entry, "snippet.place" | "library.place") {
+            let pdf = s.execute("file.exportPdf", &json!({"media": true})).unwrap();
+            let bytes = designcraft_engine::cmd::base64_decode(pdf["base64"].as_str().unwrap());
+            let linked = String::from_utf8_lossy(&bytes).contains(&format!("({})", named("full.pdf")));
+            let warned = pdf["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("Open File"));
+            // A full path on this system has no form in a PDF.
+            assert_eq!((linked, warned), (target != "never saved", target == "never saved"), "{label}: {}", pdf["warnings"]);
+        }
+    }
+}

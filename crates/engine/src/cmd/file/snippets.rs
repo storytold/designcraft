@@ -42,6 +42,9 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(x), Some(y)) => designcraft_geom::Vec2::new(x - bounds.x0, y - bounds.y0),
         _ => designcraft_geom::Vec2::ZERO,
     };
+    // A snippet is no saved document: its button actions keep only targets inside it, and name other files as this
+    // document stores them.
+    let source = crate::cmd::object::CopySource::other(&src, None, s.doc()?.path.as_deref());
     s.edit(|d, sel| {
         // Bring over styles and swatches the snippet uses that this document lacks.
         for sw in &src.swatches {
@@ -56,9 +59,8 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
             st.paragraph.extend(missing_p);
             st.character.extend(missing_c);
         }
-        // A snippet is no saved document: its button actions keep only targets inside it.
         let entries: Vec<_> = ids.iter().map(|&id| (id, sr, off)).collect();
-        let mut op = crate::cmd::object::CopiedFieldNames::from_source(crate::cmd::object::CopySource::other(&src, None, None));
+        let mut op = crate::cmd::object::CopiedFieldNames::from_source(source);
         let (new, _) = crate::cmd::object::duplicate_from_other_with_story_map(d, &src, &entries, &mut op)?;
         *sel = Selection::items(new.clone());
         Ok(crate::cmd::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &op))
