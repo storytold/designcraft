@@ -4484,6 +4484,23 @@ fn exports_show_their_warnings_as_imports_do() {
 }
 
 #[test]
+fn idml_export_shows_its_warnings() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    // IDML is written by the engine itself, so these are real files.
+    let dir = tempfile::tempdir().unwrap();
+    let r = run_ui(&mut app, "app.exportIdml", &json!({"path": dir.path().join("clean.idml").to_string_lossy()})).unwrap().unwrap();
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    assert!(app.ui.dialog.is_none(), "nothing to say");
+    app.run("hyphenation.addException", json!({"word": "Zu~ckerkuchen"})).unwrap();
+    let r = run_ui(&mut app, "app.exportIdml", &json!({"path": dir.path().join("words.idml").to_string_lossy()})).unwrap().unwrap();
+    let alert = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("the warnings are shown: {r}"));
+    assert_eq!((alert.id.as_str(), alert.s("title").as_str(), alert.s("file").as_str()), ("alert", "Export Warnings", "words.idml"));
+    assert!(alert.s("message").contains("hyphenation exception"), "{}", alert.s("message"));
+    assert!(app.ui.status.starts_with("words.idml"), "{}", app.ui.status);
+}
+
+#[test]
 fn export_results_carry_an_empty_warnings_list_when_nothing_is_reported() {
     // The engine's export contract keeps `warnings` present and empty; a caller can then tell
     // "nothing to report" from "this command has no such field" without a second lookup.
