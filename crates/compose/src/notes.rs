@@ -188,6 +188,7 @@ impl Notes {
             page: f.page,
             parent: f.parent,
             grid: None,
+            frame_grid: None,
             left_page: f.left_page,
             right_page: f.right_page,
             page_rect: None,
@@ -202,7 +203,9 @@ impl Notes {
             xrefs: opts.xrefs.clone(),
             placed: Vec::new(),
             starts: opts.starts.clone(),
+            table_depth: opts.table_depth,
             cell: false,
+            list_starts: None,
         };
         let cs = crate::compose(doc, &self.notes[k].text, std::slice::from_ref(&spec), &nopts);
         let lines = cs.frames.first().map(|ft| ft.lines.as_slice()).unwrap_or_default();

@@ -7,8 +7,8 @@ use serde_json::json;
 
 /// Successor of `an_edit_redraws_only_thumbnails_in_view_one_per_frame`, which the framework twin
 /// `framework_path::only_the_thumbnails_in_view_are_rendered` covers for the first half only: on the installed framework, after
-/// an edit the previous thumbnails stay until the document has been unchanged for `THUMB_QUIET_SECS`, then one thumbnail is
-/// drawn again per frame, and the thumbnails of deleted pages are dropped.
+/// an edit that shows on every page the previous thumbnails stay until the document has been unchanged for `THUMB_QUIET_SECS`,
+/// then one thumbnail is drawn again per frame, and the thumbnails of deleted pages are dropped.
 #[test]
 fn the_framework_panel_redraws_one_thumbnail_per_frame_after_an_edit_and_drops_deleted_pages() {
     let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
@@ -33,7 +33,8 @@ fn the_framework_panel_redraws_one_thumbnail_per_frame_after_an_edit_and_drops_d
     assert!(shown > 0 && shown < 60, "only the rows in view are rendered: {shown}");
     assert_eq!(frame(&mut app, 0.0), 0, "an unchanged document renders nothing");
 
-    app.run("frame.create", json!({"rect": [36, 36, 200, 200]})).unwrap();
+    // An edit on the parent shows on every page.
+    app.run("frame.create", json!({"spread": {"kind": "parent", "index": 0}, "rect": [36, 36, 200, 200]})).unwrap();
     assert_eq!(frame(&mut app, 1.0), 0, "the edit's frame keeps the previous thumbnails");
     assert_eq!(frame(&mut app, 1.0 + THUMB_QUIET_SECS / 2.0), 0, "still editing");
     let quiet = 1.0 + THUMB_QUIET_SECS + 0.01;

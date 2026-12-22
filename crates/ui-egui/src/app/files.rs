@@ -11,9 +11,12 @@ impl DesignApp {
     /// later frame ([`Self::open_picked`]); in a browser the file arrives through the inbox.
     #[track_caller]
     pub fn pick_and_open(&mut self, purpose: &str) -> Result<Value, String> {
-        if let Some(open) = self.services.open_async.as_mut() {
-            let request = ImportRequest { purpose: purpose.into(), target: self.session.active().map(|d| d.uid), ..Default::default() };
-            open(request);
+        if self.services.open_async.is_some() {
+            // With the selection asked from: a place replaces its graphic when the file arrives.
+            let request = self.import_request(purpose);
+            if let Some(open) = self.services.open_async.as_mut() {
+                open(request);
+            }
             return Ok(Value::Null);
         }
         let directory = self.open_dialog_document_folder();
@@ -159,27 +162,53 @@ impl DesignApp {
         self.open_named_file("place.load", json!({"files": files, "append": append}), String::new())
     }
 
-    /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`,
-    /// `character` or empty for both. A native dialog's answer opens the dialog that chooses
-    /// among the file's styles; in a browser they all load when the file arrives.
+    /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`, `character`, `cell`,
+    /// `table`, `tableAndCell`, or empty for paragraph and character styles. A native dialog's answer opens the
+    /// dialog that chooses among the file's styles of those kinds; in a browser they all load when the file arrives.
     #[track_caller]
     pub fn pick_styles(&mut self, kind: &str) -> Result<Value, String> {
         designcraft_engine::cmd::has_doc(&self.session)?;
+        let kinds: &'static [&'static str] = match kind {
+            "" => &["paragraph", "character"],
+            "paragraph" => &["paragraph"],
+            "character" => &["character"],
+            "cell" => &["cell"],
+            "table" => &["table"],
+            "tableAndCell" => &["table", "cell"],
+            _ => return Err(format!("unknown kind of style `{kind}`")),
+        };
         if let Some(open) = self.services.open_async.as_mut() {
             let purpose = if kind.is_empty() { "styles".to_string() } else { format!("styles:{kind}") };
             open(ImportRequest { purpose, target: self.session.active().map(|d| d.uid), ..Default::default() });
             return Ok(Value::Null);
         }
-        let kind = kind.to_string();
         self.ask_open("styles", file_dialogs::Bound::Document, move |app, path| {
             let found = app.run("style.load.list", json!({"path": path}))?;
-            let of = |k: &str| if kind.is_empty() || kind == k { found[k].clone() } else { json!([]) };
-            app.ui.dialog = Some(dialogs::Dialog::new(
-                "loadStyles",
-                json!({"path": path, "paragraph": of("paragraph"), "character": of("character"), "conflicts": "redefine"}),
-            ));
+            let mut fields = json!({"path": path, "conflicts": "redefine"});
+            for k in ["paragraph", "character", "table", "cell"] {
+                fields[k] = if kinds.contains(&k) { found[k].clone() } else { json!([]) };
+            }
+            // The styles load into the document active now; OK in another one is refused.
+            let mut d = dialogs::Dialog::new("loadStyles", fields);
+            d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            app.ui.dialog = Some(d);
             Ok(Value::Null)
         })
+    }
+
+    /// Says in the status bar how many styles the `style.load` result `done` brought in: they land
+    /// in panels away from the dialog or file request that loaded them.
+    pub(crate) fn status_loaded_styles(&mut self, done: &Value) {
+        let n: usize = ["paragraph", "character", "cell", "table"]
+            .iter()
+            .map(|kind| {
+                let r = &done[*kind];
+                let len = |k: &str| r[k].as_array().map_or(0, Vec::len) + r[k].as_object().map_or(0, |o| o.len());
+                len("added") + len("replaced") + len("renamed")
+            })
+            .sum();
+        let text = crate::i18n::tr(&self.ui.language, "Loaded {n} styles").replace("{n}", &n.to_string());
+        self.status(text);
     }
 
     /// Ask an asynchronous host (web) for files for `purpose`; they arrive through the inbox.
@@ -208,7 +237,14 @@ impl DesignApp {
     }
 
     pub fn import_request(&self, purpose: &str) -> ImportRequest {
-        ImportRequest { purpose: purpose.into(), target: self.session.active().map(|d| d.uid), ..Default::default() }
+        ImportRequest {
+            purpose: purpose.into(),
+            target: self.session.active().map(|d| d.uid),
+            // Only selected objects: a text caret or content selection stays as it is when the file
+            // arrives, so a placed text file goes in at the caret.
+            selection: self.session.active().filter(|d| !d.selection.items.is_empty()).map(|d| d.selection.items.iter().map(|id| id.0).collect()),
+            ..Default::default()
+        }
     }
 
     /// Ask the host for a folder for `purpose` (`package`, `documentFonts`; see
@@ -286,6 +322,23 @@ impl DesignApp {
     pub(crate) fn activate_import_target(&mut self, request: &ImportRequest) -> Result<(), String> {
         let index = self.import_target_index(request)?;
         self.run("file.activate", json!({"index": index}))?;
+        if request.purpose == "place"
+            && let Some(ids) = &request.selection
+        {
+            // An object locked or deleted while the file was on its way keeps its graphic; the import
+            // goes on without it as a target (a PDF may still wait on Import Options).
+            let doc = &self.session.doc().map_err(|e| e.to_string())?.doc;
+            let usable: Vec<u64> = ids.iter().copied().filter(|id| doc.item(designcraft_doc::ItemId(*id)).is_some_and(|it| !it.locked)).collect();
+            let locked = ids.iter().any(|id| doc.item(designcraft_doc::ItemId(*id)).is_some_and(|it| it.locked));
+            let current: Vec<u64> = self.session.doc().map_err(|e| e.to_string())?.selection.items.iter().map(|id| id.0).collect();
+            // An unchanged selection keeps its content and anchor parts.
+            if current != usable {
+                self.run("selection.set", json!({ "ids": usable }))?;
+            }
+            if locked {
+                self.status(crate::i18n::tr(&self.ui.language, "The frame is locked, so the file is not placed into it"));
+            }
+        }
         Ok(())
     }
 
@@ -342,6 +395,10 @@ impl DesignApp {
             }
         }
         let Some(inbox) = self.services.inbox.clone() else { return };
+        if self.ui.screen_mode == crate::ScreenMode::Presentation {
+            // Presentation is for viewing: files and folders dropped on it in the browser are let go.
+            inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|f| !matches!(f.request.purpose.as_str(), "drop" | "folder:drop"));
+        }
         self.import_folders(&inbox);
         let files = std::mem::take(&mut *inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let files = self.relink_from_inbox(files);
@@ -429,9 +486,26 @@ impl DesignApp {
             match kind {
                 ":paragraph" => params["character"] = json!([]),
                 ":character" => params["paragraph"] = json!([]),
+                ":cell" | ":table" | ":tableAndCell" => {
+                    // Cell and table styles load by name only: every one of the kinds asked for.
+                    let found = self.run("style.load.list", params.clone())?;
+                    let names = |k: &str| -> Vec<String> {
+                        found[k].as_array().into_iter().flatten().filter_map(|row| row["name"].as_str()).map(str::to_string).collect()
+                    };
+                    params["paragraph"] = json!([]);
+                    params["character"] = json!([]);
+                    if kind != ":table" {
+                        params["cell"] = json!(names("cell"));
+                    }
+                    if kind != ":cell" {
+                        params["table"] = json!(names("table"));
+                    }
+                }
                 _ => {}
             }
-            return self.run("style.load", params);
+            let done = self.run("style.load", params)?;
+            self.status_loaded_styles(&done);
+            return Ok(done);
         }
         // A zipped package (a document with its Document Fonts) opens like the document.
         let layout = opens_as_document(&file.name)
@@ -1136,6 +1210,46 @@ pub(crate) mod browser_import_tests {
         assert_eq!(app.session.doc().unwrap().doc.assets.len(), 1);
     }
 
+    /// A place asked for with a frame selected fills that frame, even if the selection changed
+    /// while the file was being chosen (Properties › Import File on the web).
+    #[test]
+    fn delayed_place_fills_the_frame_selected_when_it_was_asked_for() {
+        let mut app = app();
+        let f = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": [f]})).unwrap();
+        let request = app.import_request("place");
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        deliver(&mut app, request, "red.svg", image());
+        let doc = &app.session.doc().unwrap().doc;
+        assert!(doc.item(designcraft_doc::ItemId(f)).unwrap().graphic().is_some(), "the frame selected at the time holds the image");
+    }
+
+    /// A text file placed with the caret in a story goes in at the caret, even when it arrives later.
+    #[test]
+    fn delayed_place_of_text_goes_in_at_the_caret() {
+        let mut app = app();
+        let f = app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Hello world"})).unwrap();
+        app.run("text.select", json!({"story": f["story"], "anchor": 5, "focus": 5})).unwrap();
+        let request = app.import_request("place");
+        deliver(&mut app, request, "a.txt", b"PLACED".to_vec());
+        let text = app.session.execute("story.get", &json!({"story": f["story"]})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(text.starts_with("HelloPLACED"), "the text went in at the caret: {text:?}");
+    }
+
+    /// A frame locked while the file was on its way keeps its graphic; the file waits in the place cursor.
+    #[test]
+    fn delayed_place_leaves_a_frame_locked_meanwhile_alone() {
+        let mut app = app();
+        let f = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": [f]})).unwrap();
+        let request = app.import_request("place");
+        app.run("object.lock", json!({"ids": [f]})).unwrap();
+        deliver(&mut app, request, "red.svg", image());
+        let doc = &app.session.doc().unwrap().doc;
+        assert!(doc.item(designcraft_doc::ItemId(f)).unwrap().graphic().is_none(), "the locked frame stays empty");
+        assert!(app.session.loaded.is_some(), "the file is in the place cursor");
+    }
+
     #[test]
     fn closed_target_is_not_replaced_by_a_reused_tab_index() {
         let mut app = app();
@@ -1643,7 +1757,7 @@ pub(crate) mod browser_import_tests {
             app.services.inbox.as_ref().unwrap().lock().unwrap().push(ImportedFile { request: request.clone(), name: name.into(), bytes: png(200) });
         }
         app.drain_inbox();
-        assert_eq!(app.ui.status, "Bildimport bei geöffnetem Dialog abgebrochen");
+        assert_eq!(app.ui.status, crate::i18n::tr("de", "Image import cancelled while a dialog is open"));
         assert!(app.ui.dialog.is_some());
         assert!(app.session.loaded.is_none());
     }
@@ -1954,6 +2068,22 @@ mod load_styles_tests {
         assert_eq!(names(&app), (vec![], vec!["Lead".to_string()]));
         assert!(app.session.documents()[1].doc.styles.char_style("Lead").is_none());
     }
+
+    /// OK with another document in front keeps the dialog open and says why inside it, read out to
+    /// a screen reader, so a user whose focus stays in the dialog learns why nothing loaded.
+    #[test]
+    fn ok_in_another_document_says_why_inside_the_dialog() {
+        let (mut app, path) = app_and_file("other-document");
+        app.run("app.loadCharacterStyles", json!({})).unwrap();
+        app.settle_dialogs();
+        app.run("file.new", json!({})).unwrap();
+        assert!(dialogs::confirm(&mut app).is_err());
+        std::fs::remove_file(&path).unwrap();
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert_eq!(d.id, "loadStyles");
+        assert!(d.fields.get("status").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()), "the dialog's status line says why");
+        assert!(d.announce_status, "and the status is read out");
+    }
 }
 
 /// Package folders handed over in a browser (`Services::pick_folder`, a dropped folder), which
@@ -2083,6 +2213,30 @@ mod folder_tests {
         app.drain_inbox();
         assert_eq!(app.session.documents().len(), 2, "the dropped package folder opens");
         assert!(!missing(&mut app, FAMILY));
+    }
+
+    /// Presentation is for viewing: a file or folder dropped on it in the browser changes nothing, and isn't kept for later.
+    #[test]
+    fn files_dropped_in_presentation_in_the_browser_change_nothing() {
+        let (mut app, _) = app_with_folder(Vec::new());
+        app.run("file.new", json!({})).unwrap();
+        app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+        let inbox = app.services.inbox.clone().unwrap();
+        let target = app.session.active().map(|d| d.uid);
+        let dropped = |purpose: &str, name: &str, bytes: Vec<u8>| ImportedFile {
+            request: ImportRequest { purpose: purpose.into(), target, ..Default::default() },
+            name: name.into(),
+            bytes,
+        };
+        inbox.lock().unwrap().extend([
+            dropped("drop", "notes.txt", b"Dropped words".to_vec()),
+            dropped("folder:drop", "Issue/Issue.designcraft", document_bytes("UI Presentation Drop Family")),
+        ]);
+        app.drain_inbox();
+        assert!(inbox.lock().unwrap().is_empty(), "the drops are let go");
+        assert_eq!(app.session.documents().len(), 1, "the dropped folder opens no document");
+        assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
+        assert!(app.session.doc().unwrap().doc.spreads.iter().all(|s| s.items.is_empty()), "nothing is placed");
     }
 
     /// Two folders handed over before the inbox is read stay two folders: each package opens.

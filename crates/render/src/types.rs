@@ -69,6 +69,10 @@ pub struct RenderOptions {
     /// document grid covers, drawn behind or in front of the page items as the grid settings say
     /// (screen view). Empty draws no grid.
     pub document_grid: Vec<(SpreadRef, Rect)>,
+    /// Per-spread pasteboard clip rectangles in canvas coordinates. When present for a spread,
+    /// its drawing is clipped to that rectangle (and culled against it instead of a fixed margin);
+    /// otherwise stacked spreads fall back to the midpoint band between neighbours.
+    pub spread_clips: Vec<(SpreadRef, Rect)>,
     /// Don't wait for images that aren't decoded at the size drawn: show a coarser cached level,
     /// or a grey box, and decode them in the background ([`crate::images::mip_now`]); render
     /// again when [`crate::images::generation`] advances (canvas).
@@ -77,6 +81,9 @@ pub struct RenderOptions {
     /// embedded, when the proxy has the pixels the size drawn needs, without decoding the
     /// original (the Pages panel's thumbnails).
     pub proxies: bool,
+    /// View › Proof Colors: the finished image through this proof setup, on the renderer's
+    /// threads (screen view).
+    pub proof: Option<designcraft_color::cms::ProofSetup>,
 }
 
 /// View › Display Performance: how placed graphics and effects are drawn on screen.

@@ -233,9 +233,7 @@ pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) fn flatten_ppi(id: &str, p: &Value) -> Result<Option<f64>> {
     Ok(match p.get("flatten") {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
-        Some(Value::String(s)) if s == "high" => Some(300.0),
-        Some(Value::String(s)) if s == "medium" => Some(150.0),
-        Some(Value::String(s)) if s == "low" => Some(72.0),
+        Some(Value::String(s)) if crate::flattener::preset_ppi(s).is_some() => crate::flattener::preset_ppi(s),
         Some(Value::Bool(true)) => Some(300.0),
         Some(v) => Some(v.as_f64().filter(|v| (36.0..=1200.0).contains(v)).ok_or_else(|| bad(id, "`flatten`: high|medium|low or 36–1200 ppi"))?),
     })

@@ -1358,6 +1358,24 @@ fn all_caps_extracts_complete_display_text_when_glyphs_are_reused() {
 }
 
 #[test]
+fn all_caps_sharp_s_extracts_as_the_drawn_s_without_actual_text() {
+    // Compose draws `ß` as a single `S`; the PDF text must match, or the `S` glyph gets nested ActualText.
+    let text = "Straße";
+    let mut d = doc_with_text(text);
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().format_paras(0..text.len(), |f| {
+        f.chars.font_family = Some("Source Sans 3".into());
+        f.chars.capitalization = Some(designcraft_doc::Capitalization::AllCaps);
+    });
+    for tagged in [false, true] {
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, tagged, ..Default::default() }).unwrap();
+        assert_eq!(extract_text(&bytes)[0].trim(), "STRASE", "tagged={tagged}");
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(!raw.contains("/ActualText"), "tagged={tagged}");
+    }
+}
+
+#[test]
 fn all_caps_and_ordinary_text_keep_complete_structure_with_a_shared_glyph() {
     const FAMILY: &str = "DC Test PDF Shared Case Tagged";
     designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(FAMILY, &[('a', 'A'), ('A', 'A')]).unwrap());

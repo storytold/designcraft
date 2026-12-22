@@ -520,6 +520,8 @@ pub(crate) fn discard_document(s: &mut Session, index: usize, default_dir: Optio
     // A completed Save/Close/Revert consumes the provenance, even when removal fails. A stale
     // source uid must never become a future claim on another document's checkpoint.
     let mut entries = std::mem::take(&mut doc.recovery_entries);
+    // The checkpoints are going away, so what they held goes with them.
+    doc.recovery_revisions.clear();
     if let Some(dir) = default_dir
         && !entries.iter().any(|(entry_dir, entry_uid)| *entry_uid == uid && same_directory(entry_dir, dir))
     {
@@ -557,6 +559,82 @@ fn same_directory(a: &Path, b: &Path) -> bool {
 
 fn has_checkpoint(doc: &DocState, dir: &Path) -> bool {
     doc.recovery_entries.iter().any(|(entry_dir, uid)| *uid == doc.uid && same_directory(entry_dir, dir))
+}
+
+/// What a checkpoint file looked like when this run published it, so a file that was replaced,
+/// truncated or linked to something else since is told apart from the one that was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+/// The document revision the checkpoint in one recovery folder holds, with the stamps of its
+/// document and metadata files at publish time.
+#[derive(Clone, Debug)]
+pub(crate) struct CheckpointRecord {
+    dir: PathBuf,
+    revision: u64,
+    stamps: [FileStamp; 2],
+}
+
+/// The stamp of a regular file, read without following links. `None` for a missing file, a link
+/// or anything that is not a plain file.
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.file_type().is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Some(FileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        #[cfg(unix)]
+        device: metadata.dev(),
+        #[cfg(unix)]
+        inode: metadata.ino(),
+    })
+}
+
+/// Whether the checkpoint already in `dir` holds this document's content as it is now, so
+/// rewriting it would only repeat the document file. (The metadata's `saved` time would be new, so
+/// it keeps the time of the last real write.) Recorded per folder: a checkpoint in one folder says
+/// nothing about another's.
+fn checkpoint_is_current(doc: &DocState, dir: &Path) -> bool {
+    // The record only says what was written; the files must still be the ones written. Something
+    // outside this run (a cleanup, the user, another run) may have removed, truncated or replaced
+    // them, and a skipped write would then leave the unsaved document with nothing to recover
+    // from.
+    if !has_checkpoint(doc, dir) {
+        return false;
+    }
+    let Some(record) = doc.recovery_revisions.iter().find(|record| record.revision == doc.revision && same_directory(&record.dir, dir)) else {
+        return false;
+    };
+    let (document, metadata) = files(dir, doc.uid);
+    file_stamp(&document).is_some_and(|stamp| stamp == record.stamps[0]) && file_stamp(&metadata).is_some_and(|stamp| stamp == record.stamps[1])
+}
+
+/// Record that `dir`'s checkpoint now holds the document's current revision. Nothing is recorded
+/// when the files cannot be stamped, so the next tick writes the entry again.
+fn record_checkpoint_revision(doc: &mut DocState, dir: &Path) {
+    let (document, metadata) = files(dir, doc.uid);
+    let stamps = file_stamp(&document).zip(file_stamp(&metadata)).map(|(document, metadata)| [document, metadata]);
+    record_written_revision(doc, dir, doc.revision, stamps);
+}
+
+/// [`record_checkpoint_revision`] for a write that stamped its own files when it published them
+/// (a background write, whose result is taken later): the revision is the one it wrote.
+fn record_written_revision(doc: &mut DocState, dir: &Path, revision: u64, stamps: Option<[FileStamp; 2]>) {
+    doc.recovery_revisions.retain(|record| !same_directory(&record.dir, dir));
+    if let Some(stamps) = stamps {
+        doc.recovery_revisions.push(CheckpointRecord { dir: dir.to_path_buf(), revision, stamps });
+    }
 }
 
 fn protect_retained_sources(s: &Session, dir: &Path) -> Result<()> {
@@ -655,6 +733,14 @@ pub(crate) fn save_tracked(s: &mut Session, dir: &Path) -> Result<usize> {
             discard_document(s, index, Some(dir));
             continue;
         }
+        // A document nobody has touched since its last checkpoint here is already on disk: do not
+        // serialize the whole file (every placed image included) again.
+        if s.docs.get(index).is_some_and(|document| checkpoint_is_current(document, dir)) {
+            continue;
+        }
+        if let Some(document) = s.docs.get_mut(index) {
+            document.recovery_revisions.retain(|record| !same_directory(&record.dir, dir));
+        }
         let Some(document) = s.docs.get(index) else { continue };
         // A background write of an older state this session queued must not land over this one,
         // and no other session's write of the uid is queued until it is done.
@@ -672,6 +758,10 @@ pub(crate) fn save_tracked(s: &mut Session, dir: &Path) -> Result<usize> {
         }
         if let Some(e) = written.error {
             return Err(e);
+        }
+        // Not recorded when the metadata failed, so the next tick writes the entry again.
+        if let Some(document) = s.docs.get_mut(index) {
+            record_written_revision(document, dir, entry.revision, written.stamps);
         }
         n += 1;
     }
@@ -725,6 +815,8 @@ struct Snapshot {
     /// result.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     owner: u64,
+    /// The document revision this write holds.
+    revision: u64,
 }
 
 /// A number for each session, so background results go back to the session that queued them.
@@ -773,6 +865,7 @@ impl Snapshot {
             shared: !access.own,
             key: access.key.clone(),
             owner: access.owner,
+            revision: d.revision,
         }
     }
 }
@@ -784,6 +877,8 @@ impl Snapshot {
 struct Written {
     published: bool,
     error: Option<EngineError>,
+    /// The stamps of the document and metadata files this write published, when it published both.
+    stamps: Option<[FileStamp; 2]>,
 }
 
 /// A writer that fails once `cancelled` says so, checked before each write of at most
@@ -898,11 +993,11 @@ fn write_snapshot(entry: &Snapshot, cancelled: impl Fn() -> bool) -> Written {
         Ok(true) => {}
         // Cancelled while writing: no snapshot and no metadata for it. A write stopped part way
         // reports an error, which is the cancel's and not a failure.
-        Ok(false) => return Written { published: false, error: None },
-        Err(_) if cancelled() => return Written { published: false, error: None },
+        Ok(false) => return Written { published: false, error: None, stamps: None },
+        Err(_) if cancelled() => return Written { published: false, error: None, stamps: None },
         // Renamed into place, then the folder sync failed: the entry is there to track and clean up.
-        Err(e) if landed.get() => return Written { published: true, error: Some(e) },
-        Err(e) => return Written { published: false, error: Some(e) },
+        Err(e) if landed.get() => return Written { published: true, error: Some(e), stamps: None },
+        Err(e) => return Written { published: false, error: Some(e), stamps: None },
     }
     let metadata = json!({"path": entry.path, "title": entry.title, "saved": designcraft_doc::vars::now()});
     #[cfg(not(target_arch = "wasm32"))]
@@ -917,7 +1012,8 @@ fn write_snapshot(entry: &Snapshot, cancelled: impl Fn() -> bool) -> Written {
         || {},
     )
     .err();
-    Written { published: true, error }
+    let stamps = if error.is_some() { None } else { file_stamp(&doc).zip(file_stamp(&meta)).map(|(document, metadata)| [document, metadata]) };
+    Written { published: true, error, stamps }
 }
 
 /// Write recovery entries for dirty documents on a background thread and drop clean checkpoints
@@ -945,6 +1041,13 @@ pub(crate) fn start_tracked(s: &mut Session, dir: &Path) -> Result<usize> {
                 discard_document(s, index, Some(dir));
                 continue;
             }
+            // A document nobody has touched since its last checkpoint here is already on disk.
+            if s.docs.get(index).is_some_and(|document| checkpoint_is_current(document, dir)) {
+                continue;
+            }
+            if let Some(document) = s.docs.get_mut(index) {
+                document.recovery_revisions.retain(|record| !same_directory(&record.dir, dir));
+            }
             let Some(document) = s.docs.get(index) else { continue };
             let mut entry = Snapshot::of(&access, dir, document);
             entry.owner = s.recovery_owner.0;
@@ -961,9 +1064,10 @@ pub(crate) fn start_tracked(s: &mut Session, dir: &Path) -> Result<usize> {
                 }
                 None => {
                     // No thread: write this one here rather than lose the recovery data.
-                    let written = write_snapshot(&Snapshot::of(&access, dir, document), || false);
+                    let entry = Snapshot::of(&access, dir, document);
+                    let written = write_snapshot(&entry, || false);
                     if written.published {
-                        record_checkpoint(s, dir.to_path_buf(), document.uid);
+                        record_checkpoint(s, dir.to_path_buf(), document.uid, entry.revision, written.stamps);
                     }
                     if let Some(e) = written.error {
                         return Err(e);
@@ -980,13 +1084,16 @@ pub(crate) fn start_tracked(s: &mut Session, dir: &Path) -> Result<usize> {
 /// unsaved, or drop the snapshot of one saved, reverted or closed while its write ran. Returns
 /// whether a checkpoint was recorded.
 #[cfg(not(target_arch = "wasm32"))]
-fn record_checkpoint(s: &mut Session, dir: PathBuf, uid: u64) -> bool {
+fn record_checkpoint(s: &mut Session, dir: PathBuf, uid: u64, revision: u64, stamps: Option<[FileStamp; 2]>) -> bool {
     let owner = s.recovery_owner.0;
     match s.docs.iter_mut().find(|doc| doc.uid == uid) {
         Some(doc) if doc.is_dirty() => {
             if !has_checkpoint(doc, &dir) {
-                doc.recovery_entries.push((dir, uid));
+                doc.recovery_entries.push((dir.clone(), uid));
             }
+            // What the write held, by the stamps it took of its files: a document edited since
+            // has another revision, so it is written again.
+            record_written_revision(doc, &dir, revision, stamps);
             true
         }
         // Saved, reverted or closed while being written: its snapshot must not come back after a
@@ -1028,7 +1135,7 @@ pub(crate) fn finished(s: &mut Session) -> Finished {
     for d in mine {
         // A primary that landed belongs to this run even if its optional metadata failed: record
         // it, so Save and Close remove the snapshot instead of leaving it in the folder for ever.
-        if d.published && record_checkpoint(s, d.dir, d.uid) {
+        if d.published && record_checkpoint(s, d.dir, d.uid, d.revision, d.stamps) {
             out.written += 1;
         }
         if let Some(e) = d.error {
@@ -1053,7 +1160,7 @@ mod worker {
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Condvar, Mutex, OnceLock};
 
-    use super::{Path, PathBuf, Result, Snapshot, write_snapshot};
+    use super::{FileStamp, Path, PathBuf, Result, Snapshot, write_snapshot};
 
     /// One document written, for the interface thread to record.
     pub(super) struct Done {
@@ -1065,6 +1172,9 @@ mod worker {
         pub(super) published: bool,
         /// The session that queued the write.
         pub(super) owner: u64,
+        /// The document revision the write held, and the stamps of the files it published.
+        pub(super) revision: u64,
+        pub(super) stamps: Option<[FileStamp; 2]>,
     }
 
     pub(super) struct Writer {
@@ -1290,9 +1400,9 @@ mod worker {
                     while let Ok(first) = job_rx.recv() {
                         let mut queued = Some(first);
                         while let Some(job) = queued.take() {
-                            let (published, error) = guarded_write(&job);
+                            let (published, error, stamps) = guarded_write(&job);
                             let key = (job.key.clone(), job.uid);
-                            let (dir, uid, owner) = (job.dir, job.uid, job.owner);
+                            let (dir, uid, owner, revision) = (job.dir, job.uid, job.owner, job.revision);
                             // The result before the document reads as idle: a writer that is not
                             // busy has already delivered it, so the interface never stops polling
                             // with an answer still on its way.
@@ -1300,7 +1410,7 @@ mod worker {
                                 let _publishing = super::PUBLISH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                 // Cancelled after it was published: the canceller removes the snapshot.
                                 let published = published && !started().is_some_and(|w| w.cancelled(&key));
-                                done_tx.send(Done { dir, uid, error, published, owner }).is_ok()
+                                done_tx.send(Done { dir, uid, error, published, owner, revision, stamps }).is_ok()
                             };
                             queued = WRITER.get().and_then(Option::as_ref).and_then(|w| w.finish(&key));
                             if !sent {
@@ -1381,12 +1491,12 @@ mod worker {
     /// Write one snapshot, turning a panic into its error: a panic that ended this thread would
     /// leave the document marked as running for ever (so it is never written again) and the
     /// interface asking for frames for ever. A safety net: a writer still must not panic.
-    fn guarded_write(job: &Snapshot) -> (bool, Option<String>) {
+    fn guarded_write(job: &Snapshot) -> (bool, Option<String>, Option<[FileStamp; 2]>) {
         let key = (job.key.clone(), job.uid);
         match guarded(|| Ok(write_snapshot(job, || started().is_some_and(|w| w.cancelled(&key))))) {
             // A primary that landed is this run's to remove, even if its metadata failed.
-            Ok(written) => (written.published, written.error.map(|e| e.to_string())),
-            Err(e) => (false, Some(e.to_string())),
+            Ok(written) => (written.published, written.error.map(|e| e.to_string()), written.stamps),
+            Err(e) => (false, Some(e.to_string()), None),
         }
     }
 
@@ -1904,6 +2014,10 @@ fn open_with_publisher(s: &mut Session, dir: &Path, mut publish: impl FnMut(&Pat
                         Ok(()) => {
                             discard(dir, uid, owner);
                             state.recovery_entries = vec![(destination.clone(), state.uid)];
+                            // Both files written from this very document: the next tick has
+                            // nothing to redo. Not recorded when the metadata failed, so that tick
+                            // writes the entry again rather than leaving it without its path.
+                            record_checkpoint_revision(state, &destination);
                         }
                         Err(e) => log::warn!("recovery entry {uid} kept: {e}"),
                     }

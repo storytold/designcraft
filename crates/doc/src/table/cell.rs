@@ -1,4 +1,5 @@
 use super::{Deserialize, FirstBaseline, ParaFormat, Serialize, Story, StoryId, StrokeType, VerticalJustification};
+use crate::StartParagraph;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,11 +25,38 @@ pub struct Row {
     pub height: f64,
     pub mode: RowHeightMode,
     pub kind: RowKind,
+    /// Keep Options › Start Row: where the row starts (the next column, frame or page).
+    #[serde(skip_serializing_if = "is_anywhere")]
+    pub start: StartParagraph,
+    /// Keep Options › Keep with Next Row: the row breaks to another column only with the next.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_with_next: bool,
+    /// Cell Options › Rows and Columns › Maximum: the most an At Least row grows to.
+    #[serde(skip_serializing_if = "is_default_max")]
+    pub max_height: f64,
+}
+
+/// The maximum height of a growing row unless a document sets another.
+pub const DEFAULT_MAX_ROW_HEIGHT: f64 = 600.0;
+
+fn is_default_max(v: &f64) -> bool {
+    *v == DEFAULT_MAX_ROW_HEIGHT
+}
+
+fn is_anywhere(s: &StartParagraph) -> bool {
+    *s == StartParagraph::Anywhere
 }
 
 impl Default for Row {
     fn default() -> Self {
-        Row { height: 3.0, mode: RowHeightMode::AtLeast, kind: RowKind::Body }
+        Row {
+            height: 3.0,
+            mode: RowHeightMode::AtLeast,
+            kind: RowKind::Body,
+            start: StartParagraph::Anywhere,
+            keep_with_next: false,
+            max_height: DEFAULT_MAX_ROW_HEIGHT,
+        }
     }
 }
 
@@ -51,6 +79,12 @@ pub struct CellStroke {
     pub gap_color: String,
     #[serde(skip_serializing_if = "is_full")]
     pub gap_tint: f32,
+    /// Overprint Stroke.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overprint: bool,
+    /// Overprint Gap.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gap_overprint: bool,
 }
 
 fn is_no_swatch(s: &str) -> bool {
@@ -70,6 +104,8 @@ impl Default for CellStroke {
             kind: StrokeType::Solid,
             gap_color: designcraft_color::swatch::NONE.into(),
             gap_tint: 1.0,
+            overprint: false,
+            gap_overprint: false,
         }
     }
 }
@@ -159,21 +195,18 @@ impl Default for AltStrokes {
 }
 
 impl AltStrokes {
-    /// A phase-independent stroke for unskipped, visually uniform patterns. Unequal
-    /// patterns and skip settings are preserved for round trips until their boundary
-    /// phase is supported; they must not be rendered with a guessed phase.
-    pub fn uniform_stroke(&self) -> Option<&CellStroke> {
-        if self.skip_first > 0 || self.skip_last > 0 {
+    /// The stroke this pattern gives grid line `i` of the `n` lines it can govern (body row `i`'s
+    /// bottom line, or logical column `i`'s end line: one line fewer than body rows or columns, so
+    /// the skips count from both ends alike), as [`AltFills::fill_for`] picks a fill.
+    /// `None` leaves the line to the cells; an invisible stroke still governs it (drawn as nothing).
+    pub fn stroke_for(&self, i: usize, n: usize) -> Option<&CellStroke> {
+        let (sf, sl) = (self.skip_first as usize, self.skip_last as usize);
+        let period = u64::from(self.first) + u64::from(self.next);
+        if period == 0 || i < sf || i >= n.saturating_sub(sl) {
             return None;
         }
-        match (self.first > 0, self.next > 0) {
-            (true, false) => Some(&self.first_stroke),
-            (false, true) => Some(&self.next_stroke),
-            (true, true) if self.first_stroke == self.next_stroke || (!self.first_stroke.is_visible() && !self.next_stroke.is_visible()) => {
-                Some(&self.first_stroke)
-            }
-            _ => None,
-        }
+        let k = (i - sf) as u64 % period;
+        Some(if k < u64::from(self.first) { &self.first_stroke } else { &self.next_stroke })
     }
 }
 
@@ -209,6 +242,18 @@ fn default_insets() -> [f64; 4] {
     [4.0; 4]
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cell {
@@ -222,18 +267,37 @@ pub struct Cell {
     pub fill: String,
     #[serde(default = "full")]
     pub fill_tint: f32,
+    /// Cell Options › Strokes and Fills › Overprint Fill.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fill_overprint: bool,
+    /// Gradient angle in degrees when `fill` is a gradient swatch; `None` draws at 0°.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient_angle: Option<f64>,
     /// Top, left, bottom, right.
     #[serde(default = "default_insets")]
     pub insets: [f64; 4],
     #[serde(default)]
     pub vj: VerticalJustification,
+    /// Cell Options › Text › Paragraph Spacing Limit (pt): the most Justify adds between
+    /// paragraphs before it spreads the lines.
+    #[serde(default, skip_serializing_if = "is_zero_min")]
+    pub paragraph_spacing_limit: f64,
+    /// Cell Options › Text › Clip Contents to Cell: a text cell's ink is clipped to the cell.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clip_text: bool,
+    /// Cell Options › Graphics › Clip Contents to Cell: a graphic cell's image is clipped to the cell.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub clip_graphic: bool,
+    /// Cell Options › Graphics › Cell Insets (top, left, bottom, right); `None` follows `insets`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphic_insets: Option<[f64; 4]>,
     /// Cell Options › Text › First Baseline: how far the first line's baseline sits below the
     /// top inset (IDML `FirstBaselineOffset`), and its minimum (`MinimumFirstBaselineOffset`).
     #[serde(default, skip_serializing_if = "is_ascent")]
     pub first_baseline: FirstBaseline,
     #[serde(default, skip_serializing_if = "is_zero_min")]
     pub first_baseline_min: f64,
-    /// Text rotation in degrees (only 0 is composed for now).
+    /// Text rotation in degrees, clockwise: 0, 90, 180 or 270.
     #[serde(default)]
     pub rotation: f64,
     /// Edge strokes: top, left, bottom, right.
@@ -249,9 +313,16 @@ pub struct Cell {
     /// IDML edge-conflict priorities, in top, left, bottom, right order.
     #[serde(default, skip_serializing_if = "no_priorities")]
     pub stroke_priorities: [i32; 4],
-    /// Applied cell style ("" = [None]).
+    /// Applied cell style ("" = [None]): the style applied to the cell itself when
+    /// `style_direct`, else the winning region style its table style gives it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub style: String,
+    /// `style` was applied to the cell itself, not given by its table style's regions. Set by a
+    /// cell style apply, by a file that applies the style to the cell, and by breaking the link to
+    /// the table style. A cell that moves to another region or is copied keeps it, and a new cell
+    /// formatted like its neighbour (a new row or column, a split) has the neighbour's.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub style_direct: bool,
     /// Graphic cell: an image in the cell instead of text (its `xf` maps into the cell's
     /// content box, origin at the box's top left).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -259,6 +330,10 @@ pub struct Cell {
     /// Cell Options › Diagonal Lines.
     #[serde(default, skip_serializing_if = "CellDiagonal::is_default")]
     pub diagonal: CellDiagonal,
+    /// Break Link to Style: the cell takes no formatting from its table style's region styles,
+    /// so edits of those styles leave it alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlinked: bool,
 }
 
 impl Default for Cell {
@@ -269,8 +344,14 @@ impl Default for Cell {
             text: Story::new(StoryId(0)),
             fill: no_fill(),
             fill_tint: 1.0,
+            fill_overprint: false,
+            gradient_angle: None,
             insets: default_insets(),
             vj: VerticalJustification::Top,
+            paragraph_spacing_limit: 0.0,
+            clip_text: false,
+            clip_graphic: true,
+            graphic_insets: None,
             first_baseline: FirstBaseline::Ascent,
             first_baseline_min: 0.0,
             rotation: 0.0,
@@ -279,8 +360,10 @@ impl Default for Cell {
             stroke_priorities: [0; 4],
             stroke_defined: [false; 4],
             style: String::new(),
+            style_direct: false,
             graphic: None,
             diagonal: CellDiagonal::default(),
+            unlinked: false,
         }
     }
 }
@@ -289,18 +372,40 @@ impl Cell {
     pub fn with_text(text: &str, para: ParaFormat) -> Cell {
         Cell { text: Story::with_text(StoryId(0), text, para), ..Default::default() }
     }
-    /// A cell with this cell's formatting and no text (new rows / columns, unmerged cells).
+
+    /// The cell style applied to this cell itself, if any (see [`Cell::style_direct`]).
+    pub fn direct_style(&self) -> Option<&str> {
+        (self.style_direct && !self.style.is_empty() && self.style != crate::NO_CELL_STYLE).then_some(self.style.as_str())
+    }
+
+    /// Sets `style` to `name` ("" or [None]: no style), applied to the cell itself when `direct`,
+    /// else given by its regions.
+    pub fn set_style(&mut self, name: &str, direct: bool) {
+        self.style = if name == crate::NO_CELL_STYLE { String::new() } else { name.to_string() };
+        self.style_direct = direct && !self.style.is_empty();
+    }
+    /// A cell with this cell's formatting, its style and whether that is direct included, and no
+    /// text (split and merged cells).
     pub fn blank_like(&self) -> Cell {
         let mut c = Cell { row_span: 1, col_span: 1, ..self.clone() };
-        let para = self.text.paras.first().cloned().map(|p| ParaFormat { table: None, ..p }).unwrap_or_default();
+        let para = self.text.paras.first().cloned().map(|p| ParaFormat { table: None, caption_of: None, ..p }).unwrap_or_default();
         let fmt = self.text.chars.first().map(|r| r.format.clone()).unwrap_or_default();
         c.text = Story::new(StoryId(0));
         c.text.paras[0] = para;
         c.text.chars[0].format = fmt;
         c
     }
+    /// A new cell with this cell's formatting and no text (new rows / columns), linked to its
+    /// table style's region styles. A direct style of this cell is the new one's too.
+    pub fn new_like(&self) -> Cell {
+        Cell { unlinked: false, ..self.blank_like() }
+    }
     pub fn has_fill(&self) -> bool {
         self.fill != designcraft_color::swatch::NONE
+    }
+    /// The insets of a graphic cell's content box (top, left, bottom, right).
+    pub fn graphic_box_insets(&self) -> [f64; 4] {
+        self.graphic_insets.unwrap_or(self.insets)
     }
 }
 
@@ -370,6 +475,103 @@ pub struct TableOptions {
     pub row_strokes: Option<AltStrokes>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column_strokes: Option<AltStrokes>,
+    /// Which continuation fragments repeat the header rows (when `repeat_header` is set).
+    #[serde(skip_serializing_if = "Break::is_every_column")]
+    pub header_break: Break,
+    /// Which continuation fragments repeat the footer rows (when `repeat_footer` is set).
+    #[serde(skip_serializing_if = "Break::is_every_column")]
+    pub footer_break: Break,
+    /// The header rows do not show in the table's first fragment.
+    #[serde(skip_serializing_if = "is_false")]
+    pub skip_first_header: bool,
+    /// The footer rows do not show in the table's last fragment.
+    #[serde(skip_serializing_if = "is_false")]
+    pub skip_last_footer: bool,
+    /// Columns at the `header_cols_side` edge that are row headers (export structure only).
+    #[serde(rename = "headerColumns", skip_serializing_if = "is_zero")]
+    pub header_cols: u32,
+    #[serde(rename = "headerColumnsSide", skip_serializing_if = "HeaderSide::is_left")]
+    pub header_cols_side: HeaderSide,
+    /// Absent in a file reads as `ColumnsInFront`, the order tables drew in before the option existed;
+    /// new tables take `BestJoins` from [`TableOptions::default`].
+    #[serde(default = "StrokeOrder::legacy_default", skip_serializing_if = "StrokeOrder::is_legacy_default")]
+    pub stroke_order: StrokeOrder,
+    /// Where the paragraphs flagged with `ParaFormat::caption_of` sit relative to the anchor paragraph.
+    #[serde(skip_serializing_if = "CaptionPosition::is_after")]
+    pub caption_position: CaptionPosition,
+}
+
+/// Which continuation fragments of a table repeat its header or footer rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Break {
+    /// Every fragment (every text column the table continues into).
+    #[default]
+    EveryColumn,
+    /// Headers: the first fragment in each frame; footers: the last one.
+    OncePerFrame,
+    /// Headers: the first fragment on each page; footers: the last one.
+    OncePerPage,
+}
+
+impl Break {
+    fn is_every_column(&self) -> bool {
+        *self == Break::EveryColumn
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HeaderSide {
+    #[default]
+    Left,
+    Right,
+}
+
+impl HeaderSide {
+    fn is_left(&self) -> bool {
+        *self == HeaderSide::Left
+    }
+}
+
+/// Which strokes draw on top where row and column strokes cross.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StrokeOrder {
+    /// The heavier stroke on top; equal weights as `ColumnsInFront`.
+    #[default]
+    BestJoins,
+    RowsInFront,
+    ColumnsInFront,
+    /// Draws as `RowsInFront`; kept apart so it round-trips through IDML.
+    Legacy,
+}
+
+impl StrokeOrder {
+    fn legacy_default() -> Self {
+        StrokeOrder::ColumnsInFront
+    }
+    fn is_legacy_default(&self) -> bool {
+        *self == StrokeOrder::ColumnsInFront
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptionPosition {
+    Before,
+    #[default]
+    After,
+}
+
+impl CaptionPosition {
+    fn is_after(&self) -> bool {
+        *self == CaptionPosition::After
+    }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn no_borders(borders: &[Option<CellStroke>; 4]) -> bool {
@@ -396,6 +598,14 @@ impl Default for TableOptions {
             alt_cols: None,
             row_strokes: None,
             column_strokes: None,
+            header_break: Break::EveryColumn,
+            footer_break: Break::EveryColumn,
+            skip_first_header: false,
+            skip_last_footer: false,
+            header_cols: 0,
+            header_cols_side: HeaderSide::Left,
+            stroke_order: StrokeOrder::BestJoins,
+            caption_position: CaptionPosition::After,
         }
     }
 }

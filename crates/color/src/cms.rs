@@ -647,10 +647,20 @@ pub struct ProofSetup {
 pub const PROCESS_PLATES: [&str; 4] = ["Cyan", "Magenta", "Yellow", "Black"];
 
 const LUT_N: usize = 17;
+/// Fixed-point scale of [`ProofLut`]'s integer nodes: 1.0 is `NODE_ONE`.
+const NODE_ONE: i64 = 1 << 16;
+/// Fixed-point scale of an interpolation weight along one axis.
+const FRAC_ONE: i64 = 1 << 12;
 
 /// A 17³ RGB → RGB lookup table with trilinear interpolation.
 pub struct ProofLut {
     data: Vec<[f32; 3]>,
+    /// `data` in fixed point, not clamped: the integer path clamps after interpolating, as
+    /// [`ProofLut::apply8`] does. Bounded so the weighted sums fit an `i64`.
+    fixed: Vec<[i32; 3]>,
+    /// For each 8-bit channel value: the lower node of its cell and its weight towards the upper
+    /// node, out of `FRAC_ONE`.
+    cell: [(u8, u16); 256],
 }
 
 impl ProofLut {
@@ -665,7 +675,16 @@ impl ProofLut {
                 }
             }
         }
-        Self { data }
+        let limit = (8 * NODE_ONE) as f64;
+        let fixed = data.iter().map(|v| v.map(|c| (f64::from(c) * NODE_ONE as f64).round().clamp(-limit, limit) as i32)).collect();
+        let cell = std::array::from_fn(|v| {
+            // v / 255 on a grid of n - 1 cells: v × (n - 1) / 255, as index and remainder.
+            let at = v * (n - 1);
+            let i = (at / 255).min(n - 2);
+            let rest = (at - i * 255) as i64;
+            (i as u8, ((rest * FRAC_ONE + 127) / 255) as u16)
+        });
+        Self { data, fixed, cell }
     }
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
         let n = LUT_N;
@@ -693,6 +712,69 @@ impl ProofLut {
     }
     pub fn apply8(&self, rgb: [u8; 3]) -> [u8; 3] {
         self.apply(rgb.map(|v| v as f32 / 255.0)).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
+
+    /// Proof premultiplied RGBA8 pixels in place: each pixel's straight colour through the
+    /// table, alpha kept, fully transparent pixels left as they are. Matches [`Self::apply8`]
+    /// within 1 per channel, in integer arithmetic, and looks a run of equal pixels up once.
+    pub fn apply_premul(&self, pixels: &mut [u8]) {
+        let mut last: Option<([u8; 4], [u8; 4])> = None;
+        for px in pixels.as_chunks_mut::<4>().0 {
+            let input = *px;
+            let a = input[3];
+            if a == 0 {
+                continue;
+            }
+            if let Some((seen, out)) = last
+                && seen == input
+            {
+                *px = out;
+                continue;
+            }
+            let rgb = if a == 255 {
+                [input[0], input[1], input[2]]
+            } else {
+                // Premultiplied → straight, rounded as the f32 path rounds.
+                let k = 255.0 / f32::from(a);
+                [input[0], input[1], input[2]].map(|v| (f32::from(v) * k).round().min(255.0) as u8)
+            };
+            let out = self.lookup8(rgb);
+            for c in 0..3 {
+                px[c] = ((u32::from(out[c]) * u32::from(a) + 127) / 255) as u8;
+            }
+            last = Some((input, *px));
+        }
+    }
+
+    /// [`Self::apply8`] on the fixed-point nodes.
+    fn lookup8(&self, rgb: [u8; 3]) -> [u8; 3] {
+        let n = LUT_N;
+        let [(ir, tr), (ig, tg), (ib, tb)] = rgb.map(|v| self.cell[usize::from(v)]);
+        let (ir, ig, ib) = (usize::from(ir), usize::from(ig), usize::from(ib));
+        let weights = |t: u16| [FRAC_ONE - i64::from(t), i64::from(t)];
+        let (wr, wg, wb) = (weights(tr), weights(tg), weights(tb));
+        let mut acc = [0i64; 3];
+        for (dr, wr) in wr.into_iter().enumerate() {
+            for (dg, wg) in wg.into_iter().enumerate() {
+                let wrg = wr * wg;
+                if wrg == 0 {
+                    continue;
+                }
+                for (db, wb) in wb.into_iter().enumerate() {
+                    let w = wrg * wb;
+                    if w == 0 {
+                        continue;
+                    }
+                    let v = self.fixed[((ir + dr) * n + ig + dg) * n + ib + db];
+                    for c in 0..3 {
+                        acc[c] += w * i64::from(v[c]);
+                    }
+                }
+            }
+        }
+        // acc is the value × NODE_ONE × FRAC_ONE³: clamped as `apply8` clamps, to 8 bits rounded.
+        let one = NODE_ONE * FRAC_ONE * FRAC_ONE * FRAC_ONE;
+        acc.map(|v| ((v.clamp(0, one) * 255 + one / 2) / one) as u8)
     }
 }
 

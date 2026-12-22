@@ -12,6 +12,8 @@ use crate::app::file_dialogs::{Bound, with_path};
 mod cell_options_form;
 pub(crate) mod char_sections;
 mod color_forms;
+#[cfg(test)]
+pub(crate) use color_forms::COLOR_SETTINGS_LOCK;
 mod command_form;
 pub(crate) mod document_forms;
 pub(crate) mod export_forms;
@@ -23,6 +25,8 @@ mod layout_forms;
 mod options;
 pub(crate) mod paragraph_forms;
 mod preferences;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod print_controls;
 mod special_forms;
 pub(crate) mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,13 +41,16 @@ mod successor_pending_tests;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod successor_tests;
-mod table_forms;
+pub(crate) mod table_forms;
 #[cfg(test)]
 pub(crate) mod table_layout_kit;
+pub(crate) mod table_sort_form;
 pub(crate) mod table_style_forms;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
-pub(crate) use table_forms::open_alternating_fills;
+pub(crate) use table_forms::{
+    default_style_dialog, open_alternating_fills, open_alternating_strokes, open_insert_tracks, open_table_options, open_with_default_style,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct MovePagesSource {
@@ -98,7 +105,7 @@ pub struct Dialog {
     /// from when it opened, so a bare `50` means what it did then. `None` falls back to `unit`.
     #[serde(skip)]
     pub vertical_unit: Option<Unit>,
-    /// The document contents the dialog opened with (Diagonal Lines), held while it is open: an
+    /// The document contents the dialog opened with (Cell Options), held while it is open: an
     /// edit replaces them, so a dialog whose document holds other contents knows it was edited.
     #[serde(skip)]
     pub contents: Option<std::sync::Arc<designcraft_doc::Document>>,
@@ -112,6 +119,12 @@ pub struct Dialog {
     /// documents or reordering pages rejects cleanly without touching another target.
     #[serde(skip)]
     pub(crate) move_pages_source: Option<MovePagesSource>,
+    #[cfg(windows)]
+    #[serde(skip)]
+    print_driver: print_controls::DriverDraft,
+    #[cfg(unix)]
+    #[serde(skip)]
+    print_paper: print_controls::PaperDraft,
 }
 
 impl Dialog {
@@ -134,7 +147,7 @@ impl Dialog {
                 json!({"type": "saddleStitch", "spaceBetween": "0 pt", "paper": "", "paperWidth": "", "paperHeight": "", "orientation": "landscape", "destination": "", "copies": 1, "duplex": "auto"})
             }
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
-            "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
+            "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0, "headerColumns": 0, "headerColumnsSide": "left"}),
             "convertTextToTable" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph", "columns": 1}),
             "convertTableToText" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph"}),
             "insertXref" => json!({"linkTo": "paragraph", "style": "", "target": "", "format": ""}),
@@ -222,17 +235,49 @@ impl Dialog {
             document: None,
             announce_status: false,
             move_pages_source: None,
+            #[cfg(windows)]
+            print_driver: Default::default(),
+            #[cfg(unix)]
+            print_paper: Default::default(),
         }
     }
+    /// A new queue starts with no driver settings and no refusal from the old one.
+    #[cfg(windows)]
+    pub(crate) fn forget_printer_driver(&mut self) {
+        if self.print_driver.error.is_some() {
+            self.fields.remove("status");
+        }
+        self.print_driver = Default::default();
+    }
+
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
             (self.id == "findChange" && matches!(key, "scope" | "story" | "objectMode")).then(|| (self.b("objectMode"), find_change_params(self)));
+        #[cfg(windows)]
+        if self.id == "print" && key == "printer" && self.fields.get(key) != Some(&value) {
+            self.forget_printer_driver();
+        }
         if self.id == "applyParent" && matches!(key, "parent" | "pages") && self.fields.get(key) != Some(&value) {
             self.fields.remove("status");
             self.announce_status = false;
         }
-        self.fields.insert(key.into(), value);
+        // Cell Options keeps its Diagonal Lines values in `diagonal`: `lines` and `inFront` are only there, and
+        // `diagonal.<key>` names its stroke keys, which share names with the Strokes and Fills keys.
+        let diagonal_key = match key {
+            "lines" | "inFront" => Some(key),
+            _ => key.strip_prefix("diagonal."),
+        };
+        match diagonal_key {
+            Some(k) if self.id == "cellOptions" => {
+                if let Some(Value::Object(diagonal)) = self.fields.get_mut("diagonal") {
+                    diagonal.insert(k.into(), value);
+                }
+            }
+            _ => {
+                self.fields.insert(key.into(), value);
+            }
+        }
         before.is_some_and(|(object_mode, params)| {
             object_mode != self.b("objectMode") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
         })
@@ -372,6 +417,132 @@ fn apply_parent_confirm_parent(d: &Dialog) -> Value {
     } else {
         Value::String(key)
     }
+}
+
+/// The New Parent or Parent Options dialog for `ui.dialog.open`, bound to the active document and its horizontal units.
+pub(crate) fn parent_dialog(app: &DesignApp, id: &str, fields: Value) -> Dialog {
+    let mut d = Dialog::new(id, fields);
+    if let Some(st) = app.session.active() {
+        d.document = Some((st.uid, st.identity_epoch));
+        let units = d.fields.get("units").and_then(|v| serde_json::from_value::<Unit>(v.clone()).ok()).unwrap_or(st.doc.settings.horizontal_units);
+        d.unit = units;
+        d.fields.entry("units").or_insert_with(|| json!(units));
+        fill_parent_dialog_defaults(&mut d, &st.doc);
+    }
+    d
+}
+
+/// Store what a menu-opened New Parent or Parent Options dialog starts with (Number of Pages and the
+/// page size) for every field the caller left out, so the form shows what is stored and OK sends it.
+fn fill_parent_dialog_defaults(d: &mut Dialog, doc: &designcraft_doc::Document) {
+    if d.id == "newParent" {
+        if !d.fields.contains_key("pages") {
+            d.fields.insert("pages".into(), json!(if doc.settings.facing_pages { 2 } else { 1 }));
+        }
+        if !d.fields.contains_key("width") {
+            set_exact_measure(d, "width", doc.settings.page_width);
+        }
+        if !d.fields.contains_key("height") {
+            set_exact_measure(d, "height", doc.settings.page_height);
+        }
+        return;
+    }
+    let Some(sp) = d
+        .fields
+        .get("parent")
+        .and_then(Value::as_u64)
+        .and_then(|id| doc.parent_index(designcraft_doc::SpreadId(id)))
+        .and_then(|i| doc.parents.get(i))
+    else {
+        return;
+    };
+    if !d.fields.contains_key("pages") {
+        let pages = sp.pages.len().max(1);
+        d.fields.insert("pages".into(), json!(pages));
+        d.fields.insert("pagesShown".into(), json!(pages));
+    }
+    let uniform = sp.pages.first().and_then(|p0| {
+        sp.pages.iter().all(|p| (p.width - p0.width).abs() < 0.01 && (p.height - p0.height).abs() < 0.01).then_some((p0.width, p0.height))
+    });
+    for (key, size) in [("width", uniform.map(|s| s.0)), ("height", uniform.map(|s| s.1))] {
+        if d.fields.contains_key(key) {
+            continue;
+        }
+        match size {
+            Some(pts) => set_exact_measure(d, key, pts),
+            None => {
+                d.fields.insert(key.into(), json!(""));
+            }
+        }
+        if let Some(v) = d.fields.get(key).cloned() {
+            d.fields.insert(format!("{key}Shown"), v);
+        }
+    }
+}
+
+fn check_parent_dialog_document(app: &DesignApp, d: &Dialog, title: &str) -> Result<(), String> {
+    let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    if active.is_none() && d.document.is_none() {
+        Err("no document open".into())
+    } else if active != d.document {
+        Err(format!("{title}: the document the dialog opened on is no longer active"))
+    } else {
+        Ok(())
+    }
+}
+
+fn parent_dialog_pages(d: &Dialog) -> Result<u64, String> {
+    let max = designcraft_doc::build::MAX_SPREAD_PAGES as f64;
+    d.n("pages")
+        .filter(|n| n.is_finite() && n.fract() == 0.0 && (1.0..=max).contains(n))
+        .map(|n| n as u64)
+        .ok_or_else(|| format!("Number of Pages: a whole number from 1 to {}", designcraft_doc::build::MAX_SPREAD_PAGES))
+}
+
+fn parent_dialog_dim(d: &Dialog, key: &str, label: &str) -> Result<f64, String> {
+    exact_measure(d, key)
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 15552.0)
+        .ok_or_else(|| format!("{label}: page size out of range (0 < size ≤ 216 in)"))
+}
+
+fn confirm_new_parent(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    check_parent_dialog_document(app, d, "New Parent")?;
+    let base = d.s("basedOn").parse::<u64>().map_or(Value::Null, |id| json!(id));
+    let pages = parent_dialog_pages(d)?;
+    let width = parent_dialog_dim(d, "width", "Width")?;
+    let height = parent_dialog_dim(d, "height", "Height")?;
+    let made = app.run(
+        "layout.parents.new",
+        json!({
+            "prefix": d.s("prefix"),
+            "name": d.s("name"),
+            "basedOn": base,
+            "pages": pages,
+            "width": width,
+            "height": height,
+        }),
+    )?;
+    if let Some(id) = made.get("id").and_then(Value::as_u64).map(designcraft_doc::SpreadId) {
+        crate::panels::pages::select_parent(app, Some(id));
+    }
+    Ok(made)
+}
+
+fn confirm_parent_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    check_parent_dialog_document(app, d, "Parent Options")?;
+    let base = d.s("basedOn").parse::<u64>().map_or(Value::Null, |id| json!(id));
+    let parent = d.fields.get("parent").cloned().unwrap_or(Value::Null);
+    let mut p = json!({"parent": parent, "prefix": d.s("prefix"), "name": d.s("name"), "basedOn": base});
+    if d.fields.contains_key("pages") && d.fields.get("pages") != d.fields.get("pagesShown") {
+        p["pages"] = json!(parent_dialog_pages(d)?);
+    }
+    if d.fields.contains_key("width") && d.fields.get("width") != d.fields.get("widthShown") {
+        p["width"] = json!(parent_dialog_dim(d, "width", "Width")?);
+    }
+    if d.fields.contains_key("height") && d.fields.get("height") != d.fields.get("heightShown") {
+        p["height"] = json!(parent_dialog_dim(d, "height", "Height")?);
+    }
+    app.run("layout.parents.options", p)
 }
 
 /// 0-based page indices as the 1-based range text To Pages takes: `[0, 1, 2, 4]` is `1-3, 5`.
@@ -1634,8 +1805,11 @@ pub fn open_print(app: &mut DesignApp) {
         "print",
         json!({
             "printers": p["printers"],
+            "defaultPrinter": p["default"],
             "printer": printer,
             "copies": 1,
+            "collate": true,
+            "grayscale": false,
             "range": "all",
             "pages": "1",
             "sequence": "all",
@@ -1654,6 +1828,19 @@ pub fn open_print(app: &mut DesignApp) {
             "compressImages": false,
         }),
     ));
+}
+
+/// Queue choices common to the print command and the Windows properties dialog.
+fn print_job_params(d: &Dialog) -> Value {
+    let printer = d.s("printer");
+    json!({
+        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
+        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
+        "collate": d.fields.get("collate").filter(|v| !v.is_null()).cloned().unwrap_or(json!(true)),
+        "duplex": print_choice(d, "duplex", json!("default")),
+        "grayscale": d.b("grayscale"),
+        "media": d.fields.get("media").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null),
+    })
 }
 
 /// File › Export PDF…: the "Export PDF" options dialog, seeded from the persisted settings
@@ -2158,7 +2345,6 @@ fn print_choice(d: &Dialog, k: &str, fallback: Value) -> Value {
 /// The `file.print` options the Print dialog's fields stand for (alternate-layout choices aside).
 pub(crate) fn print_params(d: &Dialog) -> Value {
     let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
-    let printer = d.s("printer");
     // A draft that sets the legacy boolean `marks: true` directly, with no individual mark, has all three marks on.
     let mut marks = marks_params(d);
     if !(d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo")) && d.b("marks") {
@@ -2167,21 +2353,18 @@ pub(crate) fn print_params(d: &Dialog) -> Value {
         }
     }
     let spreads = d.b("spreads");
-    json!({
-        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
-        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
-        "pages": pages,
-        "sequence": if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) },
-        "reverseOrder": d.b("reverseOrder"),
-        "spreads": spreads,
-        "scaling": print_choice(d, "scaling", json!("shrinkToFit")),
-        "duplex": print_choice(d, "duplex", json!("default")),
-        "bleed": d.b("bleed"),
-        "marks": marks,
-        "standard": print_choice(d, "standard", json!("none")),
-        "flatten": print_choice(d, "flatten", json!(false)),
-        "compressImages": d.b("compressImages"),
-    })
+    let mut params = print_job_params(d);
+    params["pages"] = pages;
+    params["sequence"] = if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) };
+    params["reverseOrder"] = json!(d.b("reverseOrder"));
+    params["spreads"] = json!(spreads);
+    params["scaling"] = print_choice(d, "scaling", json!("shrinkToFit"));
+    params["bleed"] = json!(d.b("bleed"));
+    params["marks"] = marks;
+    params["standard"] = print_choice(d, "standard", json!("none"));
+    params["flatten"] = print_choice(d, "flatten", json!(false));
+    params["compressImages"] = json!(d.b("compressImages"));
+    params
 }
 
 /// The PDF presets a document can be exported with, by name (Custom aside).
@@ -2529,6 +2712,10 @@ fn take_off_dialog_preview(app: &mut DesignApp, d: &mut Dialog) {
 pub(crate) fn replace_dialog(app: &mut DesignApp, d: Dialog) {
     if let Some(mut old) = app.ui.dialog.take() {
         end_dialog_preview(app, &mut old);
+        // Preferences' unsaved theme goes with it, as Cancel drops it.
+        if old.id == "preferences" {
+            app.appearance.drop_draft();
+        }
     }
     app.ui.dialog = Some(d);
 }
@@ -2664,18 +2851,20 @@ fn refuse_ok_during_interaction(app: &mut DesignApp, mut d: Dialog) -> Result<Di
     Err(FINISH_OPEN_INTERACTION.into())
 }
 
-/// Whether command `id` runs Undo or Redo: `edit.undo`, `edit.redo`, or a script with one of them
-/// among its steps. A script that runs another script counts, since that script's text may come
-/// from an earlier step's result.
+/// Whether command `id` moves through the undo history: `edit.undo`, `edit.redo`, the History
+/// panel's `edit.history.*` commands, or a script with one of them among its steps. A script that
+/// runs another script counts, since that script's text may come from an earlier step's result.
 pub(crate) fn runs_history(id: &str, params: &Value) -> bool {
+    fn moves(id: &str) -> bool {
+        matches!(id, "edit.undo" | "edit.redo") || id.starts_with("edit.history.")
+    }
     match id {
-        "edit.undo" | "edit.redo" => true,
         "script.run" => params
             .get("text")
             .and_then(Value::as_str)
             .and_then(|t| designcraft_engine::script::parse(t).ok())
-            .is_some_and(|steps| steps.iter().any(|s| matches!(s.command.as_str(), "edit.undo" | "edit.redo" | "script.run"))),
-        _ => false,
+            .is_some_and(|steps| steps.iter().any(|s| moves(&s.command) || s.command == "script.run")),
+        _ => moves(id),
     }
 }
 
@@ -3226,7 +3415,7 @@ const SETUP_EDGES: [&str; 4] = ["Top", "Bottom", "Inside", "Outside"];
 
 /// The units Document Setup shows its measures in (the document's horizontal units).
 fn setup_units(d: &Dialog) -> Unit {
-    d.fields.get("units").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(Unit::Picas)
+    d.fields.get("units").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(d.unit)
 }
 
 /// A Document Setup measure in points, read as every dialog reads its measures.
@@ -3319,7 +3508,7 @@ pub fn open_adjust_layout(app: &mut DesignApp) {
 
 /// A measure in points for Adjust Layout: the exact value recorded for the text the field still
 /// shows (an opened value, a preset or a swapped orientation), else the text as read.
-fn exact_measure(d: &Dialog, key: &str) -> Option<f64> {
+pub(crate) fn exact_measure(d: &Dialog, key: &str) -> Option<f64> {
     if let Some([text, pts]) = d.fields.get(&format!("{key}Exact")).and_then(Value::as_array).map(Vec::as_slice)
         && d.fields.get(key) == Some(text)
         && let Some(v) = pts.as_f64().filter(|v| v.is_finite())
@@ -3330,7 +3519,7 @@ fn exact_measure(d: &Dialog, key: &str) -> Option<f64> {
 }
 
 /// Shows `pts` in `key`'s field (in the dialog's units) and records the exact value behind the text.
-pub(super) fn set_exact_measure(d: &mut Dialog, key: &str, pts: f64) {
+pub(crate) fn set_exact_measure(d: &mut Dialog, key: &str, pts: f64) {
     let text = json!(format_measure(pts, setup_units(d)));
     d.fields.insert(format!("{key}Exact"), json!([text.clone(), pts]));
     d.fields.insert(key.into(), text);
@@ -3463,12 +3652,17 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "goToPage" => crate::i18n::tr(&app.ui.language, "Go to Page"),
         "insertPages" => crate::i18n::tr(&app.ui.language, "Insert Pages"),
         "applyParent" => crate::i18n::tr(&app.ui.language, "Apply Parent to Pages"),
+        // Without a text caret the same dialog makes the table's frame too.
+        "insertTable" if d.b("create") => crate::i18n::tr(&app.ui.language, "Create Table"),
         "insertTable" => crate::i18n::tr(&app.ui.language, "Insert Table…").trim_end_matches('…').trim_end(),
         // The menu items' translations (every language has them), without the ellipsis.
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
         "convertTableToText" => crate::i18n::tr(&app.ui.language, "Convert Table to Text…").trim_end_matches('…').trim_end(),
-        "cellOptions" | "diagonalLines" => crate::i18n::tr(&app.ui.language, "Cell Options"),
-        table_forms::ALTERNATING_FILLS_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
+        "cellOptions" => crate::i18n::tr(&app.ui.language, "Cell Options"),
+        table_forms::TABLE_OPTIONS_ID => crate::i18n::tr(&app.ui.language, "Table Options"),
+        table_forms::INSERT_ROWS_ID => crate::i18n::tr(&app.ui.language, "Insert Rows"),
+        table_forms::INSERT_COLUMNS_ID => crate::i18n::tr(&app.ui.language, "Insert Columns"),
+        table_sort_form::ID => crate::i18n::tr(&app.ui.language, "Sort"),
         "createGuides" => crate::i18n::tr(&app.ui.language, "Create Guides"),
         "marginsAndColumns" => crate::i18n::tr(&app.ui.language, "Margins and Columns"),
         "textFrameOptions" => crate::i18n::tr(&app.ui.language, "Text Frame Options"),
@@ -3483,7 +3677,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "paragraphStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Paragraph Style"),
         "paragraphStyleOptions" => crate::i18n::tr(&app.ui.language, "Paragraph Style Options"),
         "deleteParagraphStyle" => crate::i18n::tr(&app.ui.language, "Delete Paragraph Style"),
-        id if table_style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, table_style_forms::title(id)),
+        id if table_style_forms::IDS.contains(&id) => crate::i18n::tr(&app.ui.language, table_style_forms::title(d)),
         "characterStyleOptions" if d.b("new") => crate::i18n::tr(&app.ui.language, "New Character Style"),
         "characterStyleOptions" => crate::i18n::tr(&app.ui.language, "Character Style Options"),
         "deleteCharacterStyle" => crate::i18n::tr(&app.ui.language, "Delete Character Style"),
@@ -3513,10 +3707,12 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "deletePages" => crate::i18n::tr(&app.ui.language, "Warning"),
         "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Chapters Outside the Book's Folder"),
         "pagesPanelOptions" => crate::i18n::tr(&app.ui.language, "Panel Options"),
+        "newParent" => crate::i18n::tr(&app.ui.language, "New Parent"),
         "parentOptions" => crate::i18n::tr(&app.ui.language, "Parent Options"),
         "updateLink" => crate::i18n::tr(&app.ui.language, "Update Link"),
         "menus" => crate::i18n::tr(&app.ui.language, "Menu Customization"),
         "importOptions" => crate::i18n::tr(&app.ui.language, "Import Options"),
+        "spreadsheetImportOptions" => crate::i18n::tr(&app.ui.language, "Spreadsheet Import Options"),
         "loadStyles" => crate::i18n::tr(&app.ui.language, "Load Styles"),
         "fittingOptions" => crate::i18n::tr(&app.ui.language, "Frame Fitting Options"),
         "qrCode" => crate::i18n::tr(&app.ui.language, "Generate QR Code"),
@@ -3602,31 +3798,161 @@ pub fn show_in(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     }
 }
 
-/// Cell Options keys (`table.getCellStroke` names) and whether each belongs to the stroke.
-const CELL_OPTION_KEYS: [(&str, bool); 8] =
-    [("weight", true), ("type", true), ("color", true), ("tint", true), ("gapColor", true), ("gapTint", true), ("fill", false), ("fillTint", false)];
+/// Cell Options keys of Strokes and Fills (`table.getCellStroke` names) and whether each belongs to the stroke.
+const CELL_OPTION_KEYS: [(&str, bool); 11] = [
+    ("weight", true),
+    ("type", true),
+    ("color", true),
+    ("tint", true),
+    ("gapColor", true),
+    ("gapTint", true),
+    ("overprint", true),
+    ("gapOverprint", true),
+    ("fill", false),
+    ("fillTint", false),
+    ("fillOverprint", false),
+];
 
-/// Table › Cell Options › Strokes and Fills… for the target cells. The fields start from the
-/// cells' values (`seed`); OK applies the fields that differ from it.
+/// Cell Options keys of the Text, Graphics and Rows and Columns tabs: the `table.getCellOptions` name, and the
+/// `table.setCell` key it is sent as (`rowOptions.*` for a row option, `columnOptions.*` for a column option).
+const CELL_FIELD_KEYS: [(&str, &str); 12] = [
+    ("vj", "vj"),
+    ("paragraphSpacingLimit", "paragraphSpacingLimit"),
+    ("firstBaseline", "firstBaseline"),
+    ("firstBaselineMin", "firstBaselineMin"),
+    ("rotation", "rotation"),
+    ("clipText", "clipText"),
+    ("clipGraphic", "clipGraphic"),
+    ("rowHeight", "rowOptions.height"),
+    ("rowMode", "rowOptions.mode"),
+    ("maxHeight", "rowOptions.maxHeight"),
+    ("keepWithNext", "rowOptions.keepWithNext"),
+    ("start", "rowOptions.start"),
+];
+
+/// The column width field and its `table.setCell` key.
+const COLUMN_WIDTH_KEY: (&str, &str) = ("columnWidth", "columnOptions.width");
+
+/// The inset sides, in `[t, l, b, r]` order: the `table.setCell` side name and the draft field of the cell insets
+/// (Text) and of the graphic insets (Graphics).
+pub(super) const CELL_INSET_SIDES: [(&str, &str, &str); 4] = [
+    ("top", "insetTop", "graphicInsetTop"),
+    ("left", "insetLeft", "graphicInsetLeft"),
+    ("bottom", "insetBottom", "graphicInsetBottom"),
+    ("right", "insetRight", "graphicInsetRight"),
+];
+
+/// The Cell Options tabs: the `tab` field's value and its caption.
+pub(super) const CELL_OPTIONS_TABS: [(&str, &str); 5] = [
+    ("text", "Text"),
+    ("graphics", "Graphics"),
+    ("strokesFills", "Strokes and Fills"),
+    ("rowsColumns", "Rows and Columns"),
+    ("diagonalLines", "Diagonal Lines"),
+];
+
+/// Table › Cell Options › Strokes and Fills….
 pub fn open_cell_options(app: &mut DesignApp) -> Result<Value, String> {
-    let edges = crate::panels::cell_stroke::edges_param(&[true; 6]);
-    let cur = app.session.execute("table.getCellStroke", &json!({"edges": edges})).map_err(|e| e.to_string())?;
-    let mut fields = Map::new();
-    for (k, _) in CELL_OPTION_KEYS {
-        fields.insert(k.into(), cur[k].clone());
-    }
-    fields.insert("seed".into(), Value::Object(fields.clone()));
-    fields.insert("edges".into(), edges);
-    app.ui.dialog = Some(Dialog::new("cellOptions", Value::Object(fields)));
+    open_cell_options_at(app, "strokesFills")
+}
+
+/// Table › Cell Options at `tab` (a `CELL_OPTIONS_TABS` value; another one opens Text).
+pub fn open_cell_options_at(app: &mut DesignApp, tab: &str) -> Result<Value, String> {
+    app.ui.dialog = Some(cell_options_dialog(app, json!({"tab": tab}))?);
     Ok(Value::Null)
+}
+
+/// The Cell Options dialog for the target cells. Its fields start from the cells' values, which it also keeps as
+/// `seed`; OK applies the fields that differ from them. `params` (from `ui.dialog.open`) may name the `tab` and enter
+/// field values in place of the cells' values, with the Diagonal Lines values in a `diagonal` object. The dialog keeps
+/// the document it opened in (`document`: uid and identity epoch, and `Dialog::contents`) and its target cells
+/// (`cells`), so OK edits those cells or nothing.
+pub fn cell_options_dialog(app: &mut DesignApp, params: Value) -> Result<Dialog, String> {
+    let opts = app.session.execute("table.getCellOptions", &json!({})).map_err(|e| e.to_string())?;
+    let cells = json!({"story": opts["story"], "table": opts["table"], "rows": opts["rows"], "cols": opts["cols"]});
+    let edges = crate::panels::cell_stroke::edges_param(&[true; 6]);
+    let mut stroke_query = cells.clone();
+    stroke_query["edges"] = edges.clone();
+    let stroke = app.session.execute("table.getCellStroke", &stroke_query).map_err(|e| e.to_string())?;
+    let diagonal = app.session.execute("table.getCellDiagonal", &cells).map_err(|e| e.to_string())?;
+    let st = app.session.active().ok_or("no document open")?;
+    let document = json!({"uid": st.uid, "epoch": st.identity_epoch});
+    let contents = st.doc.clone();
+    let mut fields = Map::new();
+    for (k, is_stroke) in CELL_OPTION_KEYS {
+        fields.insert(k.into(), if is_stroke { stroke[k].clone() } else { opts[k].clone() });
+    }
+    for (k, _) in CELL_FIELD_KEYS.into_iter().chain([COLUMN_WIDTH_KEY]) {
+        fields.insert(k.into(), opts[k].clone());
+    }
+    for (i, (_, inset, graphic)) in CELL_INSET_SIDES.into_iter().enumerate() {
+        fields.insert(inset.into(), opts["insets"][i].clone());
+        fields.insert(graphic.into(), opts["graphicInsets"][i].clone());
+    }
+    let diagonal: Map<String, Value> = DIAGONAL_KEYS.iter().map(|k| ((*k).to_owned(), diagonal[*k].clone())).collect();
+    fields.insert("diagonal".into(), Value::Object(diagonal));
+    fields.insert("seed".into(), Value::Object(fields.clone()));
+    if let Value::Object(given) = params {
+        for (k, v) in given {
+            if matches!(k.as_str(), "seed" | "document" | "cells" | "edges" | "_overset" | "_graphicCells" | "_cellCount" | "_startRow") {
+                continue;
+            }
+            if k == "diagonal" {
+                if let (Value::Object(d), Some(Value::Object(held))) = (v, fields.get_mut("diagonal")) {
+                    held.extend(d.into_iter().filter(|(k, _)| DIAGONAL_KEYS.contains(&k.as_str())));
+                }
+                continue;
+            }
+            fields.insert(k, v);
+        }
+    }
+    let tab = fields.get("tab").and_then(Value::as_str).filter(|t| CELL_OPTIONS_TABS.iter().any(|(id, _)| id == t)).unwrap_or("text").to_owned();
+    fields.insert("tab".into(), json!(tab));
+    fields.insert("edges".into(), edges);
+    // "Make all settings the same" starts on for cells whose four insets are one value.
+    let insets = opts["insets"].as_array().cloned().unwrap_or_default();
+    let even = insets.first().is_some_and(|first| !first.is_null() && insets.iter().all(|side| side == first));
+    fields.entry("insetLinked").or_insert(json!(even));
+    fields.insert("_overset".into(), opts["overset"].clone());
+    fields.insert("_graphicCells".into(), opts["graphicCells"].clone());
+    let range = |k: &str| opts[k].as_array().and_then(|a| Some((a.first()?.as_u64()? as usize, a.get(1)?.as_u64()? as usize)));
+    let count = match (range("rows"), range("cols"), opts["story"].as_u64(), opts["table"].as_u64()) {
+        (Some((r0, r1)), Some((c0, c1)), Some(sid), Some(tid)) => st
+            .doc
+            .story(designcraft_doc::StoryId(sid))
+            .and_then(|story| story.find_table(tid))
+            .map_or(0, |t| t.selected_owners(designcraft_doc::CellRange { r0, c0, r1, c1 }).len()),
+        _ => 0,
+    };
+    fields.insert("_cellCount".into(), json!(count));
+    // A table nested in a cell takes no Start Row.
+    let start_row = match (opts["story"].as_u64(), opts["table"].as_u64()) {
+        (Some(sid), Some(tid)) => st.doc.story(designcraft_doc::StoryId(sid)).is_some_and(|story| story.takes_row_start(tid)),
+        _ => false,
+    };
+    fields.insert("_startRow".into(), json!(start_row));
+    fields.insert("document".into(), document);
+    fields.insert("cells".into(), cells);
+    let mut d = Dialog::new("cellOptions", Value::Object(fields));
+    d.contents = Some(contents);
+    d.unit = doc_unit(app);
+    Ok(d)
 }
 
 /// Cell Options with a new edge choice: the stroke fields the user hasn't changed show the
 /// chosen edges' values, and every stroke field's seed becomes those values, so OK applies
 /// exactly the fields that differ from what the chosen edges show.
 fn cell_options_edges_changed(app: &mut DesignApp, d: &mut Dialog, edges: &crate::panels::cell_stroke::Edges) {
-    d.fields.insert("edges".into(), crate::panels::cell_stroke::edges_param(edges));
-    let cur = crate::panels::cell_stroke::current(app, edges);
+    let param = crate::panels::cell_stroke::edges_param(edges);
+    d.fields.insert("edges".into(), param.clone());
+    let cur = match d.fields.get("cells") {
+        Some(Value::Object(cells)) if edges.iter().any(|on| *on) => {
+            let mut query = cells.clone();
+            query.insert("edges".into(), param);
+            app.session.execute("table.getCellStroke", &Value::Object(query)).unwrap_or(Value::Null)
+        }
+        _ => crate::panels::cell_stroke::current(app, edges),
+    };
     let mut seed = d.fields.get("seed").and_then(Value::as_object).cloned().unwrap_or_default();
     for (k, stroke) in CELL_OPTION_KEYS {
         if !stroke {
@@ -3649,22 +3975,27 @@ fn same_cell_value(seed: Option<&Value>, k: &str, v: &Value) -> bool {
     seed == Some(v) || (k == "type" && v.as_str().is_some_and(|name| seed == Some(&json!({"kind": name}))))
 }
 
-/// Apply the Cell Options fields that differ from the cells' values, as one `table.setCell`.
-fn confirm_cell_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    let seed = d.fields.get("seed").cloned().unwrap_or(Value::Null);
-    let mut stroke = Map::new();
+/// The `table.setCell` parameters of the Cell Options fields that differ from the cells' values (`seed`): every tab's,
+/// without the target cells.
+fn cell_options_params(d: &Dialog) -> Map<String, Value> {
+    let empty = Map::new();
+    let seed = d.fields.get("seed").and_then(Value::as_object).unwrap_or(&empty);
+    let changed = |fields: &Map<String, Value>, seed: &Map<String, Value>, k: &str| {
+        fields.get(k).filter(|v| !v.is_null() && !same_cell_value(seed.get(k), k, v)).cloned()
+    };
     let mut params = Map::new();
+    let mut stroke = Map::new();
     for (k, is_stroke) in CELL_OPTION_KEYS {
-        let Some(v) = d.fields.get(k).filter(|v| !v.is_null() && !same_cell_value(seed.get(k), k, v)) else { continue };
+        let Some(v) = changed(&d.fields, seed, k) else { continue };
         match (is_stroke, k) {
             (true, _) => {
-                stroke.insert(k.into(), v.clone());
+                stroke.insert(k.into(), v);
             }
             (false, "fillTint") => {
-                params.insert("tint".into(), v.clone());
+                params.insert("tint".into(), v);
             }
             _ => {
-                params.insert(k.into(), v.clone());
+                params.insert(k.into(), v);
             }
         }
     }
@@ -3672,10 +4003,98 @@ fn confirm_cell_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String
         stroke.insert("edges".into(), d.fields.get("edges").cloned().unwrap_or(json!("all")));
         params.insert("stroke".into(), Value::Object(stroke));
     }
-    if params.is_empty() {
+    for (k, to) in CELL_FIELD_KEYS.into_iter().chain([COLUMN_WIDTH_KEY]) {
+        let Some(v) = changed(&d.fields, seed, k) else { continue };
+        match to.split_once('.') {
+            Some((group, key)) => {
+                if let Value::Object(g) = params.entry(group).or_insert_with(|| json!({})) {
+                    g.insert(key.into(), v);
+                }
+            }
+            None => {
+                params.insert(to.into(), v);
+            }
+        }
+    }
+    // Only the sides that changed, so one side applies to cells whose other sides differ.
+    for (param, graphic) in [("insets", false), ("graphicInsets", true)] {
+        let sides: Map<String, Value> = CELL_INSET_SIDES
+            .iter()
+            .filter_map(|side| {
+                let key = if graphic { side.2 } else { side.1 };
+                changed(&d.fields, seed, key).map(|v| (side.0.to_owned(), v))
+            })
+            .collect();
+        if !sides.is_empty() {
+            params.insert(param.into(), Value::Object(sides));
+        }
+    }
+    let fields = d.fields.get("diagonal").and_then(Value::as_object).unwrap_or(&empty);
+    let seed = seed.get("diagonal").and_then(Value::as_object).unwrap_or(&empty);
+    let diagonal: Map<String, Value> = DIAGONAL_KEYS.iter().filter_map(|k| changed(fields, seed, k).map(|v| ((*k).to_owned(), v))).collect();
+    if !diagonal.is_empty() {
+        params.insert("diagonal".into(), Value::Object(diagonal));
+    }
+    params
+}
+
+/// Whether the target table of the open Cell Options is the table it was when the dialog opened, in the active
+/// document, so its saved range still names the same cells after an edit elsewhere (a stroke style deleted while the
+/// dialog was open). Cells have no identity of their own: rows sorted, or a row inserted above and another deleted,
+/// keep the grid and can keep the target cells' text while other cells move into the range, so any edit to the table
+/// refuses.
+fn same_cell_grid(app: &DesignApp, d: &Dialog) -> bool {
+    let cells = d.fields.get("cells");
+    let id = |k: &str| cells.and_then(|c| c.get(k)).and_then(Value::as_u64);
+    let (Some(story), Some(table), Some(before)) = (id("story"), id("table"), d.contents.as_ref()) else {
+        return false;
+    };
+    fn table_of(doc: &designcraft_doc::Document, story: u64, table: u64) -> Option<&designcraft_doc::Table> {
+        doc.story(designcraft_doc::StoryId(story)).and_then(|s| s.find_table(table))
+    }
+    let now = app.session.active().and_then(|st| table_of(&st.doc, story, table));
+    now.is_some() && now == table_of(before, story, table)
+}
+
+/// Whether a refused Cell Options stays open to be corrected: its document is open and its cells are still there.
+fn cell_options_correctable(app: &DesignApp, d: &Dialog) -> bool {
+    match dialog_document(app, d) {
+        DialogDocument::Ready | DialogDocument::Inactive => true,
+        DialogDocument::Changed => same_cell_grid(app, d),
+        DialogDocument::Gone => false,
+    }
+}
+
+/// Apply the Cell Options fields that differ from the cells' values, as one `table.setCell` on the cells the dialog
+/// opened for, in the document it opened in; the change is announced.
+fn confirm_cell_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    match dialog_document(app, d) {
+        DialogDocument::Ready => {}
+        DialogDocument::Changed if same_cell_grid(app, d) => {}
+        DialogDocument::Inactive => return Err("Cell Options: the document the dialog opened in is not the active document".into()),
+        DialogDocument::Changed => return Err("Cell Options: the document changed while the dialog was open".into()),
+        DialogDocument::Gone => return Err("Cell Options: the document the dialog opened in was closed or reverted".into()),
+    }
+    let Some(Value::Object(cells)) = d.fields.get("cells") else {
+        return Err("Cell Options: the dialog has no target cells".into());
+    };
+    let edits = cell_options_params(d);
+    if edits.is_empty() {
         return Ok(Value::Null);
     }
-    app.run("table.setCell", Value::Object(params))
+    let mut params = cells.clone();
+    params.extend(edits);
+    let before = app.session.active().map(|st| st.doc.clone());
+    let r = app.run("table.setCell", Value::Object(params))?;
+    // The cells may already have every value: then the document is the one it was and there is nothing to announce.
+    if before.zip(app.session.active()).is_some_and(|(b, st)| std::sync::Arc::ptr_eq(&b, &st.doc)) {
+        return Ok(r);
+    }
+    let lang = app.ui.language.clone();
+    let n = d.fields.get("_cellCount").and_then(Value::as_u64).unwrap_or(0);
+    let changed = crate::i18n::tr(&lang, "{n} cells changed").replace("{n}", &n.to_string());
+    app.status(format!("{}: {changed}", crate::i18n::tr(&lang, "Cell Options")));
+    Ok(r)
 }
 
 /// The line buttons of Cell Options › Diagonal Lines: the `diagonal.lines` name and its label.
@@ -3686,44 +4105,24 @@ const DIAGONAL_LINES: [(&str, &str); 4] = [
     ("crossed", "Crossed Diagonal Lines"),
 ];
 
-/// Cell Options › Diagonal Lines keys (`table.getCellDiagonal` names).
-const DIAGONAL_KEYS: [&str; 8] = ["lines", "weight", "type", "color", "tint", "gapColor", "gapTint", "inFront"];
+/// Cell Options › Diagonal Lines keys (`table.getCellDiagonal` names), held in the dialog's `diagonal` field.
+pub(super) const DIAGONAL_KEYS: [&str; 10] =
+    ["lines", "weight", "type", "color", "tint", "gapColor", "gapTint", "overprint", "gapOverprint", "inFront"];
 
-/// Table › Cell Options › Diagonal Lines… for the target cells. The fields start from the
-/// cells' values (`seed`); OK applies the fields that differ from it. The dialog keeps the
-/// document it opened in (`document`: uid and identity epoch, and `Dialog::contents`) and its
-/// target cells (`cells`).
+/// Table › Cell Options › Diagonal Lines….
 pub fn open_diagonal_lines(app: &mut DesignApp) -> Result<Value, String> {
-    app.ui.dialog = Some(diagonal_lines_dialog(app, Value::Null)?);
-    Ok(Value::Null)
+    open_cell_options_at(app, "diagonalLines")
 }
 
-/// The Diagonal Lines dialog for the target cells, with the `DIAGONAL_KEYS` values in `params`
-/// (from `ui.dialog.open`) entered in place of the cells' values.
+/// `ui.dialog.open` with id `diagonalLines`: Cell Options at Diagonal Lines, with the `DIAGONAL_KEYS` values in
+/// `params` entered in place of the cells' values.
 pub fn diagonal_lines_dialog(app: &mut DesignApp, params: Value) -> Result<Dialog, String> {
-    let cur = app.session.execute("table.getCellDiagonal", &json!({})).map_err(|e| e.to_string())?;
-    let st = app.session.active().ok_or("no document open")?;
-    let document = json!({"uid": st.uid, "epoch": st.identity_epoch});
-    let contents = st.doc.clone();
-    let mut fields = Map::new();
-    for k in DIAGONAL_KEYS {
-        fields.insert(k.into(), cur[k].clone());
-    }
-    fields.insert("seed".into(), Value::Object(fields.clone()));
-    for k in DIAGONAL_KEYS {
-        if let Some(v) = params.get(k) {
-            fields.insert(k.into(), v.clone());
-        }
-    }
-    fields.insert("document".into(), document);
-    fields.insert("cells".into(), json!({"story": cur["story"], "table": cur["table"], "rows": cur["rows"], "cols": cur["cols"]}));
-    let mut d = Dialog::new("diagonalLines", Value::Object(fields));
-    d.contents = Some(contents);
-    Ok(d)
+    let diagonal: Map<String, Value> = DIAGONAL_KEYS.iter().filter_map(|k| params.get(*k).map(|v| ((*k).to_owned(), v.clone()))).collect();
+    cell_options_dialog(app, json!({"tab": "diagonalLines", "diagonal": diagonal}))
 }
 
-/// Where the document a dialog that targets cells or a table opened in is now (Diagonal Lines,
-/// Alternating Fills): the dialog keeps `fields["document"]` (uid and identity epoch) and its
+/// Where the document a dialog that targets cells or a table opened in is now (Cell Options,
+/// Table Options): the dialog keeps `fields["document"]` (uid and identity epoch) and its
 /// `contents`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum DialogDocument {
@@ -3755,33 +4154,6 @@ pub(super) fn dialog_document(app: &DesignApp, d: &Dialog) -> DialogDocument {
     } else {
         DialogDocument::Ready
     }
-}
-
-/// Apply the Diagonal Lines fields that differ from the cells' values, as one `table.setCell`
-/// on the cells the dialog opened for, in the document it opened in.
-fn confirm_diagonal_lines(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    match dialog_document(app, d) {
-        DialogDocument::Ready => {}
-        DialogDocument::Inactive => return Err("Diagonal Lines: the document the dialog opened in is not the active document".into()),
-        DialogDocument::Changed => return Err("Diagonal Lines: the document changed while the dialog was open".into()),
-        DialogDocument::Gone => return Err("Diagonal Lines: the document the dialog opened in was closed or reverted".into()),
-    }
-    let Some(Value::Object(cells)) = d.fields.get("cells") else {
-        return Err("Diagonal Lines: the dialog has no target cells".into());
-    };
-    let seed = d.fields.get("seed").cloned().unwrap_or(Value::Null);
-    let mut diagonal = Map::new();
-    for k in DIAGONAL_KEYS {
-        if let Some(v) = d.fields.get(k).filter(|v| !v.is_null() && !same_cell_value(seed.get(k), k, v)) {
-            diagonal.insert(k.into(), v.clone());
-        }
-    }
-    if diagonal.is_empty() {
-        return Ok(Value::Null);
-    }
-    let mut params = cells.clone();
-    params.insert("diagonal".into(), Value::Object(diagonal));
-    app.run("table.setCell", Value::Object(params))
 }
 
 /// Delete absolute pages `pages` as the Pages panel and Layout › Pages › Delete Page do: when
@@ -3827,12 +4199,8 @@ pub fn cancel(app: &mut DesignApp) {
         {
             let _ = app.run("app.language", json!({"lang": lang}));
         }
-        // The Color Theme shown while choosing goes back too.
-        if let Some(b) = d.fields.get("openedBrightness").and_then(Value::as_str)
-            && b != app.ui.brightness.id()
-        {
-            let _ = app.run("window.brightness", json!({"brightness": b}));
-        }
+        // The theme shown while choosing goes back too.
+        app.appearance.drop_draft();
     }
 }
 
@@ -4072,22 +4440,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        "insertTable" => {
-            // The table and its style in one step; a style that is gone leaves the document alone,
-            // and the dialog stays open to be corrected.
-            let style = table_style_value(&d);
-            let r = app.run(
-                "table.insert",
-                json!({"rows": d.n("bodyRows").unwrap_or(4.0).max(1.0) as u64, "cols": d.n("columns").unwrap_or(4.0).max(1.0) as u64,
-                    "headerRows": d.n("headerRows").unwrap_or(0.0).max(0.0) as u64, "footerRows": d.n("footerRows").unwrap_or(0.0).max(0.0) as u64,
-                    "tableStyle": style}),
-            );
-            if let Err(e) = &r {
-                app.status(e.clone());
-                app.ui.dialog = Some(d);
-            }
-            r
-        }
+        "insertTable" => table_forms::confirm_insert_table(app, d),
         "numberingSection" => {
             // On an error the dialog stays open to be corrected.
             let r = crate::section_options::confirm(app, &d);
@@ -4097,10 +4450,12 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
-        table_forms::ALTERNATING_FILLS_ID => {
+        table_forms::INSERT_ROWS_ID | table_forms::INSERT_COLUMNS_ID => table_forms::confirm_insert_tracks(app, d),
+        table_sort_form::ID => table_sort_form::confirm(app, d),
+        table_forms::TABLE_OPTIONS_ID => {
             // On an error the dialog stays open to be corrected, unless the document it opened in was closed, reverted
             // or edited.
-            let r = table_forms::confirm_alternating_fills(app, &d);
+            let r = table_forms::confirm_table_options(app, &d);
             if let Err(e) = &r {
                 app.status(e.clone());
                 if matches!(dialog_document(app, &d), DialogDocument::Ready | DialogDocument::Inactive) {
@@ -4113,21 +4468,12 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         "cellOptions" => {
-            // On an error the dialog stays open to be corrected.
+            // On an error the dialog stays open to be corrected, unless the document it opened
+            // in was closed or reverted, or its target table changed shape.
             let r = confirm_cell_options(app, &d);
             if let Err(e) = &r {
                 app.status(e.clone());
-                app.ui.dialog = Some(d);
-            }
-            r
-        }
-        "diagonalLines" => {
-            // On an error the dialog stays open to be corrected, unless the document it opened
-            // in was closed, reverted or edited.
-            let r = confirm_diagonal_lines(app, &d);
-            if let Err(e) = &r {
-                app.status(e.clone());
-                if matches!(dialog_document(app, &d), DialogDocument::Ready | DialogDocument::Inactive) {
+                if cell_options_correctable(app, &d) {
                     app.ui.dialog = Some(d);
                 }
             }
@@ -4357,7 +4703,13 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 let [r, g, b] = nums::<3>(&d, "rgb").ok_or("no colour")?.map(|v| v / 255.0);
                 json!({"model": "rgb", "r": r, "g": g, "b": b})
             };
-            app.run("object.color", json!({"color": color, "target": d.s("target"), "text": d.b("text")}))
+            let mut params = json!({"color": color, "target": d.s("target"), "text": d.b("text")});
+            // Opened with cells selected in container mode: the colour goes to those cells.
+            if d.b("cells") {
+                params["cells"] = json!(true);
+                params["edges"] = d.fields.get("edges").cloned().unwrap_or(Value::Null);
+            }
+            app.run("object.color", params)
         }
         "layerOptions" => {
             let hidden: Vec<Value> = d
@@ -4497,7 +4849,17 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["layouts"] = chosen;
                 params["separateJobs"] = json!(d.b("separateJobs"));
             }
-            let r = match app.run("file.print", params) {
+            #[cfg(windows)]
+            if let Some(error) = d.print_driver.error.clone() {
+                app.ui.dialog = Some(d);
+                return Err(error);
+            }
+            #[cfg(windows)]
+            app.session.stage_print_driver_settings(d.print_driver.settings.clone());
+            let result = app.run("file.print", params);
+            #[cfg(windows)]
+            app.session.stage_print_driver_settings(None);
+            let r = match result {
                 Ok(r) => r,
                 Err(e) => {
                     // Keep the dialog (and the layouts chosen) open, saying why.
@@ -4509,7 +4871,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
             app.status(
-                crate::i18n::tr(&app.ui.language, "Sent {count} page(s) to {printer}")
+                crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
                     .replace("{count}", &r["pages"].to_string())
                     .replace("{printer}", printer),
             );
@@ -4705,10 +5067,30 @@ fn load_color_profile(app: &mut DesignApp, path: String) -> Result<Value, String
     Ok(Value::Null)
 }
 
+/// The Preferences choices made with radio buttons, each only as a value the dialog shows: Save
+/// documents as (File Handling) and When Pasting from Other Applications (Clipboard Handling).
+fn radio_prefs(d: &Dialog, prefs: &mut Value) {
+    for (key, shown) in [("saveFormat", ["designcraft", "idml"]), ("clipboardPaste", ["formatted", "textOnly"])] {
+        let v = d.s(key);
+        if shown.contains(&v.as_str()) {
+            prefs[key] = json!(v);
+        }
+    }
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
-fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+fn confirm_part4(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
         "preferences" => {
+            // Quick Apply lists at least one kind: OK with every kind off is refused before anything applies.
+            let quick_apply: Vec<&str> =
+                crate::menus::QuickType::ALL.into_iter().filter(|kind| d.b(&format!("quickApply.{}", kind.key()))).map(|kind| kind.key()).collect();
+            if d.fields.contains_key("quickApply.commands") && quick_apply.is_empty() {
+                let refusal = "Quick Apply needs at least one kind of item to list.";
+                d.fields.insert("status".into(), json!(refusal));
+                app.ui.dialog = Some(d);
+                return Err(refusal.to_owned());
+            }
             let mut prefs = json!({"scaleStrokes": d.b("scaleStrokes"), "dimensionsIncludeStroke": d.b("dimensionsIncludeStroke"), "transformationsAreTotals": d.b("transformationsAreTotals"), "absolutePageNumbers": d.b("absolutePageNumbers"), "highlightHj": d.b("highlightHj"), "highlightKeeps": d.b("highlightKeeps"), "highlightCustomTracking": d.b("highlightCustomTracking"), "highlightSubstitutedFonts": d.b("highlightSubstitutedFonts"), "richBlackOutput": d.b("richBlackOutput"), "typographersQuotes": d.b("typographersQuotes"), "showFontNamesInEnglish": d.b("showFontNamesInEnglish"), "smartTextReflow": d.b("smartTextReflow"),
                     "autocorrect": d.b("autocorrect"), "showAddedText": d.b("showAddedText"), "showNoteAnchors": d.b("showNoteAnchors"),
                     "recoveryMinutes": d.n("recoveryMinutes").unwrap_or(0.5), "linkTextFiles": d.b("linkTextFiles"),
@@ -4724,10 +5106,7 @@ fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if d.b("rtlFeatures") != d.b("rtlFeatures.initial") {
                 prefs["rtlFeatures"] = json!(d.b("rtlFeatures"));
             }
-            // Save documents as (File Handling): only a format the dialog shows.
-            if let Some(format) = Some(d.s("saveFormat")).filter(|f| f == "designcraft" || f == "idml") {
-                prefs["saveFormat"] = json!(format);
-            }
+            radio_prefs(&d, &mut prefs);
             // No document open: the Units & Increments new documents start with, saved with the
             // rest in one `prefs.set` (which checks everything before it changes anything). A value
             // that doesn't read, or that it refuses, keeps the dialog open to be fixed, with no
@@ -4763,15 +5142,20 @@ fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             app.run(view, json!({}))?;
             app.run("window.richBlack", json!({"on": d.b("richBlack")}))?;
-            // Interface: the theme (already showing, unless set without a click) and the Tools panel.
-            if let Some(b) = d.fields.get("brightness").and_then(Value::as_str).filter(|b| *b != app.ui.brightness.id()) {
-                app.run("window.brightness", json!({"brightness": b}))?;
-            }
+            // Interface: the theme (already showing; one suite write for what changed) and the Tools panel.
+            app.appearance.commit_draft(&mut app.ui.theme);
+            app.restyle = true;
             if d.fields.contains_key("toolsColumns") {
                 app.run("window.toolsDoubleColumn", json!({"on": d.s("toolsColumns") == "double"}))?;
             }
+            if d.fields.contains_key("controlBarDock") {
+                app.run("window.controlBarDock", json!({"dock": d.s("controlBarDock")}))?;
+            }
             if let Some(v) = d.n("uiScale") {
                 app.run("window.uiScale", json!({"scale": v / 100.0}))?;
+            }
+            if d.fields.contains_key("quickApply.commands") {
+                app.run("window.quickApplyTypes", json!({ "types": quick_apply }))?;
             }
             if let Some(on) = d.fields.get("autoCollapseIconicPanels").and_then(Value::as_bool) {
                 app.ui.dock_auto_collapse = on;
@@ -4892,15 +5276,23 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             app.run("layout.pages.delete", json!({"pages": d.fields.get("pages").cloned().unwrap_or_else(|| json!([]))}))
         }
-        "parentOptions" => {
-            let base = d.s("basedOn");
-            let base = base.parse::<u64>().map_or(Value::Null, |id| json!(id));
-            let parent = d.fields.get("parent").cloned().unwrap_or(Value::Null);
-            let r = app.run("layout.parents.options", json!({"parent": parent, "prefix": d.s("prefix"), "name": d.s("name"), "basedOn": base}));
+        "newParent" => {
+            let r = confirm_new_parent(app, &d);
             if let Err(e) = &r {
-                // A refused prefix or name: the dialog stays, with what was typed, saying why.
                 let mut d = d;
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
+        "parentOptions" => {
+            let r = confirm_parent_options(app, &d);
+            if let Err(e) = &r {
+                // A refused prefix, name, page count or size: the dialog stays, with what was typed, saying why.
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
             }
             r
@@ -4970,19 +5362,83 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             crate::menus::save_then(app, close)
         }
         "loadStyles" => {
+            let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            if d.document.is_some_and(|doc| active != Some(doc)) {
+                // The dialog stays open, saying why in its status line: switching back to its
+                // document lets OK load there.
+                const WHY: &str = "Load Styles: the document the dialog opened on is no longer active";
+                let e = crate::i18n::tr(&app.ui.language, WHY).to_string();
+                app.status(e.clone());
+                let mut d = d;
+                d.fields.insert("status".into(), json!(WHY));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+                return Err(e);
+            }
             let checked = |key: &str| -> Vec<&str> {
                 let rows = d.fields.get(key).and_then(Value::as_array).into_iter().flatten();
                 rows.filter(|row| row["on"] != false).filter_map(|row| row["name"].as_str()).collect()
             };
-            app.run(
+            let done = app.run(
                 "style.load",
-                json!({"path": d.s("path"), "paragraph": checked("paragraph"), "character": checked("character"), "conflicts": d.s("conflicts")}),
-            )
+                json!({
+                    "path": d.s("path"),
+                    "paragraph": checked("paragraph"),
+                    "character": checked("character"),
+                    "table": checked("table"),
+                    "cell": checked("cell"),
+                    "conflicts": d.s("conflicts"),
+                }),
+            )?;
+            app.status_loaded_styles(&done);
+            Ok(done)
         }
         "importOptions" => app.open_file(
             "file.place",
             json!({"path": d.s("path"), "removeStyles": d.b("removeStyles"), "styleConflicts": d.s("styleConflicts"), "styleMap": d.fields.get("map").cloned().unwrap_or(json!({}))}),
         ),
+        "spreadsheetImportOptions" => {
+            // A refusal or a placing error keeps the dialog, with the choices and why, in its status line.
+            let refuse = |app: &mut DesignApp, mut d: Dialog, e: String| -> Result<Value, String> {
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
+                app.ui.dialog = Some(d);
+                Err(e)
+            };
+            let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            if d.document.is_some_and(|doc| active != Some(doc)) {
+                // Switching back to the dialog's document lets OK place there.
+                let e = crate::i18n::tr(&app.ui.language, "Spreadsheet Import Options: the document the dialog opened on is no longer active").to_string();
+                return refuse(app, d, e);
+            }
+            let range = d.fields.get("range").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+            if !range.is_empty() && !import_forms::is_cell_range(&range) && !import_forms::is_range_name(&d, &range) {
+                return refuse(app, d, "Cell Range must be like A1:G15 or a range name".into());
+            }
+            let text = |k: &str| d.fields.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map_or(Value::Null, |s| json!(s));
+            let table = text("table");
+            // Options the file's format can't give are not asked for: an .ods places every row and no pictures.
+            let sheet = json!({
+                "sheet": text("sheet"),
+                "range": import_forms::range_param(&d, &range),
+                "hidden": d.b("hidden") || !d.b("canHidden"),
+                "table": table,
+                "tableStyle": if table == "unformatted" { text("tableStyle") } else { Value::Null },
+                "align": if table == "tabbedText" { Value::Null } else { text("align") },
+                "pictures": d.b("pictures") && d.b("canPictures"),
+                "decimals": d.fields.get("decimals").and_then(Value::as_u64).map_or(Value::Null, |n| json!(n)),
+                "quotes": d.b("quotes"),
+            });
+            let path = d.s("path");
+            match app.run("file.place", json!({"path": path, "sheet": sheet})) {
+                Ok(placed) => {
+                    let file = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().to_string());
+                    app.show_warnings("Import Warnings", &file, &placed);
+                    Ok(placed)
+                }
+                Err(e) => refuse(app, d, e),
+            }
+        }
         "fittingOptions" => {
             let m = |k: &str| d.m(k).unwrap_or(0.0);
             app.run(
@@ -4995,11 +5451,14 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let mut p = Value::Object(d.fields.clone());
             // Nothing selected: a 2-inch code at the top left of the page in view.
             if let Some(st) = app.session.active().filter(|s| s.selection.items.is_empty()) {
-                let abs = crate::canvas::current_page(app).unwrap_or(0);
-                let (si, pi) = st.doc.page_loc(abs).unwrap_or((0, 0));
-                let x = st.doc.spreads.get(si).and_then(|sp| sp.pages.get(pi)).map_or(0.0, |pg| pg.x);
+                // `current_spread_page` also answers while parents are edited, where there is no current document page.
+                let (spread, pi) = crate::canvas::current_spread_page(app).unwrap_or((SpreadRef::Doc(0), 0));
+                let x = st.doc.spread(spread).and_then(|sp| sp.pages.get(pi)).map_or(0.0, |pg| pg.x);
                 p["rect"] = json!([x + 36.0, 36.0, x + 180.0, 180.0]);
-                p["spread"] = json!(si);
+                p["spread"] = match spread {
+                    SpreadRef::Doc(si) => json!(si),
+                    SpreadRef::Parent(si) => json!({"kind": "parent", "index": si}),
+                };
             }
             app.run("object.qrCode", p)
         }

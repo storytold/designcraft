@@ -24,6 +24,7 @@ pub mod select;
 pub mod snap;
 mod text;
 pub mod thread;
+pub mod wrap_anchors;
 mod xform;
 
 use designcraft_compose::Cache;
@@ -262,16 +263,18 @@ impl ToolContext<'_> {
     /// The frontmost item under a canvas point for putting something into it (typing, threading,
     /// placing): the first of [`Self::hits`]. An empty closed shape counts by its whole area.
     pub fn hit(&self, p: Point) -> Option<(SpreadRef, ItemId)> {
-        let (sr, sp) = self.layout.spread_at(p)?;
-        self.doc.hit_stack(sr, sp, self.tol(4.0)).next().map(|id| (sr, id))
+        let tol = self.tol(4.0);
+        let (sr, sp) = self.layout.spread_containing(p, tol)?;
+        self.doc.hit_stack(sr, sp, tol).next().map(|id| (sr, id))
     }
 
     /// The items under a point, frontmost first, on document and parent spreads alike: the
     /// stack [`Self::hit`] takes the first of ([`designcraft_doc::Document::hit_stack`]). Empty off
-    /// the spreads.
+    /// the spreads' pasteboards.
     pub fn hits(&self, p: Point) -> Vec<ItemId> {
-        let Some((sr, sp)) = self.layout.spread_at(p) else { return Vec::new() };
-        self.doc.hit_stack(sr, sp, self.tol(4.0)).collect()
+        let tol = self.tol(4.0);
+        let Some((sr, sp)) = self.layout.spread_containing(p, tol) else { return Vec::new() };
+        self.doc.hit_stack(sr, sp, tol).collect()
     }
 
     /// The frontmost text frame under `p`, looking inside groups. [`Self::hit`] stops at the
@@ -412,6 +415,26 @@ impl ToolContext<'_> {
     }
 }
 
+/// What a preview line or path stands for. The UI picks the colour, so a preview can follow the
+/// interface theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OverlayRole {
+    /// The selection colour: pen previews and the outline an anchored object will take.
+    Selection,
+    /// The colour of a layer, a colour the document stores.
+    Layer([u8; 3]),
+    /// Marks on an object whose layer has no colour: the path-type brackets.
+    ObjectDefault,
+    /// The pencil stroke when its layer has no colour.
+    StrokeDefault,
+    /// The pencil stroke while it erases.
+    Erase,
+    /// The underline of text an input method is composing.
+    MarkedText,
+    /// The line between a gradient's two ends.
+    GradientAxis,
+}
+
 /// Visual feedback (canvas coordinates) drawn by the UI.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Overlay {
@@ -419,13 +442,13 @@ pub enum Overlay {
     /// Preview outline of a frame being drawn.
     Path {
         path: BezPath,
-        color: [u8; 3],
+        role: OverlayRole,
         dashed: bool,
     },
     Line {
         a: Point,
         b: Point,
-        color: [u8; 3],
+        role: OverlayRole,
         dashed: bool,
     },
     /// Measurement pill near the cursor.
@@ -492,6 +515,8 @@ pub enum Cursor {
     Arrow,
     ArrowHollow,
     Move,
+    /// A drag that drops copies (Alt held while dragging whole table rows or columns).
+    Copy,
     Crosshair,
     ResizeH,
     ResizeV,
