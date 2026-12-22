@@ -567,8 +567,10 @@ pub(super) fn update_link_at_badge(app: &mut DesignApp, ctx: &egui::Context, p: 
     let status = super::frames::link_statuses(app, ctx, &doc);
     let hit = super::frames::link_badges(&doc, &layout, xf, &status)
         .into_iter()
-        .find(|(c, badge, _, _)| *badge == super::frames::LinkBadge::Modified && (*c - p).length() <= 9.0);
-    let Some((_, _, _, asset)) = hit else { return false };
+        .rev()
+        .find(|(c, _, _, _)| (*c - p).length() <= 9.0);
+    // The last one painted is on top: it takes the click, and only a Modified one updates.
+    let Some((_, super::frames::LinkBadge::Modified, _, asset)) = hit else { return false };
     crate::panels::properties::update_links(app, json!({"asset": asset}));
     true
 }

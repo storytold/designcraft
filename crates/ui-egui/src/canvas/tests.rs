@@ -447,7 +447,8 @@ fn double_clicking_the_modified_badge_updates_the_link() {
     let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
     let badge = |app: &mut DesignApp, expected: &str| {
         let doc = app.session.active().unwrap().doc.clone();
-        for _ in 0..1000 {
+        // Well past the worker's 2 s recheck of an unchanged document, which is how a rewritten file is noticed.
+        for _ in 0..5000 {
             let status = link_statuses(app, &ctx, &doc);
             if !status.is_empty() && status.values().all(|s| s == expected) {
                 return link_badges(&doc, &CanvasLayout::new(&doc, false), &xf, &status)[0];
@@ -471,6 +472,53 @@ fn double_clicking_the_modified_badge_updates_the_link() {
     assert!(update_link_at_badge(&mut app, &ctx, modified.0, &xf));
     assert_eq!(undo(&app), steps + 1, "one undo step");
     assert_eq!(badge(&mut app, "ok").1, LinkBadge::Linked, "the link is up to date");
+}
+
+/// Where badges overlap, the one painted on top takes the double-click: a Modified one hidden under it is left alone.
+#[test]
+fn only_the_top_badge_takes_the_double_click() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    // A rewritten file gets another side, so its size tells the link check it changed.
+    let png = |side: u32, v: u8| designcraft_render::Rendered { width: side, height: side, pixels: vec![v; (side * side * 4) as usize] }.to_png();
+    let (back, front) = (dir.path().join("back.png"), dir.path().join("front.png"));
+    for (path, v) in [(&back, 200), (&front, 150)] {
+        std::fs::write(path, png(10, v)).unwrap();
+        let frame = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+        app.run("file.place", json!({"path": path, "frame": frame})).unwrap();
+    }
+    let ctx = egui::Context::default();
+    let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
+    // The two badges, back then front, once the check reports these states.
+    let badges = |app: &mut DesignApp, expected: [LinkBadge; 2]| {
+        let doc = app.session.active().unwrap().doc.clone();
+        // Well past the worker's 2 s recheck of an unchanged document.
+        for _ in 0..5000 {
+            let status = link_statuses(app, &ctx, &doc);
+            let all = link_badges(&doc, &CanvasLayout::new(&doc, false), &xf, &status);
+            if status.len() == 2 && all.len() == 2 && all[0].1 == expected[0] && all[1].1 == expected[1] {
+                return all;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the link check didn't finish");
+    };
+    let undo = |app: &DesignApp| app.session.active().unwrap().history.undo.len();
+    let steps = undo(&app);
+    std::fs::write(&back, png(40, 100)).unwrap();
+    let under = badges(&mut app, [LinkBadge::Modified, LinkBadge::Linked]);
+    assert_eq!(under[0].0, under[1].0, "the badges coincide");
+    assert!(!update_link_at_badge(&mut app, &ctx, under[1].0, &xf), "the Linked badge on top hides the Modified one");
+    std::fs::remove_file(&front).unwrap();
+    let under = badges(&mut app, [LinkBadge::Modified, LinkBadge::Missing]);
+    assert!(!update_link_at_badge(&mut app, &ctx, under[1].0, &xf), "so does a Missing badge");
+    assert_eq!(undo(&app), steps, "nothing was updated");
+    std::fs::write(&front, png(60, 50)).unwrap();
+    let both = badges(&mut app, [LinkBadge::Modified, LinkBadge::Modified]);
+    assert!(update_link_at_badge(&mut app, &ctx, both[1].0, &xf));
+    assert_eq!(undo(&app), steps + 1, "one undo step");
+    badges(&mut app, [LinkBadge::Modified, LinkBadge::Linked]);
 }
 
 /// The badge is editing chrome for visible artwork, so inactive object states do not show it.
