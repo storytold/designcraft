@@ -133,7 +133,8 @@ pub fn from_bytes(b: &[u8]) -> Result<Document> {
 /// Read `.designcraft` bytes and repair what a hand-edited file can get wrong without failing the
 /// open, with a warning for each repair.
 pub(super) fn load_bytes(b: &[u8]) -> Result<(Document, Vec<String>)> {
-    let mut d = designcraft_format::load(b).map_err(|e| EngineError::Other(e.to_string()))?;
+    let (mut d, renamed) = designcraft_format::load_with_renamed_cells(b).map_err(|e| EngineError::Other(e.to_string()))?;
+    crate::cmd::links::keep_unedited(&mut d, &renamed);
     let warnings = d.fix_parent_bases();
     Ok((d, warnings))
 }

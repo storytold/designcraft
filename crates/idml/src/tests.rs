@@ -3685,7 +3685,8 @@ fn assert_cascade_table_options(table: &designcraft_doc::Table) {
 fn assert_cascade_header_cell(table: &designcraft_doc::Table) {
     let header = table.cell(0, 0).unwrap();
     assert_eq!(header.fill, designcraft_color::swatch::PAPER, "header takes precedence over left region");
-    assert!(header.style.is_empty(), "a table region does not become AppliedCellStyle");
+    assert!(header.direct_style().is_none(), "a table region does not become AppliedCellStyle");
+    assert_eq!(header.style, "Header", "the cell has the name of its region's style");
     assert_eq!(header.insets, [2.0, 3.0, 4.0, 5.0]);
     assert_eq!(header.vj, designcraft_doc::VerticalJustification::Center);
     assert_eq!(header.text.paras[0].style, "CellParagraph");

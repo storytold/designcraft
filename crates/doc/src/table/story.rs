@@ -145,19 +145,38 @@ impl crate::Document {
         changed
     }
 
-    /// Infers [`crate::Cell::style_direct`] for the cells of every table, nested ones included,
-    /// with [`crate::Styles::infer_direct_styles`]: a file written before the flag existed tells
-    /// direct styles only by their names. Documents read from files run this once, as they are
-    /// read; it changes nothing in a file that carries the flags.
-    pub fn infer_direct_cell_styles(&mut self) {
+    /// Makes the cells of every table of a document just read from a file, nested tables included,
+    /// say how they got their styles. In a file without [`crate::Document::cell_style_direct`],
+    /// direct styles are told only by their names, so [`crate::Cell::style_direct`] is inferred
+    /// from those ([`crate::Styles::infer_direct_styles`]). In every file, region cells then take
+    /// their names ([`Self::name_region_cells`], whose result this returns).
+    pub fn settle_read_cell_styles(&mut self) -> Vec<Arc<Story>> {
         let styles = Arc::clone(&self.styles);
-        for st in self.stories.values_mut() {
-            Arc::make_mut(st).for_each_text_mut(&mut |text| {
-                for t in text.tables.values_mut() {
-                    styles.infer_direct_styles(Arc::make_mut(t));
-                }
-            });
+        if !self.cell_style_direct {
+            for st in self.stories.values_mut().filter(|st| st.any_table(&|_| true)) {
+                Arc::make_mut(st).edit_tables(&|_| true, &mut |t| {
+                    styles.infer_direct_styles(t);
+                    true
+                });
+            }
+            self.cell_style_direct = true;
         }
+        self.name_region_cells()
+    }
+
+    /// Gives every linked cell without a direct style, in every table of the document, nested ones
+    /// included, the name of its winning region style ("" when none). Values stay, and so does
+    /// [`Story::rev`], since nothing a reader of the story sees changes. Returns the stories in
+    /// which names changed, as they were before.
+    pub fn name_region_cells(&mut self) -> Vec<Arc<Story>> {
+        let styles = Arc::clone(&self.styles);
+        let misnamed = |t: &Table| styles.misnames_region_cells(t);
+        let mut before = Vec::new();
+        for st in self.stories.values_mut().filter(|st| st.any_table(&misnamed)) {
+            before.push(Arc::clone(st));
+            Arc::make_mut(st).edit_tables(&misnamed, &mut |t| styles.name_region_cells(t));
+        }
+        before
     }
 }
 
@@ -446,6 +465,36 @@ impl Story {
         for n in &mut self.notes {
             std::sync::Arc::make_mut(n).text.for_each_text_mut(f);
         }
+    }
+
+    /// Whether `f` holds for a table in this story, in the texts of its tables' cells or in its
+    /// footnotes and endnotes.
+    pub(crate) fn any_table(&self, f: &impl Fn(&Table) -> bool) -> bool {
+        self.tables.values().any(|t| f(t) || t.cells.iter().any(|c| c.text.any_table(f)))
+            || self.notes.iter().chain(&self.endnotes).any(|n| n.text.any_table(f))
+    }
+
+    /// Runs `edit` on each table `wants` holds for, of those [`Self::any_table`] visits. Tables
+    /// and notes without one stay shared. True when an `edit` returned true.
+    pub(crate) fn edit_tables(&mut self, wants: &impl Fn(&Table) -> bool, edit: &mut impl FnMut(&mut Table) -> bool) -> bool {
+        let mut changed = false;
+        for table in self.tables.values_mut() {
+            let (own, nested) = (wants(table), table.cells.iter().any(|c| c.text.any_table(wants)));
+            if !own && !nested {
+                continue;
+            }
+            let t = Arc::make_mut(table);
+            changed |= own && edit(t);
+            if nested {
+                for c in &mut t.cells {
+                    changed |= c.text.edit_tables(wants, edit);
+                }
+            }
+        }
+        for note in self.notes.iter_mut().chain(&mut self.endnotes).filter(|n| n.text.any_table(wants)) {
+            changed |= Arc::make_mut(note).text.edit_tables(wants, edit);
+        }
+        changed
     }
 
     /// The table whose anchor paragraph is `pi`.

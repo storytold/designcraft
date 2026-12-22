@@ -317,9 +317,10 @@ pub struct Cell {
     /// `style_direct`, else the winning region style its table style gives it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub style: String,
-    /// `style` was applied to the cell itself (a cell style apply, or a file that applies it to
-    /// the cell), not given by its table style's regions. Only that sets it; a cell that moves to
-    /// another region or is copied keeps it.
+    /// `style` was applied to the cell itself, not given by its table style's regions. Set by a
+    /// cell style apply, by a file that applies the style to the cell, and by breaking the link to
+    /// the table style. A cell that moves to another region or is copied keeps it, and a new cell
+    /// formatted like its neighbour (a new row or column, a split) has the neighbour's.
     #[serde(default, skip_serializing_if = "is_false")]
     pub style_direct: bool,
     /// Graphic cell: an image in the cell instead of text (its `xf` maps into the cell's
@@ -383,7 +384,8 @@ impl Cell {
         self.style = if name == crate::NO_CELL_STYLE { String::new() } else { name.to_string() };
         self.style_direct = direct && !self.style.is_empty();
     }
-    /// A cell with this cell's formatting and no text (split and merged cells).
+    /// A cell with this cell's formatting, its style and whether that is direct included, and no
+    /// text (split and merged cells).
     pub fn blank_like(&self) -> Cell {
         let mut c = Cell { row_span: 1, col_span: 1, ..self.clone() };
         let para = self.text.paras.first().cloned().map(|p| ParaFormat { table: None, caption_of: None, ..p }).unwrap_or_default();
@@ -394,7 +396,7 @@ impl Cell {
         c
     }
     /// A new cell with this cell's formatting and no text (new rows / columns), linked to its
-    /// table style's region styles.
+    /// table style's region styles. A direct style of this cell is the new one's too.
     pub fn new_like(&self) -> Cell {
         Cell { unlinked: false, ..self.blank_like() }
     }

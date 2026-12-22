@@ -89,14 +89,19 @@ fn region_chain(cells: &[CellStyle], names: &[String]) -> Vec<CellStyle> {
     names.iter().filter(|name| cells.iter().any(|s| &s.name == *name)).map(|name| resolve_cell_style(cells, name)).collect()
 }
 
+/// The winning one of the region styles `names` (lowest first): the last that is in the catalog
+/// `cells`, "" when none is.
+pub(super) fn region_style<'a>(cells: &[CellStyle], names: &'a [String]) -> &'a str {
+    names.iter().rev().find(|name| cells.iter().any(|s| &s.name == *name)).map_or("", String::as_str)
+}
+
 /// Whether a cell whose `style` does not say how it got it (a file written before
 /// [`Cell::style_direct`]) holds a direct style under the region styles `names`: `style` is not
 /// empty, not [None] and not the winning region style. A cell carrying the name of a region style
 /// missing from `cells` (a file written before the catalog check) got it from the region too.
 fn inferred_direct(cells: &[CellStyle], names: &[String], style: &str) -> bool {
     let in_catalog = |name: &str| cells.iter().any(|s| s.name == name);
-    let winning = names.iter().rev().find(|n| in_catalog(n));
-    let is_region = winning.is_some_and(|w| w == style) || (!in_catalog(style) && names.iter().any(|n| n == style));
+    let is_region = region_style(cells, names) == style || (!in_catalog(style) && names.iter().any(|n| n == style));
     !style.is_empty() && style != NO_CELL_STYLE && !is_region
 }
 
@@ -260,7 +265,14 @@ struct Mark {
 /// The region style names of the cell at `r`, `c` of `t` under `ts`, as an index into `regions`.
 /// They depend only on the row's kind and the column, so each pair is looked up once (`seen`,
 /// three slots per column).
-fn regions_at(seen: &mut [Option<usize>], regions: &mut Vec<Vec<String>>, ts: &TableStyle, t: &Table, r: usize, c: usize) -> Option<usize> {
+pub(super) fn regions_at(
+    seen: &mut [Option<usize>],
+    regions: &mut Vec<Vec<String>>,
+    ts: &TableStyle,
+    t: &Table,
+    r: usize,
+    c: usize,
+) -> Option<usize> {
     let kind = match t.rows.get(r)?.kind {
         RowKind::Header => 0,
         RowKind::Body => 1,
@@ -292,6 +304,11 @@ fn unmark(t: &mut Table, marks: &RegionMarks) {
 }
 
 impl CellChain {
+    /// Whether `cell`'s style is this chain's, as [`Self::set_style_of`] sets it.
+    pub fn is_style_of(&self, cell: &Cell) -> bool {
+        (cell.style.as_str(), cell.style_direct) == (self.direct.as_deref().or(self.region()).unwrap_or_default(), self.direct.is_some())
+    }
+
     /// Sets `cell`'s style to this chain's: its direct style, else its winning region style (""
     /// when none). True when the cell changed.
     pub fn set_style_of(&self, cell: &mut Cell) -> bool {
@@ -423,8 +440,7 @@ impl Styles {
     /// Infers, for each linked cell of `t` whose style does not say how it got it, whether it is
     /// direct: a file written before [`Cell::style_direct`] holds the winning region style's name
     /// (or none) in cells that got their style from a region, and any other name in cells a style
-    /// was applied to. A cell whose flag is set keeps it, so a file that carries flags reads as
-    /// written.
+    /// was applied to. A cell whose flag is set keeps it.
     pub fn infer_direct_styles(&self, t: &mut Table) {
         let ts = self.table_style_of(t);
         for (r, c) in t.positions() {
