@@ -1095,19 +1095,27 @@ pub(crate) fn nothing_targeted(s: &Session, p: &Value) -> Result<bool> {
 
 /// Change the fill and stroke defaults new shapes are drawn with (one undo step).
 pub(crate) fn set_new_object(s: &mut Session, f: impl FnOnce(&mut designcraft_doc::NewObjectColors)) -> Result<Value> {
-    s.edit(|d, _| {
-        f(&mut d.settings.new_object);
-        let c = &d.settings.new_object;
-        Ok(json!({
-            "newObject": {
-                "fill": c.fill,
-                "fillTint": c.fill_tint,
-                "stroke": c.stroke,
-                "strokeTint": c.stroke_tint,
-                "strokeWeight": c.stroke_weight,
-            }
-        }))
-    })
+    let current = &s.doc()?.doc.settings.new_object;
+    let mut c = current.clone();
+    f(&mut c);
+    // Defaults that stay as they are record no undo step.
+    let changes = c != *current;
+    let reply = json!({
+        "newObject": {
+            "fill": c.fill,
+            "fillTint": c.fill_tint,
+            "stroke": c.stroke,
+            "strokeTint": c.stroke_tint,
+            "strokeWeight": c.stroke_weight,
+        }
+    });
+    if changes {
+        s.edit(|d, _| {
+            d.settings.new_object = c;
+            Ok(())
+        })?;
+    }
+    Ok(reply)
 }
 
 /// A new shape's fill and stroke: the document's defaults for new objects (a swatch deleted
@@ -3193,8 +3201,26 @@ fn effects_all(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Whether `f` would change any of the objects `ids`.
+fn changes_any(d: &Document, ids: &[ItemId], f: impl Fn(&mut Item)) -> bool {
+    ids.iter().any(|id| {
+        d.item(*id).is_some_and(|it| {
+            let mut next = it.clone();
+            f(&mut next);
+            next != *it
+        })
+    })
+}
+
 fn set_flag(s: &mut Session, p: &Value, f: impl Fn(&mut Item), deselect: bool) -> Result<Value> {
     let ids = targets(s, p)?;
+    if !changes_any(&s.doc()?.doc, &ids, &f) {
+        // No undo step for values the objects already have; Lock and Hide still deselect.
+        if deselect {
+            s.doc_mut()?.selection = Selection::default();
+        }
+        return Ok(json!({"changed": ids.len()}));
+    }
     s.edit(|d, sel| {
         for id in &ids {
             if let Some(it) = d.item_mut(*id) {
@@ -3246,20 +3272,21 @@ fn has_editable_selection(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Runs `f` on each unlocked target in one edit (one undo step).
+/// Runs `f` on each unlocked target in one edit (one undo step, or none when nothing changes).
 fn edit_unlocked(s: &mut Session, p: &Value, f: impl Fn(&mut Item)) -> Result<Value> {
-    let ids = targets(s, p)?;
+    let mut ids = targets(s, p)?;
+    let doc = &s.doc()?.doc;
+    ids.retain(|id| doc.item(*id).is_some_and(|it| unlocked(doc, it)));
+    if !changes_any(doc, &ids, &f) {
+        return Ok(json!({"changed": ids.len()}));
+    }
     s.edit(|d, _| {
-        let mut changed = 0;
         for id in &ids {
-            if d.item(*id).is_some_and(|it| unlocked(d, it))
-                && let Some(it) = d.item_mut(*id)
-            {
+            if let Some(it) = d.item_mut(*id) {
                 f(it);
-                changed += 1;
             }
         }
-        Ok(json!({"changed": changed}))
+        Ok(json!({"changed": ids.len()}))
     })
 }
 

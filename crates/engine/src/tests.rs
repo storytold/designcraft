@@ -1535,6 +1535,33 @@ fn export_pdf_of_the_sample() {
     assert!(s.execute("file.exportPdf", &json!({"standard": "bogus"})).is_err());
 }
 
+/// A value the object (or the new-shape default) already has records no undo step.
+#[test]
+fn unchanged_object_values_add_no_undo_step() {
+    let mut s = session();
+    let id = s.execute("frame.create", &json!({"rect": [36, 36, 300, 200]})).unwrap()["id"].as_u64().unwrap();
+    let steps = |s: &Session| s.doc().unwrap().history.undo.len();
+    for ids in [json!([id]), json!([])] {
+        s.execute("selection.set", &json!({"ids": ids})).unwrap();
+        let before = steps(&s);
+        for (k, (cmd, params)) in [("object.fill", json!({"swatch": "[Black]"})), ("object.defaultFillStroke", json!({}))].iter().enumerate() {
+            s.execute(cmd, params).unwrap();
+            assert_eq!(steps(&s), before + k + 1, "{cmd} {ids}");
+            let doc = s.doc().unwrap().doc.clone();
+            s.execute(cmd, params).unwrap();
+            assert_eq!(steps(&s), before + k + 1, "{cmd} {ids} again");
+            assert!(std::sync::Arc::ptr_eq(&doc, &s.doc().unwrap().doc), "{cmd} {ids}");
+        }
+    }
+    // Hiding a hidden object changes nothing either, but still deselects it.
+    s.execute("object.hide", &json!({"ids": [id]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+    let before = steps(&s);
+    s.execute("object.hide", &json!({"ids": [id]})).unwrap();
+    assert_eq!(steps(&s), before);
+    assert!(s.doc().unwrap().selection.items.is_empty());
+}
+
 #[test]
 fn object_set_flags_and_wrap_invert() {
     let mut s = session();
