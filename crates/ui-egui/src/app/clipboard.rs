@@ -79,12 +79,12 @@ impl DesignApp {
             return Pasted::Params { params, dropped: Vec::new() };
         }
         let into = id == "edit.pasteInto";
-        if into && params.get("text").is_some_and(|text| !text.is_null()) {
+        if into && text.is_some() {
             return Pasted::Params { params, dropped: Vec::new() };
         }
         let caret_paste = typing && !into;
         let objects_only = into || (id == "edit.pasteInPlace" && !typing);
-        if id == "edit.pasteInPlace" && params.get("text").is_some_and(|text| !typing || !text.is_string()) {
+        if id == "edit.pasteInPlace" && text.is_some_and(|value| !typing || value.as_str().is_none_or(str::is_empty)) {
             return Pasted::Params { params, dropped: Vec::new() };
         }
         let into_target = || {
@@ -697,6 +697,7 @@ mod tests {
     #[test]
     fn paste_rejects_invalid_text_before_using_the_current_copy() {
         let (mut app, clip, _, _) = copied();
+        let frame = app.session.execute("frame.create", &json!({"rect": [72, 300, 400, 400], "content": "graphic"})).unwrap();
         let count = app.session.doc().unwrap().doc.spreads[0].items.len();
         let reads = clip.borrow().object_reads;
 
@@ -705,6 +706,7 @@ mod tests {
                 assert!(app.run(id, json!({"text": text})).unwrap_err().contains("clipboard text must be a string"));
             }
         }
+        assert!(app.run("edit.pasteInto", json!({"id": frame["id"], "text": null})).unwrap_err().contains("Paste Into requires clipboard objects"));
 
         assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), count);
         assert_eq!(clip.borrow().object_reads, reads);
@@ -718,6 +720,7 @@ mod tests {
         app.session.execute("tool.select", &json!({"tool": "type"})).unwrap();
         app.session.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
         crate::test_clipboard::copy_elsewhere(&clip, Some("New "), None);
+        assert!(app.run("edit.pasteInPlace", json!({"text": ""})).unwrap_err().contains("clipboard text must not be empty"));
         app.run("edit.pasteInPlace", json!({})).unwrap();
         let story = app.session.active().unwrap().doc.story(target).unwrap();
         assert_eq!(story.text, "New target");

@@ -588,7 +588,7 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
                 if let Some(id) = chord
                     && crate::menus::enabled(app, id)
                 {
-                    let params = if wants_text { json!({"text": t}) } else { serde_json::Value::Null };
+                    let params = if wants_text && !t.is_empty() { json!({"text": t}) } else { serde_json::Value::Null };
                     crate::menus::activate(app, id, &params);
                 }
             }

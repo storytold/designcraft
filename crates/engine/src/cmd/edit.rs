@@ -597,12 +597,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste in Place",
             ["Edit"],
             Some("Cmd+Alt+Shift+V"),
-            "{spread?: index (0), text?: clipboard text at a caret, plainText?: bool (false; true uses destination formatting for supplied nonempty text)}",
+            "{spread?: index (0), text?: nonempty clipboard text at a caret, plainText?: bool (false; true uses destination formatting for supplied text)}",
             has_doc,
             |s, p| {
                 let text = p.get("text");
                 if text.is_some_and(|value| !value.is_string()) {
                     return Err(super::bad("edit.pasteInPlace", "clipboard text must be a string"));
+                }
+                if text.and_then(Value::as_str) == Some("") {
+                    return Err(super::bad("edit.pasteInPlace", "clipboard text must not be empty"));
                 }
                 if text.is_some() && s.doc()?.selection.text.is_none() {
                     return Err(super::bad("edit.pasteInPlace", "clipboard text requires a text insertion point"));
@@ -792,7 +795,7 @@ mod text_clipboard_tests;
 
 fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     use super::object::RemoveKeep;
-    if p.get("text").is_some_and(|text| !text.is_null()) {
+    if p.get("text").is_some() {
         return Err(super::bad("edit.pasteInto", "Paste Into requires clipboard objects"));
     }
     let clip = s.clipboard.as_ref().map(|c| c.doc.clone()).ok_or_else(|| super::bad("edit.pasteInto", "the clipboard holds no objects"))?;
