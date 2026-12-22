@@ -3261,7 +3261,18 @@ fn text_selection(app: &mut DesignApp, sid: &Value, anchor: usize, focus: usize)
 }
 
 #[test]
-fn text_selection_shortcuts_extend_to_line_paragraph_and_story_boundaries() {
+fn text_selection_shortcuts_extend_to_line_paragraph_and_story_boundaries_ctrl_only() {
+    use egui::Modifiers;
+    assert_text_selection_shortcuts(Modifiers { ctrl: true, shift: true, ..Modifiers::NONE });
+}
+
+#[test]
+fn text_selection_shortcuts_extend_to_line_paragraph_and_story_boundaries_command_only() {
+    use egui::Modifiers;
+    assert_text_selection_shortcuts(Modifiers { command: true, mac_cmd: true, shift: true, ..Modifiers::NONE });
+}
+
+fn assert_text_selection_shortcuts(boundary_modifiers: egui::Modifiers) {
     use egui::{Key, Modifiers};
 
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -3290,10 +3301,9 @@ fn text_selection_shortcuts_extend_to_line_paragraph_and_story_boundaries() {
     text_selection(&mut app, &story, 1, 1);
     assert_eq!(press(&mut app, Key::End, Modifiers::SHIFT), (1, line_end));
 
-    let ctrl_shift = Modifiers { ctrl: true, command: true, shift: true, ..Modifiers::NONE };
-    assert_eq!(press(&mut app, Key::ArrowDown, ctrl_shift), (1, first.len() + 1));
-    assert_eq!(press(&mut app, Key::ArrowDown, ctrl_shift), (1, first.len() + second.len() + 2));
-    assert_eq!(press(&mut app, Key::End, ctrl_shift), (1, text.len()));
+    assert_eq!(press(&mut app, Key::ArrowDown, boundary_modifiers), (1, first.len() + 1));
+    assert_eq!(press(&mut app, Key::ArrowDown, boundary_modifiers), (1, first.len() + second.len() + 2));
+    assert_eq!(press(&mut app, Key::End, boundary_modifiers), (1, text.len()));
     assert_eq!(press(&mut app, Key::ArrowLeft, Modifiers::NONE), (1, 1), "an unmodified arrow collapses the selection");
 }
 
