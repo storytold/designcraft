@@ -870,7 +870,23 @@ mod tests {
             .filter(|w| w.hidden && !w.named && matches!(w.value, SwatchValue::Gradient { .. }))
             .map(|w| w.name.as_str())
             .collect();
-        assert_eq!(added, ["Gradient", "Gradient 3", "Gradient 4"], "one free name each");
+        // Each path's fill names its own swatch: three distinct names, none the document's own,
+        // and each swatch holds that path's gradient.
+        let used: Vec<&str> =
+            r["ids"].as_array().unwrap().iter().map(|id| st.doc.item(ItemId(id.as_u64().unwrap())).unwrap().fill.swatch.as_str()).collect();
+        assert_eq!(used.len(), 3, "{r}");
+        let names: HashSet<&str> = used.iter().copied().collect();
+        assert_eq!(names.len(), 3, "one free name each: {used:?}");
+        assert!(!names.contains("Gradient 2"), "the document's own swatch is not reused: {used:?}");
+        assert_eq!(added.iter().copied().collect::<HashSet<_>>(), names, "the added swatches are the ones the fills use: {added:?}");
+        let first_stops: Vec<_> = used
+            .iter()
+            .map(|n| match &st.doc.swatch(n).unwrap().value {
+                SwatchValue::Gradient { gradient } => gradient.stops[0].color,
+                v => panic!("{n} is {v:?}, not a gradient"),
+            })
+            .collect();
+        assert_eq!(first_stops, [Color::rgb8(255, 0, 0), Color::rgb8(0, 255, 0), Color::rgb8(0, 0, 255)]);
     }
 
     /// A non-square objectBoundingBox gradient's colours follow SVG's constant-colour lines, which
