@@ -5240,6 +5240,233 @@ fn drop_shadow_local_angle_survives_use_global_light_round_trip() {
 }
 
 #[test]
+fn disabled_style_drop_shadow_does_not_leak_local_angle_label() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="8.0">
+        <idPkg:Styles src="Resources/Styles.xml"/>
+        <idPkg:Spread src="Spreads/Spread_s.xml"/>
+    </Document>"#;
+    let styles = r#"<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+        <RootObjectStyleGroup Self="root">
+          <ObjectStyle Self="ObjectStyle/DisabledShadow" Name="DisabledShadow">
+            <Properties>
+              <Label>
+                <KeyValuePair Key="designcraft.dropShadowLocalAngle" Value="25"/>
+              </Label>
+            </Properties>
+            <TransparencySetting>
+              <DropShadowSetting Mode="None" UseGlobalLight="true"/>
+            </TransparencySetting>
+            <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="false"/>
+          </ObjectStyle>
+          <ObjectStyle Self="ObjectStyle/EnabledShadow" Name="EnabledShadow">
+            <Properties>
+              <Label>
+                <KeyValuePair Key="designcraft.dropShadowLocalAngle" Value="25"/>
+              </Label>
+            </Properties>
+            <TransparencySetting>
+              <DropShadowSetting Mode="Drop" XOffset="-7" YOffset="0" UseGlobalLight="true"/>
+            </TransparencySetting>
+            <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+          </ObjectStyle>
+        </RootObjectStyleGroup>
+    </idPkg:Styles>"#;
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+        <Spread Self="s">
+          <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+          <Rectangle Self="r_disabled_style" AppliedObjectStyle="ObjectStyle/DisabledShadow" ItemTransform="1 0 0 1 0 0">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+              <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+              <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+            <TransparencySetting>
+              <DropShadowSetting Mode="Drop" XOffset="-7" YOffset="0" UseGlobalLight="true"/>
+            </TransparencySetting>
+          </Rectangle>
+          <Rectangle Self="r_disabled_style_own_label" AppliedObjectStyle="ObjectStyle/DisabledShadow" ItemTransform="1 0 0 1 60 0">
+            <Properties>
+              <PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+                <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+                <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+              </PathPointArray></GeometryPathType></PathGeometry>
+              <Label>
+                <KeyValuePair Key="designcraft.dropShadowLocalAngle" Value="65"/>
+              </Label>
+            </Properties>
+            <TransparencySetting>
+              <DropShadowSetting Mode="Drop" XOffset="-7" YOffset="0" UseGlobalLight="true"/>
+            </TransparencySetting>
+          </Rectangle>
+          <Rectangle Self="r_enabled_style" AppliedObjectStyle="ObjectStyle/EnabledShadow" ItemTransform="1 0 0 1 120 0">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+              <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+              <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+          </Rectangle>
+        </Spread>
+    </idPkg:Spread>"#;
+    let zip = zip_files(&[("designmap.xml", designmap), ("Resources/Styles.xml", styles), ("Spreads/Spread_s.xml", spread)]);
+    let doc = import_idml(&zip).unwrap();
+
+    let item0 = &doc.spreads[0].items[0].effects.drop_shadow;
+    assert!(item0.on);
+    assert!(item0.global_light);
+    assert!((item0.angle - 0.0).abs() < 1e-6, "disabled style leaked local angle: {}", item0.angle);
+
+    let item1 = &doc.spreads[0].items[1].effects.drop_shadow;
+    assert!(item1.on);
+    assert!(item1.global_light);
+    assert!((item1.angle - 65.0).abs() < 1e-6, "item own label lost: {}", item1.angle);
+
+    let item2 = &doc.spreads[0].items[2].effects.drop_shadow;
+    assert!(item2.on);
+    assert!(item2.global_light);
+    assert!((item2.angle - 25.0).abs() < 1e-6, "enabled style label not inherited: {}", item2.angle);
+}
+
+#[test]
+fn dormant_drop_shadow_standard_fields_round_trip_on_items_and_object_styles() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="8.0">
+        <idPkg:Graphic src="Resources/Graphic.xml"/>
+        <idPkg:Styles src="Resources/Styles.xml"/>
+        <idPkg:Spread src="Spreads/Spread_s.xml"/>
+    </Document>"#;
+    let graphic = r#"<idPkg:Graphic xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+        <Color Self="Color/Red" Name="Red" Model="Process" Space="RGB" ColorValue="255 0 0"/>
+    </idPkg:Graphic>"#;
+    let styles = r#"<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+        <RootObjectStyleGroup Self="root">
+          <ObjectStyle Self="ObjectStyle/DormantSize" Name="DormantSize">
+            <TransparencySetting><DropShadowSetting Mode="None" Size="14"/></TransparencySetting>
+            <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+          </ObjectStyle>
+          <ObjectStyle Self="ObjectStyle/DormantOffset" Name="DormantOffset">
+            <TransparencySetting><DropShadowSetting Mode="None" XOffset="10" YOffset="0"/></TransparencySetting>
+            <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+          </ObjectStyle>
+          <ObjectStyle Self="ObjectStyle/DormantColor" Name="DormantColor">
+            <TransparencySetting><DropShadowSetting Mode="None" EffectColor="Color/Red"/></TransparencySetting>
+            <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+          </ObjectStyle>
+          <ObjectStyle Self="ObjectStyle/DormantOpacity" Name="DormantOpacity">
+            <TransparencySetting><DropShadowSetting Mode="None" Opacity="40"/></TransparencySetting>
+            <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+          </ObjectStyle>
+          <ObjectStyle Self="ObjectStyle/DormantSpread" Name="DormantSpread">
+            <TransparencySetting><DropShadowSetting Mode="None" Spread="15"/></TransparencySetting>
+            <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+          </ObjectStyle>
+          <ObjectStyle Self="ObjectStyle/DormantBlend" Name="DormantBlend">
+            <TransparencySetting><DropShadowSetting Mode="None" BlendMode="Screen"/></TransparencySetting>
+            <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+          </ObjectStyle>
+          <ObjectStyle Self="ObjectStyle/DormantDefault" Name="DormantDefault">
+            <TransparencySetting><DropShadowSetting Mode="None"/></TransparencySetting>
+          </ObjectStyle>
+        </RootObjectStyleGroup>
+    </idPkg:Styles>"#;
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+        <Spread Self="s">
+          <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+          <Rectangle Self="r_size" AppliedObjectStyle="ObjectStyle/$ID/[None]" ItemTransform="1 0 0 1 0 0">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+              <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+              <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+            <TransparencySetting><DropShadowSetting Mode="None" Size="14"/></TransparencySetting>
+          </Rectangle>
+          <Rectangle Self="r_offset" AppliedObjectStyle="ObjectStyle/$ID/[None]" ItemTransform="1 0 0 1 60 0">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+              <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+              <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+            <TransparencySetting><DropShadowSetting Mode="None" XOffset="10" YOffset="0"/></TransparencySetting>
+          </Rectangle>
+          <Rectangle Self="r_color" AppliedObjectStyle="ObjectStyle/$ID/[None]" ItemTransform="1 0 0 1 120 0">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+              <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+              <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+            <TransparencySetting><DropShadowSetting Mode="None" EffectColor="Color/Red"/></TransparencySetting>
+          </Rectangle>
+          <Rectangle Self="r_opacity" AppliedObjectStyle="ObjectStyle/$ID/[None]" ItemTransform="1 0 0 1 180 0">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+              <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+              <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+            <TransparencySetting><DropShadowSetting Mode="None" Opacity="40"/></TransparencySetting>
+          </Rectangle>
+          <Rectangle Self="r_spread" AppliedObjectStyle="ObjectStyle/$ID/[None]" ItemTransform="1 0 0 1 240 0">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+              <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+              <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+            <TransparencySetting><DropShadowSetting Mode="None" Spread="15"/></TransparencySetting>
+          </Rectangle>
+          <Rectangle Self="r_blend" AppliedObjectStyle="ObjectStyle/$ID/[None]" ItemTransform="1 0 0 1 300 0">
+            <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+              <PathPointType Anchor="0 0" LeftDirection="0 0" RightDirection="0 0"/>
+              <PathPointType Anchor="50 0" LeftDirection="50 0" RightDirection="50 0"/>
+              <PathPointType Anchor="50 50" LeftDirection="50 50" RightDirection="50 50"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties>
+            <TransparencySetting><DropShadowSetting Mode="None" BlendMode="Screen"/></TransparencySetting>
+          </Rectangle>
+        </Spread>
+    </idPkg:Spread>"#;
+    let zip = zip_files(&[
+        ("designmap.xml", designmap),
+        ("Resources/Graphic.xml", graphic),
+        ("Resources/Styles.xml", styles),
+        ("Spreads/Spread_s.xml", spread),
+    ]);
+    let doc = import_idml(&zip).unwrap();
+    assert!(doc.styles.object.iter().find(|s| s.name == "DormantDefault").unwrap().effects.is_none());
+
+    let exported = export_idml(&doc);
+    let reopened = import_idml(&exported).unwrap();
+
+    let assert_cases = |d: &designcraft_doc::Document| {
+        let items = &d.spreads[0].items;
+        let style_ds = |name: &str| &d.styles.object.iter().find(|s| s.name == name).unwrap().effects.as_ref().unwrap().drop_shadow;
+        for ds in [&items[0].effects.drop_shadow, style_ds("DormantSize")] {
+            assert!(!ds.on);
+            assert!((ds.size - 14.0).abs() < 1e-6);
+        }
+        for ds in [&items[1].effects.drop_shadow, style_ds("DormantOffset")] {
+            assert!(!ds.on);
+            assert!((ds.distance - 10.0).abs() < 1e-6);
+            assert!((ds.angle - 180.0).abs() < 1e-6);
+        }
+        for ds in [&items[2].effects.drop_shadow, style_ds("DormantColor")] {
+            assert!(!ds.on);
+            assert_eq!(ds.color, "Red");
+        }
+        for ds in [&items[3].effects.drop_shadow, style_ds("DormantOpacity")] {
+            assert!(!ds.on);
+            assert!((ds.opacity - 0.4).abs() < 1e-6);
+        }
+        for ds in [&items[4].effects.drop_shadow, style_ds("DormantSpread")] {
+            assert!(!ds.on);
+            assert!((ds.spread - 15.0).abs() < 1e-6);
+        }
+        for ds in [&items[5].effects.drop_shadow, style_ds("DormantBlend")] {
+            assert!(!ds.on);
+            assert_eq!(ds.mode, designcraft_color::BlendMode::Screen);
+        }
+    };
+    assert_cases(&doc);
+    assert_cases(&reopened);
+}
+
+#[test]
 fn imports_shadows_glows_bevel_and_satin_with_indesign_defaults() {
     // Each setting as InDesign writes it: only the values that differ from its defaults.
     let d = feather_fixture(
@@ -6140,7 +6367,12 @@ fn object_style_effects_round_trip() {
     // The frame's effects are the style's, so it follows later edits of the style.
     let frames: Vec<_> = back.spreads[0].items.iter().filter(|i| i.object_style == "Photo").collect();
     assert_eq!(frames[0].effects, got);
-    assert_eq!(frames[1].effects, Effects::default());
+    let mut off_fx = frames[1].effects.clone();
+    assert!((off_fx.drop_shadow.angle - DropShadow::default().angle).abs() < 1e-6, "{:?}", off_fx.drop_shadow);
+    assert!((off_fx.drop_shadow.distance - DropShadow::default().distance).abs() < 1e-6, "{:?}", off_fx.drop_shadow);
+    off_fx.drop_shadow.angle = DropShadow::default().angle;
+    off_fx.drop_shadow.distance = DropShadow::default().distance;
+    assert_eq!(off_fx, Effects::default());
 }
 
 #[test]

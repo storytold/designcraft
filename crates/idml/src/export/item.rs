@@ -649,7 +649,14 @@ fn glow_technique_out(t: designcraft_doc::GlowTechnique) -> &'static str {
 
 fn has_dormant_drop_shadow(ds: &designcraft_doc::DropShadow) -> bool {
     let def = designcraft_doc::DropShadow::default();
-    ds.noise != def.noise
+    ds.color != def.color
+        || ds.opacity != def.opacity
+        || ds.angle != def.angle
+        || ds.distance != def.distance
+        || ds.size != def.size
+        || ds.spread != def.spread
+        || ds.mode != def.mode
+        || ds.noise != def.noise
         || ds.knocked_out != def.knocked_out
         || ds.global_light != def.global_light
         || ds.honor_other_effects != def.honor_other_effects

@@ -58,7 +58,11 @@ impl<'r> Importer<'r> {
         self.effects_from_model(&settings, &t, &mut it.effects);
         if it.effects.drop_shadow.global_light {
             let style_chain = self.object_style_chain(e);
-            let levels: Vec<&El> = std::iter::once(e).chain(style_chain.iter()).collect();
+            let inherit_style_shadow = style_chain
+                .iter()
+                .find_map(|s| s.find("ObjectStyleObjectEffectsCategorySettings").and_then(|c| c.boolean("EnableDropShadow")))
+                .unwrap_or(true);
+            let levels: Vec<&El> = if inherit_style_shadow { std::iter::once(e).chain(style_chain.iter()).collect() } else { vec![e] };
             if let Some(angle) = super::object_style::drop_shadow_local_angle_in(&levels) {
                 it.effects.drop_shadow.angle = angle;
             }
