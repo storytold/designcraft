@@ -92,8 +92,9 @@ impl Asset {
 
     /// Whether `other` holds the same file: the same type, PDF page and crop (with the crop's
     /// recorded box), link and bytes. Files at different paths stay apart even with identical
-    /// bytes, since each can be updated or relinked on its own. Assets without bytes (a link that
-    /// couldn't be read) are the same only when they link to the same path.
+    /// bytes, since each can be updated or relinked on its own. Files without a link stay apart
+    /// when their names differ: the name is all that tells them apart. Assets without bytes (a
+    /// link that couldn't be read) are the same only when they link to the same path.
     pub fn same_file(&self, other: &Asset) -> bool {
         if self.mime != other.mime || self.page != other.page || self.pdf_crop != other.pdf_crop {
             return false;
@@ -102,7 +103,7 @@ impl Asset {
         if self.pdf_recorded_box != other.pdf_recorded_box {
             return false;
         }
-        if self.link != other.link {
+        if self.link != other.link || self.unlinked_name() != other.unlinked_name() {
             return false;
         }
         match (self.data.is_empty(), other.data.is_empty()) {
@@ -110,6 +111,11 @@ impl Asset {
             (true, true) => self.link.is_some(),
             _ => false,
         }
+    }
+
+    /// The name, when it identifies the file: a linked file is identified by its path.
+    fn unlinked_name(&self) -> Option<&str> {
+        self.link.is_none().then_some(self.name.as_str())
     }
 
     /// The same bytes: the same version, or equal embedded bytes. Linked bytes aren't read here.
@@ -164,8 +170,8 @@ pub fn insert_asset(assets: &mut BTreeMap<AssetId, Arc<Asset>>, mut asset: Asset
 #[derive(Debug, Default)]
 pub struct AssetIndex {
     fingerprint: std::collections::hash_map::RandomState,
-    /// Candidates for [`Asset::same_file`]: (bytes fingerprint, type, page, link).
-    files: HashMap<(u64, String, u32, Option<String>), Vec<AssetId>>,
+    /// Candidates for [`Asset::same_file`]: (bytes fingerprint, type, page, link, unlinked name).
+    files: HashMap<(u64, String, u32, Option<String>, Option<String>), Vec<AssetId>>,
     /// One asset per distinct non-empty byte content, for buffer sharing.
     bytes: HashMap<u64, Vec<AssetId>>,
 }
@@ -185,7 +191,7 @@ impl AssetIndex {
             return id;
         }
         let hash = asset.bytes_hash(&self.fingerprint);
-        let key = (hash, asset.mime.clone(), asset.page, asset.link.clone());
+        let key = (hash, asset.mime.clone(), asset.page, asset.link.clone(), asset.unlinked_name().map(str::to_string));
         if let Some(id) = self.files.get(&key).and_then(|ids| ids.iter().copied().find(|id| assets.get(id).is_some_and(|a| a.same_file(&asset)))) {
             return id;
         }
@@ -516,7 +522,7 @@ impl Document {
                 continue;
             }
             let hash = *hashes.entry(a.data.key()).or_insert_with(|| a.bytes_hash(&fingerprint));
-            let bucket = reps.entry((hash, a.mime.as_str(), a.page, a.link.as_deref())).or_default();
+            let bucket = reps.entry((hash, a.mime.as_str(), a.page, a.link.as_deref(), a.unlinked_name())).or_default();
             // A fingerprint only selects candidates; equality still checks the actual file.
             match bucket.iter().find(|r| r.same_file(a)) {
                 Some(r) => {
@@ -710,6 +716,30 @@ mod tests {
             assert_eq!(index.insert_asset(&mut indexed, asset(id, &bytes)), AssetId(id));
         }
         assert_eq!(indexed.len(), 20_000);
+    }
+
+    /// Without a link the name is all that tells two copies of a file apart.
+    #[test]
+    fn unlinked_files_with_different_names_stay_separate_assets() {
+        let named = |id, name: &str| Asset { name: name.into(), ..asset(id, b"same") };
+        let mut d = Document::new(&Default::default());
+        let a = d.add_asset(named(1, "a.svg"));
+        let b = d.add_asset(named(2, "b.svg"));
+        assert_ne!(a, b);
+        assert_eq!(d.add_asset(named(3, "b.svg")), b, "the same file placed again");
+        assert_eq!(d.merge_duplicate_assets(), 0);
+        assert_eq!(d.assets[&a].name, "a.svg");
+        assert_eq!(d.assets[&b].name, "b.svg");
+        assert!(
+            Arc::ptr_eq(d.assets[&a].data.embedded_bytes().unwrap(), d.assets[&b].data.embedded_bytes().unwrap()),
+            "identical bytes share one buffer"
+        );
+
+        let mut indexed = BTreeMap::new();
+        let mut index = AssetIndex::new();
+        assert_eq!(index.insert_asset(&mut indexed, named(1, "a.svg")), AssetId(1));
+        assert_eq!(index.insert_asset(&mut indexed, named(2, "b.svg")), AssetId(2));
+        assert_eq!(index.insert_asset(&mut indexed, named(3, "b.svg")), AssetId(2));
     }
 
     #[test]
