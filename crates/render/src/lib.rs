@@ -169,8 +169,10 @@ impl Default for RenderOptions {
             overprint_preview: false,
             blend_space_view: false,
             document_grid: vec![],
+            spread_clips: vec![],
             defer_images: false,
             proxies: false,
+            proof: None,
         }
     }
 }

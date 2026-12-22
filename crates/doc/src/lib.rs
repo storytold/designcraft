@@ -77,6 +77,7 @@ pub use selection::*;
 pub use stories::StoryMap;
 pub use story::*;
 pub use styles::*;
+pub use swatch_refs::AdoptedStyles;
 pub use table::*;
 pub use xref::{ANCHOR_MARK, CrossRef, TextAnchor, XREF_MARK, XrefFormat};
 
@@ -1146,6 +1147,11 @@ pub struct Document {
     #[serde(default)]
     pub modified: i64,
     pub next_id: u64,
+    /// Every cell says in [`Cell::style_direct`] whether its style is direct. False only in a
+    /// document deserialized from a file written before cells did, until
+    /// [`Document::settle_read_cell_styles`] infers it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cell_style_direct: bool,
     /// While the document is open, the font scope of the fonts it brought (its `Document Fonts`
     /// folder): composition, export and the font menus look its fonts up there. 0: none. Not
     /// saved.

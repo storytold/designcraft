@@ -767,6 +767,23 @@ fn identical_byte_replacement_with_formatted_paste_keeps_its_link() {
 }
 
 #[test]
+fn a_formatted_paste_over_the_whole_title_stays_the_title() {
+    // Pasted text takes the title's place, so a title that reads like a heading gets no link.
+    let mut s = identical_headings(1, false);
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "Contents", "pageNumbers": false, "replace": true})).unwrap();
+    let toc = s.doc().unwrap().doc.tocs.first().unwrap().story;
+    s.execute("text.select", &json!({"story": toc.0, "anchor": 0, "focus": "Contents\n".len()})).unwrap();
+    s.execute("text.insert", &json!({"text": "Summary\n"})).unwrap();
+    s.execute("text.select", &json!({"story": toc.0, "anchor": 0, "focus": "Summary\n".len()})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": "Contents\n"})).unwrap();
+    s.execute("text.select", &json!({"story": toc.0, "anchor": 0, "focus": "Contents\n".len()})).unwrap();
+    assert_eq!(s.execute("edit.paste", &json!({})).unwrap()["formatted"], true);
+    assert_eq!(s.doc().unwrap().doc.story(toc).unwrap().text, "Summary\nSummary");
+    assert_eq!(destinations(&mut s, json!({})), [1]);
+}
+
+#[test]
 fn replacing_a_heading_with_a_lookalike_leaves_the_other_heading_unambiguous() {
     let mut s = identical_headings(2, false);
     let heading = s.doc().unwrap().doc.stories.iter().filter(|(_, story)| story.text == "Summary").map(|(id, _)| *id).min_by_key(|id| id.0).unwrap();

@@ -826,6 +826,7 @@ fn display_option_change_drops_the_render_in_flight() {
         zoom: 1.0,
         size: (10.0, 10.0),
         editing_parents: false,
+        pasteboard_revision: 0,
         images: 0,
         images_pending: false,
         links: 0,
@@ -1024,6 +1025,22 @@ fn right_click(h: &mut Harness<'_, DesignApp>, p: Pos2) {
     h.run_steps(3);
 }
 
+#[test]
+fn presentation_click_shows_the_next_spread_and_right_click_the_previous() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 3, "facingPages": false})).unwrap();
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    let mut h = harness(app);
+    assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(0)));
+    let middle = h.state().canvas_rect.unwrap().center();
+    click(&mut h, middle);
+    h.run_steps(2);
+    assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(1)), "a click shows the next spread");
+    right_click(&mut h, middle);
+    assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(0)), "a right-click shows the previous spread");
+    assert!(!crate::canvas::context_menu_open(&h.ctx), "Presentation opens no context menu");
+}
+
 fn new_document() -> Harness<'static, DesignApp> {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
@@ -1142,9 +1159,15 @@ fn canvas_frame(app: &mut DesignApp, ctx: &egui::Context, m: egui::Modifiers, mu
 }
 
 /// The cursor icon the canvas sets for `c` on this platform (bitmap and painted cursors
-/// report their own icon).
+/// report their own icon), in a window with the focus as [`canvas_frame`]'s.
 fn shown(c: Cursor) -> egui::CursorIcon {
-    crate::cursors::show(&crate::test_window::context(), &mut crate::cursors::Images::default(), c, Pos2::ZERO)
+    let ctx = crate::test_window::context();
+    let mut icon = egui::CursorIcon::Default;
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        icon = crate::cursors::show(ui.ctx(), &mut crate::cursors::Images::default(), c, Pos2::ZERO);
+    });
+    output.textures_delta.clear();
+    icon
 }
 
 fn space_key(pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
@@ -1399,10 +1422,13 @@ fn a_vertical_spread_guide_is_found_only_where_it_is_drawn() {
     let (app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100, "spreadGuide": true}));
     let h = harness(app);
     let sp = h.state().session.active().unwrap().doc.spread(SpreadRef::Doc(0)).unwrap().bounds();
+    let slot = h.state().session.layout().slots[0];
+    let pb = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
     let found = |y: f64| !blocks_at(h.state(), Point::new(100.0, y)).is_empty();
-    assert!(found(sp.y1 + 20.0), "drawn just below the spread");
-    assert!(!found(sp.y1 + 60.0), "blank pasteboard beyond the drawn end");
-    assert!(!found(sp.y0 - 60.0));
+    assert!(found(sp.y1 + 20.0), "drawn inside the spread's pasteboard");
+    assert!(found(pb.y1 - 10.0), "drawn to the edge of the spread's pasteboard");
+    assert!(!found(pb.y1 + 20.0), "beyond the spread's pasteboard");
+    assert!(!found(pb.y0 - 20.0), "above the spread's pasteboard");
 }
 
 #[test]
@@ -1427,6 +1453,75 @@ fn pressing_a_guide_in_a_preview_mode_explains_nothing() {
     };
     assert!(!press_guide(&mut h, ScreenMode::Normal).is_empty(), "explained in the normal view");
     assert!(press_guide(&mut h, ScreenMode::Preview).is_empty(), "guides are not drawn in Preview");
+}
+
+/// A ruler guide is grabbed only in the normal view, where it is drawn (#4263).
+#[test]
+fn a_ruler_guide_is_not_grabbed_in_preview_modes() {
+    let (app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    let mut h = harness(app);
+    let xf = Xf::new(h.state().canvas_rect.unwrap(), h.state().view().unwrap());
+    let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    let p = xf.to_screen(slot.xf * Point::new(100.0, 300.0));
+    let drag = |h: &mut Harness<'static, DesignApp>, mode| {
+        h.state_mut().ui.screen_mode = mode;
+        h.state_mut().run("guide.deselect", json!({})).unwrap();
+        h.hover_at(p);
+        h.step();
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.step();
+        for k in 1..=4 {
+            h.hover_at(p + vec2(30.0 * k as f32 / 4.0, 0.0));
+            h.step();
+        }
+        let end = p + vec2(30.0, 0.0);
+        h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.run_steps(2);
+        let doc = h.state().session.doc().unwrap();
+        (doc.selection.guides.len(), doc.doc.spreads[0].pages[0].guides[0].position)
+    };
+    for mode in [ScreenMode::Preview, ScreenMode::Bleed, ScreenMode::Slug] {
+        let (selected, pos) = drag(&mut h, mode);
+        assert_eq!(selected, 0, "{mode:?}: an invisible guide is not selected");
+        assert_eq!(pos, 100.0, "{mode:?}: an invisible guide does not move");
+    }
+    let (selected, pos) = drag(&mut h, ScreenMode::Normal);
+    assert_eq!(selected, 1, "the normal view selects the grabbed guide");
+    assert!(pos > 110.0, "the normal view moves the grabbed guide: {pos}");
+}
+
+/// With snapping on, a frame dragged past a ruler guide is attracted to it only in the normal
+/// view, where the guide is drawn (#4263).
+#[test]
+fn an_object_snaps_to_a_ruler_guide_only_in_the_normal_view() {
+    let (mut app, _) = app_with_guide(json!({"orientation": "vertical", "position": 100}));
+    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [140, 100, 240, 160]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    let mut h = harness(app);
+    assert!(h.state().ui.snap_to_guides && h.state().ui.guides, "snapping to shown guides is on");
+    let xf = Xf::new(h.state().canvas_rect.unwrap(), h.state().view().unwrap());
+    let layout = CanvasLayout::new(&h.state().session.active().unwrap().doc, false);
+    let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+    // Drag the frame so its left edge lands 3 pt right of the guide at x = 100 (inside the
+    // 4-screen-pixel snap zone).
+    let (a, b) = (xf.to_screen(slot.xf * Point::new(190.0, 130.0)), xf.to_screen(slot.xf * Point::new(153.0, 130.0)));
+    let left = |h: &Harness<'_, DesignApp>| h.state().session.doc().unwrap().doc.item(id).unwrap().bounds().x0;
+    let dragged_left = |h: &mut Harness<'static, DesignApp>, mode| {
+        h.state_mut().ui.screen_mode = mode;
+        h.state_mut().run("selection.set", json!({"ids": [id.0]})).unwrap();
+        h.run_steps(2);
+        drag(h, a, b);
+        let x0 = left(h);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(2);
+        assert!((left(h) - 140.0).abs() < 0.01, "undo restores the frame: {}", left(h));
+        x0
+    };
+    let preview = dragged_left(&mut h, ScreenMode::Preview);
+    assert!(preview > 101.0, "Preview hides the guide, so it does not attract the frame: left {preview}");
+    let normal = dragged_left(&mut h, ScreenMode::Normal);
+    assert!((normal - 100.0).abs() < 0.01, "the normal view snaps the frame to the guide: left {normal}");
 }
 
 #[test]
@@ -1532,6 +1627,35 @@ fn the_paste_in_place_shortcut_pastes_in_place_and_plain_paste_offsets() {
     let st = h.state().session.doc().unwrap();
     let pasted = *st.selection.items.first().expect("the copy is selected");
     assert_eq!(st.doc.item(pasted).unwrap().bounds(), original);
+}
+
+#[test]
+fn the_paste_in_place_shortcut_keeps_formatting_at_a_caret() {
+    let (_clip, services) = fake_clipboard(None, None);
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    app.run("file.new", json!({})).unwrap();
+    let source = app.run("frame.create", json!({"rect": [72, 72, 300, 160], "content": "text", "text": "Copied"})).unwrap();
+    let target = app.run("frame.create", json!({"rect": [72, 200, 300, 300], "content": "text", "text": "Target"})).unwrap();
+    let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
+    app.run("tool.select", json!({"tool": "type"})).unwrap();
+    app.run("text.select", json!({"story": source["story"], "anchor": 0, "focus": 6})).unwrap();
+    app.run("type.char", json!({"attrs": {"fontStyle": "Bold"}})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    app.finish_copy();
+    app.run("text.select", json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+
+    let mut h = harness(app);
+    let command = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+    };
+    let in_place = command | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    h.event_modifiers(egui::Event::Paste("Copied".into()), in_place);
+    h.run_steps(2);
+    let story = h.state().session.doc().unwrap().doc.story(target).unwrap();
+    assert_eq!(story.text, "CopiedTarget");
+    assert_eq!(story.char_format_at(0).over.font_style.as_deref(), Some("Bold"));
 }
 
 #[test]
@@ -4686,6 +4810,30 @@ fn space_follows_the_selected_input_source() {
     assert_eq!(story_text(&mut app, &sid), "\u{3000}     a\u{3000}");
 }
 
+/// A space an automation step types is the space it sent, whatever input source the Mac it runs
+/// on has selected (#3501): only a key the user presses is the input method's to change.
+#[test]
+fn an_automation_space_is_plain_in_a_japanese_input_mode() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let sid = typing_app(&mut app, &ctx, "");
+    app.set_input_source(Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".to_owned()));
+    // As `ui.key` with `text` queues it.
+    app.control_synthetic.push(egui::Event::Text(" ".into()));
+    let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), ..Default::default() };
+    app.raw_input_hook(&ctx, &mut raw);
+    assert_eq!(raw.events, vec![egui::Event::Text(" ".into())], "the step is in this pass");
+    ctx.run_ui(raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    })
+    .textures_delta
+    .clear();
+    // The user's own Space after it is still the input method's.
+    ime_frame(&mut app, &ctx, vec![egui::Event::Text(" ".into())]);
+    assert_eq!(story_text(&mut app, &sid), " \u{3000}");
+}
+
 /// Typing in one story must not re-proof the others; a language or dictionary change must.
 #[test]
 fn dynamic_spelling_reproofs_only_after_a_relevant_change() {
@@ -5605,6 +5753,142 @@ fn type_tool_table_edge_hover_and_click_selects_tracks_with_arrow_cursor() {
     assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 0, 2, 2));
 }
 
+/// Each spread draws its own darker pasteboard boundary in Normal mode (hidden in Preview), clips
+/// overflowing frame edges to its own pasteboard, and enlarges after switching views and returning
+/// (#4071).
+#[test]
+fn spreads_draw_pasteboard_borders_clip_edges_and_enlarge_after_view_switch() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 1200], "content": "text"})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    // Normal mode draws one darker pasteboard border rect per visible spread, and clips spread 0's
+    // overflowing frame edges to spread 0's pasteboard.
+    let shapes = canvas_shapes(&mut app);
+    let border = Tokens::get(&crate::test_window::context()).pasteboard_border;
+    let pb_borders =
+        shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.stroke.color == border && r.fill == Color32::TRANSPARENT)).count();
+    assert_eq!(pb_borders, 2, "one pasteboard border per spread in Normal mode");
+
+    let base_y1 = app.session.layout().slots[0].pasteboard.y1;
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = app.session.layout();
+    let canvas_rect = app.canvas_rect.unwrap();
+    let xf = Xf::new(canvas_rect, app.view().unwrap());
+    let divider_y = xf.to_screen(Point::new(0.0, base_y1)).y;
+    let ctx = crate::test_window::context();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_frames(&app, &ui.painter_at(canvas_rect), &xf, &doc, &layout);
+    });
+    out.textures_delta.clear();
+    assert!(!out.shapes.is_empty(), "spread 0 frame edges must still draw inside its pasteboard");
+    assert!(
+        out.shapes.iter().all(|c| c.clip_rect.max.y <= divider_y + 0.5),
+        "spread 0 frame edges must be clipped at spread 0's pasteboard boundary"
+    );
+
+    // Switching to Preview hides pasteboard borders, and coming back to Normal shows spread 0's
+    // enlarged pasteboard covering the overflowing object.
+    app.run("view.screenMode", json!({"mode": "preview"})).unwrap();
+    let preview_shapes = canvas_shapes(&mut app);
+    let preview_borders = preview_shapes
+        .iter()
+        .filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.stroke.color == border && r.fill == Color32::TRANSPARENT))
+        .count();
+    assert_eq!(preview_borders, 0, "Preview mode hides pasteboard borders");
+    app.run("view.screenMode", json!({"mode": "normal"})).unwrap();
+    assert!(
+        app.session.layout().slots[0].pasteboard.y1 > base_y1,
+        "returning to Normal view enlarges spread 0's pasteboard for the overflowing item"
+    );
+}
+
+/// Going back to a document whose pasteboards then enlarge keeps both panes' saved views on the
+/// spreads they showed, as the tab switch (`file.activate`, `window.nextDocument`) refreshes them.
+#[test]
+fn switching_documents_keeps_both_panes_on_the_spread_they_showed() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 1200], "content": "text"})).unwrap();
+    let _ = canvas_shapes(&mut app);
+    show_spread(&mut app, SpreadRef::Doc(1));
+    let uid = app.session.active().unwrap().uid;
+    let other_key = uid ^ (1 << 63);
+    let view = *app.view().unwrap();
+    app.views.insert(other_key, view);
+    app.other_pane = Some((Default::default(), app.canvas_rect));
+    let rel = |app: &DesignApp, key: u64| {
+        let slot1 = app.session.layout().slots[1];
+        app.views[&key].origin - slot1.bounds.origin()
+    };
+    let (before, before_other) = (rel(&app, uid), rel(&app, other_key));
+    let base_y0 = app.session.layout().slots[1].bounds.y0;
+
+    app.run("file.new", json!({})).unwrap();
+    app.run("file.activate", json!({"index": 0})).unwrap();
+    assert!(app.session.layout().slots[1].bounds.y0 > base_y0, "the refresh pushed spread 1 down");
+    assert_eq!(rel(&app, uid), before, "the pane's view stays on spread 1");
+    assert_eq!(rel(&app, other_key), before_other, "the other pane's view stays on spread 1 too");
+
+    // Ending a New Document preview refreshes the returning document's pasteboards and shifts both panes too.
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 1400, 300, 1800], "content": "text"})).unwrap();
+    let mid_y0 = app.session.layout().slots[1].bounds.y0;
+    let (mid_rel, mid_other) = (rel(&app, uid), rel(&app, other_key));
+    app.session.preview_new_document(&json!({})).unwrap();
+    crate::new_document::end_preview(&mut app);
+    assert!(app.session.layout().slots[1].bounds.y0 > mid_y0, "ending preview pushed spread 1 further down");
+    assert_eq!(rel(&app, uid), mid_rel, "the pane's view stays on spread 1 after ending preview");
+    assert_eq!(rel(&app, other_key), mid_other, "the other pane's view stays on spread 1 after ending preview");
+}
+
+/// Liquid vertical spread guides across an enlarged pasteboard at high zoom emit only dashes in
+/// view, and entering/exiting Presentation when an earlier spread enlarges preserves the viewed
+/// spread and saved view position.
+#[test]
+fn enlarged_pasteboard_clips_liquid_guide_dashes_and_preserves_viewed_spread_in_presentation() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 10000], "content": "unassigned"})).unwrap();
+    app.run("guide.add", json!({"spread": 0, "orientation": "vertical", "position": 200.0, "spreadGuide": true})).unwrap();
+    app.run("guide.liquid", json!({"spread": 0, "page": 0, "index": 0, "liquid": true})).unwrap();
+
+    // Navigate to spread 1 before entering Presentation; the refresh enlarges spread 0 and shifts
+    // spread 1 downward, but `current_spread` must stay on spread 1 and exiting Presentation must
+    // restore the spread-1-relative view.
+    let _ = canvas_shapes(&mut app);
+    show_spread(&mut app, SpreadRef::Doc(1));
+    let before_rel = {
+        let v = app.view().unwrap();
+        let slot1 = app.session.layout().slots[1];
+        v.origin - slot1.bounds.origin()
+    };
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    assert_eq!(current_spread(&app), Some(SpreadRef::Doc(1)), "Presentation stays on spread 1 after refresh");
+    app.run("view.screenMode", json!({"mode": "normal"})).unwrap();
+    let after_rel = {
+        let v = app.view().unwrap();
+        let slot1 = app.session.layout().slots[1];
+        v.origin - slot1.bounds.origin()
+    };
+    assert!((after_rel.y - before_rel.y).abs() < 1e-6, "exiting Presentation preserves spread-1-relative view");
+
+    // At 40x zoom over a 400 px viewport, the vertical liquid guide across the enlarged ~10,000 pt
+    // pasteboard must emit only the dashes visible in the viewport (dozens, not tens of thousands).
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = app.session.layout();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0));
+    let xf = Xf { min: Pos2::ZERO, origin: Point::new(195.0, 100.0), zoom: 40.0, rot: 0, pivot: window.center() };
+    let ctx = crate::test_window::context();
+    let t = Tokens::get(&ctx);
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_guides(&app, &ui.painter_at(window), &xf, &doc, &layout, &t, None);
+    });
+    out.textures_delta.clear();
+    assert!(out.shapes.len() < 200, "expected visible-only dashes, got {} shapes", out.shapes.len());
+}
+
 /// A swatch dragged from the Swatches panel onto the canvas, through the installed framework (#3955).
 mod swatch_drop_tests {
     use egui::accesskit::Role;
@@ -6123,4 +6407,180 @@ mod swatch_drop_tests {
         let ran: Vec<&str> = h.state().session.journal[journal..].iter().map(|(c, _)| c.as_str()).collect();
         assert!(!ran.iter().any(|c| c.starts_with("object.")), "no object command ran: {ran:?}");
     }
+}
+
+/// Export PDF and the other dialogs open in OS windows of their own. The main window hears nothing once the pointer
+/// moves into one, so its last pointer position stays; the canvas must take the pointer as gone, or it keeps painting
+/// the tool cursor where the pointer left the window.
+#[test]
+fn the_pointer_moving_into_a_dialogs_own_window_leaves_the_canvas() {
+    let app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let dialog = egui::ViewportId::from_hash_of("a dialog's own window");
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    // The dialog's window hears the pointer move in it on each of its passes.
+    egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
+        let mut raw =
+            egui::RawInput { viewport_id: viewport.ids.this, events: vec![egui::Event::PointerMoved(pos2(40.0, 40.0))], ..Default::default() };
+        raw.viewports.entry(viewport.ids.this).or_default();
+        let mut cb = viewport.viewport_ui_cb;
+        let mut out = ctx.run_ui(raw, |ui| cb(ui));
+        out.textures_delta.clear();
+    });
+    let pass = |events: Vec<egui::Event>, check: &mut dyn FnMut(&egui::Context)| {
+        let mut raw = egui::RawInput { events, ..Default::default() };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        raw.viewports.entry(dialog).or_default();
+        let mut out = ctx.run_ui(raw, |ui| {
+            // The canvas reads the pointer before the dialog's window is drawn, as in the app.
+            check(ui.ctx());
+            ui.ctx().show_viewport_immediate(dialog, egui::ViewportBuilder::default(), |_, _| {});
+        });
+        out.textures_delta.clear();
+    };
+    pass(vec![egui::Event::PointerMoved(pos2(300.0, 200.0))], &mut |ctx| {
+        assert!(!pointer_elsewhere(&app, ctx), "over the main window's canvas");
+    });
+    pass(Vec::new(), &mut |_| {});
+    pass(Vec::new(), &mut |ctx| {
+        assert!(ctx.pointer_hover_pos().is_some(), "the main window still holds the last position it heard");
+        assert!(pointer_elsewhere(&app, ctx), "the pointer is in the dialog's window");
+    });
+}
+
+/// A pass that releases the table cursor's held press at A, moves to B and presses again ends the drawn table at A.
+#[test]
+fn table_gesture_ends_at_the_release_before_a_new_press() {
+    let (a, b) = (egui::pos2(40.0, 40.0), egui::pos2(260.0, 180.0));
+    let events = [native_gui_button(a, false), egui::Event::PointerMoved(b), native_gui_button(b, true)];
+    assert_eq!(table_cursor::gesture_release(&events, true, true), (true, Some(a)));
+    // A press of this pass whose release follows it ends where that release is.
+    let events = [native_gui_button(a, true), egui::Event::PointerMoved(b), native_gui_button(b, false)];
+    assert_eq!(table_cursor::gesture_release(&events, false, true), (true, Some(b)));
+}
+
+/// A clicked table's frame holds its rows when the default table style gives the cells large insets: the frame's
+/// height counts the insets the new table takes, not a default cell's.
+#[test]
+fn a_clicked_tables_frame_fits_the_default_table_styles_insets() {
+    let mut s = designcraft_engine::Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Roomy", "insets": 30})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Roomy", "body": "Roomy"})).unwrap();
+    s.execute("style.table.setDefault", &json!({"name": "Roomy"})).unwrap();
+    let params = json!({"rows": 3, "cols": 2});
+    let row = table_cursor::click_row_height(&s.doc().unwrap().doc, &params, 0, 0, 2);
+    let rect = [100.0, 100.0, 244.0, 100.0 + 3.0 * row];
+    let made = s.execute("table.insert", &json!({"rect": rect, "rows": 3, "cols": 2})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let sid = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+    let table = &doc.story(sid).unwrap().tables[&made["table"].as_u64().unwrap()];
+    assert!(table.cells.iter().all(|c| c.insets[0] >= 30.0), "the table takes the default style's insets");
+    assert!(compose::Cache::new().get(doc, sid, None).overset_at.is_none(), "the table outgrows its {} pt frame", rect[3] - rect[1]);
+}
+
+/// A clicked table's frame holds its rows when the table style's cell style sets a large paragraph style: the frame's
+/// height counts a line of the paragraph style the cells take, not the default paragraph style's.
+#[test]
+fn a_clicked_tables_frame_fits_the_table_styles_cell_paragraph_style() {
+    let mut s = designcraft_engine::Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Big", "chars": {"size": 48}})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Big", "paragraphStyle": "Big"})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Big", "body": "Big"})).unwrap();
+    let params = json!({"rows": 3, "cols": 2, "tableStyle": "Big"});
+    let row = table_cursor::click_row_height(&s.doc().unwrap().doc, &params, 0, 0, 2);
+    let rect = [100.0, 100.0, 244.0, 100.0 + 3.0 * row];
+    let made = s.execute("table.insert", &json!({"rect": rect, "rows": 3, "cols": 2, "tableStyle": "Big"})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let sid = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+    let table = &doc.story(sid).unwrap().tables[&made["table"].as_u64().unwrap()];
+    assert!(table.cells.iter().all(|c| c.text.paras[0].style == "Big"), "the cells take the cell style's paragraph style");
+    assert!(compose::Cache::new().get(doc, sid, None).overset_at.is_none(), "the table outgrows its {} pt frame", rect[3] - rect[1]);
+}
+
+/// Two native actions in one frame: closing document A activates B, then Select Cell changes
+/// B's selection. The baseline kept for the canvas's next frame must be B's, or the canvas
+/// drops B's change as belonging to another document.
+#[test]
+fn a_pending_table_announcement_follows_the_document_that_changed_last() {
+    use designcraft_doc::{Document, StoryId, TextSel, build::NewDocument};
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.add_document(designcraft_engine::DocState::new(Document::new(&NewDocument::default()), None));
+    let b = app.session.add_document(designcraft_engine::DocState::new(Document::new(&NewDocument::default()), None));
+    app.session.set_active(0);
+    let in_a = table_selection(&app);
+    app.session.set_active(b);
+    announce_table_change_later(&mut app, in_a);
+    let in_b = table_selection(&app);
+    app.session.doc_mut().expect("document B").selection.text = Some(TextSel::caret(StoryId(1), 0));
+    announce_table_change_later(&mut app, in_b);
+    assert_eq!(app.ui.table_announce_from, Some(in_b));
+}
+
+/// A clicked table's frame holds its rows when the default text frame object style gives new text a large paragraph
+/// style: the cells copy the new frame's first paragraph, so the frame's height counts a line of that style.
+#[test]
+fn a_clicked_tables_frame_fits_the_default_text_frame_styles_paragraph_style() {
+    let mut s = designcraft_engine::Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Big", "chars": {"size": 48}})).unwrap();
+    s.execute("style.object.edit", &json!({"name": designcraft_doc::BASIC_TEXT_FRAME, "paragraphStyle": "Big"})).unwrap();
+    let params = json!({"rows": 3, "cols": 2});
+    let row = table_cursor::click_row_height(&s.doc().unwrap().doc, &params, 0, 0, 2);
+    let rect = [100.0, 100.0, 244.0, 100.0 + 3.0 * row];
+    let made = s.execute("table.insert", &json!({"rect": rect, "rows": 3, "cols": 2})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let sid = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+    let table = &doc.story(sid).unwrap().tables[&made["table"].as_u64().unwrap()];
+    assert!(table.cells.iter().all(|c| c.text.paras[0].style == "Big"), "the cells take the frame style's paragraph style");
+    assert!(compose::Cache::new().get(doc, sid, None).overset_at.is_none(), "the table outgrows its {} pt frame", rect[3] - rect[1]);
+}
+
+/// With the table cursor armed, Enter places a table of the click size: its frame's top left is at the pointer over a
+/// page, and with the pointer away from the canvas at the top-left margin corner of the page in view. The caret goes to
+/// the first cell, as after a click.
+#[test]
+fn enter_places_the_armed_table_cursors_table() {
+    let mut h = new_document();
+    let page = h.state().session.doc().unwrap().doc.spreads[0].pages[0].clone();
+    let at = Point::new(page.bounds().x0 + 100.0, page.bounds().y0 + 150.0);
+    let screen = {
+        let app = h.state();
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        let layout = CanvasLayout::new(&app.session.active().unwrap().doc, false);
+        let slot = layout.slots.iter().find(|s| s.spread == SpreadRef::Doc(0)).unwrap();
+        xf.to_screen(slot.xf * at)
+    };
+    let enter = |h: &mut Harness<'_, DesignApp>| {
+        for pressed in [true, false] {
+            h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() });
+        }
+        h.run_steps(2);
+    };
+    let newest = |h: &Harness<'_, DesignApp>| {
+        let doc = &h.state().session.doc().unwrap().doc;
+        (doc.spreads[0].items.len(), doc.spreads[0].items.last().map(|it| it.bounds()))
+    };
+    let corner_near = |r: Option<designcraft_geom::Rect>, p: Point| r.is_some_and(|r| (r.x0 - p.x).abs() < 0.5 && (r.y0 - p.y).abs() < 0.5);
+
+    table_cursor::arm(h.state_mut(), json!({"rows": 2, "cols": 2})).unwrap();
+    h.hover_at(screen);
+    h.step();
+    enter(&mut h);
+    let (n, frame) = newest(&h);
+    assert_eq!(n, 1, "Enter makes one table frame");
+    assert!(corner_near(frame, at), "the frame's top left {frame:?} is at the pointer {at:?}");
+    assert!(h.state().ui.table_cursor.is_none(), "placing the table disarms the cursor");
+    let caret = h.state().session.active().unwrap().selection.text.and_then(|t| t.cell).map(|c| (c.row, c.col));
+    assert_eq!(caret, Some((0, 0)), "the caret is in the first cell");
+
+    table_cursor::arm(h.state_mut(), json!({"rows": 2, "cols": 2})).unwrap();
+    h.hover_at(pos2(2.0, 2.0));
+    h.step();
+    enter(&mut h);
+    let (n, frame) = newest(&h);
+    let margin = page.margin_rect();
+    assert_eq!(n, 2, "Enter without the pointer over the canvas makes a table too");
+    assert!(corner_near(frame, Point::new(margin.x0, margin.y0)), "the frame's top left {frame:?} is at the margin corner {margin:?}");
 }

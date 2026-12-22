@@ -1,8 +1,8 @@
 //! What Copy of objects puts on the system clipboard for other processes: DesignCraft's own
 //! flavour (another DesignCraft pastes the objects exactly), craft-objects (the other Craft apps),
 //! a PDF of the objects on a page cropped to them (vector apps), a PNG picture of them (raster
-//! apps), and their stories' text when they hold any. A text copy of exactly one table also puts
-//! the table on it as craft-objects ([`copied_table`]).
+//! apps), and their stories' text when they hold any. A text copy of exactly one table, or of a
+//! selected cell range, also puts the table on it as craft-objects ([`copied_table`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,40 +74,65 @@ impl CopiedObjects {
     }
 }
 
-/// A text copy that is exactly one table, with what making its flavours needs. Like
-/// [`CopiedObjects`] it can move to another thread.
+/// A text copy that is exactly one table, or a selected cell range cut out as a table, with what
+/// making its flavours needs. Like [`CopiedObjects`] it can move to another thread.
 pub struct CopiedTable {
     doc: Arc<Document>,
     story: StoryId,
     table: Arc<Table>,
     cache: Arc<Cache>,
     text: String,
+    /// `table` is a cell range cut out of the table of the same id in `doc`.
+    cut_out: bool,
 }
 
 /// The table the last copy took when it was a text selection of exactly one table in a story
-/// (its anchor's paragraph, with or without the separator); `None` for any other copy.
+/// (its anchor's paragraph, with or without the separator) or a selected cell range; `None` for
+/// any other copy.
 pub fn copied_table(s: &Session) -> Option<CopiedTable> {
     let (slice, text, _) = s.text_clipboard.as_ref()?;
     let copy = s.copied_table.as_ref().filter(|c| Arc::ptr_eq(&c.slice, slice))?;
-    Some(CopiedTable { doc: copy.doc.clone(), story: copy.story, table: copy.table.clone(), cache: s.cache.clone(), text: text.clone() })
+    Some(CopiedTable {
+        doc: copy.doc.clone(),
+        story: copy.story,
+        table: copy.table.clone(),
+        cache: s.cache.clone(),
+        text: text.clone(),
+        cut_out: copy.cut_out,
+    })
 }
 
 impl CopiedTable {
     /// The copy's text and the table alone as craft-objects, placed where it is laid out, with a
     /// rendered PNG as its fallback. Rendering takes a while for a large table. A paste at the
     /// caret in this process takes the session's text clipboard instead, which keeps everything.
+    /// A cut-out cell range is placed where its source table starts; when none of it lays out
+    /// there, only the text goes.
     pub fn formats(&self) -> ClipboardFormats {
         // Compositions made here stay here: the session's cache is only read.
         let cache = Cache::over(self.cache.clone());
         ClipboardFormats {
             objects: guarded("craft-objects", || {
-                craft_objects::bundle::encode(&objects::table_to_objects(&self.doc, &cache, self.story, &self.table), &craft_objects::Limits::DEFAULT)
+                let doc = if self.cut_out { self.cut_out_in_place(&cache)? } else { self.doc.clone() };
+                craft_objects::bundle::encode(&objects::table_to_objects(&doc, &cache, self.story, &self.table), &craft_objects::Limits::DEFAULT)
                     .map_err(|e| log::warn!("the copied table's craft-objects flavour: {e}"))
                     .ok()
             }),
             text: Some(self.text.clone()),
             ..Default::default()
         }
+    }
+
+    /// The document with the cut-out in its source table's place, so it lays out where that table
+    /// starts, with its own rows' heights (the craft-objects table takes them from the layout of
+    /// the table of its id). `None` when none of it lays out there.
+    fn cut_out_in_place(&self, cache: &Cache) -> Option<Arc<Document>> {
+        let mut doc = (*self.doc).clone();
+        // A nested table's host is its container cell's text.
+        let host = doc.story_mut(self.story)?.table_host_mut(self.table.id)?;
+        host.tables.insert(self.table.id, self.table.clone());
+        let laid_out = cache.get(&doc, self.story, None).frames.iter().any(|f| !designcraft_compose::placed_table_frags(f, self.table.id).is_empty());
+        laid_out.then(|| Arc::new(doc))
     }
 }
 
@@ -227,7 +252,7 @@ pub(crate) fn spread_png(doc: &Document, cache: &Cache, bounds: Rect) -> Option<
     let opts = designcraft_render::RenderOptions { printing_only: true, background: None, paper: false, ..Default::default() };
     let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
     let img = designcraft_render::Renderer::new().render(doc, cache, &placed, (w, h), view, &opts);
-    let png = Some(img.to_png()).filter(|png| !png.is_empty())?;
+    let png = img.to_png_as(designcraft_render::ImageColor::Rgb, Some(scale * 72.0)).ok()?;
     Some((png, (w, h), view))
 }
 
@@ -316,7 +341,10 @@ mod tests {
             .clone();
         s.execute("selection.set", &json!({"ids": [id, text]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
-        let img = png_pixels(&copied_objects(&s).unwrap().formats(&AtomicBool::default()).png.expect("a PNG"));
+        let png = copied_objects(&s).unwrap().formats(&AtomicBool::default()).png.expect("a PNG");
+        let (dpi_x, dpi_y) = designcraft_images::raster_resolution(&png).expect("the copy carries its print resolution");
+        assert!((dpi_x - 300.0).abs() < 0.05 && (dpi_y - 300.0).abs() < 0.05, "{dpi_x} × {dpi_y}");
+        let img = png_pixels(&png);
         let side = (36.0 * PNG_SCALE).round() as u32;
         assert_eq!((img.width(), img.height()), (side, (100.0 * PNG_SCALE).round() as u32));
         let px = img.get_pixel(side / 2, side / 2);

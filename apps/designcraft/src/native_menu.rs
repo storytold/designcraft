@@ -22,6 +22,8 @@ pub struct NativeMenu {
     items: HashMap<String, (String, Value, Handle)>,
     events: Receiver<MenuEvent>,
     last_refresh: f64,
+    /// Whether the app was presenting at the last refresh: Presentation greys the editing items, so a change refreshes at once.
+    presenting: bool,
     /// The interface language the titles are in, whether CJK features are shown and whether the
     /// Keyboard Shortcuts dialog records keys (the menu then has no key equivalents, so the keys
     /// reach the dialog): the menu is rebuilt when any of them changes.
@@ -141,6 +143,7 @@ impl NativeMenu {
             items,
             events,
             last_refresh: 0.0,
+            presenting: false,
             shown_for: (app.ui.language.clone(), designcraft_ui_egui::cjk_features(app), app.shortcut_recording()),
             recent,
             keys,
@@ -204,16 +207,20 @@ impl NativeMenu {
             *self = Self::build_bar(app, events);
         }
         let now = designcraft_ui_egui::now_ms();
-        if now - self.last_refresh < 250.0 {
+        let presenting = app.ui.screen_mode == designcraft_ui_egui::ScreenMode::Presentation;
+        if now - self.last_refresh < 250.0 && presenting == self.presenting {
             return;
         }
         self.last_refresh = now;
+        self.presenting = presenting;
         // A shortcut set in the Keyboard Shortcuts dialog: macOS gives key equivalents to the
         // menu bar before the window sees the key, so the bar must carry the new keys.
         if self.keys.iter().any(|(id, sc)| shortcut(app, id) != *sc) {
             let events = std::mem::replace(&mut self.events, channel().1);
             *self = Self::build_bar(app, events);
-            return;
+            // The new items start enabled: the refresh below greys them as the app is now.
+            self.last_refresh = now;
+            self.presenting = presenting;
         }
         self.refresh_recent(app);
         for (cmd, params, h) in self.items.values() {

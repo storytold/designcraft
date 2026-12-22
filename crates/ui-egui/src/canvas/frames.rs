@@ -1,7 +1,7 @@
 use super::page_decor::dashed;
 use super::render::c32;
 use super::rulers::hair;
-use super::text_overlay::draw_text_selection;
+use super::text_overlay::{draw_text_selection, forget_hidden_cell};
 use super::{
     Affine, CanvasLayout, Color32, Content, DRect, DesignApp, Document, Item, Point, Pos2, Rect, Selection, Stroke, StrokeKind, Xf, compose, in_view,
     pos2, vec2,
@@ -58,27 +58,32 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
     let parent_items = doc.parents.iter().any(|p| !p.items.is_empty());
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
+        let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+        if !slot_clip.is_positive() {
+            continue;
+        }
+        let painter = painter.with_clip_rect(slot_clip);
         let a = slot.xf;
         // Parent items on document pages, and base parents' items on a parent spread: dotted edges.
         for pi in (0..sp.pages.len()).filter(|_| parent_items) {
             for shown in doc.shown_parent_items(slot.spread, pi) {
                 let it = shown.item;
                 let shifted = a * Affine::translate((shown.dx, 0.0));
-                if !in_view(xf, clip, shifted.transform_rect_bbox(it.bounds()), EDGE_MARGIN) {
+                if !in_view(xf, slot_clip, shifted.transform_rect_bbox(it.bounds()), EDGE_MARGIN) {
                     continue;
                 }
                 let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
                 for poly in path_screen(it, xf, shifted) {
                     for w in poly.windows(2) {
-                        dashed(painter, w[0], w[1], Stroke::new(hair(painter), col.gamma_multiply(0.8)), 2.0, 2.0);
+                        dashed(&painter, w[0], w[1], Stroke::new(hair(&painter), col.gamma_multiply(0.8)), 2.0, 2.0);
                     }
                 }
             }
         }
         let seen: Vec<&std::sync::Arc<Item>> =
-            sp.items.iter().filter(|it| reach(it, 0).is_none_or(|r| in_view(xf, clip, a.transform_rect_bbox(r), EDGE_MARGIN))).collect();
+            sp.items.iter().filter(|it| reach(it, 0).is_none_or(|r| in_view(xf, slot_clip, a.transform_rect_bbox(r), EDGE_MARGIN))).collect();
         for it in &seen {
-            draw_item_edges(painter, xf, doc, &app.session.cache, it, a);
+            draw_item_edges(&painter, xf, doc, &app.session.cache, it, a);
         }
         // Every overset frame, selected or not and inside groups too, shows its red mark at the
         // out port (InDesign shows it only on the selected frame; a report in Preflight is easy
@@ -87,16 +92,17 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
             let c = xf.to_screen(c);
             let s = designcraft_tools::thread::PORT_SIZE_PX as f32;
             painter.rect_filled(Rect::from_center_size(c, vec2(s, s)), 0.0, super::marks::HANDLE_FILL);
-            painter.rect_stroke(Rect::from_center_size(c, vec2(s, s)), 0.0, Stroke::new(hair(painter), layer_color(doc, it)), StrokeKind::Inside);
+            painter.rect_stroke(Rect::from_center_size(c, vec2(s, s)), 0.0, Stroke::new(hair(&painter), layer_color(doc, it)), StrokeKind::Inside);
             let red = super::marks::OVERSET;
             painter.line_segment([c - vec2(2.5, 0.0), c + vec2(2.5, 0.0)], Stroke::new(1.5, red));
             painter.line_segment([c - vec2(0.0, 2.5), c + vec2(0.0, 2.5)], Stroke::new(1.5, red));
         }
+        draw_overset_cells(app, &painter, xf, doc, layout, &seen);
         // Tagged frames in their tag's colour.
         if app.ui.tagged_frames {
             for top in &sp.items {
                 top.walk(&mut |it: &Item| {
-                    if it.xml_tag.is_empty() || !in_view(xf, clip, (a * it.xf).transform_rect_bbox(it.inner_bounds()), EDGE_MARGIN) {
+                    if it.xml_tag.is_empty() || !in_view(xf, slot_clip, (a * it.xf).transform_rect_bbox(it.inner_bounds()), EDGE_MARGIN) {
                         return;
                     }
                     let Some(t) = doc.xml.tags.iter().find(|t| t.name == it.xml_tag) else { return };
@@ -110,6 +116,76 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
             }
         }
     }
+}
+
+/// A red dot inside the bottom-right corner of every table cell whose contents don't fit, in the
+/// visible text frames among `items` (groups walked), repeated header and footer copies and the
+/// cells of tables nested in cells included.
+fn draw_overset_cells(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout, items: &[&std::sync::Arc<Item>]) {
+    let mut frames = Vec::new();
+    for it in items {
+        visible_text_frames(doc, it, 0, &mut frames);
+    }
+    for (it, sid) in frames {
+        let cs = app.session.cache.get(doc, sid, None);
+        let Some(ft) = cs.frame(it.id) else { continue };
+        if !any_overset_cell(ft) {
+            continue;
+        }
+        let Some((a, _)) = item_canvas_xf(doc, layout, it.id) else { continue };
+        overset_cell_dots(painter, xf, ft, a * doc.text_xf(it));
+    }
+}
+
+/// The text frames in `it` and the groups in it, leaving out hidden ones and those on hidden
+/// layers, a hidden group with all it holds.
+fn visible_text_frames<'a>(doc: &Document, it: &'a Item, depth: usize, out: &mut Vec<(&'a Item, designcraft_doc::StoryId)>) {
+    if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return;
+    }
+    match &it.content {
+        Content::Text(tf) => out.push((it, tf.story)),
+        Content::Group { items } if depth < PORT_GROUP_DEPTH => {
+            for child in items {
+                visible_text_frames(doc, child, depth + 1, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a table cell in `ft`, or in a table nested in one of its cells, is overset.
+fn any_overset_cell(ft: &compose::FrameText) -> bool {
+    ft.tables.iter().flat_map(|t| &t.cells).any(|c| c.overset || c.text.frames.first().is_some_and(any_overset_cell))
+}
+
+/// The overset dots of `ft`'s table cells and of the tables nested in them, each nested table's
+/// clipped to its container cell as the renderer clips the table; `m` maps `ft`'s text space to
+/// the canvas.
+fn overset_cell_dots(painter: &egui::Painter, xf: &Xf, ft: &compose::FrameText, m: Affine) {
+    for c in ft.tables.iter().flat_map(|t| &t.cells) {
+        if c.overset {
+            let (centre, radius) = overset_dot(xf, m, c.rect);
+            painter.circle_filled(centre, radius, super::marks::OVERSET);
+        }
+        if let Some(nested) = c.text.frames.first() {
+            let inside = super::text_overlay::clipped(painter, xf, m, Some(c.rect));
+            overset_cell_dots(&inside, xf, nested, m * c.text_xf());
+        }
+    }
+}
+
+/// The overset dot of cell rectangle `r`, drawn through `m` and the view, rotated or not: its centre 5 screen
+/// points in from both edges at the bottom-right corner, and a radius of 2.5. In a cell less than 10 points
+/// across on screen the centre sits at the middle of that side and the radius shrinks to fit, down to 1 so
+/// the dot still shows.
+fn overset_dot(xf: &Xf, m: Affine, r: DRect) -> (Pos2, f32) {
+    let at = |x: f64, y: f64| xf.to_screen(m * Point::new(x, y));
+    let corner = at(r.x1, r.y1);
+    let (along, up) = (at(r.x0, r.y1) - corner, at(r.x1, r.y0) - corner);
+    let inset = |side: egui::Vec2| side.normalized() * (side.length() / 2.0).min(5.0);
+    let radius = (along.length().min(up.length()) / 2.0).clamp(1.0, 2.5);
+    (corner + inset(along) + inset(up), radius)
 }
 
 /// How far, in screen points, an object's edges and port marks paint past its bounds: the 8.5 pt
@@ -303,19 +379,18 @@ pub(super) fn link_statuses(app: &mut DesignApp, ctx: &egui::Context, doc: &Docu
         .collect()
 }
 
-/// View › Extras › Show Link Badge: every frame showing a linked file carries a badge on its top
-/// edge, near the left corner, in its layer's colour, as InDesign marks placed files. A modified
-/// link shows a warning and a missing one a stop instead, as in the Links panel. Returns each
-/// badge's screen centre, kind and colour.
-pub(super) fn link_badges(
+/// Collect visible link badges for a single spread `slot` whose centres lie inside `slot.pasteboard`.
+pub(super) fn slot_link_badges(
     doc: &Document,
-    layout: &CanvasLayout,
+    slot: &super::SpreadSlot,
     xf: &Xf,
     status: &std::collections::HashMap<u64, String>,
-) -> Vec<(Pos2, LinkBadge, Color32)> {
+    out: &mut Vec<(Pos2, LinkBadge, Color32)>,
+) {
     fn walk(
         doc: &Document,
         xf: &Xf,
+        pb: Rect,
         it: &Item,
         a: Affine,
         status: &std::collections::HashMap<u64, String>,
@@ -327,7 +402,7 @@ pub(super) fn link_badges(
         match &it.content {
             Content::Group { .. } => {
                 for c in it.shown_children() {
-                    walk(doc, xf, c, a * it.xf, status, out);
+                    walk(doc, xf, pb, c, a * it.xf, status, out);
                 }
             }
             Content::Graphic(g) => {
@@ -343,6 +418,9 @@ pub(super) fn link_badges(
                     return;
                 }
                 let at = if len > 0.0 { tl + (tr - tl) / len * 16.0f32.min(len / 2.0) } else { tl };
+                if !pb.contains(at) {
+                    return;
+                }
                 let badge = match status.get(&g.asset.0).map(String::as_str) {
                     Some("missing") => LinkBadge::Missing,
                     Some("modified") => LinkBadge::Modified,
@@ -353,27 +431,42 @@ pub(super) fn link_badges(
             _ => {}
         }
     }
-    let mut out = Vec::new();
-    for slot in &layout.slots {
-        let Some(sp) = doc.spread(slot.spread) else { continue };
-        // Parent items shown on the pages (not those a page overrides), as draw_frames finds them.
-        for (pi, page) in sp.pages.iter().enumerate() {
-            let overridden = doc.overridden_parent_items(slot.spread, pi);
-            for (ppi, ppg) in doc.shown_parent_pages(slot.spread, pi) {
-                let Some(parent) = doc.parents.get(ppi) else { continue };
-                let Some(ppage) = parent.pages.get(ppg) else { continue };
-                let dx = page.x - ppage.x;
-                for it in &parent.items {
-                    if (parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppg)) || overridden.contains(&it.id) {
-                        continue;
-                    }
-                    walk(doc, xf, it, slot.xf * Affine::translate((dx, 0.0)), status, &mut out);
+    let Some(sp) = doc.spread(slot.spread) else { return };
+    let pb = xf.rect(slot.pasteboard);
+    // Parent items shown on the pages (not those a page overrides), as draw_frames finds them.
+    for (pi, page) in sp.pages.iter().enumerate() {
+        let overridden = doc.overridden_parent_items(slot.spread, pi);
+        for (ppi, ppg) in doc.shown_parent_pages(slot.spread, pi) {
+            let Some(parent) = doc.parents.get(ppi) else { continue };
+            let Some(ppage) = parent.pages.get(ppg) else { continue };
+            let dx = page.x - ppage.x;
+            for it in &parent.items {
+                if (parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppg)) || overridden.contains(&it.id) {
+                    continue;
                 }
+                walk(doc, xf, pb, it, slot.xf * Affine::translate((dx, 0.0)), status, out);
             }
         }
-        for it in &sp.items {
-            walk(doc, xf, it, slot.xf, status, &mut out);
-        }
+    }
+    for it in &sp.items {
+        walk(doc, xf, pb, it, slot.xf, status, out);
+    }
+}
+
+/// View › Extras › Show Link Badge: every frame showing a linked file carries a badge on its top
+/// edge, near the left corner, in its layer's colour, as InDesign marks placed files. A modified
+/// link shows a warning and a missing one a stop instead, as in the Links panel. Returns each
+/// badge's screen centre, kind and colour.
+#[cfg(test)]
+pub(super) fn link_badges(
+    doc: &Document,
+    layout: &CanvasLayout,
+    xf: &Xf,
+    status: &std::collections::HashMap<u64, String>,
+) -> Vec<(Pos2, LinkBadge, Color32)> {
+    let mut out = Vec::new();
+    for slot in &layout.slots {
+        slot_link_badges(doc, slot, xf, status, &mut out);
     }
     out
 }
@@ -437,6 +530,9 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         {
             text_rect = Some(xf.rect(a.transform_rect_bbox(it.bounds())));
         }
+    } else {
+        // Without a caret, the next move into a hidden cell announces it again.
+        forget_hidden_cell(painter.ctx());
     }
     let mut union: Option<Rect> = None;
     let mut single_center: Option<Pos2> = None;
@@ -783,6 +879,10 @@ pub(super) fn draw_text_wraps(app: &DesignApp, painter: &egui::Painter, xf: &Xf,
     let stroke_w = hair(painter);
 
     for slot in &layout.slots {
+        let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+        if !slot_clip.is_positive() {
+            continue;
+        }
         let entries = if let Some(cached) = cache.spreads.get(&slot.spread) {
             if cached.is_empty() {
                 continue;
@@ -796,8 +896,8 @@ pub(super) fn draw_text_wraps(app: &DesignApp, painter: &egui::Painter, xf: &Xf,
                 cache.spreads.insert(slot.spread, std::sync::Arc::new(Vec::new()));
                 continue;
             }
-            let item_rough = sp.items.iter().any(|it| item_rough_in_view(doc, xf, clip, slot.xf, it, Affine::IDENTITY, 0));
-            let anchored_rough = spread_has_anchored && anchored_rough_in_view(app, doc, xf, clip, slot);
+            let item_rough = sp.items.iter().any(|it| item_rough_in_view(doc, xf, slot_clip, slot.xf, it, Affine::IDENTITY, 0));
+            let anchored_rough = spread_has_anchored && anchored_rough_in_view(app, doc, xf, slot_clip, slot);
             if !item_rough && !anchored_rough {
                 continue;
             }
@@ -813,6 +913,7 @@ pub(super) fn draw_text_wraps(app: &DesignApp, painter: &egui::Painter, xf: &Xf,
             arc
         };
 
+        let slot_painter = painter.with_clip_rect(slot_clip);
         for entry in entries.iter() {
             if let Some(sel_ids) = &selected_items {
                 let shown = match entry.owner {
@@ -823,14 +924,14 @@ pub(super) fn draw_text_wraps(app: &DesignApp, painter: &egui::Painter, xf: &Xf,
                     continue;
                 }
             }
-            if !in_view(xf, clip, slot.xf.transform_rect_bbox(entry.bounds), EDGE_MARGIN) {
+            if !in_view(xf, slot_clip, slot.xf.transform_rect_bbox(entry.bounds), EDGE_MARGIN) {
                 continue;
             }
             let stroke = Stroke::new(stroke_w, entry.color.gamma_multiply(0.65));
             for ring in &entry.rings {
                 let pts: Vec<Pos2> = ring.iter().map(|&p| xf.to_screen(slot.xf * p)).collect();
                 if pts.len() >= 2 && pts.iter().all(|q| q.x.is_finite() && q.y.is_finite()) {
-                    painter.add(egui::Shape::line(pts, stroke));
+                    slot_painter.add(egui::Shape::line(pts, stroke));
                 }
             }
         }
@@ -1009,4 +1110,91 @@ fn rings_bounds(rings: &[Vec<Point>]) -> Option<DRect> {
     let mut pts = rings.iter().flatten();
     let &p0 = pts.next()?;
     Some(pts.fold(DRect::from_points(p0, p0), |r, &p| r.union_pt(p)))
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+    use serde_json::json;
+
+    use super::*;
+
+    /// The overset dot of a cell smaller than the dot's inset on screen still paints inside the
+    /// cell, at any view turn.
+    #[test]
+    fn the_overset_dot_stays_inside_a_tiny_cell() {
+        let cell = DRect::new(100.0, 100.0, 140.0, 103.0);
+        for rot in 0..4 {
+            let xf = Xf { min: Pos2::ZERO, origin: Point::new(0.0, 0.0), zoom: 1.0, rot, pivot: pos2(400.0, 300.0) };
+            let (dot, radius) = overset_dot(&xf, Affine::IDENTITY, cell);
+            let corners = [(cell.x0, cell.y0), (cell.x1, cell.y1)].map(|(x, y)| xf.to_screen(Point::new(x, y)));
+            let screen = egui::Rect::from_two_pos(corners[0], corners[1]).expand(1e-3);
+            assert!(radius > 0.0, "turn {rot}: the dot shows");
+            assert!(screen.shrink(radius).contains(dot), "turn {rot}: the dot at {dot:?}, radius {radius}, paints outside the cell {screen:?}");
+        }
+    }
+
+    #[test]
+    fn the_overset_mark_appears_only_at_an_overset_cell() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let frame = app.run("frame.create", json!({"rect": [100, 100, 400, 400], "content": "text"})).unwrap();
+        let fid = designcraft_doc::ItemId(frame["id"].as_u64().unwrap());
+        let table = app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        let sid = app.session.doc().unwrap().doc.item(fid).unwrap().text_frame().unwrap().story;
+        let cell = json!({"story": sid.0, "table": table, "row": 0, "col": 0});
+        let with = |extra: serde_json::Value| {
+            let mut p = cell.clone();
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            p
+        };
+        app.run("table.setCell", with(json!({"text": "Overset"}))).unwrap();
+        app.run("table.setRowHeight", with(json!({"height": 3, "mode": "exactly"}))).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        assert_eq!(app.run("table.get", cell.clone()).unwrap()["oversetCells"], json!([[0, 0]]), "the 3 pt Exactly row must overset the cell");
+
+        let setup = egui_kittest::wgpu::default_wgpu_setup();
+        let instance = pollster::block_on(setup.new_instance());
+        let config = egui_wgpu::WgpuConfiguration { wgpu_setup: setup, ..Default::default() };
+        let renderer = match pollster::block_on(egui_wgpu::RenderState::create(&config, &instance, None, egui_wgpu::RendererOptions::PREDICTABLE)) {
+            Ok(state) => egui_kittest::wgpu::WgpuTestRenderer::from_render_state(state),
+            Err(egui_wgpu::WgpuError::CustomNativeAdapterSelectionError(reason))
+                if reason == "No adapter found" && (cfg!(target_os = "freebsd") || std::env::var_os("CI").is_none()) =>
+            {
+                eprintln!("skipped: no offscreen GPU adapter");
+                return;
+            }
+            Err(error) => panic!("failed to initialize offscreen renderer: {error}"),
+        };
+        let mut h = crate::test_window::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).renderer(renderer).build_ui_state(
+            |ui, app: &mut DesignApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        // The dot's place: in from the overset cell's bottom-right corner.
+        let spot = {
+            let app = h.state();
+            let doc = &app.session.doc().unwrap().doc;
+            let layout = CanvasLayout::new(doc, false);
+            let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+            let (a, _) = item_canvas_xf(doc, &layout, fid).unwrap();
+            let cs = app.session.cache.get(doc, sid, None);
+            let r = cs.frame(fid).unwrap().tables[0].cells[0].rect;
+            overset_dot(&xf, a * doc.text_xf(doc.item(fid).unwrap()), r).0
+        };
+        let red = |h: &mut Harness<'_, DesignApp>| {
+            let img = h.render().expect("render UI screenshot");
+            let px = img.get_pixel(spot.x.round() as u32, spot.y.round() as u32).0;
+            px[0] > 180 && px[1] < 100 && px[2] < 100
+        };
+        assert!(red(&mut h), "no overset mark at {spot:?}");
+
+        h.state_mut().run("table.setRowHeight", with(json!({"mode": "atLeast"}))).unwrap();
+        h.run_steps(2);
+        assert!(!red(&mut h), "the mark stays after the cell fits");
+    }
 }

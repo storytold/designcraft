@@ -545,11 +545,19 @@ impl Exporter<'_> {
             }
             _ => Vec::new(),
         };
-        for (object, transform, index) in anchored_objects(ft, xf) {
+        for (object, transform, index, clips) in anchored_objects(ft, xf) {
             // Objects in footnotes and cells have no anchor in `story`.
             let at = index.and_then(|i| marks.get(i)).map(|&b| (story, b));
             let outer = std::mem::replace(&mut self.tag_anchor, at);
+            // The clips of every clipping cell around it, outermost first: together they keep it inside each.
+            let clips: Vec<_> = clips.iter().filter_map(to_path).collect();
+            for clip in &clips {
+                s.push_clip_path(clip, &krilla::paint::FillRule::NonZero);
+            }
             self.item(s, object, transform, page);
+            for _ in &clips {
+                s.pop();
+            }
             self.tag_anchor = outer;
         }
     }
@@ -603,7 +611,7 @@ impl Exporter<'_> {
                 Content::Text(tfr) => {
                     let cs = self.composed(tfr.story, page);
                     if let Some(ft) = cs.frame(it.id) {
-                        for (object, transform, _) in anchored_objects(ft, xf * self.doc.text_local(it)) {
+                        for (object, transform, ..) in anchored_objects(ft, xf * self.doc.text_local(it)) {
                             self.measure(object, transform, page, clip, stack, out);
                         }
                     }
@@ -650,23 +658,36 @@ fn drawn_graphic(it: &Item, g: &designcraft_doc::Graphic, doc: &Document) -> des
 }
 
 /// The objects anchored in `ft` and in its footnotes' and table cells' text, each with its
-/// parent's transform (`xf`: `ft`'s text space → spread) and, for one anchored in `ft`'s own
-/// story, its index among the story's objects.
-fn anchored_objects(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&Item, Affine, Option<usize>)> {
+/// parent's transform (`xf`: `ft`'s text space → spread), for one anchored in `ft`'s own story its
+/// index among the story's objects, and the outlines (spread space, outermost first) of the
+/// clipping cells it sits in.
+fn anchored_objects(ft: &designcraft_compose::FrameText, xf: Affine) -> Vec<(&Item, Affine, Option<usize>, Vec<BezPath>)> {
     let mut out = Vec::new();
-    let mut pending = vec![(ft, xf, true)];
-    while let Some((frame, transform, own)) = pending.pop() {
+    // Each frame carries the outline of the cell it is the text of (`container`): the tables
+    // nested in it, with what is anchored in their cells, show only inside that cell, as the
+    // screen draws them.
+    let mut pending: Vec<(&designcraft_compose::FrameText, Affine, bool, Vec<BezPath>, Option<BezPath>)> = vec![(ft, xf, true, Vec::new(), None)];
+    while let Some((frame, transform, own, clips, container)) = pending.pop() {
         for object in &frame.objects {
-            out.push((&object.object.item, transform * Affine::translate(object.origin.to_vec2()), own.then_some(object.index)));
+            out.push((&object.object.item, transform * Affine::translate(object.origin.to_vec2()), own.then_some(object.index), clips.clone()));
         }
         for note in &frame.notes {
             if let Some(frame) = note.text.frames.first() {
-                pending.push((frame, transform * Affine::translate(note.origin.to_vec2()), false));
+                pending.push((frame, transform * Affine::translate(note.origin.to_vec2()), false, clips.clone(), None));
             }
         }
+        let mut table_clips = clips.clone();
+        table_clips.extend(container);
         for cell in frame.tables.iter().flat_map(|t| &t.cells) {
             if let Some(frame) = cell.text.frames.first() {
-                pending.push((frame, transform * Affine::translate(cell.origin.to_vec2()), false));
+                // Clip Contents to Cell clips the cell's anchored objects as it clips its text,
+                // inside the clips of the cells around it.
+                let outline = transform * cell.rect.to_path(0.1);
+                let mut clips = table_clips.clone();
+                if cell.clip_contents {
+                    clips.push(outline.clone());
+                }
+                pending.push((frame, transform * cell.text_xf(), false, clips, Some(outline)));
             }
         }
     }
