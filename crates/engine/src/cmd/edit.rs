@@ -777,6 +777,9 @@ mod text_clipboard_tests;
 
 fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
     use super::object::RemoveKeep;
+    if p.get("text").is_some_and(|text| !text.is_null()) {
+        return Err(super::bad("edit.pasteInto", "Paste Into requires clipboard objects"));
+    }
     let clip = s.clipboard.as_ref().map(|c| c.doc.clone()).ok_or_else(|| super::bad("edit.pasteInto", "the clipboard holds no objects"))?;
     let target = match super::id_param(p, "id") {
         Some(id) => id,

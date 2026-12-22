@@ -67,6 +67,9 @@ impl DesignApp {
         let started = web_time::Instant::now();
         let typing = self.session.active().is_some_and(|d| d.selection.text.is_some());
         let into = id == "edit.pasteInto";
+        if into && params.get("text").is_some_and(|text| !text.is_null()) {
+            return Pasted::Params { params, dropped: Vec::new() };
+        }
         let caret_paste = typing && !into;
         let objects_only = into || (id == "edit.pasteInPlace" && !typing);
         if id == "edit.pasteInPlace" && params.get("text").is_some_and(|text| !text.is_null() && (!typing || !text.is_string())) {
