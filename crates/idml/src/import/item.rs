@@ -181,16 +181,7 @@ impl<'r> Importer<'r> {
         if let Some(tp) = model_item.text_path() {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
-                let mut align = designcraft_doc::PathAlign::Baseline;
-                if let Some(v) = tp.alignment() {
-                    match names::path_align_in(v) {
-                        Some(a) => align = a,
-                        None => self.warnings.push(format!(
-                            "{}: type on a path has an unknown alignment ({v}); it is set to the baseline",
-                            model_item.self_id().unwrap_or("an item")
-                        )),
-                    }
-                }
+                let align = self.path_align(tp.alignment(), model_item.self_id().unwrap_or("an item"));
                 let options = TextFrameOptions {
                     path: Some(designcraft_doc::PathType {
                         start: tp.start_bracket().unwrap_or(0.0).max(0.0),
@@ -250,6 +241,18 @@ impl<'r> Importer<'r> {
             }
         }
         Some(it)
+    }
+
+    /// The alignment of type on a path from a `TextPath`'s `TextAlignment`. A missing value is the
+    /// baseline; an unknown one is the baseline too, with a warning naming the item.
+    fn path_align(&mut self, value: Option<&str>, who: &str) -> designcraft_doc::PathAlign {
+        let Some(v) = value else {
+            return designcraft_doc::PathAlign::Baseline;
+        };
+        names::path_align_in(v).unwrap_or_else(|| {
+            self.warnings.push(format!("{who}: type on a path has an unknown alignment ({v}); it is set to the baseline"));
+            designcraft_doc::PathAlign::Baseline
+        })
     }
 
     /// Alt text and decoration from an `ObjectExportOption`, as InDesign writes them. Typed-in
