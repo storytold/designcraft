@@ -484,3 +484,99 @@ fn an_unpatchable_link_rebuilds_with_a_preservation_notice() {
         assert_eq!(doc.assets[&g.asset].data.embedded_bytes().unwrap().as_slice(), image);
     }
 }
+
+/// `package` with the text of each entry passed through `edit`.
+fn repacked(package: &[u8], edit: impl Fn(&str, String) -> String) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in parts(package) {
+        let method = if name == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+        out.start_file(name.clone(), zip::write::SimpleFileOptions::default().compression_method(method)).unwrap();
+        out.write_all(edit(&name, String::from_utf8(bytes).unwrap()).as_bytes()).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+fn open_package(o: &mut Opened, package: Vec<u8>) {
+    std::fs::write(o.dir.join("in.idml"), &package).unwrap();
+    o.session = Session::new();
+    o.session.execute("file.open", &json!({"path": o.dir.join("in.idml")})).unwrap();
+    o.package = package;
+}
+
+/// The designmap may write a part's name other than the archive does; images are still embedded
+/// into that entry.
+#[test]
+fn linked_images_are_embedded_in_parts_the_designmap_names_loosely() {
+    for (i, loose) in ["spreads/", "./Spreads/"].into_iter().enumerate() {
+        let mut o = Opened::with_linked_image(&format!("loose-parts-{i}"));
+        let package =
+            repacked(&o.package, |name, text| if name == "designmap.xml" { text.replace("src=\"Spreads/", &format!("src=\"{loose}")) } else { text });
+        assert!(package != o.package);
+        open_package(&mut o, package);
+        let (out, result) = o.export(json!({}));
+        assert_eq!(result["original"]["kept"], true, "{loose}: {result}");
+        assert!(differing(&o.package, &out).iter().all(|n| n.starts_with("Spreads/")), "{loose}");
+        assert!(!differing(&o.package, &out).is_empty(), "{loose}");
+    }
+}
+
+/// When embedding is refused and the package is rebuilt, a linked file that is gone is still named.
+#[test]
+fn a_rebuilt_export_still_names_a_linked_file_that_is_gone() {
+    let mut o = Opened::with_linked_image("rebuilt-gone");
+    let other = o.dir.join("other.png");
+    write_png(&other, 3);
+    o.session.execute("file.place", &json!({"path": other, "x": 0, "y": 100, "width": 72})).unwrap();
+    let (package, _) = o.export(json!({"rewrite": true, "embedImages": false}));
+    // A single-quoted attribute on the second image's link: it can't be embedded in place.
+    let package = repacked(&package, |_, mut text| {
+        if let Some(start) = text.find("other.png").and_then(|at| text[..at].rfind("<Link ")) {
+            text.insert_str(start + "<Link ".len(), "X='1' ");
+        }
+        text
+    });
+    open_package(&mut o, package);
+    std::fs::remove_file(o.dir.join("logo.png")).unwrap();
+    let (_, result) = o.export(json!({}));
+    assert_eq!(result["original"]["kept"], false, "{result}");
+    let warnings = result["warnings"].as_array().unwrap();
+    let gone = "the linked file `logo.png` is unavailable and was left as a link";
+    assert_eq!(warnings.iter().filter(|w| *w == gone).count(), 1, "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.as_str().unwrap().contains("`other.png`")), "{warnings:?}");
+}
+
+/// Every way of rebuilding the package names a placed linked file that is gone, once, and none
+/// of them names a file that is there.
+#[test]
+fn every_rebuilt_export_names_a_linked_file_that_is_gone_once() {
+    let gone = "the linked file `logo.png` is unavailable and was left as a link";
+    let named = |result: &Value| {
+        result["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains("`logo.png`")).cloned().collect::<Vec<_>>()
+    };
+    let rebuilds = [("asked", json!({"rewrite": true})), ("links", json!({"embedImages": false})), ("unpatchable", json!({}))];
+    for (name, params) in rebuilds {
+        let mut o = Opened::with_linked_image(&format!("gone-{name}"));
+        if name == "unpatchable" {
+            o.session.execute("layout.pages.insert", &json!({})).unwrap();
+        }
+        let (_, result) = o.export(params.clone());
+        assert_eq!(result["original"]["kept"], false, "{name}: {result}");
+        assert!(named(&result).is_empty(), "{name}: {result}");
+        std::fs::remove_file(o.dir.join("logo.png")).unwrap();
+        let (_, result) = o.export(params);
+        assert_eq!(named(&result), [json!(gone)], "{name}: {result}");
+    }
+}
+
+/// A file that was already gone when the package was opened is named by a rebuild too.
+#[test]
+fn a_rebuilt_export_names_a_linked_file_that_was_gone_at_opening() {
+    let mut o = Opened::with_linked_image("gone-at-open");
+    std::fs::remove_file(o.dir.join("logo.png")).unwrap();
+    let package = o.package.clone();
+    open_package(&mut o, package);
+    let (_, result) = o.export(json!({"rewrite": true}));
+    let gone = json!("the linked file `logo.png` is unavailable and was left as a link");
+    assert_eq!(result["warnings"].as_array().unwrap().iter().filter(|w| **w == gone).count(), 1, "{result}");
+}

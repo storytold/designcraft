@@ -1044,6 +1044,33 @@ mod tests {
         assert!(conversion_lines(&notices_of(two())).iter().all(|w| w.contains("(2 conversion warning(s) from opening it still apply)")));
     }
 
+    /// A document whose package wasn't kept is always rebuilt: a placed linked file that is gone
+    /// is named then too.
+    #[test]
+    fn export_of_an_unkept_package_names_a_linked_file_that_is_gone() {
+        let dir = std::env::temp_dir().join(format!("dc-idml-unkept-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("logo.png");
+        let png = designcraft_render::Rendered { width: 2, height: 2, pixels: vec![200; 16] }.to_png();
+        std::fs::write(&image, png).unwrap();
+        let mut s = Session::new();
+        s.execute("file.newSample", &json!({})).unwrap();
+        s.execute("file.place", &json!({"path": image, "x": 0, "y": 0, "width": 72})).unwrap();
+        let file = dir.join("in.idml");
+        s.execute("file.exportIdml", &json!({"path": file, "embedImages": false})).unwrap();
+        overlay::set_max_kept_bytes_for_test(Some(1));
+        let mut s = Session::new();
+        let opened = s.execute("file.open", &json!({"path": file}));
+        overlay::set_max_kept_bytes_for_test(None);
+        opened.unwrap();
+        std::fs::remove_file(&image).unwrap();
+        let result = s.execute("file.exportIdml", &json!({})).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let warnings = result["warnings"].to_string();
+        assert!(warnings.contains("not kept because"), "{warnings}");
+        assert_eq!(warnings.matches("the linked file `logo.png` is unavailable and was left as a link").count(), 1, "{warnings}");
+    }
+
     /// What opening does after conversion, with a stand-in for the converter: the package is kept
     /// or not, and what is kept or said at export is the same for a kept and an unkept package.
     #[test]

@@ -42,14 +42,42 @@ fn part_name(name: &str) -> String {
 fn included_stories(package: &[u8], archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<BTreeSet<usize>, NotKept> {
     let mut reader = craft_idml::Package::open(package).map_err(zip_error)?;
     let designmap = reader.xml("designmap.xml").map_err(zip_error)?.ok_or_else(|| zip_error("it has no designmap"))?;
-    let (mut exact, mut loose) = (HashMap::new(), HashMap::new());
-    for i in 0..archive.len() {
-        let name = archive.by_index_raw(i).map_err(zip_error)?.name().map_err(zip_error)?.into_owned();
-        loose.entry(part_name(&name)).or_insert(i);
-        exact.entry(name).or_insert(i);
-    }
+    let entries = Entries::of(archive)?;
     let sources = designmap.elements().filter(|e| e.name == "idPkg:Story").filter_map(|e| e.attr("src"));
-    Ok(sources.filter_map(|src| exact.get(src).or_else(|| loose.get(&part_name(src))).copied()).collect())
+    Ok(sources.filter_map(|src| entries.find(src)).collect())
+}
+
+/// The archive's entries, found as import finds a part.
+pub(super) struct Entries {
+    exact: HashMap<String, usize>,
+    loose: HashMap<String, usize>,
+}
+
+impl Entries {
+    fn of(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Self, NotKept> {
+        let (mut exact, mut loose) = (HashMap::new(), HashMap::new());
+        for i in 0..archive.len() {
+            let name = archive.by_index_raw(i).map_err(zip_error)?.name().map_err(zip_error)?.into_owned();
+            loose.entry(part_name(&name)).or_insert(i);
+            exact.entry(name).or_insert(i);
+        }
+        Ok(Entries { exact, loose })
+    }
+
+    fn find(&self, src: &str) -> Option<usize> {
+        self.exact.get(src).or_else(|| self.loose.get(&part_name(src))).copied()
+    }
+}
+
+/// The entry name, as the archive writes it, of each part in `sources`; a part with no entry is
+/// left out, and one named twice is listed once.
+pub(super) fn entry_names<'a>(package: &[u8], sources: impl Iterator<Item = &'a str>) -> Result<BTreeSet<String>, NotKept> {
+    let mut archive = ZipArchive::new(Cursor::new(package)).map_err(zip_error)?;
+    let entries = Entries::of(&mut archive)?;
+    sources
+        .filter_map(|src| entries.find(src))
+        .map(|i| Ok(archive.by_index_raw(i).map_err(zip_error)?.name().map_err(zip_error)?.into_owned()))
+        .collect()
 }
 
 /// The story parts named by `selfs`: `Self` → (entry name, bytes). Each has to be in one part.

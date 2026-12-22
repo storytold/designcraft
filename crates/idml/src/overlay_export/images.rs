@@ -1,6 +1,6 @@
 //! Add image data without reserializing the surrounding XML. Only handle the ordinary
 //! Properties / Link form here. The full writer handles other layouts and large images.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -15,19 +15,16 @@ pub fn embed_links(package: &[u8], files: &HashMap<&str, Arc<Vec<u8>>>) -> Resul
     let mut reader = craft_idml::Package::open(package).map_err(|_| refused())?;
     let map = reader.xml("designmap.xml").map_err(|_| refused())?.ok_or_else(refused)?;
     let mut changes = parts::Parts::new();
-    let mut seen = HashSet::new();
     // Bound the combined size of the replacement parts, including repeated placements.
     let mut remaining = 64 << 20;
-    for part in map.elements().filter(|e| matches!(e.name.as_str(), "idPkg:Spread" | "idPkg:MasterSpread" | "idPkg:Story")) {
-        let Some(name) = part.attr("src") else { continue };
-        if !seen.insert(name) {
-            continue;
-        }
-        let Some(bytes) = reader.part(name).map_err(|_| refused())? else { continue };
+    let sources = map.elements().filter(|e| matches!(e.name.as_str(), "idPkg:Spread" | "idPkg:MasterSpread" | "idPkg:Story"));
+    // The merge replaces entries by the archive's own names, which the designmap may write differently.
+    for name in parts::entry_names(package, sources.filter_map(|e| e.attr("src")))? {
+        let Some(bytes) = reader.part(&name).map_err(|_| refused())? else { continue };
         let xml = std::str::from_utf8(&bytes).map_err(|_| refused())?;
         if let Some(out) = patch(xml, files, remaining).ok_or_else(refused)? {
             remaining -= out.len();
-            changes.insert(name.to_owned(), out);
+            changes.insert(name, out);
         }
     }
     let bytes = parts::merge(package, &changes)?;

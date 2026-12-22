@@ -1,7 +1,7 @@
 //! Export IDML over the package a document was opened from ([`designcraft_idml::overlay_export`]),
 //! or with DesignCraft's own writer when the package can't carry the document as it is now.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -215,6 +215,29 @@ pub fn export_idml_overlay(doc: &Document, source: &OpenedPackage) -> Result<(Ve
     }
 }
 
+/// What the full writer doesn't say: a placed linked file it has nothing to write for is left as
+/// a link, whether it went since opening or couldn't be read then (the asset holds no bytes).
+/// When embedding, a preview stands in and the writer says so itself.
+fn left_as_links(doc: &Document, embed: bool) -> Vec<String> {
+    let placed: HashSet<_> = doc.placed_items().into_iter().filter_map(|i| i.graphic().map(|g| g.asset)).collect();
+    let mut named = HashSet::new();
+    doc.assets
+        .values()
+        .filter(|a| placed.contains(&a.id) && a.link.is_some())
+        .filter(|a| match a.storage {
+            designcraft_doc::Storage::Linked if embed => a.output_bytes().is_err(),
+            designcraft_doc::Storage::Linked => a.data.load_for_output().is_err(),
+            designcraft_doc::Storage::Embedded => a.data.embedded_bytes().is_some_and(|b| b.is_empty()),
+        })
+        .filter(|a| named.insert(a.name.as_str()))
+        .map(|a| unavailable(a))
+        .collect()
+}
+
+fn unavailable(asset: &Asset) -> String {
+    format!("the linked file `{}` is unavailable and was left as a link", asset.name)
+}
+
 /// Read the same resolved assets the writer would use. A preview is not the linked file:
 /// if the original disappeared, keep the link so it can still be repaired.
 fn embed_read_links(
@@ -233,7 +256,7 @@ fn embed_read_links(
     for (uri, (path, _)) in &source.read_links {
         let asset = linked.get(path.as_str()).ok_or("a linked image needs the full writer to be embedded")?;
         let Ok((data, changed)) = asset.data.load_for_output() else {
-            warnings.push(format!("the linked file `{}` is unavailable and was left as a link", asset.name));
+            warnings.push(unavailable(asset));
             continue;
         };
         if changed {
@@ -285,6 +308,7 @@ pub(super) fn rewrite(doc: &Document, source: &OpenedPackage, opts: &ExportOptio
     let mut warnings = notices(source);
     warnings.push(rebuilt_warning(cause));
     warnings.extend(written);
+    warnings.extend(left_as_links(doc, opts.embed_images));
     Ok((bytes, OverlayReport { kept: false, patched_stories: 0, warnings }))
 }
 
@@ -294,6 +318,7 @@ pub(super) fn rewrite_not_kept(doc: &Document, unkept: Unkept, opts: &ExportOpti
     let mut warnings = conversion_notice(unkept.converter_warnings);
     warnings.push(rebuilt_warning(&format!("it was not kept because {}, so the export is rebuilt rather than patched", unkept.why.reason())));
     warnings.extend(written);
+    warnings.extend(left_as_links(doc, opts.embed_images));
     Ok((bytes, OverlayReport { kept: false, patched_stories: 0, warnings }))
 }
 
