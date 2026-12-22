@@ -166,14 +166,12 @@ impl DesignApp {
         }
         let has_text = params.get("text").and_then(Value::as_str).is_some_and(|text| !text.is_empty());
         let elsewhere_copy = self.clipboard_is_elsewhere();
-        if !has_text && elsewhere_copy {
+        let different_caret_copy = caret_paste && elsewhere && self.services.clipboard_own.is_some() && !own_text;
+        if !has_text && (elsewhere_copy || different_caret_copy) {
             return Pasted::Nothing;
         }
         if has_text
-            && caret_paste
-            && elsewhere
-            && !own_text
-            && elsewhere_copy
+            && different_caret_copy
             && let Some(object) = params.as_object_mut()
         {
             object.insert("plainText".into(), Value::Bool(true));
@@ -751,6 +749,26 @@ mod tests {
         app.run("edit.pasteInPlace", json!({})).unwrap();
         let story = app.session.doc().unwrap().doc.story(target).unwrap();
         assert_eq!(story.text, "CopiedCopiedTarget");
+        assert_eq!(story.char_format_at(0).over.font_style, None);
+    }
+
+    #[test]
+    fn paste_in_place_does_not_reuse_formatting_from_a_different_owned_copy() {
+        let (mut app, _) = app_over(None);
+        let source = app.run("frame.create", json!({"rect": [72, 72, 300, 160], "content": "text", "text": "Copied"})).unwrap();
+        let target = app.run("frame.create", json!({"rect": [72, 200, 300, 300], "content": "text", "text": "Target"})).unwrap();
+        let target = designcraft_doc::StoryId(target["story"].as_u64().unwrap());
+        app.run("tool.select", json!({"tool": "type"})).unwrap();
+        app.run("text.select", json!({"story": source["story"], "anchor": 0, "focus": 6})).unwrap();
+        app.run("edit.copy", json!({})).unwrap();
+        app.finish_copy();
+
+        app.run("type.char", json!({"attrs": {"fontStyle": "Bold"}})).unwrap();
+        app.session.execute("edit.copy", &json!({})).unwrap();
+        app.run("text.select", json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+        app.run("edit.pasteInPlace", json!({})).unwrap();
+        let story = app.session.doc().unwrap().doc.story(target).unwrap();
+        assert_eq!(story.text, "CopiedTarget");
         assert_eq!(story.char_format_at(0).over.font_style, None);
     }
 
