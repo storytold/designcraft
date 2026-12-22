@@ -181,6 +181,16 @@ impl<'r> Importer<'r> {
         if let Some(tp) = model_item.text_path() {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
+                let mut align = designcraft_doc::PathAlign::Baseline;
+                if let Some(v) = tp.alignment() {
+                    match names::path_align_in(v) {
+                        Some(a) => align = a,
+                        None => self.warnings.push(format!(
+                            "{}: type on a path has an unknown alignment ({v}); it is set to the baseline",
+                            model_item.self_id().unwrap_or("an item")
+                        )),
+                    }
+                }
                 let options = TextFrameOptions {
                     path: Some(designcraft_doc::PathType {
                         start: tp.start_bracket().unwrap_or(0.0).max(0.0),
@@ -190,7 +200,7 @@ impl<'r> Importer<'r> {
                             .filter(|e| e.is_finite() && *e >= 0.0)
                             .filter(|e| *e < designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false).length() - 0.01),
                         flip: tp.flipped(),
-                        align: names::path_align_in(tp.alignment().unwrap_or("")),
+                        align,
                     }),
                     ..Default::default()
                 };
