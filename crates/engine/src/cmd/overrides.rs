@@ -153,15 +153,32 @@ fn objects_on_page(d: &Document, si: usize, pi: usize, anchored: &HashMap<StoryI
     on_page.flat_map(|top| parts(d, top, anchored)).map(|it| it.id).collect()
 }
 
-/// The objects inside the parent item `parent`, grouped or anchored in its text, each with the one in its place inside
-/// the override `copy`.
+/// The objects inside the parent item `parent`, grouped or anchored in its text, each with its copy inside the
+/// override `copy`. Empty unless every one of them has its copy there and nothing else is there: a copy of the parent
+/// item gives its objects their ids in one run, so each is known by its id's distance from the override's own, and
+/// must still be like the object it copies.
 fn pairs_inside(d: &Document, parent: ItemId, copy: &Item, anchored: &HashMap<StoryId, Vec<&Item>>) -> Vec<(ItemId, ItemId)> {
     let Some(source) = d.item(parent) else { return Vec::new() };
     let (inside, copies) = (parts(d, source, anchored), parts(d, copy, anchored));
-    if inside.len() != copies.len() {
+    if inside.len() < 2 || inside.len() != copies.len() {
         return Vec::new();
     }
-    inside.iter().zip(&copies).skip(1).filter(|(a, b)| alike(a, b)).map(|(a, b)| (a.id, b.id)).collect()
+    // The ids a copy made now would get, from its own on.
+    let mut again = [source.clone()];
+    let mut ids = HashMap::new();
+    if !super::object::renumber_items(&mut d.clone(), d, &mut again, &mut HashMap::new(), &mut ids) {
+        return Vec::new();
+    }
+    let first = again[0].id.0;
+    let copies: HashMap<u64, &Item> = copies.into_iter().map(|it| (it.id.0, it)).collect();
+    let pairs = inside.iter().skip(1).map(|a| {
+        let step = ids.get(&a.id)?.0.checked_sub(first)?;
+        let b = *copies.get(&copy.id.0.checked_add(step)?)?;
+        // Objects like each other are told apart by their place too: the parent's may have been reordered since.
+        let single = !inside.iter().skip(1).any(|o| o.id != a.id && alike(o, a));
+        (alike(a, b) && (single || (a.xf == b.xf && a.path == b.path))).then_some((a.id, b.id))
+    });
+    pairs.collect::<Option<Vec<_>>>().unwrap_or_default()
 }
 
 /// `it`, the objects inside it, and those anchored in the text that starts in any of them.
@@ -182,8 +199,7 @@ fn parts<'d>(d: &'d Document, it: &'d Item, anchored: &HashMap<StoryId, Vec<&'d 
     out
 }
 
-/// Whether `copy`, at the place of `source` in a copy of the object that holds it, is still its copy:
-/// edits to the copy can have put another object there.
+/// Whether `copy` has the name, shape and kind of `source`.
 fn alike(source: &Item, copy: &Item) -> bool {
     let kind = |it: &Item| (it.button.is_some(), it.form_field.is_some(), it.states.len());
     source.name == copy.name && source.shape == copy.shape && kind(source) == kind(copy)

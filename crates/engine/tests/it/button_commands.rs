@@ -1251,3 +1251,103 @@ fn a_button_that_comes_in_stores_paths_as_the_document_does() {
         }
     }
 }
+
+/// A button names the copy of a parent group's member only while the group's copy on the page holds exactly the copies
+/// of the parent's members, in any order; otherwise it keeps naming the parent's member, which is reported.
+#[test]
+fn a_button_never_names_another_member_of_a_changed_group() {
+    use designcraft_doc::{Item, ItemId};
+    use std::sync::Arc;
+    fn members(it: &mut Item, nested: bool) -> &mut Vec<Arc<Item>> {
+        let list = it.children_mut().unwrap();
+        if nested { Arc::make_mut(&mut list[0]).children_mut().unwrap() } else { list }
+    }
+    let changes =
+        ["none", "reordered", "parent reordered", "deleted", "other deleted", "added", "duplicated", "replaced", "other replaced", "swapped"];
+    for (change, states, nested) in changes.into_iter().flat_map(|c| [(c, false, false), (c, true, false), (c, false, true), (c, true, true)]) {
+        let label = format!("{change}, states: {states}, nested: {nested}");
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+        let on_parent = |s: &mut Session, x: f64| {
+            let p = json!({"spread": {"kind": "parent", "index": 0}, "rect": [x, 72.0, x + 20.0, 92.0]});
+            s.execute("frame.create", &p).unwrap()["id"].as_u64().unwrap()
+        };
+        // Two members with nothing but their place to tell them apart: buttons of one name, or multi-state objects.
+        let go = on_parent(&mut s, 60.0);
+        let [target, other] = [100.0, 200.0].map(|x| {
+            let [a, b] = [x, x + 30.0].map(|x| on_parent(&mut s, x));
+            if states {
+                return s.execute("states.create", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+            }
+            s.execute("button.set", &json!({"ids": [a], "action": "firstPage"})).unwrap();
+            s.execute("object.rename", &json!({"ids": [a], "name": "Same"})).unwrap();
+            a
+        });
+        let naming = |id: u64, target: u64| {
+            if states {
+                json!({"ids": [id], "action": "nextState", "object": target})
+            } else {
+                json!({"ids": [id], "action": "showHide", "targets": [{"id": target, "show": true}]})
+            }
+        };
+        s.execute("button.set", &naming(go, target)).unwrap();
+        let mut group = s.execute("object.group", &json!({"ids": [target, other]})).unwrap()["id"].as_u64().unwrap();
+        if nested {
+            let last = on_parent(&mut s, 400.0);
+            group = s.execute("object.group", &json!({"ids": [group, last]})).unwrap()["id"].as_u64().unwrap();
+        }
+        let copy = s.execute("layout.overrideParentItems", &json!({"page": 0, "ids": [group]})).unwrap()["ids"][0].as_u64().unwrap();
+        // The page's own button names the copy of the target itself.
+        let own = frame(&mut s, 500.0);
+        let mut copies = Vec::new();
+        s.edit(|d, _| {
+            copies = members(d.item_mut(ItemId(copy)).unwrap(), nested).iter().map(|i| i.id.0).collect();
+            Ok(())
+        })
+        .unwrap();
+        s.execute("button.set", &naming(own, copies[0])).unwrap();
+        s.edit(|d, _| {
+            let fresh = [ItemId(d.alloc()), ItemId(d.alloc())];
+            let changed = if change == "parent reordered" { group } else { copy };
+            let list = members(d.item_mut(ItemId(changed)).unwrap(), nested);
+            let twin = |of: usize, id: ItemId| Arc::new(Item { id, ..(*list[of]).clone() });
+            let (first, second) = (twin(0, fresh[0]), twin(1, fresh[1]));
+            match change {
+                "reordered" | "parent reordered" => list.reverse(),
+                "deleted" => drop(list.remove(0)),
+                "other deleted" => drop(list.remove(1)),
+                "added" => list.push(second),
+                "duplicated" => list.insert(1, first),
+                "replaced" => list[0] = first,
+                "other replaced" => list[1] = second,
+                "swapped" => {
+                    for (i, dx) in [(0, 100.0), (1, -100.0)] {
+                        let it = Arc::make_mut(&mut list[i]);
+                        it.xf = designcraft_geom::Affine::translate((dx, 0.0)) * it.xf;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let certain = matches!(change, "none" | "reordered");
+        let button = s.execute("layout.overrideParentItems", &json!({"page": 0, "ids": [go]})).unwrap()["ids"][0].as_u64().unwrap();
+        let expected = if certain { copies[0] } else { target };
+        assert_eq!(named_objects(&mut s, button), [expected], "{label}");
+        if !certain {
+            let issues = s.execute("button.issues", &json!({})).unwrap();
+            assert!(issues.as_array().unwrap().iter().any(|i| i["id"] == button), "{label}: {issues}");
+            let warnings = s.execute("file.exportPdf", &json!({"media": true})).unwrap()["warnings"].clone();
+            assert!(warnings.as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("not exported to PDF")), "{label}: {warnings}");
+        }
+        s.execute("layout.removeOverrides", &json!({"page": 0})).unwrap();
+        let back = if certain { target } else { copies[0] };
+        assert_eq!(named_objects(&mut s, own), [back], "{label}, overrides removed");
+        if !certain {
+            let issues = s.execute("button.issues", &json!({"target": "preview"})).unwrap();
+            assert!(issues.as_array().unwrap().iter().any(|i| i["id"] == own && i["reason"] == "broken"), "{label}: {issues}");
+        }
+    }
+}
