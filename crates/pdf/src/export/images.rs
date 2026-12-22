@@ -1089,6 +1089,30 @@ mod image_content_cache_tests {
         assert!(ex.load_image(ids[0]).is_some());
         assert!(ex.load_image(again).is_some(), "equal bytes hit the content cache");
     }
+    /// A 2x2 CMYK TIFF of a second ink set (InkSet 2): the CMYK decoder refuses it.
+    fn other_inks_tiff() -> Vec<u8> {
+        use tiff::tags::Tag;
+        let mut b = Vec::new();
+        let mut enc = tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut b)).unwrap();
+        let mut image = enc.new_image::<tiff::encoder::colortype::CMYK8>(2, 2).unwrap();
+        image.encoder().write_tag(Tag::Unknown(332), 2u16).unwrap();
+        image.write_data(&[0u8; 16]).unwrap();
+        b
+    }
+    #[test]
+    fn a_cmyk_image_the_decoder_refuses_does_not_use_up_the_decode_budget() {
+        let mut d = Document::new(&Default::default());
+        let other = asset(&mut d, other_inks_tiff(), "other-inks");
+        let ok = asset(&mut d, cmyk_tiff_of(1), "ok");
+        let cache = Cache::new();
+        let opts = PdfOptions::default();
+        let mut ex = exporter(&d, &cache, &opts);
+        // Room for one 2x2 image only.
+        ex.cmyk_decode = crate::export::Budget::new(16);
+        assert!(ex.load_image(other).is_some(), "other inks fall back to RGB");
+        assert!(ex.load_image(ok).is_some(), "the refused image kept no CMYK samples, so the allowance is still there");
+        assert!(!ex.warnings.iter().any(|w| w.contains("budget")), "{:?}", ex.warnings);
+    }
     #[test]
     fn successful_content_cache_does_not_suppress_failure_names() {
         let mut d = Document::new(&Default::default());

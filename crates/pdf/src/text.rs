@@ -215,9 +215,13 @@ impl Exporter<'_> {
                 data
             });
             let data = padded.as_deref().unwrap_or_else(|| face.data());
-            craft_pdf::write::font(data, face.index(), variations)
+            let embedded = craft_pdf::write::font(data, face.index(), variations)
                 .inspect_err(|error| log::warn!("PDF font `{} {}` could not be embedded: {error}", face.family, face.style))
-                .ok()
+                .ok();
+            if embedded.is_none() {
+                self.warn(format!("font `{} {}` could not be embedded; its text was drawn as outlines", face.family, face.style));
+            }
+            embedded
         } else {
             self.warn(format!("font `{} {}` is drawn as outlines: the export's font memory budget is used up", face.family, face.style));
             None
@@ -659,7 +663,7 @@ impl Exporter<'_> {
         } else if let Some(font) = self.font(&face, st.all_caps) {
             self.text_run(s, glyphs, story, st.all_caps, font, origin, size, hs, tan, fill, stroke, weight);
         } else {
-            self.warn(format!("font `{} {}` could not be embedded; its text was drawn as outlines", face.family, face.style));
+            // `font` has already warned, once for the face, whichever way it was refused.
             self.paint_outlines(s, &glyph_outlines(glyphs, size, tan), origin, fill, stroke, weight);
         }
         if clipped {
@@ -758,8 +762,23 @@ impl Exporter<'_> {
     /// One line of plain text in the bundled UI face (page information mark).
     pub(crate) fn plain_text(&mut self, s: &mut Surface, text: &str, at: (f64, f64), size: f64, color: krilla::color::Color) {
         let face = FontDb::global().face(designcraft_fonts::FALLBACK_FAMILY, "Regular");
-        let Some(font) = self.font(&face, false) else { return };
         let shaped = designcraft_fonts::shape(&face, text, &[], |c| c);
+        let Some(font) = self.font(&face, false) else {
+            // The font budget is used up (or the writer can't embed the face): draw the mark as
+            // outlines, as `run` does for document text. `font` has already warned.
+            let db = FontDb::global();
+            let k = size / face.upem;
+            let mut outlines = BezPath::new();
+            let mut x = 0.0;
+            for g in &shaped {
+                let mut o = (*db.outline(&face, g.gid)).clone();
+                o.apply_affine(Affine::translate((x + f64::from(g.x_offset) * k, -f64::from(g.y_offset) * k)) * Affine::scale(k));
+                outlines.extend(o.iter());
+                x += f64::from(g.x_advance) * k;
+            }
+            self.paint_outlines(s, &outlines, Affine::translate(at), Some(color.into()), None, 0.0);
+            return;
+        };
         let upem = face.upem as f32;
         let glyphs: Vec<KrillaGlyph> = shaped
             .iter()

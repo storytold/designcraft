@@ -80,6 +80,11 @@ impl Budget {
             None => false,
         }
     }
+
+    /// Return `bytes` taken with [`Budget::take`] that were not used after all.
+    pub(crate) fn give_back(&mut self, bytes: u64) {
+        self.0 = self.0.saturating_add(bytes);
+    }
 }
 
 /// An asset's bytes for this export, its name, and whether they are its preview standing in
