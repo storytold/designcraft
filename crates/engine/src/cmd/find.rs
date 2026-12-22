@@ -934,7 +934,6 @@ fn in_story(mut e: Expanded, start: usize) -> Expanded {
 
 /// A table's caption before a Change: the byte range of its text, and its table's anchor.
 struct Caption {
-    table: u64,
     anchor: usize,
     text: Range<usize>,
 }
@@ -949,7 +948,7 @@ fn captions(st: &Story) -> Vec<Caption> {
         let table = p.table?;
         let run = st.caption_paras(table);
         let text = ranges.get(*run.first()?)?.start..ranges.get(*run.last()?)?.end;
-        Some(Caption { table, anchor: r.start, text })
+        Some(Caption { anchor: r.start, text })
     };
     st.paras.iter().zip(&ranges).filter_map(caption).collect()
 }
@@ -971,68 +970,6 @@ impl Caption {
         } else {
             let short = if range.end <= self.anchor { !e.clip_at.is_empty() } else { keeps.is_some_and(|k| e.clip_at.iter().any(|&at| at <= k)) };
             short && self.text.start < range.start && range.start <= self.anchor
-        }
-    }
-
-    /// Once `changes` are made in `st`, make every paragraph from the table to the caption text
-    /// that stays its caption, as text typed there is: a clipboard copy's paragraphs bring formats
-    /// of their own, which would cut the text after them off. A caption's text here is all of it
-    /// that no change replaced, its returns included; when none stays, nothing is marked. A copied
-    /// table ends the caption (see [`Self::parted_by`]). Text joined to the paragraph above a
-    /// caption is that paragraph's.
-    fn keep(&self, st: &mut Story, changes: &[edits::Change]) {
-        let len = changes.iter().fold(st.len(), |len, (r, put_in)| (len + r.len()).saturating_sub(*put_in));
-        // Where the text between `changes` is now: with what was put in right before `at`, or without.
-        let moved = |at: usize, with: bool| {
-            let before = changes.partition_point(|(r, _)| if with { r.end <= at } else { r.end < at });
-            let (cut, put) = changes.iter().take(before).fold((0, 0), |(c, p), (r, put_in)| (c + r.len(), p + put_in));
-            (at + put).saturating_sub(cut)
-        };
-        // The end of the last text before `at` that stays, and the start of the first from `at` on.
-        let last_before = |at: usize| changes.iter().rev().fold(at, |at, (r, _)| if r.start < at && at <= r.end { r.start } else { at });
-        let first_from = |at: usize| changes.iter().fold(at, |at, (r, _)| if r.start <= at && at < r.end { r.end } else { at });
-        let ranges = st.para_ranges();
-        let para = |at: usize| ranges.partition_point(|r| r.end < at);
-        let Some(table) = st.paras.iter().position(|p| p.table == Some(self.table)) else { return };
-        let caption = if self.below() {
-            // To the paragraph the last of it is in: its outer return's, which at the end of the story is the end itself.
-            let last = if self.text.end >= len {
-                ranges.len().saturating_sub(1)
-            } else {
-                let end = last_before(self.text.end + 1);
-                if end <= self.text.start {
-                    return;
-                }
-                para(moved(end, false).saturating_sub(1))
-            };
-            table + 1..last + 1
-        } else {
-            let first = first_from(self.text.start);
-            if first >= self.anchor {
-                return;
-            }
-            // From the paragraph below the return above the caption, unless that return went: then
-            // from the first of the caption's text, without the paragraph it was joined to, and
-            // without one that has nothing of the caption but the return it ends in.
-            let above = last_before(self.text.start);
-            if above == self.text.start {
-                para(moved(self.text.start, true))..table
-            } else {
-                let at = moved(first, true);
-                let from = para(at);
-                let joined = above > 0 && ranges.get(from).is_some_and(|r| r.start < moved(above, false));
-                from + usize::from(joined || st.text.get(at..).is_some_and(|t| t.starts_with('\n')))..table
-            }
-        };
-        let Some(caption) = st.paras.get_mut(caption) else { return };
-        let is_table = |p: &designcraft_doc::ParaFormat| p.table.is_some();
-        let next_to_table = if self.below() {
-            0..caption.iter().position(is_table).unwrap_or(caption.len())
-        } else {
-            caption.iter().rposition(is_table).map_or(0, |i| i + 1)..caption.len()
-        };
-        for p in caption.get_mut(next_to_table).into_iter().flatten() {
-            p.caption_of = Some(self.table);
         }
     }
 }
@@ -1416,67 +1353,59 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 let room = budget.checked_sub(clip_bytes).ok_or_else(|| over_budget("the replacements", budget))?;
                 built = built.saturating_add(check_normalized_budget(&st.text, &edits, room)?).saturating_add(clip_bytes);
             }
-            let mut edits: Vec<edits::Edit> =
-                edits.into_iter().zip(inside).map(|((range, text), (clip_at, kept))| edits::Edit { range, text, clip_at, kept }).collect();
+            let mut edits: Vec<edits::Edit> = edits
+                .into_iter()
+                .zip(inside)
+                .map(|((range, text), (clip_at, kept))| edits::Edit { range, text, clip_at, kept, added: false })
+                .collect();
             // The length of what each edit left; `None` for a match left as it was.
-            let mut new_lens: Vec<Option<usize>> = vec![None; edits.len()];
-            let mut changes: Vec<edits::Change> = Vec::new();
-            let mut end = edits.len();
-            while end > 0 {
-                let first = if format_only { end - 1 } else { edits::touching(&edits[..end]) };
-                let run = &mut edits[first..end];
-                let lens = if format_only {
-                    vec![Some(run[0].range.len())]
-                } else {
-                    let made = edits::make(st, run, clip_in.as_mut(), formats)?;
-                    changes.extend(made.changes.into_iter().rev());
-                    made.lens
-                };
-                let mut at = run[0].range.start;
-                for (e, len) in run.iter().zip(&lens) {
-                    let Some(len) = *len else {
-                        // All it would take away is a return that gives a table its paragraph.
-                        done.returns_kept += 1;
-                        at += e.range.len();
-                        continue;
-                    };
-                    let changed = at..at + len;
-                    at = changed.end;
-                    if !e.clip_at.is_empty() {
-                        clipped = true;
-                        left_out |= in_note && fitted.as_ref().zip(slice.as_ref()).is_some_and(|(f, (sl, _))| f.text.len() < sl.text.len());
-                        done.tables_as_text = done.tables_as_text.saturating_add(as_text.saturating_mul(e.clip_at.len()));
-                    }
-                    // A paragraph style goes to the match's paragraphs, an empty match's (`^`) too;
-                    // character formatting needs characters.
-                    if let Some(n) = &para_style {
-                        super::style::apply_para_style(st, &styles, n, &changed, false);
-                    }
-                    if !changed.is_empty() {
-                        if let Some(n) = &char_style {
-                            super::style::apply_char_style(st, &styles, n, &changed, false);
-                        }
-                        if !over.is_empty() || !cleared.is_empty() {
-                            st.format_chars(changed, |f| {
-                                f.over.merge(&over);
-                                for k in &cleared {
-                                    let _ = f.over.set_json(k, &Value::Null);
-                                }
-                            });
-                        }
-                    }
-                    done.count += 1;
+            let new_lens = if format_only {
+                edits.iter().map(|e| Some(e.range.len())).collect()
+            } else {
+                edits::make(st, &mut edits, clip_in.as_mut(), formats)?
+            };
+            let (mut cut, mut put) = (0, 0);
+            for (e, len) in edits.iter().zip(&new_lens) {
+                let start = e.range.start + put - cut;
+                cut += e.range.len();
+                put += len.unwrap_or(e.range.len());
+                if e.added {
+                    continue;
                 }
-                new_lens[first..end].copy_from_slice(&lens);
-                end = first;
+                let Some(len) = *len else {
+                    // All it would take away is a return that gives a table its paragraph.
+                    done.returns_kept += 1;
+                    continue;
+                };
+                let changed = start..start + len;
+                if !e.clip_at.is_empty() {
+                    clipped = true;
+                    left_out |= in_note && fitted.as_ref().zip(slice.as_ref()).is_some_and(|(f, (sl, _))| f.text.len() < sl.text.len());
+                    done.tables_as_text = done.tables_as_text.saturating_add(as_text.saturating_mul(e.clip_at.len()));
+                }
+                // A paragraph style goes to the match's paragraphs, an empty match's (`^`) too;
+                // character formatting needs characters.
+                if let Some(n) = &para_style {
+                    super::style::apply_para_style(st, &styles, n, &changed, false);
+                }
+                if !changed.is_empty() {
+                    if let Some(n) = &char_style {
+                        super::style::apply_char_style(st, &styles, n, &changed, false);
+                    }
+                    if !over.is_empty() || !cleared.is_empty() {
+                        st.format_chars(changed, |f| {
+                            f.over.merge(&over);
+                            for k in &cleared {
+                                let _ = f.over.set_json(k, &Value::Null);
+                            }
+                        });
+                    }
+                }
+                done.count += 1;
             }
-            changes.reverse();
             let inserted = clip_in.map(|c| c.tables).unwrap_or_default();
             if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell == cell) {
                 repair_selection(t, st);
-            }
-            for caption in &captions {
-                caption.keep(st, &changes);
             }
             if !inserted.is_empty() {
                 let kept = super::edit::anchored_table_ids(st).difference(&inserted).copied().collect();
@@ -1593,6 +1522,7 @@ mod glyph;
 mod tests;
 
 mod objects;
+mod paragraphs;
 
 #[cfg(test)]
 mod object_find_tests {

@@ -766,6 +766,17 @@ impl Story {
         self.rev = self.rev.wrapping_add(1);
     }
 
+    /// Give every paragraph the format at its index of `formats`. Tables stay where they are
+    /// anchored, and a caption flag is dropped where its paragraph doesn't stand next to its table
+    /// or to more of that table's caption.
+    pub fn set_para_formats(&mut self, formats: Vec<ParaFormat>) {
+        for (p, f) in self.paras.iter_mut().zip(formats) {
+            *p = ParaFormat { table: p.table, ..f };
+        }
+        self.fix_captions();
+        self.rev = self.rev.wrapping_add(1);
+    }
+
     /// Plain text of a range.
     pub fn slice(&self, range: std::ops::Range<usize>) -> &str {
         let a = floor_char_boundary(&self.text, range.start.min(self.text.len()));

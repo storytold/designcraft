@@ -1,18 +1,17 @@
 //! Making the edits of a Change in one text.
 //!
-//! A paragraph return that is in both the match and its replacement is never deleted, so the
-//! paragraphs around it keep their formats: deleting it would join them, and a return put back
-//! copies the joined paragraph's format to both. Kept markers stay the same way. Only the text
-//! between these is replaced.
-//!
-//! Matches that touch are one edit here. What one of them leaves next to the other then counts
-//! once, as it will be, and a table's paragraph is not joined to its neighbour in between.
+//! The text goes in and out here in whatever order is quick and keeps every table alone in its
+//! paragraph; [`Paragraphs`] says what the paragraphs are afterwards. A marker the replacement
+//! keeps (a note, an object, a table) stays where it is, and only the text around it is replaced:
+//! deleting the marker would delete what it stands for. Matches that touch are replaced together,
+//! so a Change of every character of a long text is one replacement.
 
 use std::ops::Range;
 
 use designcraft_compose::grep::Kept;
 use designcraft_doc::{CharFormat, Story, TABLE_ANCHOR, is_break_char};
 
+use super::paragraphs::Paragraphs;
 use crate::Result;
 use crate::cmd::{bad, edit::anchored_table_ids};
 
@@ -31,43 +30,18 @@ pub(super) struct Edit {
     pub clip_at: Vec<usize>,
     /// The markers `text` keeps from the match, both offsets increasing.
     pub kept: Vec<Kept>,
+    /// Not a match: a return [`make`] puts in.
+    pub added: bool,
 }
 
-/// Text replaced: a range of the story as found, and the length of what stands there now.
-pub(super) type Change = (Range<usize>, usize);
-
-/// What [`make`] did.
-#[derive(Default)]
-pub(super) struct Made {
-    /// The length each edit's text has now, clipboard copies included; `None` for a match left as
-    /// it was, because all that would go is a return that gives a table its paragraph.
-    pub lens: Vec<Option<usize>>,
-    /// Every piece of the story that was replaced, in order. The rest of the text is still there.
-    pub changes: Vec<Change>,
-}
-
-/// The first of the sorted `edits` in the run of touching ones that ends with the last.
-pub(super) fn touching(edits: &[Edit]) -> usize {
-    let apart = edits.windows(2).rposition(|w| matches!(w, [a, b] if a.range.end != b.range.start));
-    apart.map_or(0, |i| i + 1)
-}
-
-/// The edits of a run as one: `text` replaces the whole run.
-struct Run {
-    text: String,
-    clip_at: Vec<usize>,
-    kept: Vec<Kept>,
-    parts: Vec<Part>,
-}
-
-/// One edit's share of a [`Run`].
-struct Part {
-    text: Range<usize>,
-    clips: usize,
-    /// A return was added to keep a table alone in its paragraph.
-    returns: bool,
-    /// The character before its text once the run is made.
-    prev: Option<char>,
+/// What stands around an edit's text once every edit is made.
+pub(super) struct Placed {
+    pub prev: Option<char>,
+    next: Option<char>,
+    /// By itself it would end in a return for a table, but the text of a later edit begins with one.
+    pub shares_return: bool,
+    /// Its text got a return that keeps a table alone in its paragraph.
+    returned: bool,
 }
 
 /// `new` with each column, frame or page break ending its paragraph (story.rs contract), and the
@@ -92,108 +66,121 @@ fn end_paragraphs(new: &str, next: Option<char>, clip_at: &mut [usize], kept: &m
     out
 }
 
-/// The touching `edits`, between the story characters `prev` and `next`, as one text, with a
-/// paragraph return between each table anchor and anything that comes to stand next to it: new
-/// text, a formatted clipboard copy (`clip`) or story text. That covers the anchors the edits
-/// keep, the ones just outside the run and the ones at the ends of a copy. A table anchor is alone
-/// in its paragraph, and typing next to one starts a paragraph the same way. A return between a
-/// copy and the text before it goes before the copy.
-fn join(edits: &mut [Edit], prev: Option<char>, next: Option<char>, clip: Option<&str>) -> Run {
+fn found_after(text: &str, at: usize) -> Option<char> {
+    text.get(at..).and_then(|t| t.chars().next())
+}
+
+/// Finish the text of the sorted `edits` of `text`: a paragraph return ends the paragraph after a
+/// break, and stands between each table anchor and anything that comes next to it: new text, a
+/// formatted clipboard copy (`clip`) or story text. That covers the anchors the edits keep, the ones
+/// beside them and the ones at the ends of a copy. A table anchor is alone in its paragraph, and
+/// typing next to one starts a paragraph the same way. What comes next to it is what stands there
+/// once every edit is made, so two edits that meet at a table put no paragraph in between. A return
+/// between a copy and the text before it goes before the copy.
+fn place(text: &str, edits: &mut [Edit], clip: Option<&str>) -> Vec<Placed> {
     let apart =
         |a: Option<char>, b: Option<char>| a.zip(b).is_some_and(|(a, b)| (a == TABLE_ANCHOR && b != '\n') || (b == TABLE_ANCHOR && a != '\n'));
     let (clip_first, clip_last) = clip.map_or((None, None), |c| (c.chars().next(), c.chars().next_back()));
-    let mut following = next;
+    let mut placed: Vec<Placed> = Vec::with_capacity(edits.len());
+    let (mut start, mut first) = (usize::MAX, None);
     for e in edits.iter_mut().rev() {
+        let next = if e.range.end == start { first } else { found_after(text, e.range.end) };
         if e.text.contains(is_break_char) {
-            e.text = end_paragraphs(&e.text, following, &mut e.clip_at, &mut e.kept);
+            e.text = end_paragraphs(&e.text, next, &mut e.clip_at, &mut e.kept);
         }
         let copy = clip_first.filter(|_| e.clip_at.first() == Some(&0));
-        following = copy.or_else(|| e.text.chars().next()).or(following);
+        (start, first) = (e.range.start, copy.or_else(|| e.text.chars().next()).or(next));
+        placed.push(Placed { prev: None, next, shares_return: false, returned: false });
     }
-    let size = edits.iter().map(|e| e.text.len()).sum::<usize>() + 2;
-    let mut run = Run { text: String::with_capacity(size), clip_at: Vec::new(), kept: Vec::new(), parts: Vec::with_capacity(edits.len()) };
-    let mut last = prev;
-    for e in edits.iter() {
-        let (start, before) = (run.text.len(), last);
-        let mut clips = e.clip_at.iter().peekable();
-        let mut kept = e.kept.iter().peekable();
+    placed.reverse();
+    let (mut end, mut last) = (usize::MAX, None);
+    for (e, placed) in edits.iter_mut().zip(&mut placed) {
+        if e.range.start != end {
+            last = text.get(..e.range.start).and_then(|t| t.chars().next_back());
+        }
+        (placed.prev, end) = (last, e.range.end);
+        let mut out = String::with_capacity(e.text.len() + 2);
+        let mut clips = e.clip_at.iter_mut().peekable();
+        let mut kept = e.kept.iter_mut().peekable();
         // Each character with its offset, then the end, where a copy may go too.
         for (i, c) in e.text.char_indices().map(|(i, c)| (i, Some(c))).chain([(e.text.len(), None)]) {
-            while clips.next_if(|at| **at == i).is_some() {
+            while let Some(at) = clips.next_if(|at| **at == i) {
                 if apart(last, clip_first) {
-                    run.text.push('\n');
+                    out.push('\n');
                 }
-                run.clip_at.push(run.text.len());
+                *at = out.len();
                 last = clip_last.or(last);
             }
+            // At the end, only when the text as found asks for it too: otherwise the edit that
+            // touches this one starts with it, as when that match is changed by itself.
+            if apart(last, c.or(placed.next)) && (c.is_some() || apart(last, found_after(text, e.range.end))) {
+                out.push('\n');
+                last = Some('\n');
+            }
             let Some(c) = c else { break };
-            if apart(last, Some(c)) {
-                run.text.push('\n');
-            }
             if let Some(k) = kept.next_if(|k| k.at == i) {
-                run.kept.push(Kept { at: run.text.len(), from: k.from });
+                k.at = out.len();
             }
-            run.text.push(c);
+            out.push(c);
             last = Some(c);
         }
-        let returns = run.text.len() - start > e.text.len();
-        run.parts.push(Part { text: start..run.text.len(), clips: e.clip_at.len(), returns, prev: before });
+        placed.shares_return = placed.next == Some('\n') && apart(last, found_after(text, e.range.end));
+        placed.returned = out.len() > e.text.len();
+        e.text = out;
     }
-    if apart(last, next)
-        && let Some(part) = run.parts.last_mut()
-    {
-        run.text.push('\n');
-        (part.text.end, part.returns) = (run.text.len(), true);
-    }
-    run
+    placed
 }
 
-/// A character both texts have, which stays where it is: its offset in the story and in the new
-/// text, and its length.
-#[derive(Clone, Copy)]
-struct Fixed {
-    old: usize,
-    new: usize,
-    len: usize,
+/// Add an edit that puts a return before each table that the others, their text finished, join to
+/// the paragraph of another one. [`place`] sees to the tables an edit touches; these have text of
+/// the story between them and the edit, as a table has when the return beside it is deleted.
+fn part_tables(st: &Story, edits: &mut Vec<Edit>, placed: &mut Vec<Placed>, clip: Option<&str>) {
+    if st.tables.len() < 2 {
+        return;
+    }
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    // A table stands before this place in its paragraph.
+    let mut open = false;
+    let mut at = 0;
+    for (k, next) in (0..=edits.len()).zip(edits.iter().map(Some).chain([None])) {
+        let gap = st.text.get(at..next.map_or(st.len(), |e| e.range.start)).unwrap_or_default();
+        let first = gap.find([TABLE_ANCHOR, '\n']).filter(|&i| gap.get(i..).is_some_and(|t| t.starts_with(TABLE_ANCHOR)));
+        if let Some(i) = first.filter(|_| open && k > 0) {
+            found.push((k, at + i));
+        }
+        let Some(e) = next else { break };
+        open = match gap.rsplit_once('\n') {
+            Some((_, line)) => line.contains(TABLE_ANCHOR),
+            None => open || gap.contains(TABLE_ANCHOR),
+        };
+        let returns = e.text.contains('\n') || (!e.clip_at.is_empty() && clip.is_some_and(|c| c.contains('\n')));
+        open &= !returns;
+        at = e.range.end;
+    }
+    for (k, at) in found.into_iter().rev() {
+        edits.insert(k, Edit { range: at..at, text: "\n".into(), clip_at: Vec::new(), kept: Vec::new(), added: true });
+        let prev = st.text.get(..at).and_then(|t| t.chars().next_back());
+        placed.insert(k, Placed { prev, next: Some(TABLE_ANCHOR), shares_return: false, returned: false });
+    }
 }
 
-/// The returns of `was` (from `old` in the story) that stay, each with the one of `now` (from
-/// `new` in the run's text) it stands for: paired from the end, so the text after the match keeps
-/// the return in front of it. When `now` has more of them and both begin with one after a table
-/// (`after_table`), those two are a pair: the text that follows stands in the paragraph below the
-/// table, not in the table's own.
-fn returns_kept(was: &str, old: usize, now: &str, new: usize, after_table: bool) -> Vec<Fixed> {
-    let (olds, news) = (was.matches('\n').count(), now.matches('\n').count());
-    let mut out: Vec<Fixed> = Vec::new();
-    if olds == 0 || news == 0 {
-        return out;
-    }
-    let first = after_table && news > olds && was.starts_with('\n') && now.starts_with('\n');
-    let pairs = was.rmatch_indices('\n').zip(now.rmatch_indices('\n')).take(olds - usize::from(first));
-    out.extend(pairs.map(|((a, _), (b, _))| Fixed { old: old + a, new: new + b, len: 1 }));
-    if first {
-        out.push(Fixed { old, new, len: 1 });
-    }
-    out.reverse();
-    out
-}
-
-/// The formats the text of one edit takes (ranges of `text`, the edit's text): the format of the
-/// match's first character. With `trim` (beside a table or over one, and between kept markers)
-/// the characters the match and the text begin and end with keep their own, and the rest takes the
-/// format of the first character that differs.
-fn formats(st: &Story, range: &Range<usize>, text: &str, kept: &[Fixed], trim: bool) -> Vec<(Range<usize>, CharFormat)> {
-    let mut out = Vec::new();
+/// The formats the text of an edit takes (ranges of its text): the format of the match's first
+/// character. With `trim` (beside a table or over one) and between kept markers, the characters the
+/// match and the text begin and end with keep their own, and the rest takes the format of the first
+/// character that differs. The last return keeps its own, as the paragraph after it does.
+fn formats(st: &Story, e: &Edit, trim: bool) -> Vec<(Range<usize>, CharFormat)> {
+    let mut out: Vec<(Range<usize>, CharFormat)> = Vec::new();
     let of = |old: &Range<usize>| if old.is_empty() { st.insert_format_at(old.start) } else { st.format_after(old.start) }.clone();
-    let (mut a, mut n) = (range.start, 0);
-    for end in kept.iter().copied().chain([Fixed { old: range.end, new: text.len(), len: 0 }]) {
-        let (old, new) = (a..end.old, n..end.new);
-        (a, n) = (end.old + end.len, end.new + end.len);
-        let (Some(was), Some(now)) = (st.text.get(old.clone()), text.get(new.clone())) else { continue };
+    let (mut a, mut n) = (e.range.start, 0);
+    let markers = e.kept.iter().map(|k| (k.from, k.at, st.text.get(k.from..).and_then(|t| t.chars().next()).map_or(0, char::len_utf8)));
+    for (old_end, new_end, len) in markers.chain([(e.range.end, e.text.len(), 0)]) {
+        let (old, new) = (a..old_end, n..new_end);
+        (a, n) = (old_end + len, new_end + len);
+        let (Some(was), Some(now)) = (st.text.get(old.clone()), e.text.get(new.clone())) else { continue };
         if now.is_empty() {
             continue;
         }
-        if !trim {
+        if !trim && e.kept.is_empty() {
             out.push((new, of(&old)));
             continue;
         }
@@ -215,29 +202,20 @@ fn formats(st: &Story, range: &Range<usize>, text: &str, kept: &[Fixed], trim: b
         }
         own(old.end - suf..old.end, new.end - suf, &mut out);
     }
+    let was = st.text.get(e.range.clone()).and_then(|t| t.rfind('\n'));
+    if let Some((was, now)) = was.zip(e.text.rfind('\n'))
+        && let Some(i) = out.iter().position(|(r, _)| r.contains(&now))
+    {
+        let own = st.format_after(e.range.start + was).clone();
+        let (r, f) = out.remove(i);
+        let parts = [(r.start..now, f.clone()), (now..now + 1, own), (now + 1..r.end, f)];
+        out.splice(i..i, parts.into_iter().filter(|(r, _)| !r.is_empty()));
+    }
     out
 }
 
-/// [`Story::delete`], except that a paragraph joined from a caption's and another, with nothing of
-/// either left in it, is no caption: what goes in there may be the other one's text again.
-fn delete(st: &mut Story, range: Range<usize>) {
-    let (first, last) = (st.para_at(range.start), st.para_at(range.end));
-    let caption = |st: &Story, i: usize| st.paras.get(i).and_then(|p| p.caption_of);
-    let differ = caption(st, first) != caption(st, last);
-    let start = range.start;
-    st.delete(range);
-    let empty = st.text.get(..start).is_some_and(|t| t.is_empty() || t.ends_with('\n'))
-        && st.text.get(start..).is_some_and(|t| t.is_empty() || t.starts_with('\n'));
-    if differ
-        && empty
-        && let Some(p) = st.paras.get_mut(first)
-    {
-        p.caption_of = None;
-    }
-}
-
 /// Replace `old` of `st` with `text` and a copy of `clip` at each of `clip_at` (offsets in
-/// `text`). `formats` covers `text`. Returns the length of what went in.
+/// `text`). `formats` covers `text`.
 fn replace_piece(
     st: &mut Story,
     old: Range<usize>,
@@ -245,26 +223,24 @@ fn replace_piece(
     formats: &[(Range<usize>, CharFormat)],
     clip_at: &[usize],
     clip: Option<&mut ClipIn<'_>>,
-) -> usize {
-    let clip = clip.filter(|_| !clip_at.is_empty());
-    // Next to a table, a copy may bring the return that keeps the table alone: it goes in before
-    // the old one goes. Elsewhere the old text goes first; it may be a table itself.
-    let beside_table =
-        st.text.get(..old.start).is_some_and(|t| t.ends_with(TABLE_ANCHOR)) || st.text.get(old.end..).is_some_and(|t| t.starts_with(TABLE_ANCHOR));
-    let delete_last = clip.is_some() && beside_table;
-    if !delete_last {
-        delete(st, old.clone());
+) {
+    // Two tables must not share a paragraph, or the story puts a return of its own between them:
+    // where that would happen, the old text goes last. Elsewhere it goes first; it may be a table itself.
+    let has_table = |line: Option<&str>| line.is_some_and(|l| l.contains(TABLE_ANCHOR));
+    let between_tables = st.text.get(old.clone()).is_some_and(|t| t.contains('\n'))
+        && has_table(st.text.get(..old.start).and_then(|t| t.rsplit('\n').next()))
+        && has_table(st.text.get(old.end..).and_then(|t| t.split('\n').next()));
+    if !between_tables {
+        st.delete(old.clone());
     }
     let len = st.len();
-    if !text.is_empty() {
-        // In one insert, with every return a table needs.
-        let first = formats.first().map_or_else(|| st.insert_format_at(old.start).clone(), |(_, f)| f.clone());
-        st.insert_with(old.start, text, first);
+    if let Some((_, first)) = formats.first() {
+        st.insert_with(old.start, text, first.clone());
         for (r, f) in formats.iter().skip(1) {
             st.format_chars(old.start + r.start..old.start + r.end, |have| *have = f.clone());
         }
     }
-    if let Some(clip) = clip {
+    if let Some(clip) = clip.filter(|_| !clip_at.is_empty()) {
         // Taken after the delete, which may free the id of a table.
         let before = anchored_table_ids(st);
         for &at in clip_at.iter().rev() {
@@ -272,121 +248,101 @@ fn replace_piece(
         }
         clip.tables.extend(anchored_table_ids(st).difference(&before).copied());
     }
-    let put_in = st.len() - len;
-    if delete_last {
-        delete(st, old.start + put_in..old.end + put_in);
+    if between_tables {
+        let put_in = st.len() - len;
+        st.delete(old.start + put_in..old.end + put_in);
     }
-    put_in
 }
 
-/// Make the touching `edits` (sorted) in `st`, whose text up to their end is as found, with a copy
-/// of `clip` at each of their `clip_at`. A marker of the match that isn't kept goes with what it
-/// carries, as [`Story::delete`] removes it. `formatted`: the Change also formats the new text, so
-/// a match whose text stays the same is still changed.
-pub(super) fn make(st: &mut Story, edits: &mut [Edit], mut clip: Option<&mut ClipIn<'_>>, formatted: bool) -> Result<Made> {
+/// Replace the text of touching `edits` in `st`, whose text up to their end is as found, with
+/// theirs and a copy of `clip` at each of their `clip_at`.
+fn replace_run(st: &mut Story, edits: &[Edit], placed: &[Placed], mut clip: Option<&mut ClipIn<'_>>) -> Result<()> {
     let moved = || bad("find.change", "a marker the change keeps is no longer where it was found");
-    let (Some(start), Some(end)) = (edits.first().map(|e| e.range.start), edits.last().map(|e| e.range.end)) else { return Ok(Made::default()) };
     let table = |c: Option<char>| c == Some(TABLE_ANCHOR);
-    let before = |at: usize| st.text.get(..at).and_then(|t| t.chars().next_back());
-    let next = st.text.get(end..).and_then(|t| t.chars().next());
-    let run = join(edits, before(start), next, clip.as_deref().map(|c| c.copy.text.as_str()));
-    let copy_len = clip.as_deref().map_or(0, |c| c.copy.len());
-
-    // What stays: the kept markers, and returns between them.
-    let mut fixed: Vec<Fixed> = Vec::with_capacity(run.kept.len());
-    let (mut old, mut new, mut after_table) = (start, 0, table(before(start)));
-    for k in run.kept.iter().map(Some).chain([None]) {
-        let marker = match k {
-            Some(k) => {
-                let c = st.text.get(k.from..).and_then(|t| t.chars().next()).ok_or_else(moved)?;
-                if !run.text.get(k.at..).is_some_and(|t| t.starts_with(c)) {
-                    return Err(moved());
-                }
-                Fixed { old: k.from, new: k.at, len: c.len_utf8() }
+    let (Some(start), Some(end)) = (edits.first().map(|e| e.range.start), edits.last().map(|e| e.range.end)) else { return Ok(()) };
+    let mut text = String::with_capacity(edits.iter().map(|e| e.text.len()).sum());
+    let mut clips: Vec<usize> = Vec::new();
+    // Each kept marker: its offset in the story, in `text`, and its length.
+    let mut markers: Vec<(usize, usize, usize)> = Vec::new();
+    let mut formatted: Vec<(Range<usize>, CharFormat)> = Vec::new();
+    for (e, placed) in edits.iter().zip(placed) {
+        let at = text.len();
+        clips.extend(e.clip_at.iter().map(|c| at + c));
+        for k in &e.kept {
+            let c = st.text.get(k.from..e.range.end).and_then(|t| t.chars().next()).ok_or_else(moved)?;
+            if k.from < e.range.start || !e.text.get(k.at..).is_some_and(|t| t.starts_with(c)) {
+                return Err(moved());
             }
-            None => Fixed { old: end, new: run.text.len(), len: 0 },
-        };
-        let (was, now) = (st.text.get(old..marker.old).ok_or_else(moved)?, run.text.get(new..marker.new).ok_or_else(moved)?);
-        // A copy that goes in first is what stands next to the table.
-        let next_to_table = after_table && run.clip_at.binary_search(&new).is_err();
-        fixed.extend(returns_kept(was, old, now, new, next_to_table));
-        fixed.push(marker);
-        (old, new) = (marker.old + marker.len, marker.new + marker.len);
-        after_table = st.text.get(marker.old..old).is_some_and(|t| t.starts_with(TABLE_ANCHOR));
-    }
-
-    let mut out = Made::default();
-    let mut formats_of_run: Vec<(Range<usize>, CharFormat)> = Vec::new();
-    let mut kept = run.kept.iter().peekable();
-    let mut clips = run.clip_at.iter().peekable();
-    for (e, part) in edits.iter().zip(&run.parts) {
-        let was = st.text.get(e.range.clone()).ok_or_else(moved)?;
-        let text = run.text.get(part.text.clone()).ok_or_else(moved)?;
-        let markers: Vec<Fixed> = std::iter::from_fn(|| kept.next_if(|k| k.at < part.text.end))
-            .map(|k| Fixed {
-                old: k.from,
-                new: k.at - part.text.start,
-                len: st.text.get(k.from..).and_then(|t| t.chars().next()).map_or(0, char::len_utf8),
-            })
-            .collect();
-        for _ in 0..part.clips {
-            clips.next();
+            markers.push((k.from, at + k.at, c.len_utf8()));
         }
-        let then = match clips.peek() {
-            Some(at) if **at == part.text.end => clip.as_deref().and_then(|c| c.copy.text.chars().next()),
-            _ => run.text.get(part.text.end..).and_then(|t| t.chars().next()).or(next),
-        };
-        // Beside a table (now, or once every edit is made) or over one, only what differs takes a
-        // new format; elsewhere the new text takes one format throughout.
-        let trim = !markers.is_empty() || table(part.prev) || table(then) || table(before(e.range.start)) || was.contains(TABLE_ANCHOR);
-        let here = formats(st, &e.range, text, &markers, trim);
-        for (r, f) in here {
-            let r = part.text.start + r.start..part.text.start + r.end;
+        let was = st.text.get(..e.range.end).ok_or_else(moved)?;
+        let beside_table = table(placed.prev)
+            || table(placed.next)
+            || was.get(..e.range.start).is_some_and(|t| t.ends_with(TABLE_ANCHOR))
+            || was.get(e.range.start..).is_some_and(|t| t.contains(TABLE_ANCHOR));
+        for (r, f) in formats(st, e, beside_table) {
+            let r = at + r.start..at + r.end;
             // Equal formats side by side are one, so a run of many short matches stays quick.
-            match formats_of_run.last_mut() {
+            match formatted.last_mut() {
                 Some((last, same)) if last.end == r.start && *same == f => last.end = r.end,
-                _ => formats_of_run.push((r, f)),
+                _ => formatted.push((r, f)),
             }
         }
-        let stays = part.returns && !formatted && part.clips == 0 && was == text;
-        out.lens.push((!stays).then_some(text.len() + part.clips * copy_len));
+        text.push_str(&e.text);
     }
-
     // Back to front, so the offsets in the text as found stay right.
-    let whole = st.len();
-    let (mut old_end, mut new_end) = (end, run.text.len());
-    let first = Fixed { old: start, new: 0, len: 0 };
-    let mut formats = formats_of_run.as_slice();
-    let mut clips = run.clip_at.as_slice();
-    // The last one is the end of the run.
-    for f in fixed.iter().rev().skip(1).chain([&first]) {
-        let (old, new) = (f.old + f.len..old_end, f.new + f.len..new_end);
-        let (text, here);
-        (clips, here) = clips.split_at(clips.partition_point(|&at| at < new.start));
-        let from = formats.partition_point(|(r, _)| r.end <= new.start);
-        let own: Vec<_> = formats
+    let (mut old_end, mut new_end) = (end, text.len());
+    let (mut formatted, mut clips) = (formatted.as_slice(), clips.as_slice());
+    for (old, new, len) in [(start, 0, 0)].into_iter().chain(markers).rev() {
+        let (was, now) = (old + len..old_end, new + len..new_end);
+        let here;
+        (clips, here) = clips.split_at(clips.partition_point(|&at| at < now.start));
+        let from = formatted.partition_point(|(r, _)| r.end <= now.start);
+        let own: Vec<_> = formatted
             .get(from..)
             .unwrap_or_default()
             .iter()
-            .filter(|(r, _)| r.start < new.end)
-            .map(|(r, f)| (r.start.max(new.start) - new.start..r.end.min(new.end) - new.start, f.clone()))
+            .filter(|(r, _)| r.start < now.end)
+            .map(|(r, f)| (r.start.max(now.start) - now.start..r.end.min(now.end) - now.start, f.clone()))
             .collect();
         // The piece's first format may reach into the one before it.
-        formats = formats.get(..(from + 1).min(formats.len())).unwrap_or_default();
-        text = run.text.get(new.clone()).ok_or_else(moved)?;
-        let here: Vec<usize> = here.iter().map(|at| at - new.start).collect();
-        if !old.is_empty() || !text.is_empty() || !here.is_empty() {
-            let put_in = replace_piece(st, old.clone(), text, &own, &here, clip.as_deref_mut());
-            out.changes.push((old, put_in));
-        }
-        (old_end, new_end) = (f.old, f.new);
+        formatted = formatted.get(..(from + 1).min(formatted.len())).unwrap_or_default();
+        let here: Vec<usize> = here.iter().map(|at| at - now.start).collect();
+        replace_piece(st, was, text.get(now).ok_or_else(moved)?, &own, &here, clip.as_deref_mut());
+        (old_end, new_end) = (old, new);
     }
-    out.changes.reverse();
-    // From the story, which knows every return that went in.
-    let len = (end - start + st.len()).saturating_sub(whole);
-    let sum: usize = out.lens.iter().zip(edits.iter()).map(|(l, e)| l.unwrap_or(e.range.len())).sum();
-    if let Some(Some(last)) = out.lens.last_mut() {
-        *last = (*last + len).saturating_sub(sum);
+    Ok(())
+}
+
+/// Make the sorted `edits` in `st`, with a copy of `clip` at each of their `clip_at`. A marker of a
+/// match that isn't kept goes with what it carries, as [`Story::delete`] removes it. `formatted`:
+/// the Change also formats the new text, so a match whose text stays the same is still changed.
+/// The returns that part two tables ([`part_tables`]) are put in `edits` too. Returns the length
+/// each edit's text has in `st`, its copies included; `None` for a match left as it was, because
+/// all that would go is a return that gives a table its paragraph.
+pub(super) fn make(st: &mut Story, edits: &mut Vec<Edit>, mut clip: Option<&mut ClipIn<'_>>, formatted: bool) -> Result<Vec<Option<usize>>> {
+    if edits.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(out)
+    let copy = clip.as_deref().map(|c| c.copy);
+    let clip_text = copy.map(|c| c.text.as_str());
+    let mut placed = place(&st.text, edits, clip_text);
+    part_tables(st, edits, &mut placed, clip_text);
+    let paragraphs = Paragraphs::after(st, edits, &placed, copy);
+    let copy_len = copy.map_or(0, Story::len);
+    let len = |(e, placed): (&Edit, &Placed)| {
+        let same = placed.returned && !formatted && e.clip_at.is_empty() && st.text.get(e.range.clone()) == Some(e.text.as_str());
+        (!same).then_some(e.text.len() + e.clip_at.len() * copy_len)
+    };
+    let lens = edits.iter().zip(&placed).map(len).collect();
+    let mut placed = placed.as_slice();
+    for run in edits.chunk_by(|a, b| a.range.end == b.range.start).rev() {
+        let here;
+        (placed, here) = placed.split_at(placed.len().saturating_sub(run.len()));
+        replace_run(st, run, here, clip.as_deref_mut())?;
+    }
+    if !paragraphs.apply(st, clip.as_deref()) {
+        return Err(bad("find.change", "the changed text has other paragraphs than it should"));
+    }
+    Ok(lens)
 }
