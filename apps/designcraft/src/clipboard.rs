@@ -207,6 +207,8 @@ fn read_image(clipboard: &mut Clipboard, report_rejection: impl FnOnce(Option<(u
     };
     if let Some(ClipboardImage::BitmapTooLarge { dimensions }) = &rejected_bitmap {
         report_rejection(*dimensions);
+    } else if unreadable.is_some() {
+        return unreadable;
     }
     if has_time()
         && let Some(paths) = clipboard.read_files().ok().flatten()
@@ -214,7 +216,7 @@ fn read_image(clipboard: &mut Clipboard, report_rejection: impl FnOnce(Option<(u
     {
         return Some(file);
     }
-    rejected_bitmap.or(unreadable)
+    rejected_bitmap
 }
 
 /// The first of `mimes` the clipboard holds, read on a thread of its own within `wait`.
@@ -291,7 +293,7 @@ fn first_image_file(paths: &[PathBuf], require_readable: bool, has_time: &impl F
         if require_readable {
             designcraft_engine::cmd::pasted_pixels(&bytes)?;
         }
-        Some(ClipboardImage::File { name: file_name(path), bytes })
+        has_time().then(|| ClipboardImage::File { name: file_name(path), bytes })
     })
 }
 
