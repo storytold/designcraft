@@ -515,6 +515,7 @@ mod tests {
             let id = app.session.execute("frame.create", &json!({"rect": [8, 8, 56, 56]})).unwrap()["id"].clone();
             app.session.execute("object.fill", &json!({"swatch": "Inks", "ids": [id]})).unwrap();
             app.ui.proof_colors = proof;
+            app.ui.proof_setup.target = designcraft_color::cms::ProofTarget::Protanopia;
             app.ui.separations = Some(super::Separations { hidden: hidden.iter().map(ToString::to_string).collect(), ..Default::default() });
             // No worker thread: the sheet is separated in the frame that asks for it.
             app.canvas.separations.worker_started = true;

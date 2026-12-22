@@ -33,6 +33,8 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
         || old.sections != new.sections
         || old.title != new.title
         || old.text_variables != new.text_variables
+        // Their exceptions hyphenate text.
+        || old.dictionaries != new.dictionaries
         || old.footnote_options != new.footnote_options
         || old.xref_formats != new.xref_formats
         || old.spreads.len() != new.spreads.len()

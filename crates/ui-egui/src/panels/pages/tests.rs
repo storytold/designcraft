@@ -549,6 +549,7 @@ mod framework_path {
     /// scan the whole cache again.
     #[test]
     fn switching_to_a_cached_document_stores_it_in_the_clock() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
         let app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
         let mut h = open(app, vec2(280.0, 520.0));
         for _ in 0..2 {
@@ -690,6 +691,7 @@ mod framework_path {
     /// Thumbnails of pages are rendered only for the pages in view, and an unchanged document renders nothing more.
     #[test]
     fn only_the_thumbnails_in_view_are_rendered() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
         let before = THUMB_RENDERS.with(std::cell::Cell::get);
         let mut h = open(app_with(60, false), vec2(280.0, 520.0));
         steps(&mut h, 8);
@@ -700,11 +702,45 @@ mod framework_path {
         assert_eq!(THUMB_RENDERS.with(std::cell::Cell::get), settled, "an unchanged document renders nothing");
     }
 
+    /// Thumbnails are drawn again when the colour settings change, with and without a new revision of the document.
+    #[test]
+    fn thumbnails_are_drawn_again_in_new_colour_settings() {
+        use designcraft_color::cms;
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut h = open(app_with(3, false), vec2(280.0, 900.0));
+        let renders = || THUMB_RENDERS.with(std::cell::Cell::get);
+        let mut time = 0.0;
+        let mut redraws = |h: &mut Installed| {
+            let before = renders();
+            for quiet in [0.0, THUMB_QUIET_SECS + 0.01] {
+                time += quiet + 1.0;
+                h.input_mut().time = Some(time);
+                steps(h, 8);
+            }
+            renders() - before
+        };
+        redraws(&mut h);
+        let (key, st) = (h.state().session.active().unwrap().uid, super::super::THUMBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let shown = st.as_ref().unwrap().keys().filter(|k| k.0 == key).count();
+        drop(st);
+        assert!(shown > 1);
+        for (rgb, select) in [(cms::ADOBE_RGB, false), (cms::SRGB, true)] {
+            h.state_mut().run("color.settings", json!({"rgb": rgb})).unwrap();
+            assert_eq!(cms::active_settings().rgb, rgb);
+            if select {
+                h.state_mut().run("edit.selectAll", json!({})).unwrap();
+            }
+            assert_eq!(redraws(&mut h), shown, "{rgb}");
+            assert_eq!(redraws(&mut h), 0, "{rgb}: current once drawn");
+        }
+    }
+
     /// Moving the caret or selecting changes the document's revision but nothing a thumbnail shows,
     /// and typing on one page leaves the other pages as they were: only the edited page's thumbnail
     /// is drawn again (#2735).
     #[test]
     fn caret_moves_redraw_no_thumbnails_and_typing_only_its_page() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
         let mut app = app_with(12, false);
         let r = app
             .run("frame.create", json!({"spread": 1, "rect": [36, 36, 400, 300], "content": "text", "text": "Some words to move through."}))
