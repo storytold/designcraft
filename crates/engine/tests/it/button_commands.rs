@@ -967,3 +967,55 @@ fn buttons_name_the_overrides_on_their_page_whatever_the_order() {
         assert_eq!(named_objects(&mut s, button), [near, inner, far, states], "nothing on the page stands in for the deleted object");
     }
 }
+
+/// An object released from text, or from a table cell, is still the one that a button, a hyperlink and an article name;
+/// so it is after Undo and Redo. One that shares its id with another object gets an id of its own.
+#[test]
+fn a_released_object_keeps_what_names_it() {
+    use designcraft_doc::{HyperlinkSource, ItemId};
+    for in_cell in [false, true] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let host = s.execute("frame.create", &json!({"rect": [72, 200, 400, 600], "content": "text"})).unwrap()["story"].as_u64().unwrap();
+        s.execute("text.insert", &json!({"text": "Before after"})).unwrap();
+        let mut place = json!({"story": host});
+        if in_cell {
+            let table = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].clone();
+            (place["table"], place["row"], place["col"]) = (table, json!(1), json!(0));
+        }
+        let [go, target] = [72.0, 200.0].map(|x| frame(&mut s, x));
+        s.execute("button.set", &json!({"ids": [target], "action": "firstPage"})).unwrap();
+        s.execute("button.set", &json!({"ids": [go], "action": "showHide", "targets": [{"id": target, "show": false}]})).unwrap();
+        s.doc_mut().unwrap().selection = designcraft_doc::Selection::items(vec![ItemId(target)]);
+        s.execute("hyperlink.create", &json!({"url": "https://example.com"})).unwrap();
+        s.execute("article.new", &json!({"name": "Story", "ids": [target]})).unwrap();
+        let mut insert = place.clone();
+        (insert["ids"], insert["pos"]) = (json!([target]), json!(0));
+        s.execute("anchored.insert", &insert).unwrap();
+
+        let mut release = place.clone();
+        release["index"] = json!(0);
+        let released = s.execute("anchored.release", &release).unwrap()["id"].as_u64().unwrap();
+        for step in ["release", "undo", "redo"] {
+            if step != "release" {
+                s.execute(&format!("edit.{step}"), &json!({})).unwrap();
+            }
+            assert_eq!(named_objects(&mut s, go), [released], "in a cell: {in_cell}, {step}");
+            assert_eq!(s.execute("button.issues", &json!({})).unwrap(), json!([]), "in a cell: {in_cell}, {step}");
+            let d = &s.doc().unwrap().doc;
+            assert_eq!(d.item(ItemId(released)).is_some(), step != "undo", "in a cell: {in_cell}, {step}");
+            assert_eq!(d.hyperlinks[0].source, HyperlinkSource::Item { id: ItemId(released) }, "in a cell: {in_cell}, {step}");
+            assert_eq!(d.articles[0].items, [ItemId(released)], "in a cell: {in_cell}, {step}");
+            d.check().unwrap();
+        }
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.edit(|d, _| {
+            d.update_placed_items(|it| it.id.0 == go, |it| it.id = ItemId(released));
+            Ok(())
+        })
+        .unwrap();
+        let own = s.execute("anchored.release", &release).unwrap()["id"].as_u64().unwrap();
+        assert_ne!(own, released, "another object has that id");
+    }
+}

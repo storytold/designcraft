@@ -694,12 +694,16 @@ fn release(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.edit(|d, sel| {
         let mut it = obj.item.clone();
-        it.id = ItemId(d.alloc());
+        // It keeps its id, as anchored.insert keeps it, so what names the object (button actions, hyperlinks, articles,
+        // tags, captions) still does. Only an object that shares its id with another gets one of its own.
+        if d.placed_items().iter().filter(|i| i.id == it.id).count() > 1 {
+            it.id = ItemId(d.alloc());
+        }
         it.xf = xf * it.xf;
         if d.layer(it.layer).is_none() {
             it.layer = d.default_layer();
         }
-        // A text frame keeps its place in its story's thread under its new id.
+        // A text frame keeps its place in its story's thread, under a new id too.
         if let Some(st) = it.text_frame().and_then(|t| d.story_mut(t.story)) {
             match st.frames.iter_mut().find(|f| **f == obj.item.id) {
                 Some(f) => *f = it.id,
