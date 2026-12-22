@@ -227,9 +227,9 @@ fn draw_inverse_highlight(
     let preview = app.ui.screen_mode != ScreenMode::Normal;
     let back = Tokens::get(ctx).pasteboard;
     // Everything that changes the colours the canvas shows changes the highlight too: the display
-    // options the canvas texture is redrawn for (Rich Black, Overprint Preview, quality …) and
-    // the proof setup and pasteboard behind them.
-    let display = (format!("{:?}", display_key(app)), app.ui.proof_colors.then(|| format!("{:?}", app.ui.proof_setup)), back.to_array());
+    // options the canvas texture is redrawn for (Rich Black, Overprint Preview, Proof Colors,
+    // quality …) and the pasteboard behind them.
+    let display = (format!("{:?}", display_key(app)), back.to_array());
     // What the canvas shows under the highlight: cut from the canvas's own pixels when its texture
     // is at this zoom (no second render; Preview mode's clipping included), else rendered here.
     // The texture's pixel at the highlight's top left, kept in canvas space so scrolling (which
@@ -306,7 +306,7 @@ fn draw_inverse_highlight(
                     let placed: Vec<designcraft_render::Placed> =
                         layout.slots.iter().map(|s| designcraft_render::Placed { spread: s.spread, xf: s.xf }).collect();
                     let opts = screen_options(app, layout, preview, ppp as f64);
-                    let mut under = HIGHLIGHT_RENDERER.with(|r| {
+                    let under = HIGHLIGHT_RENDERER.with(|r| {
                         let mut r = r.borrow_mut();
                         r.get_or_insert_with(|| {
                             let mut r = designcraft_render::Renderer::new();
@@ -315,9 +315,6 @@ fn draw_inverse_highlight(
                         })
                         .render(doc, &app.session.cache, &placed, (w, h), view, &opts)
                     });
-                    if app.ui.proof_colors {
-                        designcraft_render::proof_view(&mut under, &app.ui.proof_setup);
-                    }
                     under.pixels
                 }
             };

@@ -172,6 +172,7 @@ impl Default for RenderOptions {
             spread_clips: vec![],
             defer_images: false,
             proxies: false,
+            proof: None,
         }
     }
 }

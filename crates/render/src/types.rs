@@ -81,6 +81,9 @@ pub struct RenderOptions {
     /// embedded, when the proxy has the pixels the size drawn needs, without decoding the
     /// original (the Pages panel's thumbnails).
     pub proxies: bool,
+    /// View › Proof Colors: the finished image through this proof setup, on the renderer's
+    /// threads (screen view).
+    pub proof: Option<designcraft_color::cms::ProofSetup>,
 }
 
 /// View › Display Performance: how placed graphics and effects are drawn on screen.
