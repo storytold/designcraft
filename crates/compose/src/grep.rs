@@ -381,7 +381,9 @@ impl Grep {
 
     fn build(mut pat: String, opts: GrepOptions) -> Result<Grep, GrepError> {
         if opts.whole_word {
-            pat = format!(r"\b(?:{pat})\b");
+            // A match must not split a word, but a punctuation or space endpoint need not
+            // have a word character on its other side to qualify as a whole-word match.
+            pat = format!(r"(?:\b|(?<!\w))(?:{pat})(?:\b|(?!\w))");
         }
         let flags = match (opts.case_insensitive, opts.multi_line) {
             (true, true) => "(?im)",
@@ -601,6 +603,25 @@ mod tests {
         assert_eq!(g.replacements("aaaa", "xxxx", false, 16, |_| true).unwrap().len(), 4);
         assert_eq!(g.replacements("aaaa", "xxxx", false, 8, |m| m.start < 2).unwrap().len(), 2);
         assert_eq!(g.replacements("aaaa", "xxxx", true, 4, |m| m.start >= 2).unwrap(), [(2..3, "xxxx".to_string())]);
+    }
+
+    #[test]
+    fn whole_word_search_accepts_non_word_endpoints_without_splitting_words() {
+        let opts = GrepOptions { whole_word: true, ..Default::default() };
+        let g = Grep::literal("(x)", opts).unwrap();
+        assert_eq!(g.find_all("(x) a(x)b (x)", usize::MAX).unwrap(), [0..3, 5..8, 10..13]);
+        let g = Grep::literal("^F", opts).unwrap();
+        assert_eq!(g.find_all("^F ^Foo", usize::MAX).unwrap(), [0..2]);
+        let g = Grep::literal("x)", opts).unwrap();
+        assert_eq!(g.find_all("x) ax) x)y", usize::MAX).unwrap(), [0..2, 7..9]);
+        let g = Grep::literal("x", opts).unwrap();
+        assert_eq!(g.find_all("éx x xé x", usize::MAX).unwrap(), [4..5, 10..11]);
+
+        let g = Grep::new(r"~S", opts).unwrap();
+        assert_eq!(g.find_all("\u{A0}a\u{A0}b\u{A0}", usize::MAX).unwrap(), [0..2, 3..5, 6..8]);
+        let g = Grep::new(r"\((x)\)", opts).unwrap();
+        assert_eq!(g.find_at("A (x) B", 1).unwrap(), Some(2..5));
+        assert_eq!(g.replacements("A (x) B", "$1", false, usize::MAX, |_| true).unwrap(), [(2..5, "x".to_string())]);
     }
 
     #[test]
