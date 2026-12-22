@@ -30,6 +30,8 @@ impl DesignApp {
         self.drain_control(ctx);
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
+        self.poll_copy();
+        #[cfg(not(target_arch = "wasm32"))]
         let _ = self.dialog_wake.set(ctx.clone());
         // Host-ordered work (an injected batch, a native menu action) holds the deliveries back for the rest of the frame
         // it was seen in, not only for the pass: they resume with the next host iteration. A frame can run a second pass
@@ -89,9 +91,32 @@ impl DesignApp {
             // The font scan runs in the background: look again shortly.
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+        // The suite's selection (another app or ThemeCraft may have changed it) and the OS's appearance.
+        let system = craft_ui_widgets::runtime::env::system_appearance(ctx).appearance;
+        if self.appearance.sync(&mut self.ui.theme, system) {
+            self.restyle = true;
+            // The framework read the theme before this pass; draw once more so its parts take the new look too.
+            ctx.request_repaint();
+        }
+        // A theme change from the menu, a command or another app is said aloud; a pick on the Appearance page isn't.
+        if let Some((name, mode)) = self.appearance.take_announcement() {
+            use craft_ui::runtime::access::{Politeness, announce};
+            let lang = &self.ui.language;
+            let theme = crate::i18n::tr(lang, "Theme");
+            let variant = crate::i18n::tr(lang, if mode == craft_theme::Mode::Dark { "Dark" } else { "Light" });
+            announce(ctx, format!("{theme}: {name}, {variant}"), Politeness::Polite);
+        }
+        if let Some(message) = self.ui.status_announce.take() {
+            craft_ui::runtime::access::announce(ctx, message, craft_ui::runtime::access::Politeness::Polite);
+        }
         if self.restyle {
-            theme::apply(ctx, &theme::Tokens::for_brightness(self.ui.brightness));
+            self.ui.brightness = self.appearance.look().level();
+            theme::apply(ctx, &self.appearance.look().tokens);
             self.restyle = false;
+        }
+        let rtl = crate::i18n::is_rtl(&self.ui.language);
+        if ctx.global_style().right_to_left != rtl {
+            ctx.all_styles_mut(|s| s.right_to_left = rtl);
         }
     }
 
@@ -107,6 +132,11 @@ impl DesignApp {
         self.window_fitted = true;
         if maximize && !cfg!(any(target_os = "macos", target_arch = "wasm32")) {
             log::info!("the window doesn't fit its monitor, so it opens maximized");
+            // The size the window returns to on Restore Down: the start size would again run under the taskbar.
+            let restored = ctx.input(|i| i.viewport().monitor_size.map(|monitor| restore_size(i.content_rect().size(), monitor)));
+            if let Some(size) = restored {
+                self.pending_window_commands.push(egui::ViewportCommand::InnerSize(size));
+            }
             self.pending_window_commands.push(egui::ViewportCommand::Maximized(true));
             ctx.request_repaint();
         }
@@ -176,6 +206,12 @@ impl DesignApp {
         if !presenting {
             chrome::doc_tabs(self, ui);
         }
+        // Home shows the start screen under the tabs, so a tab click goes back to its document. Presentation has no
+        // tabs and shows the document itself.
+        if !presenting && self.home_visible() {
+            chrome::start_screen(self, ui);
+            return;
+        }
         let split_layout = (self.split && !presenting).then(|| split_panes(ui.available_rect_before_wrap())).flatten();
         if let Some((first, divider, second)) = split_layout {
             // Two panes with a divider; each has its own view (zoom, scroll) and render cache.
@@ -243,6 +279,14 @@ fn opens_maximized(v: &egui::ViewportInfo, content: egui::Vec2) -> Option<bool> 
     Some(plain && !craft_window_sdk::desktop::fits(window, monitor))
 }
 
+/// The size a window that doesn't fit its monitor returns to on Restore Down: `window` shrunk to 90 % of the monitor less
+/// the taskbar, the share a New Window takes, and never larger than it already is.
+fn restore_size(window: egui::Vec2, monitor: egui::Vec2) -> egui::Vec2 {
+    const SHARE: f32 = 0.9;
+    let work = egui::vec2(monitor.x, (monitor.y - super::TASKBAR).max(1.0));
+    egui::vec2(window.x.min((work.x * SHARE).floor()), window.y.min((work.y * SHARE).floor()))
+}
+
 /// The width of the line between the split view's panes, in points.
 const SPLIT_DIVIDER: f32 = 2.0;
 
@@ -268,7 +312,7 @@ mod split_tests {
 
 #[cfg(test)]
 mod fit_tests {
-    use super::opens_maximized;
+    use super::{opens_maximized, restore_size};
     use egui::{Rect, ViewportInfo, pos2, vec2};
 
     fn shown(window: egui::Vec2, monitor: egui::Vec2) -> ViewportInfo {
@@ -289,5 +333,15 @@ mod fit_tests {
         // Wayland: no window rect, so the content's size decides.
         let positionless = ViewportInfo { monitor_size: Some(small), ..Default::default() };
         assert_eq!(opens_maximized(&positionless, window), Some(true));
+    }
+
+    /// Restore Down on the 1536 × 864 pt monitor gives a window that clears the taskbar, not the 1440 × 900 pt start size.
+    #[test]
+    fn the_restored_window_fits_the_monitor_less_the_taskbar() {
+        let restored = restore_size(vec2(1440.0, 900.0), vec2(1536.0, 864.0));
+        assert_eq!(restored, vec2(1382.0, 734.0));
+        assert!(restored.y + 48.0 <= 864.0);
+        // A window already smaller than that keeps its size.
+        assert_eq!(restore_size(vec2(800.0, 600.0), vec2(1536.0, 864.0)), vec2(800.0, 600.0));
     }
 }

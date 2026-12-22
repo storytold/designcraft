@@ -303,7 +303,8 @@ and `text.move` return, a story's `length` in `get_story` and `inspect_document`
 `get_story`. A character outside ASCII takes 2 to 4 bytes (é 2, — and は 3), so the story `はただ商店` has length 15
 and its second character starts at 3. An offset inside a character snaps back to the start of that character, except
 in `story.replaceRange`: there an offset inside a character, an `end` past the end of the story or a `start` after `end`
-is an error that gives the story length in bytes, and the story is left unchanged. A `find.find` or `find.next` match
+is an error that gives the story length in bytes, and the story is left unchanged. With `cell` (`{table, row, col}`),
+`story.replaceRange` offsets are bytes of that table cell's text. A `find.find` or `find.next` match
 that has a `cell` (`{table, row, col}`) is in that table cell's text, and its `start` / `end` count from the start of
 the cell.
 
@@ -314,6 +315,10 @@ A table command acts on the selected cells or on the table that holds the insert
 call passes `table` (the id that `table.insert` and `table.get` return) and, optionally, `story`. A `table` that is not
 in the document, or not in the given `story`, is an error, and so is a `story` that is not a non-negative integer. The
 Table menu items stay disabled while nothing in a table is selected.
+
+`table.get` returns the table model. `table.layout` returns where the table is drawn: each row and cell placed in a
+frame, with its page, its rect on that page, the fill and edge strokes as drawn, whether a cell's content doesn't fit,
+and the rows that didn't fit in any frame.
 
 ## Text and image fitting
 
@@ -369,7 +374,7 @@ Use `execute` with `object.fit` to fit a selected graphic frame (or pass `ids`):
 | `type_text` | Type at the text insertion point (or into the focused dialog field in the app) |
 | `ime` | Input method events at the Type tool's caret: `preedit` (marked text in place, `active` = converting clause in characters), `commit` (typed as one step) |
 | `click` / `drag` | Real pointer input at screen points (connected only) |
-| `menu_list`, `ui_inspect`, `ui_set` | Menu tree, UI state, change UI state (connected only) |
+| `menu_list`, `ui_inspect`, `ui_set` | Menu tree, UI state, change UI state (connected only). `ui_set` sets the interface theme with `theme`, `appearanceMode`, `contrast`, `motion` (`scope: "suite"` or `"app"`; without it, theme and mode go to DesignCraft's own choice while it has one, else to the suite; see the control protocol's Interface theme), `ui_inspect` → `appearance` reports it |
 | `dialog_set` / `dialog_confirm` / `dialog_cancel` | Fill in and close the open dialog (connected only) |
 
 Tool failures come back as results with `isError: true` and a message the model can act on; protocol errors use
@@ -387,6 +392,11 @@ Every tool carries all four MCP hints. The read-only tools (`list_commands`, `in
 `dialog_set` and `dialog_cancel` are idempotent. A panic that escapes outside a command (rendering, inspection,
 the connection to the app) is reported as a tool error and the server keeps running. Exports complete
 synchronously, so there is no progress or cancellation to report.
+
+At a text insertion point, `edit.pasteInPlace` accepts a nonempty `text` string. Omit `text` to use the
+session's clipboard in MCP. Pass `plainText: true` to insert supplied text using the destination formatting.
+The desktop app's Paste in Place menu item and shortcut keep the formatting of a DesignCraft copy
+still on the system clipboard.
 
 ## Example
 

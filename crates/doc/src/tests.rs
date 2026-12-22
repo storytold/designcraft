@@ -149,6 +149,29 @@ fn a_frame_removed_from_a_vertical_thread_stays_vertical() {
 }
 
 #[test]
+fn frames_of_a_frame_grid_stay_frame_grids_through_threading() {
+    let mut d = doc();
+    let lid = d.default_layer();
+    let r = |x: f64| Rect::new(x, 10.0, x + 50.0, 100.0);
+    let grid = Some(crate::FrameGrid { size: 10.0, ..Default::default() });
+    let story_of = |d: &Document, f: ItemId| d.story(d.item(f).unwrap().text_frame().unwrap().story).unwrap().frame_grid;
+    let (a, sa) = d.add_text_frame(SpreadRef::Doc(0), r(0.0), lid, "原稿用紙", ParaFormat::default()).unwrap();
+    let (b, _) = d.add_text_frame(SpreadRef::Doc(0), r(60.0), lid, "", ParaFormat::default()).unwrap();
+    let (c, _) = d.add_text_frame(SpreadRef::Doc(0), r(120.0), lid, "", ParaFormat::default()).unwrap();
+    d.story_mut(sa).unwrap().frame_grid = grid;
+    // Threaded on, a plain frame takes the story's grid.
+    d.thread(a, b).unwrap();
+    d.thread(b, c).unwrap();
+    assert_eq!(story_of(&d, b), grid);
+    // Taken out or cut off, frames keep it.
+    d.remove_from_thread(b).unwrap();
+    assert_eq!(story_of(&d, b), grid, "removed from the thread");
+    d.unthread_after(a).unwrap();
+    assert_eq!(story_of(&d, c), grid, "after the break");
+    d.check().unwrap();
+}
+
+#[test]
 fn a_frame_removed_from_a_right_to_left_thread_keeps_its_column_order() {
     let mut d = doc();
     let lid = d.default_layer();
@@ -978,4 +1001,46 @@ fn repaginating_only_when_pages_are_on_the_wrong_side_keeps_the_spreads_otherwis
     let (ids, sides_now) = (d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), sides(&d));
     assert!(!d.repaginate_if_needed());
     assert_eq!((d.spreads.iter().map(|s| s.id).collect::<Vec<_>>(), sides(&d)), (ids, sides_now));
+}
+
+/// Table to text keeps what the cells' marks carry: a footnote's text, an index reference's topic,
+/// an anchor and the cross-reference that names it.
+#[test]
+fn a_table_turned_to_text_keeps_what_its_cells_marks_carry() {
+    let mut st = Story::new(StoryId(1));
+    let mut t = crate::table::Table::new(1, 1, 2, 0, 0, 80.0);
+    let left = &mut t.cell_mut(0, 0).unwrap().text;
+    left.insert(0, "Left");
+    left.insert_note(4, "Cell note", ParaFormat::default());
+    left.insert_index_ref(0, crate::index::IndexRef { topics: vec!["Cell topic".into()], ..Default::default() });
+    let right = &mut t.cell_mut(0, 1).unwrap().text;
+    right.insert(0, "Right");
+    let anchor = right.insert_anchor(0, "Cell anchor");
+    right.insert_xref(right.len(), crate::xref::CrossRef { target: anchor, ..Default::default() });
+    st.insert_table(0, t);
+    st.tables_to_text();
+    assert!(st.tables.is_empty(), "{:?}", st.text);
+    assert!(st.notes.iter().any(|n| n.text.text.contains("Cell note")), "{:?}", st.notes);
+    assert!(st.index_refs.iter().any(|r| r.topics == ["Cell topic"]), "{:?}", st.index_refs);
+    assert!(st.anchors.iter().any(|a| a.id == anchor && a.name == "Cell anchor"), "{:?}", st.anchors);
+    assert!(st.xrefs.iter().any(|x| x.target == anchor), "{:?}", st.xrefs);
+}
+
+#[test]
+fn a_member_of_a_moved_group_is_on_the_groups_page() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let (left, right) = (d.spreads[1].pages[0].x, d.spreads[1].pages[1].x);
+    let r = Rect::new(left + 36.0, 36.0, left + 136.0, 136.0);
+    let (a, _) = d.add_text_frame(SpreadRef::Doc(1), r, lid, "", ParaFormat::default()).unwrap();
+    let member = d.take_item(a).unwrap();
+    let mut group = crate::item::Item::new(ItemId(d.alloc()), lid, crate::item::Shape::Group, Default::default());
+    group.content = crate::item::Content::Group { items: vec![member] };
+    let gid = d.insert_item(SpreadRef::Doc(1), group, None).unwrap();
+    assert_eq!(d.page_of_item(a), Some(1));
+
+    // Moving a group changes only the group's transform.
+    d.item_mut(gid).unwrap().xf = designcraft_geom::Affine::translate((right - left, 0.0));
+    assert_eq!(d.page_of_item(a), Some(2));
+    assert_eq!(d.pages_of_items(&[a].into_iter().collect()).get(&a), Some(&2));
 }

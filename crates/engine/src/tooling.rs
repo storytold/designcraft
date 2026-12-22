@@ -184,10 +184,10 @@ impl Session {
         }
     }
 
-    pub fn layout(&self) -> CanvasLayout {
+    pub fn layout(&self) -> Arc<CanvasLayout> {
         match self.active() {
-            Some(st) => CanvasLayout::new(&st.doc, st.editing_parents),
-            None => CanvasLayout::default(),
+            Some(st) => st.canvas_layout(),
+            None => Arc::default(),
         }
     }
 
@@ -196,7 +196,7 @@ impl Session {
         let doc = st.doc.clone();
         let sel = st.selection.clone();
         let layer = st.active_layer;
-        let layout = CanvasLayout::new(&doc, st.editing_parents);
+        let layout = st.canvas_layout();
         let cache = self.cache.clone();
         let cx = ToolContext {
             doc: &doc,
@@ -371,13 +371,23 @@ impl Session {
     }
 
     pub fn run_actions(&mut self, actions: Vec<Action>) -> Result<()> {
+        // A failed preview stops the batch, except its Commit or Cancel: a release previews again with its own
+        // modifiers before it commits, and the gesture ends whether or not that preview worked.
+        let mut failed = None;
         for a in actions {
+            if failed.is_some() && !matches!(a, Action::Commit | Action::Cancel) {
+                continue;
+            }
             match a {
                 Action::Begin(label) => self.begin_gesture(&label)?,
                 // A refused gesture leaves the open interaction alone until it ends.
                 Action::Preview(..) if self.refused_gesture => {}
                 Action::Commit | Action::Cancel if self.refused_gesture => self.refused_gesture = false,
-                Action::Preview(cmd, p) => self.preview(&cmd, p)?,
+                Action::Preview(cmd, p) => {
+                    if let Err(e) = self.preview(&cmd, p) {
+                        failed = Some(e);
+                    }
+                }
                 Action::Commit => self.commit_interaction()?,
                 Action::Cancel => self.cancel_interaction(),
                 Action::Exec(cmd, p) => {
@@ -389,7 +399,7 @@ impl Session {
                 Action::Handled => {}
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// Open an interaction (a dialog's preview) on the active document. Marked text of an IME
@@ -422,6 +432,7 @@ impl Session {
             label: label.into(),
             doc: st.doc.clone(),
             selection: st.selection.clone(),
+            pasteboard_bounds: st.pasteboard_bounds.clone(),
             preview: None,
             revision: st.revision,
             id: crate::next_interaction(),
@@ -445,12 +456,18 @@ impl Session {
         if let Some(st) = self.active_mut()
             && let Some(i) = st.interaction.as_mut()
         {
-            i.preview = Some((cmd.to_string(), params));
+            // A failed preview shows the snapshot, so it leaves nothing for Commit to journal.
+            i.preview = r.is_ok().then(|| (cmd.to_string(), params));
             // A Free Transform side-handle drag begins as a resize and is a shear while Cmd is
             // held: the undo step is named for what it commits.
             match (cmd, i.label.as_str()) {
                 ("transform.shear", "Resize") => i.label = "Shear".into(),
                 ("transform.resize", "Shear") => i.label = "Resize".into(),
+                // An Alt-drag on a table border adds or removes rows or columns while Alt is held.
+                ("table.dragTracks", "Resize Column") => i.label = "Add or Remove Columns".into(),
+                ("table.dragTracks", "Resize Row") => i.label = "Add or Remove Rows".into(),
+                ("table.resizeBorder", "Add or Remove Columns") => i.label = "Resize Column".into(),
+                ("table.resizeBorder", "Add or Remove Rows") => i.label = "Resize Row".into(),
                 _ => {}
             }
         }
@@ -463,6 +480,7 @@ impl Session {
 
     pub fn commit_interaction(&mut self) -> Result<()> {
         let st = self.doc_mut()?;
+        let gesture = st.interaction.as_ref().and_then(|it| crate::cmd::table::gesture_change(&st.doc, it));
         let Some(it) = st.interaction.take() else { return Ok(()) };
         if !Arc::ptr_eq(&it.doc, &st.doc) {
             // Previews skip the live caption refresh, so the committed change brings captions up
@@ -477,7 +495,10 @@ impl Session {
                     st.bump_revision();
                 }
             }
-            let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection };
+            let prev_doc = it.doc.clone();
+            let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection, pasteboard_bounds: it.pasteboard_bounds };
+            st.remap_pasteboards(&prev_doc);
+            st.shrink_pasteboards();
             self.record_undo_entry(entry);
         }
         if let Some((c, p)) = it.preview {
@@ -485,6 +506,7 @@ impl Session {
         }
         // The interaction's last preview is the transform to repeat; the next one starts afresh.
         self.transforms.2 = false;
+        self.committed_table_gesture = gesture;
         Ok(())
     }
 
@@ -496,6 +518,7 @@ impl Session {
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
+            st.restore_pasteboards(&it.pasteboard_bounds);
             if self.transforms.2 {
                 self.transforms.0.pop();
                 self.transforms.2 = false;
@@ -514,6 +537,7 @@ impl Session {
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
+            st.restore_pasteboards(&it.pasteboard_bounds);
         }
     }
 }

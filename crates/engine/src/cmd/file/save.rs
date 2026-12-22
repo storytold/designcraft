@@ -4,7 +4,7 @@ use super::DocState;
 use super::bytes::from_bytes;
 use super::bytes::{bytes_for_path, title_from_path, with_save_extension};
 #[cfg(not(target_arch = "wasm32"))]
-use super::open::load_document_fonts;
+use super::open::document_fonts;
 #[cfg(test)]
 use super::place::image_place_tests;
 use super::{Arc, Document, EngineError, Result, Session, Value, bad, json, str_param};
@@ -167,17 +167,20 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     {
         let bytes = crate::io::read_file(&path).map_err(EngineError::Other)?;
         let disk_version = crate::disk_version::DiskVersion::read(&path, &bytes)?;
+        // As opened again: the fonts beside it now (unchanged files are shared, not read again),
+        // loaded first so an IDML's glyph bullets find a font it ships, and its linked files found again.
+        let (fonts, _, _) = document_fonts(&path);
+        let font_scope = fonts.as_ref().map_or(0, |scope| scope.0);
         let mut d = if craft_file_formats::detect(&path, &bytes) == Some(craft_file_formats::Format::Idml) {
-            crate::cmd::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(&path))).map_err(|e| EngineError::Other(e.to_string()))?
+            crate::cmd::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(&path)), font_scope)
+                .map_err(|e| EngineError::Other(e.to_string()))?
         } else {
             from_bytes(&bytes)?
         };
+        d.font_scope = font_scope;
         if let Some(title) = title_from_path(std::path::Path::new(&path)) {
             d.title = title;
         }
-        // As opened again: the fonts beside it now (unchanged files are shared, not read again),
-        // its linked files found again.
-        let (fonts, _, _) = load_document_fonts(&mut d, &path);
         let links = crate::cmd::native_links::resolve(&mut d, Some(std::path::Path::new(&path)), true);
         let uid = s.doc()?.uid;
         let recovery_dir = s.recovery_dir.clone();

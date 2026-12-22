@@ -26,11 +26,11 @@ pub(crate) const PARAGRAPH_STYLE_OPTIONS: Form = Form::new(paragraph_style_optio
 /// Character Style Options, with its live preview.
 pub(crate) const CHARACTER_STYLE_OPTIONS: Form = Form::new(character_style_options).width(760.0).footer(preview);
 /// Delete Paragraph Style: what the text using it is reassigned to.
-pub(crate) const DELETE_PARAGRAPH_STYLE: Form = Form::new(delete_paragraph_style).width(380.0);
+pub(crate) const DELETE_PARAGRAPH_STYLE: Form = Form::new(delete_paragraph_style).width(380.0).fixed_size();
 /// Delete Character Style: what the text using it is reassigned to.
-pub(crate) const DELETE_CHARACTER_STYLE: Form = Form::new(delete_character_style).width(380.0);
+pub(crate) const DELETE_CHARACTER_STYLE: Form = Form::new(delete_character_style).width(380.0).fixed_size();
 /// Delete Object Style: what the objects using it are reassigned to.
-pub(crate) const DELETE_OBJECT_STYLE: Form = Form::new(delete_object_style).width(380.0);
+pub(crate) const DELETE_OBJECT_STYLE: Form = Form::new(delete_object_style).width(380.0).fixed_size();
 /// The Ruby dialog: the reading over the selected text and the four ruby panes.
 pub(crate) const RUBY: Form = Form::new(cjk_forms::ruby).width(700.0);
 /// Load Styles: which styles of the chosen file to bring in, and what to do on a name conflict.
@@ -246,6 +246,7 @@ fn paragraph_general(
                     d.fields.insert("nextStyle".into(), if picked.is_empty() { Value::Null } else { json!(picked) });
                 }
             });
+            shortcut_field(app, ui, d, &doc.styles, (ShortcutKind::Paragraph, name.as_str()), &style.shortcut);
         });
         // Reset To Base: the style keeps nothing of its own (the edits made here stay).
         if !new && push(ui, "reset_to_base", &tr(app, "Reset To Base"), !based_name.is_empty() && based_name != designcraft_doc::NO_PARA_STYLE) {
@@ -463,10 +464,175 @@ fn character_general(
                     d.fields.insert("basedOn".into(), json!(picked));
                 }
             });
+            shortcut_field(app, ui, d, styles, (ShortcutKind::Character, name.as_str()), &style.shortcut);
         });
         heading(ui, &tr(app, "Style Settings:"));
         message(ui, &parts.join(" + "), false);
     });
+}
+
+/// The kinds of style that take a shortcut. One chord belongs to at most one style of any kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutKind {
+    Paragraph,
+    Character,
+    Cell,
+    Table,
+}
+
+/// The Shortcut field of the style dialogs, held in the `shortcut` field once changed. A click or Enter on the
+/// recorder starts recording (`shortcutRecording`); the next chord with Cmd or Ctrl held, or a function key, becomes
+/// the shortcut, and Escape stops. Clear leaves the style without one. A chord an app command or another style holds
+/// is refused, naming its holder, and recording goes on.
+pub(crate) fn shortcut_field(
+    app: &DesignApp,
+    ui: &mut Ui,
+    d: &mut Dialog,
+    styles: &designcraft_doc::Styles,
+    own: (ShortcutKind, &str),
+    stored: &str,
+) {
+    use craft_keymap::{Chord, Key};
+    let platform = app.keymap.platform();
+    let current = match d.fields.get("shortcut") {
+        Some(Value::String(s)) => s.clone(),
+        _ => stored.to_owned(),
+    };
+    // The recorder takes focus back while it records, so a control that took focus since (a click on Style Name)
+    // ends the recording before the recorder is shown.
+    let recorder_key = egui::Id::unique("style_shortcut_recorder");
+    let mut recording = d.b("shortcutRecording");
+    if recording {
+        let recorder = ui.data(|m| m.get_temp::<egui::Id>(recorder_key));
+        let focused = ui.memory(|m| m.focused());
+        if focused.is_some() && focused != recorder {
+            recording = false;
+            stop_recording(d);
+        }
+    }
+    let shown = if recording {
+        tr(app, "Press keys…")
+    } else {
+        match Chord::parse(&current) {
+            Ok(c) => c.display(platform),
+            Err(_) if current.is_empty() => tr(app, "None"),
+            Err(_) => current.clone(),
+        }
+    };
+    let label = tr(app, "Shortcut:");
+    let hint = if platform.is_mac() {
+        tr(app, "Click, then press a key with Command or Control held, or a function key. Escape stops.")
+    } else {
+        tr(app, "Click, then press a key with Ctrl held, or a function key. Escape stops.")
+    };
+    field(ui, &label, "shortcut", |ui| {
+        Row::new().id_salt("style_shortcut_row").gap(Gap::Tight).show(ui, |ui, _| {
+            let out = craft_menu::shortcuts::ChordRecorder::new(tr(app, "Shortcut"), recording, shown.clone())
+                .id_salt("style_shortcut")
+                .description(hint.clone())
+                .tooltip(hint.clone())
+                .show(ui);
+            ui.data_mut(|m| m.insert_temp(recorder_key, out.response.id));
+            if out.started {
+                out.response.request_focus();
+                d.fields.insert("shortcutRecording".into(), json!(true));
+            } else if recording
+                && (!out.response.has_focus()
+                    // A click on a part that takes no focus (a label, blank space) clears focus, and the recorder takes it
+                    // back while it records, so the press itself ends the recording.
+                    || ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !out.response.rect.contains(p))))
+            {
+                // Focus went elsewhere (a click outside, another control): recording ends with nothing recorded.
+                stop_recording(d);
+            }
+            for chord in out.chords {
+                if chord == Chord::plain(Key::Escape) {
+                    stop_recording(d);
+                    break;
+                }
+                match shortcut_refusal(app, styles, own, chord) {
+                    None => {
+                        d.fields.insert("shortcut".into(), json!(chord.to_string()));
+                        d.fields.remove("shortcutRefused");
+                        d.fields.remove("shortcutRecording");
+                        break;
+                    }
+                    Some(why) => {
+                        craft_ui::runtime::access::announce(ui.ctx(), why.clone(), craft_ui::runtime::access::Politeness::Polite);
+                        d.fields.insert("shortcutRefused".into(), json!(why));
+                    }
+                }
+            }
+            if push(ui, "style_shortcut_clear", &tr(app, "Clear"), !current.is_empty()) {
+                d.fields.insert("shortcut".into(), json!(""));
+                d.fields.remove("shortcutRefused");
+                d.fields.remove("shortcutRecording");
+            }
+        });
+    });
+    let refused = d.s("shortcutRefused");
+    if !refused.is_empty() {
+        message(ui, &refused, true);
+    }
+}
+
+/// Recording ends without a chord taken: the refusal of an earlier try no longer applies to anything shown.
+fn stop_recording(d: &mut Dialog) {
+    d.fields.remove("shortcutRecording");
+    d.fields.remove("shortcutRefused");
+}
+
+/// `chord` with Ctrl counted as Cmd, as the engine compares style shortcuts: a document's shortcuts must differ on
+/// every system, and off macOS the two are one key.
+fn cmd_folded(c: craft_keymap::Chord) -> craft_keymap::Chord {
+    craft_keymap::Chord::new(craft_keymap::Mods { cmd: c.mods.cmd || c.mods.ctrl, ctrl: false, ..c.mods }, c.key)
+}
+
+/// Why `chord` can't be the style's shortcut: no Cmd or Ctrl and not a function key (typing keeps those keys), a
+/// text-editing chord, a chord the system keeps, or one an app command or another style holds.
+fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (ShortcutKind, &str), chord: craft_keymap::Chord) -> Option<String> {
+    let keymap = &app.keymap;
+    let platform = keymap.platform();
+    let chord = chord.effective(platform);
+    let shown = chord.display(platform);
+    if !(chord.has_command() || chord.is_function_key()) {
+        let needs = if platform.is_mac() {
+            "A style shortcut needs Command or Control held, or a function key."
+        } else {
+            "A style shortcut needs Ctrl held, or a function key."
+        };
+        return Some(tr(app, needs));
+    }
+    if keymap.is_reserved(&chord) {
+        return Some(tr(app, "{chord} is reserved by the system.").replace("{chord}", &shown));
+    }
+    // The document may be opened on another system: a chord that edits text there (Ctrl+K on macOS) is refused too.
+    use craft_keymap::{Platform, text_editing_chords};
+    let edits_text = [Platform::Mac, Platform::Windows, Platform::Linux].into_iter().any(|p| text_editing_chords(p).contains(&chord.effective(p)));
+    if edits_text || !keymap.typing_rule().fires(&chord, platform) {
+        return Some(tr(app, "{chord} edits text, so it can't apply a style.").replace("{chord}", &shown));
+    }
+    if let Some(command) = keymap.holders(&chord).first() {
+        let label = keymap.bindable(command).map_or_else(|| command.id.to_string(), |c| tr(app, &c.label));
+        return Some(tr(app, "{chord} is the shortcut of {command}.").replace("{chord}", &shown).replace("{command}", &label));
+    }
+    let holder = styles
+        .paragraph
+        .iter()
+        .map(|s| (ShortcutKind::Paragraph, &s.name, &s.shortcut))
+        .chain(styles.character.iter().map(|s| (ShortcutKind::Character, &s.name, &s.shortcut)))
+        .chain(styles.cell.iter().map(|s| (ShortcutKind::Cell, &s.name, &s.shortcut)))
+        .chain(styles.table.iter().map(|s| (ShortcutKind::Table, &s.name, &s.shortcut)))
+        .find(|(kind, name, sc)| (*kind, name.as_str()) != own && craft_keymap::Chord::parse(sc).is_ok_and(|c| cmd_folded(c) == cmd_folded(chord)));
+    holder.map(|(kind, name, _)| {
+        let message = match kind {
+            ShortcutKind::Paragraph => "{chord} is the shortcut of paragraph style {name}.",
+            ShortcutKind::Character => "{chord} is the shortcut of character style {name}.",
+            ShortcutKind::Cell => "{chord} is the shortcut of cell style {name}.",
+            ShortcutKind::Table => "{chord} is the shortcut of table style {name}.",
+        };
+        tr(app, message).replace("{chord}", &shown).replace("{name}", crate::i18n::style_name(&app.ui.language, name))
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -567,7 +733,7 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
             })
             .collect()
     };
-    let groups = [("paragraph", "Paragraph Styles"), ("character", "Character Styles")];
+    let groups = [("paragraph", "Paragraph Styles"), ("character", "Character Styles"), ("table", "Table Styles"), ("cell", "Cell Styles")];
     let listed: Vec<(&str, &str, Vec<(String, bool, bool)>)> = groups.iter().map(|(key, title)| (*key, *title, rows_of(d, key))).collect();
     let conflicts = listed.iter().flat_map(|(_, _, rows)| rows).filter(|(_, on, conflict)| *on && *conflict).count();
     let mut set_all = None;
@@ -627,8 +793,9 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
         });
         chosen = shown.output.events.committed().cloned().filter(|next| *next != policy);
     });
+    status_line(ui, d, &lang);
     if let Some(on) = set_all {
-        for key in ["paragraph", "character"] {
+        for (key, _) in groups {
             for row in d.fields.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
                 row.insert("on".into(), json!(on));
             }
@@ -672,7 +839,7 @@ pub(crate) mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

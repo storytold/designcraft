@@ -420,6 +420,63 @@ fn anchored_image_lists_its_page_and_resolution() {
     assert_eq!(uses[0]["ppi"], 20.0);
 }
 
+/// `links.list` finds each placement's page and size in one walk over the spreads: a later page
+/// of a later spread, a placement whose group moves it onto another page and scales it, and a
+/// parent-spread placement, which is on no page.
+#[test]
+fn placements_list_their_page_through_spreads_and_groups() {
+    use designcraft_doc::{Content, Item, Shape, SpreadRef};
+    use designcraft_geom::{Affine, PathData};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+    let placed = s
+        .execute("file.place", &json!({"base64": super::super::file::base64_encode(&png(10, 10)), "name": "dot.png", "x": 72, "y": 72, "width": 36}))
+        .unwrap();
+    let id = ItemId(placed["id"].as_u64().unwrap());
+    let ids = s
+        .edit(|d, _| {
+            let loc = d.find(id).unwrap();
+            let img = d.spread_mut(loc.spread).unwrap().items.remove(loc.path[0]);
+            let sp = &d.spreads[1];
+            assert_eq!(sp.pages.len(), 2, "the test needs a two-page spread");
+            let (left, right) = (sp.pages[0].clone(), sp.pages[1].clone());
+            // A copy of the image with its centre at spread x `x`.
+            let at = |x: f64, d: &mut designcraft_doc::Document| {
+                let mut it = (*img).clone();
+                it.id = ItemId(d.alloc());
+                let c = it.bounds().center();
+                it.xf = Affine::translate((x - c.x, 0.0)) * it.xf;
+                it
+            };
+            // On the right page of the second spread.
+            let right_page = at(right.x + right.width / 2.0, d);
+            // Its own bounds are on the left page; its group moves it onto the right page and
+            // doubles its size.
+            let inner = at(left.x + left.width / 4.0, d);
+            let mut group = Item::new(ItemId(d.alloc()), inner.layer, Shape::Group, PathData::default());
+            let c = inner.bounds().center();
+            group.xf = Affine::translate((right.x + right.width / 2.0, c.y)) * Affine::scale(2.0) * Affine::translate((-c.x, -c.y));
+            let inner_id = inner.id;
+            group.content = Content::Group { items: vec![Arc::new(inner)] };
+            let on_parent = at(left.x + left.width / 2.0, d);
+            let ids = (right_page.id, inner_id, on_parent.id);
+            d.spread_mut(SpreadRef::Doc(1)).unwrap().items.push(Arc::new(right_page));
+            d.spread_mut(SpreadRef::Doc(1)).unwrap().items.push(Arc::new(group));
+            d.spread_mut(SpreadRef::Parent(0)).unwrap().items.push(Arc::new(on_parent));
+            Ok(ids)
+        })
+        .unwrap();
+    let list = s.execute("links.list", &json!({})).unwrap();
+    let uses = list[0]["uses"].as_array().unwrap();
+    let find = |id: ItemId| uses.iter().find(|u| u["id"] == id.0).unwrap_or_else(|| panic!("{} not listed: {list}", id.0));
+    let (right_page, grouped, on_parent) = (find(ids.0), find(ids.1), find(ids.2));
+    let page_of = |u: &Value| u["page"].as_str().unwrap().parse::<usize>().unwrap();
+    assert!(page_of(right_page) > 2, "a later page of a later spread: {right_page}");
+    assert_eq!(page_of(grouped), page_of(right_page), "the group moves it onto that page: {grouped}");
+    assert!(grouped["ppi"].as_f64().unwrap() < right_page["ppi"].as_f64().unwrap(), "shown larger, so fewer ppi: {list}");
+    assert!(on_parent["page"].is_null(), "a parent spread has no page: {on_parent}");
+}
+
 #[test]
 fn eps_web_exports_convert_tiff_and_skip_bad_used_assets() {
     use std::io::Read;
@@ -1168,4 +1225,211 @@ fn every_image_the_place_cursor_loads_is_linked() {
     let used = d.used_assets();
     assert_eq!(used.len(), 3);
     assert!(used.iter().all(|id| d.assets[id].storage == designcraft_doc::Storage::Linked && d.assets[id].data.is_linked()));
+}
+
+/// Update right after a document opens, before its background check of the linked files is in:
+/// a file found changed is read again, not skipped as still being checked (#4104).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn update_right_after_opening_reads_a_changed_file() {
+    let dir = TempDir::new("update-while-checking");
+    let path = dir.0.join("art.png");
+    let (placed_bytes, later_bytes) = (png(10, 10), png(20, 10));
+    std::fs::write(&path, &placed_bytes).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = placed(&mut s, json!({"path": path.to_string_lossy()}));
+    let doc = dir.0.join("doc.designcraft");
+    s.execute("file.save", &json!({"path": doc.to_string_lossy()})).unwrap();
+    std::fs::write(&path, &later_bytes).unwrap();
+
+    let mut t = Session::new();
+    t.execute("file.open", &json!({"path": doc.to_string_lossy()})).unwrap();
+    assert!(t.doc().unwrap().links.checking(), "the open's check of the linked file is not in yet");
+    let r = t.execute("links.update", &json!({"asset": id.0})).unwrap();
+    assert_eq!(r["updated"], 1, "{r}");
+    let a = asset_of(&t, id);
+    assert_ne!(a.pixels, Some((10, 10)), "the graphic takes the changed file");
+    assert!(a.data.load().is_ok_and(|b| *b == later_bytes));
+}
+
+/// A one-sheet `.xlsx` with `rows` inside its `<sheetData>`; cell style 1 has a solid yellow fill.
+/// `extra` parts change the file's bytes without changing its cells, as saving it again does.
+#[cfg(not(target_arch = "wasm32"))]
+fn workbook(rows: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::Write;
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const PKG: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let parts = [
+        (
+            "_rels/.rels",
+            format!(r#"<Relationships xmlns="{PKG}"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#),
+        ),
+        (
+            "xl/workbook.xml",
+            format!(r#"<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets><sheet name="Prices" sheetId="1" r:id="rId1"/></sheets></workbook>"#),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            format!(
+                r#"<Relationships xmlns="{PKG}"><Relationship Id="rId1" Type="{REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{REL}/styles" Target="styles.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "xl/styles.xml",
+            format!(
+                r#"<styleSheet xmlns="{MAIN}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" applyFill="1"/></cellXfs></styleSheet>"#
+            ),
+        ),
+        ("xl/worksheets/sheet1.xml", format!(r#"<worksheet xmlns="{MAIN}"><sheetData>{rows}</sheetData></worksheet>"#)),
+    ];
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default();
+    for (name, body) in parts.iter().map(|(n, b)| (*n, b.as_str())).chain(extra.iter().copied()) {
+        w.start_file(name, o).unwrap();
+        w.write_all(body.as_bytes()).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// A spreadsheet placed into a new frame, linked, with the `sheet` options given; its story.
+#[cfg(not(target_arch = "wasm32"))]
+fn placed_sheet(s: &mut Session, path: &Path, sheet: Value) -> StoryId {
+    let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 500, 300], "sheet": sheet})).unwrap();
+    StoryId(r["story"].as_u64().unwrap())
+}
+
+/// The first table of story `sid`.
+#[cfg(not(target_arch = "wasm32"))]
+fn first_table(s: &Session, sid: StoryId) -> designcraft_doc::Table {
+    let st = s.doc().unwrap().doc.story(sid).unwrap();
+    let id = st.paras.iter().find_map(|p| p.table).unwrap();
+    (*st.tables[&id]).clone()
+}
+
+/// Update Link follows the mode a spreadsheet was placed with. Formatted on First Import keeps
+/// the table's formatting (here a fill edited in the layout) and takes the file's new texts and
+/// row; Formatted rebuilds the table, so the edited fill goes. Both curl the new text's quotes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_link_update_follows_the_formatting_mode() {
+    let dir = TempDir::new("sheet-modes");
+    let a1 = |v: &str| format!(r#"<c r="A1" s="1" t="inlineStr"><is><t>{v}</t></is></c>"#);
+    let first = workbook(&format!(r#"<row r="1">{}<c r="B1"><v>2</v></c></row>"#, a1("Tea")), &[]);
+    let second = workbook(&format!(r#"<row r="1">{}<c r="B1"><v>2</v></c></row><row r="2"><c r="A2"><v>3</v></c></row>"#, a1("\"Coffee\"")), &[]);
+    for mode in ["formattedOnce", "formatted"] {
+        let path = dir.0.join(format!("{mode}.xlsx"));
+        std::fs::write(&path, &first).unwrap();
+        set_age(&path, 60);
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let sid = placed_sheet(&mut s, &path, json!({"table": mode, "quotes": true}));
+        let before = first_table(&s, sid);
+        s.execute("table.setCell", &json!({"story": sid.0, "table": before.id, "rows": [0, 0], "cols": [0, 0], "fill": "[Black]"})).unwrap();
+        let edited = first_table(&s, sid).cell(0, 0).unwrap().fill.clone();
+        assert_ne!(edited, before.cell(0, 0).unwrap().fill, "{mode}: the fill was edited");
+
+        std::fs::write(&path, &second).unwrap();
+        set_age(&path, 30);
+        assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1, "{mode}");
+        let after = first_table(&s, sid);
+        let cell = after.cell(0, 0).unwrap();
+        assert_eq!(cell.text.text.trim_matches(|c: char| !c.is_alphanumeric()), "Coffee", "{mode}: the file's new value");
+        assert!(!cell.text.text.contains('"'), "{mode}: the new value's quotes are curled: {:?}", cell.text.text);
+        assert_eq!(after.nrows(), before.nrows() + 1, "{mode}: the file's new row");
+        if mode == "formattedOnce" {
+            assert_eq!(cell.fill, edited, "the fill edited in the layout stays");
+        } else {
+            assert_eq!(cell.fill, before.cell(0, 0).unwrap().fill, "a rebuild brings back the file's fill");
+        }
+    }
+}
+
+/// Update Link of a table placed Formatted on First Import writes into that table, not into a
+/// table the user inserted before it in the story.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_link_update_refreshes_the_linked_table_not_an_earlier_one() {
+    let dir = TempDir::new("sheet-linked-table");
+    let path = dir.0.join("once.xlsx");
+    let cell = |v: &str| format!(r#"<row r="1"><c r="A1" t="inlineStr"><is><t>{v}</t></is></c></row>"#);
+    std::fs::write(&path, workbook(&cell("Tea"), &[])).unwrap();
+    set_age(&path, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let sid = placed_sheet(&mut s, &path, json!({"table": "formattedOnce"}));
+    let linked = first_table(&s, sid).id;
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    let added = s.execute("table.insert", &json!({"rows": 2, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    let table = |s: &Session, id: u64| (*s.doc().unwrap().doc.story(sid).unwrap().tables[&id]).clone();
+    assert_eq!(first_table(&s, sid).id, added, "the inserted table comes first");
+    let shape = |t: &designcraft_doc::Table| (t.nrows(), t.ncols(), t.plain_text());
+    let untouched = shape(&table(&s, added));
+
+    std::fs::write(&path, workbook(&cell("Coffee"), &[])).unwrap();
+    set_age(&path, 30);
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    assert_eq!(shape(&table(&s, added)), untouched, "the inserted table keeps its shape and texts");
+    assert!(table(&s, linked).plain_text().contains("Coffee"), "the linked table takes the file's new text");
+}
+
+/// A spreadsheet link saved before links kept their import options (no `sheet`) updates to the
+/// table it was placed as: the hidden row and the number's full precision stay, as when it was
+/// placed.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_old_link_without_a_sheet_updates_to_the_same_table() {
+    let dir = TempDir::new("sheet-old-link");
+    let path = dir.0.join("old.xlsx");
+    let rows = r#"<row r="1"><c r="A1" t="inlineStr"><is><t>Pi</t></is></c><c r="B1"><v>3.14159265</v></c></row><row r="2" hidden="1"><c r="A2" t="inlineStr"><is><t>Hidden</t></is></c></row><row r="3"><c r="C3"><v>1</v></c></row>"#;
+    std::fs::write(&path, workbook(rows, &[])).unwrap();
+    set_age(&path, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let sid = placed_sheet(&mut s, &path, Value::Null);
+    // The link as an older DesignCraft saved it.
+    let st = s.doc_mut().unwrap();
+    Arc::make_mut(&mut st.doc).story_mut(sid).unwrap().file_link.as_mut().unwrap().sheet = None;
+    let shape = |t: &designcraft_doc::Table| (t.nrows(), t.ncols(), t.plain_text());
+    let before = shape(&first_table(&s, sid));
+    assert!(before.2.contains("Hidden") && before.2.contains("3.14159265"), "placed as before: {before:?}");
+
+    // Saved again with the same cells: other bytes, so the link reads as modified.
+    std::fs::write(&path, workbook(rows, &[("docProps/app.xml", "<Properties/>")])).unwrap();
+    set_age(&path, 30);
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    assert_eq!(shape(&first_table(&s, sid)), before);
+}
+
+/// A spreadsheet placed into text on a path comes in as text, and Update Link keeps it text.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_link_update_on_a_path_keeps_the_spreadsheet_as_text() {
+    let dir = TempDir::new("sheet-path");
+    let row = |v: &str| workbook(&format!(r#"<row r="1"><c r="A1" t="inlineStr"><is><t>{v}</t></is></c><c r="B1"><v>2</v></c></row>"#), &[]);
+    let path = dir.0.join("on-path.xlsx");
+    std::fs::write(&path, row("Tea")).unwrap();
+    set_age(&path, 60);
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let line = s.execute("line.create", &json!({"a": [100, 600], "b": [400, 600]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("type.onPath", &json!({"id": line, "text": ""})).unwrap();
+    // The path itself holds the text; placed into it with nothing selected, the story is linked.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let frame = line;
+    let placed =
+        s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "frame": frame, "sheet": {"table": "formatted"}})).unwrap();
+    let sid = StoryId(placed["story"].as_u64().unwrap());
+    let has_table =
+        |s: &Session| s.doc().unwrap().doc.story(sid).is_some_and(|st| !st.tables.is_empty() || st.text.contains(designcraft_doc::TABLE_ANCHOR));
+    assert!(s.doc().unwrap().doc.story(sid).unwrap().file_link.is_some(), "linked: {placed}");
+    assert!(!has_table(&s), "placed as text");
+
+    std::fs::write(&path, row("Coffee")).unwrap();
+    set_age(&path, 10);
+    let updated = s.execute("links.update", &json!({})).unwrap();
+    assert_eq!(updated["updated"], 1, "{updated}");
+    assert!(!has_table(&s), "still text after the update");
+    assert!(s.doc().unwrap().doc.story(sid).unwrap().text.contains("Coffee"));
 }

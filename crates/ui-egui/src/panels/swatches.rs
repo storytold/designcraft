@@ -13,12 +13,15 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// Temp-data key of the swatch last clicked (Delete Swatch removes it).
 const PICKED: &str = "swatches_picked";
 
-/// The Tint field: `percent` of the colour in front of the proxy, for the text or each selected
-/// object, which keep their own swatches.
+/// The Tint field: `percent` of the colour in front of the proxy, for the text, the selected cells
+/// (their fill or the chosen edges) or each selected object, which keep their own swatches.
 fn set_tint(app: &mut DesignApp, percent: f64) -> Result<serde_json::Value, String> {
     let v = percent.clamp(0.0, 100.0) / 100.0;
     let stroke = app.ui.stroke_front;
-    if super::colors_affect_text(app) {
+    if super::colors_affect_cells(app) {
+        let p = if stroke { json!({"stroke": {"tint": v, "edges": super::chosen_cell_stroke_edges(app)?}}) } else { json!({ "tint": v }) };
+        app.run("table.setCell", p)
+    } else if super::colors_affect_text(app) {
         app.run("type.char", json!({"attrs": {if stroke { "strokeTint" } else { "fillTint" }: v}}))
     } else {
         app.run(if stroke { "object.stroke" } else { "object.fill" }, json!({"tint": v}))
@@ -469,7 +472,6 @@ mod framework {
         paint_color_type, paint_mode, paint_not_editable, picker_fields, ramp_release, row_marks, set_stop, set_stop_color, set_tint, stops_json,
         thumbnail,
     };
-    use crate::framework_transform::Artwork;
     use crate::i18n::tr;
     use crate::theme::Tokens;
     use crate::{DesignApp, icons};
@@ -519,11 +521,11 @@ mod framework {
     }
 
     impl Glyph for FooterAction {
-        fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        fn paint(&self, painter: &egui::Painter, tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
             match self {
                 Self::Group => folder(painter, rect, color),
-                Self::New => icons::paint(painter, rect, "plus", color),
-                Self::Delete => icons::paint(painter, rect, "trash", color),
+                Self::New => icons::paint(painter, tokens, rect, "plus", color),
+                Self::Delete => icons::paint(painter, tokens, rect, "trash", color),
             }
         }
     }
@@ -1110,7 +1112,9 @@ mod framework {
         let text = crate::panels::colors_affect_text(app) || app.ui.formatting_affects_text;
         let stroke_front = app.ui.stroke_front;
         // With nothing selected InDesign's field reads 100.
-        let tint = target.map_or(Some(100.0), |(_, ft, _, st)| Some((f64::from(if stroke_front { *st } else { *ft }) * 100.0).round()));
+        // A tint that differs between the selected cells (NaN) leaves the field empty.
+        let tint = target
+            .map_or(Some(100.0), |(_, ft, _, st)| Some((f64::from(if stroke_front { *st } else { *ft }) * 100.0).round()).filter(|t| t.is_finite()));
         let (fill, fill_gradient) = crate::widgets::swatch_colors(doc, fill_sw, 1.0);
         let (stroke, stroke_gradient) = crate::widgets::swatch_colors(doc, stroke_sw, 1.0);
         let proxy = Proxy { fill, fill_gradient, stroke, stroke_gradient, stroke_front };
@@ -1122,9 +1126,8 @@ mod framework {
             for (k, (icon, tip)) in
                 [("format-container", "Formatting affects container (J)"), ("format-text", "Formatting affects text (J)")].into_iter().enumerate()
             {
-                let artwork = Artwork(icon);
                 let out = ToggleButton::new(tr(&lang, tip).to_owned(), Bind::given(text == (k == 1)))
-                    .icon(IconSpec::glyph(&artwork))
+                    .icon(IconSpec::svg(crate::icons::id(icon)))
                     .icon_only()
                     .tooltip(tr(&lang, tip).to_owned())
                     .id_salt(("swatches-affects", k))
@@ -1204,7 +1207,7 @@ mod framework {
     /// The panel menu: Swatch Options of the swatch in front, Color Theme, the Ink Manager, New Color Group and the
     /// swatch files.
     fn panel_menu(ui: &mut Ui, session: &mut designcraft_engine::Session, lang: &str, identity: (u64, u64), current: Option<String>) -> Vec<Action> {
-        let opener = IconButton::new(IconSpec::glyph(&Artwork("menu")))
+        let opener = IconButton::new(IconSpec::svg(crate::icons::id("menu")))
             .id_salt(("swatches-menu-opener", identity))
             .label(tr(lang, "Swatches").to_owned())
             .tooltip(tr(lang, "Swatches").to_owned())
@@ -1481,7 +1484,15 @@ mod framework {
                 let n = if k { &stroke_sw } else { &fill };
                 let mut fields = picker_fields(doc.resolve_color(n, 1.0), k);
                 fields["text"] = json!(text);
-                app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
+                if crate::panels::colors_affect_cells(app) {
+                    fields["cells"] = json!(true);
+                    fields["edges"] = crate::panels::cell_stroke_edges(app);
+                }
+                // A stroke with no edge chosen in the Stroke panel has nothing to edit.
+                let no_edge = k && crate::panels::colors_affect_cells(app) && crate::panels::chosen_cell_stroke_edges(app).is_err();
+                if !no_edge {
+                    app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
+                }
             }
         }
         if let Some(m) = chosen {
@@ -1494,6 +1505,13 @@ mod framework {
         let target = if stroke { "stroke" } else { "fill" };
         // A gradient: the stop selected in the Gradient panel, as InDesign's Color panel shows it.
         if !text && let Some(g) = designcraft_color::swatch::resolve_gradient(&doc.swatches, &name).cloned() {
+            // Cells have no gradient strokes: a gradient swatch on a cell stroke has no stops to edit here, and its
+            // stop edits must not reach the cells' fill.
+            if stroke && crate::panels::colors_affect_cells(app) {
+                let msg = tr(&lang, "Cell strokes can't be gradients: choose a color swatch for the stroke.");
+                Text::new(msg.to_owned()).shade(Shade::Muted).show(ui);
+                return;
+            }
             gradient_stop(app, ui, &g, target, mode);
             return;
         }
@@ -1511,7 +1529,8 @@ mod framework {
             let shown = Row::new().id_salt("color-tint").show(ui, |ui, _| {
                 Text::new("T").show(ui);
                 // The slider applies on release; the field applies a typed value, clamped, on a commit.
-                let slid = Slider::new(Bind::given(cur.round()), 0.0..=100.0)
+                // A tint that differs between the selected cells (NaN): the field is empty, the slider at full.
+                let slid = Slider::new(Bind::given(if cur.is_finite() { cur.round() } else { 100.0 }), 0.0..=100.0)
                     .step(1.0)
                     .label(tr(&lang, "Tint").to_owned())
                     .id_salt("color_tint_slider")
@@ -1519,7 +1538,7 @@ mod framework {
                     .events
                     .committed()
                     .copied();
-                let typed = NumberField::new(tr(&lang, "Tint").to_owned(), Bind::given(Some(cur)))
+                let typed = NumberField::new(tr(&lang, "Tint").to_owned(), Bind::given(Some(cur).filter(|t| t.is_finite())))
                     .id_salt("color_tint")
                     .unit_kind(UnitKind::Percent)
                     .range(0.0..=100.0)
@@ -1537,7 +1556,7 @@ mod framework {
             }
         }
         if let Some((color, _)) = channels(ui, "color", mode, c) {
-            let _ = app.run("object.color", json!({"color": color, "target": target, "text": text}));
+            apply_color(app, color, target);
         }
         spectrum_or_wheel(app, ui, target, Some(c));
         let unnamed = sw.as_ref().is_some_and(|w| w.hidden);
@@ -1587,8 +1606,21 @@ mod framework {
         ui.data_mut(|d| d.insert_temp(kept_id, [next.values[0], next.values[1], next.values[2]]));
         let picked = HsbModel.to_srgb(&next.values);
         let [r, g, b] = [picked.r, picked.g, picked.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0);
-        let text = crate::panels::colors_affect_text(app);
-        let _ = app.run("object.color", json!({"color": {"model": "rgb", "r": r, "g": g, "b": b}, "target": target, "text": text}));
+        apply_color(app, json!({"model": "rgb", "r": r, "g": g, "b": b}), target);
+    }
+
+    /// `object.color` with an unnamed colour on `target` (fill or stroke) of what colour edits apply to: the text,
+    /// the selected cells (their fill or the edges chosen in the Stroke panel) or the selected objects.
+    fn apply_color(app: &mut DesignApp, color: serde_json::Value, target: &str) {
+        let mut p = json!({"color": color, "target": target, "text": crate::panels::colors_affect_text(app)});
+        if crate::panels::colors_affect_cells(app) {
+            p["cells"] = json!(true);
+            if target == "stroke" {
+                let Ok(edges) = crate::panels::chosen_cell_stroke_edges(app) else { return };
+                p["edges"] = edges;
+            }
+        }
+        let _ = app.run("object.color", p);
     }
 
     /// `c` in 8-bit RGB, the precision a colour is applied with.
@@ -1600,8 +1632,7 @@ mod framework {
     fn spectrum(app: &mut DesignApp, ui: &mut Ui, target: &str) {
         let lang = app.ui.language.clone();
         if let Some([r, g, b]) = spectrum_pick(ui, &lang, "color") {
-            let text = crate::panels::colors_affect_text(app);
-            let _ = app.run("object.color", json!({"color": {"model": "rgb", "r": r, "g": g, "b": b}, "target": target, "text": text}));
+            apply_color(app, json!({"model": "rgb", "r": r, "g": g, "b": b}), target);
         }
     }
 
@@ -1634,7 +1665,13 @@ mod framework {
         if let Some(c) = new {
             let mut stops = stops_json(g);
             set_stop_color(&mut stops, i, color_json(&c));
-            let _ = app.run("object.gradient", json!({"stops": stops, "target": target}));
+            // `color_panel` shows no stops for a cell stroke, so a cell gradient here is the fill's.
+            let params = if crate::panels::colors_affect_cells(app) {
+                json!({"stops": stops, "target": "fill", "cells": true})
+            } else {
+                json!({"stops": stops, "target": target})
+            };
+            let _ = app.run("object.gradient", params);
         }
     }
 
@@ -2018,13 +2055,30 @@ mod framework {
     /// the ramp shows the default White → Black, and using it gives the fill a gradient.
     pub(super) fn gradient_panel(app: &mut DesignApp, ui: &mut Ui) {
         let lang = app.ui.language.clone();
+        let cells = crate::panels::colors_affect_cells(app);
         let Some(st) = app.session.active() else { return };
         let identity = (st.uid, st.identity_epoch);
-        let item = st.selection.items.first().and_then(|i| st.doc.item(*i));
-        let has_item = item.is_some();
-        // The fill's gradient, or the stroke's when the toolbox's Stroke box is in front.
         let stroke_front = app.ui.stroke_front;
-        let fill = item.map(|it| if stroke_front { it.stroke.as_fill() } else { it.fill.clone() }).unwrap_or_default();
+        // Cells (Formatting Affects Container): the first selected cell's fill. Cells have no gradient strokes, so
+        // with the Stroke box in front the panel shows the fill and is disabled.
+        let cell = st.selection.cells.filter(|_| cells).and_then(|c| {
+            let t = st.doc.story(c.story)?.find_table(c.table)?;
+            let &(r, col) = t.selected_owners(c.range).first()?;
+            t.cell(r, col)
+        });
+        let item = st.selection.items.first().and_then(|i| st.doc.item(*i)).filter(|_| !cells);
+        let cell_stroke = cells && stroke_front;
+        let has_item = if cells { cell.is_some() && !cell_stroke } else { item.is_some() };
+        // The fill's gradient, or the stroke's when the toolbox's Stroke box is in front.
+        let fill = match cell {
+            Some(c) => {
+                designcraft_doc::Fill { swatch: c.fill.clone(), tint: c.fill_tint, gradient_angle: c.gradient_angle, ..designcraft_doc::Fill::none() }
+            }
+            None => item.map(|it| if stroke_front { it.stroke.as_fill() } else { it.fill.clone() }).unwrap_or_default(),
+        };
+        // Each control's accessible name says why it is disabled for a cell stroke.
+        let unavailable = tr(&lang, "unavailable for cells").to_owned();
+        let name = |label: &str| if cell_stroke { format!("{label}, {unavailable}") } else { label.to_owned() };
         let cur = designcraft_color::swatch::resolve_gradient(&st.doc.swatches, &fill.swatch).cloned();
         let is_gradient = cur.is_some();
         let g = cur.unwrap_or_default();
@@ -2043,7 +2097,7 @@ mod framework {
         // nothing selected, their labels dim with their controls, as the native panel's.
         let shown = Row::new().id_salt("gradient-panel-top").fill_width().enabled(has_item).show(ui, |ui, _| {
             let mut send: Option<Value> = None;
-            let thumb = GradientThumb::new(tr(&lang, "Gradient").to_owned(), g.clone(), is_gradient.then(|| fill.swatch.clone()))
+            let thumb = GradientThumb::new(name(tr(&lang, "Gradient")), g.clone(), is_gradient.then(|| fill.swatch.clone()))
                 .id_salt(("gradient-thumb", identity))
                 .enabled(has_item)
                 .show(ui);
@@ -2063,7 +2117,7 @@ mod framework {
                     } else {
                         "linear"
                     };
-                    if let Some(kind) = Select::new(tr(&lang, "Type").to_owned(), Bind::given(kind), &entries)
+                    if let Some(kind) = Select::new(name(crate::i18n::tr_context(&lang, "Type", "kind")), Bind::given(kind), &entries)
                         .id_salt("grad_type")
                         .enabled(has_item)
                         .show(ui)
@@ -2082,7 +2136,7 @@ mod framework {
                     };
                     let units = Env::of(ui).units();
                     let codec = NumberCodec::new(units.reader(Some(UnitKind::Percent)), 3);
-                    let typed = NumberField::new(tr(&lang, "Location").to_owned(), Bind::given(loc.filter(|_| is_gradient)))
+                    let typed = NumberField::new(name(tr(&lang, "Location")), Bind::given(loc.filter(|_| is_gradient)))
                         .id_salt("grad_loc")
                         .unit_kind(UnitKind::Percent)
                         .codec(codec)
@@ -2104,7 +2158,7 @@ mod framework {
                     Text::new(tr(&lang, "Angle:").to_owned()).show(ui);
                     let angle =
                         fill.gradient_vector.map(|[x0, y0, x1, y1]| (-(y1 - y0)).atan2(x1 - x0).to_degrees()).or(fill.gradient_angle).unwrap_or(0.0);
-                    let angled = NumberField::new(tr(&lang, "Angle").to_owned(), Bind::given(is_gradient.then_some(angle)))
+                    let angled = NumberField::new(name(tr(&lang, "Angle")), Bind::given(is_gradient.then_some(angle)))
                         .id_salt("grad_angle")
                         .unit_kind(UnitKind::Degrees)
                         .enabled(has_item && is_gradient && !radial)
@@ -2121,9 +2175,9 @@ mod framework {
                 Row::new().id_salt("gradient-reverse").fill_width().show(ui, |ui, _| {
                     Text::new(tr(&lang, "Reverse").to_owned()).show(ui);
                     let tip = tr(&lang, "Reverse the gradient").to_owned();
-                    if IconButton::new(IconSpec::glyph(&Artwork("swap")))
+                    if IconButton::new(IconSpec::svg(crate::icons::id("swap")))
                         .id_salt("grad_reverse")
-                        .label(tip.clone())
+                        .label(name(&tip))
                         .tooltip(tip)
                         .enabled(has_item)
                         .show(ui)
@@ -2140,7 +2194,7 @@ mod framework {
             send = Some(v);
         }
         ui.add_space(6.0);
-        let ramp = GradientRampEditor::new(tr(&lang, "Gradient ramp").to_owned(), g.clone(), sel)
+        let ramp = GradientRampEditor::new(name(tr(&lang, "Gradient ramp")), g.clone(), sel)
             .id_salt(("gradient-ramp", identity))
             .enabled(has_item)
             .sizing(Sizing::FillWidth)
@@ -2220,7 +2274,10 @@ mod framework {
         });
         if let Some(mut p) = send.filter(|_| has_item) {
             if let Some(o) = p.as_object_mut() {
-                o.insert("target".to_string(), json!(if stroke_front { "stroke" } else { "fill" }));
+                o.insert("target".to_string(), json!(if stroke_front && !cells { "stroke" } else { "fill" }));
+                if cells {
+                    o.insert("cells".to_string(), json!(true));
+                }
             }
             let _ = app.run("object.gradient", p);
         }
@@ -2417,6 +2474,30 @@ mod color_panel_tests {
         let designcraft_color::Color::Cmyk { c, m, y, k } = fill(h.state(), id) else { panic!("not CMYK") };
         assert!(c == 0.0 && (m - 0.01).abs() < 1e-6 && (y - 1.0).abs() < 1e-6 && k == 0.0, "{c} {m} {y} {k}");
     }
+
+    /// A gradient swatch on a cell stroke shows no stops: cells have no gradient strokes, and a stop edit would go to
+    /// the cells' fill.
+    #[test]
+    fn a_gradient_cell_stroke_offers_no_stop_to_edit() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        let made = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        app.run("table.select", json!({"story": made["story"], "table": made["table"], "rows": [0, 0], "cols": [0, 1]})).unwrap();
+        let stops = json!([{"location": 0, "color": "#ff0000"}, {"location": 100, "color": "#0000ff"}]);
+        let g = app.run("object.gradient", json!({"stops": stops, "target": "fill", "cells": true})).unwrap()["swatch"].clone();
+        app.run("table.setCell", json!({"fill": "C=0 M=100 Y=0 K=0", "stroke": {"color": g}})).unwrap();
+        app.ui.stroke_front = true;
+        let spin_buttons = |h: &egui_kittest::Harness<'_, DesignApp>| h.query_all_by(|n| n.role() == egui::accesskit::Role::SpinButton).count();
+        let mut h =
+            crate::test_window::builder().with_size(vec2(320.0, 560.0)).build_ui_state(|ui, app: &mut DesignApp| super::color_panel(app, ui), app);
+        h.run_steps(3);
+        assert_eq!(spin_buttons(&h), 0, "no stop channels for the stroke");
+        assert!(h.query_by_label_contains("Cell strokes can't be gradients").is_some());
+        h.state_mut().ui.stroke_front = false;
+        h.run_steps(3);
+        assert!(spin_buttons(&h) > 0, "the fill's channels show");
+    }
 }
 
 #[cfg(test)]
@@ -2591,6 +2672,41 @@ mod swatches_header_tests {
     }
 
     #[test]
+    fn container_mode_sends_a_swatch_to_the_selected_cells() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        let made = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        for c in 0..2 {
+            app.run("table.setCell", json!({"row": 0, "col": c, "text": "ab"})).unwrap();
+        }
+        app.run("table.select", json!({"story": made["story"], "table": made["table"], "rows": [0, 0], "cols": [0, 1]})).unwrap();
+        let cell_fills = |app: &DesignApp| {
+            let st = app.session.doc().unwrap();
+            let t = &st.doc.story(designcraft_doc::StoryId(made["story"].as_u64().unwrap())).unwrap().tables[&made["table"].as_u64().unwrap()];
+            [(0, 0), (0, 1), (1, 0)].map(|(r, c)| t.cell(r, c).unwrap().fill.clone())
+        };
+        let text_fill = |app: &mut DesignApp| crate::panels::text_attrs(app).unwrap()["chars"]["fill"].clone();
+        let (magenta, cyan) = ("C=0 M=100 Y=0 K=0", "C=100 M=0 Y=0 K=0");
+        let text_before = text_fill(&mut app);
+        let mut h = harness(app);
+        h.run_steps(3);
+        // Formatting affects container: the swatch fills the selected cells, not their text or the others.
+        h.get_by(|n| n.label().is_some_and(|l| crate::panels::swatches::names_swatch(&l, magenta))).click();
+        h.run_steps(2);
+        let [a, b, other] = cell_fills(h.state());
+        assert!(a == magenta && b == magenta && other != magenta, "selected cells filled: {a} {b}, other {other}");
+        assert_eq!(text_fill(h.state_mut()), text_before, "the text keeps its colour");
+        // Formatting affects text: the next swatch colours the cells' text and leaves their fill.
+        h.get_by_label("Formatting affects text (J)").click();
+        h.run_steps(2);
+        h.get_by(|n| n.label().is_some_and(|l| crate::panels::swatches::names_swatch(&l, cyan))).click();
+        h.run_steps(2);
+        assert_eq!(cell_fills(h.state())[..2], [magenta, magenta], "the fill is unchanged");
+        assert_eq!(text_fill(h.state_mut()), json!(cyan));
+    }
+
+    #[test]
     fn the_tint_field_keeps_each_objects_own_swatch() {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({})).unwrap();
@@ -2639,7 +2755,10 @@ mod row_mark_tests {
             locked: false,
             ..cyan.clone()
         };
-        assert_eq!(row_label("it", &spot.name, row_marks(&spot)), "Pantone, Tinta piatta, RGB");
+        assert_eq!(
+            row_label("it", &spot.name, row_marks(&spot)),
+            format!("Pantone, {}, {}", crate::i18n::tr("it", "Spot"), crate::i18n::tr("it", "RGB"))
+        );
     }
 
     /// The Swatches panel's right-hand columns, as InDesign's: [None], [Registration] and [Black]

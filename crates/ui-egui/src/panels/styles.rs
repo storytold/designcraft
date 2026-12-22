@@ -12,7 +12,7 @@ pub fn character(app: &mut DesignApp, ui: &mut egui::Ui) {
 
 /// The Paragraph, Character and Object Styles panels: rows, menus, commands and Undo steps, drawn with the framework's
 /// components. Each pass collects what the user asked for and runs it after the components are shown.
-mod framework {
+pub(super) mod framework {
     use craft_ui_panels::sections::Section;
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
@@ -28,13 +28,12 @@ mod framework {
     use super::{object_style_of_selection, selection_overrides_styles};
 
     /// The look of the row of the current style: a tinted accent fill, which reads as the selected row.
-    const CURRENT: Variant = Variant::look(craft_theme::variant::Emphasis::Soft, craft_theme::variant::Tone::Accent);
+    pub(in crate::panels) const CURRENT: Variant = Variant::look(craft_theme::variant::Emphasis::Soft, craft_theme::variant::Tone::Accent);
     use crate::DesignApp;
-    use crate::panels::tabs::TabGlyph;
     use crate::theme::Tokens;
 
     /// What a pass of a panel asks for.
-    enum Act {
+    pub(in crate::panels) enum Act {
         /// A command.
         Run(&'static str, Value),
         /// The options dialog of a text style (paragraph when true).
@@ -47,7 +46,7 @@ mod framework {
         Delete(&'static str, String),
     }
 
-    fn finish(app: &mut DesignApp, acts: Vec<Act>) {
+    pub(in crate::panels) fn finish(app: &mut DesignApp, acts: Vec<Act>) {
         for act in acts {
             match act {
                 Act::Run(id, params) => {
@@ -71,12 +70,12 @@ mod framework {
     }
 
     /// A row of a style menu; whether it ran.
-    fn item(ui: &mut egui::Ui, salt: &str, label: String, enabled: bool) -> bool {
+    pub(in crate::panels) fn item(ui: &mut egui::Ui, salt: &str, label: String, enabled: bool) -> bool {
         MenuItem::new(label).id_salt(salt.to_owned()).enabled(enabled).show(ui).ran
     }
 
     /// A button at a panel's foot with the app's glyph; one that opens a menu says so.
-    fn glyph_button(
+    pub(in crate::panels) fn glyph_button(
         ui: &mut egui::Ui,
         salt: &str,
         glyph: &'static str,
@@ -84,9 +83,11 @@ mod framework {
         enabled: bool,
         menu: bool,
     ) -> craft_ui_widgets::buttons::ButtonOutput {
-        let face = TabGlyph(glyph);
-        let button =
-            IconButton::new(IconSpec::glyph(&face)).id_salt(salt.to_owned()).label(label.to_owned()).tooltip(label.to_owned()).enabled(enabled);
+        let button = IconButton::new(IconSpec::svg(crate::icons::id(glyph)))
+            .id_salt(salt.to_owned())
+            .label(label.to_owned())
+            .tooltip(label.to_owned())
+            .enabled(enabled);
         if menu { button.popup(PopupKind::Menu).show(ui) } else { button.show(ui) }
     }
 
@@ -98,6 +99,21 @@ mod framework {
         } else {
             st.doc.styles.character.iter().map(|s| s.name.clone()).collect()
         };
+        // Each style's shortcut as menus show it and as a screen reader names it, by style name.
+        let platform = app.keymap.platform();
+        let held: Vec<(&String, &String)> = if para {
+            st.doc.styles.paragraph.iter().map(|s| (&s.name, &s.shortcut)).collect()
+        } else {
+            st.doc.styles.character.iter().map(|s| (&s.name, &s.shortcut)).collect()
+        };
+        let shortcuts: std::collections::HashMap<String, (String, String)> = held
+            .into_iter()
+            .filter(|(_, sc)| !sc.is_empty())
+            .map(|(n, sc)| {
+                let texts = craft_keymap::Chord::parse(sc).map_or_else(|_| (sc.clone(), sc.clone()), |c| (c.display(platform), c.spoken(platform)));
+                (n.clone(), texts)
+            })
+            .collect();
         let attrs = crate::panels::text_attrs(app);
         let current = attrs.as_ref().and_then(|a| a[if para { "paragraphStyle" } else { "characterStyle" }].as_str().map(str::to_string));
         let overrides = attrs
@@ -133,12 +149,12 @@ mod framework {
                     if para && n == designcraft_doc::NO_PARA_STYLE {
                         continue;
                     }
-                    text_row(&lang, ui, para, n, state, &groups, &mut acts);
+                    text_row(&lang, ui, para, (n.as_str(), shortcuts.get(n)), state, &groups, &mut acts);
                 }
                 for g in &groups {
                     Section::new(g.clone()).id_salt(("style_group", para, g)).show(ui, |ui, _| {
                         for n in names.iter().filter(|n| n.rsplit_once('/').is_some_and(|(x, _)| x == g)) {
-                            text_row(&lang, ui, para, n, state, &groups, &mut acts);
+                            text_row(&lang, ui, para, (n.as_str(), shortcuts.get(n)), state, &groups, &mut acts);
                         }
                     });
                 }
@@ -187,12 +203,13 @@ mod framework {
     }
 
     /// One text style: a click applies it (⌥ clears overrides), a double click edits it, and the context menu holds
-    /// edit, apply, redefine, break link, move to group and delete.
+    /// edit, apply, redefine, break link, move to group and delete. Its shortcut, as (shown, spoken), is dimmed at the
+    /// row's end, as a menu row shows one.
     fn text_row(
         lang: &str,
         ui: &mut egui::Ui,
         para: bool,
-        n: &str,
+        (n, shortcut): (&str, Option<&(String, String)>),
         (current, overridden): (Option<&str>, bool),
         groups: &[String],
         acts: &mut Vec<Act>,
@@ -205,12 +222,31 @@ mod framework {
         let editable = n != if para { designcraft_doc::NO_PARA_STYLE } else { designcraft_doc::NO_CHAR_STYLE };
         let apply = if para { "style.paragraph.apply" } else { "style.character.apply" };
         let kind = if para { "paragraph" } else { "character" };
-        let out = Button::new(row_label.clone())
-            .id_salt(("style_row", para, n.to_owned()))
-            .variant(if is_current { CURRENT } else { Variant::GHOST })
-            .align(HAlign::Start)
-            .sizing(Sizing::FillWidth)
-            .show(ui);
+        let button = || {
+            let b = Button::new(row_label.clone())
+                .id_salt(("style_row", para, n.to_owned()))
+                .variant(if is_current { CURRENT } else { Variant::GHOST })
+                .align(HAlign::Start)
+                .sizing(Sizing::FillWidth);
+            match shortcut {
+                Some((_, spoken)) => b.description(format!("{} {spoken}", tr("Shortcut"))),
+                None => b,
+            }
+        };
+        let out = match shortcut {
+            Some((shown, _)) => {
+                let line = Row::new().id_salt(("style_row_line", para, n.to_owned())).fill_width().show(ui, |ui, _| {
+                    let out = button().show(ui);
+                    Text::new(shown.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                    out
+                });
+                match line.inner {
+                    Some(out) => out,
+                    None => return,
+                }
+            }
+            None => button().show(ui),
+        };
         if out.clicks >= 2 && editable {
             acts.push(Act::Options(para, n.to_owned()));
         } else if out.clicked() {
@@ -739,7 +775,7 @@ mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), "");
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
