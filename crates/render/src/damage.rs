@@ -146,8 +146,12 @@ fn reaches_other_stories(old: &Document, new: &Document, moved: &std::collection
     if (changed_text || !moved.is_empty()) && new.stories.values().any(|s| shows_other_text(new, s)) {
         return true;
     }
-    moved.iter().any(|sid| [old, new].iter().any(|d| d.story(*sid).is_some_and(|s| !s.notes.is_empty())))
-        && new.stories.values().filter(|s| !s.notes.is_empty()).any(|s| old.footnote_start(s.id) != new.footnote_start(s.id))
+    if !moved.iter().any(|sid| [old, new].iter().any(|d| d.story(*sid).is_some_and(|s| !s.notes.is_empty()))) {
+        return false;
+    }
+    // One numbering walk for each document, not one per footnoted story.
+    let (before, after) = (old.number_starts(), new.number_starts());
+    new.stories.values().filter(|s| !s.notes.is_empty()).any(|s| before.footnote(s.id) != after.footnote(s.id))
 }
 
 /// Stories of the text frames in an item (groups included).
