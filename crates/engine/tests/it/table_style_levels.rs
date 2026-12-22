@@ -876,6 +876,71 @@ fn cells_pasted_from_another_document_take_no_values_of_their_own() {
     }
 }
 
+/// An imported IDML table answers style commands the same directly, in its Duplicate and after it
+/// is saved and opened: its region cells have the names of their styles, which Break Link to Style
+/// makes direct, so an edit of a style still reaches them.
+#[test]
+fn an_imported_tables_region_cells_follow_their_styles() {
+    let (mut s, _, table) = with_table(3);
+    for (name, fill, insets) in [("Body", CYAN, 6), ("Head", YELLOW, 9), ("Side", MAGENTA, 3), ("Note", RED, 12)] {
+        s.execute("style.cell.create", &json!({"name": name, "fill": fill, "insets": insets})).unwrap();
+    }
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "header": "Head", "leftColumn": "Side"})).unwrap();
+    s.execute("table.options", &json!({"table": table, "headerRows": 1})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    s.execute("style.cell.apply", &json!({"name": "Note", "table": table, "row": 3, "col": 1})).unwrap();
+    let imported = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
+    let reopened = designcraft_format::load(&designcraft_format::save(&imported).unwrap()).unwrap();
+
+    let break_link: &[(&str, serde_json::Value)] =
+        &[("style.table.breakLink", json!({})), ("style.cell.edit", json!({"name": "Body", "insets": 15}))];
+    let rename: &[(&str, serde_json::Value)] = &[("style.cell.edit", json!({"name": "Side", "rename": "Edge"}))];
+    let redefine: &[(&str, serde_json::Value)] =
+        &[("table.setCell", json!({"row": 1, "col": 1, "insets": 15})), ("style.cell.redefine", json!({"row": 1, "col": 1}))];
+    // The cells row by row, with this name of the left column's style and these insets of Body.
+    let cells = |side: &str, body: f64, broken: bool| -> Vec<(String, [f64; 4], bool)> {
+        let row = [(side, 3.0, broken), ("Body", body, broken)];
+        let all = [[("Head", 9.0, broken); 2], row, row, [row[0], ("Note", 12.0, true)]];
+        all.concat().into_iter().map(|(name, insets, direct)| (name.to_string(), [insets; 4], direct)).collect()
+    };
+    let mut failed = Vec::new();
+    for (what, steps, expected) in [
+        ("Break Link", break_link, cells("Side", 15.0, true)),
+        ("rename", rename, cells("Edge", 6.0, false)),
+        ("redefine", redefine, cells("Side", 15.0, false)),
+    ] {
+        for (place, d, duplicate) in [("directly", &imported, false), ("Duplicate", &imported, true), ("reopened", &reopened, false)] {
+            let mut s = Session::new();
+            s.add_document(designcraft_engine::DocState::new(d.clone(), None));
+            if duplicate {
+                let frame = d.spreads[0].items[0].id;
+                s.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+                s.execute("edit.duplicate", &json!({})).unwrap();
+            }
+            // The Duplicate's story is the newest.
+            let table_of = |s: &Session| {
+                let d = &s.doc().unwrap().doc;
+                let (sid, st) = d.stories.iter().filter(|(_, st)| !st.tables.is_empty()).max_by_key(|(sid, _)| sid.0).unwrap();
+                (sid.0, st.tables.values().next().unwrap().clone())
+            };
+            let (sid, t) = table_of(&s);
+            for (id, p) in steps {
+                let mut p = p.clone();
+                if !id.starts_with("style.cell.edit") {
+                    p["story"] = json!(sid);
+                    p["table"] = json!(t.id);
+                }
+                s.execute(id, &p).unwrap_or_else(|e| panic!("{what}, {place}: {id}: {e}"));
+            }
+            let found: Vec<_> = table_of(&s).1.cells.iter().map(|c| (c.style.clone(), c.insets, c.style_direct)).collect();
+            if found != expected {
+                failed.push(format!("{what}, {place}: {found:?}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} of 9 failed:\n{}", failed.len(), failed.join("\n"));
+}
+
 /// A file written before cells said whether their style is direct reads with it inferred from the
 /// names: a style other than the winning region style is direct; the region's own name, or none,
 /// is not. A flag the file carries stays. A file that says its cells tell reads with the flags it

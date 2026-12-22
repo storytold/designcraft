@@ -180,6 +180,9 @@ pub fn import_idml_linked(
     warnings.extend(document.fix_parent_bases());
     // A file can repeat a table's id inside its own cells; commands find tables by id.
     document.repair_table_ids();
+    // Region cells were read as [None], with their region's look; they take the name of that
+    // region's style, as when a file opens. No link fingerprint of a story exists yet that this could outdate.
+    document.name_region_cells();
     document.check().map_err(|e| IdmlError::Invalid(e.to_string()))?;
     Ok(Imported { document, warnings, story_ids, style_warnings, story_warnings })
 }
