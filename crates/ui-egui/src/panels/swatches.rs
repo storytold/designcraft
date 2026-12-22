@@ -482,11 +482,11 @@ mod framework {
     use craft_ui_widgets::choice::Segmented;
     use craft_ui_widgets::contract::{
         ActivateOn, Bind, CollectionEvent, Common, Component, Cx, DropKind, DropOperation, DropPlace, Entry, Input, LeastHeight, ListDrag, MeasureCx,
-        NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, SelectMode, Show as _, ShowCollection as _,
-        ShowContainer as _, Sizing, Trigger,
+        NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, RowAlign, Scroll, SelectMode, Show as _,
+        ShowCollection as _, ShowContainer as _, Sizing, Trigger,
     };
     use craft_ui_widgets::display::{Divider, Elide, Icon, Shade, Text};
-    use craft_ui_widgets::layout_components::Row;
+    use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::list::{List, ListRow};
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::pickers::Select;
@@ -890,154 +890,183 @@ mod framework {
         }
     }
 
-    /// The Swatches panel: the proxy, Formatting Affects and Tint row, the swatch list and the footer.
+    /// The Swatches panel: the proxy, Formatting Affects and Tint row, the scrolling swatch list and the pinned footer.
     pub(super) fn show(app: &mut DesignApp, ui: &mut Ui) {
         let Some(st) = app.session.active() else { return };
         let doc = st.doc.clone();
         let identity = (st.uid, st.identity_epoch);
         let lang = app.ui.language.clone();
         let target = crate::panels::color_target_or_defaults(app);
-        header(app, ui, &doc, target.as_ref());
-        let fill_cur = target.map(|(fill, _, stroke, _)| if app.ui.stroke_front { stroke } else { fill });
         let rows = rows(ui, &lang, &doc);
-        let picked: Option<String> = ui.data(|d| d.get_temp(egui::Id::unique(PICKED)));
-        // The row picked, else the swatch the selection has in front: that row shows as the current one.
-        let mut selection =
-            picked.as_deref().or(fill_cur.as_deref()).and_then(|name| rows.of_swatch(name)).map_or_else(Selection::default, Selection::single);
-        let before = selection.clone();
         let renamable = |key: &RowKey| key.swatch().and_then(|name| doc.swatch(name)).is_some_and(|sw| !sw.locked);
         let list_id = ui.scope_id().with(("swatches-list", identity));
-        let out = List::<RowKey>::new(tr(&lang, "Swatches").to_owned())
-            .id(list_id)
-            .select(SelectMode::Single)
-            .activate(ActivateOn::Click)
-            .tree(true)
-            .natural_height(true)
-            .sizing(Sizing::FillWidth)
-            .rename(true)
-            // A row shown as current only (nothing picked yet) is no pick: its first click applies it, and a slow click on a
-            // swatch the user has picked renames it.
-            .slow_click_rename(picked.is_some())
-            .can_rename(renamable)
-            .current(fill_cur.as_deref().and_then(|name| rows.of_swatch(name)))
-            .drag_payload(|drag: &ListDrag<RowKey>| drag.grabbed.swatch().map(|name| SwatchDrag(name.to_owned())))
-            .takes_drop(DropKind::new::<GradientDrag>(DropPlace::Onto, |_, _| true))
-            .takes_drop(DropKind::new::<GradientDrag>(DropPlace::Between, |_, _| true))
-            .selection(Bind::bound(&mut selection))
-            .show_items(ui, &rows, &mut |_, icx| {
-                let Some(data) = rows.0.get(icx.at) else { return ListRow::spacer() };
-                let name = match &data.key {
-                    RowKey::Swatch { name, .. } | RowKey::Group(name) => name.clone(),
-                };
-                let row = ListRow::new(name).depth(data.key.depth()).state(icx.row.clone());
-                match &data.kind {
-                    RowKind::Swatch { chip: (color, gradient), marks, note } => {
-                        let (color, gradient) = (*color, *gradient);
-                        let row = row.lead_painter(move |cx: &ContentPainterCx<'_>, slot: Rect| {
-                            let well = Rect::from_center_size(slot.center(), Vec2::splat(slot.width().min(slot.height())));
-                            crate::widgets::paint_chip(&cx.painter, well, color, gradient);
-                        });
-                        let row = if note.is_empty() { row } else { row.trailing(note.clone()) };
-                        with_marks(row, &lang, *marks)
-                    }
-                    RowKind::Group { open } => row.group(*open).icon(IconSpec::glyph(&FOLDER)),
-                }
-            });
         let menu_id = list_id.with("row-menu");
-        let mut actions = Vec::new();
-        // The renames the pass committed.
-        let mut renames = Vec::new();
-        for event in &out.events {
-            match event {
-                CollectionEvent::Activate(RowKey::Group(name)) => {
-                    // A double click's first click folded the group: it stays as it was.
-                    if out.activation_clicks >= 2 {
-                        actions.push(Action::Run("app.colorGroupOptionsDialog", json!({"name": name})));
-                    } else {
-                        let open = ui.data(|d| d.get_temp::<bool>(open_id(name))).unwrap_or(true);
-                        ui.data_mut(|d| d.insert_temp(open_id(name), !open));
+        // In a measuring pass (such as a flyout measuring its content height), let the stack and list measure their
+        // rows so the flyout opens tall enough to show them. When the panel is too short for its header, divider,
+        // footer and one swatch row (e.g. a group shrunk to its 80 pt dock minimum), scroll the whole panel in a
+        // vertical stack so the footer stays reachable; otherwise fill the panel rect so only the list scrolls.
+        let measuring = ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx());
+        let chrome_id = ui.scope_id().with("swatches-chrome-height");
+        let tokens = Env::of(ui).tokens.clone();
+        let gap = tokens.space.gap.row;
+        let row_h = tokens.size.row.tree;
+        let estimate = PROXY_SIZE + 1.0 + tokens.size.control.md + 3.0 * gap;
+        let chrome_h = ui.data(|d| d.get_temp::<f32>(chrome_id)).unwrap_or(estimate);
+        let short = !measuring && ui.available_height().is_finite() && ui.available_height() < chrome_h + row_h;
+        let stack = Stack::new().id_salt(("swatches-panel", identity));
+        let stack = if measuring {
+            stack.fill_width()
+        } else if short {
+            stack.fill_width().scroll(Scroll::vertical())
+        } else {
+            stack.fill()
+        };
+        let stack = stack.show(ui, |ui, _| {
+            let header_h = header(app, ui, &doc, target.as_ref());
+            let fill_cur = target.as_ref().map(|(fill, _, stroke, _)| if app.ui.stroke_front { stroke.clone() } else { fill.clone() });
+            let picked: Option<String> = ui.data(|d| d.get_temp(egui::Id::unique(PICKED)));
+            // The row picked, else the swatch the selection has in front: that row shows as the current one.
+            let mut selection =
+                picked.as_deref().or(fill_cur.as_deref()).and_then(|name| rows.of_swatch(name)).map_or_else(Selection::default, Selection::single);
+            let before = selection.clone();
+            let list =
+                List::<RowKey>::new(tr(&lang, "Swatches").to_owned()).id(list_id).select(SelectMode::Single).activate(ActivateOn::Click).tree(true);
+            let list = if measuring || short { list.natural_height(true) } else { list.sizing(Sizing::Fill) };
+            let out = list
+                .rename(true)
+                // A row shown as current only (nothing picked yet) is no pick: its first click applies it, and a slow click on a
+                // swatch the user has picked renames it.
+                .slow_click_rename(picked.is_some())
+                .can_rename(renamable)
+                .current(fill_cur.as_deref().and_then(|name| rows.of_swatch(name)))
+                .drag_payload(|drag: &ListDrag<RowKey>| drag.grabbed.swatch().map(|name| SwatchDrag(name.to_owned())))
+                .takes_drop(DropKind::new::<GradientDrag>(DropPlace::Onto, |_, _| true))
+                .takes_drop(DropKind::new::<GradientDrag>(DropPlace::Between, |_, _| true))
+                .selection(Bind::bound(&mut selection))
+                .show_items(ui, &rows, &mut |_, icx| {
+                    let Some(data) = rows.0.get(icx.at) else { return ListRow::spacer() };
+                    let name = match &data.key {
+                        RowKey::Swatch { name, .. } | RowKey::Group(name) => name.clone(),
+                    };
+                    let row = ListRow::new(name).depth(data.key.depth()).state(icx.row.clone());
+                    match &data.kind {
+                        RowKind::Swatch { chip: (color, gradient), marks, note } => {
+                            let (color, gradient) = (*color, *gradient);
+                            let row = row.lead_painter(move |cx: &ContentPainterCx<'_>, slot: Rect| {
+                                let well = Rect::from_center_size(slot.center(), Vec2::splat(slot.width().min(slot.height())));
+                                crate::widgets::paint_chip(&cx.painter, well, color, gradient);
+                            });
+                            let row = if note.is_empty() { row } else { row.trailing(note.clone()) };
+                            with_marks(row, &lang, *marks)
+                        }
+                        RowKind::Group { open } => row.group(*open).icon(IconSpec::glyph(&FOLDER)),
                     }
-                }
-                CollectionEvent::Activate(RowKey::Swatch { name, .. }) => {
-                    if out.activation_clicks >= 2 {
-                        // Double-click: Swatch Options (the first click has applied the swatch).
-                        actions.push(Action::Run("app.swatchOptionsDialog", json!({"name": name})));
-                    } else {
-                        ui.data_mut(|d| d.insert_temp(egui::Id::unique(PICKED), name.clone()));
-                        let stroke = app.ui.stroke_front;
-                        let _ = crate::panels::apply_swatch(app, stroke, name, None);
+                });
+            let mut actions = Vec::new();
+            // The renames the pass committed.
+            let mut renames = Vec::new();
+            for event in &out.events {
+                match event {
+                    CollectionEvent::Activate(RowKey::Group(name)) => {
+                        // A double click's first click folded the group: it stays as it was.
+                        if out.activation_clicks >= 2 {
+                            actions.push(Action::Run("app.colorGroupOptionsDialog", json!({"name": name})));
+                        } else {
+                            let open = ui.data(|d| d.get_temp::<bool>(open_id(name))).unwrap_or(true);
+                            ui.data_mut(|d| d.insert_temp(open_id(name), !open));
+                        }
                     }
-                }
-                CollectionEvent::Open(change) => {
-                    let groups: Vec<&str> = if change.all { doc.color_groups.iter().map(|g| g.name.as_str()).collect() } else { Vec::new() };
-                    if let RowKey::Group(name) = &change.key {
-                        ui.data_mut(|d| d.insert_temp(open_id(name), change.open));
+                    CollectionEvent::Activate(RowKey::Swatch { name, .. }) => {
+                        if out.activation_clicks >= 2 {
+                            // Double-click: Swatch Options (the first click has applied the swatch).
+                            actions.push(Action::Run("app.swatchOptionsDialog", json!({"name": name})));
+                        } else {
+                            ui.data_mut(|d| d.insert_temp(egui::Id::unique(PICKED), name.clone()));
+                            let stroke = app.ui.stroke_front;
+                            let _ = crate::panels::apply_swatch(app, stroke, name, None);
+                        }
                     }
-                    for name in groups {
-                        ui.data_mut(|d| d.insert_temp(open_id(name), change.open));
+                    CollectionEvent::Open(change) => {
+                        let groups: Vec<&str> = if change.all { doc.color_groups.iter().map(|g| g.name.as_str()).collect() } else { Vec::new() };
+                        if let RowKey::Group(name) = &change.key {
+                            ui.data_mut(|d| d.insert_temp(open_id(name), change.open));
+                        }
+                        for name in groups {
+                            ui.data_mut(|d| d.insert_temp(open_id(name), change.open));
+                        }
                     }
+                    CollectionEvent::Rename(EditEvent::Commit { after, .. }) => renames.push(after),
+                    CollectionEvent::ContextMenu(request) => {
+                        let key = request.key.clone();
+                        ui.data_mut(|d| d.insert_temp(menu_id, key));
+                    }
+                    CollectionEvent::Dropped { payload, .. } => {
+                        // An unnamed gradient becomes "New Gradient Swatch"; one that is a swatch already stays one.
+                        if let Some(g) = payload.get::<GradientDrag>()
+                            && doc.swatch(&g.0).is_some_and(|w| w.hidden)
+                        {
+                            actions.push(Action::Run("swatch.new", json!({"swatch": g.0})));
+                        }
+                    }
+                    _ => {}
                 }
-                CollectionEvent::Rename(EditEvent::Commit { after, .. }) => renames.push(after),
-                CollectionEvent::ContextMenu(request) => {
-                    let key = request.key.clone();
-                    ui.data_mut(|d| d.insert_temp(menu_id, key));
+            }
+            // A commit waits for the pointer to be up: the click that ended the name field may also fold the folder the swatch
+            // stands in, and a swatch no longer shown is not renamed. A field retired by the panel being disabled or measured, or
+            // by its swatch going, hidden or locked, never commits.
+            let pending_id = list_id.with("pending-rename");
+            for after in renames {
+                let Some(name) = after.key.swatch() else { continue };
+                if ui.is_enabled() && !ui.is_sizing_pass() && doc.swatch(name).is_some_and(|sw| !sw.locked && !sw.hidden) {
+                    ui.data_mut(|d| d.insert_temp(pending_id, (after.key.clone(), after.name.clone())));
                 }
-                CollectionEvent::Dropped { payload, .. } => {
-                    // An unnamed gradient becomes "New Gradient Swatch"; one that is a swatch already stays one.
-                    if let Some(g) = payload.get::<GradientDrag>()
-                        && doc.swatch(&g.0).is_some_and(|w| w.hidden)
+            }
+            if let Some((key, to)) = ui.data(|d| d.get_temp::<(RowKey, String)>(pending_id)) {
+                if ui.input(|i| i.pointer.any_down()) {
+                    ui.ctx().request_repaint();
+                } else {
+                    ui.data_mut(|d| d.remove::<(RowKey, String)>(pending_id));
+                    let shown = match &key {
+                        RowKey::Swatch { group: Some(group), .. } => ui.data(|d| d.get_temp::<bool>(open_id(group))).unwrap_or(true),
+                        _ => true,
+                    };
+                    if let Some(name) =
+                        key.swatch().filter(|name| shown && ui.is_enabled() && doc.swatch(name).is_some_and(|sw| !sw.locked && !sw.hidden))
                     {
-                        actions.push(Action::Run("swatch.new", json!({"swatch": g.0})));
+                        rename(app, ui, Some(name), &to);
                     }
                 }
-                _ => {}
             }
-        }
-        // A commit waits for the pointer to be up: the click that ended the name field may also fold the folder the swatch
-        // stands in, and a swatch no longer shown is not renamed. A field retired by the panel being disabled or measured, or
-        // by its swatch going, hidden or locked, never commits.
-        let pending_id = list_id.with("pending-rename");
-        for after in renames {
-            let Some(name) = after.key.swatch() else { continue };
-            if ui.is_enabled() && !ui.is_sizing_pass() && doc.swatch(name).is_some_and(|sw| !sw.locked && !sw.hidden) {
-                ui.data_mut(|d| d.insert_temp(pending_id, (after.key.clone(), after.name.clone())));
+            // A pick by the keys (the arrows move the pick) is the swatch Delete Swatch removes; a pick that ended on a
+            // folder leaves the swatch picked before.
+            if selection != before
+                && let Some(name) = selection.items.first().and_then(RowKey::swatch)
+            {
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique(PICKED), name.to_owned()));
             }
-        }
-        if let Some((key, to)) = ui.data(|d| d.get_temp::<(RowKey, String)>(pending_id)) {
-            if ui.input(|i| i.pointer.any_down()) {
+            run_actions(app, actions);
+            let divider_h = Divider::horizontal().show(ui).rect.height();
+            let footer_h = footer(app, ui, &doc, identity, fill_cur.as_deref());
+            let drawn_chrome = header_h + divider_h + footer_h + 3.0 * gap;
+            if !measuring && header_h > 0.0 && footer_h > 0.0 && drawn_chrome.is_finite() && (drawn_chrome - chrome_h).abs() > 0.5 {
+                ui.data_mut(|d| d.insert_temp(chrome_id, drawn_chrome));
                 ui.ctx().request_repaint();
-            } else {
-                ui.data_mut(|d| d.remove::<(RowKey, String)>(pending_id));
-                let shown = match &key {
-                    RowKey::Swatch { group: Some(group), .. } => ui.data(|d| d.get_temp::<bool>(open_id(group))).unwrap_or(true),
-                    _ => true,
-                };
-                if let Some(name) =
-                    key.swatch().filter(|name| shown && ui.is_enabled() && doc.swatch(name).is_some_and(|sw| !sw.locked && !sw.hidden))
-                {
-                    rename(app, ui, Some(name), &to);
-                }
             }
-        }
-        // A pick by the keys (the arrows move the pick) is the swatch Delete Swatch removes; a pick that ended on a
-        // folder leaves the swatch picked before.
-        if selection != before
-            && let Some(name) = selection.items.first().and_then(RowKey::swatch)
+            out.response
+        });
+        if let Some(list_response) = stack.inner
+            && let Some(key) = ui.data(|d| d.get_temp::<RowKey>(menu_id))
         {
-            ui.data_mut(|d| d.insert_temp(egui::Id::unique(PICKED), name.to_owned()));
-        }
-        if let Some(key) = ui.data(|d| d.get_temp::<RowKey>(menu_id)) {
-            let shown = Menu::context(tr(&lang, "Swatches").to_owned(), &out.response)
+            let shown = Menu::context(tr(&lang, "Swatches").to_owned(), &list_response)
                 .id(menu_id.with("menu"))
                 .show(ui, |ui, _| row_menu(ui, &lang, &doc, &key));
-            actions.extend(shown.inner.flatten());
+            if let Some(action) = shown.inner.flatten() {
+                run_actions(app, vec![action]);
+            }
             if shown.output.closed.is_some() {
                 ui.data_mut(|d| d.remove::<RowKey>(menu_id));
             }
         }
-        run_actions(app, actions);
-        ui.add_space(6.0);
-        footer(app, ui, &doc, identity, fill_cur.as_deref());
     }
 
     /// A rename in place committed `to` for the swatch `from`: blank or unchanged text renames nothing; a refusal (a
@@ -1105,8 +1134,8 @@ mod framework {
     }
 
     /// The top row, as InDesign's: a Fill/Stroke proxy (a click brings the other to the front), Formatting Affects
-    /// Container / Text, and the tint of the colour in front.
-    fn header(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, target: Option<&(String, f32, String, f32)>) {
+    /// Container / Text, and the tint of the colour in front. Returns its drawn height.
+    fn header(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, target: Option<&(String, f32, String, f32)>) -> f32 {
         let lang = app.ui.language.clone();
         let (fill_sw, stroke_sw) = target.map_or(("[None]", "[Black]"), |(f, _, s, _)| (f.as_str(), s.as_str()));
         let text = crate::panels::colors_affect_text(app) || app.ui.formatting_affects_text;
@@ -1118,7 +1147,6 @@ mod framework {
         let (fill, fill_gradient) = crate::widgets::swatch_colors(doc, fill_sw, 1.0);
         let (stroke, stroke_gradient) = crate::widgets::swatch_colors(doc, stroke_sw, 1.0);
         let proxy = Proxy { fill, fill_gradient, stroke, stroke_gradient, stroke_front };
-        ui.add_space(3.0);
         let shown = Row::new().id_salt("swatches-header").show(ui, |ui, _| {
             let tip = tr(&lang, if stroke_front { "Stroke" } else { "Fill" }).to_owned();
             let toggle = ProxyButton::new(tip.clone(), proxy.clone()).id_salt("swatches-proxy").tooltip(tip).show(ui).clicked;
@@ -1150,7 +1178,8 @@ mod framework {
                 .flatten();
             (toggle, affects, tinted)
         });
-        let Some((toggle, affects, tinted)) = shown.inner else { return };
+        let height = shown.output.rect.height();
+        let Some((toggle, affects, tinted)) = shown.inner else { return height };
         if toggle {
             let _ = app.run("color.toggleFillStroke", json!({}));
         }
@@ -1160,10 +1189,12 @@ mod framework {
         if let Some(v) = tinted.filter(|v| v.is_finite()) {
             let _ = set_tint(app, v);
         }
+        height
     }
 
     /// InDesign's bottom row: the panel menu, New Color Group, New Swatch and Delete Swatch (the one last picked).
-    fn footer(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, identity: (u64, u64), fill_cur: Option<&str>) {
+    /// Returns its drawn height.
+    fn footer(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, identity: (u64, u64), fill_cur: Option<&str>) -> f32 {
         let lang = app.ui.language.clone();
         let picked: Option<String> = ui.data(|d| d.get_temp(egui::Id::unique(PICKED))).filter(|n: &String| doc.swatch(n).is_some_and(|w| !w.locked));
         let front = if app.ui.stroke_front { "stroke" } else { "fill" };
@@ -1176,25 +1207,26 @@ mod framework {
                 .show(ui)
                 .clicked()
         };
-        let mut actions = Vec::new();
-        let mut deleted = false;
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if button(ui, FooterAction::Delete, picked.as_deref(), "Delete Swatch", picked.is_some()) {
-                    deleted = true;
-                }
-                // The selection's fill or stroke (whichever is in front) becomes a swatch; with nothing selected, a
-                // new colour.
-                if button(ui, FooterAction::New, Some(front), "New Swatch", true) {
-                    actions.push(Action::Run("swatch.new", json!({"target": front})));
-                }
-                if button(ui, FooterAction::Group, None, "New Color Group", true) {
-                    actions.push(Action::Run("swatch.newColorGroup", json!({})));
-                }
-                let current = fill_cur.filter(|n| doc.swatch(n).is_some_and(|w| !w.hidden)).map(str::to_owned);
-                actions.extend(panel_menu(ui, &mut app.session, &lang, identity, current));
-            });
+        let shown = Row::new().id_salt("swatches-footer").fill_width().align(RowAlign::End).show(ui, |ui, _| {
+            let mut actions = Vec::new();
+            let mut deleted = false;
+            let current = fill_cur.filter(|n| doc.swatch(n).is_some_and(|w| !w.hidden)).map(str::to_owned);
+            actions.extend(panel_menu(ui, &mut app.session, &lang, identity, current));
+            if button(ui, FooterAction::Group, None, "New Color Group", true) {
+                actions.push(Action::Run("swatch.newColorGroup", json!({})));
+            }
+            // The selection's fill or stroke (whichever is in front) becomes a swatch; with nothing selected, a
+            // new colour.
+            if button(ui, FooterAction::New, Some(front), "New Swatch", true) {
+                actions.push(Action::Run("swatch.new", json!({"target": front})));
+            }
+            if button(ui, FooterAction::Delete, picked.as_deref(), "Delete Swatch", picked.is_some()) {
+                deleted = true;
+            }
+            (actions, deleted)
         });
+        let height = shown.output.rect.height();
+        let Some((actions, deleted)) = shown.inner else { return height };
         if deleted
             && let Some(name) = &picked
             && app.run("swatch.delete", json!({"name": name})).is_ok()
@@ -1202,6 +1234,7 @@ mod framework {
             ui.data_mut(|d| d.remove::<String>(egui::Id::unique(PICKED)));
         }
         run_actions(app, actions);
+        height
     }
 
     /// The panel menu: Swatch Options of the swatch in front, Color Theme, the Ink Manager, New Color Group and the
@@ -3135,7 +3168,7 @@ mod ui223_swatches_rename_apply_tests {
         visible: bool,
         height: f32,
         viewport: egui::Rect,
-        offset: egui::Vec2,
+        scrolled: bool,
         outside: egui::Rect,
     }
     struct Snapshot {
@@ -3196,7 +3229,7 @@ mod ui223_swatches_rename_apply_tests {
             if rect.height() >= 16.0 && viewport.contains_rect(rect) {
                 break;
             }
-            let before_offset = h.state().offset;
+            let before = rect;
             frame(h, Some(Event::PointerMoved(viewport.center())));
             let delta_y = if rect.height() < 1.0 {
                 if rect.center().y >= viewport.center().y { -viewport.height() * 0.5 } else { viewport.height() * 0.5 }
@@ -3218,8 +3251,8 @@ mod ui223_swatches_rename_apply_tests {
             }
             idle(h, 2);
             rect = row(h, name);
-            if (h.state().offset - before_offset).length() < 0.5 {
-                break;
+            if rect != before {
+                h.state_mut().scrolled = true;
             }
         }
         // The middle of the row is in the name's column whichever way the row reads; the ends hold the chip and the marks.
@@ -3370,13 +3403,13 @@ mod ui223_swatches_rename_apply_tests {
                     ui.add_enabled_ui(state.enabled, |ui| {
                         state.controls = record(ui, egui::Id::unique("swatches-rename-apply-workflow"), |ui| {
                             egui::Frame::NONE.inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                                let output = egui::ScrollArea::vertical()
-                                    .id_salt(("shared-panel-body", "swatches"))
-                                    .max_height(state.height)
-                                    .auto_shrink([false, true])
-                                    .show(ui, |ui| crate::dock::panel_body(&mut state.app, ui, "swatches"));
-                                state.viewport = output.inner_rect;
-                                state.offset = output.state.clamped_offset();
+                                let size = vec2(ui.available_width(), state.height);
+                                let rect = egui::Rect::from_min_size(ui.cursor().min, size);
+                                ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_min_size(size);
+                                    crate::dock::panel_body(&mut state.app, ui, "swatches");
+                                });
+                                state.viewport = rect;
                             });
                         })
                         .1;
@@ -3392,7 +3425,7 @@ mod ui223_swatches_rename_apply_tests {
                 visible: true,
                 height: 600.0,
                 viewport: egui::Rect::NOTHING,
-                offset: egui::Vec2::ZERO,
+                scrolled: false,
                 outside: egui::Rect::NOTHING,
             },
         );
@@ -3785,9 +3818,11 @@ mod ui223_swatches_rename_apply_tests {
             app.ui.language = language.into();
             let mut h = harness(app);
             h.state_mut().height = 220.0;
+            h.state_mut().scrolled = false;
             idle(&mut h, 3);
+            assert!(row(&h, "Brand").height() < 16.0, "the grouped row starts clipped below the short list");
             open(&mut h, "Brand");
-            assert!(h.state().offset.y > 0.0, "real wheel revealed the grouped row");
+            assert!(h.state().scrolled, "real wheel revealed the grouped row");
             let before = snapshot(&h);
             let full = format!("{} & α آخر", "Long名".repeat(230));
             assert!(full.chars().count() > 1024);
@@ -3822,7 +3857,7 @@ mod framework_panel_tests {
     use egui::accesskit::Role;
     use egui::{Event, Key, Modifiers, PointerButton};
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use serde_json::Value;
 
     type Panel = fn(&mut DesignApp, &mut egui::Ui);
@@ -4103,5 +4138,240 @@ mod framework_panel_tests {
         let st = h.state().app.session.active().unwrap();
         assert!(matches!(st.doc.swatch("New Gradient Swatch").map(|w| &w.value), Some(SwatchValue::Gradient { .. })));
         assert_eq!(st.doc.item(st.selection.items[0]).unwrap().fill.swatch, "New Gradient Swatch");
+    }
+
+    fn installed_footer_rects(h: &egui_kittest::Harness<'_, crate::test_window::Window>) -> [egui::Rect; 4] {
+        let group = h.get_by_role_and_label(Role::Button, "New Color Group").rect();
+        let new = h.get_by_role_and_label(Role::Button, "New Swatch").rect();
+        let delete = h.get_by_role_and_label(Role::Button, "Delete Swatch").rect();
+        let menu = h
+            .query_all_by_role_and_label(Role::Button, "Swatches")
+            .map(|node| node.rect())
+            .find(|r| (r.center().y - new.center().y).abs() < 4.0)
+            .expect("panel menu button on the footer row");
+        [menu, group, new, delete]
+    }
+
+    fn installed_swatch_row(h: &egui_kittest::Harness<'_, crate::test_window::Window>, name: &str) -> Option<egui::Rect> {
+        h.query_by(|node| node.role() == Role::TreeItem && node.label().is_some_and(|label| names_swatch(&label, name))).map(|node| node.rect())
+    }
+
+    fn wheel_vertical(h: &mut egui_kittest::Harness<'_, crate::test_window::Window>, at: egui::Pos2, delta_y: f32) {
+        h.event(Event::PointerMoved(at));
+        h.step();
+        for phase in [egui::TouchPhase::Start, egui::TouchPhase::Move, egui::TouchPhase::End] {
+            h.event(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: if phase == egui::TouchPhase::Move { vec2(0.0, delta_y) } else { egui::Vec2::ZERO },
+                phase,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            });
+            h.step();
+        }
+        h.run_steps(2);
+    }
+
+    /// The bottom toolbar (panel menu, New Color Group, New Swatch, Delete Swatch) stays pinned to the bottom of the
+    /// Swatches panel inside the real dock even when many swatches overflow the list; scrolling only moves the swatch list.
+    #[test]
+    fn installed_swatches_footer_stays_pinned_while_the_list_scrolls() {
+        let mut app = app_with_frame();
+        for i in 1..=20 {
+            app.run("swatch.create", json!({"name": format!("Extra {i:02}"), "color": format!("#{:02x}4080", (i * 12) % 256)})).unwrap();
+        }
+        app.run("window.panel.float", json!({"panel": "swatches", "x": 40, "y": 40, "width": 320, "height": 240})).unwrap();
+        let mut h = crate::test_window::open(app, vec2(800.0, 600.0));
+        h.run_steps(6);
+        let top_swatch = installed_swatch_row(&h, "[None]").expect("top swatch is visible");
+        let before_footer = installed_footer_rects(&h);
+        for rect in before_footer {
+            assert!(
+                rect.height() >= 16.0 && rect.top() > top_swatch.bottom() && rect.bottom() - top_swatch.top() <= 240.0,
+                "footer button {rect:?} must sit visible inside the 240 pt floating panel below {top_swatch:?}"
+            );
+        }
+        let last_before = installed_swatch_row(&h, "Extra 20");
+        assert!(last_before.is_none_or(|r| r.height() < 8.0), "bottom swatch starts scrolled off-screen: {last_before:?}");
+        // Wheel over the middle of the swatch list (between the top swatch and pinned footer) to reveal the last swatch.
+        let mid = egui::pos2(top_swatch.center().x, (top_swatch.top() + before_footer[0].top()) * 0.5);
+        for _ in 0..20 {
+            if installed_swatch_row(&h, "Extra 20").is_some_and(|r| r.height() >= 12.0 && r.bottom() <= before_footer[0].top()) {
+                break;
+            }
+            wheel_vertical(&mut h, mid, -120.0);
+        }
+        let last_after = installed_swatch_row(&h, "Extra 20").expect("bottom swatch scrolled into view");
+        assert!(
+            last_after.height() >= 12.0 && last_after.bottom() <= before_footer[0].top(),
+            "scrolled row stays above pinned footer: {last_after:?}"
+        );
+        let after_footer = installed_footer_rects(&h);
+        for (before, after) in before_footer.iter().zip(after_footer.iter()) {
+            assert!(
+                (before.min.y - after.min.y).abs() < 0.5 && (before.max.y - after.max.y).abs() < 0.5,
+                "footer stayed pinned: {before:?} vs {after:?}"
+            );
+        }
+    }
+
+    /// Collapsing the dock to icons and opening Swatches as a flyout runs the measuring branch (`FlyoutHeight::Content`),
+    /// sizing a moderate list to fit every row and capping an overflowing list to the window with a pinned footer.
+    #[test]
+    fn installed_swatches_flyout_measures_its_rows_and_keeps_the_footer_pinned() {
+        // Moderate content-sized flyout: every row from [None] to Port Fill fits without scrolling.
+        let mut app = app_with_frame();
+        app.run("window.collapseToIcons", json!({})).unwrap();
+        app.run("window.panel", json!({"panel": "swatches"})).unwrap();
+        let mut h = crate::test_window::open(app, vec2(800.0, 600.0));
+        h.run_steps(6);
+        assert_eq!(h.state().app.ui.docking_flyout.as_deref(), Some("swatches"));
+        let top = installed_swatch_row(&h, "[None]").expect("top swatch is visible in the moderate flyout");
+        let last = installed_swatch_row(&h, "Port Fill").expect("last swatch is visible in the moderate flyout");
+        let footer = installed_footer_rects(&h);
+        assert!(top.height() >= 12.0, "moderate flyout top swatch is not collapsed: {top:?}");
+        assert!(
+            last.height() >= 12.0 && last.top() > top.bottom() && last.bottom() <= footer[0].top(),
+            "moderate flyout shows its last row {last:?} between {top:?} and footer {:?}",
+            footer[0]
+        );
+        for rect in footer {
+            assert!(
+                rect.height() >= 16.0 && rect.top() > last.bottom() && rect.bottom() <= 600.0,
+                "moderate flyout footer button {rect:?} must sit visible inside the 600 pt window below {last:?}"
+            );
+        }
+        let moderate_span = footer[0].bottom() - top.top();
+
+        // Overflowing flyout: 20 extra swatches in a 480 pt window grow the flyout taller than the moderate one,
+        // keep all four footer buttons pinned inside the window, and scroll only the list to reach Extra 20.
+        let mut flyout_app = app_with_frame();
+        for i in 1..=20 {
+            flyout_app.run("swatch.create", json!({"name": format!("Extra {i:02}"), "color": format!("#{:02x}4080", (i * 12) % 256)})).unwrap();
+        }
+        flyout_app.run("window.collapseToIcons", json!({})).unwrap();
+        flyout_app.run("window.panel", json!({"panel": "swatches"})).unwrap();
+        let mut fh = crate::test_window::open(flyout_app, vec2(800.0, 480.0));
+        fh.run_steps(6);
+        assert_eq!(fh.state().app.ui.docking_flyout.as_deref(), Some("swatches"));
+        let top_flyout = installed_swatch_row(&fh, "[None]").expect("top swatch is visible in the overflowing flyout");
+        let before_footer = installed_footer_rects(&fh);
+        assert!(top_flyout.height() >= 12.0, "flyout swatch row is not collapsed: {top_flyout:?}");
+        for rect in before_footer {
+            assert!(
+                rect.height() >= 16.0 && rect.top() > top_flyout.bottom() && rect.bottom() <= 480.0,
+                "flyout footer button {rect:?} must sit visible inside the 480 pt window below {top_flyout:?}"
+            );
+        }
+        let overflow_span = before_footer[0].bottom() - top_flyout.top();
+        assert!(
+            overflow_span > moderate_span + 12.0,
+            "overflowing flyout ({overflow_span}) must measure taller than moderate flyout ({moderate_span})"
+        );
+        let last_before = installed_swatch_row(&fh, "Extra 20");
+        assert!(last_before.is_none_or(|r| r.height() < 8.0), "bottom swatch starts scrolled off-screen in the flyout: {last_before:?}");
+        let mid = egui::pos2(top_flyout.center().x, (top_flyout.top() + before_footer[0].top()) * 0.5);
+        for _ in 0..20 {
+            if installed_swatch_row(&fh, "Extra 20").is_some_and(|r| r.height() >= 12.0 && r.bottom() <= before_footer[0].top()) {
+                break;
+            }
+            wheel_vertical(&mut fh, mid, -120.0);
+        }
+        let last_after = installed_swatch_row(&fh, "Extra 20").expect("bottom swatch scrolled into view in the flyout");
+        assert!(
+            last_after.height() >= 12.0 && last_after.bottom() <= before_footer[0].top(),
+            "scrolled flyout row stays above pinned footer: {last_after:?}"
+        );
+        let after_footer = installed_footer_rects(&fh);
+        for (before, after) in before_footer.iter().zip(after_footer.iter()) {
+            assert!(
+                (before.min.y - after.min.y).abs() < 0.5 && (before.max.y - after.max.y).abs() < 0.5,
+                "flyout footer stayed pinned: {before:?} vs {after:?}"
+            );
+        }
+    }
+
+    /// When the panel body is too short for its header, divider, footer and one swatch row (while the group stays tall
+    /// enough that its tab strip stays fixed), the Swatches panel falls back to vertical panel scrolling so the bottom
+    /// toolbar stays reachable instead of clipping below the group.
+    #[test]
+    fn installed_short_swatches_panel_scrolls_to_reach_the_footer() {
+        let mut app = app_with_frame();
+        app.run("object.fill", json!({"swatch": "Port Fill"})).unwrap();
+        app.run("window.panel.float", json!({"panel": "swatches", "x": 40, "y": 40, "width": 260, "height": 136})).unwrap();
+        let mut h = crate::test_window::open(app, vec2(800.0, 600.0));
+        h.run_steps(6);
+        let panel_rect = crate::panel_docking::floating_rect(&h.state().app, "swatches").expect("floating swatches panel rect");
+        assert!(panel_rect.height() <= 137.0, "floating panel stays at its requested short height: {panel_rect:?}");
+        let tab_before = h.get_by_role_and_label(Role::Tab, "Swatches").rect();
+        let window_bottom = panel_rect.bottom();
+        assert!(tab_before.bottom() < window_bottom, "tab strip sits above window bottom ({tab_before:?}, bottom={window_bottom})");
+        let proxy = h.get_by_role_and_label(Role::Button, "Fill").rect();
+        assert!(
+            proxy.height() >= 16.0 && proxy.top() >= tab_before.bottom() && proxy.bottom() <= window_bottom,
+            "proxy starts visible inside the short panel (tab={tab_before:?}, window_bottom={window_bottom}): {proxy:?}"
+        );
+        let body_top = proxy.top();
+        let new_btn =
+            |h: &egui_kittest::Harness<'_, crate::test_window::Window>| h.query_by_role_and_label(Role::Button, "New Swatch").map(|node| node.rect());
+        assert!(new_btn(&h).is_none_or(|r| r.height() < 8.0), "footer starts clipped below the short panel before scrolling: {:?}", new_btn(&h));
+        let wheel_at = proxy.center();
+        for _ in 0..25 {
+            if new_btn(&h).is_some_and(|r| r.height() >= 16.0 && r.top() >= body_top && r.bottom() <= window_bottom) {
+                break;
+            }
+            wheel_vertical(&mut h, wheel_at, -80.0);
+        }
+        let tab_after = h.get_by_role_and_label(Role::Tab, "Swatches").rect();
+        assert!(
+            (tab_after.min.y - tab_before.min.y).abs() < 0.5 && (tab_after.max.y - tab_before.max.y).abs() < 0.5,
+            "tab strip stayed fixed while the short panel body scrolled: {tab_before:?} vs {tab_after:?}"
+        );
+        let footer = installed_footer_rects(&h);
+        for rect in footer {
+            assert!(
+                rect.height() >= 16.0 && rect.top() >= body_top && rect.bottom() <= window_bottom,
+                "footer button {rect:?} must scroll into view inside the short panel (top={body_top}, bottom={window_bottom})"
+            );
+        }
+        let proxy_after = h.query_by_role_and_label(Role::Button, "Fill").map(|node| node.rect());
+        assert!(
+            proxy_after.is_none_or(|r| r.height() < 8.0 || r.top() < body_top),
+            "header proxy scrolled upward/out of view in the short panel (body_top={body_top}): {proxy_after:?}"
+        );
+        let new = footer[2];
+        let before_count = h.state().app.session.active().unwrap().doc.swatches.len();
+        h.event(Event::PointerMoved(new.center()));
+        h.step();
+        h.event(Event::PointerButton { pos: new.center(), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.step();
+        h.event(Event::PointerButton { pos: new.center(), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(3);
+        assert_eq!(h.state().app.session.active().unwrap().doc.swatches.len(), before_count + 1, "scrolled-in New Swatch button is clickable");
+    }
+
+    /// Clicking the Fill/Stroke proxy updates the list's current/selected swatch on the same frame when nothing has been
+    /// explicitly picked yet.
+    #[test]
+    fn installed_proxy_click_updates_current_swatch_in_the_same_frame() {
+        let mut app = app_with_frame();
+        app.run("object.fill", json!({"swatch": "Port Fill"})).unwrap();
+        app.run("object.stroke", json!({"swatch": "[Black]"})).unwrap();
+        let mut h = harness(app, vec![show as Panel]);
+        let selected = |h: &Harness<'_, State>, name: &str| {
+            h.query_by(|node| node.role() == Role::TreeItem && node.label().is_some_and(|label| names_swatch(&label, name)))
+                .is_some_and(|node| node.accesskit_node().is_selected() == Some(true))
+        };
+        assert!(!h.state().app.ui.stroke_front);
+        assert!(selected(&h, "Port Fill"), "fill swatch starts selected");
+        assert!(!selected(&h, "[Black]"), "stroke swatch is not selected before proxy click");
+        let proxy = rect_of(&h, Role::Button, "Fill").center();
+        event(&mut h, Event::PointerMoved(proxy));
+        press(&mut h, proxy, PointerButton::Primary, true);
+        // Release runs exactly one pass: the list must reflect the toggled front target in this same pass.
+        press(&mut h, proxy, PointerButton::Primary, false);
+        assert!(h.state().app.ui.stroke_front, "proxy click brought stroke to the front");
+        assert!(selected(&h, "[Black]"), "stroke swatch became selected on the same frame");
+        assert!(!selected(&h, "Port Fill"), "fill swatch is no longer selected on the same frame");
     }
 }
