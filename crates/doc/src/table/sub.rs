@@ -1,6 +1,6 @@
 //! A cell range cut out as a table of its own (Copy and Cut of selected cells).
 
-use super::{CellRange, RowKind, Table};
+use super::{CellRange, Table};
 
 impl Table {
     /// The cells of `range`, grown to whole merged cells, as a table of their own: those rows and
@@ -9,21 +9,17 @@ impl Table {
     /// grid or is inverted; an end past the grid is clipped.
     ///
     /// Header rows lead and footer rows close this table, so the range's header and footer rows
-    /// lead and close the cut-out too; without a body row among them, all its rows are body rows.
-    /// The range's header columns are its header columns, less one when it holds no other column.
-    /// So the cut-out has a body row and a body column, as every table does. Every merge
-    /// overlapping the grown range lies inside it, so the cloned spans stay inside the cut-out's
-    /// grid.
+    /// lead and close the cut-out too; a range of those alone gives a table without a body row.
+    /// The range's header columns are the cut-out's header columns, less one when it holds no
+    /// other column. Every merge overlapping the grown range lies inside it, so the cloned spans
+    /// stay inside the cut-out's grid.
     pub fn sub_table(&self, range: CellRange) -> Option<Table> {
         let (nr, nc) = (self.nrows(), self.ncols());
         if range.r0 > range.r1 || range.c0 > range.c1 || range.r0 >= nr || range.c0 >= nc {
             return None;
         }
         let r = self.expand_range(CellRange { r1: range.r1.min(nr - 1), c1: range.c1.min(nc - 1), ..range });
-        let mut rows = self.rows.get(r.r0..=r.r1)?.to_vec();
-        if rows.iter().all(|row| row.kind != RowKind::Body) {
-            rows.iter_mut().for_each(|row| row.kind = RowKind::Body);
-        }
+        let rows = self.rows.get(r.r0..=r.r1)?.to_vec();
         let columns = self.columns.get(r.c0..=r.c1)?.to_vec();
         let mut cells = Vec::with_capacity(rows.len() * columns.len());
         for row in r.r0..=r.r1 {
@@ -77,18 +73,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// Header or footer rows alone are the body of the cut-out; beside a body row they stay.
-    #[test]
-    fn a_cut_out_has_a_body_row() {
-        let t = Table::new(1, 2, 2, 2, 1, 200.0);
-        let kinds = |r0, r1| t.sub_table(CellRange::new(r0, 0, r1, 1)).unwrap().rows.iter().map(|r| r.kind).collect::<Vec<_>>();
-        use RowKind::{Body, Footer, Header};
-        assert_eq!(t.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [Header, Header, Body, Body, Footer]);
-        assert_eq!(kinds(0, 1), [Body, Body]);
-        assert_eq!(kinds(1, 1), [Body]);
-        assert_eq!(kinds(4, 4), [Body]);
-        assert_eq!(kinds(1, 4), [Header, Body, Body, Footer]);
     }
 }
