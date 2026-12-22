@@ -193,8 +193,9 @@ impl Styles {
     /// and its values stay. The alternating row fills and strokes, which leave header and footer
     /// rows alone, skip the header rows from the start and the footer rows from the end, so rows
     /// added next to them on the body's side follow the pattern. A cell with a direct style keeps
-    /// it, and what its region style gave it stays as its own values. Start Row and Keep with Next
-    /// Row, which layout ignores on header and footer rows, are cleared.
+    /// it, and what its region style gave it stays as its own values where the body region's style
+    /// gives another. Start Row and Keep with Next Row, which layout ignores on header and footer
+    /// rows, are cleared.
     fn make_all_rows_body(&self, t: &mut Table) {
         let ts = self.table_style_of(t);
         let was = RegionSlots::of(&ts, t);
