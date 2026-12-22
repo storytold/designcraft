@@ -222,3 +222,60 @@ impl Styles {
 fn region_derived(cell: &Cell) -> bool {
     !cell.unlinked && cell.direct_style().is_none()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CellStyle, NO_TABLE_STYLE};
+
+    /// Text holding a 2 × 2 table on the table style `style`: a body cell as `from` styles it, one
+    /// on the direct style "Note", and an unlinked one.
+    fn text(from: &Styles, style: &str) -> Story {
+        let mut t = Table::new(1, 2, 2, 0, 0, 100.0);
+        from.table_style_named(style).apply_to(&mut t, &from.cell);
+        t.style = style.into();
+        t.cells[1].set_style("Note", true);
+        t.cells[1].fill = "Theirs".into();
+        t.cells[2].unlinked = true;
+        t.cells[2].fill = "Theirs".into();
+        let mut st = Story::new(crate::StoryId(1));
+        st.tables.insert(1, Arc::new(t));
+        st
+    }
+
+    fn styles(fill: &str, table: Option<&str>, note: bool) -> Styles {
+        let mut s = Styles::default();
+        for name in ["Body", "Note"].into_iter().filter(|n| note || *n != "Note") {
+            s.cell.push(CellStyle { name: name.into(), fill: Some(fill.into()), ..Default::default() });
+        }
+        s.table.extend(table.map(|name| TableStyle { name: name.into(), body: Some("Body".into()), ..Default::default() }));
+        s
+    }
+
+    /// A table lands on a style only where the document has one of its name. Without it, and under
+    /// the built-in styles that give no regions, no cell loses the look it came with.
+    #[test]
+    fn a_style_missing_where_a_table_lands_leaves_its_cells_looking_as_they_did() {
+        let from = styles("Theirs", Some("Data"), true);
+        // (table style, its name here, whether "Note" is here) → (style and fill of the body
+        // cell, fill of the cell on "Note").
+        let none = crate::color::swatch::NONE;
+        for (style, here, note, body, direct) in [
+            ("Data", Some("Data"), true, ("Body", "Ours"), "Ours"),
+            ("Data", Some("Data"), false, ("Body", "Ours"), "Theirs"),
+            ("Data", None, true, ("", "Theirs"), "Ours"),
+            ("Data", None, false, ("", "Theirs"), "Theirs"),
+            ("Gone", None, true, ("", none), "Ours"),
+            ("", None, true, ("", none), "Ours"),
+            (NO_TABLE_STYLE, None, true, ("", none), "Ours"),
+        ] {
+            let mut st = text(&from, style);
+            styles("Ours", here, note).land_copied_tables(&mut st, &from, CopiedTables::Whole);
+            let cells = &st.tables[&1].cells;
+            let case = format!("{style:?} on {here:?}, Note here: {note}");
+            assert_eq!((cells[3].style.as_str(), cells[3].fill.as_str()), body, "{case}");
+            assert_eq!((cells[1].direct_style(), cells[1].fill.as_str()), (Some("Note"), direct), "{case}");
+            assert_eq!((cells[2].unlinked, cells[2].fill.as_str()), (true, "Theirs"), "{case}: an unlinked cell stays");
+        }
+    }
+}
