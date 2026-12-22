@@ -259,7 +259,7 @@ pub(crate) fn reimport(
     if spreadsheet {
         sheet::quotes(d, &mut imp.story, &options);
     }
-    // Text on a path holds no tables, on update as on the first placement.
+    // A story only on paths holds no tables, on update as on the first placement.
     let on_path = crate::cmd::edit::story_on_path(d, sid);
     if on_path {
         let n = imp.story.tables_to_text().len();
@@ -658,8 +658,8 @@ pub(super) fn place_text(
     if too_large {
         warnings.push("not linked: the file is too large to keep linked".into());
     }
-    // Type on a path can't hold a table: placed at a caret there or into a path frame, the file's
-    // tables come in as their text.
+    // Placed at a caret in a story only on paths, or into one of its frames, the file's tables come
+    // in as their text: no frame of the story can hold one.
     let into = match caret {
         Some(t) => Some(t.story),
         None => frame.and_then(|f| match st.doc.item(f).map(|it| &it.content) {
@@ -677,6 +677,8 @@ pub(super) fn place_text(
     }
     s.edit(|d, sel| {
         let had_notes = d.stories.values().any(|st| holds_notes(st));
+        // The tables a caret's story has already; a story that is filled keeps none.
+        let had_tables = caret.and_then(|t| d.story(t.story)).map(crate::cmd::edit::anchored_table_ids).unwrap_or_default();
         add_styles(d, &imp, conflict);
         if spreadsheet {
             warnings.extend(sheet::adopt(d, &mut imp, &options, sheet::MissingStyle::Fail)?);
@@ -766,6 +768,10 @@ pub(super) fn place_text(
         let pages = if autoflow_on { autoflow(d, sid, 2000, "file.place", false)? } else { 0 };
         // Text placed into a cell oversets the cell, not the story around its table.
         let cell = caret.and_then(|t| t.cell);
+        if cell.is_none() {
+            let new = d.story(sid).map(|st| &crate::cmd::edit::anchored_table_ids(st) - &had_tables).unwrap_or_default();
+            warnings.extend(crate::cmd::edit::tables_past_paths_warning(d, sid, new));
+        }
         let cell_overset = cell.is_some_and(|c| {
             let cs = designcraft_compose::compose_story(d, sid, &Default::default());
             d.story(sid).and_then(|st| st.find_table(c.table)).is_some_and(|t| crate::cmd::table::overset_owners(&cs, t).contains(&(c.row, c.col)))

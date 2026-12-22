@@ -411,6 +411,12 @@ fn paste_slice(
         // next Backspace edits text instead of clearing them.
         sel.cells = None;
         let mut result = json!({"pos": end, "formatted": true});
+        if t.cell.is_none() && !slice.tables.is_empty() {
+            let new = d.story(t.story).map(|st| &anchored_table_ids(st) - &before).unwrap_or_default();
+            if let Some(warning) = tables_past_paths_warning(d, t.story, new) {
+                result["warnings"] = json!([warning]);
+            }
+        }
         if tables_as_text > 0 {
             result["tablesAsText"] = json!(tables_as_text);
             result["warnings"] = json!([tables_as_text_warning(tables_as_text)]);
@@ -694,6 +700,26 @@ fn paste_text_frame(
 /// What paste and place say when type on a path takes `n` tables as their text.
 pub(crate) fn tables_as_text_warning(n: usize) -> String {
     format!("text on a path can't hold a table; {n} table(s) converted to text")
+}
+
+/// What a command that puts the tables `new` into `story` says when some of them don't show: they
+/// come after everything the story's frames that hold tables have room for, and only type on a path
+/// follows.
+pub(crate) fn tables_past_paths_warning(
+    doc: &designcraft_doc::Document,
+    story: designcraft_doc::StoryId,
+    new: impl IntoIterator<Item = u64>,
+) -> Option<String> {
+    let last = *doc.story(story)?.frames.last()?;
+    if doc.item(last).or_else(|| doc.anchored_item(last))?.text_frame()?.options.holds_tables() {
+        return None;
+    }
+    let cs = designcraft_compose::compose_story(doc, story, &Default::default());
+    let shows = |id: &u64| cs.frames.iter().any(|f| f.tables.iter().any(|t| t.table == *id));
+    let n = new.into_iter().filter(|id| !shows(id)).count();
+    (n > 0).then(|| {
+        format!("{n} table(s) and the text after don't show: only text on a path follows here, which can't hold a table. Add or enlarge a text frame")
+    })
 }
 
 /// Whether every frame of `story` is type on a path, so none can hold a table

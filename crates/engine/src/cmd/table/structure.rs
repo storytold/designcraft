@@ -306,6 +306,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         *sel = Selection::text(TextSel { story: t.story, anchor: 0, focus: 0, frame: t.frame, cell: Some(CellAddr { table: id, row: 0, col: 0 }) });
         let parent = t.cell.map(|c| json!({"table": c.table, "row": c.row, "col": c.col}));
         let mut out = json!({"story": t.story.0, "table": id, "parent": parent});
+        if t.cell.is_none()
+            && let Some(warning) = crate::cmd::edit::tables_past_paths_warning(d, t.story, [id])
+        {
+            out["warnings"] = json!([warning]);
+        }
         if let Some(f) = frame {
             out["frame"] = json!(f);
         }
@@ -393,7 +398,11 @@ pub(super) fn convert_from_text(s: &mut Session, p: &Value) -> Result<Value> {
         let ins_len = st.len().saturating_sub(len0.saturating_sub(b - a));
         d.adjust_text_ranges(t.story, a..b, ins_len);
         *sel = Selection::text(TextSel::caret(t.story, anchor));
-        Ok(json!({"table": id, "rows": data.len()}))
+        let mut out = json!({"table": id, "rows": data.len()});
+        if let Some(warning) = crate::cmd::edit::tables_past_paths_warning(d, t.story, [id]) {
+            out["warnings"] = json!([warning]);
+        }
+        Ok(out)
     })
 }
 

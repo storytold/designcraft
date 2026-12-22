@@ -3756,6 +3756,67 @@ fn a_story_on_a_path_and_in_a_frame_takes_tables() {
     }
 }
 
+/// A table put at a caret that only paths follow doesn't show, and the result says so, whichever way
+/// it came; not when a frame that can hold it follows, nor when an ordinary frame is just full.
+#[test]
+fn a_table_that_only_paths_follow_warns_that_it_does_not_show() {
+    let html = "<table><tr><td>a</td><td>b</td></tr></table>";
+    for (last, warns) in [("path", true), ("frame", false), ("none", false)] {
+        for way in ["insert", "convert", "paste a copy", "paste HTML", "place"] {
+            let (mut s, _, _) = session_with_frame();
+            let t = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+            let (source, id) = (t["story"].as_u64().unwrap(), t["table"].as_u64().unwrap());
+            let a = s.doc().unwrap().doc.story(doc::StoryId(source)).unwrap().table_anchor(id).unwrap();
+            let full = s.execute("frame.create", &json!({"rect": [360, 36, 560, 52], "content": "text", "text": "Full"})).unwrap();
+            let sid = full["story"].as_u64().unwrap();
+            let next = match last {
+                "path" => {
+                    let line = s.execute("line.create", &json!({"a": [36, 700], "b": [536, 700]})).unwrap()["id"].clone();
+                    s.execute("type.onPath", &json!({"id": line, "text": "On the path"})).unwrap();
+                    Some(line)
+                }
+                "frame" => {
+                    Some(s.execute("frame.create", &json!({"rect": [360, 100, 560, 400], "content": "text", "text": "In"})).unwrap()["id"].clone())
+                }
+                _ => None,
+            };
+            if let Some(next) = next {
+                s.execute("text.thread", &json!({"from": full["id"], "to": next})).unwrap();
+            }
+            s.execute("text.select", &json!({"story": source, "anchor": a, "focus": a + designcraft_doc::TABLE_ANCHOR.len_utf8()})).unwrap();
+            let copied = s.execute("edit.copy", &json!({})).unwrap()["text"].clone();
+            let end = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().len();
+            s.execute("text.select", &json!({"story": sid, "anchor": end, "focus": end})).unwrap();
+            let before = s.doc().unwrap().doc.stories.clone();
+            let r = match way {
+                "insert" => s.execute("table.insert", &json!({"rows": 1, "cols": 2})),
+                "convert" => s.execute("table.convertFromText", &json!({})),
+                "paste a copy" => s.execute("edit.paste", &json!({"text": copied})),
+                "paste HTML" => s.execute("edit.paste", &json!({"text": "a\tb", "html": html})),
+                _ => {
+                    let dir = std::env::temp_dir().join(format!("dc-past-paths-{}-{last}", std::process::id()));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let file = dir.join("t.md");
+                    std::fs::write(&file, "| a | b |\n|---|---|\n| c | d |\n").unwrap();
+                    s.execute("file.place", &json!({"path": file.to_string_lossy()}))
+                }
+            };
+            let r = r.unwrap_or_else(|e| panic!("{way}, {last}: {e}"));
+            check(&s);
+            let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+            assert_eq!(st.tables.len(), 1, "{way}, {last}: {:?}", st.text);
+            let warned = r["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().unwrap().contains("don't show")));
+            let shown = {
+                let cs = designcraft_compose::compose_story(&s.doc().unwrap().doc, doc::StoryId(sid), &Default::default());
+                cs.frames.iter().any(|f| !f.tables.is_empty())
+            };
+            assert_eq!((warned, shown), (warns, last == "frame"), "{way}, {last}: {r}");
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert_eq!(s.doc().unwrap().doc.stories, before, "{way}, {last}: undone");
+        }
+    }
+}
+
 /// The footnote command refuses table cells, but an opened file can put a note there.
 #[test]
 fn convert_table_to_text_keeps_what_a_cells_footnote_holds() {
