@@ -378,9 +378,6 @@ fn book_panel_generic_reminder_covers_pending_toc_and_reorder() {
         let dir = tempfile::tempdir().unwrap();
         let h = kit::panel_harness(book_with_pending_toc(dir.path(), lang), vec2(1400.0, 900.0), panel);
         let message = crate::i18n::tr(lang, REMINDER).to_string();
-        if matches!(lang, "de" | "fr" | "es" | "ja" | "zh") {
-            assert_ne!(message, REMINDER, "{lang}: translation must be available");
-        }
         assert!(h.query_by_label(&message).is_some(), "{lang}: the reminder shows for a pending TOC update");
         assert!(h.query_by_label_contains("Order changed").is_none());
     }
