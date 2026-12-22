@@ -152,7 +152,7 @@ impl Story {
             if obj.caption_id.is_some() {
                 continue;
             }
-            if let Some(&caption) = links.get(&obj.item.id).filter(|c| ids.contains(c)) {
+            if let Some(&caption) = links.get(&obj.item.id).filter(|c| ids.contains(*c)) {
                 Arc::make_mut(obj).caption_id = Some(caption);
             }
         }
