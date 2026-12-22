@@ -394,7 +394,7 @@ fn page_steps_count_from_the_buttons_own_page_in_every_export() {
             let (_, text) = export(d, PdfOptions { standard, spreads, pages, media: true, ..PdfOptions::default() });
             if standard == Standard::None { first_widget_target(&text) } else { first_link_target(&text) }
         };
-        for page in 0..4 {
+        for page in 0..4usize {
             let (to_next, to_previous) = ((page < 3).then(|| page + 1), page.checked_sub(1));
             for (action, to) in [(next(), to_next), (previous(), to_previous)] {
                 let label = format!("{} on page {}, {standard:?}", action.kind(), page + 1);
