@@ -7,13 +7,14 @@ pub(super) fn transparent(it: &designcraft_doc::Item) -> bool {
 
 /// Transparency Flattener: each object involving transparency becomes an opaque image of its
 /// area as it looks over what's beneath it (so the rest stays vector); spreads whose parent items
-/// involve transparency are rasterised whole. Works on a copy of the document made for export.
+/// involve transparency are rasterised whole (with the document bleed when `bleed` is on). Works on a copy of the document made for export.
 /// Returns the copy, the number of rasterised regions and, for each region drawn object by
 /// object, its [`Covered`] part of the source (the images show it as the renderer draws it).
 pub(super) fn flatten(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
     ppi: f64,
+    bleed: bool,
 ) -> (designcraft_doc::Document, usize, Vec<Covered>) {
     use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape, SpreadRef};
     let mut out = d.clone();
@@ -66,32 +67,11 @@ pub(super) fn flatten(
             // spread alone: the normal export pipeline already emits an empty page.
             let Some(lid) = out.layers.iter().find(|layer| designcraft_pdf::layer_exported(layer)).map(|layer| layer.id) else { continue };
             let opts = designcraft_render::RenderOptions { printing_only: true, background: Some([255, 255, 255, 255]), ..Default::default() };
-            // Each image takes in the document bleed, so what shows there survives; not across
-            // the spine, where the neighbouring page's image is.
-            let outer = sp.outer_page_indices();
-            let bleed = sp.bleed_rect(d.settings.bleed.map(|v| v.max(0.0)));
+            // With the bleed option, each image takes in the document bleed, so what shows there
+            // survives; without it the images end at the trim, so nothing outside it is embedded.
             let mut images = Vec::new();
-            for (pi, pg) in sp.pages.iter().enumerate() {
-                let page = pg.bounds();
-                let mut r = page;
-                if let (Some(b), Some((left, right))) = (bleed, outer) {
-                    let top = d.settings.bleed[0].max(0.0);
-                    let bottom = d.settings.bleed[1].max(0.0);
-                    r.y0 -= top;
-                    r.y1 += bottom;
-                    if pi == left {
-                        r.x0 = b.x0;
-                    }
-                    if pi == right {
-                        r.x1 = b.x1;
-                    }
-                }
-                // A page too large to render with its bleed still gets its trim area.
-                let img = rr
-                    .render_area(d, cache, si, r, k, &opts)
-                    .map(|img| (r, img))
-                    .or_else(|| rr.render_area(d, cache, si, page, k, &opts).map(|img| (page, img)));
-                images.extend(img);
+            for r in crate::flattener::whole_page_areas(d, si, ppi, bleed).into_iter().flatten() {
+                images.extend(rr.render_area(d, cache, si, r, k, &opts).map(|img| (r, img)));
             }
             let osp = std::sync::Arc::make_mut(&mut out.spreads[si]);
             osp.items.clear();

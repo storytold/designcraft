@@ -285,7 +285,7 @@ pub(super) fn draw_flattener_preview(app: &DesignApp, painter: &egui::Painter, x
         let rects: Vec<DRect> = match (mode, slot.spread) {
             (H::None, _) => return,
             (_, SpreadRef::Doc(si)) => {
-                let p = crate::panels::flattener::spread_preview(painter.ctx(), doc, si, ppi);
+                let p = crate::panels::flattener::spread_preview(painter.ctx(), doc, si, ppi, app.ui.pdf_export.bleed);
                 match mode {
                     H::Transparent => p.transparent.iter().map(|(_, r)| *r).collect(),
                     H::Affected => p.affected.iter().map(|(_, r)| *r).collect(),
