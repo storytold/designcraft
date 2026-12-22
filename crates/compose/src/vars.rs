@@ -39,6 +39,16 @@ pub fn has_running(doc: &Document, st: &Story) -> bool {
     story_any(st, 0, &|s| text_has_running(doc, &s.text))
 }
 
+/// Byte position in `st`'s own text of its first running-header instance, or `Some(0)` when one
+/// is only in a table cell, footnote or endnote (its text can move the story's later text).
+/// `None` when the story has no running-header instance.
+fn first_running_pos(doc: &Document, st: &Story) -> Option<usize> {
+    let own = st.text.char_indices().find_map(|(p, c)| {
+        var_index(c).filter(|&i| matches!(doc.text_variables.get(i).map(|v| &v.kind), Some(VarKind::RunningHeader { .. }))).map(|_| p)
+    });
+    own.or_else(|| has_running(doc, st).then_some(0))
+}
+
 /// Absolute page showing story byte `pos` of a composed story.
 pub fn page_of(doc: &Document, cs: &ComposedStory, pos: usize) -> Option<usize> {
     let (fi, ..) = crate::caret(cs, pos)?;
@@ -123,10 +133,15 @@ impl RunningIndex {
                 continue;
             }
             let cs = get(*sid);
+            // A provisional composition of a story with a running header can place its later
+            // text differently once the header has its text (a long header wraps a line and can
+            // push it to the next page), so positions at or after the first running-header
+            // instance are not published. Text before it does not depend on the header's width.
+            let first_running = first_running_pos(doc, st);
             if para_hit {
                 for (pi, r) in st.para_ranges().into_iter().enumerate() {
                     let key = (st.paras[pi].style.clone(), false);
-                    if !wanted.contains(&key) {
+                    if !wanted.contains(&key) || first_running.is_some_and(|p| r.start >= p) {
                         continue;
                     }
                     if text_has_running(doc, &st.text[r.clone()]) {
@@ -144,7 +159,7 @@ impl RunningIndex {
             if char_hit {
                 for (r, f) in st.runs() {
                     let key = (f.style.clone(), true);
-                    if !wanted.contains(&key) {
+                    if !wanted.contains(&key) || first_running.is_some_and(|p| r.start >= p) {
                         continue;
                     }
                     if text_has_running(doc, &st.text[r.clone()]) {

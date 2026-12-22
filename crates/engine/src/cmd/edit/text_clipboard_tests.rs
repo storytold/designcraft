@@ -750,3 +750,27 @@ fn pasting_a_running_header_into_a_heading_story_keeps_its_headings_indexed() {
     assert!(d.story(target).unwrap().text.contains(&var_char(head).unwrap().to_string()), "the pasted marker names Head");
     assert_eq!(s.cache.running_index(&d).value("Heading", false, Default::default(), 0), "Title");
 }
+
+/// A heading after a running-header marker in the same story does not get the page of the
+/// provisional composition (which shows the header with no text); the heading before the marker
+/// still does. A header that gets longer can wrap a line and move later text to another page.
+#[test]
+fn headings_after_a_running_header_marker_stay_out_of_the_index() {
+    use designcraft_doc::vars::Use;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
+    s.execute("variables.define", &json!({"name": "Head", "type": "runningHeader", "style": "Heading"})).unwrap();
+    let target = frame(&mut s, "Title\n\nLater");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 5})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+    s.execute("text.select", &json!({"story": target.0, "anchor": 7, "focus": 12})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+    // Put the running header in the second paragraph, between the two headings.
+    s.execute("text.select", &json!({"story": target.0, "anchor": 6, "focus": 6})).unwrap();
+    s.execute("variables.insert", &json!({"name": "Head"})).unwrap();
+    let d = s.doc().unwrap().doc.clone();
+    let index = s.cache.running_index(&d);
+    assert_eq!(index.value("Heading", false, Use::FirstOnPage, 0), "Title");
+    assert_eq!(index.value("Heading", false, Use::LastOnPage, 0), "Title", "Later is not indexed");
+}
