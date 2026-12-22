@@ -16,6 +16,7 @@ use craft_ui_widgets::runtime::drag::{DropMark, DropTarget, DropZone, zone_targe
 use craft_ui_widgets::style::TypeRole;
 use designcraft_doc::Document;
 use designcraft_engine::trapping::{self, DEFAULT, NO_TRAP};
+use designcraft_geom::format_measure;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
@@ -265,15 +266,17 @@ impl DisplayOrder<String> for Lines {
 
 impl ItemSource<String> for Lines {}
 
+/// The rows of `doc`, with the trap widths in its ruler unit.
 fn lines(doc: &Document, lang: &str) -> Lines {
     let usage = trapping::Usage::of(doc);
+    let measure = |points: f64| format_measure(points, doc.settings.horizontal_units);
     Lines(
         trapping::rows(doc)
             .into_iter()
             .map(|r| {
-                let widths = tr(lang, "Trap width {default} pt, black {black} pt")
-                    .replace("{default}", &r.settings.width_default.to_string())
-                    .replace("{black}", &r.settings.width_black.to_string());
+                let widths = tr(lang, "Trap width {default}, black {black}")
+                    .replace("{default}", &measure(r.settings.width_default))
+                    .replace("{black}", &measure(r.settings.width_black));
                 let pages = usage.pages(&r.name);
                 let used = if r.name == DEFAULT && usage.unassigned() > 0 {
                     Some(tr(lang, "Used by all pages without an assignment").to_owned())
@@ -425,10 +428,12 @@ fn say_error(app: &mut DesignApp, run: impl FnOnce(&mut DesignApp) -> Result<Val
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod tests {
+    use designcraft_engine::trapping::TrapSettings;
+    use designcraft_geom::{Unit, format_measure};
     use egui::accesskit::Role;
     use egui::{Key, Modifiers};
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable as _;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use serde_json::json;
 
     use crate::DesignApp;
@@ -437,7 +442,10 @@ mod tests {
 
     /// The panel beside its dialogs, over a document with the presets `names`.
     fn panel(names: &[&str]) -> Harness<'static, DesignApp> {
-        let mut app = kit::app(1, false);
+        panel_over(kit::app(1, false), names)
+    }
+
+    fn panel_over(mut app: DesignApp, names: &[&str]) -> Harness<'static, DesignApp> {
         for name in names {
             app.run("trap.presetSave", json!({"name": name})).unwrap();
         }
@@ -500,5 +508,42 @@ mod tests {
         let left = h.state_mut().run("trap.presetUnused", json!({})).unwrap();
         assert_eq!(left, json!(["C"]));
         assert!(row(&h, "C").is_focused(), "the next row has the focus");
+    }
+
+    /// The row and the options show the trap widths in the document's ruler unit, and a number typed without a unit is
+    /// in it too.
+    #[test]
+    fn trap_widths_are_in_the_ruler_unit_of_the_document() {
+        for (name, unit) in [("points", Unit::Points), ("millimeters", Unit::Millimeters)] {
+            let mut app = kit::app(1, false);
+            app.run("document.preferences", json!({"horizontalUnits": name, "verticalUnits": name})).unwrap();
+            let mut h = panel_over(app, &["Coated"]);
+            let row_text = |h: &Harness<'_, DesignApp>| {
+                let row = row(h, "Coated");
+                let node = row.accesskit_node();
+                format!("{} {}", node.label().unwrap_or_default(), node.description().unwrap_or_default())
+            };
+            let field = |h: &Harness<'_, DesignApp>, label: &str| {
+                let node = h.query_all_by_label(label).find(|n| kit::FIELD.contains(&n.accesskit_node().role()));
+                node.unwrap_or_else(|| panic!("no field named {label}")).accesskit_node().value().unwrap_or_default()
+            };
+            let built_in = TrapSettings::default();
+            let (default, black) = (format_measure(built_in.width_default, unit), format_measure(built_in.width_black, unit));
+            let shown = row_text(&h);
+            assert!(shown.contains(&default) && shown.contains(&black), "{name}: {shown}");
+
+            trap_forms::open_options(h.state_mut(), Some("Coated")).unwrap();
+            kit::steps(&mut h, 3);
+            assert_eq!((field(&h, "Default:"), field(&h, "Black:")), (default, black), "{name}");
+            kit::type_and_commit(&mut h, "Default:", 0, "1.2");
+            crate::dialogs::confirm(h.state_mut()).unwrap();
+            kit::steps(&mut h, 3);
+            let saved = h.state_mut().run("preset.get", json!({"kind": "trap", "name": "Coated", "source": "document"})).unwrap();
+            let width = saved["settings"]["widthDefault"].as_f64().unwrap();
+            // Presets keep widths to a thousandth of a point.
+            assert!((width - unit.to_pt(1.2)).abs() < 0.001, "{name}: {width}");
+            let shown = row_text(&h);
+            assert!(shown.contains(&format_measure(width, unit)), "{name}: {shown}");
+        }
     }
 }

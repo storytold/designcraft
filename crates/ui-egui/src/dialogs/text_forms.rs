@@ -212,7 +212,7 @@ pub(super) fn measure_edit(ui: &mut Ui, salt: &str, label: &str, shown: Option<f
 }
 
 /// [`measure_edit`], and whether a length typed outside the range was held to it in this pass, also when that left the
-/// value as it was.
+/// value as it was. A length that reads the same as the limit in `unit` is the limit, rounded as the field shows it.
 pub(super) fn measure_edit_held(
     ui: &mut Ui,
     salt: &str,
@@ -246,7 +246,7 @@ pub(super) fn measure_edit_held(
     }
     let Some(typed) = ended.and_then(|after| parse_measure(&after, unit).ok()).filter(|v| v.is_finite()) else { return (None, false) };
     let value = typed.clamp(range.0, range.1);
-    (shown.is_none_or(|before| (before - value).abs() > 1e-9).then_some(value), value != typed)
+    (shown.is_none_or(|before| (before - value).abs() > 1e-9).then_some(value), format_measure(value, unit) != format_measure(typed, unit))
 }
 
 /// A measure attribute, in points.
