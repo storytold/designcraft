@@ -207,7 +207,8 @@ fn a_broken_cell_link_is_reported_as_an_idml_loss_only_when_it_comes_back() {
     assert!(s.doc().unwrap().doc.stories.values().any(|st| st.find_table(outer).is_some_and(|t| t.cell(1, 0).unwrap().unlinked)));
     assert_eq!(lost(&mut s), 0);
     assert!(!warned(&mut s));
-    s.execute("file.saveACopy", &json!({"path": dir.join("Same.idml").to_string_lossy()})).unwrap();
+    let same = dir.join("Same.idml");
+    s.execute("file.saveACopy", &json!({"path": same.to_string_lossy()})).unwrap();
 
     s.execute("style.cell.breakLink", &json!({"table": inner, "row": 0, "col": 1})).unwrap();
     assert_eq!(lost(&mut s), 1);
@@ -216,6 +217,23 @@ fn a_broken_cell_link_is_reported_as_an_idml_loss_only_when_it_comes_back() {
     let e = s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap_err();
     assert!(e.to_string().starts_with(super::bytes::LOSSY_IDML_SAVE), "{e}");
     assert!(!path.exists(), "nothing written");
+    s.execute("file.saveACopy", &json!({"path": path.to_string_lossy(), "allowLoss": true})).unwrap();
+
+    // Opened again, the counted cell follows its table style's cell style, and the other cell none.
+    let insets_after_an_edit = |file: &std::path::Path, rows: usize, (r, c): (usize, usize)| {
+        let mut s = Session::new();
+        s.execute("file.open", &json!({"path": file.to_string_lossy()})).unwrap();
+        for name in ["Body", "Note"] {
+            s.execute("style.cell.edit", &json!({"name": name, "insets": 15})).unwrap();
+        }
+        fn find(st: &designcraft_doc::Story, rows: usize) -> Option<&designcraft_doc::Table> {
+            st.tables.values().find_map(|t| if t.nrows() == rows { Some(&**t) } else { t.cells.iter().find_map(|c| find(&c.text, rows)) })
+        }
+        let d = &s.doc().unwrap().doc;
+        d.stories.values().find_map(|st| find(st, rows)).unwrap().cell(r, c).unwrap().insets
+    };
+    assert_eq!(insets_after_an_edit(&path, 1, (0, 1)), [15.0; 4]);
+    assert_eq!(insets_after_an_edit(&same, 2, (1, 0)), [9.0; 4]);
 
     // With the whole table's link broken too, no style is left to follow.
     s.execute("style.table.breakLink", &json!({"table": inner})).unwrap();
