@@ -3550,6 +3550,155 @@ fn place_gun_grid_cmd_and_ctrl_arrows_adjust_column_and_row_gutters() {
     );
 }
 
+/// Holding Shift during a place-cursor drag unconstrains the frame (switching the readout to W/H),
+/// and holding Space repositions the frame (or grid) without changing its size.
+#[test]
+fn place_gun_shift_unconstrains_and_space_repositions_during_drag() {
+    let d = Document::new(&NewDocument::default());
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let mut cx = ctx(&d, &s, &c, &l);
+    cx.loaded = Some((40.0, 20.0));
+    let shift = Mods { shift: true, ..Default::default() };
+    let space = Mods { space: true, ..Default::default() };
+    let shift_space = Mods { shift: true, space: true, ..Default::default() };
+
+    let marquee = |ov: &[Overlay]| -> Rect {
+        ov.iter()
+            .find_map(|o| match o {
+                Overlay::Marquee(r) => Some(*r),
+                _ => None,
+            })
+            .expect("marquee overlay")
+    };
+    let measure = |ov: &[Overlay]| -> String {
+        ov.iter()
+            .find_map(|o| match o {
+                Overlay::Measure { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("measure overlay")
+    };
+
+    let mut t = create("placeGun");
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, 100.0, 100.0));
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 180.0, 300.0));
+    let ov_constrained = t.overlays(&cx);
+    let r_constrained = marquee(&ov_constrained);
+    assert_eq!(r_constrained, Rect::new(100.0, 100.0, 180.0, 140.0));
+    assert!(measure(&ov_constrained).starts_with("X: "), "{ov_constrained:?}");
+
+    // Holding Shift unconstrains the frame to the full drag box and switches the readout to W/H.
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 180.0, 300.0).with_mods(shift));
+    let ov_unconstrained = t.overlays(&cx);
+    let r_unconstrained = marquee(&ov_unconstrained);
+    assert!(r_unconstrained.height() > r_constrained.height(), "{r_unconstrained:?} vs {r_constrained:?}");
+    assert_eq!(r_unconstrained, Rect::new(100.0, 100.0, 180.0, 300.0));
+    assert!(measure(&ov_unconstrained).starts_with("W: "), "{ov_unconstrained:?}");
+
+    // Releasing Shift restores the proportional frame.
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 180.0, 300.0));
+    assert_eq!(marquee(&t.overlays(&cx)), r_constrained);
+
+    // Holding Space translates the frame without changing its size.
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 230.0, 330.0).with_mods(space));
+    let r_moved = marquee(&t.overlays(&cx));
+    assert_eq!(r_moved, Rect::new(150.0, 130.0, 230.0, 170.0));
+
+    // Releasing Space resumes resizing from the repositioned anchor (150, 130).
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 270.0, 360.0));
+    let r_resized = marquee(&t.overlays(&cx));
+    assert_eq!(r_resized, Rect::new(150.0, 130.0, 270.0, 190.0));
+
+    // Shift+Space repositions the unconstrained frame; release with Shift emits `unconstrained: true`.
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 280.0, 340.0).with_mods(shift_space));
+    let preview = marquee(&t.overlays(&cx));
+    assert_eq!(preview, Rect::new(160.0, 110.0, 280.0, 340.0));
+    let out = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, 280.0, 340.0).with_mods(shift));
+    let [Action::Exec(cmd, p)] = out.as_slice() else { panic!("{out:?}") };
+    assert_eq!(cmd, "place.drop");
+    assert_eq!(p["unconstrained"], serde_json::json!(true));
+    let sr = l.spread_at(Point::new(160.0, 110.0)).unwrap().0;
+    let expected = l.xf(sr).inverse().transform_rect_bbox(preview);
+    assert_eq!(p["rect"], serde_json::json!([expected.x0, expected.y0, expected.x1, expected.y1]));
+
+    // Space also repositions a multi-cell place grid without resizing its cells.
+    let mut g = create("placeGun");
+    let _ = g.pointer(&cx, &PointerEvent::new(PointerKind::Down, 100.0, 100.0));
+    let _ = g.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 300.0, 200.0));
+    assert_eq!(g.key(&cx, ToolKey::Right, Mods::default()), vec![Action::Handled]);
+    let before: Vec<Rect> = g
+        .overlays(&cx)
+        .into_iter()
+        .filter_map(|o| match o {
+            Overlay::Marquee(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(before.len(), 2);
+    let _ = g.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 340.0, 225.0).with_mods(space));
+    let after: Vec<Rect> = g
+        .overlays(&cx)
+        .into_iter()
+        .filter_map(|o| match o {
+            Overlay::Marquee(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(after.len(), 2);
+    for (b, a) in before.iter().zip(&after) {
+        assert_eq!(*a, Rect::new(b.x0 + 40.0, b.y0 + 25.0, b.x1 + 40.0, b.y1 + 25.0));
+    }
+
+    // Release matches the previewed unconstrained state even if Up carries a different Shift flag.
+    let mut u = create("placeGun");
+    let _ = u.pointer(&cx, &PointerEvent::new(PointerKind::Down, 100.0, 100.0));
+    let _ = u.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 180.0, 300.0).with_mods(shift));
+    let shown = marquee(&u.overlays(&cx));
+    let out = u.pointer(&cx, &PointerEvent::new(PointerKind::Up, 180.0, 300.0));
+    let [Action::Exec(cmd, p)] = out.as_slice() else { panic!("{out:?}") };
+    assert_eq!(cmd, "place.drop");
+    assert_eq!(p["unconstrained"], serde_json::json!(true));
+    let expected = l.xf(sr).inverse().transform_rect_bbox(shown);
+    assert_eq!(p["rect"], serde_json::json!([expected.x0, expected.y0, expected.x1, expected.y1]));
+
+    let mut c_tool = create("placeGun");
+    let _ = c_tool.pointer(&cx, &PointerEvent::new(PointerKind::Down, 100.0, 100.0));
+    let _ = c_tool.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 180.0, 300.0));
+    let shown = marquee(&c_tool.overlays(&cx));
+    let out = c_tool.pointer(&cx, &PointerEvent::new(PointerKind::Up, 180.0, 300.0).with_mods(shift));
+    let [Action::Exec(cmd, p)] = out.as_slice() else { panic!("{out:?}") };
+    assert_eq!(cmd, "place.drop");
+    assert!(p.get("unconstrained").is_none(), "{p:?}");
+    let expected = l.xf(sr).inverse().transform_rect_bbox(shown);
+    assert_eq!(p["rect"], serde_json::json!([expected.x0, expected.y0, expected.x1, expected.y1]));
+
+    // On a quarter-turned spread the constrained preview is computed in spread space so it matches
+    // what release places.
+    let mut rot = Document::new(&NewDocument::default());
+    std::sync::Arc::make_mut(&mut rot.spreads[0]).pages[0].view_rotation = 1;
+    let rot_layout = CanvasLayout::new(&rot, false);
+    let mut rot_cx = ctx(&rot, &s, &c, &rot_layout);
+    rot_cx.loaded = Some((40.0, 20.0));
+    let mut rt = create("placeGun");
+    let _ = rt.pointer(&rot_cx, &PointerEvent::new(PointerKind::Down, 100.0, 100.0));
+    let _ = rt.pointer(&rot_cx, &PointerEvent::new(PointerKind::Drag, 180.0, 300.0));
+    let rot_preview = marquee(&rt.overlays(&rot_cx));
+    let out = rt.pointer(&rot_cx, &PointerEvent::new(PointerKind::Up, 180.0, 300.0));
+    let [Action::Exec(cmd, p)] = out.as_slice() else { panic!("{out:?}") };
+    assert_eq!(cmd, "place.drop");
+    let rot_sr = rot_layout.spread_at(Point::new(100.0, 100.0)).unwrap().0;
+    let placed: Vec<f64> = p["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let placed_canvas = rot_layout.xf(rot_sr).transform_rect_bbox(Rect::new(placed[0], placed[1], placed[2], placed[3]));
+    for (g, w) in [
+        (rot_preview.x0, placed_canvas.x0),
+        (rot_preview.y0, placed_canvas.y0),
+        (rot_preview.x1, placed_canvas.x1),
+        (rot_preview.y1, placed_canvas.y1),
+    ] {
+        assert!((g - w).abs() < 1e-6, "preview {rot_preview:?} vs placed {placed_canvas:?}");
+    }
+}
+
 /// A turned object's handles sit on its own (turned) box, not on the bounding box around it; a
 /// drag on one resizes it along its own axes (`transform.resize` with `own`).
 #[test]

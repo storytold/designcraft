@@ -486,10 +486,10 @@ fn pointer_cursor(app: &mut DesignApp, ui: &egui::Ui, xf: &Xf, p: Pos2) -> Curso
         Cursor::HandGrab
     } else if zoom {
         if ui.input(|i| i.modifiers.alt) { Cursor::ZoomOut } else { Cursor::ZoomIn }
-    } else if (space && !ui.input(|i| i.modifiers.command)) || alt_text {
+    } else if (!tool_drag && space && !ui.input(|i| i.modifiers.command)) || alt_text {
         Cursor::Hand
     } else {
-        app.session.cursor(xf.to_canvas(p), ui.input(|i| mods(i, false)), app.view_info())
+        app.session.cursor(xf.to_canvas(p), ui.input(|i| mods(i, space)), app.view_info())
     };
     // A column guide that a press would drag, or one being dragged: a resize cursor across it.
     let dragging = ui.data(|d| d.get_temp::<ColumnDrag>(egui::Id::unique((COLUMN_DRAG, app.pane)))).map(|g| g.spread);

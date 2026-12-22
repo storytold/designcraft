@@ -78,12 +78,13 @@ fn modifiers_id() -> egui::Id {
 /// matching the tools' 3 px threshold instead of waiting for egui's 6 px `max_click_dist`.
 const DRAG_THRESHOLD_PX: f32 = 3.0;
 
-/// Active primary press owned by the canvas: where it went down, the last screen position sent
-/// to the tool, and whether it has crossed into a drag.
+/// Active primary press owned by the canvas: where it went down, the last screen position and
+/// modifiers sent to the tool, and whether it has crossed into a drag.
 #[derive(Clone, Copy, Debug)]
 struct CanvasPress {
     origin: Pos2,
     last: Pos2,
+    last_mods: Mods,
     dragging: bool,
 }
 
@@ -442,9 +443,10 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         if !st.dragging && (egui_dragged || (p - st.origin).length() >= DRAG_THRESHOLD_PX) {
             st.dragging = true;
         }
-        if st.dragging && p != st.last {
+        if st.dragging && (p != st.last || m != st.last_mods) {
             events.push(PointerEvent { kind: PointerKind::Drag, pos: pos(p), mods: m, clicks: 1 });
             st.last = p;
+            st.last_mods = m;
         }
     };
     // The craft UI runtime gives a pass at most one press, as its last pointer event, so the pass that carries a new
@@ -476,7 +478,7 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         caret::reset(ui.ctx());
         events.push(PointerEvent { kind: PointerKind::Down, pos: pos(o), mods: m, clicks: n });
         down = true;
-        press = Some(CanvasPress { origin: o, last: o, dragging: false });
+        press = Some(CanvasPress { origin: o, last: o, last_mods: m, dragging: false });
     }
     let drag_pos = if released { ui.input(|i| primary_release_pos(&i.events)).or(latest) } else { latest };
     // Deliver drags from the tools' 3 px threshold instead of waiting for egui's 6 px

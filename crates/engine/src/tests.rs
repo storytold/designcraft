@@ -753,6 +753,50 @@ Y: 100.00%")),
     assert_eq!(s.cursor(p(300.0, 300.0), Mods::default(), v), Cursor::Crosshair);
 }
 
+/// Shift during a place-cursor drag creates an unconstrained frame with the graphic fitted
+/// proportionally centered inside it; Space repositions the frame while dragging.
+#[test]
+fn place_gun_shift_unconstrains_and_space_repositions_placed_frame() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind};
+    let mut s = session();
+    let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+    let b64 = cmd::base64_encode(&png);
+    let v = ViewInfo::at_zoom(1.0);
+    let shift = Mods { shift: true, ..Default::default() };
+    let space = Mods { space: true, ..Default::default() };
+
+    // Shift-drag 80 × 200 for a 40 × 20 graphic: frame keeps 80 × 200; graphic scales 2× (80 × 40)
+    // and sits centered vertically inside the frame.
+    s.execute("place.load", &json!({"base64": b64, "name": "a.png"})).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 180.0, 300.0).with_mods(shift), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 180.0, 300.0).with_mods(shift), v).unwrap();
+    let it = s.doc().unwrap().doc.spreads[0].items.last().unwrap().clone();
+    assert_eq!(it.bounds(), designcraft_geom::Rect::new(100.0, 100.0, 180.0, 300.0));
+    let designcraft_doc::Content::Graphic(g) = &it.content else { panic!("expected graphic") };
+    let placed_graphic = g.xf.transform_rect_bbox(designcraft_geom::Rect::new(0.0, 0.0, g.size.0, g.size.1));
+    assert_eq!(placed_graphic, designcraft_geom::Rect::new(100.0, 180.0, 180.0, 220.0));
+
+    // Drag, hold Space to move by (+50, +30), release Space and release: frame lands shifted.
+    s.execute("place.load", &json!({"base64": b64, "name": "a.png"})).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 180.0, 300.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 230.0, 330.0).with_mods(space), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 230.0, 330.0), v).unwrap();
+    let it = s.doc().unwrap().doc.spreads[0].items.last().unwrap().clone();
+    assert_eq!(it.bounds(), designcraft_geom::Rect::new(150.0, 130.0, 230.0, 170.0));
+
+    // Invalid `unconstrained` parameter or combining it with `frame` is rejected without consuming
+    // the loaded image.
+    s.execute("place.load", &json!({"base64": b64, "name": "a.png"})).unwrap();
+    assert!(s.execute("place.drop", &json!({"rect": [10, 10, 90, 90], "unconstrained": "yes"})).is_err());
+    assert!(s.loaded.is_some());
+    let f = s.execute("frame.create", &json!({"rect": [10, 10, 90, 90]})).unwrap()["id"].as_u64().unwrap();
+    assert!(s.execute("place.drop", &json!({"frame": f, "unconstrained": true})).is_err());
+    assert!(s.loaded.is_some());
+    assert!(s.execute("place.drop", &json!({"frame": f, "unconstrained": false})).is_ok());
+}
+
 #[test]
 fn preflight_reports_overset_and_missing_fonts() {
     let mut s = session();

@@ -610,6 +610,13 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
     let lid = s.doc()?.active_layer;
     let frame = crate::cmd::id_param(p, "frame");
     let rect = crate::cmd::rect_param(p, "rect");
+    let unconstrained = match p.get("unconstrained") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("place.drop", "`unconstrained` must be true or false"))?,
+    };
+    if unconstrained && frame.is_some() {
+        return Err(bad("place.drop", "`unconstrained` cannot be combined with `frame`"));
+    }
     let (x, y) = (crate::cmd::f64_or(p, "x", 0.0), crate::cmd::f64_or(p, "y", 0.0));
     let d = &s.doc()?.doc;
     let (frame_rect, xf, auto_fit) = if let Some(fid) = frame {
@@ -624,15 +631,22 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
         if d.spread(sr).is_none() {
             return Err(bad("place.drop", "no such spread"));
         }
-        // Drag: fit proportionally; click: actual size at the point.
-        let (r, k) = match rect {
+        // Drag: fit proportionally; with `unconstrained`, keep the dragged frame bounds and fit
+        // the graphic proportionally centered inside it. Click: actual size at the point.
+        let (r, xf) = match rect {
             Some(r) if r.width() > designcraft_tools::PLACE_DRAG_MIN && r.height() > designcraft_tools::PLACE_DRAG_MIN => {
                 let k = (r.width() / nw).min(r.height() / nh);
-                (Rect::new(r.x0, r.y0, r.x0 + nw * k, r.y0 + nh * k), k)
+                if unconstrained {
+                    let xf = Affine::translate((r.x0 + (r.width() - nw * k) / 2.0, r.y0 + (r.height() - nh * k) / 2.0)) * Affine::scale(k);
+                    (r, xf)
+                } else {
+                    let frame = Rect::new(r.x0, r.y0, r.x0 + nw * k, r.y0 + nh * k);
+                    (frame, Affine::translate((frame.x0, frame.y0)) * Affine::scale(k))
+                }
             }
-            _ => (Rect::new(x, y, x + nw, y + nh), 1.0),
+            _ => (Rect::new(x, y, x + nw, y + nh), Affine::translate((x, y))),
         };
-        (r, Affine::translate((r.x0, r.y0)) * Affine::scale(k), Default::default())
+        (r, xf, Default::default())
     };
     validate_placement((nw, nh), frame_rect, xf, "place.drop")?;
     let r = s.edit(|d, sel| {

@@ -106,8 +106,8 @@ impl Tool for ZoomTool {
     }
 }
 
-/// The loaded place cursor: click places at actual size, drag draws the frame, click on an empty
-/// frame places into it.
+/// The loaded place cursor: click places at actual size, drag draws the frame (Shift unconstrains
+/// its proportions, Space repositions it while dragging), click on an empty frame places into it.
 #[derive(Default)]
 pub struct PlaceGun {
     start: Option<Point>,
@@ -116,6 +116,7 @@ pub struct PlaceGun {
     rows: usize,
     column_gutter: f64,
     row_gutter: f64,
+    unconstrained: bool,
 }
 
 impl Tool for PlaceGun {
@@ -131,14 +132,31 @@ impl Tool for PlaceGun {
                 self.column_gutter = PLACE_GRID_GUTTER;
                 self.row_gutter = PLACE_GRID_GUTTER;
                 self.cur = ev.pos;
+                self.unconstrained = ev.mods.shift;
                 vec![]
             }
             PointerKind::Drag => {
-                self.cur = ev.pos;
+                if let Some(start) = &mut self.start {
+                    if ev.mods.space {
+                        let d = ev.pos - self.cur;
+                        if d.x.is_finite() && d.y.is_finite() {
+                            *start += d;
+                        }
+                    }
+                    self.cur = ev.pos;
+                    self.unconstrained = ev.mods.shift;
+                }
                 vec![]
             }
             PointerKind::Up => {
-                let Some(a) = self.start.take() else { return vec![] };
+                let Some(mut a) = self.start.take() else { return vec![] };
+                let unconstrained = std::mem::take(&mut self.unconstrained);
+                if ev.mods.space {
+                    let d = ev.pos - self.cur;
+                    if d.x.is_finite() && d.y.is_finite() {
+                        a += d;
+                    }
+                }
                 let Some((sr, sa)) = cx.layout.spread_at(a) else { return vec![] };
                 let b = cx.layout.to_spread(sr, ev.pos);
                 let click = (ev.pos - a).hypot() < cx.tol(3.0);
@@ -170,12 +188,14 @@ impl Tool for PlaceGun {
                     }
                     return vec![Action::Exec("place.grid".into(), params)];
                 }
-                // The frame the drag drew: at the graphic's proportions from where it started.
-                let r = cx.loaded.map_or_else(|| designcraft_geom::Rect::from_points(sa, b), |size| proportional(sa, b, size).0);
-                vec![Action::Exec(
-                    "place.drop".into(),
-                    json!({"spread": crate::spread_json(sr), "x": sa.x, "y": sa.y, "rect": [r.x0, r.y0, r.x1, r.y1]}),
-                )]
+                // The frame the drag drew: at the graphic's proportions from where it started, or
+                // the dragged rectangle unconstrained when Shift is held.
+                let r = if unconstrained { r } else { cx.loaded.map_or(r, |size| proportional(sa, b, size).0) };
+                let mut params = json!({"spread": crate::spread_json(sr), "x": sa.x, "y": sa.y, "rect": [r.x0, r.y0, r.x1, r.y1]});
+                if unconstrained {
+                    params["unconstrained"] = json!(true);
+                }
+                vec![Action::Exec("place.drop".into(), params)]
             }
             _ => vec![],
         }
@@ -189,6 +209,7 @@ impl Tool for PlaceGun {
         // nothing loaded there is nothing to drop: Escape only leaves the tool.
         if key == ToolKey::Escape {
             self.start = None;
+            self.unconstrained = false;
             if cx.loaded.is_none() {
                 return vec![Action::SwitchTool("selection".into())];
             }
@@ -259,8 +280,33 @@ impl Tool for PlaceGun {
         if click {
             return vec![];
         }
+        if self.unconstrained {
+            // Shift unconstrains the frame; show its dimensions in the document's ruler units.
+            let (canvas_r, spread_r) = match cx.layout.spread_at(a) {
+                Some((sr, sa)) => {
+                    let sr_r = drawn_unconstrained(sa, cx.layout.to_spread(sr, self.cur), size);
+                    let on_canvas = |x: f64, y: f64| cx.layout.to_canvas(sr, Point::new(x, y));
+                    (designcraft_geom::Rect::from_points(on_canvas(sr_r.x0, sr_r.y0), on_canvas(sr_r.x1, sr_r.y1)), sr_r)
+                }
+                None => {
+                    let r = drawn_unconstrained(a, self.cur, size);
+                    (r, r)
+                }
+            };
+            let units = &cx.doc.settings;
+            let w = designcraft_geom::units::format_measure_prec(spread_r.width().abs(), units.horizontal_units, 2);
+            let h = designcraft_geom::units::format_measure_prec(spread_r.height().abs(), units.vertical_units, 2);
+            return vec![crate::Overlay::Marquee(canvas_r), crate::Overlay::Measure { p: self.cur, text: format!("W: {w}\nH: {h}") }];
+        }
         // As InDesign: the frame the graphic will fill, and its scale beside the pointer.
-        let (r, k) = drawn_frame(a, self.cur, size);
+        let (r, k) = match cx.layout.spread_at(a) {
+            Some((sr, sa)) => {
+                let (sr_r, k) = drawn_frame(sa, cx.layout.to_spread(sr, self.cur), size);
+                let on_canvas = |x: f64, y: f64| cx.layout.to_canvas(sr, Point::new(x, y));
+                (designcraft_geom::Rect::from_points(on_canvas(sr_r.x0, sr_r.y0), on_canvas(sr_r.x1, sr_r.y1)), k)
+            }
+            None => drawn_frame(a, self.cur, size),
+        };
         let pct = format!("{:.2}%", k * 100.0);
         vec![
             crate::Overlay::Marquee(r),
@@ -330,6 +376,14 @@ fn drawn_frame(a: Point, b: Point, size: (f64, f64)) -> (designcraft_geom::Rect,
     } else {
         (designcraft_geom::Rect::new(a.x, a.y, a.x + size.0, a.y + size.1), 1.0)
     }
+}
+
+/// The frame `place.drop` makes for an unconstrained (Shift) place-cursor drag from `a` to `b`:
+/// the dragged rectangle, or the graphic at natural size from `a` when it is at most
+/// [`PLACE_DRAG_MIN`] in either direction.
+fn drawn_unconstrained(a: Point, b: Point, size: (f64, f64)) -> designcraft_geom::Rect {
+    let r = designcraft_geom::Rect::from_points(a, b);
+    if r.width() > PLACE_DRAG_MIN && r.height() > PLACE_DRAG_MIN { r } else { designcraft_geom::Rect::new(a.x, a.y, a.x + size.0, a.y + size.1) }
 }
 
 /// The frame a place-cursor drag from `a` to `b` draws for a graphic of natural `size`: the
