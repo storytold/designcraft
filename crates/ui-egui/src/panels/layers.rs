@@ -24,31 +24,59 @@ pub fn item_label(doc: &Document, it: &Item) -> String {
     }
     if let Content::Text(tf) = &it.content
         && let Some(story) = doc.story(tf.story)
+        && let Some(words) = first_words(&story.text, LABEL_CHARS)
     {
-        let words: String =
-            story.text.chars().map(|c| if c.is_control() || (c as u32) >= 0xE000 && (c as u32) <= 0xF8FF { ' ' } else { c }).collect();
-        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !words.is_empty() {
-            // Whole words up to about 24 characters.
-            let mut short = String::new();
-            for w in words.split(' ') {
-                if !short.is_empty() && short.chars().count() + 1 + w.chars().count() > 24 {
-                    break;
-                }
-                if !short.is_empty() {
-                    short.push(' ');
-                }
-                short.push_str(w);
-            }
-            let short: String = short.chars().take(24).collect();
-            let ell = if short.chars().count() < words.chars().count() { "…" } else { "" };
-            return format!("<{short}{ell}>");
-        }
+        return format!("<{words}>");
     }
     if let Some(name) = it.graphic().and_then(|g| doc.assets.get(&g.asset)).map(|a| a.name.trim()).filter(|n| !n.is_empty()) {
         return format!("<{name}>");
     }
     it.default_label().to_string()
+}
+
+/// Characters of a story a text frame's label shows.
+const LABEL_CHARS: usize = 24;
+
+/// The first whole words of `text` that fit in `max` characters (the first word cut to `max` when
+/// it alone is longer), with "…" when more text follows; `None` when the text has no words.
+/// Control characters and private-use characters (markers) separate words like spaces. Reads
+/// only as far as the label needs, plus any run of separators after it, so a long story costs no
+/// more than a short one.
+fn first_words(text: &str, max: usize) -> Option<String> {
+    let sep = |c: char| c.is_whitespace() || c.is_control() || ('\u{E000}'..='\u{F8FF}').contains(&c);
+    let mut chars = text.chars().peekable();
+    let mut out = String::new();
+    let mut len = 0;
+    loop {
+        while chars.next_if(|c| sep(*c)).is_some() {}
+        if chars.peek().is_none() {
+            return (len > 0).then_some(out);
+        }
+        // The room this word has: after a space, unless it is the first.
+        let room = if len == 0 { max } else { max.saturating_sub(len + 1) };
+        let mut word = String::new();
+        let mut n = 0;
+        while n <= room
+            && let Some(c) = chars.next_if(|c| !sep(*c))
+        {
+            word.push(c);
+            n += 1;
+        }
+        if n > room {
+            // Too long for what is left: a first word is cut, a later one dropped.
+            if len == 0 {
+                out = word.chars().take(max).collect();
+            }
+            out.push('…');
+            return Some(out);
+        }
+        if len > 0 {
+            out.push(' ');
+            len += 1;
+        }
+        out.push_str(&word);
+        len += n;
+    }
 }
 
 fn c32(c: [u8; 3]) -> Color32 {
@@ -1230,6 +1258,59 @@ mod tests {
         assert_eq!(item_label(doc, tf), "<Every page begins as an…>");
         let rr = doc.item(ItemId(rect["id"].as_u64().unwrap())).unwrap();
         assert_eq!(item_label(doc, rr), "<rectangle>");
+    }
+
+    /// The label reads the story only as far as it needs and still shows what a scan of the
+    /// whole text would: the same words and the same "…".
+    #[test]
+    fn first_words_match_a_scan_of_the_whole_text() {
+        fn whole(text: &str, max: usize) -> Option<String> {
+            let mapped: String = text.chars().map(|c| if c.is_control() || ('\u{E000}'..='\u{F8FF}').contains(&c) { ' ' } else { c }).collect();
+            let words = mapped.split_whitespace().collect::<Vec<_>>().join(" ");
+            if words.is_empty() {
+                return None;
+            }
+            let mut short = String::new();
+            for w in words.split(' ') {
+                if !short.is_empty() && short.chars().count() + 1 + w.chars().count() > max {
+                    break;
+                }
+                if !short.is_empty() {
+                    short.push(' ');
+                }
+                short.push_str(w);
+            }
+            let short: String = short.chars().take(max).collect();
+            let ell = if short.chars().count() < words.chars().count() { "…" } else { "" };
+            Some(format!("{short}{ell}"))
+        }
+        let long_word = "x".repeat(40);
+        let exact = "y".repeat(LABEL_CHARS);
+        let texts = [
+            String::new(),
+            "   \n\t ".into(),
+            "One".into(),
+            "Every page begins as an empty field of possibility".into(),
+            "  leading and trailing   \r\n  ".into(),
+            "tab\tand\u{2029}paragraph\u{2028}line\u{000B}breaks".into(),
+            "marker\u{E000}between\u{F8FF}words\u{FEFF}".into(),
+            "\u{0}\u{1}nul start".into(),
+            long_word.clone(),
+            format!("{long_word} after"),
+            format!("short {long_word}"),
+            exact.clone(),
+            format!("{exact} more"),
+            format!("{exact}   \n "),
+            format!("{} z", "w".repeat(LABEL_CHARS - 2)),
+            format!("{} zz", "w".repeat(LABEL_CHARS - 2)),
+            "éèà ünïcödé wörds änd möre wörds hérë".into(),
+            "漢字のテキストはスペースなしで続くことがよくありますがこれは長いです".into(),
+            "emoji 🎉🎉 in 👩‍👩‍👧 a run of text that goes on".into(),
+            "a b c d e f g h i j k l m n o p q r s t u v w x y z".into(),
+        ];
+        for t in &texts {
+            assert_eq!(first_words(t, LABEL_CHARS), whole(t, LABEL_CHARS), "{t:?}");
+        }
     }
 }
 
