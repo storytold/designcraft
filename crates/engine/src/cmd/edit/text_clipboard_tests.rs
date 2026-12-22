@@ -717,3 +717,36 @@ fn failed_paste_that_fills_a_slot_adds_no_variable() {
     assert_eq!(d.text_variables, before, "the custom variable that filled the last slot is rolled back");
     assert_eq!(d.story(target).unwrap().text, "", "the paste changes nothing");
 }
+
+/// A formatted paste of a running-header variable into a story that holds headings keeps the
+/// story's unchanged headings in the document-wide running-header index.
+#[test]
+fn pasting_a_running_header_into_a_heading_story_keeps_its_headings_indexed() {
+    use designcraft_doc::vars::var_char;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
+    // Source document: the running header at index 0.
+    s.execute("variables.define", &json!({"name": "Head", "type": "runningHeader", "style": "Heading"})).unwrap();
+    let i = s.doc().unwrap().doc.variable("Head").unwrap();
+    let source = frame(&mut s, &var_char(i).unwrap().to_string());
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+    // Destination: another variable comes first, so source index 0 names that one here.
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Heading"})).unwrap();
+    s.execute("variables.define", &json!({"name": "Other", "type": "custom", "text": "o"})).unwrap();
+    s.execute("variables.define", &json!({"name": "Head", "type": "runningHeader", "style": "Heading"})).unwrap();
+    let target = frame(&mut s, "Title\nEnd");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 5})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Heading"})).unwrap();
+    // Paste the running header into the second paragraph, apart from the heading.
+    s.execute("text.select", &json!({"story": target.0, "anchor": 6, "focus": 6})).unwrap();
+    s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap();
+    let d = s.doc().unwrap().doc.clone();
+    let head = d.variable("Head").unwrap();
+    assert!(d.story(target).unwrap().text.contains(&var_char(head).unwrap().to_string()), "the pasted marker names Head");
+    assert_eq!(s.cache.running_index(&d).value("Heading", false, Default::default(), 0), "Title");
+}

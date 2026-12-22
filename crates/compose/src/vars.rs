@@ -28,12 +28,15 @@ pub fn has_vars(st: &Story) -> bool {
     story_any(st, 0, &|s| s.text.chars().any(|c| var_index(c).is_some()))
 }
 
+/// Does `text` contain a running-header variable instance?
+fn text_has_running(doc: &Document, text: &str) -> bool {
+    text.chars().filter_map(var_index).any(|i| matches!(doc.text_variables.get(i).map(|v| &v.kind), Some(VarKind::RunningHeader { .. })))
+}
+
 /// Does the story (or any embedded table cell, footnote or endnote) contain a running-header
 /// variable instance?
 pub fn has_running(doc: &Document, st: &Story) -> bool {
-    story_any(st, 0, &|s| {
-        s.text.chars().filter_map(var_index).any(|i| matches!(doc.text_variables.get(i).map(|v| &v.kind), Some(VarKind::RunningHeader { .. })))
-    })
+    story_any(st, 0, &|s| text_has_running(doc, &s.text))
 }
 
 /// Absolute page showing story byte `pos` of a composed story.
@@ -98,7 +101,7 @@ fn in_page_order(hits: Vec<Hit>) -> Vec<(usize, String)> {
 
 impl RunningIndex {
     /// Index the paragraphs / runs that running-header variables refer to. `get` composes a story
-    /// (normally through the cache); stories that themselves contain running headers are skipped.
+    /// (normally through the cache); a paragraph or run that holds a running header is skipped.
     pub fn build(doc: &Document, get: &dyn Fn(StoryId) -> Arc<ComposedStory>) -> RunningIndex {
         let wanted: Vec<(String, bool)> = doc
             .text_variables
@@ -114,9 +117,6 @@ impl RunningIndex {
             return RunningIndex::default();
         }
         for (sid, st) in &doc.stories {
-            if has_running(doc, st) {
-                continue;
-            }
             let para_hit = st.paras.iter().any(|f| wanted.iter().any(|(s, c)| !c && *s == f.style));
             let char_hit = wanted.iter().any(|(_, c)| *c) && st.runs().any(|(_, f)| wanted.iter().any(|(s, c)| *c && *s == f.style));
             if !para_hit && !char_hit {
@@ -127,6 +127,9 @@ impl RunningIndex {
                 for (pi, r) in st.para_ranges().into_iter().enumerate() {
                     let key = (st.paras[pi].style.clone(), false);
                     if !wanted.contains(&key) {
+                        continue;
+                    }
+                    if text_has_running(doc, &st.text[r.clone()]) {
                         continue;
                     }
                     let text = clean(&st.text[r.clone()]);
@@ -142,6 +145,9 @@ impl RunningIndex {
                 for (r, f) in st.runs() {
                     let key = (f.style.clone(), true);
                     if !wanted.contains(&key) {
+                        continue;
+                    }
+                    if text_has_running(doc, &st.text[r.clone()]) {
                         continue;
                     }
                     let text = clean(&st.text[r.clone()]);
