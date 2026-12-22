@@ -248,19 +248,14 @@ mod framework {
         let status =
             app.clipboard_size_status.as_ref().and_then(|status| status.localized(&lang, &app.ui.status)).unwrap_or_else(|| app.ui.status.clone());
         let mut asks: Vec<Ask> = Vec::new();
-        let preflight_count = if !live_preflight {
-            format!("{} ▾", tr("Off"))
+        let preflight_state = if !live_preflight {
+            tr("Off")
         } else {
             match errors {
                 // The active document's first check hasn't ended.
-                None => format!("{} ▾", tr("Checking")),
-                Some(0) => format!("{} ▾", tr("No errors")),
-                Some(n) => {
-                    format!(
-                        "{} ▾",
-                        crate::i18n::count_label(&lang, if n == 1 && !crate::i18n::category_first(&lang) { "error" } else { "errors" }, n)
-                    )
-                }
+                None => tr("Checking"),
+                Some(0) => tr("No errors"),
+                Some(n) => crate::i18n::count_label(&lang, if n == 1 && !crate::i18n::category_first(&lang) { "error" } else { "errors" }, n),
             }
         };
         // The bar is as tall as its small controls: a panel given less (the native bar's 17 pt) hides members that don't fit it whole.
@@ -320,14 +315,17 @@ mod framework {
                 .id_salt("status_preflight_light")
                 .show(ui);
                 // As in InDesign, the count opens a menu that leads to the Preflight panel; a double click shows the panel
-                // straight away.
-                let count_label = tr("Preflight");
-                let count =
-                    Button::new(count_label.clone()).painted(preflight_count.clone()).id_salt("status_preflight").variant(Variant::GHOST).show(ui);
+                // straight away. The button's name starts with the state it paints, so a screen reader gets it too.
+                let preflight = tr("Preflight");
+                let count = Button::new(format!("{preflight_state}, {preflight}"))
+                    .painted(format!("{preflight_state} ▾"))
+                    .id_salt("status_preflight")
+                    .variant(Variant::GHOST)
+                    .show(ui);
                 if count.clicks >= 2 {
                     asks.push(Ask::Preflight);
                 }
-                let _ = Menu::new(count_label).id_salt("status_preflight_menu").opened_by(&count.response, Trigger::Click).show(ui, |ui, _| {
+                let _ = Menu::new(preflight).id_salt("status_preflight_menu").opened_by(&count.response, Trigger::Click).show(ui, |ui, _| {
                     if MenuItem::new(tr("Preflight Document")).id_salt("preflight_on").check(live_preflight).show(ui).ran {
                         asks.push(Ask::PreflightOn(!live_preflight));
                     }

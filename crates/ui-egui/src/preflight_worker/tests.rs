@@ -330,8 +330,8 @@ fn the_first_check_shows_as_checking() {
     h.run_steps(5);
     assert!(h.state().app.preflight.found.is_empty(), "nothing found yet");
     assert_eq!(h.state().app.preflight.inline_checks, 0);
-    // The status bar's Preflight button is named "Preflight" and paints its count in its place.
     assert!(painted(&h, "Checking ▾"), "the status bar shows the check");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Checking, Preflight").is_some(), "and says it");
     assert!(!painted(&h, "No errors ▾"));
     assert!(h.query_by_label("Checking").is_some(), "the Preflight panel shows the check");
     assert!(h.query_by_label("No errors").is_none());
@@ -506,6 +506,7 @@ fn preflight_toggle_updates_panel_and_status_bar_and_skips_edits() {
 
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, "On").accesskit_node().toggled(), Some(Toggled::True));
     assert!(painted(&h, "1 error ▾"));
+    assert!(h.query_by_role_and_label(Role::Button, "1 error, Preflight").is_some(), "the button's name says the count");
     assert!(h.query_all_by(|n| n.role() == Role::TreeItem && n.label().is_some_and(|l| l.contains("Overset"))).next().is_some());
 
     let before_dirty = h.state().app.session.active().unwrap().is_dirty();
@@ -526,14 +527,7 @@ fn preflight_toggle_updates_panel_and_status_bar_and_skips_edits() {
     h.run_steps(6);
     assert_eq!(h.state().app.preflight.inline_checks, checks, "edits do not run live preflight while off");
 
-    let bar = egui::containers::panel::PanelState::load(&h.ctx, h.ui_id().with("status_bar")).map(|p| p.outer_rect).unwrap();
-    let status_btn = h
-        .query_all_by(|n| n.role() != Role::Label && n.label().as_deref() == Some("Preflight"))
-        .map(|n| n.rect())
-        .filter(|r| bar.contains(r.center()))
-        .min_by(|a, b| a.min.x.total_cmp(&b.min.x))
-        .unwrap()
-        .center();
+    let status_btn = h.get_by_role_and_label(Role::Button, "Off, Preflight").rect().center();
     test_window::click_at(&mut h, status_btn);
     let enable_item = h.get_by_role_and_label(Role::MenuItemCheckBox, "Preflight Document");
     assert_eq!(enable_item.accesskit_node().toggled(), Some(Toggled::False));
