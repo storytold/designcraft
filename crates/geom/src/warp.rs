@@ -30,8 +30,29 @@ impl PathWarp {
     pub fn new(bp: &BezPath, flip: bool) -> Self {
         let segs: Vec<(PathSeg, f64)> = bp.segments().map(|s| (s, s.arclen(1e-3))).collect();
         let total = segs.iter().map(|s| s.1).sum();
-        let closed = bp.elements().iter().any(|e| matches!(e, kurbo::PathEl::ClosePath));
+        // Closed only when every subpath ends with ClosePath, matching PathData::is_closed.
+        let mut closed = true;
+        let mut any = false;
+        let mut open_sub = false;
+        for e in bp.elements() {
+            match e {
+                kurbo::PathEl::MoveTo(_) => {
+                    if open_sub {
+                        closed = false;
+                    }
+                    open_sub = true;
+                    any = true;
+                }
+                kurbo::PathEl::ClosePath => open_sub = false,
+                _ => {}
+            }
+        }
+        let closed = closed && any && !open_sub;
         PathWarp { segs, total, closed, flip }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
     }
 
     pub fn length(&self) -> f64 {
@@ -180,5 +201,30 @@ mod tests {
             let (pf, af) = cf.at(bad).unwrap();
             assert!(pf.x.is_finite() && pf.y.is_finite() && af.is_finite(), "flipped non-finite {bad}: {pf:?}, {af}");
         }
+    }
+
+    #[test]
+    fn mixed_closed_and_open_subpaths_do_not_wrap() {
+        let mut mixed = BezPath::new();
+        mixed.move_to((0.0, 0.0));
+        mixed.line_to((10.0, 0.0));
+        mixed.line_to((10.0, 10.0));
+        mixed.close_path();
+        mixed.move_to((20.0, 0.0));
+        mixed.line_to((40.0, 0.0));
+
+        let mw = PathWarp::new(&mixed, false);
+        assert!(!mw.is_closed());
+        let (p, _) = mw.at(mw.length() + 5.0).unwrap();
+        assert!((p - Point::new(40.0, 0.0)).hypot() < 1e-6, "mixed path clamps to end: {p:?}");
+
+        let mut all_closed = BezPath::new();
+        all_closed.move_to((0.0, 0.0));
+        all_closed.line_to((10.0, 0.0));
+        all_closed.close_path();
+        all_closed.move_to((20.0, 0.0));
+        all_closed.line_to((30.0, 0.0));
+        all_closed.close_path();
+        assert!(PathWarp::new(&all_closed, false).is_closed());
     }
 }

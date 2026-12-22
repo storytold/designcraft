@@ -8906,6 +8906,7 @@ mod tests;
 pub struct PathTextMap {
     warp: designcraft_geom::warp::PathWarp,
     start: f64,
+    span: f64,
     /// Line y that sits on the path (the alignment), and the line's baseline.
     on: f64,
     baseline: f64,
@@ -8933,7 +8934,11 @@ impl PathTextMap {
             ),
             None => (0.0, 0.0),
         };
-        PathTextMap { warp, start: pt.start, on, baseline }
+        let len = warp.length();
+        let start = pt.start.max(0.0).min(len);
+        let end = pt.end.map_or(len, |e| e.max(0.0).min(len));
+        let span = if warp.is_closed() && end < start { (len - start) + end } else { (end - start).max(0.0) };
+        PathTextMap { warp, start, span, on, baseline }
     }
 
     /// The transform that carries the composed line around line x `x` onto the path: x along the
@@ -8958,7 +8963,17 @@ impl PathTextMap {
     /// A point of the path space, on the composed line: how far along the path its nearest point
     /// is, at the baseline (for hit testing).
     pub fn to_line(&self, p: Point) -> Point {
-        Point::new(self.warp.nearest(p) - self.start, self.baseline)
+        let d = self.warp.nearest(p);
+        let total = self.warp.length();
+        let x = if d >= self.start && d - self.start <= self.span {
+            d - self.start
+        } else if self.warp.is_closed() && total > 0.0 && d.is_finite() {
+            let wrapped = (d - self.start).rem_euclid(total);
+            if wrapped > 0.5 * (self.span + total) { wrapped - total } else { wrapped }
+        } else {
+            d - self.start
+        };
+        Point::new(x, self.baseline)
     }
 }
 
@@ -8972,6 +8987,10 @@ pub fn path_glyphs(
 ) -> Vec<(u32, designcraft_geom::BezPath)> {
     let db = designcraft_fonts::FontDb::global();
     let warp = designcraft_geom::warp::PathWarp::new(path, pt.flip);
+    let len = warp.length();
+    let start = pt.start.max(0.0).min(len);
+    let end = pt.end.map_or(len, |e| e.max(0.0).min(len));
+    let span = if warp.is_closed() && end < start { (len - start) + end } else { (end - start).max(0.0) };
     let mut runs: Vec<(u32, designcraft_geom::BezPath)> = Vec::new();
     for l in &ft.lines {
         // The part of the type that sits on the path.
@@ -8988,7 +9007,10 @@ pub fn path_glyphs(
             }
             let style = &cs.styles[g.style as usize];
             let mid = g.x + g.adv / 2.0;
-            let Some((p, a)) = warp.at(pt.start + mid) else { continue };
+            if warp.is_closed() && !(0.0..=span).contains(&mid) {
+                continue;
+            }
+            let Some((p, a)) = warp.at(start + mid) else { continue };
             let place = designcraft_geom::Affine::translate(p.to_vec2())
                 * designcraft_geom::Affine::rotate(a)
                 * designcraft_geom::Affine::translate((-mid, -on));

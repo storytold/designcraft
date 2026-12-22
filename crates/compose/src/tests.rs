@@ -6222,6 +6222,36 @@ fn closed_path_text_wrapping_seam_uses_wrapped_span_width() {
     let bbox = glyphs[0].1.bounding_box();
     // Centered around x = 40..60 on the top edge (y ~ 0, flipped so below/above y=0).
     assert!(bbox.x0 > 10.0 && bbox.x1 < 90.0, "glyphs should sit on seg 0 near x=40: {bbox:?}");
+
+    // Inverse mapping across the seam: a point at line x = 55 wraps past 400 and maps back to 55.
+    let pt = d.item(fid).unwrap().text_frame().unwrap().options.path.as_ref().unwrap();
+    let map = PathTextMap::on_path(&d.item(fid).unwrap().path.to_bezpath(), pt, ft);
+    let pt_55 = map.to_path(Point::new(55.0, ft.lines[0].baseline));
+    let back_55 = map.to_line(pt_55);
+    assert!((back_55.x - 55.0).abs() < 0.1, "to_line across seam should unwrap to 55: {back_55:?}");
+}
+
+#[test]
+fn closed_path_glyphs_do_not_wrap_overflowed_pinned_line_past_span() {
+    use designcraft_geom::Shape as _;
+
+    // 100x100 square (perimeter = 400). Start at 300, no end bracket => span = 100 (left edge x=0, y=100->0).
+    // A single unbreakable word wider than 100pt is pinned_to_start and overflows past mid=100.
+    // Its overflowed glyphs must not wrap onto seg 0 (x > 10).
+    let (mut d, sid, fid) =
+        doc_with("WWWWWWWWWWWWWWWWWWWW", Rect::new(0.0, 0.0, 100.0, 100.0), ParaAttrs { align: Some(Align::Center), ..Default::default() });
+    let it = d.item_mut(fid).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 300.0, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = cs.frame(fid).unwrap();
+    let glyphs =
+        path_glyphs(&cs, ft, &d.item(fid).unwrap().path.to_bezpath(), d.item(fid).unwrap().text_frame().unwrap().options.path.as_ref().unwrap());
+    assert!(!glyphs.is_empty());
+    let bbox = glyphs[0].1.bounding_box();
+    assert!(bbox.x1 < 25.0, "overflowed glyphs past span must not wrap onto top edge: {bbox:?}");
 }
 
 fn two_keep_frames(text: &str) -> (Document, StoryId, ItemId, ItemId) {
