@@ -20,10 +20,10 @@ pub(super) fn label_pair(key: &str, value: impl Into<String>) -> El {
     label
 }
 
-/// Property label preserving `ds.angle` when `ds.global_light` is true or a dormant shadow has
-/// zero distance (where `XOffset`/`YOffset` are both zero and cannot encode the angle).
+/// Property label preserving `ds.angle` when `ds.global_light` is true or a shadow has
+/// zero/near-zero distance (where `XOffset`/`YOffset` are both zero and cannot encode the angle).
 pub(super) fn drop_shadow_local_angle_label(ds: &designcraft_doc::DropShadow) -> Option<El> {
-    let needs_label = ds.global_light || (!ds.on && ds.distance.abs() <= 1e-9);
+    let needs_label = ds.global_light || ds.distance.abs() <= 1e-6;
     (needs_label && ds.angle.is_finite()).then(|| label_pair(super::names::DROP_SHADOW_LOCAL_ANGLE_LABEL, super::num(ds.angle)))
 }
 

@@ -226,6 +226,7 @@ struct Importer<'r> {
     /// Whether the file has already been told its tables ran out of cells between them.
     table_budget_spent: bool,
     settings: DocSettings,
+    has_global_light_angle: bool,
     default_margins: Option<(Margins, Columns)>,
     swatches: Vec<Swatch>,
     /// Swatch Self → our swatch name.
@@ -364,6 +365,7 @@ impl<'r> Importer<'r> {
             table_warnings: 0,
             table_budget_spent: false,
             settings: DocSettings::default(),
+            has_global_light_angle: false,
             default_margins: None,
             swatches: specials,
             swatch_names,
@@ -449,6 +451,7 @@ impl<'r> Importer<'r> {
                     }
                     if let Some(a) = e.num("GlobalLightAngle") {
                         self.settings.global_light = a;
+                        self.has_global_light_angle = true;
                     }
                 }
                 TopKind::TextPreference => {

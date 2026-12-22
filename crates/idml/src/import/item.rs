@@ -48,17 +48,28 @@ fn svg_viewbox_size(data: &[u8]) -> Option<(f64, f64)> {
 impl<'r> Importer<'r> {
     fn read_item_transparency(&mut self, e: &El, it: &mut Item) {
         let Some(t) = self.with_style(e, "TransparencySetting") else { return };
-        let settings = craft_idml::model::TransparencySetting::from_el(&crate::xml::to_craft(&t));
+        let mut settings = craft_idml::model::TransparencySetting::from_el(&crate::xml::to_craft(&t));
         if let Some(o) = settings.opacity {
             it.opacity = (o / 100.0).clamp(0.0, 1.0) as f32;
         }
         if let Some(m) = settings.blend_mode.as_deref() {
             it.blend = names::blend_in(m);
         }
+        let style_chain = self.object_style_chain(e);
+        if settings.drop_shadow.as_ref().is_some_and(|ds| ds.mode.as_deref() != Some("Drop")) {
+            let has_own = e.find("TransparencySetting").and_then(|ts| ts.find("DropShadowSetting")).is_some();
+            let has_non_none_style = style_chain.iter().any(|s| {
+                s.get("Self") != Some("ObjectStyle/$ID/[None]")
+                    && s.find("ObjectStyleObjectEffectsCategorySettings").and_then(|c| c.boolean("EnableDropShadow")) != Some(false)
+                    && s.find("TransparencySetting").and_then(|ts| ts.find("DropShadowSetting")).is_some()
+            });
+            if !has_own && !has_non_none_style {
+                settings.drop_shadow = None;
+            }
+        }
         self.effects_from_model(&settings, &t, &mut it.effects);
         let ds = &it.effects.drop_shadow;
-        if ds.global_light || (!ds.on && ds.distance.abs() <= 1e-9) {
-            let style_chain = self.object_style_chain(e);
+        if ds.global_light || ds.distance.abs() <= 1e-6 {
             let inherit_style_shadow = style_chain
                 .iter()
                 .find_map(|s| s.find("ObjectStyleObjectEffectsCategorySettings").and_then(|c| c.boolean("EnableDropShadow")))
@@ -66,6 +77,12 @@ impl<'r> Importer<'r> {
             let levels: Vec<&El> = if inherit_style_shadow { std::iter::once(e).chain(style_chain.iter()).collect() } else { vec![e] };
             if let Some(angle) = super::object_style::drop_shadow_local_angle_in(&levels) {
                 it.effects.drop_shadow.angle = angle;
+            } else if it.effects.drop_shadow.global_light
+                && !self.has_global_light_angle
+                && t.find("DropShadowSetting").is_some_and(|d| d.get("XOffset").is_some() || d.get("YOffset").is_some())
+                && (it.effects.drop_shadow.angle - self.settings.global_light).abs() > 1e-3
+            {
+                it.effects.drop_shadow.global_light = false;
             }
         }
     }

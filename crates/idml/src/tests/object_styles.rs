@@ -626,3 +626,17 @@ fn based_on_drop_shadow_partial_override_without_category_settings_inherits_mode
     assert!(!child_ds.knocked_out);
     assert!(d.styles.object_style("Disabled").is_some_and(|s| s.effects.is_none()));
 }
+
+#[test]
+fn bare_item_and_child_style_under_indesign_none_dormant_shadow_import_as_default() {
+    use designcraft_doc::Effects;
+    let styles = r#"
+      <ObjectStyle Self="ObjectStyle/Plain" Name="Plain">
+        <Properties><BasedOn type="string">$ID/[None]</BasedOn></Properties>
+      </ObjectStyle>"#;
+    let d = fixture(styles, &[("", ""), (r#"AppliedObjectStyle="ObjectStyle/Plain""#, "")]);
+    assert_eq!(d.spreads[0].items[0].effects, Effects::default());
+    assert_eq!(d.spreads[0].items[1].effects, Effects::default());
+    assert!(d.styles.object_style(designcraft_doc::NO_OBJECT_STYLE).is_some_and(|s| s.effects.is_none()));
+    assert!(d.styles.object_style("Plain").is_some_and(|s| s.effects.is_none()));
+}
