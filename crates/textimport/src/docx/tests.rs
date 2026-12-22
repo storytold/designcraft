@@ -52,10 +52,9 @@ fn many_paragraphs_import() {
     imported.story.check().unwrap();
 }
 
-/// A bare newline in an object's text starts a list paragraph that keeps the copied list
-/// format; only breaks clear the list attributes (#1588).
+/// A bare newline in an object's text continues the word item's paragraph without a label (#1588).
 #[test]
-fn a_bare_newline_in_object_text_keeps_the_list_format() {
+fn a_bare_newline_in_object_text_continues_without_a_label() {
     use craft_wordmodel::para::InlineObject;
     let numbering = format!(
         r#"<w:numbering {W}>
@@ -76,7 +75,52 @@ fn a_bare_newline_in_object_text_keeps_the_list_format() {
     st.check().unwrap();
     assert_eq!(st.paras.len(), 2);
     assert_eq!(st.paras[0].para.list_type, Some(ListType::Numbers));
-    assert_eq!(st.paras[1].para.list_type, Some(ListType::Numbers), "a bare newline keeps the list format");
+    assert_eq!(st.paras[1].para.list_type, Some(ListType::None), "a bare newline continues without a label");
+    assert_eq!(st.paras[1].para.first_line_indent, Some(0.0));
+}
+
+/// A list item with an in-item page break and a bare newline in an inline object's text: both
+/// continuation paragraphs carry no label, and the second real Word item keeps its number (#1588).
+#[test]
+fn list_item_page_break_and_object_newline_keep_the_second_item_number() {
+    use craft_wordmodel::para::InlineObject;
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="991"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
+                <w:pPr><w:ind w:left="480" w:hanging="480"/></w:pPr></w:lvl></w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="991"/></w:num>
+            </w:numbering>"#
+    );
+    let item = |text: &str| format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>{text}</w:p>"#);
+    let body = format!(
+        "{}{}",
+        item(r#"<w:r><w:t>A</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>B</w:t></w:r>"#),
+        item(r#"<w:r><w:t>Second</w:t></w:r>"#)
+    );
+    let document = format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#);
+    let mut doc = craft_docx::read(&docx_parts(&[("word/document.xml", &document), ("word/numbering.xml", &numbering)])).unwrap();
+    // The inline object follows the page break in the first item; its text holds an ordinary newline.
+    let Some(Block::Para(p)) = doc.body.first_mut().map(std::sync::Arc::make_mut) else { panic!("the body has its paragraph") };
+    let end = p.text.len();
+    let props = Default::default();
+    p.insert_object(end, InlineObject::Opaque { format: "test".into(), xml: String::new(), text: "c\nd".into() }, &props).unwrap();
+    let st = import_document(&doc).story;
+    st.check().unwrap();
+    let (pb, _) = (designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK);
+    assert_eq!(st.text, format!("A{pb}\nBc\nd\nSecond"));
+    let texts: Vec<&str> = st.para_ranges().into_iter().map(|r| &st.text[r]).collect();
+    assert_eq!(texts, [format!("A{pb}"), "Bc".into(), "d".into(), "Second".into()]);
+    assert!(st.paras.iter().all(|p| p.style == BASIC_PARAGRAPH));
+    let types: Vec<Option<ListType>> = st.paras.iter().map(|p| p.para.list_type).collect();
+    assert_eq!(
+        types,
+        [Some(ListType::Numbers), Some(ListType::None), Some(ListType::None), Some(ListType::Numbers)],
+        "the paragraphs after the page break and the object's newline continue without a label"
+    );
+    let indents: Vec<Option<f64>> = st.paras.iter().map(|p| p.para.first_line_indent).collect();
+    assert_eq!(indents, [Some(-24.0), Some(0.0), Some(0.0), Some(-24.0)]);
+    let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
+    assert_eq!(labels, ["1.\t", "", "", "2.\t"], "the second real Word item keeps its number");
 }
 
 /// A list item with many page breaks ends a paragraph at each break (#1588).

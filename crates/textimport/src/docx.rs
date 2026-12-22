@@ -657,7 +657,7 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         // Word gives a list item one number past the breaks inside it. The story ends the paragraph
         // at each break, so the parts after one carry on the item's text without a label.
         trim_trailing_break(st, para_at);
-        clear_list_after_breaks(st, para_at, first_para);
+        clear_list_continuations(st, first_para);
     }
     if st.len() == para_at {
         // Composition never numbers an empty paragraph, whether it stays empty or the next
@@ -685,26 +685,13 @@ fn trim_trailing_break(st: &mut Story, para_at: usize) {
     }
 }
 
-/// Clear the list attributes only on paragraphs that follow a break character. A bare newline in
-/// an object's text starts a paragraph that keeps the copied list format.
-fn clear_list_after_breaks(st: &mut Story, para_at: usize, first_para: usize) {
-    let mut after_break = Vec::new();
-    let mut para = first_para.saturating_add(1);
-    let mut prev = None;
-    for c in st.text[para_at..].chars() {
-        if c == '\n' {
-            if prev.is_some_and(designcraft_doc::is_break_char) {
-                after_break.push(para);
-            }
-            para = para.saturating_add(1);
-        }
-        prev = Some(c);
-    }
-    for para in after_break {
-        if let Some(fmt) = st.paras.get_mut(para) {
-            fmt.para.list_type = Some(ListType::None);
-            fmt.para.first_line_indent = Some(0.0);
-        }
+/// Clear the list attributes of the paragraphs that continue a listed Word item: a break or a
+/// bare newline in object text starts a paragraph that carries on the item's text without a
+/// label, so the next Word item keeps its own number.
+fn clear_list_continuations(st: &mut Story, first_para: usize) {
+    for fmt in &mut st.paras[first_para.saturating_add(1)..] {
+        fmt.para.list_type = Some(ListType::None);
+        fmt.para.first_line_indent = Some(0.0);
     }
 }
 
