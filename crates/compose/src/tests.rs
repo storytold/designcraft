@@ -12062,6 +12062,8 @@ fn cache_recomposes_when_conditions_note_options_or_type_settings_change() {
     };
     d.conditions.push(designcraft_doc::Condition { name: "C".into(), color: [255, 0, 0], visible: false });
     changed(&cache, &d, "conditions");
+    d.conditions[0].color = [0, 255, 0];
+    changed(&cache, &d, "condition colour");
     d.footnote_options.start_at += 1;
     changed(&cache, &d, "footnote options");
     d.endnote_options.start_at += 1;

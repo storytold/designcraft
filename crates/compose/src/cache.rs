@@ -142,8 +142,9 @@ fn hash_of(sig: &[usize]) -> usize {
 }
 
 /// Identity of everything a running header can depend on (stories, spreads, layers, styles,
-/// variables).
-fn doc_signature(doc: &Document) -> u64 {
+/// variables). With `paint` false the paint-only inputs (condition colour, footnote rule) are
+/// left out, for the Smart Text Reflow hold comparison.
+fn doc_signature(doc: &Document, paint: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     // These indexes are built from compositions, including any temporary startup font fallback.
@@ -169,26 +170,33 @@ fn doc_signature(doc: &Document) -> u64 {
     let g = &doc.settings.baseline_grid;
     (doc.font_scope, g.relative_to == designcraft_doc::GridRelative::TopMargin, g.start.to_bits(), g.increment.to_bits()).hash(&mut h);
     outlines_hash(doc).hash(&mut h);
-    composition_inputs_hash(doc, true).hash(&mut h);
+    composition_inputs_hash(doc, paint).hash(&mut h);
     h.finish()
 }
 
 /// Document-wide inputs composition reads directly: hidden conditions, note options, and the
 /// advanced type settings. Hashes the fields themselves, so an unchanged lookup allocates nothing.
 ///
-/// Conditions count only while hidden: composition reads the names of `!visible` conditions and
-/// nothing else of them. The indicator colour is screen-only, and a visible condition's name
-/// reaches the layout only through the text that names it (whose story revision then changes).
-///
-/// With `paint` false the footnote rule (drawn above the notes, laid out by nothing) is left out:
-/// the Smart Text Reflow hold compares layout inputs, and a rule-only edit does not change layout.
-/// The cache key and damage check keep the rule, so a repaint or changed decoration is still made.
+/// With `paint` true (cache and index signatures) every field of a condition record counts
+/// (name, colour, visibility), and so does the footnote rule: a change invalidates cached output.
+/// With `paint` false (the Smart Text Reflow hold compares layout inputs) conditions count only
+/// while hidden, by name, and the footnote rule is left out: composition reads hidden condition
+/// names only, and the rule is drawn above the notes and laid out by nothing. A colour-only
+/// condition edit or rule-only edit does not change layout, so it keeps a removal hold; repaint
+/// invalidation still follows it.
 fn composition_inputs_hash(doc: &Document, paint: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    doc.conditions.iter().filter(|c| !c.visible).count().hash(&mut h);
-    for c in doc.conditions.iter().filter(|c| !c.visible) {
-        c.name.hash(&mut h);
+    if paint {
+        doc.conditions.len().hash(&mut h);
+        for c in &doc.conditions {
+            (&c.name, c.color, c.visible).hash(&mut h);
+        }
+    } else {
+        doc.conditions.iter().filter(|c| !c.visible).count().hash(&mut h);
+        for c in doc.conditions.iter().filter(|c| !c.visible) {
+            c.name.hash(&mut h);
+        }
     }
     hash_footnote_options(&doc.footnote_options, paint, &mut h);
     hash_endnote_options(&doc.endnote_options, &mut h);
@@ -546,7 +554,7 @@ impl Cache {
     /// Anchor pages for cross-references (rebuilt when the document changes). An empty index while
     /// this one is being built: a composition it needs asked for it again.
     pub fn xref_index(&self, doc: &Document) -> Arc<crate::xref::XrefIndex> {
-        let sig = doc_signature(doc);
+        let sig = doc_signature(doc, true);
         if let Some((s, r)) = &*self.xrefs.lock().unwrap_or_else(PoisonError::into_inner)
             && *s == sig
         {
@@ -570,7 +578,7 @@ impl Cache {
         let sig = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            doc_signature(doc).hash(&mut h);
+            doc_signature(doc, true).hash(&mut h);
             doc.settings.lists.len().hash(&mut h);
             for l in &doc.settings.lists {
                 (&l.name, l.continue_across_stories).hash(&mut h);
@@ -596,7 +604,7 @@ impl Cache {
     /// The running-header index for `doc` (rebuilt when the document changes). An empty index while
     /// this one is being built: a composition it needs asked for it again.
     pub fn running_index(&self, doc: &Document) -> Arc<RunningIndex> {
-        let sig = doc_signature(doc);
+        let sig = doc_signature(doc, true);
         if let Some((s, r)) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner)
             && *s == sig
         {
@@ -775,7 +783,7 @@ fn composition_signature(
         // headers on the whole document).
         sig.extend([doc.page_count(), vars_signature(doc)]);
         if running {
-            sig.push(doc_signature(doc) as usize);
+            sig.push(doc_signature(doc, !layout_only) as usize);
         }
     }
     let with_xrefs = crate::xref::has_xrefs(story);
@@ -785,7 +793,7 @@ fn composition_signature(
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}", doc.xref_formats).hash(&mut h);
-        sig.extend([doc_signature(doc) as usize, h.finish() as usize]);
+        sig.extend([doc_signature(doc, !layout_only) as usize, h.finish() as usize]);
     }
     if !story.notes.is_empty() {
         // Footnote numbers continue from earlier stories; layout follows the options.

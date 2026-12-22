@@ -150,15 +150,27 @@ fn screen_only_condition_color_keeps_the_removal_hold() {
 
 #[test]
 fn paint_only_note_rule_tint_keeps_the_removal_hold() {
-    let (mut s, sid, last) = primary_chain();
-    let before = s.doc().unwrap().doc.clone();
-    let pages = before.page_count() - 1;
-    remove(&mut s, last, Removal::Page);
-    assert_removed(&s, &before, sid, last, pages);
-    // A footnote rule tint only paints: the removed page stays removed even though the story is
-    // still overset.
-    s.execute("footnote.options", &json!({"rule": {"tint": 0.5}})).unwrap();
-    assert_removed(&s, &before, sid, last, pages);
+    // Plain text, a cross-reference (document-index path) and a running-header variable
+    // (running-index path) in the primary story: the paint-only rule tint keeps the hold for all.
+    for kind in ["plain", "xref", "running"] {
+        let (mut s, sid, last) = primary_chain();
+        if kind == "xref" {
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+            s.execute("xref.insert", &json!({"story": sid.0, "para": 0})).unwrap();
+        } else if kind == "running" {
+            s.execute("variables.define", &json!({"name": "RH", "type": "runningHeader", "style": "[Basic Paragraph]"})).unwrap();
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+            s.execute("variables.insert", &json!({"name": "RH"})).unwrap();
+        }
+        let before = s.doc().unwrap().doc.clone();
+        let pages = before.page_count() - 1;
+        remove(&mut s, last, Removal::Page);
+        assert_removed(&s, &before, sid, last, pages);
+        // A footnote rule tint only paints: the removed page stays removed even though the story
+        // is still overset.
+        s.execute("footnote.options", &json!({"rule": {"tint": 0.5}})).unwrap();
+        assert_removed(&s, &before, sid, last, pages);
+    }
 }
 
 #[test]
