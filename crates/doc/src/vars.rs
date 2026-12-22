@@ -304,10 +304,12 @@ impl Document {
     /// destination variable of the same name keeps its own definition and style.
     pub(crate) fn running_header_styles_to_adopt(&self, src: &Document, slice: &Story) -> (BTreeSet<String>, BTreeSet<String>) {
         let mut refs = BTreeSet::new();
-        collect_var_refs(slice, 0, &mut refs);
+        // A scan past the nesting limit makes `adopt_text_variables` refuse the paste, so the
+        // caller rolls this style adoption back with the failed edit.
+        let _ = collect_var_refs(slice, 0, &mut refs);
         for id in self.anchored_stories(slice).keys() {
             if let Some(st) = self.story(*id) {
-                collect_var_refs(st, 0, &mut refs);
+                let _ = collect_var_refs(st, 0, &mut refs);
             }
         }
         let mut paras = BTreeSet::new();
@@ -337,14 +339,15 @@ impl Document {
     /// ([`VAR_MAX`]), or the next free index is named by a marker in another story (which must
     /// stay unbound), an instance becomes plain text of the value `src` gives it. A running
     /// header or a section's last page number has no value without its composed page, so such an
-    /// instance is an error instead of wrong text.
+    /// instance is an error instead of wrong text. A scan that would pass [`MAX_PASTED_DEPTH`] is
+    /// also an error, so no new index is assigned while a marker is out of reach.
     pub fn adopt_text_variables(&mut self, src: &Document, slice: &mut Story) -> Result<(), DocError> {
         let mut refs = BTreeSet::new();
-        collect_var_refs(slice, 0, &mut refs);
+        collect_var_refs(slice, 0, &mut refs)?;
         let ids: Vec<StoryId> = self.anchored_stories(slice).keys().copied().collect();
         for id in &ids {
             if let Some(st) = self.story(*id) {
-                collect_var_refs(st, 0, &mut refs);
+                collect_var_refs(st, 0, &mut refs)?;
             }
         }
         if refs.is_empty() {
@@ -358,7 +361,7 @@ impl Document {
             let free = self.text_variables.len();
             for (sid, st) in self.stories.iter() {
                 if !ids.contains(sid) {
-                    collect_var_refs(st, 0, &mut outside);
+                    collect_var_refs(st, 0, &mut outside)?;
                 }
             }
             outside.retain(|i| *i >= free);
@@ -381,12 +384,12 @@ impl Document {
                 targets.insert(i, VarTarget::Text(text));
             }
         }
-        remap_vars(slice, &targets, 0);
+        remap_vars(slice, &targets, 0)?;
         for id in ids {
             if let Some(st) = self.stories.get_mut(&id)
-                && story_has_target(st, &targets, 0)
+                && story_has_target(st, &targets, 0)?
             {
-                remap_vars(std::sync::Arc::make_mut(st), &targets, 0);
+                remap_vars(std::sync::Arc::make_mut(st), &targets, 0)?;
             }
         }
         Ok(())
@@ -403,39 +406,57 @@ enum VarTarget {
 /// Nesting limit for tables and notes in pasted text (hostile documents).
 const MAX_PASTED_DEPTH: usize = 32;
 
-fn collect_var_refs(st: &Story, depth: usize, out: &mut BTreeSet<usize>) {
+fn too_deep() -> DocError {
+    DocError::Invalid("pasted text nests tables or notes too deeply".into())
+}
+
+fn collect_var_refs(st: &Story, depth: usize, out: &mut BTreeSet<usize>) -> Result<(), DocError> {
     if depth > MAX_PASTED_DEPTH {
-        return;
+        return Err(too_deep());
     }
     out.extend(st.text.chars().filter_map(var_index));
     for t in st.tables.values() {
         for c in &t.cells {
-            collect_var_refs(&c.text, depth + 1, out);
+            collect_var_refs(&c.text, depth + 1, out)?;
         }
     }
     for n in st.notes.iter().chain(st.endnotes.iter()) {
-        collect_var_refs(&n.text, depth + 1, out);
+        collect_var_refs(&n.text, depth + 1, out)?;
     }
+    Ok(())
 }
 
 fn text_has_target(text: &str, targets: &HashMap<usize, VarTarget>) -> bool {
     text.chars().filter_map(var_index).any(|i| targets.contains_key(&i))
 }
 
-fn story_has_target(st: &Story, targets: &HashMap<usize, VarTarget>, depth: usize) -> bool {
+fn story_has_target(st: &Story, targets: &HashMap<usize, VarTarget>, depth: usize) -> Result<bool, DocError> {
     if depth > MAX_PASTED_DEPTH {
-        return false;
+        return Err(too_deep());
     }
-    text_has_target(&st.text, targets)
-        || st.tables.values().any(|t| t.cells.iter().any(|c| story_has_target(&c.text, targets, depth + 1)))
-        || st.notes.iter().chain(st.endnotes.iter()).any(|n| story_has_target(&n.text, targets, depth + 1))
+    if text_has_target(&st.text, targets) {
+        return Ok(true);
+    }
+    for t in st.tables.values() {
+        for c in &t.cells {
+            if story_has_target(&c.text, targets, depth + 1)? {
+                return Ok(true);
+            }
+        }
+    }
+    for n in st.notes.iter().chain(st.endnotes.iter()) {
+        if story_has_target(&n.text, targets, depth + 1)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Remap the variable instance markers in `st`'s text, its table cells and notes. An index target
 /// keeps the text's length; a plain text target replaces the marker with that text.
-fn remap_vars(st: &mut Story, targets: &HashMap<usize, VarTarget>, depth: usize) {
+fn remap_vars(st: &mut Story, targets: &HashMap<usize, VarTarget>, depth: usize) -> Result<(), DocError> {
     if depth > MAX_PASTED_DEPTH {
-        return;
+        return Err(too_deep());
     }
     if text_has_target(&st.text, targets) {
         let flatten = st.text.chars().filter_map(var_index).any(|i| matches!(targets.get(&i), Some(VarTarget::Text(_))));
@@ -472,18 +493,25 @@ fn remap_vars(st: &mut Story, targets: &HashMap<usize, VarTarget>, depth: usize)
         }
     }
     for t in st.tables.values_mut() {
-        let any = t.cells.iter().any(|c| story_has_target(&c.text, targets, depth + 1));
+        let mut any = false;
+        for c in &t.cells {
+            if story_has_target(&c.text, targets, depth + 1)? {
+                any = true;
+                break;
+            }
+        }
         if any {
             for c in &mut std::sync::Arc::make_mut(t).cells {
-                remap_vars(&mut c.text, targets, depth + 1);
+                remap_vars(&mut c.text, targets, depth + 1)?;
             }
         }
     }
     for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
-        if story_has_target(&n.text, targets, depth + 1) {
-            remap_vars(&mut std::sync::Arc::make_mut(n).text, targets, depth + 1);
+        if story_has_target(&n.text, targets, depth + 1)? {
+            remap_vars(&mut std::sync::Arc::make_mut(n).text, targets, depth + 1)?;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

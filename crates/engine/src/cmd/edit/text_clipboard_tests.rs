@@ -572,6 +572,90 @@ fn pasted_text_variable_does_not_bind_a_stray_marker_in_another_story() {
     assert_eq!(d.variable_value(free, Some(0)), None, "the stray marker stays unbound");
 }
 
+/// A footnote chain `depth` levels deep whose leaf holds `leaf`.
+fn nested_note(depth: usize, leaf: &str) -> designcraft_doc::Story {
+    use designcraft_doc::{FOOTNOTE_REF, Footnote, ParaFormat, Story, StoryId};
+    let mut st = Story::with_text(StoryId(0), leaf, ParaFormat::default());
+    for _ in 0..depth {
+        let mut outer = Story::with_text(StoryId(0), &FOOTNOTE_REF.to_string(), ParaFormat::default());
+        outer.notes = vec![std::sync::Arc::new(Footnote { id: 1, text: st })];
+        st = outer;
+    }
+    st
+}
+
+/// A variable scan that cannot reach every nesting level refuses the paste: a stray marker in a
+/// footnote deeper than the scan limit must not receive a pasted definition.
+#[test]
+fn deeply_nested_stray_marker_is_not_bound_by_pasting_a_variable() {
+    use designcraft_doc::vars::var_char;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "New", "type": "custom", "text": "new value"})).unwrap();
+    let i = s.doc().unwrap().doc.variable("New").unwrap();
+    let source = frame(&mut s, &format!("[{}]", var_char(i).unwrap()));
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Old", "type": "custom", "text": "old value"})).unwrap();
+    let free = s.doc().unwrap().doc.text_variables.len();
+    let stray_id = s
+        .edit(|d, _| {
+            let sid = designcraft_doc::StoryId(d.alloc());
+            let mut st = nested_note(33, &var_char(free).unwrap().to_string());
+            st.id = sid;
+            d.stories.insert(sid, std::sync::Arc::new(st));
+            Ok(sid)
+        })
+        .unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let error = s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap_err();
+    assert!(error.to_string().contains("nest"), "{error}");
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_variables, before.text_variables, "no variable is adopted");
+    assert_eq!(d.story(target).unwrap().text, "", "the paste changes nothing");
+    assert_eq!(d.variable_value(free, Some(0)), None, "the deep stray marker stays unbound");
+    assert_eq!(d.story(stray_id).unwrap().text, designcraft_doc::FOOTNOTE_REF.to_string());
+}
+
+/// A pasted marker deeper than the scan limit refuses the paste instead of keeping its source
+/// index, which can name another variable here.
+#[test]
+fn deeply_nested_pasted_variable_marker_is_not_left_at_its_source_index() {
+    use designcraft_doc::vars::var_char;
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "New", "type": "custom", "text": "new value"})).unwrap();
+    let source = frame(&mut s, "x");
+    s.edit(|d, _| {
+        let st = d.story_mut(source).unwrap();
+        let frames = st.frames.clone();
+        *st = nested_note(33, &var_char(0).unwrap().to_string());
+        st.id = source;
+        st.frames = frames;
+        Ok(())
+    })
+    .unwrap();
+    let len = s.doc().unwrap().doc.story(source).unwrap().len();
+    s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": len})).unwrap();
+    let copied = s.execute("edit.copy", &json!({})).unwrap();
+
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("variables.define", &json!({"name": "Old", "type": "custom", "text": "old value"})).unwrap();
+    let target = frame(&mut s, "");
+    s.execute("text.select", &json!({"story": target.0, "anchor": 0, "focus": 0})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let error = s.execute("edit.paste", &json!({"text": copied["text"]})).unwrap_err();
+    assert!(error.to_string().contains("nest"), "{error}");
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.text_variables, before.text_variables);
+    assert_eq!(d.story(target).unwrap().text, "", "the paste changes nothing");
+}
+
 /// With no free variable index, a running header or section last page number has no source page
 /// to take its value from, so the paste fails instead of writing empty or wrong text.
 #[test]
