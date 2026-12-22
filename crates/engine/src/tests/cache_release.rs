@@ -305,3 +305,24 @@ fn rollback_to_an_empty_session_retires_the_cache() {
     assert_eq!((s.cache.len(), s.cache.approx_bytes()), (0, 0));
     assert!(!Arc::ptr_eq(&render, &s.cache));
 }
+
+#[test]
+fn a_previous_composition_keeps_its_story_address_taken() {
+    let mut s = Session::new();
+    let sids = open_composed(&mut s, 2);
+    let old = s.docs[1].doc.stories.get(&sids[1]).unwrap().clone();
+    // Edit and recompose: the composition of `old` becomes `previous`.
+    s.execute("text.select", &json!({"story": sids[1].0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("text.insert", &json!({"text": "x"})).unwrap();
+    s.cache.get(&s.docs[1].doc, sids[1], None);
+    // No document holds `old` any more, as when the undo limit drops its state.
+    s.docs[1].history.undo.clear();
+    s.docs[1].saved_doc = s.docs[1].doc.clone();
+    // The release matches `previous` by address: the cache has to keep that address from going to
+    // a later story (the weak reference), without keeping the story itself.
+    assert_eq!((Arc::strong_count(&old), Arc::weak_count(&old)), (1, 1), "only the test holds the story, the cache its address");
+    let held = s.cache.len();
+    s.release_cache();
+    assert_eq!(s.cache.len(), held - 1, "the composition of the dropped version is released");
+    assert_eq!(Arc::weak_count(&old), 0, "and so is its address");
+}

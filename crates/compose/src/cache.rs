@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use designcraft_doc::numbering::NumberStarts;
 use designcraft_doc::{Document, Item, ItemId, ItemLoc, Story, StoryId, Styles};
@@ -61,6 +61,15 @@ struct Entry {
     stamp: u64,
     /// For composing the story again after an edit ([`crate::reuse`]).
     trace: Option<Arc<Trace>>,
+}
+
+/// A composition kept after its story was composed again, and what it was composed from.
+struct Previous {
+    sig: Vec<usize>,
+    /// Keeps the story's address, which `sig` starts with, from going to a later story, without
+    /// keeping the story's content.
+    story: Weak<Story>,
+    out: Arc<ComposedStory>,
 }
 
 /// The story an entry was composed from, its composition and that composition's trace.
@@ -129,7 +138,7 @@ pub struct Cache {
     starts: Mutex<Option<StartsEntry>>,
     /// The composition each story (page-independent key) had before its latest recomposition,
     /// with the story revision it was composed from (repaint only the frames an edit changed).
-    previous: Mutex<HashMap<StoryId, (Vec<usize>, Arc<ComposedStory>)>>,
+    previous: Mutex<HashMap<StoryId, Previous>>,
     /// A cache this one reads without writing to: a composition or index found there for the same
     /// inputs is used, and anything composed is kept here only.
     base: Option<Arc<Cache>>,
@@ -445,7 +454,8 @@ impl Cache {
             && cross
             && let Some(old) = replaced
         {
-            self.previous.lock().unwrap_or_else(PoisonError::into_inner).insert(sid, (old.sig, old.out));
+            let before = Previous { sig: old.sig, story: Arc::downgrade(&old._keep.0), out: old.out };
+            self.previous.lock().unwrap_or_else(PoisonError::into_inner).insert(sid, before);
         }
         out
     }
@@ -480,7 +490,7 @@ impl Cache {
             }
         }
         let g = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
-        g.get(&sid).filter(|(s, _)| matches(s)).map(|(_, c)| c.clone())
+        g.get(&sid).filter(|p| matches(&p.sig)).map(|p| p.out.clone())
     }
 
     /// Frames whose composed content differs between two compositions of a story.
@@ -561,7 +571,7 @@ impl Cache {
         let mut out = Vec::new();
         let g = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         let p = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
-        for c in g.0.values().map(|e| &e.out).chain(p.values().map(|(_, c)| c)) {
+        for c in g.0.values().map(|e| &e.out).chain(p.values().map(|p| &p.out)) {
             if seen.insert(Arc::as_ptr(c)) {
                 out.push(c.clone());
             }
@@ -591,9 +601,9 @@ impl Cache {
                 std::mem::take(&mut g.0).into_iter().partition(|(_, e)| stories.contains(&(Arc::as_ptr(&e._keep.0) as usize)));
             g.0 = keep.into_iter().collect();
             // A previous composition is the state before the latest edit, which a live undo state
-            // holds: its first signature value is that story's address.
+            // holds.
             let (keep, dead_previous): (Vec<_>, Vec<_>) =
-                std::mem::take(&mut *p).into_iter().partition(|(_, (sig, _))| sig.first().is_some_and(|s| stories.contains(s)));
+                std::mem::take(&mut *p).into_iter().partition(|(_, p)| stories.contains(&(p.story.as_ptr() as usize)));
             *p = keep.into_iter().collect();
             (dead, dead_previous)
         };
