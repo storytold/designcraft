@@ -2,7 +2,8 @@
 //! …) in an interactive PDF, each event with an ordered list of actions that can be switched off,
 //! reordered and deleted.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use designcraft_doc::{
     ActionEntry, Button, ButtonAction, ButtonEvent, Document, ExportTarget, IssueReason, Item, ItemId, ViewZoom, VisibilityTarget, Zoom,
@@ -221,13 +222,71 @@ pub(super) fn rebase_files(d: &Document, from_dir: &std::path::Path, to_doc: Opt
 }
 
 /// After `st`, whose file was in the folder `from_dir`, was saved to `to_doc`: the states that Undo, Redo and
-/// cancelling an open change bring back name the same files from there too.
+/// cancelling an open change bring back name the same files from there too. A spread or story that several states
+/// share is rewritten once, and they share it still.
 pub(super) fn rebase_history(st: &mut DocState, from_dir: &std::path::Path, to_doc: &str) {
+    let mut spreads = Rewritten::default();
+    let mut stories = Rewritten::default();
     let steps = st.history.undo.iter_mut().chain(&mut st.history.redo).map(|e| &mut e.doc);
     for doc in steps.chain(st.interaction.iter_mut().map(|i| &mut i.doc)) {
-        if let Some(rebased) = rebase_files(doc, from_dir, Some(to_doc)) {
-            *doc = std::sync::Arc::new(rebased);
+        // The spreads and stories no earlier state had, rewritten in a document of their own.
+        let mut fresh = (**doc).clone();
+        fresh.spreads.retain(|sp| !spreads.has(sp));
+        fresh.parents.retain(|sp| !spreads.has(sp));
+        fresh.stories.retain(|_, story| !stories.has(story));
+        let rebased = rebase_files(&fresh, from_dir, Some(to_doc));
+        let now = rebased.as_ref().unwrap_or(&fresh);
+        for (old, new) in fresh.spreads.iter().zip(&now.spreads).chain(fresh.parents.iter().zip(&now.parents)) {
+            spreads.add(old, new);
         }
+        for (old, new) in fresh.stories.values().zip(now.stories.values()) {
+            stories.add(old, new);
+        }
+        let mut whole = (**doc).clone();
+        let mut changed = false;
+        for sp in whole.spreads.iter_mut().chain(&mut whole.parents) {
+            changed |= spreads.put(sp);
+        }
+        for sid in doc.stories.iter().filter(|(_, story)| stories.changes(story)).map(|(sid, _)| *sid) {
+            changed |= whole.stories.get_mut(&sid).is_some_and(|story| stories.put(story));
+        }
+        if changed {
+            *doc = Arc::new(whole);
+        }
+    }
+}
+
+/// The parts of a document's states already looked at, each with what it became. Holding both keeps their addresses
+/// from being used again.
+struct Rewritten<T>(HashMap<*const T, (Arc<T>, Arc<T>)>);
+
+impl<T> Default for Rewritten<T> {
+    fn default() -> Self {
+        Rewritten(HashMap::new())
+    }
+}
+
+impl<T> Rewritten<T> {
+    fn has(&self, part: &Arc<T>) -> bool {
+        self.0.contains_key(&Arc::as_ptr(part))
+    }
+
+    fn add(&mut self, old: &Arc<T>, new: &Arc<T>) {
+        self.0.insert(Arc::as_ptr(old), (old.clone(), new.clone()));
+    }
+
+    /// Whether `part` became another one.
+    fn changes(&self, part: &Arc<T>) -> bool {
+        self.0.get(&Arc::as_ptr(part)).is_some_and(|(old, new)| !Arc::ptr_eq(old, new))
+    }
+
+    /// Put what `part` became in its place. False when it stayed as it was.
+    fn put(&self, part: &mut Arc<T>) -> bool {
+        let changes = self.changes(part);
+        if let Some((_, new)) = self.0.get(&Arc::as_ptr(part)).filter(|_| changes) {
+            *part = new.clone();
+        }
+        changes
     }
 }
 

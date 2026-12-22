@@ -1351,3 +1351,31 @@ fn a_button_never_names_another_member_of_a_changed_group() {
         }
     }
 }
+
+/// Undo states that share a spread or a story share its rewritten form after a Save As to another folder.
+#[test]
+fn undo_states_still_share_what_a_save_in_another_folder_rewrites() {
+    use std::sync::Arc;
+    let temp = tempfile::tempdir().unwrap();
+    for dir in ["a", "b"] {
+        std::fs::create_dir_all(temp.path().join(dir)).unwrap();
+    }
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.execute("file.saveAs", &json!({"path": temp.path().join("a/a.designcraft")})).unwrap();
+    let story = s.execute("frame.create", &json!({"rect": [72, 200, 400, 600], "content": "text", "text": "Host"})).unwrap()["story"].clone();
+    let [page, text] = [72.0, 200.0].map(|x| frame(&mut s, x));
+    s.execute("button.set", &json!({"ids": [page, text], "action": "openFile", "path": "x.pdf"})).unwrap();
+    s.execute("anchored.insert", &json!({"ids": [text], "story": story, "pos": 0})).unwrap();
+    let other = json!({"spread": {"kind": "doc", "index": 1}, "rect": [72, 72, 100, 100]});
+    for _ in 0..4 {
+        s.execute("frame.create", &other).unwrap();
+    }
+    s.execute("file.saveAs", &json!({"path": temp.path().join("b/b.designcraft")})).unwrap();
+    let steps = &s.doc().unwrap().history.undo;
+    let [a, b] = [steps.len() - 1, steps.len() - 3].map(|i| steps[i].doc.clone());
+    let sid = designcraft_doc::StoryId(story.as_u64().unwrap());
+    let named = |d: &designcraft_doc::Document| files_named(d, &temp.path().join("b/b.designcraft"));
+    assert_eq!(named(&a).iter().map(|(_, f)| f.clone()).collect::<Vec<_>>(), vec![temp.path().join("a/x.pdf"); 2]);
+    assert!(Arc::ptr_eq(&a.spreads[0], &b.spreads[0]) && Arc::ptr_eq(a.stories.get(&sid).unwrap(), b.stories.get(&sid).unwrap()));
+}
