@@ -348,7 +348,7 @@ fn edge_copies(t: &Table, owners: &[(usize, usize)], (r, c): (usize, usize), i: 
         .filter(|&(or, oc)| {
             let Some(other) = t.cell(or, oc) else { return false };
             let (or1, oc1) = end(other, or, oc);
-            let along = if i % 2 == 0 { oc >= c && oc1 <= c1 } else { or >= r && or1 <= r1 };
+            let along = if i.is_multiple_of(2) { oc >= c && oc1 <= c1 } else { or >= r && or1 <= r1 };
             let priority = cell.stroke_priorities[i];
             along && if priority == 0 { same_edge(cell, i, other, j) } else { priority == other.stroke_priorities[j] }
         })
