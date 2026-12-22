@@ -1025,3 +1025,22 @@ fn a_table_turned_to_text_keeps_what_its_cells_marks_carry() {
     assert!(st.anchors.iter().any(|a| a.id == anchor && a.name == "Cell anchor"), "{:?}", st.anchors);
     assert!(st.xrefs.iter().any(|x| x.target == anchor), "{:?}", st.xrefs);
 }
+
+#[test]
+fn a_member_of_a_moved_group_is_on_the_groups_page() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let (left, right) = (d.spreads[1].pages[0].x, d.spreads[1].pages[1].x);
+    let r = Rect::new(left + 36.0, 36.0, left + 136.0, 136.0);
+    let (a, _) = d.add_text_frame(SpreadRef::Doc(1), r, lid, "", ParaFormat::default()).unwrap();
+    let member = d.take_item(a).unwrap();
+    let mut group = crate::item::Item::new(ItemId(d.alloc()), lid, crate::item::Shape::Group, Default::default());
+    group.content = crate::item::Content::Group { items: vec![member] };
+    let gid = d.insert_item(SpreadRef::Doc(1), group, None).unwrap();
+    assert_eq!(d.page_of_item(a), Some(1));
+
+    // Moving a group changes only the group's transform.
+    d.item_mut(gid).unwrap().xf = designcraft_geom::Affine::translate((right - left, 0.0));
+    assert_eq!(d.page_of_item(a), Some(2));
+    assert_eq!(d.pages_of_items(&[a].into_iter().collect()).get(&a), Some(&2));
+}

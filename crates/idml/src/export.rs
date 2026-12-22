@@ -69,9 +69,10 @@ pub fn export_idml_with(doc: &Document, opts: &ExportOptions) -> Vec<u8> {
 }
 
 /// [`export_idml_with`] and its warnings: an image written as a link only because the export's
-/// embedded-image limit was reached is named in one, and so is a hyperlink on an object that is
-/// not written (one anchored in an endnote) and a document with hyphenation exceptions or broken
-/// cell style links (not written to IDML), so the package is not silently incomplete.
+/// embedded-image limit was reached is named in one, and so are a hyperlink on an object that is
+/// not written (one anchored in an endnote), a document with hyphenation exceptions or broken
+/// cell style links (not written to IDML) and next or previous page number markers (written as
+/// the current page number), so the package is not silently incomplete.
 pub fn export_idml_report(doc: &Document, opts: &ExportOptions) -> (Vec<u8>, Vec<String>) {
     export_with_limit(doc, opts, MAX_EMBEDDED_BYTES)
 }
@@ -90,6 +91,10 @@ pub(crate) fn export_with_limit(doc: &Document, opts: &ExportOptions, embed_limi
             "the broken style link of {} table cell(s) is not written to IDML: the cells follow their table style again when the file is opened",
             lost.broken_cell_links
         ));
+    }
+    let markers = ex.retyped_page_markers;
+    if markers > 0 {
+        ex.warnings.push(format!("{markers} next or previous page number marker(s) are written to IDML as the current page number"));
     }
     (zip_parts(&parts), ex.warnings)
 }
@@ -123,6 +128,8 @@ struct Ex<'a> {
     embed_limit: usize,
     /// Images written as links because the embed limit was reached (one line per placement).
     warnings: Vec<String>,
+    /// Next and previous page number markers written as the current page number.
+    retyped_page_markers: usize,
     /// Object style name → whether its chain or `[None]` sets corners, found once per style.
     style_corners: HashMap<String, bool>,
     /// The TOC styles to write, with the stories generated from each.
@@ -151,6 +158,7 @@ impl<'a> Ex<'a> {
             embedded: 0,
             embed_limit: MAX_EMBEDDED_BYTES,
             warnings: Vec::new(),
+            retyped_page_markers: 0,
             style_corners: HashMap::new(),
             toc_styles: styles::toc_styles_out(d),
         };

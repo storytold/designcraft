@@ -2658,6 +2658,21 @@ fn cjk_character_attributes_import_from_independent_xml_and_round_trip() {
 }
 
 #[test]
+fn kenten_off_with_a_custom_mark_stays_off_after_a_round_trip() {
+    let story = r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="s1">
+      <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/[No paragraph style]">
+        <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" KentenKind="None" KentenCustomCharacter="★"><Content>甲乙</Content></CharacterStyleRange>
+      </ParagraphStyleRange></Story></idPkg:Story>"#;
+    let doc = import_idml(&fixture_with_story(story)).unwrap();
+    let back = import_idml(&export_idml(&doc)).unwrap();
+    for d in [&doc, &back] {
+        let st = d.stories.values().find(|s| s.text.contains("甲乙")).unwrap();
+        let a = &st.runs().next().unwrap().1.over;
+        assert_eq!((a.kenten, a.kenten_character.as_deref()), (Some(false), Some("★")));
+    }
+}
+
+#[test]
 fn composers_import_by_kind_and_round_trip() {
     use designcraft_doc::Composer as C;
     let para = |composer: &str, text: &str| {
@@ -5957,6 +5972,56 @@ fn text_frame_with_both_body_and_path_text_keeps_body() {
     assert!(warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "warns about dropped path text: {:?}", warnings);
 }
 
+#[test]
+fn type_on_a_path_alignment_names() {
+    use designcraft_doc::PathAlign as A;
+    for (align, name) in [
+        (A::Baseline, "BaselineTextAlignment"),
+        (A::Ascender, "AscenderTextAlignment"),
+        (A::Descender, "DescenderTextAlignment"),
+        (A::Center, "CenterTextAlignment"),
+    ] {
+        assert_eq!(crate::names::path_align_out(align), name);
+        assert_eq!(crate::names::path_align_in(name), Some(align));
+        // Older DesignCraft exports.
+        assert_eq!(crate::names::path_align_in(&name.replace("TextAlignment", "Alignment")), Some(align));
+    }
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_path.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <Polygon Self="f">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="path" TextAlignment="SomethingElse"/>
+    </Polygon>
+  </Spread>
+</idPkg:Spread>"#;
+    let path_text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="path"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    for (value, align, warns) in [("AscenderTextAlignment", A::Ascender, false), ("SomethingElse", A::Baseline, true)] {
+        let spread = spread.replace("SomethingElse", value);
+        let imported = import_idml_report(
+            &zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread.as_str()), ("Stories/Story_path.xml", path_text)]),
+            &|_| None,
+        )
+        .unwrap();
+        let tf = imported.document.spreads[0].items[0].text_frame().expect("the path is a text frame");
+        assert_eq!(tf.options.path.as_ref().map(|p| p.align), Some(align));
+        assert_eq!(imported.warnings.iter().any(|w| w.contains("unknown alignment")), warns, "{:?}", imported.warnings);
+    }
+}
+
 /// A TextFrame whose own story holds only a table, with a TextPath child naming another story:
 /// the table is body content, so the frame keeps it and the path text is dropped with a warning.
 #[test]
@@ -7764,4 +7829,18 @@ fn table_caption_import_is_bounded_by_the_story_not_the_command_limit() {
             assert_eq!(caption, (0..anchor).collect::<Vec<_>>(), "a count past the story's edge claims the paragraphs there are");
         }
     }
+}
+
+#[test]
+fn export_warns_about_next_and_previous_page_number_markers() {
+    let export = |text: &str| {
+        let mut d = Document::new(&NewDocument { pages: 2, ..Default::default() });
+        let lid = d.default_layer();
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 300.0, 200.0), lid, text, ParaFormat::default()).unwrap();
+        export_idml_report(&d, &ExportOptions::default()).1
+    };
+    let warnings = export(&format!("Continued on page {}, from page {}", st::NEXT_PAGE_NUMBER, st::PREV_PAGE_NUMBER));
+    assert!(warnings.iter().any(|w| w.starts_with("2 next or previous page number marker(s)")), "{warnings:?}");
+    let warnings = export(&format!("Page {}", st::PAGE_NUMBER));
+    assert!(!warnings.iter().any(|w| w.contains("page number marker")), "{warnings:?}");
 }

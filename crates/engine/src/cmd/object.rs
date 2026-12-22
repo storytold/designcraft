@@ -1693,12 +1693,20 @@ fn renumber_anchored_in(
 }
 
 fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = targets(s, p)?;
+    let mut ids = targets(s, p)?;
     let (dx, dy) = (f64_or(p, "dx", 0.0), f64_or(p, "dy", 0.0));
     let copy = bool_or(p, "copy", false);
     let explicit = p.get("ids").is_some() || p.get("id").is_some();
     // Duplicating copies the frame; moving a content selection moves what the frame holds.
     let content = p.get("content").and_then(Value::as_bool).unwrap_or(!explicit && !copy && s.doc()?.selection.content);
+    if !copy {
+        // A locked object stays where it is, on its own spread; with nothing else to move there is no undo step.
+        let doc = &s.doc()?.doc;
+        ids.retain(|id| doc.item(*id).is_none_or(|it| !it.locked));
+        if ids.is_empty() {
+            return Ok(json!({"moved": 0, "ids": []}));
+        }
+    }
     if content {
         return move_content(s, &ids, Vec2::new(dx, dy));
     }
@@ -9160,6 +9168,38 @@ mod spread_target_tests {
         s.execute("frame.create", &json!({"rect": [0, 0, 100, 100]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
         s.execute("edit.pasteInPlace", &json!({})).unwrap();
+    }
+
+    #[test]
+    fn a_locked_object_is_not_moved_to_another_spread() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+        let r = s.execute("frame.create", &json!({"spread": 0, "rect": [10, 10, 90, 90]})).unwrap();
+        let locked = ItemId(r["id"].as_u64().unwrap());
+        s.execute("object.lock", &json!({"ids": [locked.0]})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let other = json!({"kind": "doc", "index": 1});
+
+        s.execute("transform.move", &json!({"ids": [locked.0], "dx": 5, "dy": 5, "toSpread": other})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc), "the document is as it was");
+        // A drag within its spread, of the object or of its content, adds no undo step either.
+        let undo = s.doc().unwrap().history.undo.len();
+        for content in [false, true] {
+            s.begin_interaction("Move").unwrap();
+            s.preview("transform.move", json!({"ids": [locked.0], "dx": 5, "dy": 5, "content": content})).unwrap();
+            s.commit_interaction().unwrap();
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo, "content: {content}");
+        }
+
+        // Moved together with an unlocked object, only that one changes spread.
+        let r = s.execute("frame.create", &json!({"spread": 0, "rect": [100, 10, 180, 90]})).unwrap();
+        let free = ItemId(r["id"].as_u64().unwrap());
+        let r = s.execute("transform.move", &json!({"ids": [locked.0, free.0], "dx": 5, "dy": 5, "toSpread": other})).unwrap();
+        assert_eq!(r, json!({"moved": 1, "ids": [free.0]}));
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.find(locked).unwrap().spread, SpreadRef::Doc(0));
+        assert_eq!(d.find(free).unwrap().spread, SpreadRef::Doc(1));
+        assert_eq!(d.item(locked), before.item(locked));
     }
 }
 
