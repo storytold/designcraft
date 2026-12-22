@@ -701,3 +701,55 @@ fn copied_variables_after_a_delete_at_home_and_in_a_full_document() {
     assert!(refused.contains("Own"), "{refused}");
     assert_eq!(*s.doc().unwrap().doc, *before, "nothing was pasted");
 }
+
+/// Variables whose names differ by a number keep their own values where another type has one or
+/// both names, whichever was defined first, and the document pasted into stays as it is.
+#[test]
+fn copied_variables_with_numbered_names_keep_their_values() {
+    let values = [("A", "one"), ("A 2", "two"), ("A 3", "three")];
+    for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+        for clash in [vec![], vec!["A"], vec!["A 2"], vec!["A", "A 2"], vec!["A", "A 2", "A 3"]] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            for i in order {
+                define(&mut s, values[i].0, values[i].1);
+            }
+            let d = s.doc().unwrap().doc.clone();
+            let text: String = values.iter().map(|(name, _)| var_char(d.variable(name).unwrap()).unwrap()).collect();
+            let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": text})).unwrap();
+            s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
+            let copied = json!({"text": s.execute("edit.copy", &json!({})).unwrap()["text"]});
+            s.execute("file.new", &json!({})).unwrap();
+            for name in &clash {
+                s.execute("variables.define", &json!({"name": name, "type": "chapterNumber"})).unwrap();
+            }
+            let before = s.doc().unwrap().doc.clone();
+            let shown = |s: &Session| {
+                let mut v: Vec<String> = instances(s).iter().map(|x| x.split_once('=').unwrap().1.to_string()).collect();
+                v.sort();
+                v
+            };
+            let case = format!("defined {order:?}, taken {clash:?}");
+            s.execute("edit.paste", &copied).unwrap();
+            assert_eq!(shown(&s), ["one", "three", "two"], "{case}");
+            let after = s.doc().unwrap().doc.text_variables.clone();
+            assert_eq!(after.len(), before.text_variables.len() + 3, "{case}");
+            assert_eq!(after[..before.text_variables.len()], before.text_variables[..], "{case}");
+            let mut names: Vec<&str> = after.iter().map(|v| v.name.as_str()).collect();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), after.len(), "{case}: every name once");
+            for (name, value) in values.iter().filter(|(name, _)| !clash.contains(name)) {
+                let v = &after[s.doc().unwrap().doc.variable(name).unwrap()];
+                assert_eq!(v.kind, VarKind::Custom { text: (*value).into() }, "{case}: {name} keeps its name");
+            }
+            s.execute("edit.paste", &copied).unwrap();
+            assert_eq!(s.doc().unwrap().doc.text_variables, after, "{case}: pasted twice");
+            assert_eq!(shown(&s), ["one", "one", "three", "three", "two", "two"], "{case}: pasted twice");
+            s.execute("edit.undo", &json!({})).unwrap();
+            s.execute("edit.undo", &json!({})).unwrap();
+            let undone = &s.doc().unwrap().doc;
+            assert_eq!((&undone.text_variables, &undone.stories), (&before.text_variables, &before.stories), "{case}: undone");
+        }
+    }
+}

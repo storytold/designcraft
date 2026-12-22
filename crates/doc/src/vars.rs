@@ -350,41 +350,47 @@ impl Document {
     }
 
     /// This document's variables for the variables `used` of `src`, whose text is pasted here, as
-    /// a map of the indices that differ: the variable of the same name and type, else `src`'s
-    /// definition, added. Where the name is taken by another type the definition gets a free name,
-    /// and a later paste finds it again. An index `src` has no variable for gets one that this
-    /// document has none for either. An error when this document has no room for a definition.
+    /// a map of the indices that differ: the variable this document has of the same name and type,
+    /// else `src`'s definition, added. Where the name is taken by another type the definition gets
+    /// a free name that no variable in `used` has, and a later paste finds it again. An index
+    /// `src` has no variable for gets one that this document has none for either. An error when
+    /// this document has no room for a definition.
     pub(crate) fn adopt_variables(&mut self, src: &Document, used: &BTreeSet<usize>) -> Result<BTreeMap<usize, usize>, DocError> {
-        let mut map = BTreeMap::new();
-        for &i in used {
-            let Some(v) = src.text_variables.get(i) else { continue };
-            let numbered = |name: &str| name.strip_prefix(&v.name).and_then(|n| n.strip_prefix(' ')).is_some_and(|n| n.parse::<usize>().is_ok());
-            let same = |x: &TextVariable| numbered(&x.name) && TextVariable { name: v.name.clone(), ..x.clone() } == *v;
-            let here = match self.variable(&v.name) {
-                // The same document, or a copy of it.
-                Some(_) if self.text_variables.get(i) == Some(v) => Some(i),
-                Some(k) if self.text_variables[k].same_type(v) => Some(k),
-                Some(_) => self.text_variables.iter().position(same),
-                None => None,
-            };
-            let here = match here {
-                Some(k) => k,
-                None if self.text_variables.len() >= VAR_MAX => {
-                    let msg = format!("the text variable \"{}\" can't come along: this document already has {VAR_MAX} text variables", v.name);
-                    return Err(DocError::Invalid(msg));
-                }
-                None => {
-                    let name = crate::Styles::unique_name(|n| self.variable(n).is_some(), &v.name);
-                    self.text_variables.push(TextVariable { name, ..v.clone() });
-                    self.text_variables.len() - 1
-                }
-            };
-            map.insert(i, here);
+        let wanted: Vec<(usize, &TextVariable)> = used.iter().filter_map(|&i| Some((i, src.text_variables.get(i)?))).collect();
+        // What this document has, before any definition is added.
+        let mut map: BTreeMap<usize, usize> = wanted.iter().filter_map(|&(i, v)| Some((i, self.variable_like(i, v)?))).collect();
+        for (i, v) in wanted.iter().copied() {
+            if map.contains_key(&i) {
+                continue;
+            }
+            if self.text_variables.len() >= VAR_MAX {
+                let msg = format!("the text variable \"{}\" can't come along: this document already has {VAR_MAX} text variables", v.name);
+                return Err(DocError::Invalid(msg));
+            }
+            let taken = |n: &str| self.variable(n).is_some() || (n != v.name && wanted.iter().any(|(_, w)| w.name == n));
+            let name = crate::Styles::unique_name(taken, &v.name);
+            self.text_variables.push(TextVariable { name, ..v.clone() });
+            map.insert(i, self.text_variables.len() - 1);
         }
         let n = self.text_variables.len();
         map.extend(used.iter().filter(|&&i| i >= src.text_variables.len() && i < n && n < VAR_MAX).map(|&i| (i, VAR_MAX - 1)));
         map.retain(|from, to| from != to);
         Ok(map)
+    }
+
+    /// This document's variable for `v`, variable `i` of another document: `v` itself, at the same
+    /// index in the same document or a copy of it; the one of its name and type; or, where another
+    /// type has the name, `v`'s definition under a numbered name that an earlier paste gave it.
+    fn variable_like(&self, i: usize, v: &TextVariable) -> Option<usize> {
+        let k = self.variable(&v.name)?;
+        if self.text_variables.get(i) == Some(v) {
+            return Some(i);
+        }
+        if self.text_variables[k].same_type(v) {
+            return Some(k);
+        }
+        let numbered = |name: &str| name.strip_prefix(&v.name).and_then(|n| n.strip_prefix(' ')).is_some_and(|n| n.parse::<usize>().is_ok());
+        self.text_variables.iter().position(|x| numbered(&x.name) && TextVariable { name: v.name.clone(), ..x.clone() } == *v)
     }
 }
 
