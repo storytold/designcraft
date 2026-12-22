@@ -5,32 +5,16 @@
 //! packed letter string, so applying them to a word costs `O(len × max_pattern_len)` lookups.
 
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 
 /// Word-boundary marker in patterns.
 pub const DOT: char = '.';
 /// Longest pattern the packed key supports.
 pub const MAX_PATTERN_LEN: usize = 9;
 
-/// Small, fast multiplicative hasher for packed `u64` keys (FxHash-style).
-#[derive(Default, Clone, Copy)]
-pub struct FxHasher(u64);
-
-impl Hasher for FxHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u64(b as u64);
-        }
-    }
-    fn write_u64(&mut self, i: u64) {
-        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
-}
-
-pub type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+/// Pattern table keyed by the packed letter string. It uses the standard randomly seeded hasher:
+/// the keys come from caller-supplied pattern sets, and a fixed multiplicative hash lets a chosen
+/// set pile every key into one bucket sequence (quadratic insertion).
+pub type PatMap<K, V> = HashMap<K, V>;
 
 /// Maps characters to 6-bit codes (1 = word boundary, 2.. = letters); 0 = not in the alphabet.
 #[derive(Clone, Debug)]
@@ -87,7 +71,7 @@ pub fn pack(codes: &[u8]) -> u64 {
 pub struct Patterns {
     alpha: Alphabet,
     /// Packed letters → inter-letter values (`len + 1` entries).
-    map: FxMap<u64, Box<[u8]>>,
+    map: PatMap<u64, Box<[u8]>>,
     max_len: usize,
 }
 
@@ -128,7 +112,7 @@ impl Patterns {
         true
     }
 
-    pub(crate) fn from_parts(alpha: Alphabet, map: FxMap<u64, Box<[u8]>>, max_len: usize) -> Patterns {
+    pub(crate) fn from_parts(alpha: Alphabet, map: PatMap<u64, Box<[u8]>>, max_len: usize) -> Patterns {
         Patterns { alpha, map, max_len }
     }
 
@@ -204,7 +188,7 @@ impl Patterns {
 
 /// Apply `map` to padded `codes`, raising `vals` (len = codes.len() + 1).
 #[inline]
-pub fn apply(map: &FxMap<u64, Box<[u8]>>, max_len: usize, codes: &[u8], vals: &mut [u8]) {
+pub fn apply(map: &PatMap<u64, Box<[u8]>>, max_len: usize, codes: &[u8], vals: &mut [u8]) {
     let n = codes.len();
     for s in 0..n {
         let mut k = 0u64;
