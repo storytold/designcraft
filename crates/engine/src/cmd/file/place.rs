@@ -1086,7 +1086,7 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
             st.character.extend(missing_c);
         }
         let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-        let copied = crate::cmd::object::duplicate_from_other_with_story_map(d, &src, &entries, &mut op)?;
+        let copied = crate::cmd::object::duplicate_from_other_across(d, &src, &entries, &mut op, crate::cmd::object::CopyFrom::OtherDocument)?;
         let (new, story_map) = (copied.items, copied.stories);
         if format == Some(craft_file_formats::Format::DesignCraft) {
             // Reconnect stories imported together without changing their copied revisions.
