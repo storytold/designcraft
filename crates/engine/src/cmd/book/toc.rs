@@ -2,8 +2,8 @@
 use super::super::bad;
 use super::super::toc::{book_toc, one_book_toc};
 use super::{
-    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, within_batch_limit, writable_chapter,
-    written_outside,
+    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, real_location, refuse_changed_manifest,
+    within_batch_limit, writable_chapter, written_outside,
 };
 use crate::{EngineError, Result, Session};
 use designcraft_doc::{Document, Toc, TocScope};
@@ -98,6 +98,16 @@ fn outside_consent(s: &Session, command: &str, p: &Value) -> Result<()> {
     allowed_outside(command, &written_outside(b, REFRESH), p)
 }
 
+/// Where the book's file is, links followed; for a deleted one, where Save Book would write it.
+fn book_location(book: &Book) -> Result<PathBuf> {
+    match crate::io::canonicalize(&book.path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(crate::io::write_target(&book.path).map_or_else(|_| real_location(std::path::Path::new(&book.path)), |target| target.path))
+        }
+        _ => identity(&book.path),
+    }
+}
+
 struct Chapter {
     /// As the manifest stores it: the freshness checkpoint names chapters by it, not by their location on this computer.
     name: String,
@@ -157,7 +167,8 @@ impl Snapshot {
         if book.documents.len() > MAX_BATCH_CHAPTERS {
             return Err(bad(REFRESH, "at most 4096 Book documents are supported"));
         }
-        let book_identity = identity(&book.path)?;
+        // An update goes on without the book file ([`refuse_changed_manifest`]).
+        let book_identity = if writing { book_location(&book)? } else { identity(&book.path)? };
         let mut chapters_out = Vec::new();
         let mut by_identity = HashMap::new();
         let mut toc_identity = None;
@@ -436,6 +447,7 @@ impl Prepared {
         }
         // Final preflight happens after serialization/staging, before any Book/chapter mutation.
         snapshot.verify(s)?;
+        refuse_changed_manifest(&snapshot.book, REFRESH)?;
         let mut book = snapshot.book.clone();
         book.toc_state = None;
         // A write that fails partway leaves some chapters renumbered, so the numbering is owed from here on; only the
@@ -547,7 +559,12 @@ pub(super) fn finish_save(s: &mut Session) -> Option<String> {
     match identity(&book.path) {
         Ok(id) if id != pending.book_identity => return None,
         Ok(_) => {}
-        Err(e) => return Some(saved_toc_error(e).to_string()),
+        Err(e) => {
+            let warning = saved_toc_error(e).to_string();
+            // An update doesn't need the book's file. The confirmation waits for Save Book to write it again, where it can.
+            let missing = crate::io::write_target(&book.path).is_ok_and(|target| !target.existed);
+            return Some(if missing { format!("{warning}. Save the book, then save this document again.") } else { warning });
+        }
     }
     let expected = pending.state.clone();
     let st = s.active()?;

@@ -1,4 +1,4 @@
-use super::{chapter, load};
+use super::{CHANGED_ON_DISK, changed_on_disk, chapter, load, manifest_digest};
 use crate::{EngineError, Session};
 use serde_json::{Value, json};
 
@@ -54,6 +54,50 @@ fn save_book_refuses_a_book_file_another_session_saved_until_overwrite() {
     assert_eq!(saved["documents"], json!([]), "this session's book replaced it");
     assert_eq!(saved["syncOptions"]["swatches"], json!(false));
     assert!(!s.book.as_ref().unwrap().modified);
+}
+
+#[test]
+fn an_overwrite_with_replaces_covers_only_the_version_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.dcbook");
+    let mut s = Session::new();
+    s.execute("book.new", &json!({"path": path})).unwrap();
+    s.execute("book.syncOptions", &json!({"swatches": false})).unwrap();
+    let theirs = |n: u32| serde_json::to_vec(&json!({"documents": [format!("{n}.designcraft")]})).unwrap();
+    let digest = |s: &Session| manifest_digest(s.book.as_ref().unwrap()).unwrap();
+
+    std::fs::write(&path, theirs(1)).unwrap();
+    let first = digest(&s).unwrap();
+    let not_hex = "z".repeat(64);
+    for bad in [json!(null), json!(true), json!(""), json!(first[1..]), json!(not_hex)] {
+        let e = s.execute("book.save", &json!({"overwrite": true, "replaces": bad})).unwrap_err().to_string();
+        assert!(e.contains("replaces") && !e.contains(CHANGED_ON_DISK), "{bad}: {e}");
+    }
+    let e = s.execute("book.save", &json!({"replaces": first})).unwrap_err().to_string();
+    assert!(e.contains("overwrite") && !e.contains(CHANGED_ON_DISK), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), theirs(1), "a `replaces` that can't be used replaces nothing");
+
+    std::fs::write(&path, theirs(2)).unwrap();
+    let e = s.execute("book.save", &json!({"overwrite": true, "replaces": first})).unwrap_err().to_string();
+    assert!(changed_on_disk(&e) && !e.contains("overwrite"), "a caller that named a version is told to name the new one: {e}");
+    assert_eq!(std::fs::read(&path).unwrap(), theirs(2), "the version nobody agreed to replace is kept");
+    assert!(s.book.as_ref().unwrap().modified);
+
+    let second = digest(&s).unwrap().to_uppercase();
+    s.execute("book.save", &json!({"overwrite": true, "replaces": second})).unwrap();
+    assert_eq!(read_json(&path).unwrap()["syncOptions"]["swatches"], json!(false), "the agreed version is replaced");
+    s.execute("book.save", &json!({})).unwrap();
+
+    // The version this session knows is its own to replace, whatever the caller named.
+    s.execute("book.save", &json!({"overwrite": true, "replaces": first})).unwrap();
+
+    // Deleted since the caller agreed: written again.
+    std::fs::write(&path, theirs(3)).unwrap();
+    let third = digest(&s).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(digest(&s), None);
+    s.execute("book.save", &json!({"overwrite": true, "replaces": third})).unwrap();
+    assert_eq!(read_json(&path).unwrap()["syncOptions"]["swatches"], json!(false));
 }
 
 #[test]

@@ -131,7 +131,7 @@ impl DesignApp {
         let status_before = std::mem::take(&mut self.ui.status);
         match &r {
             Err(e) => {
-                self.status(e.clone());
+                self.status(crate::panels::library::window_error(&self.ui.language, e));
                 // A refused paste happens away from the keyboard focus: say it aloud too.
                 if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto" | "edit.pasteSvg") {
                     self.ui.status_announce = Some(e.clone());

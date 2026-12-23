@@ -309,7 +309,7 @@ How to read an entry:
 **Update Numbering**
 
 ```text
-{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared in the session's book (book.save writes it; the documents are saved at once; chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {pages, chapters, outsideFolder}
+{allowOutside?: bool} — each document starts numbering where the previous one ended, and takes its chapter number (automatic: one more than the previous document's; same as previous; or its own start), and the Book's numberingNeedsUpdate flag is cleared in the session's book (book.save writes it; the documents are saved at once; chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) → {pages, chapters, outsideFolder}
 ```
 
 ### `book.refreshToc`
@@ -317,7 +317,7 @@ How to read an entry:
 **Refresh Table of Contents**
 
 ```text
-{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history}
+{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history}
 ```
 
 ### `book.remove`
@@ -341,7 +341,7 @@ How to read an entry:
 **Save Book**
 
 ```text
-{overwrite?: bool} — write the session's book, with every book change since it was opened or last saved, to its file: recreates a deleted file; a file another session changed is replaced only with overwrite → {path, bytes}
+{overwrite?: bool, replaces?: string} — write the session's book, with every book change since it was opened or last saved, to its file: recreates a deleted file; a file another session changed is replaced only with overwrite. With replaces, the SHA-256 (64 hex digits) of the file version the caller agreed to replace, overwrite replaces only that version or the one this session last read or saved → {path, bytes}
 ```
 
 ### `book.saveAs`
@@ -381,7 +381,7 @@ How to read an entry:
 **Synchronize Book**
 
 ```text
-{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches) go from the style source into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, categories, outsideFolder}
+{allowOutside?: bool} — the kinds book.syncOptions turns on (paragraph styles, character styles, swatches) go from the style source into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) → {synced, categories, outsideFolder}
 ```
 
 ### `book.tocFreshness`

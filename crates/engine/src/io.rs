@@ -370,7 +370,34 @@ fn follow_write_links(path: &Path) -> std::io::Result<PathBuf> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]) -> std::io::Result<bool> {
     let target = write_target(path).map_err(std::io::Error::other)?;
-    let path = target.path.as_path();
+    regular_file_digest(&target.path).map(|actual| actual == *expected)
+}
+
+/// Compare the file at `path` with a version this session knows, for a caller that doesn't replace the file itself:
+/// with read authority, or with write authority alone where only that is granted.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn file_matches(path: impl AsRef<Path>, expected: &[u8; 32]) -> std::io::Result<bool> {
+    let path = path.as_ref();
+    match file_digest(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && crate::file_access::check_write(path).is_ok() => {
+            file_matches_for_write(path, expected)
+        }
+        digest => digest.map(|actual| actual == *expected),
+    }
+}
+
+/// The sha256 of the regular file at `path`, inside the automation read root when there is one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn file_digest(path: impl AsRef<Path>) -> std::io::Result<[u8; 32]> {
+    let path = path.as_ref();
+    touch(path);
+    crate::file_access::check_read(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    regular_file_digest(path)
+}
+
+/// The sha256 of the regular file at `path`, at most [`MAX_FILE_BYTES`] (the path checked already).
+#[cfg(not(target_arch = "wasm32"))]
+fn regular_file_digest(path: &Path) -> std::io::Result<[u8; 32]> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
     }
@@ -379,7 +406,7 @@ pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]
     if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a bounded regular file"));
     }
-    digest_stream(file).map(|actual| actual == *expected)
+    digest_stream(file)
 }
 
 /// Hash a bounded stream already opened by its caller.
