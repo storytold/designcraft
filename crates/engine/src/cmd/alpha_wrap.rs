@@ -1042,6 +1042,23 @@ mod tests {
         assert_ne!(after[0].colour, u64::MAX);
     }
 
+    /// Assign Profiles changes the colour context only once the command has run: the Detect
+    /// Edges outline is traced again under the new one, in the same call.
+    #[test]
+    fn assigning_profiles_traces_detect_edges_outlines_again() {
+        use designcraft_color::cms;
+        let _settings = crate::colormgmt::lock_settings();
+        let data = png(|_, _| true);
+        let (mut s, image, _) = page(&data, [150.0, 120.0, 178.0, 170.0]);
+        s.execute("object.textWrap", &json!({"ids": [image], "contour": "detectEdges"})).unwrap();
+        let before = s.doc().unwrap().doc.alpha_outlines[0].clone();
+        let other = if cms::working().rgb == cms::ADOBE_RGB { cms::SRGB } else { cms::ADOBE_RGB };
+        s.execute("color.assignProfiles", &json!({"rgb": other})).unwrap();
+        let after = &s.doc().unwrap().doc.alpha_outlines[0];
+        assert!(!Arc::ptr_eq(&before, after), "traced again under the document's new profile");
+        assert_ne!(after.colour, before.colour);
+    }
+
     /// A hole enclosed by the image stays blocked unless Include Inside Edges is on.
     #[test]
     fn holes_are_blocked_unless_inside_edges_are_included() {

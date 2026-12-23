@@ -144,6 +144,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Lock", "נעילה"),
     ("Hide", "הסתרה"),
     ("Effects", "אפקטים"),
+    ("Clear Effects", "נקה אפקטים"),
     ("Fitting", "התאמה"),
     ("Text Frame Options…", "אפשרויות מסגרת טקסט…"),
     ("Insert Table…", "הוספת טבלה…"),
@@ -533,6 +534,10 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Close Library", "סגירת ספרייה"),
     ("Collect", "איסוף"),
     ("Color Settings…", "הגדרות צבע…"),
+    ("Assign Profiles…", "הקצאת פרופילים…"),
+    ("Assign Profiles", "הקצאת פרופילים"),
+    ("Image Color Settings…", "הגדרות צבע של תמונה…"),
+    ("Image Color Settings", "הגדרות צבע של תמונה"),
     ("Community & Project Links", "קישורי קהילה ופרויקט"),
     ("Compress images", "דחוס תמונות"),
     ("Compression", "דחיסה"),
@@ -582,6 +587,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Document Footnote Options…", "אפשרויות הערות שוליים במסמך…"),
     ("Document Preferences", "העדפות מסמך"),
     ("Document Presets", "הגדרות מסמך קבועות מראש"),
+    ("Define…", "הגדרה…"),
     ("Document…", "מסמך…"),
     ("Dynamic Spelling", "בדיקת איות דינמית"),
     ("Edit Parents", "עריכת עמודי אב"),
@@ -3334,6 +3340,11 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Paste Before", "הדבקה לפני"),
     ("Paste After", "הדבקה אחרי"),
     ("Sort…", "מיון…"),
+    ("New Element", "רכיב חדש"),
+    ("Move Element", "העברת רכיב"),
+    ("Delete Element", "מחיקת רכיב"),
+    ("Set Attribute", "הגדרת מאפיין"),
+    ("Add Untagged Items", "הוספת פריטים לא מתויגים"),
 ];
 
 pub(super) const CONTEXT: &[(&str, &str, &str)] = &[

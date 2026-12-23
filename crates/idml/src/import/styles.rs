@@ -10,7 +10,47 @@ use super::{
     names, st, swatch, top_el, unescape_id,
 };
 
-type StyleElements = (Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>);
+type StyleElements =
+    (Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(String, El)>, Vec<(designcraft_doc::StyleKind, String)>);
+
+/// Our kind for craft-idml's.
+fn doc_kind(kind: craft_idml::model::StyleKind) -> designcraft_doc::StyleKind {
+    match kind {
+        craft_idml::model::StyleKind::Paragraph => designcraft_doc::StyleKind::Paragraph,
+        craft_idml::model::StyleKind::Character => designcraft_doc::StyleKind::Character,
+        craft_idml::model::StyleKind::Object => designcraft_doc::StyleKind::Object,
+        craft_idml::model::StyleKind::Cell => designcraft_doc::StyleKind::Cell,
+        craft_idml::model::StyleKind::Table => designcraft_doc::StyleKind::Table,
+    }
+}
+
+/// Adds to `out` the path (`A/B`) of each group in the root group `root` that holds no style of its own (it is empty
+/// or holds only groups), so such a group survives the import as a stored group, as it was stored when exported.
+/// Groups nested deeper than [`designcraft_doc::MAX_GROUP_DEPTH`] and names that are no group name are left out.
+fn empty_groups(root: &craft_idml::model::StyleGroup, out: &mut Vec<(designcraft_doc::StyleKind, String)>) {
+    use craft_idml::model::StyleNode;
+    let kind = doc_kind(root.kind);
+    let mut stack: Vec<(String, usize, &craft_idml::model::StyleGroup)> = vec![(String::new(), 0, root)];
+    while let Some((path, depth, group)) = stack.pop() {
+        let mut holds = false;
+        for child in &group.children {
+            match child {
+                StyleNode::Style(_) => holds = true,
+                StyleNode::Group(g) => {
+                    let Some(name) = g.values.name() else { continue };
+                    if depth < designcraft_doc::MAX_GROUP_DEPTH {
+                        let inner = if path.is_empty() { name.to_string() } else { format!("{path}/{name}") };
+                        stack.push((inner, depth + 1, g));
+                    }
+                }
+                StyleNode::Other(_) => {}
+            }
+        }
+        if !holds && !path.is_empty() && designcraft_doc::check_group_path(&path).is_ok() && !out.iter().any(|(k, p)| *k == kind && *p == path) {
+            out.push((kind, path));
+        }
+    }
+}
 
 fn style_elements(top: &[TopLevelNode]) -> StyleElements {
     let mut paras = Vec::new();
@@ -18,8 +58,10 @@ fn style_elements(top: &[TopLevelNode]) -> StyleElements {
     let mut objects = Vec::new();
     let mut cell_styles = Vec::new();
     let mut table_styles = Vec::new();
+    let mut empty = Vec::new();
     let model_top: Vec<_> = top.iter().map(TopLevelNode::to_el).collect();
     for group in model_top.iter().filter_map(craft_idml::model::StyleGroup::from_el) {
+        empty_groups(&group, &mut empty);
         for (_, style) in group.styles() {
             let id = style.values.self_id().unwrap_or("").to_string();
             let el = crate::xml::from_craft(style.to_el());
@@ -32,7 +74,7 @@ fn style_elements(top: &[TopLevelNode]) -> StyleElements {
             }
         }
     }
-    (paras, chars, objects, cell_styles, table_styles)
+    (paras, chars, objects, cell_styles, table_styles, empty)
 }
 
 impl<'r> Importer<'r> {
@@ -64,7 +106,7 @@ impl<'r> Importer<'r> {
                 self.lists.push(designcraft_doc::NumberedList { name, continue_across_stories: values.continue_across_stories });
             }
         }
-        let (paras, chars, objects, cell_styles, table_styles) = style_elements(top);
+        let (paras, chars, objects, cell_styles, table_styles, empty) = style_elements(top);
         for (id, e) in &paras {
             let n = names::style_name_in(PARA_BUILTINS, e.get("Name").unwrap_or(""));
             self.para_names.insert(id.clone(), n);
@@ -248,6 +290,12 @@ impl<'r> Importer<'r> {
             match self.styles.object.iter_mut().find(|o| o.name == name) {
                 Some(slot) => *slot = s,
                 None => self.styles.object.push(s),
+            }
+        }
+        for (kind, path) in empty {
+            let stored = self.styles.groups.of_mut(kind);
+            if !stored.contains(&path) {
+                stored.push(path);
             }
         }
     }

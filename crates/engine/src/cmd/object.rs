@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use designcraft_color::BlendMode;
 use designcraft_doc::{
-    AssetId, Content, Document, Effects, Fill, Guide, GuideSel, Item, ItemId, ItemLoc, Orientation, ParaFormat, Selection, Shape, SpreadRef, Story,
-    StoryId, Stroke, TextFrame, TextFrameOptions, TextSel,
+    AssetId, Content, Document, Effects, Fill, Guide, GuideSel, Item, ItemId, ItemLoc, Level, Orientation, ParaFormat, Selection, Shape, SpreadRef,
+    Story, StoryId, Stroke, TextFrame, TextFrameOptions, TextSel, Transparency,
     styles::{BASIC_GRAPHICS_FRAME, BASIC_TEXT_FRAME, NO_OBJECT_STYLE},
 };
 use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
@@ -19,6 +19,9 @@ use super::{
     spread_param, str_param, targets,
 };
 use crate::{Result, Session};
+
+/// The heaviest stroke an object takes, in points.
+pub(crate) const MAX_STROKE_WEIGHT: f64 = 1000.0;
 
 /// `name` must be a swatch of the document: an unknown name would paint nothing. The error names
 /// the swatch it was probably meant to be (`Paper` → `[Paper]`, a different case).
@@ -364,7 +367,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     },
                 };
                 let tint = ranged("tint", 0.0, 1.0, "a tint")?.map(|t| t as f32);
-                let weight = ranged("weight", 0.0, 1000.0, "a number of points")?;
+                let weight = ranged("weight", 0.0, MAX_STROKE_WEIGHT, "a number of points")?;
                 let miter_limit = ranged("miterLimit", 1.0, 500.0, "a number")?;
                 let gap_tint = ranged("gapTint", 0.0, 1.0, "a tint")?.map(|t| t as f32);
                 let gap_overprint = match p.get("gapOverprint") {
@@ -477,37 +480,52 @@ pub fn specs() -> Vec<CommandSpec> {
                 )
             }
         ),
-        cmd!("object.opacity", "Opacity", [], None, "{opacity: 0..1, blend?: normal|multiply|…, ids?}", has_selection, |s, p| {
-            let o = f64_or(p, "opacity", 1.0).clamp(0.0, 1.0) as f32;
-            // `BlendMode::parse` takes the documented lowercase forms (`multiply`), the panel
-            // labels (`Color Burn`) and the serialized names (`Multiply`). An unknown value is
-            // an error rather than a silent no-op that still reports `changed` (#260).
-            let blend = match p.get("blend") {
-                None | Some(Value::Null) => None,
-                Some(v) => {
-                    let raw = v.as_str().ok_or_else(|| bad("object.opacity", "blend must be a string"))?;
-                    Some(BlendMode::parse(raw).ok_or_else(|| bad("object.opacity", format!("unknown blend mode `{raw}`")))?)
-                }
-            };
-            set_flag(
-                s,
-                p,
-                move |i| {
-                    i.opacity = o;
-                    if let Some(b) = blend {
-                        i.blend = b;
+        cmd!(
+            "object.opacity",
+            "Opacity",
+            [],
+            None,
+            "{opacity?: 0..1 (with neither value, 1), blend?: normal|multiply|… (alone, keeps each level's opacity), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
+            |s, p| {
+                const ID: &str = "object.opacity";
+                // `BlendMode::parse` takes the documented lowercase forms (`multiply`), the panel
+                // labels (`Color Burn`) and the serialized names (`Multiply`). An unknown value is
+                // an error rather than a silent no-op that still reports `changed` (#260).
+                let blend = match p.get("blend") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        let raw = v.as_str().ok_or_else(|| bad(ID, "blend must be a string"))?;
+                        Some(BlendMode::parse(raw).ok_or_else(|| bad(ID, format!("unknown blend mode `{raw}`")))?)
                     }
-                },
-                false,
-            )
-        }),
+                };
+                let opacity = match p.get("opacity") {
+                    Some(v) if !v.is_null() => Some(f64_or(p, "opacity", 1.0).clamp(0.0, 1.0) as f32),
+                    _ if blend.is_some() => None,
+                    _ => Some(1.0),
+                };
+                let (level, ids) = level_targets(s, p, ID)?;
+                // Locked objects too: the Properties opacity row edits a locked object's opacity.
+                let d = &s.doc()?.doc;
+                let changes = level_changes(d, &ids, level, |t| {
+                    if let Some(o) = opacity {
+                        t.opacity = o;
+                    }
+                    if let Some(b) = blend {
+                        t.blend = b;
+                    }
+                    Ok(())
+                })?;
+                write_levels(s, changes, ids.len())
+            }
+        ),
         cmd!(
             "object.dropShadow",
             "Drop Shadow",
             ["Object", "Effects"],
             Some("Cmd+Alt+M"),
-            "{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, spread? (%), color? (swatch), mode?: blend mode (multiply…), ids?}",
-            has_selection,
+            "{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, spread? (%), color? (swatch), mode?: blend mode (multiply…), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let mode = blend_param(p, "object.dropShadow")?;
                 let p2 = p.clone();
@@ -534,8 +552,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Inner Shadow",
             ["Object", "Effects"],
             None,
-            "{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, choke? (%), color?, mode?: blend mode, ids?}",
-            has_selection,
+            "{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, choke? (%), color?, mode?: blend mode, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let mode = blend_param(p, "object.innerShadow")?;
                 let p2 = p.clone();
@@ -562,8 +580,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Outer Glow",
             ["Object", "Effects"],
             None,
-            "{on?: bool, opacity?, size?, spread? (%), color?, mode?: blend mode (screen…), ids?}",
-            has_selection,
+            "{on?: bool, opacity?, size?, spread? (%), color?, mode?: blend mode (screen…), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let mode = blend_param(p, "object.outerGlow")?;
                 let p2 = p.clone();
@@ -621,8 +639,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Inner Glow",
             ["Object", "Effects"],
             None,
-            "{on?: bool, opacity?, size?, choke? (%), center?: bool (glow from the centre), color?, ids?}",
-            has_selection,
+            "{on?: bool, opacity?, size?, choke? (%), center?: bool (glow from the centre), color?, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let p2 = p.clone();
                 set_effects(s, p, "object.innerGlow", move |fx| {
@@ -643,8 +661,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Bevel and Emboss",
             ["Object", "Effects"],
             None,
-            "{on?: bool, size?, depth? (%), angle?, globalLight?: bool, highlight?, highlightOpacity?, shadow?, shadowOpacity?, ids?}",
-            has_selection,
+            "{on?: bool, size?, depth? (%), angle?, globalLight?: bool, highlight?, highlightOpacity?, shadow?, shadowOpacity?, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let p2 = p.clone();
                 set_effects(s, p, "object.bevel", move |fx| {
@@ -670,8 +688,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Satin",
             ["Object", "Effects"],
             None,
-            "{on?: bool, opacity?, angle?, distance?, size?, invert?: bool, color?, ids?}",
-            has_selection,
+            "{on?: bool, opacity?, angle?, distance?, size?, invert?: bool, color?, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let p2 = p.clone();
                 set_effects(s, p, "object.satin", move |fx| {
@@ -693,8 +711,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Directional Feather",
             ["Object", "Effects"],
             None,
-            "{on?: bool, widths?: [top, left, bottom, right] | number, ids?}",
-            has_selection,
+            "{on?: bool, widths?: [top, left, bottom, right] | number, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let p2 = p.clone();
                 set_effects(s, p, "object.directionalFeather", move |fx| {
@@ -720,14 +738,40 @@ pub fn specs() -> Vec<CommandSpec> {
             "Effects",
             [],
             None,
-            "{effects?: {dropShadow?: {on?, color?, opacity?, angle?, globalLight?, distance?, size?, spread?}, innerShadow?, outerGlow?, innerGlow? {on?, color?, opacity?, size?, choke?, center?, mode? (blend mode: Screen, Multiply, …; Screen by default), technique?: softer|precise}, bevel?, satin?, feather? (width), featherOptions? {choke? (%), corners?: sharp|rounded|diffused}, directionalFeather?, gradientFeather?} (the fields given replace the object's, as the Effects dialog sets them), opacity?: 0..1, blend?, globalLight? (the document's global light angle, as an Angle field with Use Global Light sets it), ids?} — every effect at once, one undo step",
-            has_selection,
+            "{effects?: {dropShadow?: {on?, color?, opacity?, angle?, globalLight?, distance?, size?, spread?}, innerShadow?, outerGlow?, innerGlow? {on?, color?, opacity?, size?, choke?, center?, mode? (blend mode: Screen, Multiply, …; Screen by default), technique?: softer|precise}, bevel?, satin?, feather? (width), featherOptions? {choke? (%), corners?: sharp|rounded|diffused}, directionalFeather?, gradientFeather?} (the fields given replace the object's, as the Effects dialog sets them), opacity?: 0..1, blend?, level?: object|fill|stroke|text|graphic (the level effects, opacity and blend go to; with the Type tool and no ids: text), levels?: {object?|fill?|stroke?|text?|graphic?: {effects?, opacity?, blend?}} (several levels at once, each merged as effects, opacity and blend are; not with level or the top-level effects, opacity and blend), globalLight? (the document's global light angle, as an Angle field with Use Global Light sets it), ids?} — every effect at once, one undo step",
+            has_selection_or_text,
             effects_all
         ),
-        cmd!("object.feather", "Basic Feather", ["Object", "Effects"], None, "{width (0 = off), ids?}", has_selection, |s, p| {
-            let w = f64_or(p, "width", 9.0).max(0.0);
-            set_effects(s, p, "object.feather", move |fx| fx.feather = w)
-        }),
+        cmd!(
+            "object.clearEffects",
+            "Clear Effects",
+            ["Object", "Effects"],
+            None,
+            "{level?: object|fill|stroke|text|graphic|all (all: every level loses its effects and becomes Normal 100 %, the Effects panel's Clear All; without level or levels: all with opaque, else the object level, or text with the Type tool and no ids), levels?: [object|fill|stroke|text|graphic…] (several levels at once, one undo step; not with level; a level no target has is skipped), opaque?: bool (the level also becomes Normal 100 %), ids?} — removes a level's effects (the Effects panel's trash button, for every selected level)",
+            has_editable_selection_or_text,
+            clear_effects
+        ),
+        cmd!(
+            query "object.levels",
+            "Effects Levels",
+            [],
+            None,
+            "{content?: bool (the placed graphic, as a Direct Selection of it; default: the selection's), ids?} → {count, available: [level…] (the levels every target has, in Effects panel order), levels: [{level, opacity, blend, effects: [name…], mixed: {opacity, blend, effects}}…] (each level a target has; null where the targets differ)}",
+            has_selection_or_text,
+            levels_info
+        ),
+        cmd!(
+            "object.feather",
+            "Basic Feather",
+            ["Object", "Effects"],
+            None,
+            "{width (0 = off), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
+            |s, p| {
+                let w = f64_or(p, "width", 9.0).max(0.0);
+                set_effects(s, p, "object.feather", move |fx| fx.feather = w)
+            }
+        ),
         cmd!("object.content", "Content", ["Object", "Content"], None, "{type: graphic|text|unassigned, ids?}", has_selection, content_type),
         cmd!(
             "object.textFrameOptions",
@@ -1251,11 +1295,6 @@ pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(Ite
     duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default()).map(|c| c.items)
 }
 
-/// [`duplicate_from_placed`] with all the copy made.
-pub(super) fn duplicate_from_placed_with_story_map(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<CopiedItems> {
-    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default())
-}
-
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
 pub(super) fn duplicate_from_with_story_map(
     dst: &mut Document,
@@ -1300,6 +1339,7 @@ fn duplicate_placed_with_story_map(
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
+    let mut buttons = Vec::new();
     let items = entries.iter().filter_map(|&(id, ..)| src.item(id)).collect();
     let mut landing = TableLanding::begin(dst, src, &Copied { items, ..Default::default() });
     for &(id, to, off) in entries {
@@ -1309,6 +1349,11 @@ fn duplicate_placed_with_story_map(
         if !renumber_in(dst, src, &mut copy, &mut story_map, 0, true, &mut item_ids) {
             return Err(designcraft_doc::DocError::Invalid(format!("{id} nests groups or tables too deeply to copy")).into());
         }
+        copy.walk(&mut |i| {
+            if let Some(b) = &i.button {
+                buttons.push((i.id, b.clone()));
+            }
+        });
         rename_copied_fields(dst, &mut copy, field_names);
         if dst.layer(copy.layer).is_none() {
             copy.layer = dst.default_layer();
@@ -1319,6 +1364,12 @@ fn duplicate_placed_with_story_map(
     }
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
+    for new in story_map.values() {
+        if let Some(st) = dst.story(*new) {
+            story_buttons(st, &mut buttons, 0);
+        }
+    }
+    retarget_copied_buttons(dst, src, &item_ids, &story_map, buttons, &mut field_names.buttons);
     // Objects from another document keep their named swatches (#1743) and text styles; a chord
     // a style here holds stays with it.
     let adopted = dst.adopt_styles_and_swatches(src, &out)?;
@@ -1370,12 +1421,247 @@ pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names:
     rename(it, taken, &mut names.renamed);
 }
 
-/// The form-field names a copy operation works with: `dst`'s own names (read once, when a copy first carries a
-/// field, and gaining each new name) and the new name given to each old name.
+/// What the calls of one copy operation share. The form-field names it works with: `dst`'s own names (read once,
+/// when a copy first carries a field, and gaining each new name) and the new name given to each old name. And what
+/// the copies' button actions are retargeted from ([`retarget_copied_buttons`]).
 #[derive(Default)]
 pub(in crate::cmd) struct CopiedFieldNames {
     taken: Option<HashSet<String>>,
     renamed: HashMap<String, String>,
+    buttons: CopiedButtons,
+}
+
+impl CopiedFieldNames {
+    /// For one copy of objects from `source`.
+    pub(in crate::cmd) fn from_source(source: CopySource) -> Self {
+        CopiedFieldNames { buttons: CopiedButtons { source, ..CopiedButtons::default() }, ..CopiedFieldNames::default() }
+    }
+
+    /// How many button actions the copies lost: across documents, those whose objects weren't copied with them,
+    /// and destinations in a source document that was never saved.
+    pub(in crate::cmd) fn dropped_actions(&self) -> usize {
+        self.buttons.dropped
+    }
+}
+
+/// `result` with `droppedActions` when the copies lost button actions.
+pub(in crate::cmd) fn with_dropped_actions(mut result: Value, copy: &CopiedFieldNames) -> Value {
+    if let Some(fields) = result.as_object_mut().filter(|_| copy.dropped_actions() > 0) {
+        fields.insert("droppedActions".into(), json!(copy.dropped_actions()));
+    }
+    result
+}
+
+/// Where copied objects come from, which decides what their button actions keep.
+#[derive(Clone, Debug, Default)]
+pub(in crate::cmd) enum CopySource {
+    /// The document they are copied into: an object or anchor an action names that wasn't copied stays named.
+    #[default]
+    SameDocument,
+    /// The document they are copied into, saved in another folder since: as [`CopySource::SameDocument`], with the
+    /// relative paths to other files, which name them from `from_dir`, rewritten as from another document.
+    SavedElsewhere { from_dir: std::path::PathBuf, to_doc: Option<String> },
+    /// Another document: an object an action names that wasn't copied is left out of the copy, and a destination
+    /// in it becomes one in `document` (the source as a Go To Destination action names it; `None` when it was
+    /// never saved), by the name `anchors` gives its anchor. A path to another file, which a relative one names from
+    /// `from_dir` (the source's folder; `None` when it was never saved), becomes the one `to_doc`, the file copied
+    /// into, stores for that file.
+    OtherDocument { document: Option<String>, anchors: HashMap<u64, String>, from_dir: Option<std::path::PathBuf>, to_doc: Option<String> },
+}
+
+/// The button side of one copy operation, gathered across its calls: a call may copy one object, and a button
+/// copied in one call can name an object a later call copies.
+#[derive(Default)]
+struct CopiedButtons {
+    source: CopySource,
+    /// Every item copied so far, original id to copy id.
+    items: HashMap<ItemId, ItemId>,
+    /// Every text anchor copied so far, original id to copy id.
+    anchors: HashMap<u64, u64>,
+    /// Each copy that is a button or form field with actions, with the button its original has.
+    copies: Vec<(ItemId, designcraft_doc::Button)>,
+    /// The actions the latest retargeting left out, over all the copies.
+    dropped: usize,
+}
+
+impl CopySource {
+    /// Objects copied from `src`, another document saved at `path` (`None`: never saved), into the document saved
+    /// at `dst_path`.
+    pub(in crate::cmd) fn other(src: &Document, path: Option<&str>, dst_path: Option<&str>) -> Self {
+        Self::other_with_anchors(anchor_names(src), path, dst_path)
+    }
+
+    /// [`CopySource::other`] for a source known by its anchors, id to name.
+    fn other_with_anchors(anchors: HashMap<u64, String>, path: Option<&str>, dst_path: Option<&str>) -> Self {
+        CopySource::OtherDocument {
+            document: path.map(|p| super::buttons::document_ref(p, dst_path)),
+            anchors,
+            from_dir: path.and_then(|p| std::path::absolute(p).ok()).and_then(|p| p.parent().map(std::path::Path::to_path_buf)),
+            to_doc: dst_path.map(str::to_string),
+        }
+    }
+}
+
+/// The text anchors of `doc`, id to name.
+pub(in crate::cmd) fn anchor_names(doc: &Document) -> HashMap<u64, String> {
+    doc.stories.values().flat_map(|story| story.anchors.iter()).map(|a| (a.id, a.name.clone())).collect()
+}
+
+/// [`duplicate_from_placed`] for objects from another document, with all the copy made. Their button actions keep only what was copied with them (see
+/// [`CopySource::OtherDocument`]). `op` is the whole operation's ([`CopiedFieldNames::from_source`]): one shared
+/// by several calls lets a button copied in one name an object a later one copies, and counts what was left out.
+pub(super) fn duplicate_from_other_with_story_map(
+    dst: &mut Document,
+    src: &Document,
+    entries: &[(ItemId, SpreadRef, Vec2)],
+    op: &mut CopiedFieldNames,
+) -> Result<CopiedItems> {
+    duplicate_placed_with_story_map(dst, src, entries, op)
+}
+
+/// Where the objects on the session's clipboard came from. Only the document a copy made in this session was made
+/// in, still open and not reverted, is [`CopySource::SameDocument`] ([`CopySource::SavedElsewhere`] after a Save As to
+/// another folder); any other, its file opened again or open twice included, is another document, as its ids may have
+/// been given to other objects. A copy made in this session names its source by the source's file and anchors as they
+/// were at the copy, also when it comes back from the system clipboard
+/// ([`ClipOrigin::is_of`](crate::clipboard::ClipOrigin::is_of)). A clipping from another process keeps its document's
+/// creation time and title, and an open document with both (the active one first: a file open twice has two) gives its
+/// file and anchors; with none, it is a document that was never saved.
+pub(in crate::cmd) fn clip_source(s: &Session) -> CopySource {
+    let to_doc = s.active().and_then(|a| a.path.as_deref());
+    let unknown = || CopySource::other_with_anchors(HashMap::new(), None, to_doc);
+    let Some(clip) = &s.clipboard else { return unknown() };
+    if let Some(origin) = s.clip_origin.as_ref().filter(|o| o.is_of(clip)) {
+        if s.active().is_some_and(|st| st.uid == origin.uid && st.identity_epoch == origin.epoch) {
+            let moved = origin.path.as_deref().zip(to_doc).and_then(|(from, to)| super::buttons::folder_left(from.as_ref(), to.as_ref()));
+            return match moved {
+                Some(from_dir) => CopySource::SavedElsewhere { from_dir, to_doc: to_doc.map(str::to_string) },
+                None => CopySource::SameDocument,
+            };
+        }
+        // The clipping's relative paths and anchors are as they were at the copy, even if the source has been saved
+        // elsewhere since.
+        return CopySource::other_with_anchors(origin.anchors.clone(), origin.path.as_deref(), to_doc);
+    }
+    let mut matching = s.docs.iter().enumerate().filter(|(_, st)| st.doc.created == clip.doc.created && st.doc.title == clip.doc.title);
+    let from = matching.clone().find(|(i, _)| Some(*i) == s.active).or_else(|| matching.next());
+    match from {
+        Some((_, st)) => CopySource::other(&st.doc, st.path.as_deref(), to_doc),
+        None => unknown(),
+    }
+}
+
+/// The buttons of the objects anchored in `st` (and in its table cells and notes, down to [`MAX_COPY_DEPTH`]
+/// levels), each with its id.
+fn story_buttons(st: &Story, out: &mut Vec<(ItemId, designcraft_doc::Button)>, depth: usize) {
+    for o in &st.objects {
+        o.item.walk(&mut |i| {
+            if let Some(b) = &i.button {
+                out.push((i.id, b.clone()));
+            }
+        });
+    }
+    if depth >= MAX_COPY_DEPTH {
+        return;
+    }
+    for t in st.tables.values() {
+        for c in &t.cells {
+            story_buttons(&c.text, out, depth + 1);
+        }
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        story_buttons(&n.text, out, depth + 1);
+    }
+}
+
+/// Point the button actions of the copies made so far in this operation at the copies of the objects and text
+/// anchors they name, after each call: `item_ids` and `stories` are this call's copies, `found` its copied buttons
+/// with their actions as the originals have them. What wasn't copied stays named within one document; from another
+/// document it is left out (and so is a Show/Hide action left with no object), and a destination becomes one in the
+/// source file. Each copy's actions are worked out again from its original's, so a later call can complete them.
+fn retarget_copied_buttons(
+    dst: &mut Document,
+    src: &Document,
+    item_ids: &HashMap<ItemId, ItemId>,
+    stories: &HashMap<StoryId, StoryId>,
+    found: Vec<(ItemId, designcraft_doc::Button)>,
+    op: &mut CopiedButtons,
+) {
+    op.items.extend(item_ids.iter().map(|(old, new)| (*old, *new)));
+    op.anchors.extend(copied_anchors(dst, src, stories));
+    op.copies.extend(found);
+    if op.copies.is_empty() {
+        return;
+    }
+    let mut dropped = 0;
+    let mut buttons: HashMap<ItemId, designcraft_doc::Button> = HashMap::new();
+    for (copy, original) in &op.copies {
+        let mut b = designcraft_doc::Button::default();
+        for e in &original.events {
+            let mut list = Vec::new();
+            for entry in &e.actions {
+                match retarget_action(&entry.action, op) {
+                    Some(action) => list.push(designcraft_doc::ActionEntry { action, enabled: entry.enabled }),
+                    None => dropped += 1,
+                }
+            }
+            b.set_actions(e.event, list);
+        }
+        buttons.insert(*copy, b);
+    }
+    op.dropped = dropped;
+    dst.update_placed_items(
+        |it| buttons.contains_key(&it.id),
+        |it| {
+            if let Some(b) = buttons.get(&it.id) {
+                it.button = Some(b.clone());
+            }
+        },
+    );
+}
+
+/// `a` as its copy holds it ([`retarget_copied_buttons`]); `None` when the copy loses it.
+fn retarget_action(a: &designcraft_doc::ButtonAction, op: &CopiedButtons) -> Option<designcraft_doc::ButtonAction> {
+    use designcraft_doc::{ButtonAction, VisibilityTarget};
+    let same_document = matches!(op.source, CopySource::SameDocument | CopySource::SavedElsewhere { .. });
+    // An object the action names: its copy, else itself within one document.
+    let object = |id: &ItemId| op.items.get(id).copied().or(same_document.then_some(*id));
+    // A path to another file, as the file copied into names that file.
+    let rebased = |path: &str| match &op.source {
+        CopySource::SameDocument => path.to_string(),
+        CopySource::OtherDocument { from_dir, to_doc, .. } => super::buttons::incoming_file_ref(path, from_dir.as_deref(), to_doc.as_deref()),
+        CopySource::SavedElsewhere { from_dir, to_doc } => super::buttons::incoming_file_ref(path, Some(from_dir), to_doc.as_deref()),
+    };
+    Some(match a {
+        ButtonAction::ShowHide { targets } => {
+            let kept: Vec<VisibilityTarget> = targets.iter().filter_map(|t| Some(VisibilityTarget { id: object(&t.id)?, show: t.show })).collect();
+            if kept.is_empty() && !targets.is_empty() {
+                return None;
+            }
+            ButtonAction::ShowHide { targets: kept }
+        }
+        ButtonAction::GoToState { object: o, state } => ButtonAction::GoToState { object: object(o)?, state: *state },
+        ButtonAction::GoToNextState { object: o, wrap } => ButtonAction::GoToNextState { object: object(o)?, wrap: *wrap },
+        ButtonAction::GoToPreviousState { object: o, wrap } => ButtonAction::GoToPreviousState { object: object(o)?, wrap: *wrap },
+        ButtonAction::GoToDestination { anchor, document, anchor_name, zoom } if document.is_empty() => {
+            if let Some(copy) = op.anchors.get(anchor) {
+                ButtonAction::GoToDestination { anchor: *copy, document: String::new(), anchor_name: anchor_name.clone(), zoom: *zoom }
+            } else {
+                match &op.source {
+                    CopySource::SameDocument | CopySource::SavedElsewhere { .. } => a.clone(),
+                    CopySource::OtherDocument { document, anchors, .. } => {
+                        let name = anchors.get(anchor).filter(|n| !n.is_empty()).or(Some(anchor_name).filter(|n| !n.is_empty()))?;
+                        ButtonAction::GoToDestination { anchor: 0, document: document.clone()?, anchor_name: name.clone(), zoom: *zoom }
+                    }
+                }
+            }
+        }
+        ButtonAction::GoToDestination { anchor, document, anchor_name, zoom } => {
+            ButtonAction::GoToDestination { anchor: *anchor, document: rebased(document), anchor_name: anchor_name.clone(), zoom: *zoom }
+        }
+        ButtonAction::OpenFile { path } => ButtonAction::OpenFile { path: rebased(path) },
+        other => other.clone(),
+    })
 }
 
 /// `name` when `taken` lacks it, else the next free name that counts on from its trailing number
@@ -1436,15 +1722,101 @@ pub(crate) fn reorder_copied_threads(dst: &mut Document, src: &Document, stories
     }
 }
 
-/// Renumber several copied items together so their source thread order can be restored.
-pub(crate) fn renumber_items(dst: &mut Document, src: &Document, items: &mut [Item], stories: &mut HashMap<StoryId, StoryId>) -> bool {
-    let mut ids = HashMap::new();
+/// Renumber several copied items together so their source thread order can be restored. `ids` gains each
+/// original item id with its copy's.
+pub(crate) fn renumber_items(
+    dst: &mut Document,
+    src: &Document,
+    items: &mut [Item],
+    stories: &mut HashMap<StoryId, StoryId>,
+    ids: &mut HashMap<ItemId, ItemId>,
+) -> bool {
     let mut complete = true;
     for item in items {
-        complete &= renumber_in(dst, src, item, stories, 0, true, &mut ids);
+        complete &= renumber_in(dst, src, item, stories, 0, true, ids);
     }
-    reorder_copied_threads(dst, src, stories, &ids);
+    reorder_copied_threads(dst, src, stories, ids);
     complete
+}
+
+/// Point the button actions of objects pasted into text at the copies of what they name, as a paste on the page
+/// does ([`retarget_copied_buttons`]). `copies` are the pasted items as [`renumber_items`] left them, now anchored
+/// in `dst`; `ids` and `stories` are its maps.
+pub(in crate::cmd) fn retarget_pasted_buttons(
+    dst: &mut Document,
+    src: &Document,
+    copies: &[Item],
+    ids: &HashMap<ItemId, ItemId>,
+    stories: &HashMap<StoryId, StoryId>,
+    op: &mut CopiedFieldNames,
+) {
+    let mut buttons = Vec::new();
+    for it in copies {
+        it.walk(&mut |i| {
+            if let Some(b) = &i.button {
+                buttons.push((i.id, b.clone()));
+            }
+        });
+    }
+    for new in stories.values() {
+        if let Some(st) = dst.story(*new) {
+            story_buttons(st, &mut buttons, 0);
+        }
+    }
+    retarget_copied_buttons(dst, src, ids, stories, buttons, &mut op.buttons);
+}
+
+/// Point the button actions of the copies one operation made within a document at the copies of what they name
+/// ([`retarget_copied_buttons`]), for an operation that gives its copies their ids itself, once after its last copy.
+/// `ids` maps every copied item to its copy (anchored objects included), `stories` every copied story, and `anchors`
+/// the copied text anchors that a story copy's anchor list doesn't pair by position (those in table cells and notes).
+pub(in crate::cmd) fn retarget_buttons_of_copies(
+    dst: &mut Document,
+    src: &Document,
+    ids: &HashMap<ItemId, ItemId>,
+    stories: &HashMap<StoryId, StoryId>,
+    anchors: &HashMap<u64, u64>,
+) {
+    let copies: HashSet<ItemId> = ids.values().copied().collect();
+    let found: Vec<_> = dst.placed_items().into_iter().filter(|i| copies.contains(&i.id)).filter_map(|i| Some((i.id, i.button.clone()?))).collect();
+    let mut op = CopiedButtons { anchors: anchors.clone(), ..CopiedButtons::default() };
+    retarget_copied_buttons(dst, src, ids, stories, found, &mut op);
+}
+
+/// Point the actions of the buttons `on` at the objects that stand in for the ones they name: `now` maps an object
+/// to the one to name instead. An object `now` lacks stays named. A Show/Hide action lists each object once (the
+/// later entry wins) and never its own button.
+pub(in crate::cmd) fn retarget_buttons(dst: &mut Document, on: &HashSet<ItemId>, now: &HashMap<ItemId, ItemId>) {
+    use designcraft_doc::{ButtonAction, VisibilityTarget};
+    let op = CopiedButtons { items: now.clone(), ..CopiedButtons::default() };
+    let stale = |it: &Item| {
+        on.contains(&it.id) && it.button.iter().flat_map(|b| &b.events).flat_map(|e| &e.actions).any(|entry| names_any(&entry.action, now))
+    };
+    dst.update_placed_items(stale, |it| {
+        let own = it.id;
+        for entry in it.button.iter_mut().flat_map(|b| &mut b.events).flat_map(|e| &mut e.actions) {
+            let Some(mut action) = names_any(&entry.action, now).then(|| retarget_action(&entry.action, &op)).flatten() else { continue };
+            if let ButtonAction::ShowHide { targets } = &mut action {
+                let mut once: Vec<VisibilityTarget> = Vec::with_capacity(targets.len());
+                for t in targets.iter().filter(|t| t.id != own) {
+                    once.retain(|o| o.id != t.id);
+                    once.push(*t);
+                }
+                *targets = once;
+            }
+            entry.action = action;
+        }
+    });
+}
+
+/// Whether `a` names one of the objects `ids` maps.
+fn names_any(a: &designcraft_doc::ButtonAction, ids: &HashMap<ItemId, ItemId>) -> bool {
+    use designcraft_doc::ButtonAction as A;
+    match a {
+        A::ShowHide { targets } => targets.iter().any(|t| ids.contains_key(&t.id)),
+        A::GoToState { object, .. } | A::GoToNextState { object, .. } | A::GoToPreviousState { object, .. } => ids.contains_key(object),
+        _ => false,
+    }
 }
 
 /// [`renumber`] for an item `depth` groups deep. `adopt` is false inside a story copy, whose asset references the copy
@@ -3040,6 +3412,11 @@ pub(super) fn match_attributes(s: &mut Session, p: &Value) -> Result<Value> {
             i.opacity = src.opacity;
             i.blend = src.blend;
             i.effects = src.effects.clone();
+            i.levels.fill = src.levels.fill.clone();
+            i.levels.stroke = src.levels.stroke.clone();
+            if i.is_text_frame() && src.is_text_frame() {
+                i.levels.text = src.levels.text.clone();
+            }
         },
         false,
     )
@@ -3131,66 +3508,364 @@ fn sanitize_effects(e: &mut designcraft_doc::Effects) -> Result<()> {
     Ok(())
 }
 
+/// One level's edit in `object.effects`: an effects patch, merged into the level's effects as the
+/// Effects dialog sets them, and the opacity and blend to give the level.
+struct LevelPatch {
+    effects: Option<Value>,
+    opacity: Option<f32>,
+    blend: Option<BlendMode>,
+}
+
+impl LevelPatch {
+    fn read(p: &Value) -> Result<LevelPatch> {
+        const ID: &str = "object.effects";
+        let effects = match p.get("effects") {
+            None | Some(Value::Null) => None,
+            Some(v @ Value::Object(_)) => Some(v.clone()),
+            Some(_) => return Err(bad(ID, "effects must be an object")),
+        };
+        let opacity = match p.get("opacity") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_f64().filter(|o| o.is_finite()).ok_or_else(|| bad(ID, "opacity must be a number"))?.clamp(0.0, 1.0) as f32),
+        };
+        let blend = match p.get("blend") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let raw = v.as_str().ok_or_else(|| bad(ID, "blend must be a string"))?;
+                Some(BlendMode::parse(raw).ok_or_else(|| bad(ID, format!("unknown blend mode `{raw}`")))?)
+            }
+        };
+        Ok(LevelPatch { effects, opacity, blend })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.effects.is_none() && self.opacity.is_none() && self.blend.is_none()
+    }
+
+    fn apply(&self, t: &mut Transparency) -> Result<()> {
+        if let Some(patch) = &self.effects {
+            t.effects = merge_effects(&t.effects, patch)?;
+        }
+        if let Some(o) = self.opacity {
+            t.opacity = o;
+        }
+        if let Some(b) = self.blend {
+            t.blend = b;
+        }
+        Ok(())
+    }
+}
+
+/// `effects` with the fields `patch` gives replaced, each value kept in its range.
+fn merge_effects(effects: &Effects, patch: &Value) -> Result<Effects> {
+    const ID: &str = "object.effects";
+    let mut cur = serde_json::to_value(effects).map_err(|e| bad(ID, e.to_string()))?;
+    // Default effects are left out of the serialized form; a patch without `mode` would then read
+    // the legacy Normal instead of the effect's current (Multiply, Screen) mode.
+    for (key, now) in [("innerShadow", serde_json::to_value(&effects.inner_shadow)), ("outerGlow", serde_json::to_value(&effects.outer_glow))] {
+        if let (Some(o), Ok(now)) = (cur.as_object_mut(), now) {
+            o.entry(key).or_insert(now);
+        }
+    }
+    merge_json(&mut cur, patch);
+    let mut fx: Effects = serde_json::from_value(cur).map_err(|e| bad(ID, format!("effects: {e}")))?;
+    sanitize_effects(&mut fx)?;
+    Ok(fx)
+}
+
 fn effects_all(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "object.effects";
-    let patch = match p.get("effects") {
-        None | Some(Value::Null) => None,
-        Some(v @ Value::Object(_)) => Some(v.clone()),
-        Some(_) => return Err(bad(ID, "effects must be an object")),
-    };
-    let opacity = match p.get("opacity") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_f64().filter(|o| o.is_finite()).ok_or_else(|| bad(ID, "opacity must be a number"))?.clamp(0.0, 1.0) as f32),
-    };
-    let blend = match p.get("blend") {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let raw = v.as_str().ok_or_else(|| bad(ID, "blend must be a string"))?;
-            Some(BlendMode::parse(raw).ok_or_else(|| bad(ID, format!("unknown blend mode `{raw}`")))?)
-        }
-    };
+    let top = LevelPatch::read(p)?;
     // The document's global light angle, changed from an Angle field with Use Global Light on.
     let global_light = match p.get("globalLight") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_f64().filter(|a| a.is_finite()).ok_or_else(|| bad(ID, "globalLight must be a number"))?),
     };
-    let ids = targets(s, p)?;
-    s.edit(|d, _| {
-        if let Some(a) = global_light {
-            d.settings.global_light = (a + 180.0).rem_euclid(360.0) - 180.0;
+    let (ids, patches) = match p.get("levels") {
+        None | Some(Value::Null) => {
+            let (level, ids) = level_targets(s, p, ID)?;
+            (ids, vec![(level, top)])
         }
-        let mut changed = 0;
-        for id in &ids {
-            let Some(it) = d.item_mut(*id) else { continue };
-            if it.locked {
-                continue;
+        Some(Value::Object(given)) => {
+            if !matches!(p.get("level"), None | Some(Value::Null)) {
+                return Err(bad(ID, "give level or levels, not both"));
             }
-            if let Some(patch) = &patch {
-                let mut cur = serde_json::to_value(&it.effects).map_err(|e| bad(ID, e.to_string()))?;
-                // Default effects are left out of the serialized form; a patch without `mode` would
-                // then read the legacy Normal instead of the effect's current (Multiply, Screen) mode.
-                for (key, now) in
-                    [("innerShadow", serde_json::to_value(&it.effects.inner_shadow)), ("outerGlow", serde_json::to_value(&it.effects.outer_glow))]
-                {
-                    if let (Some(o), Ok(now)) = (cur.as_object_mut(), now) {
-                        o.entry(key).or_insert(now);
-                    }
+            if !top.is_empty() {
+                return Err(bad(ID, "with levels, give effects, opacity and blend inside each level"));
+            }
+            let mut patches = Vec::new();
+            for (name, v) in given {
+                let level = Level::parse(name).ok_or_else(|| bad(ID, format!("unknown level `{name}`")))?;
+                // `Fill` and `fill` name one level: two patches would each start from its old value.
+                if patches.iter().any(|(l, _)| *l == level) {
+                    return Err(bad(ID, format!("level `{}` given twice", level.id())));
                 }
-                merge_json(&mut cur, patch);
-                let mut fx: designcraft_doc::Effects = serde_json::from_value(cur).map_err(|e| bad(ID, format!("effects: {e}")))?;
-                sanitize_effects(&mut fx)?;
-                it.effects = fx;
+                if !v.is_object() {
+                    return Err(bad(ID, format!("levels.{name} must be an object")));
+                }
+                patches.push((level, LevelPatch::read(v)?));
             }
-            if let Some(o) = opacity {
-                it.opacity = o;
+            let ids = level_objects(s, p, ID)?;
+            let d = &s.doc()?.doc;
+            for (level, _) in &patches {
+                with_level(d, &ids, *level, ID)?;
             }
-            if let Some(b) = blend {
-                it.blend = b;
+            (ids, patches)
+        }
+        Some(_) => return Err(bad(ID, "levels must be an object")),
+    };
+    let d = &s.doc()?.doc;
+    let light = global_light.map(|a| (a + 180.0).rem_euclid(360.0) - 180.0).filter(|a| *a != d.settings.global_light);
+    let mut changes = Vec::new();
+    let mut changed = 0;
+    for id in &ids {
+        let Some(it) = d.item(*id) else { continue };
+        if it.locked {
+            continue;
+        }
+        let mut has_level = false;
+        for (level, patch) in &patches {
+            let Some(was) = it.transparency(*level) else { continue };
+            has_level = true;
+            let mut t = was.clone();
+            patch.apply(&mut t)?;
+            if t != was {
+                changes.push((*id, *level, t));
             }
-            changed += 1;
+        }
+        changed += usize::from(has_level);
+    }
+    if changes.is_empty() && light.is_none() {
+        return Ok(json!({"changed": changed}));
+    }
+    s.edit(|d, _| {
+        if let Some(a) = light {
+            d.settings.global_light = a;
+        }
+        for (id, level, t) in changes {
+            if let Some(it) = d.item_mut(id) {
+                it.set_transparency(level, t);
+            }
         }
         Ok(json!({"changed": changed}))
     })
+}
+
+/// The `level` a transparency command names, or None when it names none.
+fn level_param(p: &Value, cmd: &str) -> Result<Option<Level>> {
+    match p.get("level") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let raw = v.as_str().ok_or_else(|| bad(cmd, "level must be a string"))?;
+            Level::parse(raw).map(Some).ok_or_else(|| bad(cmd, format!("unknown level `{raw}`")))
+        }
+    }
+}
+
+/// A call that names no objects while the Type tool has a caret or selected text and no object is
+/// selected: transparency commands then act on the frames showing that text, on their Text level
+/// unless the call names another.
+fn from_type_tool(s: &Session, p: &Value) -> bool {
+    super::ids_param(p, "ids").is_none()
+        && super::id_param(p, "id").is_none()
+        && s.doc().is_ok_and(|st| st.selection.items.is_empty() && st.selection.text.is_some())
+}
+
+/// An error when `ids` is present but not a list of object ids, or `id` is present but not an
+/// object id: a malformed selector must not read as absent and fall back to the Type-tool target.
+/// An empty `ids` list is valid and names nothing.
+fn check_selector(p: &Value, cmd: &str) -> Result<()> {
+    if let Some(v) = p.get("ids") {
+        if !v.as_array().is_some_and(|a| a.iter().all(|x| x.as_u64().is_some())) {
+            return Err(bad(cmd, format!("ids must be a list of object ids, not {v}")));
+        }
+    } else if let Some(v) = p.get("id")
+        && v.as_u64().is_none()
+    {
+        return Err(bad(cmd, format!("id must be an object id, not {v}")));
+    }
+    Ok(())
+}
+
+/// The objects a transparency command acts on: the named or selected objects, or with the Type
+/// tool every frame that shows part of the selected text (a caret: the frame it is drawn in).
+fn level_objects(s: &Session, p: &Value, cmd: &str) -> Result<Vec<ItemId>> {
+    check_selector(p, cmd)?;
+    if from_type_tool(s, p) { Ok(text_frame_options_frames(s)) } else { targets(s, p) }
+}
+
+/// The targets among `ids` that have `level`, or the error naming the level when none has it.
+fn with_level(d: &Document, ids: &[ItemId], level: Level, cmd: &str) -> Result<Vec<ItemId>> {
+    let kept: Vec<ItemId> = ids.iter().copied().filter(|id| d.item(*id).is_some_and(|it| it.transparency(level).is_some())).collect();
+    if kept.is_empty() && !ids.is_empty() {
+        return Err(bad(cmd, format!("the selection has no {} level", level.label())));
+    }
+    Ok(kept)
+}
+
+/// The level a transparency command acts on (its `level`, else Text from the Type tool, else
+/// Object) and the targets that have it.
+fn level_targets(s: &Session, p: &Value, cmd: &str) -> Result<(Level, Vec<ItemId>)> {
+    check_selector(p, cmd)?;
+    let level = level_param(p, cmd)?.unwrap_or(if from_type_tool(s, p) { Level::Text } else { Level::Object });
+    let ids = level_objects(s, p, cmd)?;
+    let ids = with_level(&s.doc()?.doc, &ids, level, cmd)?;
+    Ok((level, ids))
+}
+
+/// The new transparency of `level` on each of `ids` that `f` changes.
+fn level_changes(
+    d: &Document,
+    ids: &[ItemId],
+    level: Level,
+    f: impl Fn(&mut Transparency) -> Result<()>,
+) -> Result<Vec<(ItemId, Level, Transparency)>> {
+    let mut changes = Vec::new();
+    for id in ids {
+        let Some(was) = d.item(*id).and_then(|it| it.transparency(level)) else { continue };
+        let mut t = was.clone();
+        f(&mut t)?;
+        if t != was {
+            changes.push((*id, level, t));
+        }
+    }
+    Ok(changes)
+}
+
+/// Writes `changes` in one edit (one undo step) and reports `changed`. With no changes nothing is
+/// written, so no undo step is made.
+fn write_levels(s: &mut Session, changes: Vec<(ItemId, Level, Transparency)>, changed: usize) -> Result<Value> {
+    if changes.is_empty() {
+        return Ok(json!({"changed": changed}));
+    }
+    s.edit(|d, _| {
+        for (id, level, t) in changes {
+            if let Some(it) = d.item_mut(id) {
+                it.set_transparency(level, t);
+            }
+        }
+        Ok(json!({"changed": changed}))
+    })
+}
+
+/// `object.clearEffects`: a level's effects go, or each listed level's with `levels`, or with
+/// `level: "all"` (or `opaque` and no level) every level's effects go and every level becomes
+/// Normal 100 %.
+fn clear_effects(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "object.clearEffects";
+    let opaque = bool_or(p, "opaque", false);
+    let listed = p.get("levels").filter(|v| !v.is_null());
+    let all = listed.is_none()
+        && match p.get("level") {
+            None | Some(Value::Null) => opaque,
+            Some(Value::String(l)) => l.eq_ignore_ascii_case("all"),
+            Some(_) => false,
+        };
+    let (levels, ids) = if all {
+        (Level::ALL.to_vec(), level_objects(s, p, ID)?)
+    } else if let Some(listed) = listed {
+        if p.get("level").is_some_and(|v| !v.is_null()) {
+            return Err(bad(ID, "give level or levels, not both"));
+        }
+        let raw = listed.as_array().ok_or_else(|| bad(ID, "levels must be an array of level names"))?;
+        let mut levels = Vec::new();
+        for v in raw {
+            let level = level_param(&json!({"level": v}), ID)?.ok_or_else(|| bad(ID, "levels must be an array of level names"))?;
+            if !levels.contains(&level) {
+                levels.push(level);
+            }
+        }
+        let first = *levels.first().ok_or_else(|| bad(ID, "levels must name at least one level"))?;
+        let ids = level_objects(s, p, ID)?;
+        let d = &s.doc()?.doc;
+        // A listed level no target has is skipped; with none of them anywhere, the first one's error.
+        if !levels.iter().any(|l| ids.iter().any(|id| d.item(*id).is_some_and(|it| it.transparency(*l).is_some()))) {
+            with_level(d, &ids, first, ID)?;
+        }
+        (levels, ids)
+    } else {
+        let (level, ids) = level_targets(s, p, ID)?;
+        (vec![level], ids)
+    };
+    let d = &s.doc()?.doc;
+    let mut changes = Vec::new();
+    let mut changed = 0;
+    for id in &ids {
+        // Locked objects, in a locked group or on a locked layer too, keep their effects, as with
+        // `object.effects`.
+        if path_editable(d, *id, ID).is_err() {
+            continue;
+        }
+        let Some(it) = d.item(*id) else { continue };
+        let before = changes.len();
+        for level in &levels {
+            let Some(was) = it.transparency(*level) else { continue };
+            let mut t = Transparency { effects: Effects::default(), ..was.clone() };
+            if all || opaque {
+                t.opacity = 1.0;
+                t.blend = BlendMode::Normal;
+            }
+            if t != was {
+                changes.push((*id, *level, t));
+            }
+        }
+        changed += usize::from(changes.len() > before);
+    }
+    write_levels(s, changes, changed)
+}
+
+/// The names of the effects turned on, as the `Effects` fields are called.
+fn effect_names(fx: &Effects) -> Vec<&'static str> {
+    [
+        ("dropShadow", fx.drop_shadow.on),
+        ("innerShadow", fx.inner_shadow.on),
+        ("outerGlow", fx.outer_glow.on),
+        ("innerGlow", fx.inner_glow.on),
+        ("bevel", fx.bevel.on),
+        ("satin", fx.satin.on),
+        ("feather", fx.feather > 0.0),
+        ("directionalFeather", fx.directional_feather.on),
+        ("gradientFeather", fx.gradient_feather.on),
+    ]
+    .into_iter()
+    .filter_map(|(name, on)| on.then_some(name))
+    .collect()
+}
+
+/// `object.levels`: each level's opacity, blend and effects across the targets, null where they
+/// differ.
+fn levels_info(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = level_objects(s, p, "object.levels")?;
+    let st = s.doc()?;
+    let content = p.get("content").and_then(Value::as_bool).unwrap_or(st.selection.content);
+    let items: Vec<&Item> = ids.iter().filter_map(|id| st.doc.item(*id)).collect();
+    let mut available: Vec<Level> = items.first().map(|it| it.levels_available(content).to_vec()).unwrap_or_default();
+    for it in &items {
+        let has = it.levels_available(content);
+        available.retain(|l| has.contains(l));
+    }
+    let levels: Vec<Value> = Level::ALL
+        .into_iter()
+        .filter_map(|level| {
+            let ts: Vec<Transparency> = items.iter().filter_map(|it| it.transparency(level)).collect();
+            let first = ts.first()?;
+            let (lo, hi) = ts.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), t| (lo.min(t.opacity), hi.max(t.opacity)));
+            // Values closer than 0.0005 count as one.
+            let opacity_mixed = hi - lo > 0.0005;
+            let blend_mixed = ts.iter().any(|t| t.blend != first.blend);
+            let names = effect_names(&first.effects);
+            let effects_mixed = ts.iter().any(|t| effect_names(&t.effects) != names);
+            let opacity = (f64::from(first.opacity) * 10_000.0).round() / 10_000.0;
+            Some(json!({
+                "level": level.id(),
+                "opacity": if opacity_mixed { Value::Null } else { json!(opacity) },
+                "blend": if blend_mixed { Value::Null } else { serde_json::to_value(first.blend).unwrap_or(Value::Null) },
+                "effects": if effects_mixed { Value::Null } else { json!(names) },
+                "mixed": {"opacity": opacity_mixed, "blend": blend_mixed, "effects": effects_mixed},
+            }))
+        })
+        .collect();
+    Ok(json!({"count": items.len(), "available": available.iter().map(|l| l.id()).collect::<Vec<_>>(), "levels": levels}))
 }
 
 fn set_flag(s: &mut Session, p: &Value, f: impl Fn(&mut Item), deselect: bool) -> Result<Value> {
@@ -3246,6 +3921,22 @@ fn has_editable_selection(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+/// [`has_editable_selection`], or with the Type tool a frame showing the text that isn't locked.
+fn has_editable_selection_or_text(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|d| d.selection.items.is_empty() && d.selection.text.is_some()) {
+        let frames = text_frame_options_frames(s);
+        if !frames.is_empty() {
+            let st = s.active().ok_or_else(|| super::NOTHING_SELECTED.to_string())?;
+            return if frames.iter().any(|id| st.doc.item(*id).is_some_and(|it| unlocked(&st.doc, it))) {
+                Ok(())
+            } else {
+                Err("the selected objects are locked".into())
+            };
+        }
+    }
+    has_editable_selection(s)
+}
+
 /// Runs `f` on each unlocked target in one edit (one undo step).
 fn edit_unlocked(s: &mut Session, p: &Value, f: impl Fn(&mut Item)) -> Result<Value> {
     let ids = targets(s, p)?;
@@ -3285,20 +3976,17 @@ fn default_fill_stroke(it: &mut Item) {
     visible_weight(&mut it.stroke);
 }
 
-/// Edits the targets' effects. A value that isn't a finite number is refused; the others are
-/// clamped to their ranges.
+/// Edits the effects of the call's level on its targets. A value that isn't a finite number is
+/// refused; the others are clamped to their ranges.
 fn set_effects(s: &mut Session, p: &Value, cmd: &'static str, f: impl Fn(&mut Effects)) -> Result<Value> {
-    let ids = targets(s, p)?;
-    s.edit(|d, _| {
-        for id in &ids {
-            if let Some(it) = d.item_mut(*id) {
-                let mut fx = it.effects.clone();
-                f(&mut fx);
-                it.effects = fx.sanitized().map_err(|m| bad(cmd, m))?;
-            }
-        }
-        Ok(json!({"changed": ids.len()}))
-    })
+    let (level, ids) = level_targets(s, p, cmd)?;
+    let d = &s.doc()?.doc;
+    let changes = level_changes(d, &ids, level, |t| {
+        f(&mut t.effects);
+        t.effects = std::mem::take(&mut t.effects).sanitized().map_err(|m| bad(cmd, m))?;
+        Ok(())
+    })?;
+    write_levels(s, changes, ids.len())
 }
 
 /// Runs `f` on every top-level object of the spreads being edited: the parent spreads while
@@ -3340,9 +4028,11 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     if empty {
                         d.stories.remove(&tf.story);
+                        d.story_element_to_item(tf.story, *id);
                     }
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        it.levels.text = Default::default();
                         // A text frame made a graphic frame shows the empty graphic frame's X,
                         // unless it carries a style of its own.
                         if t == "graphic" && takes_graphic_x(it) {
@@ -7168,6 +7858,26 @@ mod type_tool_frame_options_tests {
         assert_eq!((options(&s, a).columns, options(&s, b).columns), (1, 1));
     }
 
+    /// With a text caret and nothing selected, a malformed `ids` or `id` on a transparency command
+    /// is an error, not the Type-tool target.
+    #[test]
+    fn malformed_selector_on_opacity_with_a_caret_is_an_error() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "Hello"})).unwrap();
+        let f = ItemId(r["id"].as_u64().unwrap());
+        assert!(s.doc().unwrap().selection.items.is_empty() && s.doc().unwrap().selection.text.is_some());
+        let before = s.doc().unwrap().doc.clone();
+        let text_level = |s: &Session| s.doc().unwrap().doc.item(f).and_then(|i| i.transparency(Level::Text));
+        let was = text_level(&s);
+        for p in [json!({"ids": "bad", "opacity": 0.4}), json!({"ids": [1, "x"], "opacity": 0.4}), json!({"id": "bad", "opacity": 0.4})] {
+            let e = s.execute("object.opacity", &p).unwrap_err().to_string();
+            assert!(e.contains("must be"), "{p}: {e}");
+        }
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing changed");
+        assert_eq!(text_level(&s), was);
+    }
+
     /// An `ids` that is not a list of object ids is refused, not read as the selected frame or the
     /// caret's frame.
     #[test]
@@ -9896,3 +10606,7 @@ mod unlock_on_parent_spread_tests {
         assert!(!locked(&s, on_parent));
     }
 }
+
+#[cfg(test)]
+#[path = "object_levels_tests.rs"]
+mod levels_tests;

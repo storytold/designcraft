@@ -161,6 +161,8 @@ pub(super) fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
                 remap_xrefs(st, &anchors);
             }
         }
+        // With every copy and copied anchor given its id, copied button actions act on the copies of what they name.
+        super::super::object::retarget_buttons_of_copies(d, &src, &ids, &stories, &anchors);
         // The hyperlinks of copied objects and copied text get copies with ids of their own and the same destinations.
         let links: Vec<_> = src
             .hyperlinks
