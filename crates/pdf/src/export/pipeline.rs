@@ -423,6 +423,8 @@ fn export_with_form_fields(
             None => warnings.push("PDF/X-4: the XMP metadata date couldn't be added".into()),
         }
     }
+    // Before DefaultCMYK is attached: placed pages that don't blend lose the group PDFKit on iOS draws wrongly.
+    bytes = crate::placed_groups::drop_needless_groups(bytes)?;
     bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), opts.standard, &mut warnings)?;
     if opts.standard == Standard::PdfX4 {
         for issue in crate::pdfx::check_pdfx4(&bytes) {
