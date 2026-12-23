@@ -28,7 +28,7 @@ fn fixture(mut app: DesignApp, panel: fn(&mut DesignApp, &mut egui::Ui)) -> Harn
         move |ui, state: &mut Window| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
-                crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                 ready = true;
                 return;
             }

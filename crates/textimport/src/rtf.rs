@@ -78,7 +78,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     }
     story.end_paragraphs_at_breaks();
     let warnings = if doc.pictures_left_out > 0 { vec!["Pictures in the RTF file were not imported.".into()] } else { vec![] };
-    Ok(Imported { story, para_styles: vec![], char_styles: vec![], warnings })
+    Ok(Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings, pictures: vec![], colors: vec![] })
 }
 
 #[cfg(test)]

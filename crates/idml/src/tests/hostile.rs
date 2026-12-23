@@ -128,3 +128,75 @@ fn ordinary_nesting_imports_whole() {
     assert!(!imported.warnings.iter().any(|w| w.contains("nested too deeply")), "{:?}", imported.warnings);
     assert_eq!(imported.document.spreads[0].items.iter().map(|i| group_depth(i)).max(), Some(20));
 }
+
+/// An image profile name that is empty, far too long or holds control characters, and an
+/// intent nobody spells, import without a setting and without a panic.
+#[test]
+fn hostile_image_colour_settings_import_without_a_setting() {
+    let placed = |n: usize, intent: &str, profile: &str| {
+        format!(
+            r#"<Rectangle Self="hr{n}" ItemTransform="1 0 0 1 0 0" ContentType="GraphicType"><Image Self="him{n}" ImageRenderingIntent="{intent}"><Properties><Profile type="string">{profile}</Profile><GraphicBounds Left="0" Top="0" Right="40" Bottom="30"/></Properties></Image></Rectangle>"#
+        )
+    };
+    let graphics = |d: &Document| d.spreads.iter().flat_map(|s| &s.items).filter_map(|i| i.graphic().cloned()).collect::<Vec<_>>();
+    let before = graphics(&import_on_a_small_stack(in_spread("")).unwrap().document).len();
+    let long = "P".repeat(10_000);
+    for (case, frame) in [
+        ("empty", placed(1, "UseColorSettings", "")),
+        ("overlong", placed(2, "UseColorSettings", &long)),
+        ("control characters", placed(3, "UseColorSettings", "Coated\tFOGRA39")),
+        ("unknown intent", placed(4, &"Perceptual".repeat(1_000), "$ID/None")),
+    ] {
+        let imported = import_on_a_small_stack(in_spread(&frame)).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let graphics = graphics(&imported.document);
+        assert!(graphics.len() > before, "{case}: the image is kept");
+        assert!(graphics.iter().all(|g| g.color.is_none()), "{case}");
+    }
+}
+
+/// The fixture with `inks` among its graphic resources.
+fn with_inks(inks: &str) -> Vec<u8> {
+    let graphic = GRAPHIC.replace("</idPkg:Graphic>", &format!("{inks}</idPkg:Graphic>"));
+    zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", &graphic),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ])
+}
+
+#[test]
+fn malformed_ink_neutral_densities_are_ignored() {
+    for bad in ["NaN", "-1", "1e9", "", "inf", "abc", "0", "11"] {
+        let inks = format!(
+            r#"<Ink Self="Ink/Brand" Name="Brand" NeutralDensity="{bad}"/><Ink Self="Ink/$ID/Process Cyan" Name="$ID/Process Cyan" NeutralDensity="{bad}"/>"#
+        );
+        let imported = import_on_a_small_stack(with_inks(&inks)).unwrap();
+        assert!(imported.document.inks.inks.is_empty(), "NeutralDensity {bad:?} was kept: {:?}", imported.document.inks);
+    }
+}
+
+/// Opacity that isn't a number or lies outside 0–100 % in a level's `BlendingSetting` is dropped
+/// or clamped: the fill level stays a finite opacity in 0–1.
+#[test]
+fn out_of_range_level_opacity_is_clamped_or_dropped() {
+    let rect = |name: &str, opacity: &str| {
+        format!(
+            r#"<Rectangle Self="{name}" Name="{name}"><FillTransparencySetting><BlendingSetting Opacity="{opacity}"/></FillTransparencySetting></Rectangle>"#
+        )
+    };
+    let spread = [rect("nan", "NaN"), rect("negative", "-50"), rect("huge", "1e9")].concat();
+    let imported = import_on_a_small_stack(in_spread(&spread)).unwrap();
+    let fill = |name: &str| {
+        let it =
+            imported.document.spreads.iter().flat_map(|s| s.items.iter()).find(|i| i.name == name).unwrap_or_else(|| panic!("{name} not imported"));
+        it.levels.fill.opacity
+    };
+    for name in ["nan", "negative", "huge"] {
+        assert!(fill(name).is_finite() && (0.0..=1.0).contains(&fill(name)), "{name}: {}", fill(name));
+    }
+    assert!(fill("negative") < fill("huge"));
+}

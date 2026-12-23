@@ -43,6 +43,25 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
                 .collect()
         })
         .unwrap_or_default();
+    // The other open documents, for a parameter that names one: picked by title, with the path
+    // when another has the same title.
+    let active = app.session.active_index();
+    let docs = app.session.documents();
+    let documents: Vec<(u64, String)> = docs
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != active)
+        .map(|(_, st)| {
+            let title = st.title();
+            let same: Vec<u64> = docs.iter().filter(|o| o.title() == title).map(|o| o.uid).collect();
+            match st.path.as_deref() {
+                Some(path) if same.len() > 1 => (st.uid, format!("{title} ({path})")),
+                // Unsaved documents have no path to tell them apart by: their order does.
+                None if same.len() > 1 => (st.uid, format!("{title} ({})", same.iter().position(|u| *u == st.uid).map_or(1, |n| n + 1))),
+                _ => (st.uid, title),
+            }
+        })
+        .collect();
     let title = super::dialog_title(app, d);
     Stack::new().id_salt(("command_form", command.clone())).fill_width().show(ui, |ui, _| {
         FieldGroup::new(title.clone()).id_salt(("command_form_fields", command.clone())).show(ui, |ui, _| {
@@ -52,7 +71,8 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
                     continue;
                 }
                 let label = format!("{}{}", crate::i18n::tr(lang, &humanize(&f.key)), if f.optional { "" } else { " *" });
-                field(ui, &label, &f.key, |ui| parameter(ui, d, &a, lang, f, &label, (&layouts, &command)));
+                let picks = Picks { layouts: &layouts, documents: &documents, command: &command };
+                field(ui, &label, &f.key, |ui| parameter(ui, d, &a, lang, f, &label, &picks));
             }
         });
         if let Some(status) = d.fields.get("status").and_then(Value::as_str).map(str::to_owned) {
@@ -62,10 +82,27 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     None
 }
 
+/// What a parameter that names a layout or a document is picked from, and the command the dialog runs.
+struct Picks<'a> {
+    /// The document's layouts: name and first page size.
+    layouts: &'a [(String, (f64, f64))],
+    /// The other open documents: uid and caption.
+    documents: &'a [(u64, String)],
+    command: &'a str,
+}
+
 /// The control of one parameter.
-/// `layouts` and `command` are the document's layouts and the command the dialog runs.
-fn parameter(ui: &mut Ui, d: &mut Dialog, a: &Attrs, lang: &str, f: &CommandField, label: &str, (layouts, command): (&[(String, (f64, f64))], &str)) {
-    if f.key == "layout" && !layouts.is_empty() {
+fn parameter(ui: &mut Ui, d: &mut Dialog, a: &Attrs, lang: &str, f: &CommandField, label: &str, picks: &Picks) {
+    let Picks { layouts, documents, command } = *picks;
+    if f.key == "document" && !documents.is_empty() {
+        // Which open document, kept by its uid: OK gives the command its index then.
+        let current = d.fields.get(super::DOCUMENT_UID).and_then(Value::as_u64);
+        let captions: Vec<String> = documents.iter().map(|(_, caption)| caption.clone()).collect();
+        let at = documents.iter().position(|(uid, _)| Some(*uid) == current);
+        if let Some(picked) = select_at(ui, &f.key, label, &captions, at, None, true) {
+            d.fields.insert(super::DOCUMENT_UID.into(), json!(documents[picked].0));
+        }
+    } else if f.key == "layout" && !layouts.is_empty() {
         // Pick which layout: its name, size and the rest of the draft follow it in Alternate Layout Options.
         let current = d.s("layout");
         let captions: Vec<String> = layouts.iter().map(|(name, _)| name.clone()).collect();
@@ -81,6 +118,10 @@ fn parameter(ui: &mut Ui, d: &mut Dialog, a: &Attrs, lang: &str, f: &CommandFiel
             }
         }
     } else if f.boolean {
+        // Moving deletes the pages unless told otherwise: a draft with no value shows that, not an unchecked box.
+        if command == super::MOVE_PAGES_TO_DOCUMENT && f.key == "deleteAfterMoving" && !d.fields.contains_key(&f.key) {
+            d.fields.insert(f.key.clone(), json!(true));
+        }
         check(ui, d, a, &f.key, label, true);
     } else if !f.choices.is_empty() {
         // A blank first entry (no value), then the documented values.
