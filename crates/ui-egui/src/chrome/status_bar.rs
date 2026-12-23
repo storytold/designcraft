@@ -26,7 +26,6 @@ pub fn status_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
 /// Preflight menu, and the same refusal to run anything for a click that a longer press turns into something else.
 mod framework {
     use super::{DesignApp, json, panels};
-    use crate::panels::tabs::TabGlyph;
     use craft_ui_widgets::bars::{Bar, BarKind};
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
@@ -119,7 +118,8 @@ mod framework {
         let cur = crate::canvas::current_page(app).unwrap_or(0);
         let page_box = crate::canvas::page_box(app);
         let errors = if has_doc { panels::preflight_errors(app, ui.ctx()) } else { None };
-        let status = app.ui.status.clone();
+        let status =
+            app.clipboard_size_status.as_ref().and_then(|status| status.localized(&lang, &app.ui.status)).unwrap_or_else(|| app.ui.status.clone());
         let mut asks: Vec<Ask> = Vec::new();
         let preflight_count = match errors {
             // The active document's first check hasn't ended.
@@ -165,8 +165,7 @@ mod framework {
                 }
                 Divider::vertical().show(ui);
                 let nav = |ui: &mut egui::Ui, glyph: &'static str, label: &str| {
-                    let face = TabGlyph(glyph);
-                    IconButton::new(IconSpec::glyph(&face))
+                    IconButton::new(IconSpec::svg(crate::icons::id(glyph)))
                         .id_salt(("status_nav", glyph))
                         .label(label.to_owned())
                         .tooltip(label.to_owned())

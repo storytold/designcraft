@@ -134,7 +134,6 @@ fn entries() -> Vec<Entry> {
         marker(designcraft_doc::OBJECT_MARK, "Anchored Object Marker", Anchored),
         marker(designcraft_doc::INDEX_MARK, "Index Marker", Index),
         marker(designcraft_doc::ANCHOR_MARK, "Destination Marker", Destination),
-        marker(designcraft_doc::NOTE_MARK, "Note Marker", Note),
         marker(story::TABLE_ANCHOR, "Table Anchor", TableAnchor),
         marker(designcraft_compose::shape::HIDDEN, "Hidden Conditional Text", Hidden),
         entry(W, ' ', "Word Space", Mark(Dot)),

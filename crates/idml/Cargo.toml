@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
+craft-prepress = { workspace = true }
 designcraft-doc = { workspace = true }
 designcraft-images = { workspace = true }
 craft-idml = { workspace = true }
