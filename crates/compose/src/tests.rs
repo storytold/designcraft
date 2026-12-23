@@ -2078,6 +2078,45 @@ fn roman_only_kerning_keeps_a_variation_selector_with_its_ideograph() {
     let src = "A\u{20DD}日";
     let runs = kerning_runs(src, 0..src.len(), true);
     assert_eq!(&src[runs[0].0.clone()], "A\u{20DD}");
+    // A spacing mark (U+093E, a vowel sign) too.
+    let src = "日\u{093E}A";
+    let runs = kerning_runs(src, 0..src.len(), true);
+    assert_eq!(&src[runs[0].0.clone()], "日\u{093E}", "{runs:?}");
+}
+
+/// A font that kerns 日本 as Source Sans 3 kerns AV (日 is drawn as A and 本 as V): what a CJK
+/// font with pairs of its own does. Added to the global database once.
+fn kerned_cjk_test_font() -> &'static str {
+    const FAMILY: &str = "DC Test Kerned CJK";
+    static ADDED: std::sync::Once = std::sync::Once::new();
+    ADDED.call_once(|| {
+        let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('日', 'A'), ('本', 'V'), ('A', 'A'), ('V', 'V')]).unwrap();
+        designcraft_fonts::FontDb::global().add_font(font);
+    });
+    FAMILY
+}
+
+#[test]
+fn roman_only_kerning_leaves_the_fonts_cjk_pairs_out() {
+    use designcraft_doc::Kerning;
+    let family = kerned_cjk_test_font();
+    let width = |text: &str, kerning: Kerning| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 2000.0, 200.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(family.into());
+            f.over.size = Some(48.0);
+            f.over.kerning = Some(kerning);
+        });
+        let l = &compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0];
+        l.end_x - l.x0
+    };
+    let (metrics, none, roman_only) = (|t| width(t, Kerning::Metrics), |t| width(t, Kerning::None), |t| width(t, Kerning::MetricsRomanOnly));
+    // The font kerns the CJK pair and Metrics takes it; Roman Only sets it as unkerned text.
+    assert!(metrics("日本") < none("日本") - 0.5, "{} vs {}", metrics("日本"), none("日本"));
+    assert!((roman_only("日本") - none("日本")).abs() < 1e-9, "{} vs {}", roman_only("日本"), none("日本"));
+    // Beside it, the roman pair is kerned as Metrics kerns it, and nothing else closes up.
+    let closed = none("AV日本") - roman_only("AV日本");
+    assert!((closed - (none("AV") - metrics("AV"))).abs() < 1e-9, "closed up by {closed}");
 }
 
 #[test]

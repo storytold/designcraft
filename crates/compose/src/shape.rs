@@ -768,14 +768,15 @@ pub(crate) fn is_cjk_char(c: char) -> bool {
 
 /// `run` of `src` split where it passes between CJK and other characters, each part with whether
 /// it is CJK; the whole run, not CJK, when `split` is off. A combining mark or variation selector
-/// stays with the character it follows, so an ideographic variation sequence is shaped whole.
+/// stays with the character it follows, so an ideographic variation sequence is shaped whole and
+/// a mark is positioned on its base.
 pub(crate) fn kerning_runs(src: &str, run: std::ops::Range<usize>, split: bool) -> Vec<(std::ops::Range<usize>, bool)> {
     let Some(text) = src.get(run.clone()).filter(|_| split) else { return vec![(run, false)] };
     let mut out: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
     for (i, c) in text.char_indices() {
         let (start, end, cjk) = (run.start + i, run.start + i + c.len_utf8(), is_cjk_char(c));
         match out.last_mut() {
-            Some((r, k)) if *k == cjk || is_mark(c) || is_variation_selector(c) => r.end = end,
+            Some((r, k)) if *k == cjk || is_mark(c) || is_variation_selector(c) || is_spacing_mark(c) => r.end = end,
             _ => out.push((start..end, cjk)),
         }
     }
@@ -783,6 +784,12 @@ pub(crate) fn kerning_runs(src: &str, run: std::ops::Range<usize>, split: bool) 
         out.push((run, false));
     }
     out
+}
+
+/// A spacing combining mark (a vowel sign, U+093E): [`is_mark`] takes only the non-spacing ones.
+fn is_spacing_mark(c: char) -> bool {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+    c.general_category() == GeneralCategory::SpacingMark
 }
 
 /// A variation selector (U+FE00..FE0F, U+E0100..E01EF): shaped with the character before it.
