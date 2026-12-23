@@ -33,6 +33,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                 let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
                 let r = it.inner_bounds();
                 it.content = Content::Graphic(Graphic {
+                    transparency: Default::default(),
                     layer_options: None,
                     asset: aid,
                     size: (r.width(), r.height()),
@@ -43,6 +44,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                     crop: [0.0; 4],
                     wrap: Default::default(),
                     fill: Default::default(),
+                    color: None,
                 });
                 it.media = Some(MediaOptions { controls: true, ..Default::default() });
                 fid
@@ -58,6 +60,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                     os.apply_to(&mut it);
                 }
                 it.content = Content::Graphic(Graphic {
+                    transparency: Default::default(),
                     layer_options: None,
                     asset: aid,
                     size: (w, h),
@@ -68,6 +71,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                     crop: [0.0; 4],
                     wrap: Default::default(),
                     fill: Default::default(),
+                    color: None,
                 });
                 it.media = Some(MediaOptions { controls: true, ..Default::default() });
                 d.insert_item(spread, it, None)?;

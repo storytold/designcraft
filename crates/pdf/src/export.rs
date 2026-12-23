@@ -99,6 +99,9 @@ pub(crate) struct Exporter<'a> {
     /// layers and named layers: refusals are remembered too, so they aren't prepared again.
     kept_layers: HashMap<(AssetId, Vec<String>, Vec<String>), bool>,
     has_optional_content: bool,
+    /// Interactive PDF: the optional content group of each item a button shows or hides, or that
+    /// starts hidden (Hidden Until Triggered); the walk draws the item inside it.
+    pub(crate) show_groups: HashMap<designcraft_doc::ItemId, krilla::optional_content::OcgId>,
     #[cfg(test)]
     pdf_preparations: usize,
     layer_error: Option<PdfError>,
@@ -120,12 +123,17 @@ pub(crate) struct Exporter<'a> {
     /// PDF/X-1a: RGB process colours converted here with the colour settings' rendering intent and
     /// black point compensation.
     pub(crate) x1a_process: Option<crate::pdfx1a::ProcessConversion>,
+    /// The document's colour context, which process colours are converted to RGB with.
+    pub(crate) cms: Arc<designcraft_color::cms::Cms>,
     /// Tagged PDF: the structure in reading order (stories gather their frames' content).
     tags: Vec<TagEntry>,
     story_tags: HashMap<designcraft_doc::StoryId, Vec<Identifier>>,
     /// While drawing a story's frame for the structure tree: the story (text runs are tagged
     /// per paragraph, everything else in the frame is an artifact).
     pub(crate) tag_story: Option<designcraft_doc::StoryId>,
+    /// Tagged PDF: the group being drawn only gathers objects, so its children are tagged as if
+    /// they stood on the spread (stories, figures and artifacts of their own).
+    pub(crate) tag_through: bool,
     /// While drawing an object anchored in a story's text (not in a footnote or a cell): that
     /// story and the byte of the object's mark.
     tag_anchor: Option<(designcraft_doc::StoryId, usize)>,
