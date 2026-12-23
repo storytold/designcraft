@@ -9663,6 +9663,20 @@ fn upright_glyphs_hang_on_the_line_centre() {
     assert!((ink.x0 - l.glyphs[0].x - 2.4).abs() < 1e-6, "{ink:?} {}", l.glyphs[0].x);
 }
 
+/// The kana of the supplementary plane (hentaigana, the small kana extension) stand upright in
+/// vertical text, as other kana do. They were turned on their side.
+#[test]
+fn supplementary_kana_stand_upright_in_vertical_text() {
+    const FAMILY: &str = "DC Test Supplementary Kana";
+    let kana = ['あ', '\u{1AFF0}', '\u{1B001}', '\u{1B100}', '\u{1B150}'];
+    let glyphs: Vec<(char, char)> = kana.iter().map(|&c| (c, 'o')).collect();
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(FAMILY, &glyphs).unwrap());
+    let text: String = kana.iter().collect();
+    let (l, _) = vertical_line(FAMILY, &text, |_| {});
+    let upright: Vec<(char, bool)> = l.glyphs.iter().filter(|g| g.len > 0).map(|g| (text[g.byte..].chars().next().unwrap(), g.upright)).collect();
+    assert!(upright.len() == kana.len() && upright.iter().all(|&(_, up)| up), "{upright:?}");
+}
+
 #[test]
 fn upright_punctuation_takes_its_vertical_form_and_place() {
     // A font with vertical forms: Shippori Mincho.
