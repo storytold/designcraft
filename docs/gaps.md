@@ -124,8 +124,8 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Missing:** PDF/X-3, Adobe PDF Presets and `.joboptions` load/save, PDF/UA validation; Output
   conversion of placed PDF and SVG content; soft effects other than the drop shadow reach the
   PDF/X-1a flattener as RGB images; #159, #32.
-- **Have:** PDF/X-4 with output intent and a validator (`#200`), PDF/X-1a:2003 through
-  craft-prepress's flattener with its own checks, PDF/A-2b, tagged PDF, CMYK and spot, marks and
+- **Have:** PDF/X-4 with output intent and a validator (`#200`), PDF/X-1a:2003 and
+  PDF/X-3:2002 through craft-prepress's flattener with their own checks, PDF/A-2b, tagged PDF, CMYK and spot, marks and
   bleed, the options dialog with remembered settings (#196). Export PDF › Output: colour
   conversion to any loaded CMYK profile (Convert to Destination or Preserve Numbers), which
   becomes the PDF/X output intent and the blending space. File ▸ Export Layouts and Versions

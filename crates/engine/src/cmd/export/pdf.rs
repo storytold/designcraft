@@ -162,7 +162,7 @@ pub(crate) fn options_for(id: &str, p: &Value, page_count: usize) -> Result<PdfO
         _ => Marks::NONE,
     };
     let standard = match str_param(p, "standard") {
-        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
+        Some(s) => Standard::parse(s).ok_or_else(|| bad(id, format!("unknown standard `{s}` (none, x4, x1a, x3, a2b)")))?,
         None => Standard::None,
     };
     let created = match p.get("created") {
@@ -345,18 +345,18 @@ pub(crate) fn print_pdf(
     opts: &PdfOptions,
     ppi: Option<f64>,
 ) -> Result<designcraft_pdf::ExportReport> {
-    // PDF/X-1a: craft-prepress flattens the PDF in its inks; `ppi` sets its resolution.
-    let x1a = opts.standard == Standard::PdfX1a;
+    // PDF/X-1a and PDF/X-3: craft-prepress flattens the PDF in its inks; `ppi` sets its resolution.
+    let in_inks = opts.standard.flattens_in_inks();
     let mut opts = opts.clone();
-    if x1a {
+    if in_inks {
         opts.flatten_dpi = ppi.unwrap_or(300.0) as f32;
     }
-    let flattened = if x1a { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
+    let flattened = if in_inks { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
     let covered: &[super::flatten::Covered] = flattened.as_ref().map_or(&[], |f| &f.2);
     let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.0);
     let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base)? } else { (None, 0) };
     let base2: &designcraft_doc::Document = layered.as_ref().unwrap_or(base);
-    let shadows = if x1a { shadow_masks(base2, cache, f64::from(opts.flatten_dpi)) } else { Default::default() };
+    let shadows = if in_inks { shadow_masks(base2, cache, f64::from(opts.flatten_dpi)) } else { Default::default() };
     let (fx_doc, fx_count) = rasterize_effects(base2, cache, &shadows);
     let interactive_fx = interactive_effects_kept(base2, &shadows);
     let undecodable = if fx_count > 0 { undecodable_in_effects(base2, &shadows) } else { Vec::new() };

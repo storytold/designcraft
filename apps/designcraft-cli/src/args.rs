@@ -74,7 +74,7 @@ pub(crate) enum Command {
     /// The same measurements on one document
     #[command(after_help = EXIT_STATUS)]
     Bench(BenchArgs),
-    /// The built-in PDF/X-4 or PDF/X-1a checks, including visible unembedded fonts
+    /// The built-in PDF/X-4, PDF/X-1a or PDF/X-3 checks, including visible unembedded fonts
     #[command(after_help = EXIT_STATUS)]
     ValidatePdf(ValidatePdfArgs),
     /// The first-page preview saved in a `.designcraft` file, as a PNG
@@ -468,6 +468,8 @@ pub(crate) enum PdfStandard {
     X4,
     /// PDF/X-1a:2003
     X1a,
+    /// PDF/X-3:2002
+    X3,
 }
 
 #[derive(Args, Debug)]

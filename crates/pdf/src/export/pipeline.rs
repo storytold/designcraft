@@ -172,7 +172,7 @@ pub(crate) fn export_pdf_with_cms(doc: &Document, cache: &Cache, opts: &PdfOptio
 /// Whether a PDF of this standard gets its form fields (`add_form_fields` leaves them out of
 /// PDF/X and PDF/A).
 pub(crate) fn form_fields_exported(standard: Standard) -> bool {
-    !matches!(standard, Standard::PdfX4 | Standard::PdfX1a | Standard::PdfA2b)
+    !matches!(standard, Standard::PdfX4 | Standard::PdfX1a | Standard::PdfX3 | Standard::PdfA2b)
 }
 
 /// Whether buttons carry their actions as push-button fields with event actions: an interactive
@@ -343,6 +343,14 @@ fn left_out_warning(doc: &Document, sheets: &[Sheet], opts: &PdfOptions, failed:
     })
 }
 
+/// The PDF/X-1a or PDF/X-3 file for `pdf`, the PDF/X-4 print file.
+fn flatten_in_inks(pdf: &[u8], opts: &PdfOptions, pages: &[crate::pdfx1a::PageGraphics], warnings: &mut Vec<String>) -> Result<Vec<u8>> {
+    match opts.standard {
+        Standard::PdfX3 => crate::pdfx3::flatten_x3(pdf, opts.flatten_dpi, pages, warnings),
+        _ => crate::pdfx1a::flatten_x1a(pdf, opts.flatten_dpi, pages, warnings),
+    }
+}
+
 /// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
 /// instead when the fields can't be added (the export is redone once without this). The redo
 /// also writes buttons as links, without push-button fields or show/hide groups.
@@ -358,8 +366,8 @@ fn export_with_form_fields(
     let sheets = sheets(doc, opts)?;
     let (version, archival) = match opts.standard {
         Standard::None => (PdfVersion::Pdf17, None),
-        // PDF/X-1a starts as the PDF/X-4 print file, then is flattened.
-        Standard::PdfX4 | Standard::PdfX1a => (PdfVersion::Pdf16, None),
+        // PDF/X-1a and PDF/X-3 start as the PDF/X-4 print file, then are flattened.
+        Standard::PdfX4 | Standard::PdfX1a | Standard::PdfX3 => (PdfVersion::Pdf16, None),
         Standard::PdfA2b => (PdfVersion::Pdf17, Some(Archival::A2_B)),
     };
     let configuration = write::configuration(version, archival)?;
@@ -397,7 +405,7 @@ fn export_with_form_fields(
         };
         // Without an Output conversion only: the converter turns every RGB colour into the
         // destination's CMYK itself, from the same display RGB, intent and black point compensation.
-        if opts.standard == Standard::PdfX1a && to_cmyk.is_none() {
+        if opts.standard.flattens_in_inks() && to_cmyk.is_none() {
             let profile = crate::pdfx::output_profile(intent_cms, warning.is_some());
             let colors = intent_cms.settings();
             x1a_process = crate::pdfx1a::ProcessConversion::new(&profile, colors.intent, colors.bpc);
@@ -412,7 +420,8 @@ fn export_with_form_fields(
     let title = opts.title.clone().unwrap_or_else(|| doc.title.clone());
     let created = opts.created.or_else(export_time);
     let metadata = Metadata { created: created.map(date_time), ..file_info_metadata(doc, opts.title.as_deref(), opts.author.as_deref()) };
-    let display_doc_title = metadata.title.as_deref().is_some_and(|title| !title.trim().is_empty());
+    // PDF 1.3, which PDF/X-3:2002 is, has no DisplayDocTitle.
+    let display_doc_title = opts.standard != Standard::PdfX3 && metadata.title.as_deref().is_some_and(|title| !title.trim().is_empty());
     let mut writer = Writer::new(settings, metadata);
     let pdf = writer.document_mut();
 
@@ -559,8 +568,8 @@ fn export_with_form_fields(
             warnings.push(format!("PDF/X-4: {issue}"));
         }
     }
-    if opts.standard == Standard::PdfX1a {
-        bytes = crate::pdfx1a::flatten_x1a(&bytes, opts.flatten_dpi, &page_graphics(doc, &sheets), &mut warnings)?;
+    if opts.standard.flattens_in_inks() {
+        bytes = flatten_in_inks(&bytes, opts, &page_graphics(doc, &sheets), &mut warnings)?;
     }
     if display_doc_title {
         // Apply after standard conversion too: PDF/X-1a writes a new catalog when flattening.

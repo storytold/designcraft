@@ -1,4 +1,4 @@
-//! PDF/X-1a export, read back from the exported PDF: no transparency left, only process and spot
+//! PDF/X-1a and PDF/X-3 export, read back from the exported PDF: no transparency left, only process and spot
 //! color, overprint and live text kept, the identification; and the checks refusing what X-1a
 //! doesn't allow.
 
@@ -138,6 +138,33 @@ fn x1a_export_flattens_transparency_into_inks() {
         .collect();
     assert!(states.iter().any(|(op, _, opm)| *op && *opm == 1), "overprint survives: {states:?}");
     assert!(extract_text(bytes).concat().contains("Live text"), "{:?}", extract_text(bytes));
+}
+
+/// PDF/X-3:2002 is PDF 1.3 and named so in the document information and the XMP, with no
+/// PDF/X-1a conformance left; the page is the flattened one, its text live.
+#[test]
+fn x3_export_is_pdf_1_3_with_live_text_and_its_own_identification() {
+    let (d, opts) = transparent_doc();
+    let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX3, ..opts }).unwrap();
+    let text = String::from_utf8_lossy(&r.bytes);
+    assert!(r.bytes.starts_with(b"%PDF-1.3"), "{:?}", text.get(..8));
+    let pdf = Pdf::new(r.bytes.clone()).unwrap();
+    let info = pdf.info().unwrap();
+    assert_eq!(info.get::<craft_pdf::syntax::object::String<'_>>(b"GTS_PDFXVersion").unwrap().as_bytes(), b"PDF/X-3:2002");
+    assert!(info.contains_key(b"Creator") && info.contains_key(b"Title") && info.contains_key(b"ModDate"));
+    assert!(!text.contains("GTS_PDFXConformance") && !text.contains("PDF/X-1"), "nothing names PDF/X-1a");
+    assert!(text.contains("<pdfx:GTS_PDFXVersion>PDF/X-3:2002</pdfx:GTS_PDFXVersion>"), "the identification in XMP");
+    assert!(!text.contains("/DisplayDocTitle"), "PDF 1.4's viewer preference");
+    assert!(!r.warnings.iter().any(|w| w.contains("PDF/X-1a")), "{:?}", r.warnings);
+    pdfx_intent(&pdf);
+    for f in families(&r.bytes) {
+        assert!(["DeviceCMYK", "DeviceGray", "Separation", "DeviceN", "Indexed", "Pattern"].contains(&f.as_str()), "color space {f}");
+    }
+    for gone in ["/SMask", "/S/Transparency", "/ca 0.5", "/CA 0.5", "/BM/Multiply", "/ObjStm", "/JBIG2Decode"] {
+        assert!(!text.contains(gone), "{gone}");
+    }
+    assert!(text.contains("/FontFile"), "the font is embedded");
+    assert!(extract_text(&r.bytes).concat().contains("Live text"), "{:?}", extract_text(&r.bytes));
 }
 
 /// The catalog's `GTS_PDFX` output intent.
