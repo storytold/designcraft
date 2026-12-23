@@ -901,8 +901,9 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
         _ => designcraft_geom::Vec2::new(-pr.x0, -pr.y0),
     };
     let (placed, warnings) = s.edit(|d, sel| {
-        let (new, story_map) = crate::cmd::object::duplicate_from_with_story_map(d, &src, &ids, to, off)?;
-        super::snippets::add_missing_styles_and_swatches(d, &src);
+        let copied = crate::cmd::object::duplicate_from_with_story_map(d, &src, &ids, to, off)?;
+        let (new, story_map) = (copied.items, copied.stories);
+        super::snippets::add_missing_styles_and_swatches(d, &src, copied.swatches);
         if format == Some(craft_file_formats::Format::DesignCraft) {
             // Reconnect stories imported together without changing their copied revisions.
             for new_story in story_map.values() {

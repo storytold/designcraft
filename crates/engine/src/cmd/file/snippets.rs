@@ -36,8 +36,9 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
         _ => designcraft_geom::Vec2::ZERO,
     };
     s.edit(|d, sel| {
-        let new = crate::cmd::object::duplicate_from(d, &src, &ids, sr, off)?;
-        add_missing_styles_and_swatches(d, &src);
+        let copied = crate::cmd::object::duplicate_from_with_story_map(d, &src, &ids, sr, off)?;
+        let new = copied.items;
+        add_missing_styles_and_swatches(d, &src, copied.swatches);
         *sel = Selection::items(new.clone());
         Ok(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}))
     })
@@ -45,15 +46,17 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Bring from `src` the paragraph styles, character styles and swatches `d` still lacks. Called
 /// after the placed objects are copied, which adopts what they use (following renamed swatches and
-/// dropping taken shortcuts); the styles added here follow the same rules.
-pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document) {
+/// dropping taken shortcuts); the styles added here follow the same rules. `renamed` is what that
+/// copy brought under new names (the source's hidden swatch → its name here), so a style added
+/// here follows the swatch the copied objects use rather than getting another copy of it.
+pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, renamed: std::collections::BTreeMap<String, String>) {
     let missing_p: Vec<_> = src.styles.paragraph.iter().filter(|ps| d.styles.para(&ps.name).is_none()).cloned().collect();
     let missing_c: Vec<_> = src.styles.character.iter().filter(|cs| d.styles.char_style(&cs.name).is_none()).cloned().collect();
     if !missing_p.is_empty() || !missing_c.is_empty() {
         let mut adopted = AdoptedStyles {
             paragraph: missing_p.iter().map(|ps| ps.name.clone()).collect(),
             character: missing_c.iter().map(|cs| cs.name.clone()).collect(),
-            ..Default::default()
+            swatches: renamed,
         };
         let before = d.styles.clone();
         let st = d.styles_mut();
@@ -127,6 +130,10 @@ mod tests {
             style(&mut s, "Third", "Cmd+Alt+6", "Unnamed");
             run(&mut s, id, p);
             let d = &s.doc().unwrap().doc;
+            // The used and the unused style share one copy of the source's colour.
+            let fill = |name: &str| d.styles.para(name).and_then(|p| p.chars.fill.clone());
+            assert_eq!(fill("Used"), fill("Spare"), "{id}");
+            assert_ne!(fill("Used"), Some("Unnamed".to_string()), "{id}");
             for (name, mine) in [("Used", "First"), ("Spare", "Second"), ("Tinted", "Third")] {
                 let arrived = d.styles.para(name).unwrap();
                 assert_eq!(arrived.shortcut, "", "{id} {name}");

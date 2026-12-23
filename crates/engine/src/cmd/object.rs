@@ -1242,7 +1242,7 @@ fn line_create(s: &mut Session, p: &Value) -> Result<Value> {
 /// Deep-copy items `ids` from `src` into `dst` spread `to` (fresh ids; text frames get story copies;
 /// the styles and swatches they name that `dst` lacks come along, and their tables take the styles of `dst`).
 pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2) -> Result<Vec<ItemId>> {
-    duplicate_from_with_story_map(dst, src, ids, to, off).map(|(items, _)| items)
+    duplicate_from_with_story_map(dst, src, ids, to, off).map(|c| c.items)
 }
 
 /// Deep-copy items `entries` `(id, target_spread, offset)` from `src` into `dst`, sharing one story-ID map
@@ -1257,15 +1257,9 @@ pub(super) fn duplicate_from_placed_with_story_map(dst: &mut Document, src: &Doc
 }
 
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
-pub(super) fn duplicate_from_with_story_map(
-    dst: &mut Document,
-    src: &Document,
-    ids: &[ItemId],
-    to: SpreadRef,
-    off: Vec2,
-) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+pub(super) fn duplicate_from_with_story_map(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2) -> Result<CopiedItems> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default()).map(|c| (c.items, c.stories))
+    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default())
 }
 
 /// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
@@ -1289,6 +1283,8 @@ pub(super) struct CopiedItems {
     pub(super) stories: HashMap<StoryId, StoryId>,
     /// A sentence for each shortcut of a style that came with the copied tables that was not kept.
     pub(super) dropped: Vec<String>,
+    /// Each hidden swatch of the source that came under a new name, with its name here.
+    pub(super) swatches: std::collections::BTreeMap<String, String>,
 }
 
 fn duplicate_placed_with_story_map(
@@ -1321,11 +1317,11 @@ fn duplicate_placed_with_story_map(
     retarget_copied_xrefs(dst, src, &story_map);
     // Objects from another document keep their named swatches (#1743) and text styles; a chord
     // a style here holds stays with it.
-    let adopted = dst.adopt_styles_and_swatches(src, &out)?;
+    let mut adopted = dst.adopt_styles_and_swatches(src, &out)?;
     super::style::drop_adopted_taken_shortcuts(dst, &adopted);
     let dropped = std::mem::take(&mut landing.dropped);
-    landing.settle(dst, adopted, None, story_map.values().copied());
-    Ok(CopiedItems { items: out, stories: story_map, dropped })
+    landing.settle(dst, &mut adopted, None, story_map.values().copied());
+    Ok(CopiedItems { items: out, stories: story_map, dropped, swatches: adopted.swatches })
 }
 
 /// Give each form field in the copy `it` (and in the groups below it) a name no field of `dst` has, so the copy
