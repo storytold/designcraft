@@ -161,6 +161,148 @@ fn cmd_borrows_the_last_used_selection_tool() {
     assert_eq!(borrowed(&mut s), Some("directSelection"));
 }
 
+/// Escape during a drag puts the selection back to what it was at the press, also when the press
+/// itself selected the object (or its frame) before the drag began.
+#[test]
+fn escape_in_a_drag_restores_the_selection_from_the_press() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    let fid = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    let x0 = |s: &Session| s.doc().unwrap().doc.item(fid).unwrap().bounds().x0;
+    let before = x0(&s);
+    s.execute("selection.set", &json!({"ids": []})).unwrap();
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    assert_ne!(x0(&s), before, "the drag moved it");
+    assert_eq!(s.doc().unwrap().selection.items, vec![fid]);
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert_eq!(x0(&s), before);
+    assert!(s.doc().unwrap().selection.items.is_empty(), "the press selected it; Escape goes back to nothing selected");
+    s.pointer(&PointerEvent::new(PointerKind::Up, 200.0, 150.0), v).unwrap();
+    assert_eq!(x0(&s), before, "the release commits nothing");
+    assert!(s.doc().unwrap().selection.items.is_empty());
+}
+
+/// A drag that carries on after another document became active is cancelled in the document it
+/// began in, and the other document's own gesture is not the one Escape ends.
+#[test]
+fn escape_after_a_document_switch_cancels_the_drag_in_its_own_document() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    let fid = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    let moved = s.doc().unwrap().doc.item(fid).unwrap().bounds().x0;
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    assert_eq!(s.docs.len(), 2);
+    // A dialog's preview open in the new document is not the drag's to end.
+    s.begin_interaction("Dialog").unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert!(s.docs[0].interaction.is_none(), "the drag's own document is rolled back");
+    assert!(s.docs[0].doc.item(fid).unwrap().bounds().x0 < moved, "the move is undone there");
+    assert!(s.docs[1].interaction.is_some(), "the other document's preview is left alone");
+}
+
+/// A command that edits while a drag is open ends the drag first, as its release would: Escape
+/// afterwards, and the release, leave both the move and the command's edit in place, each its own
+/// undo step.
+#[test]
+fn a_command_during_a_drag_settles_it_and_escape_does_not_drop_the_edit() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    let fid = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    let x0 = |s: &Session| s.doc().unwrap().doc.item(fid).unwrap().bounds().x0;
+    let start = x0(&s);
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    let moved = x0(&s);
+    assert_ne!(moved, start);
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.execute("transform.move", &json!({"ids": [fid.0], "dx": 7, "dy": 0})).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none(), "the drag ended before the command");
+    let nudged = x0(&s);
+    assert!((nudged - (moved + 7.0)).abs() < 1e-6, "{moved} → {nudged}");
+    // The drag's later events and its Escape do nothing more.
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 220.0, 150.0), v).unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    s.pointer(&PointerEvent::new(PointerKind::Up, 220.0, 150.0), v).unwrap();
+    assert_eq!(x0(&s), nudged, "the command's edit stays");
+    // The command is a step of its own, then the move.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(x0(&s), moved);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(x0(&s), start);
+    // A later drag works as usual.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    assert_ne!(x0(&s), start);
+    s.pointer(&PointerEvent::new(PointerKind::Up, 200.0, 150.0), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+}
+
+/// The move a drag previewed is no transform to repeat once Escape cancelled it, also from another
+/// document; a transform recorded in the other document since stays.
+#[test]
+fn escape_after_a_document_switch_takes_the_cancelled_move_out_of_transform_again() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    assert!(!s.transforms.0.is_empty(), "the drag's move is recorded for Transform Again");
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("frame.create", &json!({"rect": [100, 100, 300, 200]})).unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert!(s.docs[0].interaction.is_none(), "the drag's own document is rolled back");
+    assert!(s.transforms.0.is_empty(), "the cancelled move is not repeated: {:?}", s.transforms.0);
+    assert!(s.execute("transform.again", &json!({})).is_err());
+
+    // A transform recorded in the active document since is not the cancelled gesture's.
+    let mut s = session();
+    s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("transform.move", &json!({"ids": [b], "dx": 10, "dy": 0})).unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert!(s.docs[0].interaction.is_none());
+    assert_eq!(s.transforms.0.len(), 1, "B's own move stays");
+}
+
+/// A tool's Cancel ends the gesture the tool began, not a dialog's open preview.
+#[test]
+fn a_tool_cancel_leaves_a_dialog_preview_open() {
+    let mut s = session();
+    s.begin_interaction("Dialog").unwrap();
+    s.run_actions(vec![designcraft_tools::Action::Cancel]).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    assert!(s.run_actions(vec![designcraft_tools::Action::Begin("Move".into())]).is_err(), "the dialog's preview refuses the gesture");
+    s.run_actions(vec![designcraft_tools::Action::Cancel]).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some(), "the refused gesture's cancel leaves the dialog alone");
+    s.cancel_interaction();
+    assert!(s.doc().unwrap().interaction.is_none());
+}
+
 #[test]
 fn tool_gesture_creates_one_undo_step() {
     let mut s = session();
