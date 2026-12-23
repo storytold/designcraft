@@ -206,6 +206,10 @@ pub struct Renderer {
     /// current render (tests).
     #[cfg(test)]
     nested_silhouette_passes: u32,
+    /// Redraws of a text frame's body for its Text level's inner effects that kept the anchored
+    /// objects' effects in the current render (tests).
+    #[cfg(test)]
+    coverage_redraws: u32,
     /// Drawing the proxy of this level's effects ([`level_proxy`]): its inner effects follow what
     /// it paints, not the frame's path.
     proxy: Option<designcraft_doc::Level>,

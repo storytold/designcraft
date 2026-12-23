@@ -242,7 +242,9 @@ const MAX_SIGMA: f64 = 1.0e6;
 /// ancestors, not the passes drawn so far, so a frame is cast the same in a full render, a cropped
 /// repaint and each ink pass of a CMYK render. A text frame whose object level and Text level both
 /// cast counts for two: the object level's passes enclose the Text level's, so the work multiplies
-/// by both. A page that is not built to multiply passes nests a few levels at most.
+/// by both. A Text level with inner effects counts for one more: each of them redraws the frame's
+/// body, anchored objects included, and past the cap those redraws draw the objects without their
+/// effects. A page that is not built to multiply passes nests a few levels at most.
 pub(crate) const MAX_NESTED_SILHOUETTE_DEPTH: u32 = 4;
 
 /// Whether `it` casts a silhouette below it: a drop shadow or outer glow that is on and whose
@@ -251,6 +253,18 @@ pub(crate) fn casts(doc: &Document, it: &Item) -> bool {
     let e = &it.effects;
     e.outer_glow.on && doc.resolve_color(&e.outer_glow.color, 1.0).is_some()
         || e.drop_shadow.on && doc.resolve_color(&e.drop_shadow.color, 1.0).is_some()
+}
+
+/// Whether `it`, a Text level's proxy, draws its body again for an inner effect that follows what it
+/// paints: an inner shadow, inner glow, satin or bevel that is on and whose colour resolves. Each
+/// such effect redraws the body, anchored objects included, outside any silhouette pass.
+pub(crate) fn redraws_body(doc: &Document, it: &Item) -> bool {
+    let e = &it.effects;
+    let resolves = |name: &str| doc.resolve_color(name, 1.0).is_some();
+    e.inner_shadow.on && resolves(&e.inner_shadow.color)
+        || e.inner_glow.on && resolves(&e.inner_glow.color)
+        || e.satin.on && resolves(&e.satin.color)
+        || e.bevel.on && (resolves(&e.bevel.highlight) || resolves(&e.bevel.shadow))
 }
 
 /// Largest effect extent (size, distance, feather width) used for geometry, in points: twice the
@@ -382,6 +396,21 @@ impl Renderer {
                 ctx.pop_layer();
             }
         }
+    }
+
+    /// The body of `it` drawn as the coverage an inner effect follows (see `redraws_body`). Past
+    /// [`MAX_NESTED_SILHOUETTE_DEPTH`] casting frames a text frame's anchored objects are drawn
+    /// without their own effects, as in a silhouette: each inner effect would otherwise redraw them
+    /// with all of theirs, which multiplies with every level of nesting.
+    fn draw_coverage(&mut self, c: &mut RenderContext, fr: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
+        let over = self.bare || it.text_frame().is_some() && self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
+        #[cfg(test)]
+        if !over && it.text_frame().is_some() {
+            self.coverage_redraws += 1;
+        }
+        let was = std::mem::replace(&mut self.bare, over);
+        self.draw_body(c, fr, it, bp, xf, page);
+        self.bare = was;
     }
 
     /// What casts the object's shadow: a group's objects, without their own effects, else the
@@ -556,7 +585,7 @@ impl Renderer {
                     let Some(o) = mask_offscreen(fr.view.transform_rect_bbox(reach), spread, c.width(), c.height()) else { return };
                     let mut off = RenderContext::new_with(o.width, o.height, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
                     let view = Affine::scale(1.0 / o.scale) * Affine::translate((-o.x0, -o.y0)) * fr.view;
-                    me.draw_body(&mut off, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
+                    me.draw_coverage(&mut off, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
                     off.flush();
                     let mut pm = vello_cpu::Pixmap::new(o.width, o.height);
                     off.render(&mut pm, &mut me.resources);
@@ -582,7 +611,7 @@ impl Renderer {
                     // ... blurred and kept only where the object paints.
                     c.set_transform(Affine::IDENTITY);
                     c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
-                    me.draw_body(c, fr, it, bp, xf, page);
+                    me.draw_coverage(c, fr, it, bp, xf, page);
                     c.pop_layer();
                     c.pop_layer();
                 });
@@ -630,7 +659,7 @@ impl Renderer {
                     let Some(o) = mask_offscreen(fr.view.transform_rect_bbox(reach), spread, c.width(), c.height()) else { return };
                     let mut off_ctx = RenderContext::new_with(o.width, o.height, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
                     let view = Affine::scale(1.0 / o.scale) * Affine::translate((-o.x0, -o.y0)) * fr.view;
-                    me.draw_body(&mut off_ctx, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
+                    me.draw_coverage(&mut off_ctx, &Frame { mt: false, view, px: fr.px * o.scale, ..*fr }, it, bp, xf, page);
                     off_ctx.flush();
                     let mut pm = vello_cpu::Pixmap::new(o.width, o.height);
                     off_ctx.render(&mut pm, &mut me.resources);
@@ -656,7 +685,7 @@ impl Renderer {
                     // ... blurred and kept only where the object paints.
                     c.set_transform(Affine::IDENTITY);
                     c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
-                    me.draw_body(c, fr, it, bp, xf, page);
+                    me.draw_coverage(c, fr, it, bp, xf, page);
                     c.pop_layer();
                     c.pop_layer();
                 });
@@ -738,13 +767,13 @@ impl Renderer {
                 c.set_transform(Affine::IDENTITY);
                 c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestOut)), None, None, None);
                 let moved = Frame { view: fr.view * Affine::translate(off), ..*fr };
-                me.draw_body(c, &moved, it, bp, xf, page);
+                me.draw_coverage(c, &moved, it, bp, xf, page);
                 c.pop_layer();
                 c.pop_layer();
                 // ... kept only where the object paints.
                 c.set_transform(Affine::IDENTITY);
                 c.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
-                me.draw_body(c, fr, it, bp, xf, page);
+                me.draw_coverage(c, fr, it, bp, xf, page);
                 c.pop_layer();
                 c.pop_layer();
             });
@@ -1660,6 +1689,45 @@ mod tests {
         // enclose it: 1 + 2 + 4 + 8 passes.
         assert!(kept >= 15, "the first levels of anchored frames are cast with their effects: {kept}");
         assert!(kept <= 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
+    }
+
+    /// Text frames with inner effects on their Text level, each with the next anchored in its text:
+    /// every inner effect redraws the frame's body, anchored frame and its effects included, so the
+    /// redraws are capped like the silhouette passes.
+    #[test]
+    fn anchored_text_frames_with_text_level_inner_effects_redraw_a_bounded_number_of_times() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{AnchoredObject, ParaFormat, SpreadRef};
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        let layer = doc.default_layer();
+        let mut frames = vec![];
+        for i in 0..14 {
+            let rect = if i == 0 { Rect::new(10.0, 10.0, 190.0, 190.0) } else { Rect::new(0.0, 0.0, 60.0, 20.0) };
+            let (fid, sid) = doc.add_text_frame(SpreadRef::Doc(0), rect, layer, "Hi", ParaFormat::default()).unwrap();
+            let inner = &mut doc.item_mut(fid).unwrap().levels.text.effects.inner_shadow;
+            (inner.on, inner.color, inner.size, inner.distance) = (true, "[Black]".into(), 1.0, 1.0);
+            frames.push((fid, sid));
+        }
+        for pair in frames.windows(2) {
+            let inner = doc.item(pair[1].0).unwrap().clone();
+            doc.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != pair[1].0);
+            doc.story_mut(pair[0].1).unwrap().insert_object(0, AnchoredObject::new(inner, Default::default()));
+        }
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        // The inner shadow redraws the body twice. The frames inside the cap keep their anchored
+        // frames' effects; unbounded, 14 levels would be millions of redraws.
+        let kept = renderer.coverage_redraws;
+        assert!(kept >= 2, "the first levels redraw with the anchored frames' effects: {kept}");
+        assert!(kept <= 2 * 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
     }
 
     /// A text frame that places no object keeps its own Text level's effects in its silhouette

@@ -354,7 +354,10 @@ impl Renderer {
                 if let Some(ft) = cs.frame(it.id) {
                     // The objects anchored in the text (also in its tables and footnotes) are drawn
                     // inside this frame's silhouette passes like items pasted into a frame.
-                    let casts = u32::from(!self.bare && counts_as_caster(f, it));
+                    // A Text level's proxy with inner effects draws all of this again for each of them
+                    // (`draw_coverage`): one more level.
+                    let proxy_redraws = self.proxy == Some(Level::Text) && fx::redraws_body(f.doc, it);
+                    let casts = u32::from(!self.bare && counts_as_caster(f, it)) + u32::from(!self.bare && proxy_redraws && counts_as_drawn(f));
                     self.casting_depth = self.casting_depth.saturating_add(casts);
                     self.draw_level(ctx, f, body, Level::Text, |me, ctx| match &tf.options.path {
                         Some(pt) => me.draw_path_text(ctx, f, &cs, ft, xf, bp, pt),
@@ -442,7 +445,12 @@ impl Renderer {
 /// for what is drawn inside it. The Fast display draws no shadows or glows, and neither does a
 /// silhouette drawn bare (callers skip it then), so there is nothing to count.
 fn counts_as_caster(f: &Frame, it: &Item) -> bool {
-    f.opts.quality != DisplayQuality::Fast && fx::casts(f.doc, it)
+    counts_as_drawn(f) && fx::casts(f.doc, it)
+}
+
+/// Whether effects are drawn at all: not in the Fast display.
+fn counts_as_drawn(f: &Frame) -> bool {
+    f.opts.quality != DisplayQuality::Fast
 }
 
 /// The leaf item [`Renderer::draw_level`] draws a part of: the item, its outline, the transform
