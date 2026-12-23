@@ -64,7 +64,9 @@ impl<'r> Importer<'r> {
         for (me, start, end) in link_srcs {
             // A cell's or a footnote's story is built under the `StoryId(0)` placeholder, so a
             // range recorded against it names no story of the document (noted in review).
-            if id.0 == 0 {
+            if id.0 == 0 && self.in_endnote_range {
+                self.endnote_link_srcs.insert(me);
+            } else if id.0 == 0 {
                 self.nested_link_srcs.insert(me);
             } else {
                 self.link_text_srcs.insert(me, (id, start, end));
@@ -334,7 +336,9 @@ impl<'r> Importer<'r> {
         }
         let source = craft_idml::model::Story::from_el(&crate::xml::to_craft(&container_el));
         let read = self.xref_order.len();
+        let was = std::mem::replace(&mut self.in_endnote_range, true);
         let mut note = self.story_from_model(StoryId(0), source, pf.clone(), pchars, cf);
+        self.in_endnote_range = was;
         let sep = self.endnote_options.separator.clone();
         if !sep.is_empty() && note.text.starts_with(&sep) {
             note.delete(0..sep.len());

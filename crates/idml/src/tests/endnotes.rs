@@ -726,3 +726,16 @@ fn endnotes_counted_lost_are_the_ones_not_written() {
     let stories = zip_text(&export_idml(&missing), "Stories/");
     assert!(!stories.contains("<Endnote "), "no reference to a range that isn't written");
 }
+
+/// A hyperlink from text in an endnote is reported as such: DesignCraft can't link from endnote text yet, and the
+/// message says so rather than calling it a table cell's or a footnote's.
+#[test]
+fn a_hyperlink_from_endnote_text_is_reported_as_one() {
+    let note = format!(
+        r#"<EndnoteRange Self="r1" SourceEndnote="n1">{FRAME_CSR}<Content><?ACE 4?>	See </Content></CharacterStyleRange><HyperlinkTextSource Self="hts1" Name="site">{FRAME_CSR}<Content>the site</Content></CharacterStyleRange></HyperlinkTextSource></EndnoteRange>"#
+    );
+    let link = r#"<HyperlinkURLDestination Self="u1" Name="Site" DestinationURL="https://example.com/" Hidden="false"/><Hyperlink Self="h1" Name="Site link" Source="hts1" Visible="true" DestinationUniqueKey="1"><Properties><Destination type="object">u1</Destination></Properties></Hyperlink>"#;
+    let r = with_ranges(&note, &[], "", link);
+    assert_eq!(body(&r.document).endnotes[0].text.text, "See the site", "the endnote keeps the link's text");
+    assert!(r.warnings.iter().any(|w| w.contains("Site link") && w.contains("text in an endnote")), "{:?}", r.warnings);
+}

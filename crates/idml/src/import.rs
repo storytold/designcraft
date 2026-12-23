@@ -342,6 +342,11 @@ struct Importer<'r> {
     /// not there. They are kept apart so the report can say which links were dropped and why,
     /// rather than claiming their source was not a run of text (noted in review).
     nested_link_srcs: std::collections::HashSet<String>,
+    /// Hyperlink text sources in endnote text: DesignCraft's text links are ranges of a document story, and the
+    /// endnote frame's text is generated, so they are reported, not linked.
+    endnote_link_srcs: HashSet<String>,
+    /// While an `EndnoteRange` is read (under the placeholder story id), so its link sources are told apart.
+    in_endnote_range: bool,
     nested_anchors: std::collections::HashSet<String>,
     /// A destination element's Self → where it points, as far as its own element says.
     link_dests: HashMap<String, PendingDest>,
@@ -459,6 +464,8 @@ impl<'r> Importer<'r> {
             link_item_srcs: HashMap::new(),
             link_text_srcs: HashMap::new(),
             nested_link_srcs: std::collections::HashSet::new(),
+            endnote_link_srcs: HashSet::new(),
+            in_endnote_range: false,
             nested_anchors: std::collections::HashSet::new(),
             link_dests: HashMap::new(),
             other_dests: HashMap::new(),
@@ -916,6 +923,11 @@ impl<'r> Importer<'r> {
                 S::Item { id }
             } else if let Some(&(story, start, end)) = self.link_text_srcs.get(&src) {
                 S::Text { story, start, end }
+            } else if self.endnote_link_srcs.contains(&src) {
+                self.warnings.push(format!(
+                    "hyperlink {label}: its source is text in an endnote, which DesignCraft can't link from yet, so the link was dropped"
+                ));
+                continue;
             } else if self.dropped_text_srcs.contains(&src) {
                 self.warnings.push(format!(
                     "hyperlink {label}: its source is text in the endnote story outside the endnotes' text, which is generated from the endnotes, so the link was dropped"
