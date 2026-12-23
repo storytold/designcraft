@@ -681,7 +681,7 @@ pub(super) const MAX_STORY_NESTING: usize = 32;
 
 /// Most bytes of composite font names the grids of one file may hold between them: room for a
 /// name of a few dozen bytes in every story a package can have.
-const MAX_GRID_FONT_BYTES: usize = 4 << 20;
+pub(crate) const MAX_GRID_FONT_BYTES: usize = 4 << 20;
 
 impl<'r> Importer<'r> {
     /// Gives `st` the frame grid of a story whose `StoryPreference` has `FrameType="FrameGridType"`:

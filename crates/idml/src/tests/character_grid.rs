@@ -201,11 +201,16 @@ fn the_grids_of_a_file_copy_a_composite_fonts_name_only_within_a_budget() {
         |r: &crate::Imported| r.document.stories.values().filter(|s| s.frame_grid.as_ref().is_some_and(|g| g.format.font.is_some())).count();
     let warned = |r: &crate::Imported| r.warnings.iter().filter(|w| w.contains("composite font")).count();
 
-    let name = "n".repeat(1 << 20);
-    let few = import(&name, 2);
-    assert_eq!((with_font(&few), warned(&few)), (2, 0), "{:?}", few.warnings);
-    let many = import(&name, 40);
-    assert!((1..40).contains(&with_font(&many)), "{} grids hold a copy", with_font(&many));
+    // A grid holds the name as the reference to its font. One a quarter of the budget fits four
+    // times and no more; a byte longer, and the fourth is over.
+    let quarter = crate::import::MAX_GRID_FONT_BYTES / 4 - "CompositeFont/".len();
+    let name = "n".repeat(quarter);
+    let full = import(&name, 4);
+    assert_eq!((with_font(&full), warned(&full)), (4, 0), "{:?}", full.warnings);
+    let over = import(&name, 5);
+    assert_eq!((with_font(&over), warned(&over)), (4, 1), "{:?}", over.warnings);
+    let many = import(&format!("{name}n"), 40);
+    assert_eq!(with_font(&many), 3, "the fourth copy is over");
     assert_eq!(warned(&many), 1, "said once: {:?}", many.warnings);
     // The grids past the budget are still grids, without a font of their own.
     assert_eq!(many.document.stories.values().filter(|s| s.frame_grid.is_some()).count(), 40);

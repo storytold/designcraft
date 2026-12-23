@@ -38,6 +38,8 @@ use frame::margins_of_el;
 use package::Package;
 #[cfg(test)]
 pub(crate) use package::{percent_decode, uri_to_path};
+#[cfg(test)]
+pub(crate) use story::MAX_GRID_FONT_BYTES;
 use text_attrs::mojikumi_row;
 use values::{nums, xmp_date};
 
