@@ -4,61 +4,70 @@
 //! glyph's language is the one it was shaped in, which includes what nested, GREP and line styles
 //! set. The characters' own formats alone would miss those.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use designcraft_compose::{ComposedStory, PlacedGlyph};
-use designcraft_doc::{Document, language_tag};
+use designcraft_doc::{Document, StoryId, language_tag};
 
-/// The BCP 47 language each paragraph of one story is in (the one most of its characters are
-/// in). `None`: a language without a tag, such as [No Language], or no text composed.
+/// Positive weights in drawing order. On a tie the first language drawn wins, both
+/// for the document and for a paragraph. A zero-weight label cannot win a tie.
 #[derive(Default)]
-pub(crate) struct StoryLanguages {
-    paras: Vec<Option<&'static str>>,
+struct Counts(Vec<(&'static str, usize)>);
+
+impl Counts {
+    fn add(&mut self, tag: &'static str, n: usize) {
+        if n == 0 {
+            return;
+        }
+        if let Some((_, count)) = self.0.iter_mut().find(|(lang, _)| *lang == tag) {
+            *count += n;
+        } else {
+            self.0.push((tag, n));
+        }
+    }
+
+    fn most(&self) -> Option<&'static str> {
+        self.0.iter().rev().max_by_key(|(_, n)| *n).map(|(tag, _)| *tag)
+    }
+}
+
+/// Spans are written before the paragraph vote is final. Omit their language only
+/// where we can tell in advance what they will inherit. A paragraph split across
+/// frames may be exported only in part, so its runs state their languages explicitly.
+#[derive(Default)]
+struct StoryLanguages {
+    paras: HashMap<usize, Option<&'static str>>,
 }
 
 impl StoryLanguages {
-    /// From the glyphs of `text`'s composition.
-    pub(crate) fn new(text: &str, composed: &ComposedStory) -> Self {
-        let mut paras = Vec::new();
-        let mut counts = BTreeMap::new();
-        let mut current = None;
-        for line in composed.frames.iter().flat_map(|frame| &frame.lines) {
-            if current != Some(line.para) {
-                finish(&mut paras, current, &mut counts);
-                current = Some(line.para);
-            }
-            for g in &line.glyphs {
-                if let Some(tag) = g.lang {
-                    *counts.entry(tag).or_insert(0) += weight(text, g);
+    fn new(doc: &Document, text: &str, composed: &ComposedStory) -> Self {
+        let mut paras = HashMap::new();
+        for frame in &composed.frames {
+            for lines in frame.lines.chunk_by(|a, b| a.para == b.para) {
+                let mut counts = Counts::default();
+                let mut certain = true;
+                for g in lines.iter().flat_map(|l| &l.glyphs).filter(|g| g.visible && !g.list_label) {
+                    let Some(tag) = g.lang else { continue };
+                    let style = &composed.styles[g.style as usize];
+                    // Complex paints and nonpositive scales need the actual drawing result.
+                    if g.sx <= 0.0
+                        || g.sy <= 0.0
+                        || !matches!(doc.swatch(&style.fill).map(|s| &s.value), Some(designcraft_color::swatch::SwatchValue::Color { .. }))
+                    {
+                        certain = false;
+                        break;
+                    }
+                    counts.add(tag, weight(text, g));
                 }
+                paras.entry(lines[0].para).and_modify(|lang| *lang = None).or_insert(if certain { counts.most() } else { None });
             }
         }
-        finish(&mut paras, current, &mut counts);
         Self { paras }
     }
 
-    pub(crate) fn para(&self, index: usize) -> Option<&'static str> {
-        self.paras.get(index).copied().flatten()
+    fn para(&self, index: usize) -> Option<&'static str> {
+        self.paras.get(&index).copied().flatten()
     }
-}
-
-/// Stores the language of the paragraph `counts` were taken from.
-fn finish(paras: &mut Vec<Option<&'static str>>, para: Option<usize>, counts: &mut BTreeMap<&'static str, usize>) {
-    if let Some(para) = para {
-        if paras.len() <= para {
-            paras.resize(para + 1, None);
-        }
-        if let Some(tag) = most(counts) {
-            paras[para] = Some(tag);
-        }
-    }
-    counts.clear();
-}
-
-/// The language with the most characters. One with none (a list label's, say) is no language of
-/// the text: it must not stand in for the fallback.
-fn most(counts: &BTreeMap<&'static str, usize>) -> Option<&'static str> {
-    counts.iter().filter(|(_, n)| **n > 0).max_by_key(|(_, n)| **n).map(|(tag, _)| *tag)
 }
 
 /// How many characters of `text` the glyph stands for. A list label stands for none: its glyphs
@@ -70,18 +79,29 @@ pub(crate) fn weight(text: &str, g: &PlacedGlyph) -> usize {
 /// The languages of the text of every story tagged so far, as drawn.
 #[derive(Default)]
 pub(crate) struct Languages {
-    pub(crate) stories: std::collections::HashMap<designcraft_doc::StoryId, std::sync::Arc<StoryLanguages>>,
-    counts: BTreeMap<&'static str, usize>,
+    stories: HashMap<StoryId, StoryLanguages>,
+    paragraphs: HashMap<(StoryId, usize), Counts>,
+    counts: Counts,
 }
 
 impl Languages {
+    /// The language a Span can safely inherit before all the frames have been drawn.
+    pub(crate) fn span_inheritance(&mut self, doc: &Document, sid: StoryId, cs: &ComposedStory, pi: usize) -> Option<&'static str> {
+        self.stories.entry(sid).or_insert_with(|| doc.story(sid).map(|st| StoryLanguages::new(doc, &st.text, cs)).unwrap_or_default()).para(pi)
+    }
+
     /// `n` characters in language `tag` were drawn as tagged text.
-    pub(crate) fn add(&mut self, tag: &'static str, n: usize) {
-        *self.counts.entry(tag).or_insert(0) += n;
+    pub(crate) fn add(&mut self, sid: StoryId, pi: usize, tag: &'static str, n: usize) {
+        self.counts.add(tag, n);
+        self.paragraphs.entry((sid, pi)).or_default().add(tag, n);
+    }
+
+    pub(crate) fn paragraph(&self, sid: StoryId, pi: usize) -> Option<&'static str> {
+        self.paragraphs.get(&(sid, pi))?.most()
     }
 
     /// The language most of the tagged text is in, else the default paragraph style's.
     pub(crate) fn document(&self, doc: &Document) -> Option<&'static str> {
-        most(&self.counts).or_else(|| language_tag(&doc.styles.resolve_para(&Default::default()).1.language))
+        self.counts.most().or_else(|| language_tag(&doc.styles.resolve_para(&Default::default()).1.language))
     }
 }

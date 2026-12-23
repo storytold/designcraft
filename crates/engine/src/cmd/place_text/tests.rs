@@ -1,6 +1,86 @@
 use super::*;
 
 #[test]
+fn autoflow_adds_no_pages_when_the_default_style_leaves_no_text_height() {
+    use designcraft_doc::{TextFrameOptions, build::NewDocument};
+
+    for primary in [false, true] {
+        for vertical in [false, true] {
+            let inset = if vertical { [0.0, 1000.0, 0.0, 1000.0] } else { [1000.0, 0.0, 1000.0, 0.0] };
+            let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+            let name = d.styles.default_text_frame.clone();
+            let os = d.styles_mut().object.iter_mut().find(|os| os.name == name).unwrap();
+            os.text_frame = Some(TextFrameOptions { inset, ..Default::default() });
+            let rect = d.page(0).unwrap().margin_rect();
+            let layer = d.default_layer();
+            let (id, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "Body", ParaFormat::default()).unwrap();
+            d.story_mut(sid).unwrap().vertical = vertical;
+            assert_eq!(d.item(id).unwrap().bounds(), rect);
+            assert!(d.item(id).unwrap().text_area().is_zero_area());
+
+            autoflow(&mut d, sid, 3, "file.place", primary).unwrap();
+            assert_eq!(d.page_count(), 1, "pages that hold none of the text go again");
+            assert_eq!(d.story(sid).unwrap().text, "Body");
+            assert!(designcraft_compose::compose_story(&d, sid, &Default::default()).overset_at.is_some());
+            d.check().unwrap();
+        }
+    }
+}
+
+#[test]
+fn autoflow_adds_no_pages_when_the_default_style_leaves_no_column_width() {
+    use designcraft_doc::{TextFrameOptions, build::NewDocument};
+
+    // Two columns whose gutter is wider than the frame: the text area has a size, the columns none.
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+    let name = d.styles.default_text_frame.clone();
+    let os = d.styles_mut().object.iter_mut().find(|os| os.name == name).unwrap();
+    os.text_frame = Some(TextFrameOptions { columns: 2, gutter: 10000.0, ..Default::default() });
+    let rect = d.page(0).unwrap().margin_rect();
+    let layer = d.default_layer();
+    let text = "lorem ipsum dolor sit amet ".repeat(400);
+    let (id, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, text.trim(), ParaFormat::default()).unwrap();
+    // The first frame has one column, so the story runs over into the frames autoflow adds.
+    d.item_mut(id).and_then(|it| it.text_frame_mut()).unwrap().options = TextFrameOptions::default();
+
+    let original = d.clone();
+    autoflow(&mut d, sid, 3, "file.place", false).unwrap();
+    assert_eq!(d.page_count(), 1, "pages that hold none of the text go again");
+    assert_eq!(d.story(sid).unwrap().text, text.trim());
+    d.check().unwrap();
+
+    // A paragraph that spans both columns is set across the gutter, so autoflow goes on.
+    let mut d = original;
+    d.story_mut(sid).unwrap().paras[0].para.span_columns = Some(designcraft_doc::SpanColumns::Span(0));
+    assert!(autoflow(&mut d, sid, 50, "file.place", false).unwrap() > 0);
+    assert_eq!(designcraft_compose::compose_story(&d, sid, &Default::default()).overset_at, None);
+}
+
+#[test]
+fn smart_reflow_keeps_the_document_when_the_default_style_leaves_no_text_height() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.edit(|d, _| {
+        let name = d.styles.default_text_frame.clone();
+        let os = d.styles_mut().object.iter_mut().find(|os| os.name == name).unwrap();
+        os.text_frame = Some(designcraft_doc::TextFrameOptions { inset: [1000.0, 0.0, 1000.0, 0.0], ..Default::default() });
+        let rect = d.page(0).unwrap().margin_rect();
+        let layer = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "Body", ParaFormat::default())?;
+        d.settings.primary_story = Some(sid);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.place", &json!({"name": "body.txt", "base64": super::super::file::base64_encode(b"Body"), "autoflow": true})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.page_count(), 1);
+    let before = s.doc().unwrap().doc.clone();
+    s.smart_reflow(None);
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+    s.smart_reflow(None);
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+}
+
+#[test]
 fn place_text_file_with_autoflow() {
     let dir = std::env::temp_dir().join(format!("dc-place-text-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -763,4 +843,131 @@ fn a_start_option_on_threaded_frames_of_unequal_pages_keeps_its_parity_through_t
             }
         }
     }
+}
+
+/// File › Place with the caret in a table cell fills that cell instead of a frame, and a table in
+/// the file comes in as tabbed text, since a cell can't hold a table.
+#[test]
+fn placing_with_a_caret_in_a_cell_fills_that_cell() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#);
+    let tc = |t: &str| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+    let row = |a: &str, b: &str| format!("<w:tr>{}{}</w:tr>", tc(a), tc(b));
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>Lead</w:t></w:r></w:p><w:tbl>{}{}</w:tbl></w:body></w:document>"#,
+        row("a", "b"),
+        row("c", "d")
+    );
+    let b64 = super::super::file::base64_encode(&super::word_package(&document, &styles));
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = StoryId(s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setCell", &json!({"row": 0, "col": 0, "text": "Cell"})).unwrap();
+    let cell = designcraft_doc::CellAddr { table, row: 0, col: 0 };
+    let end = "Cell".len();
+    s.doc_mut().unwrap().selection = designcraft_doc::Selection::text(TextSel { story: sid, anchor: end, focus: end, frame: None, cell: Some(cell) });
+    let stories = s.doc().unwrap().doc.stories.len();
+
+    let r = s.execute("file.place", &json!({"base64": b64, "name": "a.docx"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(r["story"].as_u64(), Some(sid.0), "the text went into the cell's story");
+    assert_eq!(d.stories.len(), stories, "no new frame or story");
+    let text = d.text_story(sid, Some(cell)).unwrap();
+    assert!(text.text.starts_with("Cell") && text.len() > end, "the cell's text grows after the caret");
+    assert!(text.tables.is_empty() && text.text.contains('\t'), "the file's table comes in as tabbed text");
+    assert_eq!(d.story(sid).unwrap().tables.len(), 1, "the target table is still the story's only table");
+    d.check().unwrap();
+}
+
+/// Text placed into a cell picked with `table.select` leaves the caret after it: the next
+/// keystroke goes in there instead of replacing the cell's text as a selected cell would.
+#[test]
+fn typing_after_placing_into_a_selected_cell_keeps_the_placed_text() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = StoryId(s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.select", &json!({"story": sid.0, "table": table, "rows": [0, 0], "cols": [0, 0]})).unwrap();
+    let b64 = super::super::file::base64_encode(b"Placed");
+    s.execute("file.place", &json!({"base64": b64, "name": "a.txt"})).unwrap();
+    s.execute("text.insert", &json!({"text": "!"})).unwrap();
+    let cell = designcraft_doc::CellAddr { table, row: 0, col: 0 };
+    let text = &s.doc().unwrap().doc.text_story(sid, Some(cell)).unwrap().text;
+    assert!(text.contains("Placed") && text.contains('!'), "the placed text stays and the typed one joins it: {text:?}");
+}
+
+/// Text placed into a cell of an Exactly-height row that it doesn't fit reports overset, as a
+/// frame's would: the cell's text is what overflows, not the story around the table.
+#[test]
+fn placing_more_text_than_an_exact_height_cell_holds_reports_overset() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let sid = StoryId(s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap()["story"].as_u64().unwrap());
+    let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setRowHeight", &json!({"story": sid.0, "table": table, "row": 0, "height": 60, "mode": "exactly"})).unwrap();
+    let place = |s: &mut Session, text: &str| {
+        s.execute("table.select", &json!({"story": sid.0, "table": table, "rows": [0, 0], "cols": [0, 0]})).unwrap();
+        let b64 = super::super::file::base64_encode(text.as_bytes());
+        s.execute("file.place", &json!({"base64": b64, "name": "a.txt"})).unwrap()["overset"].as_bool()
+    };
+    assert_eq!(place(&mut s, "Fits"), Some(false), "a short text fits the cell");
+    assert_eq!(place(&mut s, &"A line of placed text.\n".repeat(40)), Some(true), "forty lines don't fit 60 pt");
+}
+
+/// Update Link of a Formatted on First Import table turned from tall and narrow to short and
+/// wide takes the file's shape and texts.
+#[test]
+fn a_refreshed_table_takes_the_new_shape_when_rows_go_and_columns_come() {
+    fn sheet(rows: usize, cols: usize) -> Story {
+        let data: Vec<Vec<String>> = (0..rows).map(|r| (0..cols).map(|c| format!("{r}.{c}")).collect()).collect();
+        let mut story = Story::with_text(StoryId(1), "", ParaFormat::default());
+        story.insert_table(0, designcraft_doc::Table::from_strings(1, &data, 200.0, &ParaFormat::default(), &Default::default()));
+        story
+    }
+    let (mut story, from) = (sheet(6, 2), sheet(2, 5));
+    let (_, replaced) = super::refresh::refresh(&designcraft_doc::Styles::default(), &mut story, 1, &from).unwrap();
+    let (t, f) = (&story.tables[&1], &from.tables[&1]);
+    assert_eq!((t.nrows(), t.ncols()), (f.nrows(), f.ncols()), "the file's shape");
+    let last = |t: &designcraft_doc::Table| t.cell(t.nrows() - 1, t.ncols() - 1).unwrap().text.text.clone();
+    assert_eq!(last(t), last(f), "the far corner holds the file's text");
+    assert!(replaced, "rows went");
+    story.check().unwrap();
+}
+
+/// A placed `.docx` table takes what the file leaves unset from the cell style [Basic Table] gives
+/// it, on placing and again on Update Link.
+#[test]
+fn a_placed_docx_table_takes_the_basic_table_cell_style() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#);
+    let docx = |t: &str| {
+        let cell = format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+        let document = format!(r#"<w:document {W}><w:body><w:tbl><w:tr>{cell}{cell}</w:tr></w:tbl></w:body></w:document>"#);
+        super::word_package(&document, &styles)
+    };
+    let path = std::env::temp_dir().join(format!("dc-place-table-style-{}.docx", std::process::id()));
+    std::fs::write(&path, docx("a")).unwrap();
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 8})).unwrap();
+    s.execute("style.table.edit", &json!({"name": "[Basic Table]", "body": "Body"})).unwrap();
+    let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true})).unwrap();
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    let check = |s: &Session, text: &str| {
+        let story = s.doc().unwrap().doc.story(sid).unwrap();
+        let t = story.tables.values().next().unwrap();
+        assert_eq!(t.cells.len(), 2);
+        for c in &t.cells {
+            assert_eq!((c.text.text.as_str(), c.style.as_str(), c.fill.as_str(), c.insets), (text, "Body", "[Black]", [8.0; 4]));
+        }
+    };
+    check(&s, "a");
+
+    std::fs::write(&path, docx("changed")).unwrap();
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    check(&s, "changed");
+    let _ = std::fs::remove_file(&path);
 }

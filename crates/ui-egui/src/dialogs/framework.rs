@@ -42,6 +42,9 @@ pub(crate) struct Form {
     /// What takes the keyboard focus when the dialog opens: the framework's default (the first text or number field)
     /// when `None`. `Initial::Keep` leaves it to the form's own widgets (the Color Picker focuses its hex digits).
     pub(crate) initial_focus: Option<Initial>,
+    /// The dialog keeps its content size in a window of its own: a short message or a yes/no prompt, which has nothing
+    /// that more room would show.
+    pub(crate) fixed_size: bool,
 }
 
 impl Form {
@@ -55,6 +58,7 @@ impl Form {
             button_place: ButtonPlace::Foot,
             actions: &[],
             initial_focus: None,
+            fixed_size: false,
         }
     }
 
@@ -82,6 +86,11 @@ impl Form {
         self.initial_focus = Some(initial);
         self
     }
+
+    pub(crate) const fn fixed_size(mut self) -> Self {
+        self.fixed_size = true;
+        self
+    }
 }
 
 /// The captions of a section list, one row each, keyed by position.
@@ -103,7 +112,7 @@ impl craft_behavior::DisplayOrder<usize> for SectionCaptions {
 }
 impl craft_behavior::ItemSource<usize> for SectionCaptions {}
 
-/// The section list of a dialog with pages (Preferences, Paragraph and Character Style Options, Text Frame Options, the
+/// The section list of a dialog with pages (Paragraph and Character Style Options, Text Frame Options, the
 /// Format Settings of Find/Change, Find/Replace Font's fonts): a navigation list named `label`, one row per section of
 /// `sections` (id and caption in the interface language), with the row of `current` highlighted (the first row when
 /// `current` is none of them), as tall as its rows (a body that scrolls around it scrolls it). The arrow keys move the
@@ -133,6 +142,70 @@ pub(crate) fn section_list(ui: &mut Ui, id_salt: &str, label: String, sections: 
 /// The share of the window's width a framework dialog may take before its body scrolls (`Overlay::dialog`'s cap).
 const DIALOG_WIDTH_SHARE: f32 = 0.8;
 
+/// Whether the app's dialogs open in OS windows of their own: not while something can drive the window from outside,
+/// a control channel (`--control`) or agents the person let in, whose `ui.click`, `ui.key` and `ui.screenshot` reach
+/// the main window only.
+pub(crate) fn own_windows(app: &DesignApp) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    let agents = app.agents().is_some_and(crate::agents::Agents::allowed);
+    #[cfg(target_arch = "wasm32")]
+    let agents = false;
+    app.control_rx.is_none() && !agents
+}
+
+/// `dialog` in an OS window of its own when `own` ([`own_windows`]): a window that can leave the main window, where the
+/// platform has such windows, and the dialog's layer inside the main window otherwise (the web build, a full-screen
+/// window, a maximized one on Wayland). The window opens at the dialog's content size; a `resizable` one can then be
+/// enlarged, never made smaller than that.
+pub(crate) fn in_own_window(dialog: craft_ui_panels::dialog::Dialog<'_>, own: bool, resizable: bool) -> craft_ui_panels::dialog::Dialog<'_> {
+    match (own, resizable) {
+        (true, true) => dialog.resizable(true).viewport(),
+        (true, false) => dialog.viewport(),
+        (false, _) => dialog,
+    }
+}
+
+/// The most a tall form's scrolling body takes of a dialog's height, so the form scrolls inside the dialog's window.
+const BODY_HEIGHT: f32 = 440.0;
+
+/// What a dialog's title, footer and padding take of the window's height.
+const DIALOG_CHROME_HEIGHT: f32 = 150.0;
+
+/// The most of the main window's height a dialog takes (craft-libs' dialog share), in the window or in its own.
+const DIALOG_HEIGHT_SHARE: f32 = 0.9;
+
+/// The height a tall form's body keeps before it scrolls: [`BODY_HEIGHT`], or what a small main window's dialog leaves
+/// under its title and footer. The form scrolls in a `Stack` of its own, because the dialog's own body scroll takes no
+/// wheel while the dialog is in an OS window of its own; the body stays shorter than that window, so its scroll is the
+/// only one.
+pub(crate) fn body_room(ui: &Ui) -> f32 {
+    (main_window_rect(ui.ctx()).height() * DIALOG_HEIGHT_SHARE - DIALOG_CHROME_HEIGHT).clamp(120.0, BODY_HEIGHT)
+}
+
+/// The main window's content rect, which a dialog sizes itself against: a dialog in a window of its own is in another
+/// viewport, whose content is the dialog itself.
+pub(crate) fn main_window_rect(ctx: &egui::Context) -> egui::Rect {
+    ctx.input_for(egui::ViewportId::ROOT, |input| input.content_rect())
+}
+
+/// Announces the dialog's status line once it changed (`announce_status`). Called from the dialog's body, so the
+/// announcement goes to the live region of the window the dialog is in, which a screen reader follows while the dialog
+/// has the focus. A measuring run of the body announces nothing, so the status waits for the run that is shown.
+fn announce_status(app: &DesignApp, ui: &Ui, d: &mut Dialog) {
+    if ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx()) {
+        return;
+    }
+    if std::mem::take(&mut d.announce_status)
+        && let Some(raw) = d.fields.get("status").and_then(serde_json::Value::as_str)
+        && !raw.is_empty()
+    {
+        let lang = &app.ui.language;
+        // Find/Change's counts are stored as English text with the number filled in, which no catalog key matches.
+        let text = if d.id == "findChange" { super::find_forms::find_change_announcement(lang, d) } else { crate::i18n::tr(lang, raw).to_string() };
+        craft_ui_widgets::contract::announce(ui.ctx(), text, craft_ui_widgets::contract::Politeness::Polite);
+    }
+}
+
 /// How many times a dialog has opened in this context, and the dialog the host showed last: its id and the pass.
 #[derive(Clone, Default)]
 struct Opening {
@@ -149,7 +222,7 @@ fn opening_key() -> egui::Id {
 /// pass before (it opened, or opened again), or another dialog was. The dialog's id takes it, so each opening starts
 /// in the middle of the window: the framework keeps a dialog's placement under its id, and a dialog dragged by its
 /// title, closed and opened again would otherwise come back where it was dragged.
-fn opening(ctx: &egui::Context, id: &str) -> u64 {
+pub(super) fn opening(ctx: &egui::Context, id: &str) -> u64 {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|data| {
         let held = data.get_temp_mut_or_default::<Opening>(opening_key());
@@ -165,7 +238,7 @@ fn opening(ctx: &egui::Context, id: &str) -> u64 {
 
 /// Forgets the dialog the host showed last, once it closed: the next dialog to show is a new opening, even in the next
 /// pass and with the same id.
-fn closed(ctx: &egui::Context) {
+pub(super) fn closed(ctx: &egui::Context) {
     ctx.data_mut(|data| data.get_temp_mut_or_default::<Opening>(opening_key()).pass = None);
 }
 
@@ -180,6 +253,10 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "bookOutsideFolder" => Some(simple_forms::BOOK_OUTSIDE_FOLDER),
         "idmlLoss" => Some(simple_forms::IDML_LOSS),
         "updateLink" => Some(simple_forms::UPDATE_LINK),
+        super::link_forms::WARNING => Some(super::link_forms::LINK_WARNING),
+        super::link_forms::OUTPUT => Some(super::link_forms::LINK_CHECK_OUTPUT),
+        super::relink_forms::EXTENSION => Some(super::relink_forms::RELINK_EXTENSION),
+        super::relink_forms::UNLINK_MISSING => Some(super::relink_forms::UNLINK_MISSING_FORM),
         "newWorkspace" => Some(simple_forms::NEW_WORKSPACE),
         "frameSize" => Some(simple_forms::FRAME_SIZE),
         "goToRow" => Some(simple_forms::GO_TO_ROW),
@@ -187,6 +264,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "insertPages" => Some(simple_forms::INSERT_PAGES),
         "applyParent" => Some(simple_forms::APPLY_PARENT),
         "pagesPanelOptions" => Some(simple_forms::PAGES_PANEL_OPTIONS),
+        "newParent" => Some(simple_forms::NEW_PARENT),
         "parentOptions" => Some(simple_forms::PARENT_OPTIONS),
         "insertTable" => Some(super::table_forms::INSERT),
         "convertTextToTable" | "convertTableToText" => Some(super::table_forms::CONVERT),
@@ -205,8 +283,13 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "layerOptions" => Some(super::frame_forms::LAYER_OPTIONS),
         "pdfExport" => Some(super::export_forms::PDF_EXPORT),
         "epubExport" => Some(super::export_forms::EPUB_EXPORT),
+        "exportImages" => Some(super::export_forms::IMAGE_EXPORT),
         "print" => Some(super::export_forms::PRINT),
+        "printBooklet" => Some(super::export_forms::PRINT_BOOKLET),
         "colorSettings" => Some(super::document_forms::COLOR_SETTINGS),
+        "assignProfiles" => Some(super::colormgmt_forms::ASSIGN_PROFILES),
+        "imageColorSettings" => Some(super::colormgmt_forms::IMAGE_COLOR_SETTINGS),
+        "profileAlert" => Some(super::colormgmt_forms::PROFILE_ALERT),
         "documentSetup" => Some(super::document_forms::DOCUMENT_SETUP),
         "adjustLayout" => Some(super::document_forms::ADJUST_LAYOUT),
         "fileInfo" => Some(super::document_forms::FILE_INFO),
@@ -215,12 +298,15 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "userDictionary" => Some(super::find_forms::USER_DICTIONARY),
         "menus" => Some(super::import_forms::MENUS),
         "importOptions" => Some(super::import_forms::IMPORT_OPTIONS),
+        "spreadsheetImportOptions" => Some(super::import_forms::SPREADSHEET_IMPORT_OPTIONS),
         "contactSheet" => Some(super::import_forms::CONTACT_SHEET),
         "pdfImport" => Some(super::import_forms::PDF_IMPORT),
         crate::effects_dialog::ID => Some(crate::effects_dialog::FORM),
         crate::object_style_dialog::ID => Some(crate::object_style_dialog::FORM),
-        "cellOptions" | "diagonalLines" => Some(super::cell_options_form::FORM),
-        super::table_forms::ALTERNATING_FILLS_ID => Some(super::table_forms::ALTERNATING_FILLS),
+        "cellOptions" => Some(super::cell_options_form::FORM),
+        super::table_forms::TABLE_OPTIONS_ID => Some(super::table_forms::TABLE_OPTIONS),
+        super::table_forms::INSERT_ROWS_ID | super::table_forms::INSERT_COLUMNS_ID => Some(super::table_forms::INSERT_TRACKS),
+        super::table_sort_form::ID => Some(super::table_sort_form::FORM),
         "colorPicker" => Some(super::color_forms::COLOR_PICKER),
         "swatchOptions" => Some(super::color_forms::SWATCH_OPTIONS),
         "colorGroupOptions" => Some(super::color_forms::COLOR_GROUP_OPTIONS),
@@ -230,7 +316,15 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "characterStyleOptions" => Some(style_forms::CHARACTER_STYLE_OPTIONS),
         "deleteParagraphStyle" => Some(style_forms::DELETE_PARAGRAPH_STYLE),
         "deleteCharacterStyle" => Some(style_forms::DELETE_CHARACTER_STYLE),
+        "cellStyleOptions" => Some(super::table_style_forms::CELL_STYLE_OPTIONS),
+        "tableStyleOptions" => Some(super::table_style_forms::TABLE_STYLE_OPTIONS),
+        "deleteCellStyle" => Some(super::table_style_forms::DELETE_CELL_STYLE),
+        "deleteTableStyle" => Some(super::table_style_forms::DELETE_TABLE_STYLE),
+        "deleteObjectStyle" => Some(style_forms::DELETE_OBJECT_STYLE),
         "loadStyles" => Some(style_forms::LOAD_STYLES),
+        style_forms::GROUP_NAME_ID => Some(style_forms::STYLE_GROUP_NAME),
+        style_forms::COPY_TO_GROUP_ID => Some(style_forms::COPY_TO_GROUP),
+        style_forms::DELETE_GROUP_ID => Some(style_forms::DELETE_STYLE_GROUP),
         "ruby" => Some(style_forms::RUBY),
         super::STEP_AND_REPEAT => Some(super::special_forms::STEP_AND_REPEAT),
         super::CORNER_OPTIONS => Some(super::special_forms::CORNER_OPTIONS),
@@ -240,14 +334,13 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         crate::export_batch_dialog::ID => Some(crate::export_batch_dialog::FORM),
         "newDocument" => Some(crate::new_document::FORM),
         crate::package_dialog::INSTRUCTIONS => Some(crate::package_dialog::INSTRUCTIONS_FORM),
-        "preferences" => Some(super::preferences::FORM),
         _ => None,
     }
 }
 
-/// Shows the active dialog in the framework's modal with `form` as its body, then confirms or cancels it as the native
-/// window does. `enabled` is the enabled state of the app's Ui the dialog belongs to: a disabled app takes no accept,
-/// cancel or edit through its dialog.
+/// Shows the active dialog in the framework's modal, in an OS window of its own where there are such windows, with
+/// `form` as its body, then confirms or cancels it as the native window does. `enabled` is the enabled state of the
+/// app's Ui the dialog belongs to: a disabled app takes no accept, cancel or edit through its dialog.
 pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled: bool) {
     use craft_ui_panels::dialog::Dialog as FrameworkDialog;
     use craft_ui_panels::sections::{DialogRole, FooterButton};
@@ -262,7 +355,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).trim().to_owned();
     let mut buttons = vec![FooterButton::new(tr(&ok), DialogRole::Accept).enabled(enabled).stays_open(true)];
-    if d.id != "alert" {
+    if super::has_cancel(&d) {
         buttons.push(FooterButton::new(tr(cancel), DialogRole::Cancel).enabled(enabled));
     }
     for (label, _) in form.extra.iter().chain(form.actions) {
@@ -273,7 +366,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     let opening = opening(ctx, &dialog_id);
     // The width the window lets a dialog take: a dialog that asks for more opens this wide, and a wide dialog's least
     // width gives way to it, so the footer's buttons stay in a small window.
-    let room = ctx.content_rect().width() * DIALOG_WIDTH_SHARE;
+    let room = main_window_rect(ctx).width() * DIALOG_WIDTH_SHARE;
     let tokens = craft_ui_widgets::runtime::env::Env::of_root(ctx).tokens.clone();
     // The dialog chrome's own least width is `LeastWidth::Dialog`, which a container cannot drop: in a window too narrow
     // for it, a smaller size role stands in, so the dialog, its footer buttons included, stays inside the window.
@@ -282,6 +375,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
         .filter(|least| form.width >= 700.0 || *least != LeastWidth::WideDialog)
         .find(|least| least.points(tokens.tokens()) <= room);
     // The body and the footer content both edit the app and the draft; the dialog runs them one after the other.
+    let own = own_windows(app);
     let state = RefCell::new((app, d));
     let cell = &state;
     // The area only gives the dialog a parent: the framework mounts its own modal layer.
@@ -299,6 +393,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
             .close_on_enter(enabled)
             .button_place(form.button_place)
             .buttons(buttons);
+        let dialog = in_own_window(dialog, own, !form.fixed_size);
         let dialog = match least {
             Some(least) => dialog.least_width(least),
             None => dialog,
@@ -324,6 +419,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
             .show(ui, |ui, _| {
                 let mut held = cell.borrow_mut();
                 let (app, d) = &mut *held;
+                announce_status(app, ui, d);
                 // The body can run more than once in a pass (a measuring run), and only the run that saw the click reports it.
                 from_form = (form.show)(app, ui, d).or(from_form);
             })
@@ -331,7 +427,7 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
     });
     let (app, mut d) = state.into_inner();
     let out = shown.inner;
-    let picked_after = out.picked.and_then(|picked| picked.checked_sub(if d.id == "alert" { 1 } else { 2 }));
+    let picked_after = out.picked.and_then(|picked| picked.checked_sub(if super::has_cancel(&d) { 2 } else { 1 }));
     let picked_extra = picked_after.filter(|at| *at < form.extra.len());
     if let Some((_, field)) = picked_extra.and_then(|at| form.extra.get(at)) {
         d.fields.insert((*field).into(), serde_json::json!(true));
@@ -357,14 +453,104 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
         Some(false) => super::cancel(app),
         None => {}
     }
-    if let Some(d) = app.ui.dialog.as_mut()
-        && std::mem::take(&mut d.announce_status)
-        && let Some(raw) = d.fields.get("status").and_then(serde_json::Value::as_str)
-        && !raw.is_empty()
-    {
-        craft_ui_widgets::contract::announce(ctx, crate::i18n::tr(&app.ui.language, raw), craft_ui_widgets::contract::Politeness::Polite);
-    }
     if app.ui.dialog.is_none() {
         closed(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::DesignApp;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The child viewports whose passes ran in the frame, and the events the next child pass gets.
+        static CHILDREN: RefCell<(Vec<egui::ViewportId>, Vec<egui::Event>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    }
+
+    /// The facts of every window, which each pass gets, as eframe gives them: the dialog's window `child`, once it opened,
+    /// is the focused one, as the OS makes a window it opens.
+    fn windows(child: Option<egui::ViewportId>) -> egui::ViewportIdMap<egui::ViewportInfo> {
+        let main = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
+        let mut all = egui::ViewportIdMap::default();
+        all.insert(egui::ViewportId::ROOT, egui::ViewportInfo { inner_rect: Some(main), focused: Some(child.is_none()), ..Default::default() });
+        if let Some(child) = child {
+            let rect = egui::Rect::from_min_size(egui::pos2(200.0, 100.0), egui::vec2(900.0, 800.0));
+            all.insert(child, egui::ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), focused: Some(true), ..Default::default() });
+        }
+        all
+    }
+
+    /// Runs Paragraph Style Options in a context that embeds viewports or opens OS windows (`embed`), as eframe does on the
+    /// web and on the desktop. Returns whether the dialog ran in a window of its own, and whether Escape pressed in the
+    /// window it is in closed it.
+    fn style_options(embed: bool) -> (bool, bool) {
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", serde_json::json!({})).unwrap();
+        app.run("style.paragraph.create", serde_json::json!({"name": "Body"})).unwrap();
+        crate::dialogs::open_style_options(&mut app, true, "Body");
+        let ctx = egui::Context::default();
+        app.install_framework(&ctx);
+        ctx.set_embed_viewports(embed);
+        // A renderer like eframe's: each child viewport's pass runs inside its parent's, at a size of its own.
+        egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
+            let this = viewport.ids.this;
+            let events = CHILDREN.with(|c| {
+                let mut c = c.borrow_mut();
+                c.0.push(this);
+                std::mem::take(&mut c.1)
+            });
+            let rect = egui::Rect::from_min_size(egui::pos2(200.0, 100.0), egui::vec2(900.0, 800.0));
+            let mut raw = egui::RawInput { viewport_id: this, screen_rect: Some(rect), max_texture_side: Some(8192), events, ..Default::default() };
+            raw.viewports = windows(Some(this));
+            let mut cb = viewport.viewport_ui_cb;
+            ctx.run_ui(raw, |ui| cb(ui)).drop_without_applying_deltas();
+        });
+        let frame = |app: &mut DesignApp, time: f64, events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))),
+                max_texture_side: Some(8192),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            raw.viewports = windows(CHILDREN.with(|c| c.borrow().0.first().copied()));
+            app.raw_input_hook(&ctx, &mut raw);
+            ctx.run_ui(raw, |ui| {
+                crate::theme::install_fonts(ui.ctx(), "en");
+                crate::dialogs::show(app, ui.ctx());
+            })
+            .drop_without_applying_deltas();
+        };
+        for at in 1..8 {
+            frame(&mut app, f64::from(at) * 0.05, Vec::new());
+        }
+        let own_window = CHILDREN.with(|c| !c.borrow().0.is_empty());
+        // Escape goes to the window the dialog is in: its own, or the main window.
+        let escape: Vec<egui::Event> = [true, false]
+            .map(|pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE })
+            .into();
+        let main_window_keys = if own_window {
+            CHILDREN.with(|c| c.borrow_mut().1 = escape);
+            Vec::new()
+        } else {
+            escape
+        };
+        frame(&mut app, 0.4, main_window_keys);
+        for at in 9..14 {
+            frame(&mut app, f64::from(at) * 0.05, Vec::new());
+        }
+        (own_window, app.ui.dialog.is_none())
+    }
+
+    #[test]
+    fn a_dialog_opens_in_a_window_of_its_own_where_there_are_os_windows() {
+        let (own_window, closed) = style_options(false);
+        assert!(own_window, "Paragraph Style Options runs in a child viewport");
+        assert!(closed, "Escape in the dialog's own window cancels it");
+        CHILDREN.with(|c| c.borrow_mut().0.clear());
+        let (own_window, closed) = style_options(true);
+        assert!(!own_window && closed, "where viewports are embedded, the dialog is in the main window and Escape there cancels it");
     }
 }

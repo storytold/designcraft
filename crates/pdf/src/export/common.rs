@@ -1,8 +1,11 @@
 use super::*;
 
+/// A structure entry registered while drawing, keyed so `tag_tree` can emit it at its place in
+/// the document structure.
 pub(super) enum TagEntry {
     Story(designcraft_doc::StoryId),
-    Figure(TagGroup),
+    /// A top-level item's Figure group.
+    Figure(designcraft_doc::ItemId, TagGroup),
 }
 
 pub(crate) fn tf(a: Affine) -> Transform {
@@ -38,7 +41,7 @@ pub(crate) fn regular(c: &Color, out: ColorOut<'_>) -> krilla::color::RegularCol
     use krilla::color::RegularColor as R;
     let c = &out.resolve(c);
     if out.rgb_only && matches!(c, Color::Cmyk { .. }) {
-        let [r, g, b] = c.to_rgb();
+        let [r, g, b] = out.cms.display_rgb(c);
         return R::Rgb(rgb::Color::new(q(r), q(g), q(b)));
     }
     match *c {
@@ -60,9 +63,14 @@ pub(crate) fn device(c: &Color, out: ColorOut<'_>) -> krilla::color::Color {
     }
 }
 
-/// `[Registration]` prints on every plate: `/Separation /All`.
+/// `[Registration]` prints on every plate: `/Separation /All`; into sRGB, which has no plates,
+/// all four inks as RGB.
 pub(crate) fn registration(tint: f32, out: ColorOut<'_>) -> krilla::color::Color {
     use krilla::color::separation::{Color as SepColor, SeparationColorant, SeparationSpace};
+    if out.srgb {
+        let t = if tint.is_finite() { tint.clamp(0.0, 1.0) } else { 1.0 };
+        return device(&Color::cmyk(t, t, t, t), out);
+    }
     // All four inks at 100 % whatever the destination: no conversion.
     let alt = regular(&Color::cmyk(1.0, 1.0, 1.0, 1.0), ColorOut { to_cmyk: None, ..out });
     SepColor::new(q(tint), SeparationSpace::new(SeparationColorant::AllColorants, alt)).into()
@@ -101,7 +109,7 @@ pub(crate) fn solid_fill(c: krilla::color::Color, opacity: f32) -> Fill {
 impl Exporter<'_> {
     /// How this export writes colours (Output conversion, PDF/A's RGB).
     pub(crate) fn color_out(&self) -> ColorOut<'_> {
-        ColorOut { rgb_only: self.rgb_only, to_cmyk: self.to_cmyk.as_deref() }
+        ColorOut { rgb_only: self.rgb_only, srgb: self.srgb, to_cmyk: self.to_cmyk.as_deref(), cms: &self.cms }
     }
 
     /// A print document, or a PDF/X file (whose output intent is CMYK).
@@ -123,7 +131,7 @@ impl Exporter<'_> {
             return false;
         }
         if self.rgb_only {
-            self.warn("PDF/A: overprint was left out");
+            self.warn(if self.srgb { "Output: overprint was left out (sRGB output has no inks)" } else { "PDF/A: overprint was left out" });
             return false;
         }
         s.push_overprint(krilla::blend::Overprint { fill, stroke, nonzero: true });
@@ -164,7 +172,8 @@ impl Exporter<'_> {
                     let target =
                         self.doc.swatch(ink).filter(|w| matches!(w.value, SwatchValue::Color { color_type: ColorType::Spot, .. })).unwrap_or(sw);
                     let SwatchValue::Color { color, .. } = &target.value else { break };
-                    if process {
+                    // Into sRGB every spot prints as process: the file has no inks.
+                    if process || self.srgb {
                         return Some(self.process(&designcraft_color::swatch::apply_tint(*color, t)));
                     }
                     let space = SeparationSpace::new(SeparationColorant::Custom(target.name.clone()), regular(color, self.color_out()));

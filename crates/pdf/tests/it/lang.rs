@@ -207,3 +207,67 @@ fn text_that_draws_nothing_does_not_count_towards_the_catalog_language() {
     assert_eq!(catalog(false).as_deref(), Some("en-US"), "the unpainted German is not text that is shown");
     assert_eq!(catalog(true).as_deref(), Some("de-DE"), "painted, the German is most of the text");
 }
+
+#[test]
+fn paragraph_ignores_hidden_deleted_and_unpainted_text() {
+    let mut wrong = Vec::new();
+    for case in ["hidden", "deleted", "unpainted"] {
+        let (mut d, sid) = english("Deutschbook");
+        d.conditions.push(designcraft_doc::Condition { name: "Draft".into(), color: [0; 3], visible: false });
+        d.story_mut(sid).unwrap().format_chars(0..7, |f| {
+            f.over.language = Some("de-DE".into());
+            match case {
+                "hidden" => f.over.conditions = Some(vec!["Draft".into()]),
+                "deleted" => f.over.change = Some(designcraft_doc::ChangeMark::Deleted),
+                _ => {
+                    f.over.fill = Some(designcraft_color::swatch::NONE.into());
+                    f.over.stroke = Some(designcraft_color::swatch::NONE.into());
+                }
+            }
+        });
+        let pdf = squeeze(&d);
+        assert!(pdf.split("endobj").any(|o| o.contains("/Type/Catalog") && o.contains("/Lang(en-US)")));
+        if pdf.split("endobj").any(|o| o.contains("/Type/StructElem") && o.contains("/Lang(de-DE)")) {
+            wrong.push(case);
+        }
+    }
+    assert!(wrong.is_empty(), "German paragraph for {wrong:?}");
+}
+
+#[test]
+fn paragraph_counts_only_exported_frames() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+    let text = format!("Deutsch{}book", designcraft_doc::story::FRAME_BREAK);
+    let rect = Rect::new(50.0, 50.0, 500.0, 400.0);
+    let lid = d.default_layer();
+    let (a, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, lid, &text, ParaFormat::default()).unwrap();
+    let (b, _) = d.add_text_frame(SpreadRef::Doc(1), rect, lid, "", ParaFormat::default()).unwrap();
+    d.thread(a, b).unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.format_chars(0..7, |f| f.over.language = Some("de-DE".into()));
+    st.format_chars(text.len() - 4..text.len(), |f| f.over.language = Some("en-US".into()));
+    for (pages, lang) in [(None, "de-DE"), (Some(vec![1]), "en-US")] {
+        let opts = PdfOptions { pages, tagged: true, compress: false, ..Default::default() };
+        let bytes = export_pdf(&d, &Cache::new(), &opts).unwrap();
+        assert_eq!(catalog_language(&bytes).as_deref(), Some(lang));
+        let pdf: String = String::from_utf8_lossy(&bytes).chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        assert!(pdf.contains("/Lang(en-US)>>BDC") || lang == "en-US");
+        assert!(!pdf.split("endobj").any(|o| o.contains("/Type/StructElem") && o.contains("/Lang(")), "paragraph should inherit {lang}");
+    }
+}
+
+#[test]
+fn catalog_and_paragraph_ties_prefer_the_first_drawn_language() {
+    for (first, second) in [("de-DE", "en-US"), ("en-US", "de-DE")] {
+        let (mut d, sid) = english("abcdWXYZ");
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(0..4, |f| f.over.language = Some(first.into()));
+        st.format_chars(4..8, |f| f.over.language = Some(second.into()));
+        let pdf = squeeze(&d);
+        let catalog = pdf.split("endobj").find(|o| o.contains("/Type/Catalog")).unwrap();
+        assert!(catalog.contains(&format!("/Lang({first})")), "{catalog}");
+        assert!(!pdf.split("endobj").any(|o| o.contains("/Type/StructElem") && o.contains("/Lang(")));
+        assert!(pdf.contains(&format!("/Lang({second})>>BDC")));
+        assert!(!pdf.contains(&format!("/Lang({first})>>BDC")));
+    }
+}

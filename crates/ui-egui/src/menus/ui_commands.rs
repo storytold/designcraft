@@ -7,13 +7,24 @@ pub const CJK_ONLY: &[&str] = &["type.tateChuYoko", "app.rubyDialog", "type.kent
 /// Whether command `id` has a menu item or Quick Apply entry in the current interface (CJK-only
 /// ones need [`crate::cjk_features`]).
 pub fn shown(app: &DesignApp, id: &str) -> bool {
+    // Only a browser needs the package handed over: the desktop app looks beside the file.
+    if id == "app.openPackageFolder" {
+        return app.services.pick_folder.is_some();
+    }
     !CJK_ONLY.contains(&id) || crate::cjk_features(app)
 }
 
 /// UI commands: (id, label, shortcut, params).
 pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
+    ("app.exportBookPdf", "Export Book to PDF…", None, "{path?} — choose a destination, export the open Book, and show any failure in an alert"),
     ("app.newDocumentDialog", "New Document…", Some("Cmd+N"), "{}"),
     ("app.openDialog", "Open…", Some("Cmd+O"), "{path?} — without a path, choose the file in a dialog"),
+    (
+        "app.openPackageFolder",
+        "Open Package Folder…",
+        None,
+        "{} — in a browser: choose a package folder (a document with its Document Fonts folder, as File › Package writes it) and open its document with those fonts (file.openPackage). A zipped package opens with Open…",
+    ),
     ("app.openRecent", "Open Recent File", None, "{index} — file.openRecent, with an alert when the file can't be opened"),
     (
         "app.placeDialog",
@@ -36,6 +47,35 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.loadCharacterStyles", "Load Character Styles…", None, "{} — the same for its character styles"),
     ("app.loadTextStyles", "Load All Text Styles…", None, "{} — the same for its paragraph and character styles"),
     (
+        "app.loadCellStyles",
+        "Load Cell Styles…",
+        None,
+        "{} — pick a document (.designcraft or .idml) and choose which of its cell styles to load (style.load)",
+    ),
+    ("app.loadTableStyles", "Load Table Styles…", None, "{} — the same for its table styles"),
+    ("app.loadTableAndCellStyles", "Load Table and Cell Styles…", None, "{} — the same for its table and cell styles"),
+    ("app.loadObjectStyles", "Load Object Styles…", None, "{} — the same for its object styles"),
+    (
+        "app.saveStyles",
+        "Save Styles…",
+        None,
+        "{kind, path?} — write the kind's styles, with what they need, to a .designcraft file other documents load from (style.save); without a path, choose where in a dialog",
+    ),
+    (
+        "app.newStyleGroup",
+        "New Style Group…",
+        None,
+        "{kind, group?} — name a new style group inside `group` (default: the panel's focused group, else the root)",
+    ),
+    ("app.newGroupFromStyles", "New Group From Styles…", None, "{kind} — name a new style group and move the panel's selected styles into it"),
+    ("app.copyToGroup", "Copy To Group…", None, "{kind, group?} — choose a group to copy the panel's selected styles and groups (or `group`) into"),
+    (
+        "app.deleteStyleGroup",
+        "Delete Style Group…",
+        None,
+        "{kind, group?} — delete `group` (default: the panel's focused group), choosing a replacement for each style in it",
+    ),
+    (
         "effects.dialog",
         "Effects…",
         None,
@@ -55,6 +95,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.saveSwatches", "Save Swatches for Exchange…", None, "{path?} — write the colour swatches as .ase"),
     ("app.exportPng", "Export Page as PNG…", Some("Cmd+E"), "{}"),
+    (
+        "app.exportImages",
+        "Export Images…",
+        None,
+        "{path?, format?: png|jpeg, …file.exportPng / file.exportJpeg options} — the Export Images dialog (pages or spreads as image files); with a path, writes the files at once",
+    ),
     ("app.exportIdml", "Export IDML…", None, "{path?} — InDesign Markup (IDML) package"),
     (
         "app.exportEpub",
@@ -77,7 +123,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{path?, embedFonts?} — every page as a slide of editable shapes, pictures and text; fonts are embedded only when embedFonts is true (PowerPoint's own save leaves them out)",
     ),
     ("app.exportXml", "Export XML…", None, "{path?} — the tagged content"),
-    ("app.printBooklet", "Print Booklet…", None, "{path?} — saddle-stitched printer spreads as PDF"),
+    (
+        "app.printBooklet",
+        "Print Booklet…",
+        None,
+        "{path?, type?, spaceBetween?, paper?, orientation?, print?, printer?, copies?, collate?, duplex?, scaling?, grayscale?, driverOptions?, dryRun?} — printer spreads as PDF, saved or sent to a printer (file.printBooklet's options); with a path, saved there; with print: true, sent to the printer without the dialog (not with a path); otherwise the Print Booklet dialog filled with type, spaceBetween, paper and orientation (Print To: a PDF file, then the save dialog, or a printer)",
+    ),
     ("app.qrCode", "Generate QR Code…", None, "{} — the QR Code dialog (object.qrCode does the work)"),
     ("app.userDictionary", "User Dictionary…", None, "{} — hyphenation exceptions (hyphenation.* commands)"),
     ("app.fittingOptions", "Frame Fitting Options…", None, "{} — the dialog for object.fittingOptions"),
@@ -88,7 +139,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "app.language",
         "Interface Language",
         None,
-        "{lang?: \"\"|de|fr|es|ja|zh|ar|pt-br|it|uk|ru|cs|pl|ka|hu|sv} — menus and panel names (the macOS menu bar follows at once); without lang, opens Preferences, where it is the first setting",
+        "{lang?: \"\"|de|fr|es|ja|zh|ar|pt-br|it|uk|ru|cs|pl|ka|hu|sv|tr} — menus and panel names (the macOS menu bar follows at once; tr is available when its shared craft-i18n catalog is embedded); without lang, opens Preferences, where it is the first setting",
     ),
     (
         "app.flattener",
@@ -112,8 +163,32 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "{layouts?: [names]} — the Export Layouts and Versions dialog (several formats and layouts at once, presets)",
     ),
+    (
+        "app.managePresets",
+        "Manage Presets…",
+        None,
+        "{kind: document|exportJob|… (preset.kinds), select?: name} — the preset manager on that kind: rename, delete, duplicate, import, export and edit named presets",
+    ),
+    (
+        "app.importPresets",
+        "Import Presets…",
+        None,
+        "{kind, path?} — choose a preset file (.json) or a document and import its presets of that kind (preset.import)",
+    ),
+    (
+        "app.exportPresets",
+        "Export Preset…",
+        None,
+        "{kind, name, source?: user|document, path?} — choose where to write the preset as <name>.json (a browser downloads it; preset.export)",
+    ),
     ("app.palette", "Quick Apply…", Some("Cmd+Return"), "{} — search styles and commands"),
-    ("app.preferences", "Preferences…", Some("Cmd+K"), "{}"),
+    (
+        "window.quickApplyTypes",
+        "Quick Apply Types",
+        None,
+        "{types?: [paragraphStyles|characterStyles|objectStyles|tableStyles|cellStyles|commands]} or {type, on?} — the kinds of item Quick Apply lists; {type} alone toggles one; at least one stays listed; answers {types}",
+    ),
+    ("app.preferences", "Preferences…", Some("Cmd+K"), "{section?: id} — opens on that page (General when it isn't listed)"),
     (
         "app.agentSettings",
         "Agent Settings",
@@ -148,7 +223,24 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{path | text} — a set saved by InDesign's Show Set (.txt), imported as a new shortcut set, which becomes active: matched commands, panels (Window menu items) and tools (Tools items) take its Default shortcuts (an item without Default keys takes its Text keys), or none when every item matched to them has none; other commands lose keys it takes unless they share them as defaults → {set, imported, changed [{id, label, item, line, from, to}], conflictsCleared [{id, label, shortcut}], skipped [{id, item, line, shortcut, takenBy, reason}] (an earlier item whose keys a later one took, or a reserved key), failed [{id, label, change, shortcuts}], unmatched [{item, line, keys, reason: noMatch | ambiguous | tool | context}], unmatchedWithoutShortcut, unreadable [{item, line, keys, reason}], approximated [{item, line, keys, note}] (numeric keypad keys bound as the main keys), suggestions [{item, line, candidates}] (never applied), matchedWithoutChange [{id, label, item, line, reason}] (a keyless panel-menu item that clears nothing), truncated, shortcutSet (the new set's name)}; ids are command keys (`window.panel {\"panel\":\"layers\"}`)",
     ),
     ("app.findChange", "Find/Change…", Some("Cmd+F"), "{}"),
-    ("app.insertTableDialog", "Insert Table…", Some("Cmd+Alt+Shift+T"), "{} — Insert Table dialog (body/header/footer rows, columns, table style)"),
+    (
+        "app.loadGlyphInFind",
+        "Load Selected Glyph In Find",
+        None,
+        "{char?, family?, style?} — opens Find/Change on the Glyph page with Find Glyph set to the character in that font family and style (the Glyphs panel's cell); without char, the one selected character in the font it is set in",
+    ),
+    (
+        "app.insertTableDialog",
+        "Insert Table…",
+        Some("Cmd+Alt+Shift+T"),
+        "{} — Insert Table dialog at the text insertion point (body/header/footer rows, columns, header columns, table style); without an insertion point, the Create Table dialog",
+    ),
+    (
+        "app.createTableDialog",
+        "Create Table…",
+        None,
+        "{} — Create Table dialog for when there is no text insertion point: OK arms the table cursor, whose drag on a spread draws the table's frame (a second run disarms it)",
+    ),
     (
         "app.convertTextToTableDialog",
         "Convert Text to Table…",
@@ -157,22 +249,58 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.convertTableToTextDialog", "Convert Table to Text…", None, "{} — Convert Table to Text dialog (column and row separators)"),
     (
+        "app.alternatingRowStrokesDialog",
+        "Alternating Row Strokes…",
+        None,
+        "{} — Table Options of the table at the selection on its Row Strokes page: pattern preset, first and next runs (count and stroke), skip first/last, Preserve Local Formatting (table.options {rowStrokes, preserveLocal})",
+    ),
+    (
+        "app.alternatingColumnStrokesDialog",
+        "Alternating Column Strokes…",
+        None,
+        "{} — Table Options of the table at the selection on its Column Strokes page: pattern preset, first and next runs (count and stroke), skip first/last, Preserve Local Formatting (table.options {columnStrokes, preserveLocal})",
+    ),
+    (
+        "app.tableOptionsDialog",
+        "Table Options…",
+        Some("Cmd+Alt+Shift+B"),
+        "{section?: setup|rowStrokes|columnStrokes|fills|headers|caption (default setup)} — Table Options of the table at the selection: Table Setup (body, header and footer rows, columns, border, spacing, stroke drawing order), Row Strokes and Column Strokes (alternating stroke patterns), Fills (alternating fills), each pattern page with Preserve Local Formatting, Headers and Footers (repeat, skip first/last, header columns), Caption (paragraphs, position, style); OK runs one table.options with the changed values, its preserveLocal false for the patterns of each shown page with Preserve Local Formatting unchecked",
+    ),
+    (
         "app.alternatingFillsDialog",
         "Alternating Fills…",
         None,
-        "{} — Table Options › Alternating Fills of the table at the selection: for rows and for columns, the first run's count, colour and tint, the next run's, and how many to skip at the start and end (table.options {altRows, altCols})",
+        "{} — Table Options of the table at the selection on its Fills page: for rows and for columns, a pattern preset, the first run's count, colour and tint, the next run's, and how many to skip at the start and end; Preserve Local Formatting (table.options {altRows, altCols, preserveLocal})",
+    ),
+    (
+        "app.cellOptionsTextDialog",
+        "Text…",
+        Some("Cmd+Alt+B"),
+        "{tab?} — Cell Options of the target cells at Text: insets, vertical justification, paragraph spacing limit, first baseline, Clip Contents to Cell, rotation (table.setCell)",
+    ),
+    (
+        "app.cellOptionsGraphicsDialog",
+        "Graphics…",
+        None,
+        "{tab?} — Cell Options of the target cells at Graphics: graphic insets and Clip Contents to Cell (table.setCell)",
     ),
     (
         "app.cellOptionsDialog",
         "Strokes and Fills…",
         None,
-        "{} — Cell Options › Strokes and Fills of the target cells: edge proxy, stroke weight, type, colour, tint, gap colour, gap tint, and cell fill (table.setCell)",
+        "{tab?} — Cell Options of the target cells at Strokes and Fills: edge proxy, stroke weight, type, colour, tint, gap colour, gap tint, overprint, and cell fill (table.setCell)",
+    ),
+    (
+        "app.cellOptionsRowsDialog",
+        "Rows and Columns…",
+        None,
+        "{tab?} — Cell Options of the target cells at Rows and Columns: row height and kind, maximum, column width, Start Row, Keep with Next Row (table.setCell {rowOptions, columnOptions})",
     ),
     (
         "app.diagonalLinesDialog",
         "Diagonal Lines…",
         None,
-        "{} — Cell Options › Diagonal Lines of the target cells: the line type, its weight, type, color, tint, gap color and gap tint, and Draw (table.setCell {diagonal})",
+        "{tab?} — Cell Options of the target cells at Diagonal Lines: the lines, their stroke and overprint, and Draw (table.setCell {diagonal})",
     ),
     ("app.footnoteOptionsDialog", "Document Footnote Options…", None, "{} — numbering, formatting and layout of footnotes"),
     ("app.rubyDialog", "Ruby…", None, "{} — the reading set over the selected text"),
@@ -231,14 +359,37 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.tabsPanel", "Tabs", Some("Cmd+Shift+T"), "{} — show or hide the Tabs panel (it opens above the selected text frame)"),
     ("app.characterPanel", "Character", Some("Cmd+T"), "{} — the Character panel"),
     ("app.paragraphPanel", "Paragraph", Some("Cmd+Alt+T"), "{} — the Paragraph panel"),
+    (
+        "window.paragraphMenu",
+        "Paragraph Panel Menu",
+        None,
+        "{row: \"<row>\"} — the row of the Paragraph panel menu with this English label, for the selected text (\"Balance Ragged Lines\", \"Hyphenation…\")",
+    ),
+    (
+        "window.specialCharactersView",
+        "Special Characters View",
+        None,
+        "{view: \"list\" | \"grid\"} — the Special Characters panel as a list with each character's name, or as a grid",
+    ),
     ("app.glyphsPanel", "Glyphs", Some("Alt+Shift+F11"), "{} — the Glyphs panel"),
+    ("app.cellStylesPanel", "Cell Styles", None, "{} — the Cell Styles panel"),
     ("app.characterStylesPanel", "Character Styles", Some("Cmd+Shift+F11"), "{} — the Character Styles panel"),
+    ("app.objectStylesPanel", "Object Styles", Some("Cmd+F7"), "{} — the Object Styles panel"),
     ("app.paragraphStylesPanel", "Paragraph Styles", Some("Cmd+F11"), "{} — the Paragraph Styles panel"),
+    ("app.tableStylesPanel", "Table Styles", None, "{} — the Table Styles panel"),
+    ("app.newCellStyle", "New Cell Style…", None, "{} — the New Cell Style dialog"),
+    ("app.newTableStyle", "New Table Style…", None, "{} — the New Table Style dialog"),
     ("app.insertCurrentPageNumber", "Current Page Number", Some("Cmd+Alt+Shift+N"), "{} — the Current Page Number marker at the insertion point"),
     ("app.insertEmSpace", "Em Space", Some("Cmd+Shift+M"), "{} — an em space at the insertion point"),
     ("app.insertEnSpace", "En Space", Some("Cmd+Shift+N"), "{} — an en space at the insertion point"),
     ("app.insertIndentToHere", "Indent to Here", Some("Cmd+\\"), "{} — an Indent to Here character in the selected text"),
     ("app.storyEditor", "Edit in Story Editor", Some("Cmd+Y"), "{story?}"),
+    (
+        "app.storyEditorTable",
+        "Story Editor Table View",
+        None,
+        "{table: id of a table in the open story or in one of its cells, expanded?: bool, arrange?: rows|columns} — how the Story Editor shows that table; returns {table, expanded, arrange}",
+    ),
     ("view.zoomIn", "Zoom In", Some("Cmd+="), "{at?: [x, y] window pixels, kept in place when over the canvas}"),
     ("view.zoomOut", "Zoom Out", Some("Cmd+-"), "{at?: [x, y] window pixels, kept in place when over the canvas}"),
     ("view.fitPage", "Fit Page in Window", Some("Cmd+0"), "{}"),
@@ -250,10 +401,16 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("view.screenMode", "Screen Mode", None, "{mode: normal|preview|bleed|slug|presentation}"),
     ("view.togglePreview", "Toggle Normal/Preview", Some("W"), "{}"),
     (
+        "view.presentationBackground",
+        "Presentation Background",
+        None,
+        "{color?: black|white|gray} — the colour around the spread in Presentation, for this session (B, W and G set it while presenting); returns the colour in effect",
+    ),
+    (
         "view.togglePresentation",
         "Toggle Presentation",
         Some("Shift+W"),
-        "{} — enters Presentation, or returns to the mode it was entered from; Esc also leaves it",
+        "{} — enters Presentation, or returns to the mode it was entered from; Esc also leaves it. While presenting, a click, Right Arrow, Down Arrow or Page Down shows the next spread; Shift-click, right-click, Left Arrow, Up Arrow or Page Up the previous one; Home and End the first and last",
     ),
     (
         "app.formattingAffectsText",
@@ -339,7 +496,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.swatchOptionsDialog", "Swatch Options…", None, "{name} — name, colour type, mode and values, tint (swatch.options)"),
     ("app.colorGroupOptionsDialog", "Color Group Options…", None, "{name} — rename a colour group (swatch.renameColorGroup)"),
     ("view.tagMarkers", "Show Tag Markers", None, "{on?: bool} — brackets around inline-tagged text"),
-    ("view.flattenerPreview", "Flattener Preview", None, "{on?: bool} — highlight objects that involve transparency"),
+    (
+        "view.flattenerPreview",
+        "Flattener Preview",
+        None,
+        "{on?: bool, highlight?: none|transparent|affected|rasterized, preset?: high|medium|low} — what the canvas highlights from the transparency flattener: objects that involve transparency, the objects export draws into the flattener's images, or the areas it rasterises, at the preset's resolution (default: the PDF export's preset, else medium); `on` alone (or nothing) turns the highlight on (objects that involve transparency) or off → {on, highlight, preset, ppi}",
+    ),
     ("view.rotateSpread", "Rotate Spread", None, "{angle: 90 (clockwise) | -90 | 180 | 0 (clear)} — turn the view in quarter turns"),
     ("view.proofColors", "Proof Colors", None, "{on?: bool} — simulate the proof target on screen"),
     (
@@ -349,11 +511,14 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{target?: workingCmyk|srgb|legacyMacRgb|monitorRgb|protanopia|deuteranopia|cmyk:<profile>, intent?, simulatePaper?: bool|\"toggle\"}",
     ),
     ("app.colorSettings", "Color Settings…", None, "{} — the working spaces, intent and black-point compensation"),
+    ("app.assignProfiles", "Assign Profiles…", None, "{} — tag the document with RGB and CMYK profiles and intents"),
+    ("app.imageColorSettings", "Image Color Settings…", None, "{} — source profile and rendering intent of the selected placed images"),
+    ("app.inkManager", "Ink Manager…", None, "{} — open the Ink Manager: each ink's plate output, neutral density and conversion to process"),
     (
         "view.separations",
         "Separations Preview",
         None,
-        "{on?: bool, plate?: all|cyan|magenta|yellow|black|spot ink name|null (null: all inks, and off unless an ink limit stays), inkLimit?: percent|null} — the plates of the PDF Export PDF writes → {on, plate, inkLimit, spread, inks: [{name, spot}], dpi, warning?, error?}",
+        "{on?: bool, plate?: all|cyan|magenta|yellow|black|spot ink name|null (null: all inks, and off unless an ink limit stays; all also shows every hidden plate), hide?: [ink names]|null (the plates hidden while no single plate is picked; turns the preview on), toggle?: ink name (hides or shows one plate; with a plate picked, first hides every other plate; turns the preview on; give it alone, without plate or hide), inkLimit?: percent|null} — the plates of the PDF Export PDF writes → {on, plate, inkLimit, hidden, shown: [plates of the spread shown], spread, inks: [{name, spot}], dpi, warning?, error?}",
     ),
     ("view.overprintPreview", "Overprint Preview", Some("Cmd+Alt+Shift+Y"), "{} — show how overprinting inks mix"),
     ("view.fastDisplay", "Fast Display", Some("Cmd+Alt+Shift+Z"), "{} — placed graphics as grey boxes, no effects"),
@@ -424,7 +589,55 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("ui.dock.reset", "Reset Workspace", None, "{} — window.workspace.reset"),
     ("window.collapseToIcons", "Collapse to Icons", None, "{} — the panel dock shrinks to its column of icons"),
     ("window.dockPanel", "Dock Panel", None, "{panel} — back to its place in the dock (window.panel.dock)"),
+    (
+        "links.editOriginal",
+        "Edit Original",
+        None,
+        "{asset?: id (default: the selected placed image's)} → {path}: the system's opener is asked to open the linked file in its default application and isn't waited for, so a file no application takes isn't reported; an error when it isn't an image or document file on this computer, or there is no system opener (the web)",
+    ),
+    (
+        "links.reveal",
+        "Reveal in File Manager",
+        None,
+        "{asset?: id (default: the selected placed image's)} → {path}: the file manager is asked to show the linked file selected (on Linux, its folder opens when no file manager answers); that runs in the background and a failure shows on the status line; an error when it isn't a file on this computer, or there is no system opener (the web)",
+    ),
+    (
+        "links.findMissingDialog",
+        "Find Missing Links…",
+        None,
+        "{} → {missing: n}: opens Find Missing Links over the active document's missing linked graphics; Search, Locate…, Link and Leave Offline act on one row at a time, each relink its own undo step; when nothing is missing it says so in the status line; an error on the web",
+    ),
+    (
+        "links.relinkExtensionDialog",
+        "Relink File Extension…",
+        None,
+        "{asset?: id (default: the selected placed graphic)} — opens Relink File Extension for that graphic; desktop only",
+    ),
+    (
+        "links.searchChosenFolder",
+        "Search for Missing Links in the Chosen Folder",
+        None,
+        "{on?: bool (toggles without it)} → {on} — whether Relink… also relinks the other missing links found beside the new file, and Relink to Folder… relinks only missing links",
+    ),
     ("window.controlBar", "Control", Some("Cmd+Alt+6"), "{}"),
+    (
+        "window.controlBarMode",
+        "Control: Switch Character/Paragraph Controls",
+        Some("Cmd+Alt+7"),
+        "{mode?: character|paragraph|table (default: toggle character and paragraph)} → the text Control panel's mode (\"character\" or \"paragraph\"), or {mode: \"table\"}: inside a table (the insertion point or a cell selection) the choice holds for that table until the selection leaves it; \"table\" is an error outside a table",
+    ),
+    (
+        "window.controlBarFocus",
+        "Control: Focus Control Panel",
+        Some("Cmd+6"),
+        "{} — shows the Control panel if hidden, and any panels hidden with Hide Panels, and moves keyboard focus into it; an error with no document open or in Presentation mode",
+    ),
+    (
+        "window.controlBarDock",
+        "Control: Dock at Bottom",
+        None,
+        "{dock?: top|bottom (default: toggle)} → where the Control panel is docked (\"top\" or \"bottom\")",
+    ),
     // Object › Fitting with InDesign's shortcuts (one `object.fit` mode each).
     ("fit.fillFrameProportionally", "Fill Frame Proportionally", Some("Cmd+Alt+Shift+C"), "{} — object.fit {mode: fillProportionally}"),
     ("fit.contentProportionally", "Fit Content Proportionally", Some("Cmd+Alt+Shift+E"), "{} — object.fit {mode: fitProportionally}"),
@@ -459,6 +672,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{open?: true, tab?: \"about\"|\"contributors\"|\"models\"} — the About window: splash with community links, contributor and model credits (open: false closes it)",
     ),
     ("help.checkForUpdates", "Check for Updates…", None, "{} — checks for newer releases and offers to update"),
+    (
+        "window.preferences",
+        "Interface Preferences",
+        None,
+        "{dynamicSpelling?: bool, storyEditorSize?: 8–36 (pt), autoCollapseIconicPanels?: bool} → {dynamicSpelling, storyEditorSize, autoCollapseIconicPanels}; {} reads",
+    ),
     ("window.toolsDoubleColumn", "Tools: Double Column", None, "{on?: bool (default: toggle)} → whether the Tools panel has two columns"),
     (
         "window.workspace",
@@ -474,7 +693,43 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("window.deleteWorkspace", "Delete Workspace…", None, "{name}"),
     ("window.resetWorkspace", "Reset Workspace", None, "{} — back to the current workspace as saved (or its defaults)"),
-    ("window.brightness", "Interface Color Theme", None, "{brightness: dark|mediumDark|mediumLight|light|highContrast}"),
+    (
+        "window.brightness",
+        "Interface Brightness Level",
+        None,
+        "{brightness: dark|mediumDark|mediumLight|light|highContrast, scope?: suite|app (default as window.theme)} — the earlier interface levels: each picks its theme, mode and contrast",
+    ),
+    (
+        "window.theme",
+        "Interface Color Theme",
+        None,
+        "{theme: id|null, slot?: light|dark|both (default: both for a theme with both variants, else its own, and the mode switches to that variant when the other one shows), mode?: light|dark|system (set in the same pick, as an Appearance menu row does), scope?: suite|app (default: app while DesignCraft has its own choice, else suite)} — picks a theme from window.appearance's themes, for every Craft app or for DesignCraft alone; {theme: null, scope: \"app\"} clears DesignCraft's own choice",
+    ),
+    (
+        "window.appearanceMode",
+        "Interface Mode",
+        None,
+        "{mode: light|dark|system|next, scope?: suite|app (default as window.theme)} — next: the other of light and dark from the mode shown",
+    ),
+    (
+        "window.contrast",
+        "Interface Contrast",
+        None,
+        "{contrast: standard|high|system|toggle, scope?: suite|app (default: app while DesignCraft sets its own contrast, else suite)} — for every Craft app or DesignCraft alone; toggle: high, or standard while high is chosen",
+    ),
+    (
+        "window.motion",
+        "Interface Motion",
+        None,
+        "{motion: full|reduced|system, scope?: suite|app (default: app while DesignCraft sets its own motion, else suite)} — for every Craft app or DesignCraft alone",
+    ),
+    (
+        "window.appearance",
+        "Interface Appearance",
+        None,
+        "{} → {suite, app (null when DesignCraft follows the suite), applies: suite|app, shown: {theme, name, mode, contrast, motion}, notices, conflict, themes: [{id, name, variants, source: builtin|library}]}",
+    ),
+    ("window.appearanceApplyMine", "Apply My Interface Theme", None, "{} — sends the theme change another Craft app's choice blocked again"),
 ];
 
 pub fn ui_label(id: &str) -> Option<(&'static str, Option<&'static str>)> {

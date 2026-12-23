@@ -28,8 +28,8 @@ pub struct ItemFlags;
 impl ItemFlags {
     /// Item is a Flex Layout container or contains one in a group.
     pub const FLEX: u8 = 1 << 0;
-    /// Item (or a descendant) is a graphic with a contour text wrap traced from its pixels (Alpha
-    /// Channel, Detect Edges).
+    /// Item (or a descendant) is a graphic with a contour text wrap that follows an outline read
+    /// from the image (Alpha Channel, Detect Edges, Image Path).
     pub const ALPHA_WRAP: u8 = 1 << 1;
     /// Item (or a descendant) is a live caption frame.
     pub const LIVE_CAPTION: u8 = 1 << 2;
@@ -1088,6 +1088,7 @@ mod tests {
             Content::Text(TextFrame { story: StoryId(1), options: TextFrameOptions { auto_size: AutoSize::HeightOnly, ..Default::default() } });
         let mut alpha = Item::new(ItemId(501), LayerId(1), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
         alpha.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(1),
             size: (10.0, 10.0),
@@ -1098,6 +1099,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         alpha.wrap.mode = WrapMode::Contour;
         alpha.wrap.contour = ContourType::AlphaChannel;

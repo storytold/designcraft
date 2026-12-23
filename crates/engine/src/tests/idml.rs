@@ -324,7 +324,10 @@ fn newer_features_round_trip_through_idml() {
     assert_eq!(grid.border.as_ref().unwrap().weight, 3.0);
     let t = back.stories.values().flat_map(|st| st.tables.values()).next().unwrap();
     assert_eq!(t.style, "Grid");
-    assert_eq!(t.cell(0, 0).unwrap().style, "Head");
+    // The header cell's style comes from the table style's header region, so the file names no
+    // style on the cell and it reads back region-derived, with the header region still giving Head.
+    assert_eq!(t.cell(0, 0).unwrap().direct_style(), None);
+    assert_eq!(back.styles.table_style_of(t).region_styles(t, 0, 0).last().map(String::as_str), Some("Head"));
     let pt = back
         .spreads
         .iter()
@@ -654,7 +657,8 @@ fn idml_export_writes_a_bounding_box_crop_as_the_box_it_draws() {
                 g.size = size;
             }
         }
-        let (bytes, _) = crate::cmd::interchange::idml_bytes(&d, &designcraft_idml::ExportOptions { embed_images: true }).unwrap();
+        let (bytes, _) =
+            crate::cmd::interchange::idml_bytes(&d, &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() }).unwrap();
         let bounds = graphic_bounds(&bytes);
         assert!(close(&bounds, &user), "{size:?}: {bounds:?} vs {user:?}");
 
@@ -718,7 +722,7 @@ fn idml_export_writes_the_bounding_box_crop_of_a_link_that_is_missing() {
     std::fs::rename(&pdf, &away).unwrap();
     a.data.evict();
     assert!(a.data.load().is_err());
-    let opts = designcraft_idml::ExportOptions { embed_images: false };
+    let opts = designcraft_idml::ExportOptions { embed_images: false, ..Default::default() };
     let (bytes, warnings) = crate::cmd::interchange::idml_bytes(&placed, &opts).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(close(&graphic_bounds(&bytes), &user), "{:?} vs {user:?}", graphic_bounds(&bytes));
@@ -912,6 +916,25 @@ fn table_of_contents_character_styles_and_sort_round_trip_through_idml() {
     assert_eq!((e.page_number_style.as_deref(), e.separator_style.as_deref(), e.sort), (Some("TOC Number"), Some("TOC Dots"), true));
     let e = &after.entries[1];
     assert_eq!((e.page_number_style.as_deref(), e.separator_style.as_deref(), e.sort), (None, None, false));
+}
+
+/// A saved TOC style with Entire Book scope is written as including book documents. It reads back
+/// as a Current Document style that keeps that preference and writes it again.
+#[test]
+fn an_entire_book_toc_style_keeps_its_book_preference_through_idml() {
+    let mut s = Session::new();
+    s.execute("file.newSample", &json!({})).unwrap();
+    s.execute("toc.style.save", &json!({"name": "Book", "scope": "entireBook", "styles": ["Headline"]})).unwrap();
+    s.execute("toc.style.save", &json!({"name": "Local", "styles": ["Headline"]})).unwrap();
+    for _ in 0..2 {
+        let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+        s.execute("file.openIdml", &json!({"base64": b64, "name": "book-toc.idml"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let style = |name: &str| d.toc_styles.iter().find(|t| t.name == name).unwrap();
+        assert_eq!(style("Book").scope, designcraft_doc::TocScope::CurrentDocument, "a file alone doesn't make a book-wide table");
+        assert_eq!(style("Book").idml_include_book_documents, Some(true));
+        assert_ne!(style("Local").idml_include_book_documents, Some(true));
+    }
 }
 
 /// Several tables of contents keep their TOC styles through IDML; one made from no saved style

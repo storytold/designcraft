@@ -86,8 +86,16 @@ fn parse(text: &str) -> Result<ParsedSet, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut set = ParsedSet { name: String::new(), areas: Vec::new(), items: Vec::new(), dropped: 0 };
     let mut header_seen = false;
-    for (n, line) in text.lines().enumerate() {
-        let trimmed = line.trim_end_matches('\r').trim();
+    // Show Set can use bare CR on macOS. Split without copying the decoded text, and count a
+    // CRLF pair as one break so the report's line numbers still point to the source file.
+    let mut after_cr = false;
+    let lines = text.split_inclusive(['\r', '\n']).filter(|line| {
+        let crlf_tail = after_cr && *line == "\n";
+        after_cr = line.ends_with('\r');
+        !crlf_tail
+    });
+    for (n, line) in lines.enumerate() {
+        let trimmed = line.trim();
         if let Some(name) = header(trimmed, "Shortcut Set") {
             set.name = capped(name).to_string();
             header_seen = true;
@@ -378,6 +386,43 @@ mod tests {
         // Reset Shortcuts is the way back.
         menus::run_ui(&mut app, "window.resetShortcuts", &json!({})).unwrap().unwrap();
         assert_eq!(menus::shortcut_of(&app, "app.palette").as_deref(), Some("Cmd+Enter"));
+    }
+
+    #[test]
+    fn show_set_line_numbers_survive_lf_crlf_cr_and_mixed_endings() {
+        let lines = [
+            "Shortcut Set : Étude",
+            "",
+            "Product area : File Menu",
+            "\tClose --- Default: Shift+Cmd+W",
+            "",
+            "Product area : Edit Menu",
+            "\tCopy --- [none defined]",
+        ];
+        let mixed = format!("{}\r\n{}\r{}\n{}\r\n{}\r{}\n{}", lines[0], lines[1], lines[2], lines[3], lines[4], lines[5], lines[6]);
+        for (ending, text) in [("LF", lines.join("\n")), ("CRLF", lines.join("\r\n")), ("CR", lines.join("\r")), ("mixed", mixed)] {
+            let utf8_bom = format!("\u{feff}{text}").into_bytes();
+            let mut utf16_le = vec![0xFF, 0xFE];
+            utf16_le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+            let mut utf16_be = vec![0xFE, 0xFF];
+            utf16_be.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+            for (encoding, bytes) in
+                [("UTF-8", text.as_bytes()), ("UTF-8 BOM", utf8_bom.as_slice()), ("UTF-16LE", utf16_le.as_slice()), ("UTF-16BE", utf16_be.as_slice())]
+            {
+                let text = decode(bytes).unwrap();
+                let set = parse(&text).unwrap();
+                assert_eq!(set.name, "Étude", "{ending}, {encoding}");
+                assert_eq!(set.areas, ["File Menu", "Edit Menu"], "{ending}, {encoding}");
+                assert_eq!(set.items.len(), 2, "{ending}, {encoding}");
+                let (close, copy) = (&set.items[0], &set.items[1]);
+                assert_eq!((close.name.as_str(), close.area, close.line), ("Close", Some(0), 4), "{ending}, {encoding}");
+                assert_eq!((close.entries[0].context.as_str(), close.entries[0].keys.as_str()), ("Default", "Shift+Cmd+W"));
+                assert_eq!((copy.name.as_str(), copy.area, copy.line), ("Copy", Some(1), 7), "{ending}, {encoding}");
+                assert!(copy.entries.is_empty());
+            }
+        }
+        assert!(parse("Shortcut Set : No rows\r\r\n").unwrap().items.is_empty(), "a header-only set still parses");
+        assert!(parse("\r\n\r\n").is_err(), "an empty file still fails");
     }
 
     /// Two keys for one command still save a ui.json that earlier versions read: they deserialize
