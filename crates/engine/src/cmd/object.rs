@@ -1327,14 +1327,16 @@ fn duplicate_placed_with_story_map(
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
     for &(id, to, off) in entries {
-        let Some(it) = src.item(id) else { continue };
+        let loc = src.find(id);
+        let Some(it) = loc.as_ref().and_then(|l| src.item_at(l)).or_else(|| src.item(id)) else { continue };
+        let parent = loc.as_ref().map_or(Affine::IDENTITY, |l| src.parent_xf(l));
         let mut copy = it.clone();
-        copy.xf = Affine::translate(off) * copy.xf;
+        copy.xf = Affine::translate(off) * parent * copy.xf;
         if !renumber_in(dst, src, &mut copy, &mut story_map, 0, true, &mut item_ids) {
             return Err(designcraft_doc::DocError::Invalid(format!("{id} nests groups or tables too deeply to copy")).into());
         }
         rename_copied_fields(dst, &mut copy, field_names);
-        if let Some(top) = src.top_level_of(id).and_then(|t| src.item(t)) {
+        if let Some(top) = loc.as_ref().and_then(|l| src.spread(l.spread).and_then(|sp| l.path.first().and_then(|&i| sp.items.get(i)))) {
             copy.layer = top.layer;
         }
         if dst.layer(copy.layer).is_none() {
@@ -5468,9 +5470,10 @@ mod arrange_tests {
         let g_front = s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap();
         s.execute("object.setLayer", &json!({"ids": [g_front], "layer": top_layer.0})).unwrap();
         s.execute("object.fill", &json!({"ids": [g_front], "swatch": "[Paper]"})).unwrap();
-        s.execute("object.group", &json!({"ids": [g_back, g_front]})).unwrap();
+        let group = s.execute("object.group", &json!({"ids": [g_back, g_front]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("transform.move", &json!({"ids": [group], "dx": 40, "dy": 20})).unwrap();
 
-        let mid_item = s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap();
+        let mid_item = s.execute("frame.create", &json!({"rect": [140, 30, 190, 80]})).unwrap()["id"].as_u64().unwrap();
         s.execute("object.setLayer", &json!({"ids": [mid_item], "layer": mid_layer.0})).unwrap();
         s.execute("object.fill", &json!({"ids": [mid_item], "swatch": "[Black]"})).unwrap();
 
@@ -5482,6 +5485,7 @@ mod arrange_tests {
         assert_eq!([d.item(dup[0]).unwrap().layer, d.item(dup[1]).unwrap().layer], [bottom_layer, mid_layer]);
         assert_eq!(d.item(dup[0]).unwrap().fill.swatch, "[Paper]");
         assert_eq!(d.item(dup[1]).unwrap().fill.swatch, "[Black]");
+        assert_eq!(d.item(dup[0]).unwrap().bounds(), d.item(dup[1]).unwrap().bounds());
         let dup_center = d.item(dup[1]).unwrap().bounds().center();
         assert_eq!(d.hit_item(0, dup_center, 0.0), Some(dup[1]));
 
@@ -5494,6 +5498,7 @@ mod arrange_tests {
         assert_eq!([d.item(pasted[0]).unwrap().layer, d.item(pasted[1]).unwrap().layer], [bottom_layer, mid_layer]);
         assert_eq!(d.item(pasted[0]).unwrap().fill.swatch, "[Paper]");
         assert_eq!(d.item(pasted[1]).unwrap().fill.swatch, "[Black]");
+        assert_eq!(d.item(pasted[0]).unwrap().bounds(), d.item(pasted[1]).unwrap().bounds());
         let pasted_center = d.item(pasted[1]).unwrap().bounds().center();
         assert_eq!(d.hit_item(0, pasted_center, 0.0), Some(pasted[1]));
     }
