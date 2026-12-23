@@ -1174,6 +1174,19 @@ impl Session {
         {
             self.settle_selection_gesture();
         }
+        // A command that changes the document while a tool's drag is open (its own arrow-key nudge,
+        // a menu command) would run on the drag's preview with no undo step of its own, and
+        // Escape would put the drag's snapshot back over it: the drag ends first, as it would on
+        // release, and the command is a step of its own.
+        if id != "file.recovery.save"
+            && self.guard_history.is_empty()
+            && let Some(c) = spec
+            && c.undoable
+            && self.has_tool_gesture()
+            && self.check_enabled(c, id, params).is_ok()
+        {
+            self.settle_tool_gesture()?;
+        }
         self.guarded(id, |s| s.execute_unguarded(id, params, spec))
     }
 

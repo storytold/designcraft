@@ -159,6 +159,23 @@ impl Session {
         self.active().is_some_and(is_selection_interaction)
     }
 
+    /// A tool's gesture is open on the active document (not a dialog's preview).
+    pub(crate) fn has_tool_gesture(&self) -> bool {
+        self.active().is_some_and(|st| st.interaction.as_ref().is_some_and(|it| it.tool))
+    }
+
+    /// End the tool's open gesture on the active document as its release would, as an undo step of
+    /// its own, before an independent command runs. The tool still holds the gesture: what it sends
+    /// before its release or Escape (previews, Commit, Cancel) is dropped like a refused gesture's.
+    pub(crate) fn settle_tool_gesture(&mut self) -> Result<()> {
+        if !self.has_tool_gesture() {
+            return Ok(());
+        }
+        self.commit_interaction()?;
+        self.refused_gesture = true;
+        Ok(())
+    }
+
     /// Settle an active selection-only tool gesture on the active document before a command mutates
     /// the document or selection, or before a new press/tool switch starts, clearing tool-local
     /// gesture state so later Drag/Escape events cannot revert edits or suppress undo.

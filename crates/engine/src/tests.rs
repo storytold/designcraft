@@ -212,6 +212,48 @@ fn escape_after_a_document_switch_cancels_the_drag_in_its_own_document() {
     assert!(s.docs[1].interaction.is_some(), "the other document's preview is left alone");
 }
 
+/// A command that edits while a drag is open ends the drag first, as its release would: Escape
+/// afterwards, and the release, leave both the move and the command's edit in place, each its own
+/// undo step.
+#[test]
+fn a_command_during_a_drag_settles_it_and_escape_does_not_drop_the_edit() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    let fid = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    let x0 = |s: &Session| s.doc().unwrap().doc.item(fid).unwrap().bounds().x0;
+    let start = x0(&s);
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    let moved = x0(&s);
+    assert_ne!(moved, start);
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.execute("transform.move", &json!({"ids": [fid.0], "dx": 7, "dy": 0})).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none(), "the drag ended before the command");
+    let nudged = x0(&s);
+    assert!((nudged - (moved + 7.0)).abs() < 1e-6, "{moved} → {nudged}");
+    // The drag's later events and its Escape do nothing more.
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 220.0, 150.0), v).unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    s.pointer(&PointerEvent::new(PointerKind::Up, 220.0, 150.0), v).unwrap();
+    assert_eq!(x0(&s), nudged, "the command's edit stays");
+    // The command is a step of its own, then the move.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(x0(&s), moved);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(x0(&s), start);
+    // A later drag works as usual.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    assert_ne!(x0(&s), start);
+    s.pointer(&PointerEvent::new(PointerKind::Up, 200.0, 150.0), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+}
+
 /// The move a drag previewed is no transform to repeat once Escape cancelled it, also from another
 /// document; a transform recorded in the other document since stays.
 #[test]
