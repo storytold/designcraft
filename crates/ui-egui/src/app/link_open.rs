@@ -157,8 +157,8 @@ impl DesignApp {
     }
 
     /// After a command: a document it opened inside an agent's folders (the automation roots in
-    /// force) keeps them for the check of its links and its search near the document. Runs before the next frame notes the
-    /// document, so only a document not seen yet takes them.
+    /// force) keeps them for the check of its links and its search near the document. Runs
+    /// before the next frame notes the document, so only a document not seen yet takes them.
     pub(crate) fn note_link_open_roots(&mut self) {
         let Some(roots) = designcraft_engine::file_access::current() else { return };
         let Some(uid) = self.session.active().map(|d| d.uid) else { return };
@@ -206,8 +206,8 @@ impl DesignApp {
     }
 
     /// Asks the links worker for the active document's rows, as the canvas and the Links panel
-    /// do: it checks the document's files when they are due, inside `roots`, and what
-    /// it verified is remembered.
+    /// do: it checks the document's files when they are due, inside `roots`, and what it
+    /// verified is remembered.
     pub(crate) fn link_rows(&mut self, ctx: &egui::Context, roots: Option<&Arc<AutomationRoots>>) {
         #[cfg(not(target_arch = "wasm32"))]
         {
