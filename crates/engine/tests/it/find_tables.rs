@@ -832,6 +832,20 @@ fn written(s: &Session, sid: StoryId, want: &str) -> Vec<String> {
     st.paras.iter().zip(st.para_ranges()).enumerate().map(para).collect()
 }
 
+/// Put a formatted copy of a table and the caption below it, "c", on the clipboard.
+fn copy_a_table_and_its_caption(s: &mut Session) {
+    let from = frame(s, 380, "x\ny");
+    let t = table(s, from, 1);
+    run(s, "table.options", &json!({"story": from.0, "table": t, "caption": {"paragraphs": 1, "position": "after"}}));
+    let at = story(s, from).para_ranges()[2].start;
+    select(s, from, at, at);
+    run(s, "text.insert", &json!({"text": "c"}));
+    assert_eq!(written(s, from, "")[1..3].iter().map(|p| p.ends_with('*')).collect::<Vec<_>>(), [false, true], "the copy");
+    let start = story(s, from).para_ranges()[1].start;
+    select(s, from, start, at + 1);
+    run(s, "edit.copy", &json!({}));
+}
+
 /// Put the text of a story of its own on the clipboard, "p" and "q" with a paragraph style each.
 fn copy_two_paragraphs(s: &mut Session) {
     let from = frame(s, 380, "p\nq");
@@ -870,7 +884,8 @@ fn a_change_keeps_the_style_and_caption_of_the_paragraphs_around_it() {
     let after2 = "A | ▦ | Cap* | Note* | Blink";
     let before2 = "A | Cap* | Note* | ▦ | Blink";
     let (after_end, one, two, three) = ("A | ▦ | Cap* | Blink | End", "A | ▦ | Blink", "A | ▦ | ▦ | Blink", "A | ▦ | ▦ | ▦ | Blink");
-    // Copies: "0" a table alone, "3" a table with its returns, "pq" two paragraphs, styles "p" and "q".
+    // Copies: "0" a table alone, "3" a table with its returns, "c" a table and its caption, "pq" two
+    // paragraphs, styles "p" and "q".
     #[rustfmt::skip]
     let rows: &[(&str, &str, &str, &str, &str, u64)] = &[
         // Away from tables.
@@ -985,6 +1000,10 @@ fn a_change_keeps_the_style_and_caption_of_the_paragraphs_around_it() {
         (three, r"\r\x{E009}", "~c\\r", "0", "A.0 | ▦.? | ▦.? | ▦.? | .? | Blink.4", 3),
         (two, r"\r(\x{E009})", "$1~c", "3", "A.0 | ▦.1 | ▦.? | ▦.2 | ▦.? | .? | Blink.3", 2),
         (three, r"\r(\x{E009})", "$1~c", "3", "A.0 | ▦.1 | ▦.? | ▦.2 | ▦.? | ▦.3 | ▦.? | .? | Blink.4", 3),
+        // A copied table's caption stays its caption where another table's caption was.
+        (after, "Cap", "~c", "c", "A.0 | ▦.1 | ▦.? | c.?* | Blink.3", 1),
+        (after, r"Cap\r", "~c\\r", "c", "A.0 | ▦.1 | ▦.? | c.?* | Blink.3", 1),
+        (after, "p", "X~c", "c", "A.0 | ▦.1 | CaX.2* | ▦.? | c.?* | Blink.3", 1),
     ];
     let (mut ran, mut failed) = (0, Vec::new());
     for &(paras, find, change, copy, want, count) in rows {
@@ -1001,6 +1020,7 @@ fn a_change_keeps_the_style_and_caption_of_the_paragraphs_around_it() {
             match copy {
                 "0" => copy_a_table(&mut s, 0),
                 "3" => copy_a_table(&mut s, 3),
+                "c" => copy_a_table_and_its_caption(&mut s),
                 "pq" => copy_two_paragraphs(&mut s),
                 _ => {}
             }

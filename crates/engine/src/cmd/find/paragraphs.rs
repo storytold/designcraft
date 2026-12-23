@@ -123,7 +123,7 @@ impl Paragraphs {
             };
             // A copied table has an id of its own here, which its caption already names.
             let copied = now.caption_of.filter(|id| matches!(p.like, Like::Copy(_)) && clip.is_some_and(|c| c.tables.contains(id)));
-            ParaFormat { caption_of: p.caption.or(copied), ..like.unwrap_or(now).clone() }
+            ParaFormat { caption_of: copied.or(p.caption), ..like.unwrap_or(now).clone() }
         };
         let formats: Vec<ParaFormat> = self.new.iter().zip(&st.paras).map(format).collect();
         let all = self.new.len() == st.paras.len();
