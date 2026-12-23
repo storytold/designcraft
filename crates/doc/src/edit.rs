@@ -778,14 +778,14 @@ impl Document {
             })
             .filter(|(_, b, _, _)| b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite())
             .collect();
-        // Visible locked items containing `p` that enclose an editable item (or sit behind an
-        // overlapping editable item) act as backgrounds rather than solid blockers.
+        // Visible locked items containing `p` that sit behind an enclosed or overlapping editable
+        // item act as backgrounds rather than solid blockers.
         if items.iter().any(|(_, b, editable, _)| !*editable && b.contains(p)) {
             let encloses = |outer: &Rect, inner: &Rect| outer.x0 <= inner.x0 && inner.x1 <= outer.x1 && outer.y0 <= inner.y0 && inner.y1 <= outer.y1;
             let overlaps = |a: &Rect, b: &Rect| a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
             let editable_boxes: Vec<(Rect, (usize, usize))> = items.iter().filter(|(_, _, ed, _)| *ed).map(|(_, b, _, z)| (*b, *z)).collect();
             items.retain(|(_, b, editable, z)| {
-                *editable || !b.contains(p) || !editable_boxes.iter().any(|(eb, ez)| encloses(b, eb) || (*z < *ez && overlaps(b, eb)))
+                *editable || !b.contains(p) || !editable_boxes.iter().any(|(eb, ez)| *z < *ez && (encloses(b, eb) || overlaps(b, eb)))
             });
         }
         if items.iter().any(|(_, b, _, _)| b.contains(p)) {
@@ -1705,6 +1705,40 @@ mod placed_item_tests {
             assert!(bg_gap.vertical);
             assert_eq!(bg_gap.before, vec![bl], "layer_lock={layer_lock}");
             assert_eq!(bg_gap.after, vec![br], "layer_lock={layer_lock}");
+        }
+    }
+
+    #[test]
+    fn find_gap_rejects_enclosing_locked_overlay_above_editable_items() {
+        for layer_lock in [false, true] {
+            let mut d = Document::new(&Default::default());
+            let base = d.default_layer();
+            let overlay_layer = if layer_lock {
+                let mut l = d.layers[0].clone();
+                l.id = LayerId(d.alloc());
+                l.name = "Locked Overlay".into();
+                l.locked = true;
+                let id = l.id;
+                d.layers.insert(0, l);
+                id
+            } else {
+                base
+            };
+            let rect_on = |d: &mut Document, layer: LayerId, r: Rect, locked: bool| {
+                let id = ItemId(d.alloc());
+                let mut it = Item::new(id, layer, Shape::Rectangle, shapes::rectangle(r));
+                it.locked = locked;
+                d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+                id
+            };
+            let _a = rect_on(&mut d, base, Rect::new(100.0, 100.0, 200.0, 200.0), false);
+            let _b = rect_on(&mut d, base, Rect::new(220.0, 100.0, 320.0, 200.0), false);
+            let _overlay = rect_on(&mut d, overlay_layer, Rect::new(0.0, 0.0, 500.0, 500.0), !layer_lock);
+
+            assert!(
+                d.find_gap(SpreadRef::Doc(0), Point::new(210.0, 150.0)).is_none(),
+                "locked enclosing overlay above editable items must block gap detection (layer_lock={layer_lock})"
+            );
         }
     }
 }

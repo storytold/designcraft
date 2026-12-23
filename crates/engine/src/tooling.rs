@@ -75,11 +75,17 @@ impl Session {
             log::warn!("ending the IME composition: {e}");
         }
         self.settle_selection_gesture();
+        if let Some((uid, interaction_id)) = self.tool_interaction.take() {
+            if self.active().is_some_and(|st| st.uid == uid) {
+                self.commit_interaction_of(uid, Some(interaction_id));
+            } else {
+                self.cancel_tool_interaction(uid, interaction_id);
+            }
+        }
         self.tool = designcraft_tools::create(id);
         self.tool_doc = self.active().map(|d| d.uid);
         self.temp_tool = None;
         self.refused_gesture = false;
-        self.tool_interaction = None;
         if matches!(self.tool.id(), "selection" | "directSelection") {
             self.last_selection_tool = self.tool.id();
         }
@@ -180,6 +186,26 @@ impl Session {
             t.clear_document_gesture();
         }
         self.settle_selection_interaction_of(uid);
+        self.refused_gesture = false;
+    }
+
+    pub(crate) fn has_tool_interaction(&self) -> bool {
+        self.active().is_some_and(|st| st.interaction.as_ref().is_some_and(|it| it.tool))
+    }
+
+    /// Settle an active tool-owned interaction on the active document before an independent
+    /// document-mutating command runs. Keeps `self.tool_interaction` as a closed id tombstone so
+    /// any trailing `Preview`/`Commit`/`Cancel` from the old drag is ignored instead of matching
+    /// a later interaction.
+    pub(crate) fn settle_tool_gesture(&mut self) {
+        let Some((uid, id)) = self.active().and_then(|st| st.interaction.as_ref().filter(|it| it.tool).map(|it| (st.uid, it.id))) else {
+            return;
+        };
+        self.tool.clear_document_gesture();
+        if let Some(t) = self.temp_tool.as_deref_mut() {
+            t.clear_document_gesture();
+        }
+        self.commit_interaction_of(uid, Some(id));
         self.refused_gesture = false;
     }
 
@@ -493,71 +519,87 @@ impl Session {
     }
 
     pub fn commit_interaction(&mut self) -> Result<()> {
-        let st = self.doc_mut()?;
-        let Some(it) = st.interaction.take() else { return Ok(()) };
-        if !Arc::ptr_eq(&it.doc, &st.doc) {
-            // Previews skip the live caption refresh, so the committed change brings captions up
-            // to date here, in the same undo step, and auto-sizes the caption frames it changed.
-            if crate::cmd::captions::has_live(&st.doc) {
-                let mut d = (*st.doc).clone();
-                if crate::cmd::captions::refresh_live(&mut d) {
-                    let todo = crate::autosize::candidates(&d, Some(&st.doc));
-                    crate::autosize::fit(&mut d, todo);
-                    crate::cmd::captions::clamp_text_selection(&d, &mut st.selection);
-                    st.doc = Arc::new(d);
-                    st.bump_revision();
-                }
-            }
-            let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection };
-            self.record_undo_entry(entry);
-        }
-        if let Some((c, p)) = it.preview {
-            self.journal.push((c, p));
-        }
-        // The interaction's last preview is the transform to repeat; the next one starts afresh.
-        self.transforms.2 = false;
+        let uid = self.doc()?.uid;
+        self.commit_interaction_of(uid, None);
         Ok(())
     }
 
-    pub fn cancel_interaction(&mut self) {
-        if let Some(st) = self.active_mut()
-            && let Some(it) = st.interaction.take()
-        {
-            // Nothing changed: the document goes back to the state and revision it began with.
-            st.doc = it.doc;
-            st.selection = it.selection;
-            st.revision = it.revision;
-            if self.transforms.2 {
-                self.transforms.0.pop();
-                self.transforms.2 = false;
+    fn commit_interaction_of(&mut self, uid: u64, only_tool_id: Option<u64>) {
+        let committed = {
+            let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid) else { return };
+            if let Some(id) = only_tool_id
+                && !st.interaction.as_ref().is_some_and(|it| it.id == id && it.tool)
+            {
+                return;
             }
+            let Some(it) = st.interaction.take() else { return };
+            let mut entry = None;
+            if !Arc::ptr_eq(&it.doc, &st.doc) {
+                // Previews skip the live caption refresh, so the committed change brings captions up
+                // to date here, in the same undo step, and auto-sizes the caption frames it changed.
+                if crate::cmd::captions::has_live(&st.doc) {
+                    let mut d = (*st.doc).clone();
+                    if crate::cmd::captions::refresh_live(&mut d) {
+                        let todo = crate::autosize::candidates(&d, Some(&st.doc));
+                        crate::autosize::fit(&mut d, todo);
+                        crate::cmd::captions::clamp_text_selection(&d, &mut st.selection);
+                        st.doc = Arc::new(d);
+                        st.bump_revision();
+                    }
+                }
+                entry = Some(HistoryEntry { label: it.label, doc: it.doc, selection: it.selection });
+            }
+            (it.id, it.preview, entry)
+        };
+        let (id, preview, entry) = committed;
+        if let Some(entry) = entry {
+            self.record_undo_entry_of(uid, entry);
+        }
+        if let Some((c, p)) = preview {
+            self.journal.push((c, p));
+        }
+        // The interaction's last preview is the transform to repeat; the next one starts afresh.
+        if self.transforms.2 == Some(id) {
+            self.transforms.2 = None;
+        }
+    }
+
+    pub fn cancel_interaction(&mut self) {
+        if let Some(uid) = self.active().map(|st| st.uid) {
+            self.cancel_interaction_matching(uid, None);
         }
     }
 
     /// Cancel the interaction of the document with `uid`, active or not: a gesture that began in
     /// one document and lost it to another tab ends there, leaving the document as it began.
     pub fn cancel_interaction_of(&mut self, uid: u64) {
-        if self.active().is_some_and(|st| st.uid == uid) {
-            self.cancel_interaction();
-        } else if let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid)
-            && let Some(it) = st.interaction.take()
-        {
-            st.doc = it.doc;
-            st.selection = it.selection;
-            st.revision = it.revision;
-        }
+        self.cancel_interaction_matching(uid, None);
     }
 
     /// Cancel a specific tool-owned interaction `(uid, id)` without touching any other document's
-    /// or dialog's interaction (nor `self.transforms`, which may belong to the active document).
+    /// or dialog's interaction, and pop its live `self.transforms` entry only when it owns it.
     fn cancel_tool_interaction(&mut self, uid: u64, id: u64) {
-        if let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid)
-            && st.interaction.as_ref().is_some_and(|it| it.id == id && it.tool)
+        self.cancel_interaction_matching(uid, Some(id));
+    }
+
+    fn cancel_interaction_matching(&mut self, uid: u64, only_tool_id: Option<u64>) {
+        let cancelled_id = if let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid)
+            && only_tool_id.is_none_or(|id| st.interaction.as_ref().is_some_and(|it| it.id == id && it.tool))
             && let Some(it) = st.interaction.take()
         {
+            // Nothing changed: the document goes back to the state and revision it began with.
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
+            Some(it.id)
+        } else {
+            None
+        };
+        if let Some(id) = cancelled_id
+            && self.transforms.2 == Some(id)
+        {
+            self.transforms.0.pop();
+            self.transforms.2 = None;
         }
     }
 }

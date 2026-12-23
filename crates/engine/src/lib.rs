@@ -615,9 +615,9 @@ pub struct Session {
     pub loaded_queue: std::collections::VecDeque<LoadedGraphic>,
     pub(crate) untitled: u32,
     /// Transforms applied to the current selection, oldest first (Transform Again / Sequence
-    /// Again), with the selection they were applied to and whether the last one came from a
-    /// tool interaction (its previews replace each other).
-    pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>, bool),
+    /// Again), with the selection they were applied to and the interaction id that recorded the
+    /// last live preview (so previews replace each other and cancels pop only their own entry).
+    pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>, Option<u64>),
     /// Drag and drop text editing: the press landed in the selected text.
     pub(crate) text_drag: bool,
     /// The word, line, paragraph or story the last `text.selectAt` selected: a drag that follows a
@@ -888,15 +888,21 @@ impl Session {
             self.end_composition()?;
         }
         // A command that changes the document or selection settles an active selection-only tool
-        // gesture first so its open interaction neither suppresses undo nor lets a later Drag or
-        // Escape restore the press-time document over the edit.
-        if id != "file.recovery.save"
+        // gesture first; a document-mutating command also settles an active tool-owned interaction
+        // so the command gets its own undo step and a later Preview/Commit/Cancel from the old drag
+        // cannot restore the press-time snapshot over it.
+        if !self.in_undo_step
+            && id != "file.recovery.save"
             && let Some(c) = spec
-            && (c.journal || c.undoable)
-            && self.has_selection_interaction()
             && self.check_enabled(c, id, params).is_ok()
         {
-            self.settle_selection_gesture();
+            if (c.journal || c.undoable) && self.has_selection_interaction() {
+                self.settle_selection_gesture();
+            } else if (c.undoable || matches!(id, "edit.undo" | "edit.redo" | "file.revert" | "text.placeCaret" | "data.preview"))
+                && self.has_tool_interaction()
+            {
+                self.settle_tool_gesture();
+            }
         }
         self.guarded(id, |s| s.execute_unguarded(id, params, spec))
     }
@@ -1104,8 +1110,14 @@ impl Session {
     /// Push one undo entry on the active document and record an O(1) rollback delta if
     /// [`Self::guarded`] is active.
     pub(crate) fn record_undo_entry(&mut self, entry: HistoryEntry) {
-        let Some(st) = self.active_mut() else { return };
-        let uid = st.uid;
+        let Some(uid) = self.active().map(|st| st.uid) else { return };
+        self.record_undo_entry_of(uid, entry);
+    }
+
+    /// Push one undo entry on the document with `uid` and record an O(1) rollback delta if
+    /// [`Self::guarded`] is active.
+    pub(crate) fn record_undo_entry_of(&mut self, uid: u64, entry: HistoryEntry) {
+        let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid) else { return };
         let pushed = push_undo(st, entry);
         self.guard_record_push(uid, pushed);
     }
@@ -1208,11 +1220,13 @@ impl Session {
     fn record_transform(&mut self, id: &str, params: &Value) {
         // A drag that began as a shear (Cmd held) and went on as a resize: the shear it previewed
         // is not what it commits.
-        if id == "transform.resize" && self.active().is_some_and(|st| st.interaction.is_some()) {
-            let (list, _, was_live) = &mut self.transforms;
-            if *was_live && list.last().is_some_and(|l| l.0 == "transform.shear") {
+        if id == "transform.resize"
+            && let Some(live_id) = self.active().and_then(|st| st.interaction.as_ref().map(|it| it.id))
+        {
+            let (list, _, live_owner) = &mut self.transforms;
+            if *live_owner == Some(live_id) && list.last().is_some_and(|l| l.0 == "transform.shear") {
                 list.pop();
-                *was_live = false;
+                *live_owner = None;
             }
             return;
         }
@@ -1221,7 +1235,7 @@ impl Session {
         }
         let Some(st) = self.active() else { return };
         let sel = st.selection.items.clone();
-        let live = st.interaction.is_some();
+        let live = st.interaction.as_ref().map(|it| it.id);
         let mut p = params.clone();
         if let Some(o) = p.as_object_mut() {
             o.remove("ids");
@@ -1233,15 +1247,15 @@ impl Session {
                 o.remove("origin");
             }
         }
-        let (list, on, was_live) = &mut self.transforms;
+        let (list, on, live_owner) = &mut self.transforms;
         if *on != sel {
             list.clear();
             *on = sel;
-        } else if *was_live && live && list.last().is_some_and(|l| l.0 == id) {
+        } else if live.is_some() && *live_owner == live && list.last().is_some_and(|l| l.0 == id) {
             list.pop();
         }
         list.push((id.to_string(), p));
-        *was_live = live;
+        *live_owner = live;
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {

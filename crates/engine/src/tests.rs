@@ -1860,6 +1860,7 @@ fn gap_tool_works_over_locked_background() {
         let default_layer = s.doc().unwrap().doc.default_layer().0;
         let bg_layer = if layer_lock {
             let id = s.execute("layer.new", &json!({"name": "Locked BG"})).unwrap()["id"].as_u64().unwrap();
+            s.execute("layer.move", &json!({"id": id, "to": 1})).unwrap();
             s.execute("layer.activate", &json!({"id": id})).unwrap();
             Some(id)
         } else {
@@ -1896,6 +1897,155 @@ fn gap_tool_works_over_locked_background() {
         assert_eq!((bb(&s, a).x1, bb(&s, b).x0), (210.0, 230.0), "gap.move works over locked background (layer_lock={layer_lock})");
         assert_eq!(bb(&s, bg), bg_before);
     }
+}
+
+#[test]
+fn gap_tool_independent_edit_settles_before_cross_tab_release() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let v = ViewInfo { snap: designcraft_tools::SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    let mut s = session();
+    let a0 = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b0 = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+    let undo_before = s.doc().unwrap().history.undo.len();
+
+    s.execute("file.new", &json!({})).unwrap();
+    let _a1 = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let _b1 = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+
+    s.set_active(0);
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let p0 = at(210.0, 150.0);
+    let p1 = at(230.0, 150.0);
+
+    s.set_tool("gap");
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+
+    // An independent edit in A must settle the open Gap preview with its own undo entry first.
+    let extra = s.execute("frame.create", &json!({"rect": [360, 100, 420, 200]})).unwrap()["id"].as_u64().unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(extra)).is_some());
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 2);
+
+    // A later release arriving on Document B must leave both the settled gap move and `extra` intact.
+    s.set_active(1);
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+    s.set_active(0);
+    assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(extra)).is_some());
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (220.0, 240.0));
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(extra)).is_none());
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (220.0, 240.0));
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (200.0, 220.0));
+}
+
+#[test]
+fn tool_select_mid_drag_settles_outgoing_tool_interaction() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let v = ViewInfo { snap: designcraft_tools::SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    let mut s = session();
+    let a0 = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    let b0 = s.execute("frame.create", &json!({"rect": [220, 100, 320, 200]})).unwrap()["id"].as_u64().unwrap();
+    let undo_before = s.doc().unwrap().history.undo.len();
+
+    s.execute("file.new", &json!({})).unwrap();
+    let _a1 = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+
+    // Same-document tool switch commits the outgoing Gap preview as its own undo step.
+    s.set_active(0);
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let p0 = at(210.0, 150.0);
+    let p1 = at(230.0, 150.0);
+
+    s.set_tool("gap");
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.execute("tool.select", &json!({"tool": "selection"})).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (220.0, 240.0));
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 1);
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (200.0, 220.0));
+
+    // Cross-document tool switch cancels the outgoing Gap preview without touching Document B.
+    s.set_tool("gap");
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    s.set_active(1);
+    s.begin_interaction("Move").unwrap();
+    s.execute("tool.select", &json!({"tool": "selection"})).unwrap();
+    assert_eq!(s.doc().unwrap().interaction.as_ref().map(|it| it.label.as_str()), Some("Move"));
+    s.cancel_interaction();
+
+    s.set_active(0);
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert_eq!((bb(&s, a0).x1, bb(&s, b0).x0), (200.0, 220.0));
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_before);
+}
+
+#[test]
+fn cross_document_cancel_pops_only_its_own_live_transform() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let v = ViewInfo { snap: designcraft_tools::SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let bb = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().bounds();
+
+    let mut s = session();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+
+    // Commit an initial +10 pt move so Transform Again has a prior committed entry.
+    s.execute("transform.move", &json!({"ids": [a], "dx": 10.0, "dy": 0.0})).unwrap();
+    assert_eq!(bb(&s, a).x0, 110.0);
+
+    s.execute("file.new", &json!({})).unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+
+    // Start a Selection drag on A (+30 pt), switch to B and release to cancel A's drag.
+    s.set_active(0);
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let p0 = at(150.0, 150.0);
+    let p1 = at(180.0, 150.0);
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x, p1.y), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    assert_eq!(bb(&s, a).x0, 140.0);
+
+    s.set_active(1);
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+
+    // Returning to A: the cancelled drag is reverted and Transform Again repeats only the prior +10 pt move.
+    s.set_active(0);
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert_eq!(bb(&s, a).x0, 110.0);
+    s.execute("transform.again", &json!({"ids": [a]})).unwrap();
+    assert_eq!(bb(&s, a).x0, 120.0, "cancelled cross-document move must be popped from transform history");
+
+    // If B opened its own live transform preview before A's cross-document cancel, B's entry stays.
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x + 10.0, p0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p1.x + 10.0, p1.y), v).unwrap();
+    s.set_active(1);
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    s.begin_interaction("Move").unwrap();
+    s.preview("transform.move", json!({"ids": [b], "dx": 25.0, "dy": 0.0})).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x + 10.0, p1.y), v).unwrap();
+    s.commit_interaction().unwrap();
+    assert_eq!(bb(&s, b).x0, 125.0);
+    s.execute("transform.again", &json!({"ids": [b]})).unwrap();
+    assert_eq!(bb(&s, b).x0, 150.0, "cancelling A must not pop B's live transform entry");
 }
 
 /// Parameters reach commands from the control channel, MCP and scripts as any JSON value.
