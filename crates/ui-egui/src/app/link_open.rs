@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use designcraft_engine::FindMissingLinks;
 #[cfg(not(target_arch = "wasm32"))]
 use designcraft_engine::cmd::{FILES_PER_ROOT, MissingLink, MissingSearch, default_search_roots, search_missing};
+use designcraft_engine::file_access::AutomationRoots;
 use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::json;
@@ -60,13 +61,41 @@ pub(crate) struct LinkOpen {
     /// Every open document seen so far, by uid: each is searched and warned about once.
     seen: HashSet<u64>,
     /// Documents waiting for their statuses, their search, or a moment to show the warning.
-    pending: HashMap<u64, Step>,
+    pending: HashMap<u64, Pending>,
     /// The output dialog (`pdfExport`, `print`, `printBooklet`, `epubExport`) waiting while `linkCheckOutput`
     /// asks: confirmed again to continue, shown again to cancel.
-    pub(crate) held_output: Option<crate::dialogs::Dialog>,
-    /// The automation read roots in force where a document was opened (an agent's request or
-    /// queued input), by uid: the search near that document stays inside them.
-    roots: HashMap<u64, Arc<designcraft_engine::file_access::AutomationRoots>>,
+    pub(crate) held_output: Option<HeldOutput>,
+    /// The automation roots in force where a document was opened (an agent's request or queued
+    /// input), by uid, until the next frame notes the document: whoever opened it asked for the
+    /// check of its links and the search near it.
+    roots: HashMap<u64, Arc<AutomationRoots>>,
+}
+
+/// Who asked for something done later: an agent, inside whose automation roots it runs, or the
+/// person (`None`).
+pub(crate) type Asker = Option<Arc<AutomationRoots>>;
+
+/// Runs `f` for `asker`: an agent's inside its folders, the person's outside any, even while an
+/// agent's queued input is being applied.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_for<T>(asker: &Asker, f: impl FnOnce() -> T) -> T {
+    match asker {
+        Some(roots) => designcraft_engine::file_access::confine(Some(roots), f),
+        None => designcraft_engine::file_access::unconfined(f),
+    }
+}
+
+/// An output dialog held by the check before output, and who confirmed it.
+pub(crate) struct HeldOutput {
+    pub(crate) dialog: crate::dialogs::Dialog,
+    pub(crate) asker: Asker,
+}
+
+/// What a document waits for, and who asked: its rows, its search, its relink and its warning
+/// are all theirs. A later request replaces both.
+struct Pending {
+    step: Step,
+    asker: Asker,
 }
 
 /// Whether the search near the document runs once its statuses are known.
@@ -116,19 +145,19 @@ impl DesignApp {
         state.roots.retain(|uid, _| open.contains(uid));
         for uid in &open {
             if state.seen.insert(*uid) {
-                state.pending.insert(*uid, Step::Settling { search: Search::Pref, warn: true });
+                let asker = state.roots.remove(uid);
+                state.pending.insert(*uid, Pending { step: Step::Settling { search: Search::Pref, warn: true }, asker });
             }
         }
         let Some(uid) = self.session.active().map(|d| d.uid) else { return };
-        if !self.link_open.pending.contains_key(&uid) {
-            return;
-        }
-        self.link_rows(ctx);
+        let Some(pending) = self.link_open.pending.get(&uid) else { return };
+        let asker = pending.asker.clone();
+        self.link_rows(ctx, asker.as_ref());
         self.advance_link_open(uid, ctx);
     }
 
     /// After a command: a document it opened inside an agent's folders (the automation roots in
-    /// force) keeps them for its search near the document. Runs before the next frame notes the
+    /// force) keeps them for the check of its links and its search near the document. Runs before the next frame notes the
     /// document, so only a document not seen yet takes them.
     pub(crate) fn note_link_open_roots(&mut self) {
         let Some(roots) = designcraft_engine::file_access::current() else { return };
@@ -139,19 +168,26 @@ impl DesignApp {
     }
 
     /// The warning's Search Near Document: searches for the missing links of document `uid` as
-    /// the `auto` preference does, without showing the warning again.
+    /// the `auto` preference does, without showing the warning again, for whoever runs it.
     pub(crate) fn search_near_document(&mut self, uid: u64) {
-        self.link_open.pending.insert(uid, Step::Settling { search: Search::Now, warn: false });
+        let asker = designcraft_engine::file_access::current();
+        self.link_open.pending.insert(uid, Pending { step: Step::Settling { search: Search::Now, warn: false }, asker });
     }
 
-    /// The missing and modified links of document `uid`, from the links worker's last rows for
-    /// it; asks no file. `None` while a status is still being checked, or while the worker has no
-    /// rows for the document as it is now.
+    /// The missing and modified links of document `uid`, from the rows the canvas and the Links
+    /// panel show; asks no file. `None` while a status is still being checked, or while the
+    /// worker has no rows for the document as it is now.
     pub(crate) fn link_problems(&self, uid: u64) -> Option<LinkProblems> {
-        LinkProblems::from_rows(&self.link_rows_of(uid)?)
+        self.link_problems_within(uid, None)
     }
 
-    fn link_rows_of(&self, uid: u64) -> Option<Arc<Vec<Value>>> {
+    /// [`Self::link_problems`] from the rows of a check inside `roots`; `None` also when the
+    /// worker's last rows are of a check in others.
+    pub(crate) fn link_problems_within(&self, uid: u64, roots: Option<&Arc<AutomationRoots>>) -> Option<LinkProblems> {
+        LinkProblems::from_rows(&self.link_rows_of(uid, roots)?)
+    }
+
+    fn link_rows_of(&self, uid: u64, roots: Option<&Arc<AutomationRoots>>) -> Option<Arc<Vec<Value>>> {
         let st = self.session.documents().iter().find(|d| d.uid == uid)?;
         // Nothing linked, nothing to wait for: the canvas doesn't ask the worker for such a document.
         if !st.doc.assets.values().any(|a| a.link.is_some()) && !st.doc.stories.values().any(|s| s.file_link.is_some()) {
@@ -159,18 +195,20 @@ impl DesignApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.links_worker.shown_rows(crate::links_worker::Key::new(uid, &st.doc, st.path.as_deref()))
+            self.links_worker.shown_rows(crate::links_worker::Key::new(uid, &st.doc, st.path.as_deref()).within(roots))
         }
         #[cfg(target_arch = "wasm32")]
         {
+            let _ = roots;
             let document = st.path.as_deref().map(std::path::Path::new);
             Some(Arc::new(designcraft_engine::cmd::preview_document_links(&st.doc, &self.session.cache, document)))
         }
     }
 
     /// Asks the links worker for the active document's rows, as the canvas and the Links panel
-    /// do: it checks the document's files when they are due, and what it verified is remembered.
-    pub(crate) fn link_rows(&mut self, ctx: &egui::Context) {
+    /// do: it checks the document's files when they are due, inside `roots`, and what
+    /// it verified is remembered.
+    pub(crate) fn link_rows(&mut self, ctx: &egui::Context, roots: Option<&Arc<AutomationRoots>>) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(st) = self.session.active() else { return };
@@ -181,13 +219,13 @@ impl DesignApp {
                 cache: Arc::clone(&self.session.cache),
                 document: st.path.as_ref().map(std::path::PathBuf::from),
             };
-            let rows = self.links_worker.rows(ctx, snapshot);
+            let rows = self.links_worker.rows_within(ctx, snapshot, roots);
             if !rows.verified.is_empty() {
                 designcraft_engine::cmd::remember_link_files(&mut self.session, &doc, &rows.verified);
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = ctx;
+        let _ = (ctx, roots);
     }
 
     /// Something the warning or a relink must not interrupt: a dialog, a file dialog, a held
@@ -197,9 +235,9 @@ impl DesignApp {
     }
 
     fn advance_link_open(&mut self, uid: u64, ctx: &egui::Context) {
-        let Some(step) = self.link_open.pending.remove(&uid) else { return };
+        let Some(Pending { step, asker }) = self.link_open.pending.remove(&uid) else { return };
         let next = match step {
-            Step::Settling { search, warn } => match self.link_problems(uid) {
+            Step::Settling { search, warn } => match self.link_problems_within(uid, asker.as_ref()) {
                 None => Some(Step::Settling { search, warn }),
                 Some(problems) => {
                     let wanted = match search {
@@ -207,7 +245,8 @@ impl DesignApp {
                         Search::Now => true,
                         Search::Done => false,
                     };
-                    let searching = if wanted && !problems.missing.is_empty() { self.start_link_search(uid, &problems, ctx, warn) } else { None };
+                    let searching =
+                        if wanted && !problems.missing.is_empty() { self.start_link_search(uid, &problems, ctx, warn, &asker) } else { None };
                     searching.or_else(|| self.warn_or_done(uid, &problems, warn))
                 }
             },
@@ -224,7 +263,7 @@ impl DesignApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(400));
                     Some(Step::Found { search, warn })
                 } else {
-                    self.relink_found(&search, ctx);
+                    self.relink_found(&search, ctx, &asker);
                     Some(Step::Settling { search: Search::Done, warn })
                 }
             }
@@ -234,7 +273,7 @@ impl DesignApp {
             if matches!(next, Step::Found { .. }) {
                 ctx.request_repaint();
             }
-            self.link_open.pending.insert(uid, next);
+            self.link_open.pending.insert(uid, Pending { step: next, asker });
         }
     }
 
@@ -255,12 +294,12 @@ impl DesignApp {
         None
     }
 
-    /// Starts the search for the missing graphics of document `uid` near it, on a thread of its
-    /// own. `None` when there is nowhere to search (an unsaved document) or no thread could start.
+    /// Starts `asker`'s search for the missing graphics of document `uid` near it, on a thread of
+    /// its own. `None` when there is nowhere to search (an unsaved document) or no thread could start.
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_link_search(&mut self, uid: u64, problems: &LinkProblems, ctx: &egui::Context, warn: bool) -> Option<Step> {
+    fn start_link_search(&mut self, uid: u64, problems: &LinkProblems, ctx: &egui::Context, warn: bool, asker: &Asker) -> Option<Step> {
         let st = self.session.documents().iter().find(|d| d.uid == uid)?;
-        let rows = self.link_rows_of(uid)?;
+        let rows = self.link_rows_of(uid, asker.as_ref())?;
         let document = st.path.as_deref().map(std::path::Path::new);
         // A stored link may be relative to the document: its folder is resolved as the engine's
         // own default roots are.
@@ -290,13 +329,11 @@ impl DesignApp {
         let stop = Stop::default();
         let stopped = Arc::clone(&stop.0);
         let ctx = ctx.clone();
-        let confined = self.link_open.roots.get(&uid).cloned();
+        let asker = asker.clone();
         std::thread::Builder::new()
             .name("designcraft-find-links".into())
             .spawn(move || {
-                let search = designcraft_engine::file_access::confine(confined.as_ref(), || {
-                    search_missing(&links, &roots, FILES_PER_ROOT, &|| stopped.load(Ordering::Relaxed))
-                });
+                let search = run_for(&asker, || search_missing(&links, &roots, FILES_PER_ROOT, &|| stopped.load(Ordering::Relaxed)));
                 if tx.send(search).is_ok() {
                     ctx.request_repaint();
                 }
@@ -306,20 +343,19 @@ impl DesignApp {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn start_link_search(&mut self, _uid: u64, _problems: &LinkProblems, _ctx: &egui::Context, _warn: bool) -> Option<Step> {
+    fn start_link_search(&mut self, _uid: u64, _problems: &LinkProblems, _ctx: &egui::Context, _warn: bool, _asker: &Asker) -> Option<Step> {
         None
     }
 
-    /// Relinks what the search found in the active document, in one undo step, and says how many
+    /// Relinks what `asker`'s search found in the active document, in one undo step, and says how many
     /// in the status line and through the live region (the search ends away from the focus).
     #[cfg(not(target_arch = "wasm32"))]
-    fn relink_found(&mut self, search: &MissingSearch, ctx: &egui::Context) {
+    fn relink_found(&mut self, search: &MissingSearch, ctx: &egui::Context, asker: &Asker) {
         let found: Vec<Value> = search.found.iter().map(|(asset, path)| json!({"asset": asset.0, "path": path.to_string_lossy()})).collect();
         let count = if found.is_empty() {
             0
         } else {
-            let confined = self.session.active().and_then(|d| self.link_open.roots.get(&d.uid).cloned());
-            match designcraft_engine::file_access::confine(confined.as_ref(), || self.run("links.findMissing", json!({"found": found}))) {
+            match run_for(asker, || self.run("links.findMissing", json!({"found": found}))) {
                 Ok(v) => v["relinked"].as_array().map_or(0, Vec::len),
                 Err(e) => {
                     self.status_error("Find Missing Links", e);
@@ -338,9 +374,13 @@ impl DesignApp {
         if self.link_open.held_output.is_none() || self.ui.dialog.as_ref().is_some_and(|d| d.id == crate::dialogs::link_forms::OUTPUT) {
             return;
         }
-        let held = self.link_open.held_output.take();
+        let held = self.link_open.held_output.take().map(|held| held.dialog);
         if self.ui.dialog.is_none() {
             self.ui.dialog = held;
         }
     }
 }
+
+#[cfg(test)]
+#[path = "link_open_tests.rs"]
+mod tests;

@@ -75,7 +75,7 @@ fn pdf_export_asks_about_a_modified_link_before_the_file() {
     let ctx = crate::test_window::context();
     let mut app = opened(&doc, false);
     app.services.write = Some(Box::new(|path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string())));
-    settle(&mut app, &ctx, DesignApp::link_rows, |problems| !problems.modified.is_empty());
+    settle(&mut app, &ctx, |app, ctx| app.link_rows(ctx, None), |problems| !problems.modified.is_empty());
     let pdf = dir.path().join("out.pdf");
     let answer = pdf.clone();
     app.answer_dialogs(move |request| match request {
@@ -118,7 +118,7 @@ fn pdf_export_asks_about_a_link_changed_after_its_row_was_shown() {
         app.poll_link_checks(&ctx);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    settle(&mut app, &ctx, DesignApp::link_rows, LinkProblems::is_empty);
+    settle(&mut app, &ctx, |app, ctx| app.link_rows(ctx, None), LinkProblems::is_empty);
     let uid = app.session.active().unwrap().uid;
     assert!(app.link_problems(uid).is_some_and(|problems| problems.is_empty()), "the rows say the link is fine");
     std::fs::write(&image, designcraft_render::Rendered { width: 12, height: 12, pixels: vec![40; 576] }.to_png()).unwrap();

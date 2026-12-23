@@ -9,7 +9,7 @@
 use super::Dialog;
 use super::framework::Form;
 use crate::DesignApp;
-use crate::app::link_open::LinkProblems;
+use crate::app::link_open::{HeldOutput, LinkProblems};
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::Checkbox;
 use craft_ui_widgets::contract::{Bind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
@@ -74,7 +74,8 @@ pub(crate) fn warning_dialog(uid: u64, problems: &LinkProblems, offer_search: bo
 /// checked, or the statuses still being checked: the export's own warnings report what it finds).
 /// The statuses are those of the files as they are now ([`current_rows`]): the links worker's
 /// last rows lag behind an edit or a file changed since they were made. Those rows decide only
-/// when the files don't answer in time.
+/// when the files don't answer in time, and only when they are of a check in the automation roots
+/// in force here.
 /// A pass through the check holds for this attempt only: `d` comes back without its mark, so a
 /// copy of it kept to be shown again after a failed output asks again.
 pub(crate) fn hold_output(app: &mut DesignApp, mut d: Dialog) -> Result<Dialog, Result<Value, String>> {
@@ -82,9 +83,11 @@ pub(crate) fn hold_output(app: &mut DesignApp, mut d: Dialog) -> Result<Dialog, 
         return Ok(d);
     }
     let Some(uid) = app.session.active().map(|st| st.uid) else { return Ok(d) };
-    let problems = current_rows(app).and_then(|rows| LinkProblems::from_rows(&rows)).or_else(|| app.link_problems(uid));
+    let problems = current_rows(app)
+        .and_then(|rows| LinkProblems::from_rows(&rows))
+        .or_else(|| app.link_problems_within(uid, designcraft_engine::file_access::current().as_ref()));
     let Some(problems) = problems.filter(|problems| !problems.is_empty()) else { return Ok(d) };
-    app.link_open.held_output = Some(d);
+    app.link_open.held_output = Some(HeldOutput { dialog: d, asker: designcraft_engine::file_access::current() });
     app.ui.dialog = Some(Dialog::new(OUTPUT, Value::Object(fields(uid, &problems))));
     Err(Ok(Value::Null))
 }
@@ -95,10 +98,10 @@ pub(crate) fn hold_output(app: &mut DesignApp, mut d: Dialog) -> Result<Dialog, 
 const OUTPUT_CHECK_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// The active document's link rows with its files asked now, on a thread of their own (see
-/// [`crate::links_worker`] for why not on this one); `None` when they don't answer within
+/// [`crate::links_worker`] for why not on this one) inside the automation roots in force here; `None` when they don't answer within
 /// [`OUTPUT_CHECK_WAIT`].
 #[cfg(not(target_arch = "wasm32"))]
-fn current_rows(app: &DesignApp) -> Option<Vec<Value>> {
+pub(super) fn current_rows(app: &DesignApp) -> Option<Vec<Value>> {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     let st = app.session.active()?;
@@ -109,11 +112,15 @@ fn current_rows(app: &DesignApp) -> Option<Vec<Value>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
+    let roots = designcraft_engine::file_access::current();
     std::thread::Builder::new()
         .name("designcraft-output-links".into())
         .spawn(move || {
             let mut checks = designcraft_engine::cmd::LinkListChecks::default();
-            let _ = tx.send(designcraft_engine::cmd::list_document_links(&doc, &cache, document.as_deref(), &mut checks, &stopped));
+            let rows = designcraft_engine::file_access::confine(roots.as_ref(), || {
+                designcraft_engine::cmd::list_document_links(&doc, &cache, document.as_deref(), &mut checks, &stopped)
+            });
+            let _ = tx.send(rows);
         })
         .ok()?;
     let rows = rx.recv_timeout(OUTPUT_CHECK_WAIT).ok().flatten();
@@ -291,22 +298,30 @@ fn activate_checked(app: &mut DesignApp, d: &Dialog) -> Result<(), String> {
 }
 
 /// The output check's answer: Update and Continue or Continue Anyway confirm the held output
-/// dialog again, past this check; Cancel (the default button) shows it again as it was.
+/// dialog again, past this check; Cancel (the default button) shows it again as it was. The
+/// output runs inside the automation roots of an agent that answers, else inside those the dialog
+/// was confirmed in before.
 pub(crate) fn confirm_output(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
-    let Some(mut held) = app.link_open.held_output.take() else { return Ok(Value::Null) };
+    let Some(HeldOutput { dialog: held, asker }) = app.link_open.held_output.take() else { return Ok(Value::Null) };
     let chosen = d.s("action");
     if chosen != "update" && chosen != "continue" {
         app.ui.dialog = Some(held);
         return Ok(Value::Null);
     }
+    let roots = designcraft_engine::file_access::current().or(asker);
+    designcraft_engine::file_access::confine(roots.as_ref(), || output_held(app, &d, held, &chosen))
+}
+
+/// Confirms the output dialog `held` past the check `d`, after its update when `chosen` asks for it.
+fn output_held(app: &mut DesignApp, d: &Dialog, mut held: Dialog, chosen: &str) -> Result<Value, String> {
     // The output is of the document the check was about, made active again if another one is
     // (closed meanwhile: nothing is output).
-    if let Err(e) = activate_checked(app, &d) {
+    if let Err(e) = activate_checked(app, d) {
         app.status(e.clone());
         return Err(e);
     }
     if chosen == "update"
-        && let Err(e) = update_before_output(app, names(&d, "modified").len())
+        && let Err(e) = update_before_output(app, names(d, "modified").len())
     {
         // Nothing is output with links that weren't updated: back to the output dialog.
         app.status(e.clone());

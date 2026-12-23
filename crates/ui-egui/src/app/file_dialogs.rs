@@ -248,12 +248,14 @@ impl DesignApp {
                 let resolved = link.and_then(|link| designcraft_engine::io::document_path(link, document).ok());
                 resolved
                     .and_then(|path| folder_of(&path.to_string_lossy()))
-                    .filter(|folder| folder.is_dir())
+                    .filter(|folder| designcraft_engine::io::is_dir(folder))
                     .or_else(|| self.open_dialog_document_folder())
             };
             match self.session.prefs.relink_folder {
                 RelinkFolder::Original => original(),
-                RelinkFolder::Recent => self.ui.last_relink_folder.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir()).or_else(original),
+                RelinkFolder::Recent => {
+                    self.ui.last_relink_folder.as_deref().map(PathBuf::from).filter(|folder| designcraft_engine::io::is_dir(folder)).or_else(original)
+                }
                 RelinkFolder::Document => self.open_dialog_document_folder().or_else(original),
             }
         }
