@@ -384,6 +384,7 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
     };
 
     let styles = std::sync::Arc::make_mut(&mut doc.styles);
+    let orig_bullet = bullet_fonts(styles);
     // The chains as they were, so that a pair is resolved from what the package said and not
     // from a parent style already rewritten.
     let orig_para = style_fonts(styles.paragraph.iter().map(|s| (s.name.as_str(), s.based_on.as_deref(), &s.chars)));
@@ -402,7 +403,7 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
     // Resolve parent styles before children (topological order, cycle-safe) so each child reads
     // the actual rewritten parent fields rather than a prediction.
     let (para_idx, para_order) = topo_style_order(styles.paragraph.iter().map(|s| (s.name.as_str(), s.based_on.as_deref())));
-    for idx in para_order {
+    for &idx in &para_order {
         let based_on = styles.paragraph[idx].based_on.clone();
         let orig = based_on_fonts(&orig_para, based_on.as_deref());
         let new = resolved_based_on(
@@ -524,8 +525,12 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         (p.0, p.1.map(|s| if s.trim().is_empty() { "Regular" } else { s }))
     }
 
+    let rew_bullet = bullet_fonts(styles);
+
     let mut compensate_rule = |rule_style: &mut String,
                                context_label: &str,
+                               // A bullet's own font (before and after the rewrite), over its character style.
+                               bullet: Option<(FontPair<'_>, FontPair<'_>)>,
                                orig_p: FontPair<'_>,
                                new_p: FontPair<'_>,
                                orig_pk: FontPair<'_>,
@@ -536,8 +541,15 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
             return;
         }
         let base_name = dedicated_origin.get(rule_style.as_str()).cloned().unwrap_or_else(|| rule_style.clone());
-        let (ff, fs) =
-            pair_diff(orig_p, new_p, chain_fonts(&orig_char, &base_name, STYLE_CHAIN_DEPTH), chain_fonts(&rew_char, &base_name, STYLE_CHAIN_DEPTH));
+        let (orig_b, new_b) = bullet.unwrap_or_default();
+        let under_bullet = |b: FontPair<'_>, c: FontPair<'_>| -> (Option<String>, Option<String>) {
+            (b.0.or(c.0).map(str::to_string), b.1.or(c.1).map(str::to_string))
+        };
+        let orig_c = under_bullet(orig_b, chain_fonts(&orig_char, &base_name, STYLE_CHAIN_DEPTH));
+        let new_c = under_bullet(new_b, chain_fonts(&rew_char, &base_name, STYLE_CHAIN_DEPTH));
+        let (ff, fs) = pair_diff(orig_p, new_p, (orig_c.0.as_deref(), orig_c.1.as_deref()), (new_c.0.as_deref(), new_c.1.as_deref()));
+        // What the bullet font sets, no character style can change.
+        let (ff, fs) = (ff.filter(|_| new_b.0.is_none()), fs.filter(|_| new_b.1.is_none()));
         let (kf, ks) = pair_diff(
             aux_pair(orig_pk),
             aux_pair(new_pk),
@@ -637,37 +649,47 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         *rule_style = candidate;
     };
 
-    for s in &mut styles.paragraph {
-        let orig_p = chain_fonts(&orig_para, &s.name, STYLE_CHAIN_DEPTH);
-        let new_p = chain_fonts(&rew_para, &s.name, STYLE_CHAIN_DEPTH);
-        let orig_pk = chain_fonts(&orig_kenten_para, &s.name, STYLE_CHAIN_DEPTH);
-        let new_pk = chain_fonts(&rew_kenten_para, &s.name, STYLE_CHAIN_DEPTH);
-        let orig_pr = chain_fonts(&orig_ruby_para, &s.name, STYLE_CHAIN_DEPTH);
-        let new_pr = chain_fonts(&rew_ruby_para, &s.name, STYLE_CHAIN_DEPTH);
-        if let Some(dc) = s.para.drop_cap_style.as_mut() {
-            compensate_rule(dc, &s.name, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr);
-        }
-        if let Some(nested) = s.para.nested_styles.as_mut() {
-            for r in nested {
-                compensate_rule(&mut r.style, &s.name, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr);
+    // Each paragraph style compensates the rules in effect for it, its own or inherited, for its
+    // own fonts. Parents go first, so a child is compared with what it now inherits.
+    for &idx in &para_order {
+        let s = &styles.paragraph[idx];
+        let name = s.name.clone();
+        let mut inherited = designcraft_doc::ParaAttrs::default();
+        if let Some(parent) = s.based_on.as_deref() {
+            let chain = designcraft_doc::Styles::para_chain_by(parent, |n| para_idx.get(n).and_then(|&i| styles.paragraph.get(i)));
+            // The style itself takes one of the chain's places.
+            for p in chain.iter().skip(chain.len().saturating_sub(STYLE_CHAIN_DEPTH - 1)) {
+                inherited.drop_cap_style = p.para.drop_cap_style.clone().or(inherited.drop_cap_style);
+                inherited.nested_styles = p.para.nested_styles.clone().or(inherited.nested_styles);
+                inherited.grep_styles = p.para.grep_styles.clone().or(inherited.grep_styles);
+                inherited.nested_line_styles = p.para.nested_line_styles.clone().or(inherited.nested_line_styles);
+                inherited.bullet_char_style = p.para.bullet_char_style.clone().or(inherited.bullet_char_style);
+                inherited.number_char_style = p.para.number_char_style.clone().or(inherited.number_char_style);
             }
         }
-        if let Some(grep) = s.para.grep_styles.as_mut() {
-            for r in grep {
-                compensate_rule(&mut r.style, &s.name, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr);
-            }
-        }
-        if let Some(lines) = s.para.nested_line_styles.as_mut() {
-            for r in lines {
-                compensate_rule(&mut r.style, &s.name, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr);
-            }
-        }
-        if let Some(bullet) = s.para.bullet_char_style.as_mut() {
-            compensate_rule(bullet, &s.name, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr);
-        }
-        if let Some(number) = s.para.number_char_style.as_mut() {
-            compensate_rule(number, &s.name, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr);
-        }
+        let orig_p = chain_fonts(&orig_para, &name, STYLE_CHAIN_DEPTH);
+        let new_p = chain_fonts(&rew_para, &name, STYLE_CHAIN_DEPTH);
+        let orig_pk = chain_fonts(&orig_kenten_para, &name, STYLE_CHAIN_DEPTH);
+        let new_pk = chain_fonts(&rew_kenten_para, &name, STYLE_CHAIN_DEPTH);
+        let orig_pr = chain_fonts(&orig_ruby_para, &name, STYLE_CHAIN_DEPTH);
+        let new_pr = chain_fonts(&rew_ruby_para, &name, STYLE_CHAIN_DEPTH);
+        let bullet = (bullet_override(&orig_bullet, &name), bullet_override(&rew_bullet, &name));
+        let mut compensate = |rule: &mut String, bullet: Option<(FontPair<'_>, FontPair<'_>)>| {
+            compensate_rule(rule, &name, bullet, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr);
+        };
+        let Some(s) = styles.paragraph.get_mut(idx) else { continue };
+        compensate_in_context(&mut s.para.drop_cap_style, inherited.drop_cap_style, |r| compensate(r, None));
+        compensate_in_context(&mut s.para.nested_styles, inherited.nested_styles, |rules| {
+            rules.iter_mut().for_each(|r| compensate(&mut r.style, None));
+        });
+        compensate_in_context(&mut s.para.grep_styles, inherited.grep_styles, |rules| {
+            rules.iter_mut().for_each(|r| compensate(&mut r.style, None));
+        });
+        compensate_in_context(&mut s.para.nested_line_styles, inherited.nested_line_styles, |rules| {
+            rules.iter_mut().for_each(|r| compensate(&mut r.style, None));
+        });
+        compensate_in_context(&mut s.para.bullet_char_style, inherited.bullet_char_style, |r| compensate(r, Some(bullet)));
+        compensate_in_context(&mut s.para.number_char_style, inherited.number_char_style, |r| compensate(r, None));
     }
 
     // The chains as they are now: what a run inherits is read from them, not predicted.
@@ -783,6 +805,39 @@ fn style_fonts_by<'a>(
         fonts.entry(name.to_string()).or_insert_with(|| (based_on.map(str::to_string), f.clone(), s.clone()));
     }
     fonts
+}
+
+/// The bullet font and style in effect for each paragraph style, empty where none is.
+fn bullet_fonts(styles: &designcraft_doc::Styles) -> std::collections::HashMap<String, (String, String)> {
+    let index = styles.para_index();
+    index
+        .keys()
+        .map(|&name| {
+            let chain = designcraft_doc::Styles::para_chain_by(name, |n| index.get(n).copied());
+            let family = chain.iter().rev().find_map(|s| s.para.bullet_font.clone()).unwrap_or_default();
+            let style = chain.iter().rev().find_map(|s| s.para.bullet_font_style.clone()).unwrap_or_default();
+            (name.to_string(), (family, style))
+        })
+        .collect()
+}
+
+/// The pair paragraph style `name`'s bullet font puts over the label's, as compose does: the font
+/// if one is set, and with it the style if one is set.
+fn bullet_override<'a>(fonts: &'a std::collections::HashMap<String, (String, String)>, name: &str) -> FontPair<'a> {
+    match fonts.get(name) {
+        Some((family, style)) if !family.is_empty() => (Some(family), Some(style.as_str()).filter(|s| !s.is_empty())),
+        _ => (None, None),
+    }
+}
+
+/// Run `compensate` on the rule in effect, `own` or else `inherited`, and set it on the style where
+/// it is its own or no longer what it inherits.
+fn compensate_in_context<T: Clone + PartialEq>(own: &mut Option<T>, inherited: Option<T>, compensate: impl FnOnce(&mut T)) {
+    let Some(mut rule) = own.clone().or_else(|| inherited.clone()) else { return };
+    compensate(&mut rule);
+    if own.is_some() || inherited.as_ref() != Some(&rule) {
+        *own = Some(rule);
+    }
 }
 
 /// The font family and style the Based On chain from style `start` gives, the nearest style that
@@ -3334,6 +3389,80 @@ mod nested_layer_tests {
                 (Some("DC RuleFam"), Some("Bold")),
                 "{label} must resolve to the original family"
             );
+        }
+    }
+
+    /// The label's face as compose picks it: the paragraph's, under the rule's character style,
+    /// under the bullet font.
+    fn rule_face(doc: &Document, para: &str, rule: &str, bullet: bool) -> Pair {
+        let (pp, base) = doc.styles.resolve_para_style(para);
+        let cp = doc.styles.resolve_char(&base, &designcraft_doc::CharFormat { style: rule.into(), over: Default::default() });
+        let family = Some(pp.bullet_font).filter(|f| bullet && !f.is_empty());
+        let style = Some(pp.bullet_font_style).filter(|s| family.is_some() && !s.is_empty());
+        (family.unwrap_or(cp.font_family), style.unwrap_or(cp.font_style))
+    }
+
+    #[test]
+    fn idml_inherited_rules_are_compensated_for_the_child_paragraph_family() {
+        add_font(&[(1, "DC InhFam"), (2, "Bold"), (6, "DCInhFam-Bold")]);
+        add_font(&[(1, "DC InhFam Book"), (2, "Regular"), (6, "DCInhFamBook-Regular")]);
+        add_font(&[(1, "DC InhOther"), (2, "Regular"), (6, "DCInhOther-Regular")]);
+        add_font(&[(1, "DC InhOther"), (2, "Bold"), (6, "DCInhOther-Bold")]);
+        let fonts = fonts_xml(&[("DC InhFam", "Book", "DCInhFamBook-Regular"), ("DC InhFam", "Bold", "DCInhFam-Bold")]);
+
+        let mut parent = para_style("InhParent", None, Some("DC InhFam"), Some("Book"));
+        parent.para.drop_cap_style = Some("InhBold".into());
+        parent.para.nested_styles = Some(vec![designcraft_doc::NestedStyle { style: "InhBold".into(), ..Default::default() }]);
+        parent.para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "InhBold".into(), pattern: "b".into() }]);
+        parent.para.nested_line_styles = Some(vec![designcraft_doc::NestedLineStyle { style: "InhBold".into(), lines: 1 }]);
+        parent.para.bullet_char_style = Some("InhBold".into());
+        parent.para.number_char_style = Some("InhBold".into());
+        // The child comes first, so its parent must be compensated before it all the same.
+        let child = para_style("InhChild", Some("InhParent"), Some("DC InhOther"), Some("Regular"));
+        let bold = char_style("InhBold", None, Some("Bold"));
+
+        let mut doc = font_doc(vec![child, parent], vec![bold], "abc", &["InhChild"], vec![run(3, "", None)]);
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+
+        for (para, family) in [("InhChild", "DC InhOther"), ("InhParent", "DC InhFam")] {
+            let pp = doc.styles.resolve_para_style(para).0;
+            for (label, rule) in [
+                ("drop cap", pp.drop_cap_style.as_str()),
+                ("nested", pp.nested_styles[0].style.as_str()),
+                ("GREP", pp.grep_styles[0].style.as_str()),
+                ("nested line", pp.nested_line_styles[0].style.as_str()),
+                ("bullet", pp.bullet_char_style.as_str()),
+                ("number", pp.number_char_style.as_str()),
+            ] {
+                assert_eq!(rule_face(&doc, para, rule, false), pair(family, "Bold"), "{para}: {label}");
+            }
+        }
+    }
+
+    #[test]
+    fn idml_bullet_rule_is_compensated_for_the_bullet_font() {
+        add_font(&[(1, "DC BulA"), (2, "Regular"), (6, "DCBulA-Regular")]);
+        add_font(&[(1, "DC BulB"), (2, "Regular"), (6, "DCBulB-Regular")]);
+        add_font(&[(1, "DC BulD"), (2, "Heavy"), (6, "DCBulD-Heavy")]);
+        add_font(&[(1, "DC BulC"), (2, "Bold"), (6, "DCBulC-Bold")]);
+        add_font(&[(1, "DC BulC"), (2, "Heavy"), (6, "DCBulC-Heavy")]);
+        let fonts = fonts_xml(&[("DC BulA", "Regular", "DCBulB-Regular"), ("DC BulA", "Bold", "DCBulD-Heavy")]);
+
+        let mut para = para_style("BulPara", None, Some("DC BulA"), Some("Regular"));
+        para.para.bullet_font = Some("DC BulC".into());
+        para.para.bullet_font_style = Some(String::new());
+        para.para.bullet_char_style = Some("BulBold".into());
+        // Its own bullet font, the parent's character style: A's Bold is D Heavy for this one.
+        let mut child = para_style("BulChild", Some("BulPara"), None, None);
+        child.para.bullet_font = Some(String::new());
+        let bold = char_style("BulBold", None, Some("Bold"));
+
+        let mut doc = font_doc(vec![para, child], vec![bold], "a", &["BulPara"], vec![run(1, "", None)]);
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+
+        for (name, face) in [("BulPara", pair("DC BulC", "Bold")), ("BulChild", pair("DC BulD", "Heavy"))] {
+            let rule = doc.styles.resolve_para_style(name).0.bullet_char_style;
+            assert_eq!(rule_face(&doc, name, &rule, true), face, "{name}");
         }
     }
 
