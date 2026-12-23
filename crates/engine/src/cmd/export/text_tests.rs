@@ -618,6 +618,16 @@ fn a_group_holding_a_button_is_not_an_effects_image() {
     assert_eq!(n, 0);
     assert!(fx.is_none_or(|fx| fx.item(g).is_some()), "the group is still there");
     assert_eq!(super::flatten::interactive_effects_kept(&s.doc().unwrap().doc, &Default::default()), 1, "the export says the effects are left out");
+
+    // On a layer that isn't exported nothing of the group is drawn, so there is nothing to say.
+    let layer = s.doc().unwrap().doc.item(g).unwrap().layer;
+    for (visible, printable, kept) in [(false, true, 0), (true, false, 0), (true, true, 1)] {
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let l = d.layers.iter_mut().find(|l| l.id == layer).unwrap();
+        (l.visible, l.printable) = (visible, printable);
+        let n = super::flatten::interactive_effects_kept(d, &Default::default());
+        assert_eq!(n, kept, "a layer that is visible: {visible}, printable: {printable}");
+    }
 }
 
 /// The backdrop a level blend mode is matted against follows the renderer's order: an object on
