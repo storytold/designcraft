@@ -197,6 +197,9 @@ fn export_images(s: &mut Session, p: &Value, id: &str, kind: Kind) -> Result<Val
     let mut out = Vec::new();
     let mut inline = 0;
     let numbered = targets.len() > 1;
+    if let (Some(path), Some(first)) = (&path, targets.first()) {
+        crate::cmd::create_folders(p, id, &file_name(path, &first.label(), numbered))?;
+    }
     for t in &targets {
         let made = (|| -> Result<Value> {
             let first = t.pages.first().copied().unwrap_or_default();

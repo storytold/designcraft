@@ -75,6 +75,8 @@ fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm3
     // On the web `print_booklet` has already refused a print.
     #[cfg(not(target_arch = "wasm32"))]
     let print = booklet_print_requested(p)?;
+    // A print writes no file, but a value that can't be one is refused before anything is sent.
+    crate::cmd::create_folders_asked(p, ID)?;
     let kind = match str_param(p, "type").unwrap_or("saddleStitch") {
         "saddleStitch" => designcraft_pdf::BookletKind::SaddleStitch,
         "twoUpConsecutive" | "twoUp" => designcraft_pdf::BookletKind::TwoUpConsecutive,
@@ -126,6 +128,7 @@ fn print_booklet_impl(s: &mut Session, p: &Value, #[cfg(not(target_arch = "wasm3
     }
     match str_param(p, "path") {
         Some(path) => {
+            crate::cmd::create_folders(p, ID, path)?;
             #[cfg(not(target_arch = "wasm32"))]
             crate::io::write_file(path, &r.bytes).map_err(EngineError::Other)?;
             Ok(json!({"path": path, "bytes": r.bytes.len(), "sheets": r.pages, "warnings": warnings}))
@@ -313,6 +316,7 @@ pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
     let text = designcraft_epub::export_html(&doc, &opts);
     match str_param(p, "path") {
         Some(path) => {
+            crate::cmd::create_folders(p, "file.exportHtml", path)?;
             #[cfg(not(target_arch = "wasm32"))]
             crate::io::write_file(path, text.as_bytes()).map_err(EngineError::Other)?;
             Ok(json!({"path": path, "bytes": text.len(), "warnings": warnings}))
@@ -352,6 +356,7 @@ pub(super) fn export_pptx(s: &mut Session, p: &Value) -> Result<Value> {
     r.warnings.extend(crate::cmd::preflight::overset_warnings(s, opts.pages.as_deref()));
     match str_param(p, "path") {
         Some(path) => {
+            crate::cmd::create_folders(p, ID, path)?;
             #[cfg(not(target_arch = "wasm32"))]
             crate::io::write_file(path, &r.bytes).map_err(EngineError::Other)?;
             Ok(json!({"path": path, "bytes": r.bytes.len(), "slides": r.slides, "warnings": r.warnings}))
@@ -386,6 +391,7 @@ pub(super) fn export_text(s: &mut Session, p: &Value) -> Result<Value> {
     };
     match path {
         Some(path) => {
+            crate::cmd::create_folders(p, ID, path)?;
             #[cfg(not(target_arch = "wasm32"))]
             crate::io::write_file(path, text.as_bytes()).map_err(EngineError::Other)?;
             Ok(json!({"path": path, "bytes": text.len()}))
@@ -549,6 +555,7 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
         let bytes = designcraft_epub::export_fixed_epub(d, &pages, &opts).map_err(|e| crate::EngineError::Other(e.to_string()))?;
         return match p.get("path").and_then(Value::as_str) {
             Some(path) => {
+                crate::cmd::create_folders(p, "file.exportFixedEpub", path)?;
                 write_file(path, &bytes)?;
                 Ok(serde_json::json!({"path": path, "bytes": bytes.len(), "pages": pages.len()}))
             }
@@ -566,6 +573,7 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     );
     match p.get("path").and_then(Value::as_str) {
         Some(path) => {
+            crate::cmd::create_folders(p, "file.exportEpub", path)?;
             #[cfg(not(target_arch = "wasm32"))]
             crate::io::write_file(path, &bytes).map_err(crate::EngineError::Other)?;
             Ok(serde_json::json!({"path": path, "bytes": bytes.len(), "warnings": warnings}))
@@ -688,6 +696,8 @@ mod booklet_tests {
             });
             (r, jobs)
         };
+        let (r, jobs) = print(&mut s, json!({"print": true, "printer": "Office", "createFolders": "yes"}));
+        assert!(r.is_err() && jobs.is_empty(), "a value that isn't true or false is refused before the job");
         let (r, jobs) = print(&mut s, json!({"print": true, "printer": "Office", "copies": 2}));
         let r = r.unwrap();
         assert_eq!(jobs.len(), 1);

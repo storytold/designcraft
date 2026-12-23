@@ -238,3 +238,75 @@ fn a_font_file_that_links_out_of_the_read_root_is_skipped() {
     assert!(warnings.iter().any(|w| w.contains("link.ttf")), "without roots the link is followed: {warnings:?}");
     let _ = std::fs::remove_dir_all(base);
 }
+
+/// `createFolders` makes the missing folders above the file of every command that saves or exports
+/// one, and only when asked (#3051).
+#[test]
+fn saves_and_exports_make_missing_folders_when_asked() {
+    let (base, roots) = folders("create-folders");
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Text"})).unwrap()["id"].clone();
+    confine(Some(&roots), || {
+        for (id, file) in [
+            ("file.save", "doc.designcraft"),
+            ("file.saveAs", "doc.designcraft"),
+            ("file.saveACopy", "doc.designcraft"),
+            ("file.exportIdml", "doc.idml"),
+            ("file.exportPdf", "doc.pdf"),
+            ("file.printBooklet", "doc.pdf"),
+            ("file.exportEpub", "doc.epub"),
+            ("file.exportFixedEpub", "doc.epub"),
+            ("file.exportHtml", "doc.html"),
+            ("file.exportPptx", "doc.pptx"),
+            ("file.exportPng", "doc.png"),
+            ("file.exportJpeg", "doc.jpg"),
+            ("file.exportText", "doc.txt"),
+            ("file.exportXml", "doc.xml"),
+        ] {
+            let folder = base.join("out").join(id);
+            let path = folder.join("a").join("b").join(file);
+            let mut params = json!({"path": p(&path)});
+            if id == "file.exportText" {
+                params["frame"] = frame.clone();
+            }
+            assert!(s.execute(id, &params).is_err() && !folder.exists(), "{id}: no folders unless asked");
+            params["createFolders"] = json!(true);
+            s.execute(id, &params).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert!(path.is_file(), "{id}");
+        }
+    });
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// The folders `createFolders` makes stay inside the write root, also where a link in it leads out.
+#[test]
+fn create_folders_makes_none_outside_the_write_root() {
+    let (base, roots) = folders("create-folders-outside");
+    let link = base.join("out").join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(base.join("outside"), &link).unwrap();
+    // A junction needs no rights a symbolic link would.
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(base.join("outside")).output().unwrap();
+        assert!(made.status.success(), "the junction: {}", String::from_utf8_lossy(&made.stderr));
+    }
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    confine(Some(&roots), || {
+        for folder in [base.join("outside"), link] {
+            let path = folder.join("a").join("doc.pdf");
+            assert!(s.execute("file.exportPdf", &json!({"path": p(&path), "createFolders": true})).is_err());
+            assert!(!base.join("outside/a").exists(), "{}", path.display());
+        }
+        // A file name the write would refuse: no folder is left behind for it.
+        #[cfg(windows)]
+        {
+            let refused = base.join("out").join("refused");
+            assert!(s.execute("file.exportPdf", &json!({"path": p(&refused.join("doc.pdf.")), "createFolders": true})).is_err());
+            assert!(!refused.exists());
+        }
+    });
+    let _ = std::fs::remove_dir_all(base);
+}

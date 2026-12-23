@@ -222,6 +222,7 @@ pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     r.warnings.extend(content_warnings(&s.doc()?.doc, &s.cache, p)?);
     match str_param(p, "path") {
         Some(path) => {
+            crate::cmd::create_folders(p, "file.exportPdf", path)?;
             write_file(path, &r.bytes)?;
             Ok(json!({"path": path, "bytes": r.bytes.len(), "pages": r.pages, "warnings": r.warnings}))
         }

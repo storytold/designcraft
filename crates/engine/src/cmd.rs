@@ -317,6 +317,28 @@ pub(crate) fn bool_or(p: &Value, key: &str, default: bool) -> bool {
 pub(crate) fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
+/// Whether the call asks for the missing folders above its file (`createFolders`).
+pub(crate) fn create_folders_asked(p: &Value, id: &str) -> Result<bool> {
+    match p.get("createFolders") {
+        None | Some(Value::Null) => Ok(false),
+        Some(v) => v.as_bool().ok_or_else(|| bad(id, "`createFolders` must be true or false")),
+    }
+}
+/// `createFolders: true` of a command that is about to write the file at `path`: the missing folders
+/// above it are made first, only inside the automation write root when there is one
+/// (`io::create_dir_all`), and none for a file that may not be written. Without it a missing folder
+/// stays the write's error.
+pub(crate) fn create_folders(p: &Value, id: &str, path: &str) -> Result<()> {
+    let create = create_folders_asked(p, id)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if create && let Some(folder) = std::path::Path::new(path).parent().filter(|folder| !folder.as_os_str().is_empty()) {
+        crate::file_access::check_write(path).map_err(EngineError::Other)?;
+        crate::io::create_dir_all(folder).map_err(EngineError::Other)?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (create, path);
+    Ok(())
+}
 /// Plain text from a parameter as story text ([`story_line_ends`]).
 pub(crate) fn text_param(p: &Value, key: &str) -> String {
     story_line_ends(str_param(p, key).unwrap_or(""))

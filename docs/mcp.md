@@ -99,7 +99,8 @@ error until you restart the MCP server.
 ```
 
 The server runs its own in-process engine, without a window, whatever the app's settings say. A file a command opens by path must lie inside a read
-root, and one it writes inside a write root; each flag may be given more than once. Fixed paths that are not agent
+root, and one it writes inside a write root; each flag may be given more than once. The commands that save or export
+one file make the missing folders above it, inside the write root, with `createFolders: true`. Fixed paths that are not agent
 input, such as the installed fonts `file.package` copies, are not checked
 ([Confining file access](#confining-file-access)). If the MCP client can't find `designcraft-cli` on `PATH`, put
 the absolute path to the installed binary in `command` ([below](#register-it)).
