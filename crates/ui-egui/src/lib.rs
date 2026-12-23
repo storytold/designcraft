@@ -32,9 +32,11 @@ pub mod export_batch_dialog;
 pub mod i18n;
 mod icon_data;
 pub mod icons;
+mod ink_manager;
 pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 mod links_worker;
+pub mod list_select;
 pub mod menus;
 mod new_document;
 mod object_control;
@@ -45,10 +47,12 @@ mod panel_docking;
 pub mod panels;
 mod preflight_worker;
 mod prefs;
+mod presets_dialog;
 pub mod render_worker;
 mod rtl;
 mod screen_picker;
 mod section_options;
+mod selection_context;
 pub mod separations;
 mod shortcut_import;
 mod shortcuts_dialog;
@@ -70,6 +74,7 @@ use serde_json::{Value, json};
 
 pub use control::{ControlRequest, ControlResponse};
 pub use prefs::ReadPreferences;
+pub use prefs::sync::PrefsSync;
 
 mod app;
 mod clock;
@@ -99,13 +104,12 @@ pub use app::opens_as_document;
 pub use clock::now_ms;
 pub use key_names::{drop_key_name_text, is_key_name};
 pub use services::{
-    ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services,
-    WindowFrameFn, WriteFn,
+    CLIPBOARD_WAIT, ClipboardFn, ClipboardImage, ClipboardImageFn, ClipboardObjectsFn, ClipboardOwnFn, ClipboardSvgFn, ClipboardWriteFn, DownloadFn,
+    Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services, WindowFrameFn, WriteFn,
 };
-pub(crate) use state::second_window_viewport;
 pub use state::{
-    CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View,
-    next_import_batch,
+    CanvasCache, ControlBarDock, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, PresentationBackground, PropertiesMore,
+    SavedWorkspace, ScreenMode, Shown, UiState, View, next_import_batch,
 };
 
 /// The bounded admission policy for `ui.screenshot` captures.
@@ -189,6 +193,14 @@ pub(crate) struct WaitingSave {
     pub(crate) save: Box<dyn FnOnce(&mut DesignApp) -> Result<Value, String>>,
 }
 
+/// The session's clipboards as a Paste that asked its profile question saw them: the objects and the formatted
+/// text it was pasting, and what the pasted copy loses.
+pub(crate) struct AskedPaste {
+    pub(crate) clipboard: Option<designcraft_engine::clipboard::ClipSnapshot>,
+    pub(crate) text_clipboard: Option<designcraft_engine::clipboard::TextClip>,
+    pub(crate) dropped: Vec<String>,
+}
+
 pub struct DesignApp {
     pending_pdf: Option<ImportedFile>,
     /// The files of the batch after `pending_pdf`, which wait for its Import Options.
@@ -197,6 +209,10 @@ pub struct DesignApp {
     /// on a later frame (see `app/file_dialogs.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_dialogs: app::file_dialogs::Dialogs,
+    /// The panels of the framework's file service (`framework_host`): the pickers framework features ask for, such
+    /// as Import Theme… in Preferences, shown with the app's own dialogs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) file_panels: craft_dialogs::service::FilePanels,
     /// The dialogs asked for and not yet answered, in order: the same one isn't asked twice.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) asked: Vec<app::file_dialogs::AskKey>,
@@ -224,12 +240,16 @@ pub struct DesignApp {
     /// (#2712): filled where the document was opened or saved, because resolving a path can block
     /// on an unreachable share and the export-name proposal must not do that on the UI thread.
     pub(crate) pdf_export_file_keys: HashMap<u64, std::path::PathBuf>,
+    /// The preset manager's rows, kept until what they show changes.
+    pub(crate) preset_rows: presets_dialog::RowCache,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).
     pub canvas: CanvasCache,
     /// Native link checks run separately because an unavailable network share may block for an
     /// operating-system timeout.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) links_worker: links_worker::State,
+    pub(crate) link_open: crate::app::link_open::LinkOpen,
+    pub(crate) find_missing: Option<Box<dialogs::find_missing::FindMissing>>,
     /// Live preflight: the issues last found for the active document.
     pub(crate) preflight: preflight_worker::State,
     pub canvas_rect: Option<egui::Rect>,
@@ -253,6 +273,13 @@ pub struct DesignApp {
     pub power_zoom: Option<(f64, designcraft_geom::Point)>,
     /// The persisted colour settings have been applied this session.
     pub color_applied: bool,
+    /// Dialogs of opens that finished while an open's profile alert waited for its answer, shown in turn once no
+    /// dialog is open: a later open never replaces or answers an earlier one's question. Each holds the document
+    /// `(uid, identity_epoch)` it is about, if any.
+    pub(crate) queued_open_dialogs: std::collections::VecDeque<(Option<(u64, u64)>, dialogs::Dialog)>,
+    /// What a Paste that asked its profile question took from the clipboard, so its answer pastes that copy even
+    /// when the clipboard holds another one by then.
+    pub(crate) asked_paste: Option<AskedPaste>,
     pub perf: Perf,
     pub synthetic: Vec<egui::Event>,
     /// Control input stays separate from native-menu input until its frame is processed.
@@ -265,8 +292,12 @@ pub struct DesignApp {
     host_order_frame: Option<u64>,
     control_input_frame: std::sync::Arc<std::sync::atomic::AtomicBool>,
     clipboard_guard_installed: bool,
+    /// What control requests copy to and paste from, in place of the system clipboard.
+    control_clipboard: app::control_clipboard::ControlClipboard,
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
+    /// The Story Editor's table views and focus moves.
+    pub story_editor_view: story_editor::EditorView,
     /// The spelling section of the text context menu, worked out at the right-click.
     pub spelling_context: Option<menus::SpellingContext>,
     control_rx: Option<Receiver<ControlRequest>>,
@@ -349,18 +380,23 @@ pub struct DesignApp {
     /// Recovery data is being written in the background: poll for it, and keep repainting.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) recovery_writing: bool,
-    /// The egui context (set by the first UI pass): copied text goes to the system clipboard through it.
+    /// The egui context (set by the first UI pass).
     egui_ctx: Option<egui::Context>,
     /// A control-channel request is being handled: commands it runs never read or write the
     /// user's system clipboard (a control client must not see or replace it).
     pub(crate) in_control: bool,
-    /// The system clipboard's text that stands for the last object copy: what that copy put there
-    /// (no native menu: without it the paste keys produce no paste event), or what it held then
-    /// (native menu). It is never pasted as text: Paste with it pastes the copied objects.
+    /// The session's clipboards hold what a paste brought from another process, not a copy made here
+    /// ([`DesignApp::keeping_copies`]).
+    copy_from_elsewhere: bool,
+    /// The last copy's rendered clipboard formats, being made on a worker thread; they are written
+    /// when they arrive ([`DesignApp::poll_copy`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    copying: Option<app::clipboard::Copying>,
+    /// Web only: the text the last object copy put on the browser clipboard, which has no owner
+    /// signal. Paste with exactly this text pastes the copied objects. Stands in until the shared
+    /// clipboard covers the web.
+    #[cfg(target_arch = "wasm32")]
     object_clip_text: Option<String>,
-    /// The clipboard's change count at the last object copy (native menu). While it is unchanged,
-    /// Paste pastes the copied objects rather than an image the clipboard held before the copy.
-    object_clip_change: Option<i64>,
     /// The marked text the system IME last sent (`None` once it commits or clears). When the
     /// composition ends some other way (a click, a tool switch), the IME is told to drop it.
     pub(crate) ime_marked: Option<String>,
@@ -418,6 +454,7 @@ pub struct DesignApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// What the Data Merge panel's last command reported (a refusal or warnings), shown in the panel.
     pub(crate) data_merge_notice: Option<panels::datamerge::Notice>,
+    pub(crate) clipboard_size_status: Option<app::clipboard::BitmapSizeStatus>,
 }
 
 /// The preview a panel opened with `edit.preview`: it stays open while a panel holds it each frame.
@@ -433,6 +470,11 @@ struct QuitState {
     pending: Option<u64>,
     /// The document whose Save answer went to a save dialog that hasn't answered yet.
     saving: Option<u64>,
+    /// The open book whose unsaved changes are being asked about, as `book_mark` gives it.
+    book_pending: Option<(String, Vec<u8>)>,
+    /// The book whose answer was Don't Save, as it was then: a change since needs its own answer (a Save that worked
+    /// leaves nothing unsaved to ask about).
+    book_discarded: Option<(String, Vec<u8>)>,
 }
 
 /// Whether CJK-only interface is shown (Preferences › Type › Show CJK Features): the explicit
@@ -472,6 +514,9 @@ mod tests;
 
 #[cfg(test)]
 mod window_frame_tests;
+
+#[cfg(test)]
+pub(crate) mod test_clipboard;
 
 /// The whole window in a headless test harness, at a chosen window size.
 #[cfg(test)]

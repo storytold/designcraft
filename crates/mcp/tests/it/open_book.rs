@@ -24,6 +24,7 @@ fn open_document_opens_a_book_file_as_a_book() {
     s.execute("file.saveAs", &json!({"path": p("a.designcraft")})).unwrap();
     s.execute("book.new", &json!({"path": p("book.dcbook")})).unwrap();
     s.execute("book.add", &json!({"path": p("a.designcraft")})).unwrap();
+    s.execute("book.save", &json!({})).unwrap();
 
     let mut server = Server::new(Box::new(Headless::new()));
     let (error, text) = call(&mut server, "open_document", json!({"path": p("book.dcbook")}));

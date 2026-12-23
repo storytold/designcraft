@@ -131,6 +131,7 @@ fn outside_folder_warns_before_a_layout_only_write() {
     let (mut s, paths) = book_of(dir.path(), &[1]);
     let path = paths[0].to_string_lossy();
     s.execute("book.paginate", &json!({})).unwrap();
+    s.execute("book.save", &json!({})).unwrap();
     let mut chapter = load(&path).unwrap();
     let side = chapter.spreads[0].pages[0].side;
     std::sync::Arc::make_mut(&mut chapter.spreads[0]).pages[0].side = PageSide::Left;

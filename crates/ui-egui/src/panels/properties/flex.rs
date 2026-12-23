@@ -1,6 +1,6 @@
 use super::{
-    DesignApp, FIELD_H, Rect, Sense, Stroke, StrokeKind, Tokens, Ui, Value, block, icons, json, place, section, set_temp_bool, sub, temp_bool, units,
-    vec2,
+    DesignApp, FIELD_H, Rect, Sense, Stroke, StrokeKind, Tokens, Ui, Value, block, divider, icons, json, place, section, set_temp_bool, sub,
+    temp_bool, units, vec2,
 };
 
 // ---------------------------------------------------------------- Flex Layout
@@ -157,6 +157,22 @@ pub(super) fn flex_section(app: &mut DesignApp, ui: &mut Ui) {
     framework::flex_section(app, ui)
 }
 
+/// Flex Layout in Properties, where it applies: the whole section for a Flex Layout container, one Create Flex Layout
+/// button with several objects selected, nothing for one plain object. `objects` is how many are selected.
+pub(super) fn flex_properties(app: &mut DesignApp, ui: &mut Ui, objects: usize) {
+    let container = selected_container(app).is_some();
+    if !container && objects < 2 {
+        return;
+    }
+    section(ui, crate::i18n::tr(&app.ui.language, "Flex Layout"), true);
+    if container {
+        flex_section(app, ui);
+    } else {
+        framework::create_button(app, ui);
+    }
+    divider(ui);
+}
+
 /// Window › Flex Layout.
 pub fn flex_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
@@ -228,6 +244,17 @@ mod framework {
             }
         }
         picked
+    }
+
+    /// The Create Flex Layout button that stands for the section while the selection holds no container.
+    pub(super) fn create_button(app: &mut DesignApp, ui: &mut Ui) {
+        let label = crate::i18n::tr(&app.ui.language, "Create Flex Layout");
+        let b = block(ui, FIELD_H);
+        let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, &st.selection.items));
+        let id = ui.make_persistent_id(("flex-create-button", owner));
+        if crate::framework_transform::icon_button(ui, sub(b, 0.0, 0.0, 23.0, FIELD_H), id, "panel-flex", label, false) {
+            let _ = app.run("flex.add", json!({}));
+        }
     }
 
     pub(super) fn flex_section(app: &mut DesignApp, ui: &mut Ui) {
@@ -736,6 +763,7 @@ mod application_flex_create_direction_wrap {
             label: after.docs[active].history.undo.last().unwrap().label.clone(),
             doc: after.docs[active].doc.clone(),
             selection: after.docs[active].selection.clone(),
+            pasteboard_bounds: after.docs[active].pasteboard_bounds.clone(),
         }];
         assert_eq!(format!("{now:?}"), format!("{expected_undo:?}"), "complete Undo state, including unrelated metadata and exact redo contents");
         h.state_mut().app.run("edit.redo", json!({})).unwrap();
@@ -773,7 +801,14 @@ mod application_flex_create_direction_wrap {
             let mut h = harness(app, parent, 380.0);
             let untouched = item(&h.state().app, made.untouched).clone();
             let before = quiet(&h.state().app);
-            click_choice(&mut h, CREATE);
+            if matches!(parent, Parent::Properties) {
+                // Properties offers Create Flex Layout as an icon button while the selection holds no container.
+                let name = translated(&h, CREATE);
+                let at = h.get_by_role_and_label(egui::accesskit::Role::Button, &name).rect().center();
+                click_at(&mut h, at);
+            } else {
+                click_choice(&mut h, CREATE);
+            }
             assert_command(&h.state().app, &before, "flex.add", json!({}), true);
             let container = selected(&h.state().app);
             assert_eq!(child_ids(&h.state().app, container), made.ids);

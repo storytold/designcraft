@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, bad, cmd, has_doc, ok, str_param};
+use super::{CommandSpec, bad, cmd, has_doc, str_param};
 use crate::{EngineError, Result, Session};
 
 const ID: &str = "file.exportBatch";
@@ -21,9 +21,8 @@ const MAX_PIXELS: f64 = 8.0e7;
 const MAX_NAME: usize = 120;
 /// The most bytes an export returns in its reply (no `dir`): past it, export to a folder.
 const MAX_INLINE_BYTES: usize = 512 << 20;
-/// The most saved export presets, and the longest preset name.
+/// The most saved export presets.
 const MAX_PRESETS: usize = 100;
-const MAX_PRESET_NAME: usize = 80;
 
 /// What a version is exported as.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,7 +112,39 @@ impl Default for ExportJob {
     }
 }
 
-/// A saved export preset.
+/// Export presets: a job, as `file.saveExportPreset` keeps it.
+impl crate::presets::PresetKind for ExportJob {
+    const ID: &'static str = "exportJob";
+    const LABEL: &'static str = "Export Presets";
+    const MAX_USER: usize = MAX_PRESETS;
+
+    fn builtins() -> Vec<(String, Self)> {
+        builtin_presets().into_iter().map(|p| (p.name, p.job)).collect()
+    }
+
+    fn check(&mut self) -> std::result::Result<(), String> {
+        check_job(self)
+    }
+
+    fn from_legacy(v: &Value) -> Option<(String, Self)> {
+        let name = v.get("name")?.as_str()?.to_owned();
+        Some((name, serde_json::from_value(v.get("job")?.clone()).ok()?))
+    }
+
+    fn summary(&self) -> Vec<(&'static str, String)> {
+        let yes_no = |b: bool| if b { "Yes" } else { "No" }.to_owned();
+        vec![
+            ("Versions", self.versions.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")),
+            ("Layouts", if self.layouts.is_empty() { "All".to_owned() } else { self.layouts.join(", ") }),
+            ("File Name", self.file_name.clone()),
+            ("All Layouts in One File", yes_no(self.combine)),
+            ("A Folder per Version", yes_no(self.folders)),
+        ]
+    }
+}
+
+/// An export preset as File › Export Layouts and Versions lists it, and as older builds kept it
+/// in the preferences (`Prefs::export_presets`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ExportPreset {
@@ -169,24 +200,20 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.exportBatch", "Export Layouts and Versions…", ["File"], None,
-            "{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: \"{document} - {layout}\" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads?, compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`), dir?: folder to write into, dryRun?: bool (list the files only), date?: \"YYYY-MM-DD\" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}",
+            "{job?: {layouts?: [layout names] (default all), combine?: bool (PDF: all the layouts in one file), fileName?: \"{document} - {layout}\" (also {version}, {date}), versions: [{name, format: pdf|png|jpeg, bleed?, marks?: {crop?, bleed?, pageInfo?}, standard?: none|x4|a2b, spreads?, compressImages?, ppi?: 150, quality?: 85}], folders?: bool (default true: a folder per version)}, preset?: name (instead of or under `job`; also `preset.*` with kind `exportJob`), dir?: folder to write into, dryRun?: bool (list the files only), date?: \"YYYY-MM-DD\" (for {date})} → {files: [{path, version, layout, pages, bytes, base64? (no dir)}], warnings}",
             has_doc, export_batch),
         cmd!(query "file.exportPresets", "Export Presets", [], None,
-            "{} → {presets: [{name, job, builtIn}], versions: [the ready-made versions]}", super::always, |s, _| {
+            "{} → {presets: [{name, job, builtIn}], versions: [the ready-made versions]} (also `preset.*` with kind `exportJob`)", super::always, |s, _| {
             let mut presets: Vec<Value> = builtin_presets().into_iter().map(|p| json!({"name": p.name, "job": p.job, "builtIn": true})).collect();
-            presets.extend(s.prefs.export_presets.iter().map(|p| json!({"name": p.name, "job": p.job, "builtIn": false})));
+            presets.extend(crate::presets::saved::<ExportJob>(s).into_iter().map(|(name, job)| json!({"name": name, "job": job, "builtIn": false})));
             Ok(json!({"presets": presets, "versions": version_templates()}))
         }),
         cmd!(noundo "file.saveExportPreset", "Save Export Preset", [], None,
-            "{name, job} — kept with the preferences; a saved preset of that name is replaced, built-in names are refused", super::always, save_preset),
-        cmd!(noundo "file.deleteExportPreset", "Delete Export Preset", [], None, "{name} — a saved export preset", super::always, |s, p| {
-            let name = str_param(p, "name").unwrap_or_default().trim().to_string();
-            let before = s.prefs.export_presets.len();
-            s.prefs.export_presets.retain(|x| !x.name.eq_ignore_ascii_case(&name));
-            if s.prefs.export_presets.len() == before {
-                return Err(bad("file.deleteExportPreset", format!("no saved export preset `{name}`")));
-            }
-            ok()
+            "{name, job} — kept with the user's presets; a saved preset of that name is replaced, built-in names are refused; characters a file name can't hold become `-` and square brackets around the name go (numbered when another preset has that spelling), and the old name still finds it (also `preset.*` with kind `exportJob`)", super::always, save_preset),
+        cmd!(noundo "file.deleteExportPreset", "Delete Export Preset", [], None, "{name} → {warning?} — a saved export preset; `warning` says when a default or old name naming it could not be cleared, after it is deleted (also `preset.*` with kind `exportJob`)", super::always, |s, p| {
+            let name = str_param(p, "name").unwrap_or_default().to_string();
+            let warning = crate::presets::delete_legacy::<ExportJob>(s, "file.deleteExportPreset", &name)?;
+            Ok(crate::cmd::presets::with_warning(json!({}), warning))
         }),
     ]
 }
@@ -194,45 +221,40 @@ pub fn specs() -> Vec<CommandSpec> {
 fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.saveExportPreset";
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(CMD, "missing `name`"))?.to_string();
-    if name.chars().count() > MAX_PRESET_NAME {
-        return Err(bad(CMD, format!("a preset name has at most {MAX_PRESET_NAME} characters")));
-    }
-    if builtin_presets().iter().any(|b| b.name.eq_ignore_ascii_case(&name)) {
-        return Err(bad(CMD, format!("`{name}` is a built-in preset")));
-    }
     let job = job_param(CMD, p.get("job").ok_or_else(|| bad(CMD, "missing `job`"))?)?;
-    let presets = &mut s.prefs.export_presets;
-    presets.retain(|x| !x.name.eq_ignore_ascii_case(&name));
-    if presets.len() >= MAX_PRESETS {
-        return Err(bad(CMD, format!("at most {MAX_PRESETS} saved export presets")));
-    }
-    presets.push(ExportPreset { name: name.clone(), job });
+    let name = crate::presets::save_legacy(s, &name, job).map_err(|e| bad(CMD, e))?;
     Ok(json!({"name": name}))
 }
 
 /// A job from JSON, checked: versions present and sane, numbers in range.
 fn job_param(cmd: &str, v: &Value) -> Result<ExportJob> {
     let mut job: ExportJob = serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("bad `job`: {e}")))?;
+    check_job(&mut job).map_err(|e| bad(cmd, e))?;
+    Ok(job)
+}
+
+/// `job` checked, its numbers clamped to their ranges.
+fn check_job(job: &mut ExportJob) -> std::result::Result<(), String> {
     if job.versions.is_empty() {
-        return Err(bad(cmd, "a job needs at least one version"));
+        return Err("a job needs at least one version".into());
     }
     if job.versions.len() > MAX_VERSIONS {
-        return Err(bad(cmd, format!("at most {MAX_VERSIONS} versions")));
+        return Err(format!("at most {MAX_VERSIONS} versions"));
     }
     if job.file_name.chars().count() > 400 {
-        return Err(bad(cmd, "the file name template is too long"));
+        return Err("the file name template is too long".into());
     }
     for v in &mut job.versions {
         if !v.ppi.is_finite() {
-            return Err(bad(cmd, format!("version `{}`: `ppi` is a number", v.name)));
+            return Err(format!("version `{}`: `ppi` is a number", v.name));
         }
         v.ppi = v.ppi.clamp(36.0, 1200.0);
         v.quality = v.quality.clamp(1, 100);
         if designcraft_pdf::Standard::parse(&v.standard).is_none() {
-            return Err(bad(cmd, format!("version `{}`: unknown standard `{}` (none, x4, a2b)", v.name, v.standard)));
+            return Err(format!("version `{}`: unknown standard `{}` (none, x4, a2b)", v.name, v.standard));
         }
     }
-    Ok(job)
+    Ok(())
 }
 
 /// The pages (absolute, 0-based) of each chosen layout, by name; `names` empty: every layout.
@@ -423,14 +445,8 @@ fn write_into(_dir: &str, _rel: &str, _bytes: &[u8]) -> Result<String> {
 fn export_batch(s: &mut Session, p: &Value) -> Result<Value> {
     let job = match (p.get("job"), str_param(p, "preset")) {
         (Some(j), _) => job_param(ID, j)?,
-        (None, Some(name)) => {
-            let preset = builtin_presets()
-                .into_iter()
-                .chain(s.prefs.export_presets.iter().cloned())
-                .find(|x| x.name.eq_ignore_ascii_case(name.trim()))
-                .ok_or_else(|| bad(ID, format!("no export preset `{name}`")))?;
-            job_param(ID, &serde_json::to_value(&preset.job).map_err(|e| bad(ID, e.to_string()))?)?
-        }
+        // The store checks a preset as `job_param` checks a job.
+        (None, Some(name)) => crate::presets::get_legacy::<ExportJob>(s, name).ok_or_else(|| bad(ID, format!("no export preset `{name}`")))?,
         (None, None) => return Err(bad(ID, "give a `job` or a `preset`")),
     };
     let date = match str_param(p, "date") {
