@@ -957,6 +957,33 @@ mod framework_path {
         assert!(h.query_by_label("Page 1").is_none(), "Page 1 scrolled out of it");
     }
 
+    /// The wheel stops at the end of the list: the last page stays in view, and the first too when all fit.
+    #[test]
+    fn the_pages_area_does_not_scroll_past_the_last_page() {
+        for (pages, all_fit) in [(2, true), (30, false)] {
+            let mut h = open(app_with(pages, false), vec2(280.0, 520.0));
+            let over = pos_of(&h, "Page 1");
+            event(&mut h, Event::PointerMoved(over), Modifiers::NONE);
+            for _ in 0..150 {
+                event(
+                    &mut h,
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -400.0),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: Modifiers::NONE,
+                        source: egui::MouseWheelSource::Wheel,
+                    },
+                    Modifiers::NONE,
+                );
+            }
+            // The accessible rectangle of a page is what the list shows of it.
+            let shown = |label: &str| h.query_by_label(label).map(|page| page.rect()).is_some_and(|r| r.width() > 1.0 && r.height() > 1.0);
+            assert!(shown(&format!("Page {pages}")), "the last of {pages} pages stays in view");
+            assert_eq!(shown("Page 1"), all_fit, "{pages} pages");
+        }
+    }
+
     /// The area follows the current page: going to a page far down brings its spread into view, once.
     #[test]
     fn the_pages_area_follows_the_current_page() {

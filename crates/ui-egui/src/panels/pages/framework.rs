@@ -829,12 +829,14 @@ fn parent_tile(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document
 fn pages(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan, drop: &mut Option<PageDrop>) {
     let scroll = if p.columns { Scroll::both() } else { Scroll::vertical() };
     Stack::new().id_salt("pages_spreads").fill_width().scroll(scroll).room_height(p.pages_h).show(ui, |ui, _| {
+        let top = ui.max_rect().min.y;
         ui.add_space(4.0);
         let trailing = if p.columns { layout_columns(app, ui, doc, p, drop) } else { spreads(app, ui, doc, p, 0..doc.spreads.len(), drop) };
-        // Right-click on the empty part of the panel: the short menu.
-        let rest = ui.available_rect_before_wrap();
+        // Right-click on the empty part of the panel: the short menu. It reaches to the end of the view; the room the
+        // scrolled content is offered has no end.
+        let rest = p.pages_h - (ui.available_rect_before_wrap().min.y - top);
         // A point short of the view, so the empty part never makes the region scroll that has nothing to scroll to.
-        let (_, empty) = ui.allocate_space(vec2(ui.available_width(), (rest.height() - 1.0).max(8.0)));
+        let (_, empty) = ui.allocate_space(vec2(ui.available_width(), (rest - 1.0).max(8.0)));
         let out = PageCell::plain().id_salt("pages_empty").show_at(ui, empty);
         if let Some(line) = trailing {
             let visible_empty = empty.intersect(ui.clip_rect());
