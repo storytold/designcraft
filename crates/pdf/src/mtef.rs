@@ -9,6 +9,8 @@ use craft_pdf::syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Str
 
 /// Maximum decoded stream size inspected for MTEF (4 MiB).
 const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum decoded bytes across one whole-document object scan (32 MiB).
+const MAX_SCAN_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum PDF input size inspected for MTEF (8 MiB).
 const MAX_PDF_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum PDF objects scanned so adversarial files cannot stall extraction.
@@ -67,12 +69,19 @@ fn extract_from_parsed_pdf(pdf: &Pdf, page: usize) -> Option<Vec<u8>> {
 }
 
 fn scan_pdf_objects(pdf: &Pdf) -> Option<Vec<u8>> {
+    // Shared by every stream, so many small compressible streams cannot multiply the per-stream cap.
+    let mut budget = MAX_SCAN_BYTES;
     for (scanned, obj) in pdf.objects().into_iter().enumerate() {
         if scanned >= MAX_OBJECTS_SCANNED {
             break;
         }
         let found = match obj {
-            Object::Stream(stream) => scan_stream_for_mtef(&stream),
+            Object::Stream(stream) => {
+                // Unsupported and broken streams are skipped, but still pay for what they inflated.
+                let (decoded, used) = decode_counted(&stream, MAX_STREAM_BYTES.min(budget));
+                budget = budget.checked_sub(used)?;
+                decoded.ok().and_then(match_mtef)
+            }
             Object::Dict(dict) => scan_dict_strings(&dict),
             _ => None,
         };
@@ -102,28 +111,40 @@ enum DecodeError {
     UnsupportedOrInvalid,
 }
 
-fn decode_bounded_with_limit(stream: &Stream<'_>, max_bytes: usize) -> Result<Vec<u8>, DecodeError> {
+/// Decode `stream` to at most `max_bytes`, also returning the bytes produced, even on failure.
+fn decode_counted(stream: &Stream<'_>, max_bytes: usize) -> (Result<Vec<u8>, DecodeError>, usize) {
     let dict = stream.dict();
     let raw = stream.raw_data();
     if !dict.contains_key(b"Filter") {
-        return if raw.len() <= max_bytes { Ok(raw.to_vec()) } else { Err(DecodeError::BudgetExceeded) };
+        return if raw.len() <= max_bytes { (Ok(raw.to_vec()), raw.len()) } else { (Err(DecodeError::BudgetExceeded), max_bytes + 1) };
     }
     if is_single_flate_filter(dict) {
         let mut out = Vec::new();
-        let mut dec = flate2::read::ZlibDecoder::new(raw.as_ref()).take((max_bytes + 1) as u64);
-        dec.read_to_end(&mut out).map_err(|_| DecodeError::UnsupportedOrInvalid)?;
-        return if out.len() <= max_bytes { Ok(out) } else { Err(DecodeError::BudgetExceeded) };
+        let mut dec = flate2::read::ZlibDecoder::new(raw.as_ref());
+        let read = (&mut dec).take((max_bytes + 1) as u64).read_to_end(&mut out);
+        // `total_out` also covers bytes from the call that reported an error.
+        let used = out.len().max(usize::try_from(dec.total_out()).unwrap_or(usize::MAX)).min(max_bytes + 1);
+        let result = match read {
+            Err(_) => Err(DecodeError::UnsupportedOrInvalid),
+            Ok(_) if out.len() > max_bytes => Err(DecodeError::BudgetExceeded),
+            Ok(_) => Ok(out),
+        };
+        return (result, used);
     }
     // Skip streams with /DecodeParms or other/chained filters so unbounded decompression cannot occur.
-    Err(DecodeError::UnsupportedOrInvalid)
+    (Err(DecodeError::UnsupportedOrInvalid), 0)
+}
+
+fn decode_bounded_with_limit(stream: &Stream<'_>, max_bytes: usize) -> Result<Vec<u8>, DecodeError> {
+    decode_counted(stream, max_bytes).0
 }
 
 fn decode_bounded(stream: &Stream<'_>) -> Option<Vec<u8>> {
     decode_bounded_with_limit(stream, MAX_STREAM_BYTES).ok()
 }
 
-fn scan_stream_for_mtef(stream: &Stream<'_>) -> Option<Vec<u8>> {
-    let decoded = decode_bounded(stream)?;
+/// The MTEF payload held by a decoded stream, if it is one.
+fn match_mtef(decoded: Vec<u8>) -> Option<Vec<u8>> {
     if let Some(found) = find_mathtype_text(&decoded) {
         return Some(found);
     }
@@ -145,27 +166,23 @@ fn scan_page_for_mtef(pdf: &Pdf, page_dict: &Dict<'_>) -> Option<Vec<u8>> {
     } else if let Some(arr) = page_dict.get::<Array<'_>>(b"Contents") {
         let mut remaining = MAX_STREAM_BYTES;
         for item in arr.iter::<Stream<'_>>().take(64) {
-            let needs_sep = !content_buf.is_empty() && !content_buf.last().is_some_and(|b| b.is_ascii_whitespace());
-            let sep_bytes = usize::from(needs_sep);
-            let budget = remaining.checked_sub(sep_bytes)?;
-            match decode_bounded_with_limit(&item, budget) {
-                Ok(decoded) => {
-                    if let Some(found) = find_mathtype_text(&decoded) {
-                        return Some(found);
-                    }
-                    if looks_like_ole_mtef(&decoded) {
-                        return Some(decoded);
-                    }
-                    if needs_sep && !decoded.first().is_some_and(|b| b.is_ascii_whitespace()) {
-                        content_buf.push(b' ');
-                        remaining -= 1;
-                    }
-                    remaining -= decoded.len();
-                    content_buf.extend_from_slice(&decoded);
-                }
-                Err(DecodeError::BudgetExceeded) => return None,
-                Err(DecodeError::UnsupportedOrInvalid) => {}
+            // A stream that cannot be decoded leaves a gap: joining its neighbours could pair a
+            // `Do` with a name it never followed, so give up on the page instead.
+            let decoded = decode_bounded_with_limit(&item, remaining).ok()?;
+            if let Some(found) = find_mathtype_text(&decoded) {
+                return Some(found);
             }
+            if looks_like_ole_mtef(&decoded) {
+                return Some(decoded);
+            }
+            // Only a line break ends a `%` comment left open by the previous stream.
+            let is_eol = |b: &u8| matches!(b, b'\n' | b'\r');
+            let needs_sep = !decoded.is_empty() && content_buf.last().is_some_and(|b| !is_eol(b)) && !decoded.first().is_some_and(is_eol);
+            remaining = remaining.checked_sub(decoded.len() + usize::from(needs_sep))?;
+            if needs_sep {
+                content_buf.push(b'\n');
+            }
+            content_buf.extend_from_slice(&decoded);
         }
     }
     if content_buf.is_empty() {
@@ -482,5 +499,92 @@ mod tests {
             1,
         );
         assert!(extract_mtef_payload(&pdf_over_budget, 0).is_none());
+    }
+
+    const EQ_FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 60 24]";
+
+    fn plain_stream(dict_extra: &str, payload: &[u8]) -> Vec<u8> {
+        let mut out = format!("<< {dict_extra} /Length {} >>\nstream\n", payload.len()).into_bytes();
+        out.extend_from_slice(payload);
+        out.extend_from_slice(b"\nendstream");
+        out
+    }
+
+    /// Two pages; page 1 has `contents` (objects 6 onwards) and `/Fm1` (object 5) holding an equation.
+    fn two_page_pdf(contents: Vec<Vec<u8>>) -> Vec<u8> {
+        let refs: Vec<String> = (0..contents.len()).map(|i| format!("{} 0 R", i + 6)).collect();
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] /Contents [{}] /Resources << /XObject << /Fm1 5 0 R >> >> >>",
+                refs.join(" ")
+            )
+            .into_bytes(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] >>".to_vec(),
+            flate_stream(EQ_FORM, b"%MathType!MTEF!2!1!+-\n%form!\n"),
+        ];
+        objects.extend(contents);
+        build_pdf(&objects, 1)
+    }
+
+    /// One blank page, then `fillers`, then an equation stream no page refers to.
+    fn filler_pdf(filler: &[u8], fillers: usize) -> Vec<u8> {
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] >>".to_vec(),
+        ];
+        objects.extend(std::iter::repeat_n(filler.to_vec(), fillers));
+        objects.push(flate_stream("", b"%MathType!MTEF!2!1!+-\n%last!\n"));
+        build_pdf(&objects, 1)
+    }
+
+    #[test]
+    fn object_scan_shares_one_decoded_byte_budget() {
+        let filler = flate_stream("", &vec![0u8; MAX_STREAM_BYTES]);
+        let fit = MAX_SCAN_BYTES / MAX_STREAM_BYTES;
+        assert!(extract_mtef_payload(&filler_pdf(&filler, fit - 1), 0).is_some());
+        assert!(extract_mtef_payload(&filler_pdf(&filler, fit), 0).is_none());
+    }
+
+    #[test]
+    fn object_scan_budget_counts_streams_that_fail_part_way() {
+        // A wrong Adler-32 trailer: the whole stream inflates, then decoding fails.
+        let mut filler = flate_stream("", &vec![0u8; MAX_STREAM_BYTES]);
+        let check = filler.len() - b"\nendstream".len() - 1;
+        filler[check] ^= 0xff;
+        let fit = MAX_SCAN_BYTES / MAX_STREAM_BYTES;
+        // Unsupported or broken streams are still skipped while budget remains.
+        assert!(extract_mtef_payload(&filler_pdf(&filler, 1), 0).is_some());
+        assert!(extract_mtef_payload(&filler_pdf(&filler, fit + 1), 0).is_none());
+    }
+
+    #[test]
+    fn contents_comment_does_not_swallow_the_next_stream() {
+        for second in [&b"/Fm1 Do"[..], b" /Fm1 Do"] {
+            let pdf = two_page_pdf(vec![plain_stream("", b"q Q % note"), plain_stream("", second)]);
+            assert!(extract_mtef_payload(&pdf, 0).is_some(), "second stream {second:?}");
+        }
+    }
+
+    #[test]
+    fn contents_separator_is_charged_only_when_inserted() {
+        let mut first = vec![b' '; MAX_STREAM_BYTES - 1];
+        let tail = first.len() - b"/Fm1 Do".len();
+        first[tail..].copy_from_slice(b"/Fm1 Do");
+        let pdf = two_page_pdf(vec![flate_stream("", &first), plain_stream("", b"\n")]);
+        assert!(extract_mtef_payload(&pdf, 0).is_some());
+    }
+
+    #[test]
+    fn undecodable_contents_stream_never_joins_its_neighbours() {
+        // The complete content is `/Fm1 MP /Actual Do`: `/Fm1` is never invoked.
+        let pdf = two_page_pdf(vec![
+            plain_stream("", b"/Fm1 "),
+            plain_stream("/Filter /ASCIIHexDecode", b"4D50202F41637475616C20>"),
+            plain_stream("", b"Do"),
+        ]);
+        assert!(extract_mtef_payload(&pdf, 0).is_none());
     }
 }
