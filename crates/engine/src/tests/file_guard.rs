@@ -23,7 +23,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("engine/src/file_access.rs", "the root check itself (resolves links with the file system)"),
     (
         "engine/src/atomic.rs",
-        "how a write reaches the disk; commands call it only through io::write_file, io::write_file_checked and io::replace_with",
+        "how a write reaches the disk; commands call it only through io::write_file, io::write_file_checked, io::replace_with and io::replace_checked",
     ),
     (
         "engine/src/recovery.rs",
@@ -52,6 +52,10 @@ const ALLOWED: &[(&str, &str)] = &[
     (
         "mcp/src/agents.rs",
         "reads and writes the agent settings file in the app's own settings folder (fixed name, not agent input); the settings choose the agent folders, so no agent folder may hold them",
+    ),
+    (
+        "engine/src/presets.rs",
+        "touches only the migration marker `legacy-migrated`, the default presets file `defaults.json`, the old-name record `legacy-names.json` and the moved-entry record `legacy-moved.json`, fixed names in the app's own settings folder the host chooses; no command parameter or document field names them. The preset files in that folder are read and written by craft-settings' `PresetFolder`",
     ),
 ];
 

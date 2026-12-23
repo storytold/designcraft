@@ -12,7 +12,7 @@ pub(super) fn pick_up_format(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "type.pickUpFormat";
     let frame = id_param(p, "frame").ok_or_else(|| bad(ID, "missing frame"))?;
     let pt = point_param(p, "point").ok_or_else(|| bad(ID, "missing point"))?;
-    let (sid, b, cell) = hit_byte_with(s, frame, pt, compose::hit_char).ok_or_else(|| bad(ID, "not a text frame"))?;
+    let (sid, b, cell) = hit_byte_with(s, frame, pt, compose::hit_char).ok_or_else(|| super::caret::miss(s, frame, pt, ID))?;
     let st = s.doc()?;
     let sel = st.selection.text.ok_or_else(|| bad(ID, "select the text to format"))?;
     let src = st.doc.text_story(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
@@ -50,7 +50,7 @@ pub(crate) struct Target {
 pub(crate) fn format_targets(s: &Session) -> Vec<Target> {
     let Some(st) = s.active() else { return vec![] };
     if let Some(ts) = st.selection.cells
-        && let Some(t) = st.doc.story(ts.story).and_then(|x| x.tables.get(&ts.table))
+        && let Some(t) = st.doc.story(ts.story).and_then(|x| x.find_table(ts.table))
     {
         let mut v = Vec::new();
         for (r, c) in t.selected_owners(ts.range) {
@@ -707,8 +707,25 @@ pub(super) fn leading_step(s: &mut Session, delta: f64) -> Result<Value> {
     })
 }
 
+/// Break the link of paragraph `pf` to its style: its resolved paragraph and character formatting
+/// become local overrides over [No Paragraph Style], so it looks the same with no style.
+pub(crate) fn unlink_para(styles: &designcraft_doc::Styles, pf: &mut designcraft_doc::ParaFormat) {
+    let (pp, pc) = styles.resolve_para(pf);
+    // The overrides are what differs from [No Paragraph Style] as this document defines it.
+    let (plain_pp, plain_pc) = styles.resolve_para_style(designcraft_doc::styles::NO_PARA_STYLE);
+    pf.style = designcraft_doc::styles::NO_PARA_STYLE.into();
+    pf.para = plain_pp.delta(&pp);
+    pf.chars = plain_pc.delta(&pc);
+}
+
+/// Break the link of run format `f` to its character style, in a paragraph whose resolved
+/// character formatting is `pc`: what the style set becomes local overrides over [None].
+pub(crate) fn unlink_run(styles: &designcraft_doc::Styles, pc: &designcraft_doc::CharProps, f: &mut designcraft_doc::CharFormat) {
+    let cp = styles.resolve_char(pc, f);
+    *f = designcraft_doc::CharFormat { style: designcraft_doc::story::NO_CHAR_STYLE.into(), over: pc.delta(&cp) };
+}
+
 pub(super) fn break_link(s: &mut Session, p: &Value) -> Result<Value> {
-    use designcraft_doc::{CharFormat, CharProps, ParaProps};
     let para = match p.get("kind").and_then(Value::as_str).unwrap_or("paragraph") {
         "paragraph" => true,
         "character" => false,
@@ -721,12 +738,7 @@ pub(super) fn break_link(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(st) = d.text_story_mut(t.story, t.cell) else { continue };
             let r = t.range.clone();
             if para {
-                st.format_paras(r, |pf| {
-                    let (pp, pc) = styles.resolve_para(pf);
-                    pf.style = designcraft_doc::styles::NO_PARA_STYLE.into();
-                    pf.para = ParaProps::default().delta(&pp);
-                    pf.chars = CharProps::default().delta(&pc);
-                });
+                st.format_paras(r, |pf| unlink_para(&styles, pf));
             } else {
                 let ranges = st.para_ranges();
                 for (pi, pr) in ranges.into_iter().enumerate() {
@@ -735,10 +747,7 @@ pub(super) fn break_link(s: &mut Session, p: &Value) -> Result<Value> {
                         continue;
                     }
                     let (_, pc) = styles.resolve_para(&st.paras[pi]);
-                    st.format_chars(a..b, |f| {
-                        let cp = styles.resolve_char(&pc, f);
-                        *f = CharFormat { style: designcraft_doc::story::NO_CHAR_STYLE.into(), over: pc.delta(&cp) };
-                    });
+                    st.format_chars(a..b, |f| unlink_run(&styles, &pc, f));
                 }
             }
         }

@@ -133,16 +133,20 @@ fn font_warnings(skipped: Vec<String>) -> Vec<String> {
 }
 
 /// `file.openPackage {files: [{path, base64}]}`: open the package's document (see
-/// [`package_document`]) with the fonts of the `Document Fonts` folder beside it.
+/// [`package_document`]) with the fonts of the `Document Fonts` folder beside it, under the
+/// colour policies on open (as file.open).
 pub(super) fn file_open_package(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "file.openPackage";
     let files = files_param(ID, p)?;
+    // Refused before anything opens.
+    crate::cmd::edit::profile_choices(p, ID, true)?;
     let document =
         package_document(files.iter().map(|(p, _)| *p)).ok_or_else(|| bad(ID, "no DesignCraft, IDML or InDesign document in the package"))?;
     let fonts: Vec<(String, Vec<u8>)> =
         files.iter().filter(|(p, _)| beside_document(document, p)).map(|(p, b)| ((*p).to_string(), base64_decode(b))).collect();
     let doc = files.iter().find(|(p, _)| *p == document).map(|(_, b)| base64_decode(b)).unwrap_or_default();
-    open_with_fonts(s, document, &doc, fonts)
+    let r = open_with_fonts(s, document, &doc, fonts)?;
+    super::open_profiles(s, p, ID, r)
 }
 
 /// Open the document `path` (`bytes`) handed over with `fonts`, its document fonts.

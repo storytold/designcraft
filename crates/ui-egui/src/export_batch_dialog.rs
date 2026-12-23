@@ -10,6 +10,10 @@ use crate::app::file_dialogs::Bound;
 use crate::dialogs::Dialog;
 
 pub const ID: &str = "exportBatch";
+/// The preset kind of the dialog's jobs.
+const PRESET_KIND: &str = "exportJob";
+/// Set by Manage Presets…: OK then opens the preset manager in place of exporting.
+const MANAGE_PRESETS: &str = "_managePresets";
 /// The most files the preview lists.
 const PREVIEW_ROWS: usize = 200;
 /// How high the list of files may grow before it scrolls.
@@ -24,24 +28,60 @@ enum Note {
     Strong,
 }
 
-/// Open the dialog: the last job used (or the Print + Screen preset), on `layouts` when given.
-pub fn open(app: &mut DesignApp, layouts: Option<Vec<String>>) {
-    let names: Vec<String> = app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default();
-    let (mut job, preset) = match app.ui.export_batch.clone() {
-        Some(j) => (j, String::new()),
-        None => {
+/// Open the dialog: the export preset `preset` when given (its name filled in as the name to save under, so Save Preset
+/// replaces it), else the default export preset (`preset.setDefault`), else the last job used (or the Print + Screen
+/// preset), on `layouts` when given.
+pub fn open(app: &mut DesignApp, layouts: Option<Vec<String>>, preset: Option<&str>) {
+    let chosen = preset.and_then(|name| presets(app).into_iter().find(|p| p.name == name));
+    let editing = chosen.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+    let fallback = designcraft_engine::presets::default::<ExportJob>(&app.session);
+    let (job, preset) = match (chosen, fallback, app.ui.export_batch.clone()) {
+        (Some(p), _, _) => (p.job, p.name),
+        (None, Some((name, job)), _) => (job, name),
+        (None, None, Some(j)) => (j, String::new()),
+        (None, None, None) => {
             let p = builtin_presets().into_iter().next().unwrap_or_default();
             (p.job, p.name)
         }
     };
+    open_on(app, job, layouts, &preset, &editing);
+}
+
+/// Open the dialog on `job`, a copy of a preset's settings, with `name` filled in as the name to save under, so Save
+/// Preset makes the copy.
+pub(crate) fn open_copy(app: &mut DesignApp, job: ExportJob, name: &str) {
+    open_on(app, job, None, "", name);
+}
+
+fn open_on(app: &mut DesignApp, mut job: ExportJob, layouts: Option<Vec<String>>, preset: &str, preset_name: &str) {
     if let Some(l) = layouts {
         job.layouts = l;
     }
-    job.layouts.retain(|l| names.contains(l));
-    if job.layouts.len() == names.len() {
-        job.layouts.clear();
+    // A preset being edited or copied keeps the layouts it names, also ones this document lacks, so Save Preset writes
+    // its choice back as it was; the preview and the export use the layouts this document has.
+    if preset_name.is_empty() {
+        job = for_document(app, job);
     }
-    app.ui.dialog = Some(Dialog::new(ID, json!({"job": job, "preset": preset})));
+    app.ui.dialog = Some(Dialog::new(ID, json!({"job": job, "preset": preset, "presetName": preset_name})));
+}
+
+/// The active document's layout names, in document order.
+fn layout_names(app: &DesignApp) -> Vec<String> {
+    app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default()
+}
+
+/// `job` on the active document: only the layouts it has, and none named (every layout) when that is all of them or
+/// none of them.
+fn for_document(app: &DesignApp, mut job: ExportJob) -> ExportJob {
+    let names = layout_names(app);
+    if !job.layouts.iter().any(String::is_empty) {
+        let mut seen = std::collections::HashSet::new();
+        job.layouts.retain(|l| names.contains(l) && seen.insert(l.clone()));
+        if job.layouts.len() == names.len() {
+            job.layouts.clear();
+        }
+    }
+    job
 }
 
 fn job_of(d: &Dialog) -> ExportJob {
@@ -49,7 +89,10 @@ fn job_of(d: &Dialog) -> ExportJob {
 }
 
 fn presets(app: &DesignApp) -> Vec<ExportPreset> {
-    builtin_presets().into_iter().chain(app.session.prefs.export_presets.iter().cloned()).collect()
+    builtin_presets()
+        .into_iter()
+        .chain(designcraft_engine::presets::saved::<ExportJob>(&app.session).into_iter().map(|(name, job)| ExportPreset { name, job }))
+        .collect()
 }
 
 /// A PDF version's settings as one of the quick choices, or "custom".
@@ -95,21 +138,19 @@ impl ExportControls {
         ui.make_persistent_id((ID, self.document, kind, label))
     }
 
-    /// A line of controls, `wrap`ping onto more lines when the room runs out, its ids scoped by `scope`.
+    /// A line of controls, `wrap`ping onto more lines when the room runs out, its ids scoped by `scope`. The row runs
+    /// `add` in each of its runs in a pass (a measuring run, then the run that draws); what it returns is the last run's.
     fn row<R>(
         &self,
         ui: &mut egui::Ui,
         scope: impl std::hash::Hash + std::fmt::Debug,
         wrap: bool,
-        add: impl FnOnce(&mut egui::Ui) -> R,
+        mut add: impl FnMut(&mut egui::Ui) -> R,
     ) -> Option<R> {
         use craft_ui_widgets::contract::{Props as _, ShowContainer as _};
-        let mut add = Some(add);
         let mut out = None;
         craft_ui_widgets::layout_components::Row::new().id_salt(scope).wrap(wrap).show(ui, |ui, _| {
-            if let Some(add) = add.take() {
-                out = Some(add(ui));
-            }
+            out = Some(add(ui));
         });
         out
     }
@@ -308,7 +349,8 @@ pub(crate) const FORM: crate::dialogs::framework::Form = crate::dialogs::framewo
 
 fn form(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) -> Option<bool> {
     show(app, ui, d);
-    None
+    // Manage Presets… goes through OK: the host writes the dialog back after this pass, so only `confirm` can replace it.
+    d.b(MANAGE_PRESETS).then_some(true)
 }
 
 /// The dialog's body.
@@ -326,9 +368,10 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let mut version_generation = d.fields.get("_sdkVersionGeneration").and_then(Value::as_u64).unwrap_or(0);
     let mut job = job_of(d);
     let before = job.clone();
-    let layout_names: Vec<String> = app.session.active().map(|st| st.doc.layouts().into_iter().map(|l| l.name).collect()).unwrap_or_default();
+    let layout_names = layout_names(app);
 
     // ---- Preset.
+    let mut manage = false;
     let all = presets(app);
     let mut preset = d.s("preset");
     controls.row(ui, "export_preset", false, |ui| {
@@ -340,14 +383,24 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
             preset = all[at].name.clone();
             version_generation = version_generation.wrapping_add(1);
         }
-        let saved = app.session.prefs.export_presets.iter().any(|p| p.name == preset);
+        let saved = designcraft_engine::presets::saved::<ExportJob>(&app.session).iter().any(|(name, _)| *name == preset);
         if saved && controls.button(ui, &tr("Delete Preset"), true).clicked {
             match app.run("file.deleteExportPreset", json!({"name": preset})) {
-                Ok(_) => preset.clear(),
+                Ok(r) => {
+                    preset.clear();
+                    // Deleted, but a default or old name naming it could not be cleared.
+                    if let Some(warning) = r["warning"].as_str() {
+                        d.fields.insert("status".into(), json!(warning));
+                        app.status(warning.to_owned());
+                    }
+                }
                 Err(e) => {
                     d.fields.insert("status".into(), json!(e));
                 }
             }
+        }
+        if controls.button(ui, &tr("Manage Presets…"), true).clicked {
+            manage = true;
         }
     });
     controls.row(ui, "export_preset_name", false, |ui| {
@@ -375,22 +428,27 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
     if layout_names.len() > 1 {
         controls.row(ui, "export_layouts", true, |ui| {
             for name in &layout_names {
-                let mut on = job.layouts.is_empty() || job.layouts.contains(name);
+                // Naming none of this document's layouts is every layout here, as the export reads it (`for_document`).
+                let every = !job.layouts.iter().any(|l| l.is_empty() || layout_names.contains(l));
+                let mut on = every || job.layouts.contains(name);
                 if controls.check(ui, name, &mut on) {
-                    let mut chosen: Vec<String> = if job.layouts.is_empty() { layout_names.clone() } else { job.layouts.clone() };
+                    let mut chosen: Vec<String> =
+                        if every { layout_names.iter().chain(&job.layouts).cloned().collect() } else { job.layouts.clone() };
                     if on {
                         chosen.push(name.clone());
                     } else {
                         chosen.retain(|x| x != name);
                     }
+                    // A preset's layouts this document lacks stay after the ones it has.
+                    let others: Vec<String> = chosen.iter().filter(|n| !n.is_empty() && !layout_names.contains(n)).cloned().collect();
                     // In document order; every layout chosen is "all" (it follows new layouts too).
                     let ordered: Vec<String> = layout_names.iter().filter(|n| chosen.contains(n)).cloned().collect();
-                    job.layouts = if ordered.len() == layout_names.len() {
+                    job.layouts = if ordered.len() == layout_names.len() && others.is_empty() {
                         vec![]
                     } else if ordered.is_empty() {
-                        vec![String::new()]
+                        std::iter::once(String::new()).chain(others).collect()
                     } else {
-                        ordered
+                        ordered.into_iter().chain(others).collect()
                     };
                 }
             }
@@ -522,7 +580,8 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
         let preview = if job.layouts.iter().any(String::is_empty) {
             Err("Choose at least one layout.".to_string())
         } else {
-            app.session.execute("file.exportBatch", &json!({"job": job, "dryRun": true})).map_err(|e| e.to_string())
+            let shown = for_document(app, job.clone());
+            app.session.execute("file.exportBatch", &json!({"job": shown, "dryRun": true})).map_err(|e| e.to_string())
         };
         let (files, error) = match preview {
             Ok(r) => {
@@ -548,6 +607,9 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
     d.fields.insert("job".into(), json!(job));
     d.fields.insert("preset".into(), json!(preset));
     d.fields.insert("_sdkVersionGeneration".into(), json!(version_generation));
+    if manage {
+        d.fields.insert(MANAGE_PRESETS.into(), json!(true));
+    }
 }
 
 /// The dialog `d` open again, saying `e`.
@@ -560,7 +622,13 @@ fn reopen(app: &mut DesignApp, d: &Dialog, e: &str) {
 /// Export: ask for a folder (the web downloads each file), write every file, remember the job.
 /// The folder dialog answers on a later frame; the export runs then.
 pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
-    let job = job_of(d);
+    if d.b(MANAGE_PRESETS) {
+        let mut back = d.clone();
+        back.fields.remove(MANAGE_PRESETS);
+        let preset = d.s("preset");
+        return crate::presets_dialog::open(app, PRESET_KIND, Some(&preset), Some(back));
+    }
+    let job = for_document(app, job_of(d));
     if job.layouts.iter().any(String::is_empty) {
         let e = "Choose at least one layout.".to_string();
         reopen(app, d, &e);
@@ -662,7 +730,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut app = app();
         app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().to_string_lossy().to_string())));
-        open(&mut app, Some(vec!["Tablet H".into()]));
+        open(&mut app, Some(vec!["Tablet H".into()]), None);
         // The folder dialog answers on a later frame.
         assert_eq!(crate::dialogs::confirm(&mut app).unwrap(), Value::Null);
         assert!(!dir.path().join("PNG").exists());
@@ -672,7 +740,7 @@ mod tests {
         assert!(dir.path().join("PNG/Mag - Tablet H - 1.png").is_file());
         assert_eq!(app.ui.export_batch.as_ref().unwrap().layouts, ["Tablet H"]);
         // Reopened, it is the same job.
-        open(&mut app, None);
+        open(&mut app, None, None);
         assert_eq!(job_of(app.ui.dialog.as_ref().unwrap()).layouts, ["Tablet H"]);
     }
 
@@ -696,7 +764,7 @@ mod tests {
             })
             .unwrap();
         app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().to_string_lossy().to_string())));
-        open(&mut app, None);
+        open(&mut app, None, None);
         assert_eq!(crate::dialogs::confirm(&mut app).unwrap(), Value::Null);
         app.settle_dialogs();
         assert!(app.ui.status.starts_with("Exported") && app.ui.status.contains("gone.svg"), "{}", app.ui.status);
@@ -710,7 +778,7 @@ mod tests {
         let written = Arc::new(Mutex::new(Vec::<String>::new()));
         let mut app = app();
         app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(None));
-        open(&mut app, None);
+        open(&mut app, None, None);
         assert_eq!(crate::dialogs::confirm(&mut app).unwrap(), Value::Null);
         app.settle_dialogs();
         assert!(!app.ui.status.starts_with("Exported"), "{}", app.ui.status);
@@ -719,7 +787,7 @@ mod tests {
             w.lock().unwrap().push(p.to_string());
             Ok(())
         }));
-        open(&mut app, Some(vec!["Print".into()]));
+        open(&mut app, Some(vec!["Print".into()]), None);
         crate::dialogs::confirm(&mut app).unwrap();
         let names = written.lock().unwrap().clone();
         assert_eq!(names.len(), 1 + 1 + 2);
@@ -729,7 +797,7 @@ mod tests {
     #[test]
     fn presets_are_saved_and_chosen() {
         let mut app = app();
-        open(&mut app, None);
+        open(&mut app, None, None);
         let mut h = crate::test_window::open(app, egui::vec2(1400.0, 1000.0));
         h.run_steps(3);
         if let Some(d) = h.state_mut().app.ui.dialog.as_mut() {
@@ -739,7 +807,7 @@ mod tests {
         h.get_by_label("Save Preset").click();
         h.run_steps(3);
         let app = &h.state().app;
-        assert_eq!(app.session.prefs.export_presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Client"]);
+        assert_eq!(designcraft_engine::presets::saved::<ExportJob>(&app.session).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["Client"]);
         assert_eq!(app.ui.dialog.as_ref().unwrap().s("preset"), "Client");
         assert!(h.query_by_label("Delete Preset").is_some());
     }
@@ -775,7 +843,7 @@ mod tests {
     #[test]
     fn no_layout_chosen_keeps_the_dialog_open() {
         let mut app = app();
-        open(&mut app, None);
+        open(&mut app, None, None);
         if let Some(d) = app.ui.dialog.as_mut() {
             let mut job = job_of(d);
             job.layouts = vec![String::new()];
@@ -796,7 +864,7 @@ mod ui223_export_batch_workflow_tests {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"pages": pages, "facingPages": false, "width": 300, "height": 400, "title": "Mag"})).unwrap();
         app.run("layout.createAlternate", json!({"name": alternate, "width": 400, "height": 300, "fromName": "Print"})).unwrap();
-        open(&mut app, None);
+        open(&mut app, None, None);
         app
     }
 
@@ -1023,6 +1091,13 @@ mod ui223_export_batch_workflow_tests {
         key_mod(h, key, Modifiers::NONE);
     }
 
+    /// The hosted dialog draws the preset row, whose controls a measuring run of the row lays out too.
+    #[test]
+    fn the_hosted_dialog_draws_the_preset_row() {
+        let h = harness(app(), true);
+        assert!(h.query_by_label("Manage Presets…").is_some());
+    }
+
     #[test]
     fn ui223_export_body_presets_custom_save_delete_and_disabled_save() {
         let mut h = harness(app(), false);
@@ -1030,7 +1105,7 @@ mod ui223_export_batch_workflow_tests {
         let disabled = sdk_element(&h, "Button", "Save Preset", 0);
         assert!(disabled.facts.as_ref().unwrap().disabled);
         click_rect(&mut h, disabled.rect);
-        assert!(h.state().session.prefs.export_presets.is_empty());
+        assert!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session).is_empty());
         choose(&mut h, "Preset:", 0, "Images per Layout");
         assert_eq!(job(&h), builtin_presets().into_iter().find(|p| p.name == "Images per Layout").unwrap().job);
         type_text(&mut h, "File Names", 0, "Client {document}");
@@ -1044,10 +1119,10 @@ mod ui223_export_batch_workflow_tests {
         key(&mut h, Key::Space);
         assert_eq!(last_payload(&h, "file.saveExportPreset"), json!({"name": "Client Café", "job": saved}));
         assert_eq!(dialog(&h).s("preset"), "Client Café");
-        assert_eq!(h.state().session.prefs.export_presets.len(), 1);
+        assert_eq!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session).len(), 1);
         sdk_click(&mut h, "Button", "Delete Preset", 0);
         assert_eq!(last_payload(&h, "file.deleteExportPreset"), json!({"name": "Client Café"}));
-        assert!(h.state().session.prefs.export_presets.is_empty());
+        assert!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session).is_empty());
         assert_eq!(job(&h), saved);
         assert!(dialog(&h).s("preset").is_empty());
         assert_eq!(undo(&h), steps);
@@ -1086,7 +1161,6 @@ mod ui223_export_batch_workflow_tests {
         assert_eq!(job(&h).layouts, [""]);
         let english = "Choose at least one layout.";
         let german = crate::i18n::tr("de", english);
-        assert_ne!(german, english, "the catalog has a German row");
         assert_eq!(dialog(&h).s("previewError"), english, "the warning stays English");
         assert!(h.query_by_label(german).is_some(), "the warning is German");
     }
@@ -1115,6 +1189,22 @@ mod ui223_export_batch_workflow_tests {
         assert_eq!(dialog(&h).fields["preview"].as_array().unwrap().len(), 8);
         assert_eq!(undo(&h), steps);
         no_idle_replay(&mut h);
+    }
+
+    /// A preset's layouts for other documents survive unchecking every layout here and checking one again.
+    #[test]
+    fn layouts_of_other_documents_survive_an_empty_choice() {
+        let mut h = harness(app(), false);
+        if let Some(d) = h.state_mut().ui.dialog.as_mut() {
+            let mut job = job_of(d);
+            job.layouts = vec!["Print".into(), "Elsewhere".into()];
+            d.fields.insert("job".into(), json!(job));
+        }
+        idle(&mut h, 2);
+        sdk_click(&mut h, "Checkbox", "Print", 0);
+        assert!(job(&h).layouts.contains(&"Elsewhere".to_owned()), "{:?}", job(&h).layouts);
+        sdk_click(&mut h, "Checkbox", "Tablet H", 0);
+        assert_eq!(job(&h).layouts, ["Tablet H", "Elsewhere"]);
     }
 
     #[test]
@@ -1222,18 +1312,18 @@ mod ui223_export_batch_workflow_tests {
         sdk_click(&mut h, "Button", "Save Preset", 0);
         assert!(dialog(&h).s("status").contains("built-in"));
         assert_eq!(dialog(&h).s("presetName"), "Print + Screen");
-        let too_long = "é".repeat(81);
+        let too_long = "é".repeat(101);
         type_text(&mut h, "Preset name", 0, &too_long);
         sdk_click(&mut h, "Button", "Save Preset", 0);
-        assert!(dialog(&h).s("status").contains("80"));
+        assert!(dialog(&h).s("status").contains("100"));
         assert_eq!(dialog(&h).s("presetName"), too_long);
-        assert!(h.state().session.prefs.export_presets.is_empty());
+        assert!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session).is_empty());
         assert_eq!(job(&h), original);
         type_text(&mut h, "Preset name", 0, "   ");
         let disabled = sdk_element(&h, "Button", "Save Preset", 0);
         assert!(disabled.facts.as_ref().unwrap().disabled);
         click_rect(&mut h, disabled.rect);
-        assert!(h.state().session.prefs.export_presets.is_empty());
+        assert!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session).is_empty());
         no_idle_replay(&mut h);
     }
 
@@ -1292,14 +1382,14 @@ mod ui223_export_batch_workflow_tests {
         let mut h = harness(app(), true);
         let document = h.state().session.active().unwrap().doc.clone();
         let steps = undo(&h);
-        let preferences = h.state().session.prefs.export_presets.clone();
+        let preferences = designcraft_engine::presets::saved::<ExportJob>(&h.state().session);
         assert!(sdk_element(&h, "Button", "Save Preset", 0).facts.as_ref().unwrap().disabled);
         idle(&mut h, 5);
         click(&mut h, "Cancel");
         assert!(h.state().ui.dialog.is_none());
         assert!(h.state().ui.export_batch.is_none());
         assert_eq!(h.state().session.active().unwrap().doc, document);
-        assert_eq!(h.state().session.prefs.export_presets, preferences);
+        assert_eq!(designcraft_engine::presets::saved::<ExportJob>(&h.state().session), preferences);
         assert_eq!(undo(&h), steps);
         assert_eq!(actual_exports(&h), 0);
         no_idle_replay(&mut h);

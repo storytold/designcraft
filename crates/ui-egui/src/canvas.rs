@@ -21,6 +21,7 @@ mod guides;
 pub(crate) mod hidden_marks;
 mod ime;
 mod input;
+mod locked_rows;
 pub(crate) mod marks;
 mod page_decor;
 mod place_cursor;
@@ -28,6 +29,7 @@ mod render;
 mod rulers;
 mod scroll;
 mod swatch_drop;
+pub(crate) mod table_cursor;
 mod text_overlay;
 mod tool_overlays;
 mod view;
@@ -43,7 +45,7 @@ use guides::{GUIDE_DRAG, GUIDE_PRESS, GuideDrag, GuidePress, guide_readout, guid
 use guides::{guide_at, guide_drag_delta, guide_measure};
 use ime::ime_canvas_pass;
 pub(crate) use ime::{CanvasIme, ime_observe};
-pub(crate) use input::forwarded_keys;
+pub(crate) use input::{TableSelection, announce_table_change_later, forwarded_keys, table_selection};
 pub use input::{begin_frame, context_menu_open, drop_frame};
 use input::{context_menu, draw_cursor_badge, handle_input, pointer_elsewhere};
 #[cfg(test)]
@@ -215,14 +217,24 @@ fn paint_render(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Documen
     }
 }
 
-/// Presentation: a click shows the next spread, Shift-click the previous one.
+/// Presentation: a click shows the next spread, Shift-click or right-click the previous one.
+/// On macOS a Control-click is the right-click.
 fn present_click(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, rect: Rect) {
-    if resp.clicked() {
-        // The release that made the click says whether Shift was down.
-        let shift = ui.input(|i| {
-            i.modifiers.shift || i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, modifiers, .. } if modifiers.shift))
+    if resp.secondary_clicked() {
+        step_spread(app, -1);
+        present_fit(app, rect);
+    } else if resp.clicked() {
+        // The release that made the click says which modifiers were down.
+        let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
+        let back = |m: &egui::Modifiers| m.shift || (mac && m.ctrl && !m.command);
+        let back = ui.input(|i| {
+            let release = i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, modifiers, .. } => Some(*modifiers),
+                _ => None,
+            });
+            back(&release.unwrap_or(i.modifiers))
         });
-        step_spread(app, if shift { -1 } else { 1 });
+        step_spread(app, if back { -1 } else { 1 });
         present_fit(app, rect);
     }
 }
@@ -328,7 +340,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     }
     if presenting {
         // One spread at a time, as large as the screen allows; a click shows the next one,
-        // Shift-click the previous one. Tools and selection don't see the input.
+        // Shift-click or right-click the previous one. Tools and selection don't see the input.
         present_fit(app, rect);
         present_click(app, ui, &resp, rect);
     } else {
@@ -348,14 +360,14 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let doc = st.doc.clone();
     let mut layout = st.canvas_layout();
     if presenting && let Some(cur) = current_slot(app, &layout) {
-        layout.slots = layout.slots.get(cur).copied().into_iter().collect();
+        layout = std::sync::Arc::new(CanvasLayout { slots: layout.slots.get(cur).copied().into_iter().collect(), pasteboard: layout.pasteboard });
     }
     let painter = ui.painter_at(screen);
     // Preview, Bleed, Slug and Presentation are all preview modes: guides, frame edges and the
     // other non-printing marks go, and only the shown area of each page keeps its content. They
     // differ in how much of the page shows, which `shown_area` gives.
     let preview = app.ui.screen_mode != ScreenMode::Normal;
-    let bg = if app.ui.screen_mode == ScreenMode::Presentation { Color32::BLACK } else { t.pasteboard };
+    let bg = if presenting { app.ui.presentation_background.color() } else { t.pasteboard };
     painter.rect_filled(screen, 0.0, bg);
     // The spreads whose pages, shadow or edge reach into the view: the others paint none of them.
     let clip = painter.clip_rect();
@@ -416,12 +428,13 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         return;
     }
     let sel_rect = draw_selection(app, &painter, &xf, &doc, &layout);
+    locked_rows::note_hidden_row(app, ui.ctx());
     // Where the pointer moved on to another of the app's windows, this window's last pointer
     // position is stale: no hover feedback or tool cursor there.
     let elsewhere = pointer_elsewhere(app, ui.ctx());
+    let hover = ui.ctx().pointer_hover_pos().filter(|p| screen.contains(*p) && !elsewhere).map(|p| xf.to_canvas(p));
     if !preview {
         // Content grabbers: the selected frame's and the hovered one's (Selection tool).
-        let hover = ui.ctx().pointer_hover_pos().filter(|p| screen.contains(*p) && !elsewhere).map(|p| xf.to_canvas(p));
         let vi = app.view_info();
         for c in app.session.content_grabbers(hover, vi) {
             let c = xf.to_screen(c);
@@ -430,7 +443,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
         draw_link_badges(app, ui.ctx(), &painter, &doc, &layout, &xf);
     }
-    draw_tool_overlays(app, &painter, &xf);
+    draw_tool_overlays(app, &painter, &xf, hover.is_some());
     ime_canvas_pass(app, ui.ctx(), &xf);
     if rulers {
         draw_rulers(app, ui, full, rect, &xf, &doc, &layout, &t);
@@ -448,6 +461,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     // Cursor.
     if let Some(p) = resp.hover_pos().filter(|p| screen.contains(*p) && !elsewhere) {
         let c = pointer_cursor(app, ui, &xf, p);
+        let c = locked_rows::lock_cursor(app, &resp, &xf, p, c);
+        let c = table_cursor::cursor(app, c);
         let icon = crate::cursors::show(ui.ctx(), &mut app.cursors, c, p);
         ui.ctx().set_cursor_icon(icon);
         draw_cursor_badge(&painter, p, c);
@@ -455,6 +470,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             draw_loaded_thumbnail(app, &painter, p);
         }
     }
+    table_cursor::draw(app, &painter, &xf);
     // A second viewport has no panels, dialogs or Quick Apply after its canvas: observe here,
     // once, as the end of its pass. The root viewport observes at the end of `DesignApp::ui`.
     if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
