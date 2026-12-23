@@ -212,6 +212,41 @@ fn escape_after_a_document_switch_cancels_the_drag_in_its_own_document() {
     assert!(s.docs[1].interaction.is_some(), "the other document's preview is left alone");
 }
 
+/// The move a drag previewed is no transform to repeat once Escape cancelled it, also from another
+/// document; a transform recorded in the other document since stays.
+#[test]
+fn escape_after_a_document_switch_takes_the_cancelled_move_out_of_transform_again() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    assert!(!s.transforms.0.is_empty(), "the drag's move is recorded for Transform Again");
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("frame.create", &json!({"rect": [100, 100, 300, 200]})).unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert!(s.docs[0].interaction.is_none(), "the drag's own document is rolled back");
+    assert!(s.transforms.0.is_empty(), "the cancelled move is not repeated: {:?}", s.transforms.0);
+    assert!(s.execute("transform.again", &json!({})).is_err());
+
+    // A transform recorded in the active document since is not the cancelled gesture's.
+    let mut s = session();
+    s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("transform.move", &json!({"ids": [b], "dx": 10, "dy": 0})).unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert!(s.docs[0].interaction.is_none());
+    assert_eq!(s.transforms.0.len(), 1, "B's own move stays");
+}
+
 /// A tool's Cancel ends the gesture the tool began, not a dialog's open preview.
 #[test]
 fn a_tool_cancel_leaves_a_dialog_preview_open() {

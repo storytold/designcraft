@@ -2000,9 +2000,10 @@ impl Tool for SelectionTool {
 
     fn key(&mut self, cx: &ToolContext, key: ToolKey, mods: Mods) -> Vec<Action> {
         if key == ToolKey::Escape && self.loaded.take().is_some() {
-            // Unload; the selection stays. Cancel (no interaction runs) marks the key handled.
+            // Unload; the selection stays. No interaction runs, so this is no Cancel: the engine
+            // would end the last drag's interaction, which may be open in another document.
             self.drag = Drag::None;
-            return vec![Action::Cancel];
+            return vec![Action::Handled];
         }
         // Escape while dragging an object, a handle or a point puts it back; the release then
         // commits nothing. Ahead of corner editing, which a corner drag is part of.

@@ -540,15 +540,23 @@ impl Session {
         if let Some(st) = self.active_mut()
             && let Some(it) = st.interaction.take()
         {
+            let uid = st.uid;
             // Nothing changed: the document goes back to the state and revision it began with.
             st.selection = it.cancel_selection().clone();
             st.doc = it.doc;
             st.revision = it.revision;
             st.restore_pasteboards(&it.pasteboard_bounds);
-            if self.transforms.2 {
-                self.transforms.0.pop();
-                self.transforms.2 = false;
-            }
+            self.forget_live_transform(uid);
+        }
+    }
+
+    /// Takes the transform a cancelled interaction of the document `uid` previewed out of Transform
+    /// Again. A transform another document's interaction (or a command) recorded since stays.
+    fn forget_live_transform(&mut self, uid: u64) {
+        if self.transforms.2 && self.transforms_doc == Some(uid) {
+            self.transforms.0.pop();
+            self.transforms.2 = false;
+            self.transforms_doc = None;
         }
     }
 
@@ -564,6 +572,7 @@ impl Session {
             st.doc = it.doc;
             st.revision = it.revision;
             st.restore_pasteboards(&it.pasteboard_bounds);
+            self.forget_live_transform(uid);
         }
     }
 }

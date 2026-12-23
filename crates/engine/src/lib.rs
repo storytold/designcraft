@@ -860,6 +860,9 @@ pub struct Session {
     /// Again), with the selection they were applied to and whether the last one came from a
     /// tool interaction (its previews replace each other).
     pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>, bool),
+    /// The document (by its uid) whose interaction recorded the last of `transforms` while it was
+    /// live: only that document's cancel takes it back out.
+    pub(crate) transforms_doc: Option<u64>,
     /// Drag and drop text editing: the press landed in the selected text.
     pub(crate) text_drag: bool,
     /// The word, line, paragraph or story the last `text.selectAt` selected: a drag that follows a
@@ -949,6 +952,7 @@ impl Session {
             loaded: None,
             loaded_queue: Default::default(),
             transforms: Default::default(),
+            transforms_doc: None,
             text_drag: false,
             text_unit: None,
             typing_format: None,
@@ -1548,6 +1552,7 @@ impl Session {
         let Some(st) = self.active() else { return };
         let sel = st.selection.items.clone();
         let live = st.interaction.is_some();
+        let uid = st.uid;
         let mut p = params.clone();
         if let Some(o) = p.as_object_mut() {
             o.remove("ids");
@@ -1568,6 +1573,7 @@ impl Session {
         }
         list.push((id.to_string(), p));
         *was_live = live;
+        self.transforms_doc = live.then_some(uid);
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {
