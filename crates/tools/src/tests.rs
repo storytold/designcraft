@@ -1750,6 +1750,41 @@ fn refused_preview_does_not_exclude_pre_existing_selection_from_snapping() {
 }
 
 #[test]
+fn type_tool_escape_cancels_active_frame_draw() {
+    let mut d = Document::new(&NewDocument::default());
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let at = |x: f64, y: f64| Point::new(x + off.x, y + off.y);
+
+    let mut t = create("type");
+    let p0 = at(120.0, 120.0);
+    let p1 = at(240.0, 200.0);
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y)).is_empty());
+    let drag = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p1.x, p1.y));
+    assert!(matches!(drag.first(), Some(Action::Begin(label)) if label == "Create Text Frame"), "{drag:?}");
+    assert!(matches!(drag.get(1), Some(Action::Preview(cmd, _)) if cmd == "frame.create"), "{drag:?}");
+    assert!(t.busy());
+    assert!(!t.overlays(&cx).is_empty());
+
+    // Simulate the preview text frame now holding the caret, which previously caused Escape to
+    // fall through to `SwitchTool("selection")` + `text.exitToFrame` and leave the interaction open.
+    let lid = d.default_layer();
+    let (preview_id, preview_story) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(120.0, 120.0, 240.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+    let preview_sel = Selection::text(designcraft_doc::TextSel { story: preview_story, anchor: 0, focus: 0, frame: Some(preview_id), cell: None });
+    let l2 = CanvasLayout::new(&d, false);
+    let cx_preview = ctx(&d, &preview_sel, &c, &l2);
+
+    assert_eq!(t.key(&cx_preview, ToolKey::Escape, Mods::default()), vec![Action::Cancel]);
+    assert!(!t.busy());
+    assert!(t.overlays(&cx_preview).is_empty());
+    let p2 = at(280.0, 240.0);
+    assert!(t.pointer(&cx_preview, &PointerEvent::new(PointerKind::Drag, p2.x, p2.y)).is_empty());
+    assert!(t.pointer(&cx_preview, &PointerEvent::new(PointerKind::Up, p2.x, p2.y)).is_empty());
+}
+
+#[test]
 fn clicks_in_a_row_edit_and_select_text() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();

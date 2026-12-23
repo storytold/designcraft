@@ -776,6 +776,14 @@ impl Tool for TypeTool {
             self.start = None;
             return vec![Action::Cancel];
         }
+        if key == ToolKey::Escape && std::mem::take(&mut self.drawing) {
+            self.start = None;
+            self.draw_anchor = None;
+            self.draw_rect = None;
+            self.pre_drag_frame = None;
+            self.guides.clear();
+            return vec![Action::Cancel];
+        }
         if key == ToolKey::Escape && (self.corner_frame.take().is_some() || self.convert.take().is_some()) {
             self.start = None;
             return vec![Action::Handled];
