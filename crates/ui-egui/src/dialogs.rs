@@ -5125,7 +5125,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog, print_mode: PrintConfirmation) 
             }
         }
         link_forms::WARNING => link_forms::confirm_warning(app, d),
-        link_forms::OUTPUT => link_forms::confirm_output(app, d),
+        link_forms::OUTPUT => link_forms::confirm_output(app, d, print_mode),
         relink_forms::EXTENSION => relink_forms::confirm_extension(app, d),
         relink_forms::UNLINK_MISSING => relink_forms::confirm_unlink(app, d),
         "pdfExport" => {
