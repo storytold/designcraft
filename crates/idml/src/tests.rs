@@ -7343,6 +7343,8 @@ fn imports_gradient_feather_midpoint() {
     };
     assert!((fx(r#" Midpoint="87""#).midpoint - 0.87).abs() < 1e-6);
     assert_eq!(fx("").midpoint, 0.5, "no Midpoint is a straight ramp");
+    assert_eq!(fx(r#" Midpoint="1e100""#).midpoint, 0.87, "huge finite Midpoint clamps, not defaults");
+    assert_eq!(fx(r#" Midpoint="-1e100""#).midpoint, 0.13, "huge negative Midpoint clamps, not defaults");
 }
 
 #[test]
