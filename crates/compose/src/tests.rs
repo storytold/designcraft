@@ -18606,6 +18606,22 @@ fn a_row_starting_in_the_next_column_of_a_spanning_table_starts_in_the_next_fram
 }
 
 #[test]
+fn a_spanning_table_fitted_to_the_frame_fills_all_its_columns() {
+    use designcraft_doc::RowHeightMode;
+    let mut t = designcraft_doc::Table::new(77, 4, 2, 0, 0, 50.0);
+    for row in &mut t.rows {
+        row.height = 30.0;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.options.fit_to_frame = true;
+    let cs = spanning_table_in_two_frames(t);
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let widths: Vec<f64> = cs.frames.iter().flat_map(|f| &f.tables).map(|t| t.rect.width()).collect();
+    assert_eq!(widths.len(), 2, "the table goes on in the second frame");
+    assert!(widths.iter().all(|w| (w - 300.0).abs() < 1e-6), "as wide as the frame, not one column: {widths:?}");
+}
+
+#[test]
 fn a_spanning_table_that_goes_on_in_the_next_frame_shows_its_footer_in_each_fragment() {
     use designcraft_doc::{Break, RowHeightMode};
     // Three body rows and a footer row, 30 pt each: the first frame (100 pt) holds two body rows and
