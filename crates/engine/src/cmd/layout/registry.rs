@@ -925,17 +925,29 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!("layer.move", "Move Layer", [], None, "{id, to: index (0 = top/frontmost)}", has_doc, |s, p| {
-            let id = LayerId(p.get("id").and_then(Value::as_u64).ok_or_else(|| bad("layer.move", "missing id"))?);
-            let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad("layer.move", "missing to"))?;
-            s.edit(|d, _| {
-                let i = d.layers.iter().position(|l| l.id == id).ok_or_else(|| bad("layer.move", "no such layer"))?;
-                let to = usize::try_from(to).ok().filter(|t| *t < d.layers.len()).ok_or_else(|| bad("layer.move", "to out of range"))?;
-                let l = d.layers.remove(i);
-                d.layers.insert(to, l);
-                ok()
-            })
-        }),
+        cmd!(
+            "layer.move",
+            "Move Layer",
+            [],
+            None,
+            "{id?: layer id, ids?: [layer ids], to: index among the other layers (0 = top/frontmost)} — exactly one of id and ids; several layers keep their order",
+            has_doc,
+            |s, p| {
+                let ids = layer_ids_param("layer.move", p)?;
+                let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad("layer.move", "missing to"))?;
+                s.edit(|d, _| {
+                    if ids.iter().any(|id| d.layer(*id).is_none()) {
+                        return Err(bad("layer.move", "no such layer"));
+                    }
+                    let stay = d.layers.iter().filter(|l| !ids.contains(&l.id)).count();
+                    let to = usize::try_from(to).ok().filter(|to| *to <= stay).ok_or_else(|| bad("layer.move", "to out of range"))?;
+                    let (moved, mut layers): (Vec<Layer>, Vec<Layer>) = std::mem::take(&mut d.layers).into_iter().partition(|l| ids.contains(&l.id));
+                    layers.splice(to..to, moved);
+                    d.layers = layers;
+                    ok()
+                })
+            }
+        ),
         cmd!(noundo "layer.selectItems", "Select All on Layer", [], None, "{id}", has_doc, |s, p| {
             let id = LayerId(p.get("id").and_then(Value::as_u64).unwrap_or(0));
             let st = s.doc_mut()?;
@@ -974,7 +986,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Duplicate Layer",
             [],
             None,
-            "{id} → {id}. Adds a copy of the layer's settings and objects (document and parent spreads) above it, named \"<name> copy\"",
+            "{id?: layer id, ids?: [layer ids]} — exactly one of them → {id} or {ids}. Adds a copy of each layer's settings and objects (document and parent spreads) above it, named \"<name> copy\"; the last copy becomes the active layer",
             has_doc,
             duplicate_layer
         ),
@@ -995,7 +1007,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id?: layer id, ids?: [layer ids]} — exactly one of them → {deleted}; their objects go too, and a document keeps at least one layer",
             has_doc,
             |s, p| {
-                let ids = layer_ids_param(p)?;
+                let ids = layer_ids_param("layer.delete", p)?;
                 s.edit(|d, sel| {
                     if ids.iter().any(|id| d.layer(*id).is_none()) {
                         return Err(bad("layer.delete", "no such layer"));
@@ -1380,9 +1392,9 @@ fn unlock_single_pages(d: &mut designcraft_doc::Document) {
     }
 }
 
-/// `layer.delete`'s targets: `id` or `ids`, exactly one of them, each a layer id (duplicates count once).
-fn layer_ids_param(p: &Value) -> Result<Vec<LayerId>> {
-    let give = || bad("layer.delete", "give id or ids");
+/// The layers `layer.delete`, `layer.duplicate` and `layer.move` act on: `id` or `ids`, exactly one of them, each a layer id (duplicates count once).
+pub(super) fn layer_ids_param(command: &str, p: &Value) -> Result<Vec<LayerId>> {
+    let give = || bad(command, "give id or ids");
     let entries: Vec<&Value> = match (p.get("id"), p.get("ids")) {
         (Some(id), None) => vec![id],
         (None, Some(ids)) => ids.as_array().filter(|a| !a.is_empty()).ok_or_else(give)?.iter().collect(),
@@ -1390,7 +1402,7 @@ fn layer_ids_param(p: &Value) -> Result<Vec<LayerId>> {
     };
     let mut ids: Vec<LayerId> = Vec::with_capacity(entries.len());
     for entry in entries {
-        let id = entry.as_u64().map(LayerId).ok_or_else(|| bad("layer.delete", "no such layer"))?;
+        let id = entry.as_u64().map(LayerId).ok_or_else(|| bad(command, "no such layer"))?;
         if !ids.contains(&id) {
             ids.push(id);
         }
