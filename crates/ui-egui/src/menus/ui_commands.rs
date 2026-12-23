@@ -54,6 +54,27 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.loadTableStyles", "Load Table Styles…", None, "{} — the same for its table styles"),
     ("app.loadTableAndCellStyles", "Load Table and Cell Styles…", None, "{} — the same for its table and cell styles"),
+    ("app.loadObjectStyles", "Load Object Styles…", None, "{} — the same for its object styles"),
+    (
+        "app.saveStyles",
+        "Save Styles…",
+        None,
+        "{kind, path?} — write the kind's styles, with what they need, to a .designcraft file other documents load from (style.save); without a path, choose where in a dialog",
+    ),
+    (
+        "app.newStyleGroup",
+        "New Style Group…",
+        None,
+        "{kind, group?} — name a new style group inside `group` (default: the panel's focused group, else the root)",
+    ),
+    ("app.newGroupFromStyles", "New Group From Styles…", None, "{kind} — name a new style group and move the panel's selected styles into it"),
+    ("app.copyToGroup", "Copy To Group…", None, "{kind, group?} — choose a group to copy the panel's selected styles and groups (or `group`) into"),
+    (
+        "app.deleteStyleGroup",
+        "Delete Style Group…",
+        None,
+        "{kind, group?} — delete `group` (default: the panel's focused group), choosing a replacement for each style in it",
+    ),
     (
         "effects.dialog",
         "Effects…",
@@ -142,6 +163,24 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "{layouts?: [names]} — the Export Layouts and Versions dialog (several formats and layouts at once, presets)",
     ),
+    (
+        "app.managePresets",
+        "Manage Presets…",
+        None,
+        "{kind: document|exportJob|… (preset.kinds), select?: name} — the preset manager on that kind: rename, delete, duplicate, import, export and edit named presets",
+    ),
+    (
+        "app.importPresets",
+        "Import Presets…",
+        None,
+        "{kind, path?} — choose a preset file (.json) or a document and import its presets of that kind (preset.import)",
+    ),
+    (
+        "app.exportPresets",
+        "Export Preset…",
+        None,
+        "{kind, name, source?: user|document, path?} — choose where to write the preset as <name>.json (a browser downloads it; preset.export)",
+    ),
     ("app.palette", "Quick Apply…", Some("Cmd+Return"), "{} — search styles and commands"),
     (
         "window.quickApplyTypes",
@@ -149,7 +188,7 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "{types?: [paragraphStyles|characterStyles|objectStyles|tableStyles|cellStyles|commands]} or {type, on?} — the kinds of item Quick Apply lists; {type} alone toggles one; at least one stays listed; answers {types}",
     ),
-    ("app.preferences", "Preferences…", Some("Cmd+K"), "{}"),
+    ("app.preferences", "Preferences…", Some("Cmd+K"), "{section?: id} — opens on that page (General when it isn't listed)"),
     (
         "app.agentSettings",
         "Agent Settings",
@@ -184,6 +223,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{path | text} — a set saved by InDesign's Show Set (.txt), imported as a new shortcut set, which becomes active: matched commands, panels (Window menu items) and tools (Tools items) take its Default shortcuts (an item without Default keys takes its Text keys), or none when every item matched to them has none; other commands lose keys it takes unless they share them as defaults → {set, imported, changed [{id, label, item, line, from, to}], conflictsCleared [{id, label, shortcut}], skipped [{id, item, line, shortcut, takenBy, reason}] (an earlier item whose keys a later one took, or a reserved key), failed [{id, label, change, shortcuts}], unmatched [{item, line, keys, reason: noMatch | ambiguous | tool | context}], unmatchedWithoutShortcut, unreadable [{item, line, keys, reason}], approximated [{item, line, keys, note}] (numeric keypad keys bound as the main keys), suggestions [{item, line, candidates}] (never applied), matchedWithoutChange [{id, label, item, line, reason}] (a keyless panel-menu item that clears nothing), truncated, shortcutSet (the new set's name)}; ids are command keys (`window.panel {\"panel\":\"layers\"}`)",
     ),
     ("app.findChange", "Find/Change…", Some("Cmd+F"), "{}"),
+    (
+        "app.loadGlyphInFind",
+        "Load Selected Glyph In Find",
+        None,
+        "{char?, family?, style?} — opens Find/Change on the Glyph page with Find Glyph set to the character in that font family and style (the Glyphs panel's cell); without char, the one selected character in the font it is set in",
+    ),
     (
         "app.insertTableDialog",
         "Insert Table…",
@@ -466,11 +511,14 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{target?: workingCmyk|srgb|legacyMacRgb|monitorRgb|protanopia|deuteranopia|cmyk:<profile>, intent?, simulatePaper?: bool|\"toggle\"}",
     ),
     ("app.colorSettings", "Color Settings…", None, "{} — the working spaces, intent and black-point compensation"),
+    ("app.assignProfiles", "Assign Profiles…", None, "{} — tag the document with RGB and CMYK profiles and intents"),
+    ("app.imageColorSettings", "Image Color Settings…", None, "{} — source profile and rendering intent of the selected placed images"),
+    ("app.inkManager", "Ink Manager…", None, "{} — open the Ink Manager: each ink's plate output, neutral density and conversion to process"),
     (
         "view.separations",
         "Separations Preview",
         None,
-        "{on?: bool, plate?: all|cyan|magenta|yellow|black|spot ink name|null (null: all inks, and off unless an ink limit stays), inkLimit?: percent|null} — the plates of the PDF Export PDF writes → {on, plate, inkLimit, spread, inks: [{name, spot}], dpi, warning?, error?}",
+        "{on?: bool, plate?: all|cyan|magenta|yellow|black|spot ink name|null (null: all inks, and off unless an ink limit stays; all also shows every hidden plate), hide?: [ink names]|null (the plates hidden while no single plate is picked; turns the preview on), toggle?: ink name (hides or shows one plate; with a plate picked, first hides every other plate; turns the preview on; give it alone, without plate or hide), inkLimit?: percent|null} — the plates of the PDF Export PDF writes → {on, plate, inkLimit, hidden, shown: [plates of the spread shown], spread, inks: [{name, spot}], dpi, warning?, error?}",
     ),
     ("view.overprintPreview", "Overprint Preview", Some("Cmd+Alt+Shift+Y"), "{} — show how overprinting inks mix"),
     ("view.fastDisplay", "Fast Display", Some("Cmd+Alt+Shift+Z"), "{} — placed graphics as grey boxes, no effects"),
@@ -553,6 +601,24 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "{asset?: id (default: the selected placed image's)} → {path}: the file manager is asked to show the linked file selected (on Linux, its folder opens when no file manager answers); that runs in the background and a failure shows on the status line; an error when it isn't a file on this computer, or there is no system opener (the web)",
     ),
+    (
+        "links.findMissingDialog",
+        "Find Missing Links…",
+        None,
+        "{} → {missing: n}: opens Find Missing Links over the active document's missing linked graphics; Search, Locate…, Link and Leave Offline act on one row at a time, each relink its own undo step; when nothing is missing it says so in the status line; an error on the web",
+    ),
+    (
+        "links.relinkExtensionDialog",
+        "Relink File Extension…",
+        None,
+        "{asset?: id (default: the selected placed graphic)} — opens Relink File Extension for that graphic; desktop only",
+    ),
+    (
+        "links.searchChosenFolder",
+        "Search for Missing Links in the Chosen Folder",
+        None,
+        "{on?: bool (toggles without it)} → {on} — whether Relink… also relinks the other missing links found beside the new file, and Relink to Folder… relinks only missing links",
+    ),
     ("window.controlBar", "Control", Some("Cmd+Alt+6"), "{}"),
     (
         "window.controlBarMode",
@@ -606,6 +672,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{open?: true, tab?: \"about\"|\"contributors\"|\"models\"} — the About window: splash with community links, contributor and model credits (open: false closes it)",
     ),
     ("help.checkForUpdates", "Check for Updates…", None, "{} — checks for newer releases and offers to update"),
+    (
+        "window.preferences",
+        "Interface Preferences",
+        None,
+        "{dynamicSpelling?: bool, storyEditorSize?: 8–36 (pt), autoCollapseIconicPanels?: bool} → {dynamicSpelling, storyEditorSize, autoCollapseIconicPanels}; {} reads",
+    ),
     ("window.toolsDoubleColumn", "Tools: Double Column", None, "{on?: bool (default: toggle)} → whether the Tools panel has two columns"),
     (
         "window.workspace",

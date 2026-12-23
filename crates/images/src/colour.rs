@@ -6,8 +6,12 @@
 //! [`Intent`], [`Builtin`]); black point compensation is its, as set in the colour settings.
 //!
 //! Profiles are untrusted input: one that is too large, can't be parsed, doesn't match the
-//! pixels or yields no transform is ignored with a log line, and the pixels are shown as before
-//! (RGB and grey as sRGB, CMYK through the working space).
+//! pixels or yields no transform is ignored with a log line, and the pixels are shown as the
+//! document default reads them (RGB through the working RGB space, grey as is, CMYK through the
+//! working CMYK space).
+//!
+//! A placed image's Image Color Settings pick the source profile ([`SourceChoice`]) and intent
+//! ([`to_display_rgba_as`]).
 
 use std::sync::Arc;
 
@@ -34,38 +38,137 @@ pub enum Pixels {
     Cmyk(CmykRaster),
 }
 
-/// How images are shown: the CMYK profile for CMYK pixels without a usable profile of their own
-/// (`None`: the profile-free formula, for Device CMYK), and the transform options.
+/// How images are shown: the document's RGB and CMYK profiles for pixels read with the document
+/// default (`working_rgb` `None`: sRGB, the pixels as decoded; `working_cmyk` `None`: the
+/// profile-free formula, for Device CMYK), whether embedded profiles are ignored (colour
+/// management off), and the transform options (the document's image intent).
 #[derive(Clone, Debug)]
 pub struct DisplayColour {
     working_cmyk: Option<Arc<Profile>>,
+    working_rgb: Option<Arc<Profile>>,
+    ignore_embedded: bool,
     options: TransformOptions,
 }
 
 impl DisplayColour {
     pub fn new(working_cmyk: Option<Arc<Profile>>, options: TransformOptions) -> Self {
-        Self { working_cmyk, options }
+        Self { working_cmyk, working_rgb: None, ignore_embedded: false, options }
     }
 
-    /// The active colour settings (Edit → Color Settings): working CMYK space, intent and black
-    /// point compensation.
+    /// The active colour settings (Edit → Color Settings, with the shown document's profiles):
+    /// working spaces, image intent and black point compensation.
     pub fn active() -> Self {
         Self::of(&designcraft_color::cms::active())
     }
 
     pub fn of(cms: &Cms) -> Self {
         let s = cms.settings();
-        Self::new(cms.cmyk_icc_profile(), TransformOptions { intent: s.intent.into(), bpc: s.bpc, ..TransformOptions::default() })
+        Self {
+            working_cmyk: cms.cmyk_icc_profile(),
+            working_rgb: if cms.rgb_is_srgb() { None } else { designcraft_color::cms::profile_icc(&s.rgb) },
+            ignore_embedded: !s.enabled,
+            options: TransformOptions { intent: s.image_intent().into(), bpc: s.bpc, ..TransformOptions::default() },
+        }
+    }
+
+    /// Whether embedded profiles are ignored (colour management is off).
+    pub fn ignores_embedded(&self) -> bool {
+        self.ignore_embedded
     }
 }
 
-/// Straight RGBA8 in display sRGB. `None` only when a CMYK raster's buffers don't match its size
-/// or the output can't be allocated.
+/// The source profile a placed raster's pixels are read with (Object › Image Color Settings).
+#[derive(Clone, Debug)]
+pub enum SourceChoice {
+    /// The document's profile for the pixels' model: RGB from the working RGB space, CMYK from
+    /// the working CMYK space; grey is shown as is.
+    Default,
+    /// The file's embedded profile when it has a usable one, else [`SourceChoice::Default`]. A
+    /// placed image without Image Color Settings is read this way.
+    Embedded,
+    /// This profile; one of another colour space than the pixels is ignored with a log line, and
+    /// the pixels are read as [`SourceChoice::Default`].
+    Profile(Arc<Profile>),
+}
+
+/// How one placed image reads its pixels: the source profile and the intent (`None`: the
+/// document's image intent).
+#[derive(Clone, Debug)]
+pub struct ReadAs {
+    pub choice: SourceChoice,
+    pub intent: Option<Intent>,
+}
+
+impl ReadAs {
+    /// The embedded profile when usable, else the document default, with the document's image
+    /// intent: an image without Image Color Settings.
+    pub const STORED: ReadAs = ReadAs { choice: SourceChoice::Embedded, intent: None };
+
+    /// [`to_display_rgba_as`] with these choices and the active display colour.
+    pub fn display(&self, px: Pixels, embedded_icc: Option<&[u8]>) -> Option<RgbaImage> {
+        self.display_in(px, embedded_icc, &DisplayColour::active())
+    }
+
+    /// [`to_display_rgba_as`] with these choices and `display` (a document's colour context).
+    pub fn display_in(&self, px: Pixels, embedded_icc: Option<&[u8]>, display: &DisplayColour) -> Option<RgbaImage> {
+        to_display_rgba_as(px, embedded_icc, &self.choice, display, self.intent)
+    }
+}
+
+impl SourceChoice {
+    /// The choice of a profile by name (RGB or CMYK, built-in or loaded); `None` when no RGB or
+    /// CMYK profile has that name or it has no ICC profile (Device CMYK).
+    pub fn named(name: &str) -> Option<Self> {
+        named_profile(name).map(Self::Profile)
+    }
+}
+
+/// The ICC profile of an RGB or CMYK profile name (built-in, loaded, or a name the built-in
+/// FOGRA39 profile stands in for). `None` for an unknown name and for Device CMYK, which has no
+/// profile.
+pub fn named_profile(name: &str) -> Option<Arc<Profile>> {
+    designcraft_color::cms::profile_icc(name)
+}
+
+/// Straight RGBA8 in display sRGB, read with the embedded profile when it is usable, else the
+/// document default ([`to_display_rgba_as`] with [`SourceChoice::Embedded`]). `None` only when a
+/// CMYK raster's buffers don't match its size or the output can't be allocated.
 pub fn to_display_rgba(px: Pixels, embedded_icc: Option<&[u8]>, display: &DisplayColour) -> Option<RgbaImage> {
-    let own = |space| embedded_icc.and_then(|icc| to_srgb(&parse(icc, space)?, display.options));
+    to_display_rgba_as(px, embedded_icc, &SourceChoice::Embedded, display, None)
+}
+
+/// Straight RGBA8 in display sRGB, the pixels read with `choice` and converted with `intent`
+/// (`None`: the display's image intent). With colour management off (`display` ignores embedded
+/// profiles), [`SourceChoice::Embedded`] and [`SourceChoice::Profile`] read as
+/// [`SourceChoice::Default`]. `None` only when a
+/// CMYK raster's buffers don't match its size or the output can't be allocated.
+pub fn to_display_rgba_as(
+    px: Pixels,
+    embedded_icc: Option<&[u8]>,
+    choice: &SourceChoice,
+    display: &DisplayColour,
+    intent: Option<Intent>,
+) -> Option<RgbaImage> {
+    let options = TransformOptions { intent: intent.unwrap_or(display.options.intent), ..display.options };
+    // The transform from the chosen profile for pixels in `space`; `None`: read them as the
+    // document default.
+    let chosen = |space: ColorSpace| -> Option<Arc<Transform>> {
+        match choice {
+            // Colour management off ignores every profile; the graphic keeps its choice.
+            SourceChoice::Default => None,
+            SourceChoice::Embedded | SourceChoice::Profile(_) if display.ignore_embedded => None,
+            SourceChoice::Embedded => embedded_icc.and_then(|icc| to_srgb(&parse(icc, space)?, options)),
+            SourceChoice::Profile(p) if p.color_space == space => to_srgb(p, options),
+            SourceChoice::Profile(p) => {
+                log::warn!("image profile is for {:?}, the pixels are {space:?}: shown with the document default", p.color_space);
+                None
+            }
+        }
+    };
     match px {
         Pixels::Rgb(mut img) => {
-            if let Some(x) = own(ColorSpace::Rgb)
+            let xf = chosen(ColorSpace::Rgb).or_else(|| to_srgb(display.working_rgb.as_deref()?, options));
+            if let Some(x) = xf
                 && !keeps_rgb(&x)
             {
                 let _ = in_place(&mut img, &x);
@@ -73,7 +176,7 @@ pub fn to_display_rgba(px: Pixels, embedded_icc: Option<&[u8]>, display: &Displa
             Some(img)
         }
         Pixels::Gray(mut img) => {
-            if let Some(x) = own(ColorSpace::Gray)
+            if let Some(x) = chosen(ColorSpace::Gray)
                 && !keeps_gray(&x)
             {
                 let _ = in_place(&mut img, &x);
@@ -81,10 +184,89 @@ pub fn to_display_rgba(px: Pixels, embedded_icc: Option<&[u8]>, display: &Displa
             Some(img)
         }
         Pixels::Cmyk(raster) => {
-            let xf = own(ColorSpace::Cmyk).or_else(|| to_srgb(display.working_cmyk.as_deref()?, display.options));
+            let xf = chosen(ColorSpace::Cmyk).or_else(|| to_srgb(display.working_cmyk.as_deref()?, options));
             cmyk(&raster, xf.as_deref())
         }
     }
+}
+
+/// The colour model of a placed raster, as Image Color Settings tell images apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageKind {
+    Rgb,
+    Cmyk,
+    Gray,
+    Indexed,
+    /// 1 bit per pixel.
+    Bitmap,
+}
+
+impl ImageKind {
+    pub fn id(self) -> &'static str {
+        match self {
+            ImageKind::Rgb => "rgb",
+            ImageKind::Cmyk => "cmyk",
+            ImageKind::Gray => "gray",
+            ImageKind::Indexed => "indexed",
+            ImageKind::Bitmap => "bitmap",
+        }
+    }
+
+    /// Whether a rendering intent of its own applies (not to grey, indexed and bitmap images).
+    pub fn takes_intent(self) -> bool {
+        matches!(self, ImageKind::Rgb | ImageKind::Cmyk)
+    }
+
+    fn space(self) -> Option<ColorSpace> {
+        match self {
+            ImageKind::Rgb => Some(ColorSpace::Rgb),
+            ImageKind::Cmyk => Some(ColorSpace::Cmyk),
+            ImageKind::Gray => Some(ColorSpace::Gray),
+            ImageKind::Indexed | ImageKind::Bitmap => None,
+        }
+    }
+}
+
+/// The colour model of the raster `bytes` hold, from its header; `None` for PDF, EPS, SVG and
+/// bytes that are no raster image. A raster whose header isn't inspected (WebP) counts as RGB.
+pub fn image_kind(bytes: &[u8]) -> Option<ImageKind> {
+    use craft_image_codecs::RasterColorType as C;
+    if crate::is_pdf(bytes) || crate::is_svg(bytes) || crate::is_eps(bytes) {
+        return None;
+    }
+    // The codec reports a duotone PSD as `Other`, but its pixels decode as grey.
+    if crate::psd::is_duotone(bytes) {
+        return Some(ImageKind::Gray);
+    }
+    match craft_image_codecs::inspect_raster(bytes).ok().flatten() {
+        Some(info) => Some(match info.color_type {
+            C::Bitmap if info.channels == 1 => ImageKind::Bitmap,
+            C::Bitmap | C::Gray | C::GrayAlpha => ImageKind::Gray,
+            C::Indexed => ImageKind::Indexed,
+            C::Cmyk | C::CmykAlpha => ImageKind::Cmyk,
+            C::Rgb | C::Rgba | C::Lab | C::Other => ImageKind::Rgb,
+        }),
+        None => craft_image_codecs::detect(bytes).map(|_| ImageKind::Rgb),
+    }
+}
+
+/// The name of the profile embedded in the raster `bytes` of `kind` when it is usable for its
+/// pixels (it parses, is for the pixels' colour space and converts to sRGB); `None` otherwise,
+/// and for indexed and bitmap images, which take no profile.
+pub fn embedded_profile_name(bytes: &[u8], kind: ImageKind) -> Option<String> {
+    let icc = usable_embedded_icc(bytes, kind)?;
+    let p = Profile::parse(&icc).ok()?;
+    let desc = p.description.trim_matches(char::from(0)).trim();
+    Some(if desc.is_empty() { "Untitled profile".to_string() } else { desc.to_string() })
+}
+
+/// The bytes of the profile embedded in the raster `bytes` of `kind`, when it is usable for its
+/// pixels (see [`embedded_profile_name`]).
+pub fn usable_embedded_icc(bytes: &[u8], kind: ImageKind) -> Option<Vec<u8>> {
+    let space = kind.space()?;
+    let icc = if crate::is_psd(bytes) { crate::psd::icc_profile(bytes)? } else { crate::embedded_icc(bytes)? };
+    to_srgb(&parse(&icc, space)?, TransformOptions::default())?;
+    Some(icc)
 }
 
 /// Convert straight RGBA8 pixels from `embedded_icc` into sRGB, returning `None` if the profile

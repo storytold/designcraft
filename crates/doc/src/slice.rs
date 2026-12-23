@@ -6,10 +6,9 @@ use std::sync::Arc;
 
 use crate::endnotes::{ENDNOTE_REF, NOTE_MARK};
 use crate::ids::StoryId;
-use crate::index::INDEX_MARK;
 use crate::notes::FOOTNOTE_REF;
 use crate::story::{CharRun, Story, TABLE_ANCHOR};
-use crate::xref::{ANCHOR_MARK, XREF_MARK};
+use crate::xref::ANCHOR_MARK;
 
 impl Story {
     /// A frameless story holding `range` with its formatting and the objects anchored in it.
@@ -32,22 +31,7 @@ impl Story {
         if out.chars.is_empty() {
             out.chars.push(CharRun { len: 0, format: self.char_format_at(a).clone() });
         }
-        // Payloads in text order; a file may hold fewer payloads than markers, so the lists are
-        // read with `get` and the slice's own lists are made to match its markers below.
-        let span = |m: char| {
-            let lo = self.text[..a].matches(m).count();
-            lo..lo + self.text[a..b].matches(m).count()
-        };
-        out.notes = marked(&self.notes, span(FOOTNOTE_REF));
-        out.endnotes = marked(&self.endnotes, span(ENDNOTE_REF));
-        out.editorial = marked(&self.editorial, span(NOTE_MARK));
-        out.anchors = marked(&self.anchors, span(ANCHOR_MARK));
-        out.xrefs = marked(&self.xrefs, span(XREF_MARK));
-        out.index_refs = marked(&self.index_refs, span(INDEX_MARK));
-        out.objects = marked(&self.objects, span(crate::anchored::OBJECT_MARK));
-        out.fix_notes();
-        out.fix_endnotes();
-        out.fix_marks();
+        self.extract_points(a, b, &mut out);
         for p in &out.paras {
             if let Some(id) = p.table
                 && let Some(t) = self.tables.get(&id)
@@ -94,53 +78,10 @@ impl Story {
                 *p = crate::story::ParaFormat { table: None, ..pf.clone() };
             }
         }
-        // Marker payloads in text order, keeping newly allocated destination note ids.
-        let first = |m: char| self.text[..pos].matches(m).count();
-        let (nf, nx, ni, na) = (first(FOOTNOTE_REF), first(XREF_MARK), first(INDEX_MARK), first(ANCHOR_MARK));
-        let (no, ne, nn) = (first(crate::anchored::OBJECT_MARK), first(ENDNOTE_REF), first(NOTE_MARK));
-        for (k, o) in src.objects.iter().enumerate() {
-            if let Some(slot) = self.objects.get_mut(no + k) {
-                *slot = o.clone();
-            }
-        }
-        for (k, n) in src.notes.iter().enumerate() {
-            if let Some(slot) = self.notes.get_mut(nf + k) {
-                let id = slot.id;
-                *slot = Arc::new(crate::notes::Footnote { id, text: n.text.clone() });
-            }
-        }
-        // Notes keep the ids made for their new markers, so a pasted copy never shares an id.
-        // Payload copies stop at the inserted markers so excess source entries cannot overwrite
-        // notes already following the insertion point.
-        for (k, n) in src.endnotes.iter().take(src.text.matches(ENDNOTE_REF).count()).enumerate() {
-            if let Some(slot) = self.endnotes.get_mut(ne + k) {
-                let id = slot.id;
-                *slot = Arc::new(crate::notes::Footnote { id, text: n.text.clone() });
-            }
-        }
-        for (k, n) in src.editorial.iter().take(src.text.matches(NOTE_MARK).count()).enumerate() {
-            if let Some(slot) = self.editorial.get_mut(nn + k) {
-                let id = slot.id;
-                *slot = Arc::new(crate::endnotes::EditorialNote { id, ..(**n).clone() });
-            }
-        }
-        for (k, x) in src.xrefs.iter().enumerate() {
-            if let Some(slot) = self.xrefs.get_mut(nx + k) {
-                *slot = x.clone();
-            }
-        }
-        for (k, r) in src.index_refs.iter().enumerate() {
-            if let Some(slot) = self.index_refs.get_mut(ni + k) {
-                *slot = r.clone();
-            }
-        }
-        // Anchors are new destinations (fresh ids) with the copied names.
-        for (k, a) in src.anchors.iter().enumerate() {
-            if let Some(slot) = self.anchors.get_mut(na + k) {
-                let id = slot.id;
-                *slot = Arc::new(crate::xref::TextAnchor { id, name: a.name.clone() });
-            }
-        }
+        // Marker payloads in text order; kinds with ids keep the fresh ids made for the new markers,
+        // so a pasted copy never shares an id.
+        self.adopt_points(pos, src);
+        self.renumber_pasted_anchors(pos, src);
         // Tables: re-attach at their anchors, with the tables nested in them, under ids free in
         // this story's tree, so a pasted copy never shares an id with anything in it.
         let mut ids = std::collections::HashMap::new();
@@ -233,6 +174,7 @@ impl Story {
         for p in &mut other.paras {
             p.caption_of = p.caption_of.and_then(|id| ids.get(&id).copied());
         }
+        self.append_points(&other);
         self.text.push('\n');
         self.text.push_str(&other.text);
         // The paragraph end takes the last run's format.
@@ -241,22 +183,6 @@ impl Story {
         }
         self.chars.extend(other.chars.into_iter().filter(|r| r.len > 0));
         self.paras.extend(other.paras);
-        for n in other.notes {
-            let id = self.next_note_id();
-            self.notes.push(Arc::new(crate::notes::Footnote { id, text: n.text.clone() }));
-        }
-        for n in other.endnotes {
-            let id = crate::ids::next_local_id(self.endnotes.iter().map(|x| x.id));
-            self.endnotes.push(Arc::new(crate::notes::Footnote { id, text: n.text.clone() }));
-        }
-        for n in other.editorial {
-            let id = crate::ids::next_local_id(self.editorial.iter().map(|x| x.id));
-            self.editorial.push(Arc::new(crate::endnotes::EditorialNote { id, ..(*n).clone() }));
-        }
-        self.anchors.extend(other.anchors);
-        self.xrefs.extend(other.xrefs);
-        self.index_refs.extend(other.index_refs);
-        self.objects.extend(other.objects);
         self.rev = self.rev.saturating_add(1);
     }
 }
@@ -289,16 +215,13 @@ fn keep_ids<T: Clone>(list: &mut [Arc<T>], at: usize, ids: &[u64], id: impl Fn(&
     }
 }
 
-/// The payloads of the markers numbered `span` (in text order), as far as `list` holds them.
-fn marked<T: Clone>(list: &[T], span: std::ops::Range<usize>) -> Vec<T> {
-    let n = list.len();
-    list.get(span.start.min(n)..span.end.min(n)).map(<[T]>::to_vec).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::endnotes::{ENDNOTE_REF, NOTE_MARK};
+    use crate::notes::FOOTNOTE_REF;
     use crate::story::ParaFormat;
+    use crate::xref::XREF_MARK;
 
     #[test]
     fn pasting_a_table_next_to_another_gives_each_its_own_paragraph() {
@@ -510,18 +433,19 @@ mod tests {
 
     #[test]
     fn append_story_with_maximal_ids_does_not_overflow() {
-        let mut a = Story::with_text(StoryId(1), "Alpha", ParaFormat::default());
+        let refs = format!("{FOOTNOTE_REF}{ENDNOTE_REF}");
+        let mut a = Story::with_text(StoryId(1), &format!("Alpha{refs}"), ParaFormat::default());
         a.tables.insert(u64::MAX, Arc::new(crate::table::Table::new(u64::MAX, 1, 1, 0, 0, 100.0)));
         let note = |id| Arc::new(crate::notes::Footnote { id, text: Story::with_text(StoryId(0), "n", ParaFormat::default()) });
-        a.endnotes.push(note(u64::MAX));
-        a.notes.push(note(u64::MAX));
+        a.endnotes[0] = note(u64::MAX);
+        a.notes[0] = note(u64::MAX);
         a.rev = u64::MAX;
-        let mut b = Story::with_text(StoryId(2), "Beta", ParaFormat::default());
+        let mut b = Story::with_text(StoryId(2), &format!("Beta{refs}"), ParaFormat::default());
         b.tables.insert(1, Arc::new(crate::table::Table::new(1, 1, 1, 0, 0, 100.0)));
-        b.endnotes.push(note(1));
-        b.notes.push(note(1));
+        b.endnotes[0] = note(1);
+        b.notes[0] = note(1);
         a.append_story(b);
-        assert_eq!(a.text, "Alpha\nBeta");
+        assert_eq!(a.text, format!("Alpha{refs}\nBeta{refs}"));
         assert_eq!(a.endnotes.len(), 2);
         assert_eq!(a.notes.len(), 2);
     }
