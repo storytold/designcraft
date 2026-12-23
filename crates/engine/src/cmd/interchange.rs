@@ -1693,6 +1693,47 @@ mod tests {
         assert_eq!(without_document_extension("notes.txt"), "notes.txt");
     }
 
+    /// The converter needs a real InDesign file, so this starts after it: the document is opened as
+    /// a conversion is, and its source holds InDesign's signature.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_converted_document_never_replaces_its_indesign_source() {
+        let mut signed = craft_indd::SIGNATURE.to_vec();
+        signed.resize(4096, 0);
+        let mut author = Session::new();
+        author.execute("file.new", &json!({})).unwrap();
+        author.execute("frame.create", &json!({"rect":[36,36,200,100],"content":"text","text":"Brochure","caret":false})).unwrap();
+        let idml = designcraft_idml::export_idml_with(&author.doc().unwrap().doc, &Default::default());
+        for kept in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("Brochure.indd");
+            std::fs::write(&source, &signed).unwrap();
+            let mut s = Session::new();
+            overlay::set_max_kept_bytes_for_test((!kept).then_some(1));
+            let opened = open_converted(&mut s, idml.clone(), true, vec![], Default::default(), Some(&source), "Brochure".into());
+            overlay::set_max_kept_bytes_for_test(None);
+            opened.unwrap();
+            assert_eq!(s.doc().unwrap().source.is_some(), kept);
+            // As both open paths do.
+            let version = crate::disk_version::DiskVersion::read(source.to_str().unwrap(), &signed).unwrap();
+            s.doc_mut().unwrap().disk_version = Some(version);
+
+            let refused = |s: &mut Session| {
+                let e = s.execute("file.exportIdml", &json!({"path": source})).unwrap_err().to_string();
+                assert!(e.contains("InDesign document"), "kept={kept}: {e}");
+                assert_eq!(std::fs::read(&source).unwrap(), signed);
+            };
+            refused(&mut s);
+            // Save As replaces the version the document was opened from.
+            s.execute("file.saveAs", &json!({"path": dir.path().join("Brochure.designcraft")})).unwrap();
+            refused(&mut s);
+
+            let out = s.execute("file.exportIdml", &json!({"path": dir.path().join("Brochure.idml")})).unwrap();
+            assert!(out["warnings"].to_string().contains("the InDesign file is not changed"), "kept={kept}: {out}");
+            assert_eq!(std::fs::read(&source).unwrap(), signed);
+        }
+    }
+
     #[test]
     fn packaged_links_respect_cap_link_immediately_and_skip_oversized_metadata() {
         let dir = std::env::temp_dir().join(format!("dc-idml-cap-{}", std::process::id()));

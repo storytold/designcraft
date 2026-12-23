@@ -601,3 +601,98 @@ fn unavailable_verification_does_not_claim_changed_contents_or_offer_revert() {
     assert!(s.doc().unwrap().is_dirty());
     assert!(!path.exists());
 }
+
+/// Bytes that start as an InDesign file does.
+fn indesign() -> Vec<u8> {
+    let mut bytes = craft_indd::SIGNATURE.to_vec();
+    bytes.resize(4096, 0);
+    bytes
+}
+
+fn names(folder: &std::path::Path) -> std::collections::BTreeSet<std::ffi::OsString> {
+    std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name()).collect()
+}
+
+#[test]
+fn no_alias_of_an_indesign_file_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("work");
+    std::fs::create_dir(&folder).unwrap();
+    let source = folder.join("Brochure.indd");
+    std::fs::write(&source, indesign()).unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    edit(&mut s, "Converted");
+
+    let mut aliases = vec![source.clone(), folder.join("..").join("work").join("Brochure.indd")];
+    let hard = folder.join("hard.indd");
+    std::fs::hard_link(&source, &hard).unwrap();
+    aliases.push(hard);
+    // Only where the file system ignores case.
+    let upper = folder.join("BROCHURE.INDD");
+    if upper.exists() {
+        aliases.push(upper);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link = folder.join("link.indd");
+        symlink(&source, &link).unwrap();
+        aliases.push(link);
+        let linked = dir.path().join("linked");
+        symlink(&folder, &linked).unwrap();
+        aliases.push(linked.join("Brochure.indd"));
+        // Relative to the current folder: up to the root, then down.
+        let normal = |p: std::path::PathBuf| {
+            p.components().filter(|c| matches!(c, std::path::Component::Normal(_))).map(|c| c.as_os_str().to_owned()).collect::<Vec<_>>()
+        };
+        let mut relative = std::path::PathBuf::new();
+        for _ in normal(std::env::current_dir().unwrap().canonicalize().unwrap()) {
+            relative.push("..");
+        }
+        relative.extend(normal(source.canonicalize().unwrap()));
+        assert!(relative.is_relative() && relative.exists());
+        aliases.push(relative);
+    }
+    let refused = |s: &mut Session, path: &std::path::Path| {
+        let before = (names(dir.path()), names(&folder));
+        let e = s.execute("file.exportIdml", &json!({"path":path})).expect_err("an InDesign file must not be replaced").to_string();
+        assert!(e.contains("InDesign document"), "{}: {e}", path.display());
+        assert_eq!(std::fs::read(path).unwrap(), indesign(), "{}", path.display());
+        assert_eq!((names(dir.path()), names(&folder)), before, "{}: nothing staged is left", path.display());
+    };
+    for alias in &aliases {
+        refused(&mut s, alias);
+        assert_eq!(std::fs::read(&source).unwrap(), indesign());
+    }
+    let moved = folder.join("Moved.indd");
+    std::fs::rename(&source, &moved).unwrap();
+    refused(&mut s, &moved);
+}
+
+#[test]
+fn saves_and_other_exports_refuse_an_indesign_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("own.designcraft");
+    seed(&path);
+    let mut s = open(&path);
+    edit(&mut s, "Unsaved");
+    let own = s.doc().unwrap().path.clone();
+    let cases = [
+        ("file.exportPdf", "Brochure.indd"),
+        ("file.exportText", "Brochure.indd"),
+        ("file.exportPng", "Brochure.indd"),
+        // An InDesign file under a name the document can be saved as.
+        ("file.saveAs", "Brochure.idml"),
+        ("file.saveACopy", "Brochure.idml"),
+    ];
+    for (command, name) in cases {
+        let target = dir.path().join(name);
+        std::fs::write(&target, indesign()).unwrap();
+        let e = s.execute(command, &json!({"path":target})).expect_err(command).to_string();
+        assert!(e.contains("InDesign document"), "{command}: {e}");
+        assert_eq!(std::fs::read(&target).unwrap(), indesign(), "{command}");
+        assert_eq!(s.doc().unwrap().path, own, "{command}");
+        assert!(s.doc().unwrap().is_dirty(), "{command}");
+    }
+}

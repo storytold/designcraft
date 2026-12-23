@@ -117,6 +117,9 @@ impl OutputRoot {
                 if !metadata.is_file() {
                     return Err(path_error(path, "output path is not a regular file"));
                 }
+                // Packages are renamed into place here rather than through `atomic`.
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::atomic::refuse_indesign(path).map_err(|e| path_error(path, e))?;
                 Ok(true)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),

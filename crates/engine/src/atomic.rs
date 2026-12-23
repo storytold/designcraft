@@ -6,14 +6,36 @@
 //! pointing at the file it names, and Windows renames are retried while a scanner holds the
 //! file.
 //!
+//! An existing InDesign file is never replaced (see `refuse_indesign`).
+//!
 //! The web has no file system, so this module is not built for `wasm32`.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::Path;
+
+/// DesignCraft reads InDesign documents but does not write them, so one that is replaced is lost,
+/// whatever name or link reaches it. An error when the file at `path` starts with InDesign's
+/// signature; a file that can't be read can't be recognised and passes.
+pub(crate) fn refuse_indesign(path: &Path) -> io::Result<()> {
+    // Not opened unless regular: opening a pipe would wait for its writer.
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return Ok(());
+    }
+    let mut head = Vec::new();
+    let read = File::open(path).and_then(|f| f.take(craft_indd::SIGNATURE.len() as u64).read_to_end(&mut head));
+    if read.is_ok() && craft_indd::is_indd(&head) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "this is an InDesign document, which DesignCraft can't write; it was not replaced. Choose another file name",
+        ));
+    }
+    Ok(())
+}
 
 /// Atomically replace (or create) `path` with `bytes`. See the module docs.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    refuse_indesign(path)?;
     craft_atomic::atomic_write(path, bytes)
 }
 
@@ -22,6 +44,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// the error is returned. A panic in `fill` is returned as an error too, so the temporary file is
 /// removed then as well.
 pub fn write_atomic_with(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    refuse_indesign(path)?;
     craft_atomic::atomic_write_with(path, |file| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill(file)))
             .unwrap_or_else(|_| Err(io::Error::other("the file writer stopped unexpectedly")))
@@ -245,5 +268,22 @@ mod tests {
         std::os::unix::fs::symlink("a", d.join("b")).unwrap();
         assert!(write_atomic(&d.join("a"), b"x").is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The window's own writer and the CLI's call these directly, not through `io`.
+    #[test]
+    fn an_indesign_file_is_not_replaced() {
+        let d = dir("indesign");
+        let path = d.join("Brochure.indd");
+        let mut signed = craft_indd::SIGNATURE.to_vec();
+        signed.resize(64, 7);
+        std::fs::write(&path, &signed).unwrap();
+        for result in [write_atomic(&path, b"new"), write_atomic_with(&path, |f| f.write_all(b"new"))] {
+            let e = result.expect_err("an InDesign file must not be replaced").to_string();
+            assert!(e.contains("InDesign document"), "{e}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), signed);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        std::fs::remove_dir_all(d).unwrap();
     }
 }
