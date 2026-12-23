@@ -2,8 +2,8 @@
 use super::super::bad;
 use super::super::toc::{book_toc, one_book_toc};
 use super::{
-    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, save_unless_changed, within_batch_limit,
-    writable_chapter, written_outside,
+    Book, ChapterBatch, MAX_BATCH_CHAPTERS, Numbering, allowed_outside, chapters, identity, load, no_book, within_batch_limit, writable_chapter,
+    written_outside,
 };
 use crate::{EngineError, Result, Session};
 use designcraft_doc::{Document, Toc, TocScope};
@@ -126,7 +126,6 @@ pub(crate) struct PendingToc {
 pub(super) struct Snapshot {
     book: Book,
     book_identity: PathBuf,
-    book_bytes: Vec<u8>,
     chapters: Vec<Chapter>,
     by_identity: HashMap<PathBuf, usize>,
     toc_identity: PathBuf,
@@ -159,11 +158,6 @@ impl Snapshot {
             return Err(bad(REFRESH, "at most 4096 Book documents are supported"));
         }
         let book_identity = identity(&book.path)?;
-        let book_bytes = crate::io::read_file(&book.path).map_err(EngineError::Other)?;
-        let disk: Book = serde_json::from_slice(&book_bytes).map_err(|e| bad(REFRESH, e.to_string()))?;
-        if value(&disk)? != value(&book)? {
-            return Err(bad(REFRESH, "Book manifest changed on disk; reopen the Book and retry"));
-        }
         let mut chapters_out = Vec::new();
         let mut by_identity = HashMap::new();
         let mut toc_identity = None;
@@ -217,17 +211,7 @@ impl Snapshot {
         }
         let toc_identity = toc_identity
             .ok_or_else(|| bad(REFRESH, "configure and save an Entire Book TOC in a Book document first; Current Document TOCs are not converted"))?;
-        let snapshot = Self {
-            book,
-            book_identity,
-            book_bytes,
-            chapters: chapters_out,
-            by_identity,
-            toc_identity,
-            live,
-            all: false,
-            regenerated: HashMap::new(),
-        };
+        let snapshot = Self { book, book_identity, chapters: chapters_out, by_identity, toc_identity, live, all: false, regenerated: HashMap::new() };
         snapshot.verify(s)?;
         Ok(snapshot)
     }
@@ -338,9 +322,6 @@ impl Snapshot {
             // opened or last saved from: unsaved edits are fine, another session's save is not.
             saved_file_unchanged(st).map_err(|e| bad(REFRESH, e.to_string()))?;
         }
-        if identity(&self.book.path)? != self.book_identity || crate::io::read_file(&self.book.path).map_err(EngineError::Other)? != self.book_bytes {
-            return Err(bad(REFRESH, "Book manifest changed during processing; reopen the Book and retry"));
-        }
         for chapter in &self.chapters {
             if identity(&chapter.path)? != chapter.identity || crate::io::read_file(&chapter.path).map_err(EngineError::Other)? != chapter.bytes {
                 return Err(bad(REFRESH, format!("Book source {} changed during processing; retry without overwriting it", chapter.path)));
@@ -449,7 +430,7 @@ impl Prepared {
             }
             writable_chapter(s, &chapter.path, REFRESH)?;
             if value(&chapter.doc)? != chapter.original {
-                batch.stage(&chapter.path, &chapter.doc)?;
+                batch.stage(&chapter.path, &chapter.doc, <sha2::Sha256 as sha2::Digest>::digest(&chapter.bytes).into())?;
                 affected.push(chapter.path.clone());
             }
         }
@@ -458,23 +439,23 @@ impl Prepared {
         let mut book = snapshot.book.clone();
         book.toc_state = None;
         // A write that fails partway leaves some chapters renumbered, so the numbering is owed from here on; only the
-        // final manifest, written once every chapter is saved, says otherwise.
+        // final book, published once every chapter is saved, says otherwise.
         book.numbering_needs_update = true;
-        // Against the manifest this snapshot verified, so a style source another session saved since is kept.
-        let invalidated = save_unless_changed(&book, &snapshot.book_bytes)?;
+        book.modified |= value(&book)? != value(&snapshot.book)?;
         s.book = Some(book.clone());
-        batch.commit_with(|path, staged| {
+        batch.commit_with(|path, staged, unchanged| {
             let chapter = snapshot
                 .chapters
                 .iter()
                 .find(|c| std::path::Path::new(&c.path) == path)
                 .ok_or_else(|| std::io::Error::other("chapter missing from verified snapshot"))?;
-            if identity(&chapter.path).map_err(|e| std::io::Error::other(e.to_string()))? != chapter.identity
-                || crate::io::read_file(path).map_err(std::io::Error::other)? != chapter.bytes
-            {
-                return Err(std::io::Error::other("Book source changed during commit; retry"));
-            }
-            crate::io::replace_with(path, staged)
+            crate::io::replace_checked(path, staged, || {
+                unchanged()?;
+                if identity(&chapter.path).map_err(|e| e.to_string())? != chapter.identity {
+                    return Err("Book source changed during commit; retry".to_string());
+                }
+                Ok(())
+            })
         })?;
         let finalized = (|| -> Result<()> {
             // Recheck unchanged inputs and the saved candidate models before recording freshness.
@@ -490,19 +471,9 @@ impl Prepared {
                     return Err(bad(REFRESH, "Book source changed during final commit; freshness was not recorded. Retry."));
                 }
             }
-            if identity(&book.path)? != snapshot.book_identity {
-                return Err(bad(
-                    REFRESH,
-                    "Book manifest changed during final commit; chapters were saved but freshness was not recorded. Reopen the Book and retry.",
-                ));
-            }
             book.numbering_needs_update = snapshot.live.is_some();
             book.toc_state = if snapshot.live.is_none() { Some(self.state.clone()) } else { None };
-            // Against the bytes this command wrote above, not a later read, so a manifest another session saved in
-            // between is not overwritten.
-            save_unless_changed(&book, &invalidated).map_err(|e| {
-                bad(REFRESH, format!("Book manifest changed during final commit; chapters were saved but freshness was not recorded. Reopen the Book and retry. ({e})"))
-            })?;
+            book.modified = snapshot.book.modified || value(&book)? != value(&snapshot.book)?;
             Ok(())
         })();
         finalized.map_err(|e| {
@@ -616,11 +587,10 @@ fn saved_toc_error(error: EngineError) -> EngineError {
 /// Recheck the saved snapshot immediately before publishing its freshness checkpoint.
 fn publish_saved_toc(s: &mut Session, snapshot: Snapshot, expected: Value) -> Result<()> {
     snapshot.verify(s).map_err(saved_toc_error)?;
-    let manifest = snapshot.book_bytes;
-    let mut book = snapshot.book;
+    let mut book = snapshot.book.clone();
     book.numbering_needs_update = false;
     book.toc_state = Some(expected);
-    save_unless_changed(&book, &manifest).map_err(saved_toc_error)?;
+    book.modified |= value(&book).map_err(saved_toc_error)? != value(&snapshot.book).map_err(saved_toc_error)?;
     s.book = Some(book);
     Ok(())
 }
