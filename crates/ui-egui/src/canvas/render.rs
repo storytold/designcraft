@@ -28,9 +28,8 @@ pub fn color_at(app: &mut DesignApp, ctx: &egui::Context, pos: Pos2) -> Option<[
     // The colour picked is applied: an image still decoding is decoded for it here, rather than
     // sampling the placeholder or a coarser stand-in the canvas shows meanwhile.
     opts.defer_images = false;
-    let mut img = app.canvas.patcher.render(&doc, &app.session.cache, &placed, (1, 1), view, &opts);
     // The colour as the canvas shows it (proofed).
-    screen_post(app, &mut img);
+    let img = app.canvas.patcher.render(&doc, &app.session.cache, &placed, (1, 1), view, &opts);
     let [r, g, b, a] = <[u8; 4]>::try_from(img.pixels.get(..4)?).ok()?;
     // Premultiplied over the paper.
     let paper = doc.resolve_color(designcraft_color::swatch::PAPER, 1.0).unwrap_or(designcraft_color::Color::WHITE).to_rgba8(1.0);
@@ -58,6 +57,7 @@ pub(super) fn screen_options(app: &DesignApp, layout: &CanvasLayout, preview: bo
         document_grid: if app.ui.document_grid && !preview { grid_areas(layout) } else { vec![] },
         spread_clips: layout.slots.iter().map(|s| (s.spread, s.pasteboard)).collect(),
         defer_images: true,
+        proof: app.ui.proof_colors.then(|| app.ui.proof_setup.clone()),
         ..Default::default()
     }
 }
@@ -67,14 +67,16 @@ fn grid_areas(layout: &CanvasLayout) -> Vec<(designcraft_doc::SpreadRef, DRect)>
     layout.slots.iter().map(|slot| (slot.spread, slot.xf.inverse().transform_rect_bbox(slot.pasteboard))).collect()
 }
 
-/// The display options that change how the canvas texture looks without touching the document.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The display options that change how the canvas texture looks without touching the document:
+/// every setting [`screen_options`] reads from the app.
+#[derive(Clone, Debug, PartialEq)]
 pub struct DisplayKey {
     font_cataloged: bool,
     quality: designcraft_render::DisplayQuality,
     rich_black: bool,
     overprint_preview: bool,
-    proof_colors: bool,
+    /// Proof Colors' setup while it is on.
+    proof: Option<designcraft_color::cms::ProofSetup>,
     tag_markers: bool,
     document_grid: bool,
     highlight_substituted_fonts: bool,
@@ -93,7 +95,7 @@ pub(super) fn display_key(app: &DesignApp) -> DisplayKey {
         quality: ui.display_quality,
         rich_black: ui.rich_black,
         overprint_preview: ui.overprint_preview,
-        proof_colors: ui.proof_colors,
+        proof: ui.proof_colors.then(|| ui.proof_setup.clone()),
         tag_markers: ui.tag_markers,
         document_grid: ui.document_grid,
         highlight_substituted_fonts: prefs.highlight_substituted_fonts,
@@ -108,7 +110,7 @@ pub(super) fn display_key(app: &DesignApp) -> DisplayKey {
 /// When a display option changed, drop the texture and any render in flight: they were drawn with the old options.
 pub(super) fn invalidate_on_display_change(app: &mut DesignApp) {
     let key = display_key(app);
-    if app.canvas.display_key != Some(key) {
+    if app.canvas.display_key.as_ref() != Some(&key) {
         app.canvas.display_key = Some(key);
         app.canvas.shown = None;
         app.canvas.pending = None;
@@ -333,10 +335,7 @@ fn patch_texture(app: &mut DesignApp, layout: &CanvasLayout, ppp: f64, doc_key: 
         * Affine::scale(sh.zoom)
         * Affine::translate((-sh.origin.x, -sh.origin.y));
     let opts = screen_options(app, layout, preview, ppp);
-    let mut img = app.canvas.patcher.render(&new, &app.session.cache, &placed, ((x1 - x0) as u32, (y1 - y0) as u32), view, &opts);
-    // Proof Colors as for a full upload: the repainted region (and the highlight's copy of it)
-    // showed the unproofed colours until the next full render.
-    screen_post(app, &mut img);
+    let img = app.canvas.patcher.render(&new, &app.session.cache, &placed, ((x1 - x0) as u32, (y1 - y0) as u32), view, &opts);
     let ci = egui::ColorImage::from_rgba_premultiplied([img.width as usize, img.height as usize], &img.pixels);
     if let Some(tex) = app.canvas.texture.as_mut() {
         tex.set_partial([x0 as usize, y0 as usize], ci, egui::TextureOptions::LINEAR);
@@ -370,16 +369,7 @@ fn render_worker_spawn(ctx: &egui::Context) -> Option<crate::render_worker::Work
     crate::render_worker::Worker::spawn(ctx.clone())
 }
 
-/// What the canvas does to a render before showing it: Proof Colors. The texture and the
-/// eyedropper's sample both go through it.
-fn screen_post(app: &DesignApp, img: &mut designcraft_render::Rendered) {
-    if app.ui.proof_colors {
-        designcraft_render::proof_view(img, &app.ui.proof_setup);
-    }
-}
-
-fn upload(app: &mut DesignApp, ctx: &egui::Context, mut img: designcraft_render::Rendered) {
-    screen_post(app, &mut img);
+fn upload(app: &mut DesignApp, ctx: &egui::Context, img: designcraft_render::Rendered) {
     let ci = egui::ColorImage::from_rgba_premultiplied([img.width as usize, img.height as usize], &img.pixels);
     let ci = crate::widgets::fit_texture(ci, ctx.input(|i| i.max_texture_side));
     match &mut app.canvas.texture {
