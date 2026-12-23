@@ -511,7 +511,7 @@ impl Document {
             decided: BTreeSet::new(),
         };
         for name in &used {
-            plan.decide(name, 0);
+            plan.decide(name);
         }
         let SwatchAdoption { needed, renamed, unhide, .. } = plan;
         // In `src`'s order, so they line up in the Swatches panel as they did there.
@@ -666,53 +666,63 @@ struct SwatchAdoption<'a> {
 }
 
 impl SwatchAdoption<'_> {
-    fn decide(&mut self, name: &str, depth: u32) {
-        if depth > MAX_ITEM_DEPTH || self.decided.contains(name) || !self.visiting.insert(name.to_string()) {
-            return;
-        }
-        let Some(w) = self.src.swatch(name) else {
-            self.visiting.remove(name);
-            self.decided.insert(name.to_string());
-            return;
-        };
-        let here = self.dst.swatch(name);
-        // A visible swatch the destination already shows keeps its definition (and its own bases).
-        if here.is_some_and(|h| !h.hidden) && !w.hidden {
-            self.visiting.remove(name);
-            self.decided.insert(name.to_string());
-            return;
-        }
-        match &w.value {
-            SwatchValue::Tint { base, .. } => self.decide(base, depth + 1),
-            SwatchValue::Gradient { gradient } => {
-                for stop in &gradient.stops {
-                    if let Some(s) = &stop.swatch {
-                        self.decide(s, depth + 1);
+    fn decide(&mut self, root: &str) {
+        let mut stack = vec![(root.to_string(), false)];
+        while let Some((name, expanded)) = stack.pop() {
+            if !expanded {
+                if self.decided.contains(&name) {
+                    continue;
+                }
+                let Some(w) = self.src.swatch(&name) else {
+                    self.decided.insert(name);
+                    continue;
+                };
+                let here = self.dst.swatch(&name);
+                // A visible swatch the destination already shows keeps its definition (and its own bases).
+                if here.is_some_and(|h| !h.hidden) && !w.hidden {
+                    self.decided.insert(name);
+                    continue;
+                }
+                if !self.visiting.insert(name.clone()) {
+                    continue;
+                }
+                stack.push((name, true));
+                match &w.value {
+                    SwatchValue::Tint { base, .. } => stack.push((base.clone(), false)),
+                    SwatchValue::Gradient { gradient } => {
+                        for stop in gradient.stops.iter().rev() {
+                            if let Some(s) = &stop.swatch {
+                                stack.push((s.clone(), false));
+                            }
+                        }
                     }
+                    _ => {}
+                }
+                continue;
+            }
+            if let Some(w) = self.src.swatch(&name) {
+                if let Some(here) = self.dst.swatch(&name) {
+                    let effective = self.effective_value(&w.value);
+                    if here.value == effective {
+                        if here.hidden && !w.hidden {
+                            self.unhide.insert(name.clone(), w.named);
+                        }
+                    } else if let Some(existing) =
+                        self.dst.swatches.iter().find(|s| s.hidden == w.hidden && s.value == effective && is_numbered_copy(&s.name, &name))
+                    {
+                        self.renamed.insert(name.clone(), existing.name.clone());
+                    } else {
+                        let taken = |n: &str| self.dst.swatch(n).is_some() || self.renamed.values().any(|r| r == n) || self.src.swatch(n).is_some();
+                        let free = crate::styles::Styles::unique_name(taken, &name);
+                        self.renamed.insert(name.clone(), free);
+                    }
+                } else {
+                    self.needed.insert(name.clone());
                 }
             }
-            _ => {}
+            self.visiting.remove(&name);
+            self.decided.insert(name);
         }
-        if let Some(here) = here {
-            let effective = self.effective_value(&w.value);
-            if here.value == effective {
-                if here.hidden && !w.hidden {
-                    self.unhide.insert(name.to_string(), w.named);
-                }
-            } else if let Some(existing) =
-                self.dst.swatches.iter().find(|s| s.hidden == w.hidden && s.value == effective && is_numbered_copy(&s.name, name))
-            {
-                self.renamed.insert(name.to_string(), existing.name.clone());
-            } else {
-                let taken = |n: &str| self.dst.swatch(n).is_some() || self.renamed.values().any(|r| r == n) || self.src.swatch(n).is_some();
-                let free = crate::styles::Styles::unique_name(taken, name);
-                self.renamed.insert(name.to_string(), free);
-            }
-        } else {
-            self.needed.insert(name.to_string());
-        }
-        self.visiting.remove(name);
-        self.decided.insert(name.to_string());
     }
 
     fn effective_value(&self, value: &SwatchValue) -> SwatchValue {
@@ -853,5 +863,22 @@ mod tests {
         assert_eq!(dst_vis.swatches.len(), before_vis);
         assert_eq!(pasted_vis[0].fill.swatch, "Half");
         assert_eq!(dst_vis.resolve_color("Half", 1.0), Some(Color::rgb(0.5, 0.5, 1.0)));
+    }
+
+    #[test]
+    fn adopts_tint_dependency_chain_deeper_than_64_links() {
+        let mut src = Document::new(&crate::build::NewDocument::default());
+        src.swatches.push(color_swatch("Base", Color::rgb(1.0, 0.0, 0.0), false));
+        let mut prev = "Base".to_string();
+        for i in 0..70 {
+            let name = format!("T{i}");
+            src.swatches.push(tint_swatch(&name, &prev, 0.9, false));
+            prev = name;
+        }
+        let mut dst = Document::new(&crate::build::NewDocument::default());
+        let mut pasted = vec![item_with_fill(&mut dst, &prev)];
+        dst.adopt_item_styles_and_swatches(&src, &mut pasted);
+        assert!(dst.swatch("Base").is_some(), "base swatch beyond 64 links must be adopted");
+        assert!(dst.swatch(&prev).is_some(), "root tint swatch must be adopted");
     }
 }

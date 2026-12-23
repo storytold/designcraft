@@ -667,10 +667,13 @@ pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
     for (_, loc) in super::object::stacking_order(&st.doc, &st.selection.items) {
         let Some(it) = st.doc.item_at(&loc) else { continue };
         let parent = st.doc.parent_xf(&loc);
-        items.push(Arc::new(match &it.content {
+        let layer = st.doc.spread(loc.spread).and_then(|sp| loc.path.first().and_then(|&i| sp.items.get(i))).map_or(it.layer, |top| top.layer);
+        let mut copied = match &it.content {
             designcraft_doc::Content::Graphic(g) if st.selection.content => graphic_alone(it, g, parent),
             _ => designcraft_doc::Item { xf: parent * it.xf, ..it.clone() },
-        }));
+        };
+        copied.layer = layer;
+        items.push(Arc::new(copied));
     }
     for sp in d.spreads.iter_mut() {
         Arc::make_mut(sp).items.clear();

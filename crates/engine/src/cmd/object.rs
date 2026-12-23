@@ -1334,6 +1334,9 @@ fn duplicate_placed_with_story_map(
             return Err(designcraft_doc::DocError::Invalid(format!("{id} nests groups or tables too deeply to copy")).into());
         }
         rename_copied_fields(dst, &mut copy, field_names);
+        if let Some(top) = src.top_level_of(id).and_then(|t| src.item(t)) {
+            copy.layer = top.layer;
+        }
         if dst.layer(copy.layer).is_none() {
             copy.layer = dst.default_layer();
         }
@@ -2459,23 +2462,36 @@ fn arrange(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if matches!(to.as_str(), "front" | "back") {
             let selected: HashSet<ItemId> = ids.iter().copied().collect();
-            let mut spreads = Vec::new();
-            for &id in &ids {
-                if let Some(loc) = d.find(id)
-                    && loc.path.len() == 1
-                    && !spreads.contains(&loc.spread)
-                {
-                    spreads.push(loc.spread);
+            let mut by_spread: Vec<(SpreadRef, Vec<usize>)> = Vec::new();
+            for &id in &selected {
+                let Some(loc) = d.find(id) else { continue };
+                let [i] = loc.path.as_slice() else { continue };
+                if let Some((_, list)) = by_spread.iter_mut().find(|(s, _)| *s == loc.spread) {
+                    list.push(*i);
+                } else {
+                    by_spread.push((loc.spread, vec![*i]));
                 }
             }
-            for spread in spreads {
+            for (spread, mut indices) in by_spread {
                 let Some(sp) = d.spread_mut(spread) else { continue };
-                let (moving, staying): (Vec<_>, Vec<_>) = sp.items.iter().cloned().partition(|it| selected.contains(&it.id));
-                sp.items = if to == "front" {
-                    staying.into_iter().chain(moving).collect::<Vec<_>>().into()
+                indices.sort_unstable();
+                indices.dedup();
+                let mut moving = Vec::with_capacity(indices.len());
+                for &i in indices.iter().rev() {
+                    if i < sp.items.len() {
+                        moving.push(sp.items.remove(i));
+                    }
+                }
+                moving.reverse();
+                if to == "front" {
+                    for it in moving {
+                        sp.items.push(it);
+                    }
                 } else {
-                    moving.into_iter().chain(staying).collect::<Vec<_>>().into()
-                };
+                    for (at, it) in moving.into_iter().enumerate() {
+                        sp.items.insert(at, it);
+                    }
+                }
             }
             return ok();
         }
@@ -5437,6 +5453,49 @@ mod arrange_tests {
         assert_eq!(d.item(d.top_level_of(ItemId(g_front)).unwrap()).unwrap().layer, bottom_layer);
         let ordered: Vec<ItemId> = stacking_order(d, &[top_standalone, ItemId(g_front)]).into_iter().map(|(id, _)| id).collect();
         assert_eq!(ordered, vec![ItemId(g_front), top_standalone], "group member sorts on its group's layer");
+    }
+
+    #[test]
+    fn detached_group_member_duplicate_and_paste_keep_group_layer_and_order() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        let bottom_layer = s.doc().unwrap().doc.default_layer();
+        let mid_layer = designcraft_doc::LayerId(s.execute("layer.new", &json!({"name": "Mid"})).unwrap()["id"].as_u64().unwrap());
+        let top_layer = designcraft_doc::LayerId(s.execute("layer.new", &json!({"name": "Top"})).unwrap()["id"].as_u64().unwrap());
+
+        let g_back = s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.setLayer", &json!({"ids": [g_back], "layer": bottom_layer.0})).unwrap();
+        let g_front = s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.setLayer", &json!({"ids": [g_front], "layer": top_layer.0})).unwrap();
+        s.execute("object.fill", &json!({"ids": [g_front], "swatch": "[Paper]"})).unwrap();
+        s.execute("object.group", &json!({"ids": [g_back, g_front]})).unwrap();
+
+        let mid_item = s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.setLayer", &json!({"ids": [mid_item], "layer": mid_layer.0})).unwrap();
+        s.execute("object.fill", &json!({"ids": [mid_item], "swatch": "[Black]"})).unwrap();
+
+        s.execute("selection.set", &json!({"ids": [mid_item, g_front]})).unwrap();
+        let dup: Vec<ItemId> =
+            s.execute("edit.duplicate", &json!({})).unwrap()["ids"].as_array().unwrap().iter().map(|v| ItemId(v.as_u64().unwrap())).collect();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(dup.len(), 2);
+        assert_eq!([d.item(dup[0]).unwrap().layer, d.item(dup[1]).unwrap().layer], [bottom_layer, mid_layer]);
+        assert_eq!(d.item(dup[0]).unwrap().fill.swatch, "[Paper]");
+        assert_eq!(d.item(dup[1]).unwrap().fill.swatch, "[Black]");
+        let dup_center = d.item(dup[1]).unwrap().bounds().center();
+        assert_eq!(d.hit_item(0, dup_center, 0.0), Some(dup[1]));
+
+        s.execute("selection.set", &json!({"ids": [mid_item, g_front]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let pasted: Vec<ItemId> =
+            s.execute("edit.paste", &json!({})).unwrap()["ids"].as_array().unwrap().iter().map(|v| ItemId(v.as_u64().unwrap())).collect();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(pasted.len(), 2);
+        assert_eq!([d.item(pasted[0]).unwrap().layer, d.item(pasted[1]).unwrap().layer], [bottom_layer, mid_layer]);
+        assert_eq!(d.item(pasted[0]).unwrap().fill.swatch, "[Paper]");
+        assert_eq!(d.item(pasted[1]).unwrap().fill.swatch, "[Black]");
+        let pasted_center = d.item(pasted[1]).unwrap().bounds().center();
+        assert_eq!(d.hit_item(0, pasted_center, 0.0), Some(pasted[1]));
     }
 
     #[test]
