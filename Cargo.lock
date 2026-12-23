@@ -1764,6 +1764,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-layers"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=776e8079f97500fe1ff3c1a3f4e0fa7f6d350540#776e8079f97500fe1ff3c1a3f4e0fa7f6d350540"
+dependencies = [
+ "craft-behavior",
+ "craft-i18n",
+ "craft-keymap",
+ "craft-theme",
+ "craft-ui",
+ "egui",
+ "serde",
+]
+
+[[package]]
 name = "craft-markdown"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=776e8079f97500fe1ff3c1a3f4e0fa7f6d350540#776e8079f97500fe1ff3c1a3f4e0fa7f6d350540"
@@ -3083,6 +3097,7 @@ dependencies = [
  "craft-host",
  "craft-i18n",
  "craft-keymap",
+ "craft-layers",
  "craft-menu",
  "craft-objects",
  "craft-pdf",
@@ -9519,7 +9534,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "18e241e21bf0690cf99541caedf959c02c24f36f0bafec8f142ed4e6505ba774"
 dependencies = [
  "bitflags 2.13.2",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

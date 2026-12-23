@@ -7,14 +7,37 @@
 //! top-level row, those on its layer). Locked and hidden layers take drops only with Cmd/Ctrl
 //! held.
 //!
-//! The panel is one framework `List` (see `framework`): the rows, drops, rename in place and menu run the engine commands
-//! below.
+//! The rows, drags, renames and scrolling are the shared panel's (`craft_layers`); [`tree`] is the document as it reads
+//! it, and its events run the engine commands below.
 
+mod square;
+mod tree;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use craft_behavior::{Selection, SelectionChange};
+use craft_layers::ui::panel::{
+    CellMenu, EyeAlt, Groups, LayerColumn, LayerDrop, LayerMove, LayerPosition, LayerToggle, LayersDrag, LayersEvent, LayersFooter, LayersPanel,
+    RenameOn,
+};
+use craft_layers::ui::tree::LayerTree as _;
+use craft_ui_panels::sections::{FooterAction, FooterBar};
+use craft_ui_widgets::contract::{DragScope, Entry, Props as _, Show as _, Tracked};
+use craft_ui_widgets::display::{Shade, Text};
+use craft_ui_widgets::list::{ThumbSize, ToggleCell, TreeLeaves};
+use craft_ui_widgets::menu::MenuRow;
+use craft_ui_widgets::primitives::{ContentPainterCx, IconSpec, PaintShape, StrokeWidth};
+use craft_ui_widgets::runtime::{drag::drop_modifiers, env::Label};
+use craft_ui_widgets::style::{DataColor, TypeRole};
 use designcraft_doc::{Content, Document, Item, ItemId, LayerId, SpreadRef};
-use egui::{Color32, Ui};
-use serde_json::json;
+use egui::{Color32, CornerRadius, Rect, Response, Ui};
+use serde_json::{Value, json};
 
+use self::square::{DragSelection, SelectionSquare};
+use self::tree::{LayerKey, LayersModel};
 use crate::DesignApp;
+use crate::list_select::{self, DocKey, LayerPick, ListSelection, NameSelect};
 
 /// Display name of an item: its own name, the first words of a text frame's story, the file a
 /// graphic frame shows (as InDesign lists placed images), or the kind.
@@ -83,1331 +106,427 @@ fn c32(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-/// What a drag in the Layers panel carries.
-#[derive(Clone, Debug, PartialEq)]
-enum LayersDrag {
-    Layer(LayerId),
-    /// Objects that share one parent: the spread (`group: None`) or a group.
-    Objects {
-        ids: Vec<ItemId>,
-        group: Option<ItemId>,
-    },
-    /// The selected objects, from a layer's selection square.
-    Selection,
+type Command = (&'static str, Value);
+
+/// What the panel keeps between passes, for each document.
+#[derive(Default)]
+pub(crate) struct LayersView {
+    model: Option<Tracked<LayersModel>>,
+    /// The document `model` shows.
+    shown: Option<DocKey>,
+    docs: HashMap<DocKey, DocView>,
+    /// The rows' list and where it last showed: an Alt+Cmd press there arms select-by-name.
+    list: Option<(egui::Id, Rect)>,
 }
 
-/// Where a drag would land.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum DropAt {
-    /// The layer slot at this index of `doc.layers` (0 = top).
-    LayerSlot(usize),
-    /// Onto a layer: to the top of its stack.
-    OntoLayer(LayerId),
-    /// In front of (`above`) or behind an object.
-    Object { id: ItemId, above: bool },
+#[derive(Default)]
+struct DocView {
+    open: HashMap<LayerKey, bool>,
+    /// The object selection the panel last revealed, so a selection scrolls into view once.
+    revealed: Vec<ItemId>,
+    /// The lead of a new object selection still has to scroll into view.
+    reveal: bool,
 }
 
-/// The command a drop runs.
-fn drop_command(drag: &LayersDrag, at: DropAt, doc: &Document, selected: &[ItemId]) -> Option<(&'static str, serde_json::Value)> {
-    let ids = |ids: &[ItemId]| ids.iter().map(|i| i.0).collect::<Vec<_>>();
-    match (drag, at) {
-        (LayersDrag::Layer(id), DropAt::LayerSlot(slot)) => {
-            let from = doc.layers.iter().position(|l| l.id == *id)?;
-            let to = if slot > from { slot - 1 } else { slot };
-            Some(("layer.move", json!({"id": id.0, "to": to})))
+impl LayersView {
+    /// Forgets the documents `live` no longer lists.
+    pub(crate) fn retain_docs(&mut self, live: &[DocKey]) {
+        self.docs.retain(|doc, _| live.contains(doc));
+        if self.shown.is_some_and(|doc| !live.contains(&doc)) {
+            self.model = None;
         }
-        (LayersDrag::Selection, DropAt::OntoLayer(l)) => {
-            // Group members move with their group.
-            let mut tops: Vec<ItemId> = Vec::new();
-            for t in selected.iter().filter_map(|i| doc.top_level_of(*i)) {
-                if !tops.contains(&t) {
-                    tops.push(t);
-                }
-            }
-            let moves = tops.iter().any(|i| doc.item(*i).is_some_and(|it| it.layer != l));
-            moves.then(|| ("object.setLayer", json!({"layer": l.0, "ids": ids(&tops)})))
-        }
-        (LayersDrag::Objects { ids: o, group }, DropAt::OntoLayer(l)) => {
-            let mut params = json!({"ids": ids(o), "layer": l.0, "index": 0});
-            if group.is_some() {
-                params["extract"] = true.into();
-            }
-            Some(("object.reorder", params))
-        }
-        (LayersDrag::Objects { ids: o, group }, DropAt::Object { id, above }) => {
-            let mut params = json!({"ids": ids(o), if above { "above" } else { "below" }: id.0});
-            if group.is_some() && doc.find(id).is_some_and(|loc| loc.path.len() == 1) {
-                params["extract"] = true.into();
-            }
-            Some(("object.reorder", params))
-        }
-        _ => None,
     }
 }
 
-/// Nesting limit for listing group members.
-const MAX_DEPTH: usize = 32;
+/// Brings the model up to date with the active document; `None` without one.
+fn update(app: &mut DesignApp) -> Option<DocKey> {
+    let fallback = |parents: bool| if parents { SpreadRef::Parent(0) } else { SpreadRef::Doc(0) };
+    let shown = crate::canvas::current_spread_page(app).map(|(spread, _)| spread);
+    let st = app.session.active()?;
+    let (key, active, selected) = ((st.uid, st.identity_epoch), st.active_layer, st.selection.items.clone());
+    let spread = shown.unwrap_or(fallback(st.editing_parents));
+    let view = app.layers_view.docs.entry(key).or_default();
+    // A new selection opens its layers and scrolls into view, once.
+    if view.revealed != selected {
+        for layer in selected.iter().filter_map(|id| st.doc.item(*id)).map(|item| item.layer) {
+            if !view.open.get(&LayerKey::Layer(layer)).copied().unwrap_or(layer == active) {
+                view.open.insert(LayerKey::Layer(layer), true);
+            }
+        }
+        view.revealed.clone_from(&selected);
+        view.reveal = true;
+    }
+    // Picked layer rows stay shown until the object selection they were picked over or the active layer changes (a new
+    // layer, Undo), so Delete Layer never takes rows the user no longer sees as the target.
+    let over: Vec<u64> = selected.iter().map(|id| id.0).collect();
+    let lists = &mut app.ui.lists;
+    let picked = lists.layers.of(key);
+    if !picked.is_empty() && !lists.layer_picks.entry(key).or_default().holds(&over, active) {
+        picked.clear();
+    }
+    picked.settle(|id| st.doc.layer(*id).is_some());
+    let last = app.layers_view.model.as_deref();
+    let model = LayersModel::new(last, st.doc.clone(), spread, active, selected, picked.keys(), view.open.clone());
+    match &mut app.layers_view.model {
+        Some(held) if held.same(&model) => {}
+        Some(held) => **held = model,
+        none => *none = Some(Tracked::new(model)),
+    }
+    app.layers_view.shown = Some(key);
+    Some(key)
+}
 
-/// The panel: one framework `List` of layer rows and the object rows under them, with the footer bar and the layer menu.
+/// The panel: the shared Layers panel over [`LayersModel`], with DesignCraft's selection squares, menu and footer.
 pub fn show(app: &mut DesignApp, ui: &mut Ui) {
-    framework::show(app, ui);
+    let Some(key) = update(app) else { return };
+    let (list, rect) = app.layers_view.list.unwrap_or((egui::Id::NULL, Rect::NOTHING));
+    let mut names = NameSelect::load(ui.ctx(), list, &app.ui.language);
+    let held = names.before(ui, rect, list);
+    let clicked = RefCell::new(Vec::new());
+    let out = {
+        let commands = &clicked;
+        let app: &DesignApp = app;
+        let Some(model) = &app.layers_view.model else { return };
+        let picked = &app.ui.lists.layers;
+        let tr = |text: &str| crate::i18n::tr(&app.ui.language, text).to_owned();
+        let ctx = ui.ctx().clone();
+        let mut panel = LayersPanel::new(model)
+            .filter_bar(false)
+            .blend_rows(false)
+            .thumbnail_size(ThumbSize::None)
+            .tree_leaves(TreeLeaves::Aligned)
+            .lock_column(true)
+            .cell_menu(CellMenu::Row)
+            .eye_alt(EyeAlt::Host)
+            .rename_on(RenameOn::SlowClick)
+            .drag_scope(DragScope::Siblings)
+            .drag_copies(false)
+            // A right-click opens the row's menu and picks nothing: a pick activates its layer, and the menu of a row that
+            // isn't the active layer offers Merge into Active Layer.
+            .primary_picks(true)
+            .select_all(true)
+            .type_ahead(names.armed())
+            .document(key)
+            .row(|at, row| {
+                let id = *at.key.layer();
+                let (filled, layer) = (model.is_marked(id), id.is_layer());
+                let color = at.info.color.unwrap_or(DataColor::new(Color32::TRANSPARENT));
+                let hint = tr(if layer && filled { "Select; drag to move the selection to another layer" } else { "Select" });
+                let square = SelectionSquare::new(hint.clone(), color, filled, (layer && filled).then(|| Label::from(tr("Move Selection Here"))));
+                // The eye cell of a hidden row is empty.
+                let row = row.change_toggle(LayerColumn::Visibility.key(), ToggleCell::empty_off);
+                let row = if layer {
+                    row.strong(true).lead_painter(move |cx: &ContentPainterCx<'_>, slot: Rect| color_chip(cx, slot, color))
+                } else {
+                    row.no_icon()
+                };
+                let row = row.trailing_field(square.tooltip(hint), move |response: Response| {
+                    if craft_ui_widgets::contract::clicked(&response) {
+                        let mods = craft_ui_widgets::runtime::pointer::mods(&response.ctx);
+                        commands.borrow_mut().push(square_command(model, id, mods.shift || mods.cmd));
+                    }
+                });
+                if id != LayerKey::Layer(model.active) {
+                    return row;
+                }
+                row.highlight(!model.selected.is_empty()).trailing_icon(IconSpec::svg(crate::icons::id("tool-pen")), tr("Active Layer"))
+            })
+            .takes_drop::<DragSelection>(move |_, row, at| {
+                at == LayerPosition::Into && model.layer_of(*row).is_some_and(|layer| model.takes(layer, drop_modifiers(&ctx)))
+            })
+            .row_menu(|target| {
+                let entries = menu_entries(app, model, picked, target.row.as_ref().map(|row| *row.layer()));
+                let row = |(at, entry): (usize, &MenuEntry)| match entry {
+                    MenuEntry::Rule => Entry::separator(),
+                    MenuEntry::Item(label, _) | MenuEntry::SelectByName(label) => Entry::new(at.to_string(), label.clone()),
+                };
+                entries.iter().enumerate().map(|entry| MenuRow::Entry(row(entry))).collect()
+            })
+            .footer(LayersFooter::Host(Box::new(|ui| {
+                names.caption(ui);
+                commands.borrow_mut().extend(footer(app, model, picked, ui));
+            })));
+        if app.layers_view.docs.get(&key).is_some_and(|view| view.reveal)
+            && let Some(row) = model.rows.last().copied().filter(|row| !row.is_layer())
+        {
+            panel = panel.reveal(row, Groups::Keep);
+        }
+        panel.show(ui)
+    };
+    app.layers_view.list = Some((out.list, out.list_rect));
+    if out.requests_taken
+        && let Some(view) = app.layers_view.docs.get_mut(&key)
+    {
+        view.reveal = false;
+    }
+    // The press that arms select-by-name, and the Escape that ends it, change nothing.
+    let mut commands = if held { Vec::new() } else { clicked.into_inner() };
+    if !held {
+        commands.extend(app.layers_view.model.as_deref().into_iter().flat_map(|model| toggle_commands(model, &out.events)));
+        for event in out.events {
+            commands.extend(apply(app, ui.ctx(), key, event, &mut names, out.list));
+        }
+    }
+    names.keep(ui.ctx());
+    for (id, params) in commands {
+        // A refusal (deleting every layer) says why on the status line.
+        if let Err(e) = app.run(id, params) {
+            app.status_error(crate::i18n::tr(&app.ui.language, "Layers"), e);
+        }
+    }
 }
 
-/// The panel on the craft UI framework: one tree `List` of layer rows and the object rows under them, the footer bar and
-/// the layer menu, all framework components. It runs the engine commands in `drop_command` and below.
-mod framework {
-    use std::borrow::Cow;
-    use std::cell::{Cell, RefCell};
-    use std::collections::HashMap;
-    use std::sync::Arc;
-
-    use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, ItemSource, Metrics, PressPhase, Selection, SelectionChange, Sense};
-    use craft_ui_panels::sections::{FooterAction, FooterBar};
-    use craft_ui_widgets::contract::{
-        Bind, CollectionEvent, ColumnSpec, Common, Component, Cx, DragPreview, DropAt as PlaceAt, DropKind, DropPlace, ListDrag, MeasureCx, PaintUi,
-        Pointer as _, Props as _, ReorderRule, Role, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn,
-    };
-    use craft_ui_widgets::display::{Divider, Shade, Text};
-    use craft_ui_widgets::list::{List, ListRow, RowEvent, RowInk, ToggleCell};
-    use craft_ui_widgets::menu::{Menu, MenuItem};
-    use craft_ui_widgets::primitives::{ContentPainterCx, IconSpec, PaintShape, StrokeWidth};
-    use craft_ui_widgets::runtime::{drag::drop_modifiers, env::Label};
-    use craft_ui_widgets::style::{ComponentStyle, DataColor, FocusLook, StyleCx, TypeRole};
-    use egui::{Color32, CornerRadius, Rect, Response, Ui, Vec2, vec2};
-    use serde_json::{Value, json};
-
-    use super::{Document, DropAt, Item, ItemId, LayerId, LayersDrag, MAX_DEPTH, SpreadRef, c32, drop_command, item_label};
-    use crate::DesignApp;
-    use crate::list_select::{self, ListSelection, NameSelect};
-
-    const EYE: ColumnKey = ColumnKey::new("eye");
-    const LOCK: ColumnKey = ColumnKey::new("lock");
-    const NAME: ColumnKey = ColumnKey::new("name");
-
-    type Command = (&'static str, Value);
-    type Event = CollectionEvent<LayerKey, RowEvent>;
-
-    /// A row of the tree: a layer, or an object on one (a group's members sit under the group).
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub(super) enum LayerKey {
-        Layer(LayerId),
-        Object(ItemId),
-    }
-
-    /// What a drag of a layer row carries for the footer's Create New Layer, which duplicates the layer.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) struct DragLayer(pub(super) LayerId);
-
-    /// What a drag of a filled selection square carries: the selection, for the layer rows to take.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct DragSelection;
-
-    /// What the panel keeps between passes.
-    #[derive(Clone, Default)]
-    pub(super) struct Memory {
-        /// The layers and groups the user opened or closed. A layer nobody touched is open while it is the active one.
-        open: HashMap<LayerKey, bool>,
-        /// The rows the last pass revealed, so a selection scrolls into view once.
-        revealed: Vec<u64>,
-        /// The row keyboard navigation moves from.
-        lead: Option<LayerKey>,
-        /// What the last menu request was for.
-        menu: Option<MenuFor>,
-        /// Where the list was last shown: an Alt+Cmd press there arms select-by-name.
-        list_rect: Option<Rect>,
-    }
-
-    /// What a menu of the list is for.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum MenuFor {
-        Layer(LayerId),
-        /// An object row: only Select by Name.
-        Object,
-        /// The list's empty space: only Select by Name.
-        Empty,
-    }
-
-    impl Memory {
-        fn is_open(&self, key: &LayerKey, active: LayerId) -> bool {
-            self.open.get(key).copied().unwrap_or(*key == LayerKey::Layer(active))
-        }
-    }
-
-    /// One displayed row.
-    struct Line {
-        key: LayerKey,
-        layer: LayerId,
-        /// The group the object sits in; `None` for a layer and for an object at the top level of its layer.
-        group: Option<ItemId>,
-        depth: usize,
-        has_children: bool,
-        open: bool,
-        label: String,
-        /// The eye cell: the layer is shown, the object is not hidden.
-        on: bool,
-        locked: bool,
-        /// The row is on a hidden layer, or is hidden itself.
-        dim: bool,
-        color: Color32,
-    }
-
-    /// The rows of the tree in display order: layers top to bottom, and under each open layer its objects topmost first.
-    struct Lines {
-        rows: Vec<Line>,
-        index: HashMap<LayerKey, usize>,
-    }
-
-    /// What the walk down one layer's objects needs.
-    struct Walk<'a> {
-        doc: &'a Document,
-        memory: &'a Memory,
-        active: LayerId,
-        layer: LayerId,
-        dim: bool,
-        color: Color32,
-    }
-
-    impl Lines {
-        fn build(doc: &Document, spread: &designcraft_doc::ItemList, memory: &Memory, active: LayerId) -> Lines {
-            let mut rows = Vec::new();
-            for l in &doc.layers {
-                let key = LayerKey::Layer(l.id);
-                let open = memory.is_open(&key, active);
-                let color = c32(l.color);
-                rows.push(Line {
-                    key,
-                    layer: l.id,
-                    group: None,
-                    depth: 0,
-                    has_children: true,
-                    open,
-                    label: l.name.clone(),
-                    on: l.visible,
-                    locked: l.locked,
-                    dim: false,
-                    color,
-                });
-                if open {
-                    let items: Vec<Arc<Item>> = spread.iter().filter(|i| i.layer == l.id).cloned().collect();
-                    let walk = Walk { doc, memory, active, layer: l.id, dim: !l.visible, color };
-                    walk.push_objects(&mut rows, &items, None, 1);
-                }
-            }
-            let index = rows.iter().enumerate().map(|(at, row)| (row.key, at)).collect();
-            Lines { rows, index }
-        }
-
-        fn line(&self, key: &LayerKey) -> Option<&Line> {
-            self.index.get(key).and_then(|at| self.rows.get(*at))
-        }
-    }
-
-    impl Walk<'_> {
-        /// The rows of `items` (back to front) topmost first, each group's members under it while it is open.
-        fn push_objects(&self, rows: &mut Vec<Line>, items: &[Arc<Item>], group: Option<ItemId>, depth: usize) {
-            for it in items.iter().rev() {
-                let key = LayerKey::Object(it.id);
-                let expandable = !it.children().is_empty() && it.states.is_empty() && depth <= MAX_DEPTH;
-                let open = expandable && self.memory.is_open(&key, self.active);
-                rows.push(Line {
-                    key,
-                    layer: self.layer,
-                    group,
-                    depth,
-                    has_children: expandable,
-                    open,
-                    label: item_label(self.doc, it),
-                    on: !it.hidden,
-                    locked: it.locked,
-                    dim: self.dim || it.hidden,
-                    color: self.color,
-                });
-                if open {
-                    self.push_objects(rows, it.children(), Some(it.id), depth + 1);
-                }
-            }
-        }
-    }
-
-    impl DisplayOrder<LayerKey> for Lines {
-        fn len(&self) -> usize {
-            self.rows.len()
-        }
-
-        fn key(&self, at: usize) -> LayerKey {
-            self.rows[at].key
-        }
-
-        fn index_of(&self, key: &LayerKey) -> Option<usize> {
-            self.index.get(key).copied()
-        }
-
-        fn depth(&self, at: usize) -> usize {
-            self.rows[at].depth
-        }
-
-        fn has_children(&self, at: usize) -> bool {
-            self.rows[at].has_children
-        }
-
-        fn open(&self, at: usize) -> bool {
-            self.rows[at].open
-        }
-
-        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-            Some(Cow::Borrowed(self.rows[at].label.as_str()))
-        }
-    }
-
-    impl ItemSource<LayerKey> for Lines {
-        fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
-            let row = &self.rows[at];
-            if *column == EYE { row.on } else { row.locked }
-        }
-    }
-
-    /// The panel's words in the app's language, and what its rows hand back.
-    struct Words {
-        hide: String,
-        show: String,
-        lock: String,
-        unlock: String,
-        select: String,
-        select_drag: String,
-        badge: String,
-        active: String,
-    }
-
-    impl Words {
-        fn of(language: &str) -> Words {
-            let tr = |text: &str| crate::i18n::tr(language, text).to_owned();
-            Words {
-                hide: tr("Hide"),
-                show: tr("Show"),
-                lock: tr("Lock"),
-                unlock: tr("Unlock"),
-                select: tr("Select"),
-                select_drag: tr("Select; drag to move the selection to another layer"),
-                badge: tr("Move Selection Here"),
-                active: tr("Active Layer"),
-            }
-        }
-    }
-
-    /// What the app holds about the document the panel shows.
-    struct Panel {
-        doc: Arc<Document>,
-        identity: (u64, u64),
-        active: LayerId,
-        selected: Vec<ItemId>,
-        language: String,
-        location: String,
-        spread: designcraft_doc::ItemList,
-    }
-
-    impl Panel {
-        fn of(app: &DesignApp) -> Option<Panel> {
-            let st = app.session.active()?;
-            let doc = st.doc.clone();
-            let fallback = if st.editing_parents { SpreadRef::Parent(0) } else { SpreadRef::Doc(0) };
-            let (spread_ref, page_in_spread) = crate::canvas::current_spread_page(app).unwrap_or((fallback, 0));
-            let current = doc.spread(spread_ref);
-            let location = match spread_ref {
-                SpreadRef::Doc(si) => {
-                    let page = app.session.page_label(doc.first_page_of_spread(si) + page_in_spread);
-                    format!("{}: {page}", crate::i18n::tr(&app.ui.language, "Page"))
-                }
-                SpreadRef::Parent(_) => current.and_then(|sp| sp.parent.as_ref()).map(|parent| parent.label()).unwrap_or_default(),
-            };
-            let spread = current.map(|sp| sp.items.clone()).unwrap_or_default();
-            Some(Panel {
-                identity: (st.uid, st.identity_epoch),
-                active: st.active_layer,
-                selected: st.selection.items.clone(),
-                language: app.ui.language.clone(),
-                location,
-                spread,
-                doc,
-            })
-        }
-
-        fn selected_ids(&self) -> Vec<u64> {
-            self.selected.iter().map(|i| i.0).collect()
-        }
-
-        /// The top-level objects of the selection: an object selected inside a closed group shows as its group.
-        fn shown(&self) -> Vec<ItemId> {
-            self.selected.iter().map(|i| self.doc.top_level_of(*i).unwrap_or(*i)).collect()
-        }
-
-        fn layer_closed(&self, layer: LayerId) -> bool {
-            self.doc.layer(layer).is_some_and(|l| l.locked || !l.visible)
-        }
-    }
-
-    /// The first row a new selection reveals, and the layers it opens: once per selection, so the panel can still be
-    /// scrolled and closed freely afterwards.
-    fn reveal_selection(panel: &Panel, memory: &mut Memory) -> bool {
-        let now: Vec<u64> = panel.shown().iter().map(|i| i.0).collect();
-        let reveal = !now.is_empty() && memory.revealed != now;
-        memory.revealed = now;
-        if reveal {
-            for layer in panel.selected.iter().filter_map(|i| panel.doc.item(*i).map(|it| it.layer)) {
-                let key = LayerKey::Layer(layer);
-                if !memory.is_open(&key, panel.active) {
-                    memory.open.insert(key, true);
-                }
-            }
-        }
-        reveal
-    }
-
-    /// The selected objects that have rows, using their top-level group only for a hidden child. Selecting both a visible
-    /// child and its ancestor would make the tree's drag move the ancestor with it.
-    fn list_selection(panel: &Panel, lines: &Lines, lead: Option<LayerKey>) -> Selection<LayerKey> {
-        let mut items: Vec<LayerKey> = Vec::new();
-        for id in &panel.selected {
-            let own = LayerKey::Object(*id);
-            let key = if lines.index.contains_key(&own) { own } else { LayerKey::Object(panel.doc.top_level_of(*id).unwrap_or(*id)) };
-            if lines.index.contains_key(&key) && !items.contains(&key) {
-                items.push(key);
-            }
-        }
-        if items.is_empty() {
-            items.push(LayerKey::Layer(panel.active));
-        }
-        let lead = lead.filter(|key| items.contains(key)).or_else(|| items.first().copied());
-        Selection::new(items, lead, lead)
-    }
-
-    /// The rows the list shows selected: the layer rows picked over the current object selection, else the objects.
-    fn shown_selection(panel: &Panel, lines: &Lines, picked: &mut ListSelection<LayerId>, lead: Option<LayerKey>) -> Selection<LayerKey> {
-        if picked.is_empty() {
-            return list_selection(panel, lines, lead);
-        }
-        let layers = picked.bound();
-        let key = |id: &LayerId| LayerKey::Layer(*id);
-        Selection::new(layers.items.iter().map(key).collect(), layers.lead.as_ref().map(key), layers.anchor.as_ref().map(key))
-    }
-
-    fn is_layer(key: &LayerKey) -> bool {
-        matches!(key, LayerKey::Layer(_))
-    }
-
-    /// What a change of the list's selection leaves selected, kept to one kind of row, and the command it runs. A toggle
-    /// of the other kind starts a selection of that row alone; otherwise, with both kinds present, the lead's kind wins.
-    /// Layer rows activate the lead's layer and leave the object selection alone; object rows select their objects.
-    fn one_kind(
-        before: &Selection<LayerKey>,
-        after: &Selection<LayerKey>,
-        change: &SelectionChange<LayerKey>,
-    ) -> (Selection<LayerKey>, Option<Command>) {
-        let objects = |keys: &[LayerKey]| -> Vec<u64> {
-            keys.iter()
-                .filter_map(|key| match key {
-                    LayerKey::Object(id) => Some(id.0),
-                    LayerKey::Layer(_) => None,
-                })
-                .collect()
-        };
-        let kept = match change {
-            SelectionChange::Toggle(key) if after.contains(key) && before.items.iter().any(|other| is_layer(other) != is_layer(key)) => {
-                Selection::single(*key)
-            }
-            _ => {
-                let lead = after.lead.filter(|lead| after.contains(lead)).or_else(|| after.items.last().copied());
-                let Some(layers) = lead.map(|lead| is_layer(&lead)).or_else(|| match change {
-                    SelectionChange::Toggle(key) => Some(is_layer(key)),
-                    _ => None,
-                }) else {
-                    return (Selection::default(), None);
-                };
-                let items: Vec<LayerKey> = after.items.iter().copied().filter(|key| is_layer(key) == layers).collect();
-                let anchor = after.anchor.filter(|anchor| items.contains(anchor)).or_else(|| items.first().copied());
-                Selection::new(items, lead, anchor)
-            }
-        };
-        let command = match (kept.lead, change) {
-            (Some(LayerKey::Layer(id)), _) => Some(("layer.activate", json!({"id": id.0}))),
-            (_, SelectionChange::Toggle(LayerKey::Object(id))) if before.items.iter().all(|key| !is_layer(key)) => {
-                Some(("selection.toggle", json!({"id": id.0})))
-            }
-            (Some(LayerKey::Object(_)), _) => Some(("selection.set", json!({"ids": objects(&kept.items)}))),
-            (None, _) => None,
-        };
-        (kept, command)
-    }
-
-    // ---------------------------------------------------------------------------------------------------------------
-    // The selection square
-
-    /// The look of the selection square.
-    #[derive(Clone, Debug, PartialEq)]
-    struct SelectionSquareStyle {
-        focus: FocusLook,
-        /// The cell the square sits in, which a press on it takes.
-        cell: f32,
-        /// The square itself.
-        mark: f32,
-    }
-
-    impl ComponentStyle for SelectionSquareStyle {
-        fn focus(&self) -> Option<&FocusLook> {
-            Some(&self.focus)
-        }
-
-        fn metrics(&self) -> Metrics {
-            Metrics::new()
-        }
-    }
-
-    /// The square at the end of a row, in the layer's colour: filled while the layer's objects (or the object) are
-    /// selected, outlined under the pointer otherwise. A click selects; a filled one on a layer row also drags the
-    /// selection to another layer.
-    #[derive(craft_ui_widgets::contract::Component, craft_ui_widgets::contract::Props)]
-    struct SelectionSquare {
-        #[common]
-        common: Common,
-        color: Color32,
-        on: bool,
-        /// The badge a drag from the square shows; the square drags only when it has one.
-        drag: Option<Label>,
-    }
-
-    impl SelectionSquare {
-        fn new(name: String, color: Color32, on: bool, drag: Option<Label>) -> Self {
-            SelectionSquare { common: Common::new(), color, on, drag }.label(name)
-        }
-    }
-
-    impl Component for SelectionSquare {
-        const ROLE: Role = Role::BUTTON;
-        const PARTS: bool = false;
-        const SHOWS_LABEL: bool = false;
-        const OVERLAYS: bool = false;
-        type Style = SelectionSquareStyle;
-        type Output = Response;
-
-        fn style(cx: &StyleCx<'_>, _: SelectionSquareStyleKey) -> SelectionSquareStyle {
-            SelectionSquareStyle { focus: cx.focus_look(), cell: cx.tokens.size.icon.sm, mark: cx.tokens.size.icon.glyph_sm }
-        }
-
-        fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-            Vec2::splat(cx.style.cell)
-        }
-
-        fn sense(&self) -> Sense {
-            if self.drag.is_some() { Sense::CLICK | Sense::DRAG | Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS }
-        }
-
-        fn update(&mut self, cx: &mut Cx<'_, Self>) {
-            cx.join_roving();
-            if let Some(badge) = &self.drag
-                && matches!(cx.press().phase, PressPhase::DragStart { .. })
-            {
-                cx.start_drag(DragSelection, DragPreview::Badge(badge.clone()));
-            }
-        }
-
-        fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-            let mark = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.mark));
-            let shape = PaintShape::Rect(mark, CornerRadius::ZERO);
-            let draw = ui.draw();
-            if self.on {
-                draw.data_fill(&shape, DataColor::new(self.color));
-            } else if cx.hit() {
-                draw.stroke(&shape, StrokeWidth::Thin, DataColor::new(self.color));
-            }
-        }
-
-        fn finish(self, cx: Cx<'_, Self>) -> Response {
-            cx.response.clone()
-        }
-    }
-
-    // ---------------------------------------------------------------------------------------------------------------
-    // The rows
-
-    /// What a row shows besides its line.
-    #[derive(Clone, Copy)]
-    struct Facts {
-        /// A layer row of the active layer.
-        active: bool,
-        /// The square is filled: the layer holds selected objects, the object is selected.
-        square_on: bool,
-        /// The active layer while objects hold the selection.
-        highlight: bool,
-    }
-
-    /// The row of `line`; the list adds its cells and state.
-    fn row_of<'r>(line: &Line, facts: Facts, words: &'r Words, squares: &'r RefCell<Vec<LayerKey>>) -> ListRow<'r> {
-        let is_layer = matches!(line.key, LayerKey::Layer(_));
-        let eye_tip = if line.on { &words.hide } else { &words.show };
-        let lock_tip = if line.locked { &words.unlock } else { &words.lock };
-        let mut row = ListRow::new(line.label.clone())
-            .layer(true)
-            .strong(is_layer)
-            .depth(line.depth)
-            .highlight(facts.highlight)
-            .toggle(ToggleCell::eye(EYE, line.on).empty_off().tooltip(eye_tip.clone()))
-            .toggle(ToggleCell::lock(LOCK, line.locked).empty_off().tooltip(lock_tip.clone()));
-        if line.has_children {
-            row = row.group(line.open);
-        }
-        if line.dim {
-            row = row.ink(RowInk::Dimmed);
-        }
-        if is_layer {
-            let color = DataColor::new(line.color);
-            row = row.lead_painter(move |cx: &ContentPainterCx<'_>, slot: Rect| {
-                let chip = Rect::from_center_size(slot.center(), vec2(cx.stroke_width(StrokeWidth::Heavy), slot.width()));
-                cx.with_draw(|draw| draw.data_fill(&PaintShape::Rect(chip, CornerRadius::ZERO), color));
-            });
-        }
-        let drags = is_layer && facts.square_on;
-        let hint = if drags { &words.select_drag } else { &words.select };
-        let square =
-            SelectionSquare::new(hint.clone(), line.color, facts.square_on, drags.then(|| Label::from(words.badge.clone()))).tooltip(hint.clone());
-        let key = line.key;
-        row = row.trailing_field(square, move |response: Response| {
-            if craft_ui_widgets::contract::clicked(&response) {
-                squares.borrow_mut().push(key);
-            }
-        });
-        if facts.active {
-            row = row.trailing_icon(IconSpec::svg(crate::icons::id("tool-pen")), words.active.clone());
-        }
-        row
-    }
-
-    // ---------------------------------------------------------------------------------------------------------------
-    // Drops
-
-    /// A reorder as the list reports it: the rows it moves and the position among the rows that remain.
-    struct Reorder<'a> {
-        grabbed: LayerKey,
-        keys: &'a [LayerKey],
-        to: usize,
-        /// The tree's destination parent on commit; absent while previewing a possible insertion gap.
-        parent: Option<Option<LayerKey>>,
-    }
-
-    /// The objects a drag of the row `grabbed` carries: the selected objects that share its parent when it is selected
-    /// (back to front), else the row alone.
-    fn dragged_objects(lines: &Lines, selected: &[ItemId], grabbed: &Line, id: ItemId) -> Vec<ItemId> {
-        if !selected.contains(&id) {
-            return vec![id];
-        }
-        lines
-            .rows
-            .iter()
-            .rev()
-            .filter(|r| r.layer == grabbed.layer && r.group == grabbed.group)
-            .filter_map(|r| match r.key {
-                LayerKey::Object(other) if selected.contains(&other) => Some(other),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Where a layer dropped between the rows that remain goes: a gap between two layers' blocks.
-    fn layer_landing(doc: &Document, src: LayerId, remaining: &[&Line], to: usize) -> Option<(LayersDrag, DropAt)> {
-        if remaining.get(to).is_some_and(|next| !matches!(next.key, LayerKey::Layer(_))) {
-            return None;
-        }
-        let slot = remaining[..to].iter().filter(|r| matches!(r.key, LayerKey::Layer(_))).count();
-        let from = doc.layers.iter().position(|l| l.id == src)?;
-        if slot == from {
-            return None;
-        }
-        // `drop_command` counts a slot among all the layers, the dragged one included.
-        let slot = if slot > from { slot + 1 } else { slot };
-        Some((LayersDrag::Layer(src), DropAt::LayerSlot(slot)))
-    }
-
-    /// Resolve a gap for one destination parent: above its next object, else below its last object (including the open
-    /// descendants hanging off that object). The caller chooses the existing group or the spread for extraction.
-    fn object_landing(remaining: &[&Line], to: usize, group: Option<ItemId>) -> Option<(LayerId, DropAt)> {
-        let next = remaining.get(to).copied();
-        let at_object = |line: &Line| matches!(line.key, LayerKey::Object(_));
-        if let Some(n) = next.filter(|n| at_object(n) && n.group == group)
-            && let LayerKey::Object(id) = n.key
-        {
-            return Some((n.layer, DropAt::Object { id, above: true }));
-        }
-        if group.is_none() && next.is_some_and(at_object) {
-            return None;
-        }
-        let above = &remaining[..to];
-        let before = above.iter().rposition(|r| r.group == group)?;
-        let b = above[before];
-        // What lies between it and the gap must hang off it: the open members of a group.
-        if above[before + 1..].iter().any(|r| r.depth <= b.depth) || next.is_some_and(|n| n.depth > b.depth) {
-            return None;
-        }
-        match b.key {
-            LayerKey::Object(id) => Some((b.layer, DropAt::Object { id, above: false })),
-            LayerKey::Layer(layer) => Some((layer, DropAt::OntoLayer(layer))),
-        }
-    }
-
-    /// The drop a reorder makes, `None` where it cannot land: objects land on a locked or hidden layer only with `force`
-    /// (Cmd/Ctrl held).
-    fn landing(panel: &Panel, lines: &Lines, mv: &Reorder<'_>, force: bool) -> Option<(LayersDrag, DropAt)> {
-        let remaining: Vec<&Line> = lines.rows.iter().filter(|r| !mv.keys.contains(&r.key)).collect();
-        let to = mv.to.min(remaining.len());
-        let id = match mv.grabbed {
-            // Only the grabbed layer moves, so the gap is placed among every row but its own.
-            LayerKey::Layer(src) => {
-                let next = remaining.get(to).map(|r| r.key);
-                let others: Vec<&Line> = lines.rows.iter().filter(|r| r.key != mv.grabbed).collect();
-                let at = next.and_then(|key| others.iter().position(|r| r.key == key)).unwrap_or(others.len());
-                return layer_landing(&panel.doc, src, &others, at);
-            }
-            LayerKey::Object(id) => id,
-        };
-        let grabbed = lines.line(&mv.grabbed)?;
-        let group = match mv.parent {
-            Some(Some(LayerKey::Object(group))) => Some(group),
-            Some(_) => None,
-            None => grabbed.group,
-        };
-        // Entering a different group's contents is separate from extracting members to the layer.
-        if group.is_some() && group != grabbed.group {
-            return None;
-        }
-        let (layer, at) = object_landing(&remaining, to, group).or_else(|| {
-            // The preview API supplies only a gap. A committed tree move also supplies the chosen parent, distinguishing
-            // an outdented drop below an open group from an ordinary reorder of its last member.
-            (mv.parent.is_none() && grabbed.group.is_some()).then(|| object_landing(&remaining, to, None)).flatten()
-        })?;
-        if panel.layer_closed(layer) && !force {
-            return None;
-        }
-        let ids = dragged_objects(lines, &panel.selected, grabbed, id);
-        Some((LayersDrag::Objects { ids, group: grabbed.group }, at))
-    }
-
-    /// The layer a drop of the selection onto the row `at` moves it to; locked and hidden layers take it only with `force`.
-    fn selection_target(panel: &Panel, lines: &Lines, at: &PlaceAt<LayerKey>, force: bool) -> Option<LayerId> {
-        let layer = lines.line(at.key()?)?.layer;
-        (force || !panel.layer_closed(layer)).then_some(layer)
-    }
-
-    // ---------------------------------------------------------------------------------------------------------------
-    // What the list reports
-
-    /// The command a flipped eye or lock cell runs; none while the cell already holds the state it landed on.
-    fn toggle_command(lines: &Lines, key: LayerKey, eye: bool, on: bool) -> Option<Command> {
-        let line = lines.line(&key)?;
-        if (if eye { line.on } else { line.locked }) == on {
-            return None;
-        }
-        Some(match (key, eye) {
-            (LayerKey::Layer(id), true) => ("layer.set", json!({"id": id.0, "visible": on})),
-            (LayerKey::Layer(id), false) => ("layer.set", json!({"id": id.0, "locked": on})),
-            (LayerKey::Object(id), true) => ("object.setFlags", json!({"ids": [id.0], "hidden": !on})),
-            (LayerKey::Object(id), false) => ("object.setFlags", json!({"ids": [id.0], "locked": on})),
-        })
-    }
-
-    /// The text a row's rename field opens with: the object's own name, or the label it shows without its brackets.
-    fn rename_draft(panel: &Panel, key: &LayerKey) -> Option<String> {
-        let LayerKey::Object(id) = key else { return None };
-        let it = panel.doc.item(*id)?;
-        Some(if it.name.is_empty() { item_label(&panel.doc, it).trim_start_matches('<').trim_end_matches('>').to_owned() } else { it.name.clone() })
-    }
-
-    /// The command a committed rename runs. An unedited draft keeps an unnamed object unnamed; an empty name goes back
-    /// to the automatic label.
-    fn rename_command(panel: &Panel, key: &LayerKey, name: &str) -> Option<Command> {
-        let LayerKey::Object(id) = key else { return None };
-        let name = name.trim();
-        let it = panel.doc.item(*id)?;
-        let unedited = rename_draft(panel, key).is_some_and(|draft| draft.trim() == name);
-        (!unedited && name != it.name).then(|| ("object.rename", json!({"id": id.0, "name": name})))
-    }
-
-    /// The command a drop on the row `at` runs: the selection moves to the row's layer.
-    fn dropped_command(panel: &Panel, lines: &Lines, at: &PlaceAt<LayerKey>, force: bool) -> Option<Command> {
-        let layer = selection_target(panel, lines, at, force)?;
-        drop_command(&LayersDrag::Selection, DropAt::OntoLayer(layer), &panel.doc, &panel.selected)
-    }
-
-    /// The command a click on the selection square of `key` runs, with `add` for Shift or Cmd/Ctrl held.
-    fn square_command(panel: &Panel, key: LayerKey, add: bool) -> Command {
-        match key {
-            LayerKey::Layer(layer) => {
-                let ids: Vec<u64> = panel.spread.iter().filter(|i| i.layer == layer).map(|i| i.id.0).collect();
-                ("selection.set", json!({"ids": ids}))
-            }
-            LayerKey::Object(id) => ("selection.set", json!({"ids": [id.0], "add": add})),
-        }
-    }
-
-    /// What one pass of the list asks for, in the order the list reported it.
-    struct Reported {
-        commands: Vec<Command>,
-        /// A right-click asked for a menu: what it is for.
-        menu: Option<MenuFor>,
-        /// The rows a pick left selected, when the pass changed the selection.
-        picked: Option<Selection<LayerKey>>,
-        /// What the status line says.
-        status: Option<&'static str>,
-    }
-
-    /// The value a gesture ended with: a one-step change or a commit.
-    fn settled<T>(edit: EditEvent<T>) -> Option<T> {
-        match edit {
-            EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => Some(after),
-            _ => None,
-        }
-    }
-
-    /// The list's selection before and after the pass.
-    struct Picks<'a> {
-        before: &'a Selection<LayerKey>,
-        after: &'a Selection<LayerKey>,
-    }
-
-    /// The commands the list's events run, and the memory they change. The selection runs one command, for the pass's
-    /// last change, from what the pass left selected.
-    fn apply(
-        ctx: &egui::Context,
-        panel: &Panel,
-        lines: &Lines,
-        memory: &mut Memory,
-        picks: Picks<'_>,
-        events: Vec<Event>,
-        keyboard_reorder: Option<usize>,
-    ) -> Reported {
-        let mut reported = Reported { commands: Vec::new(), menu: None, picked: None, status: None };
-        let mut toggles: Vec<(LayerKey, bool, bool)> = Vec::new();
-        let last_pick = events.iter().rposition(|event| matches!(event, CollectionEvent::Selection { .. }));
-        for (index, event) in events.into_iter().enumerate() {
-            match event {
-                CollectionEvent::Selection { change, .. } => {
-                    match &change {
-                        SelectionChange::Set(keys) => memory.lead = keys.last().copied(),
-                        SelectionChange::Toggle(key) => memory.lead = Some(*key),
-                        _ => {}
-                    }
-                    if Some(index) == last_pick {
-                        let (kept, command) = one_kind(picks.before, picks.after, &change);
-                        reported.commands.extend(command);
-                        reported.picked = Some(kept);
-                    }
-                }
-                CollectionEvent::LeadMoved { key, .. } => memory.lead = Some(key),
-                // Enter or a double click; Shift or Cmd only select, and Enter on several rows has no one layer to open.
-                CollectionEvent::Activate(LayerKey::Layer(id)) if list_select::applies(ctx) => {
-                    if picks.after.items.iter().filter(|key| is_layer(key)).count() > 1 {
-                        list_select::select_one_to_apply(ctx, &panel.language);
-                        reported.status = Some(list_select::SELECT_ONE_TO_APPLY);
-                    } else {
-                        reported.commands.push(("app.layerOptionsDialog", json!({"id": id.0})));
-                    }
-                }
-                CollectionEvent::Open(change) => open_rows(lines, memory, &change),
-                CollectionEvent::Toggle(edit) => toggles.extend(edit.landed().map(|cell| (cell.key, cell.column == EYE, cell.on))),
-                CollectionEvent::Rename(edit) => {
-                    reported.commands.extend(settled(edit).and_then(|renamed| rename_command(panel, &renamed.key, &renamed.name)));
-                }
-                CollectionEvent::ContextMenu(request) => reported.menu = Some(menu_for(request.key)),
-                CollectionEvent::EmptyContextMenu { .. } => reported.menu = Some(MenuFor::Empty),
-                CollectionEvent::Reorder(edit) => reported.commands.extend(settled(edit).and_then(|mv| {
-                    let mv = Reorder { grabbed: mv.key, keys: &mv.keys, to: mv.to, parent: Some(mv.parent) };
-                    let force =
-                        if Some(index) == keyboard_reorder { craft_ui_widgets::runtime::pointer::mods(ctx).cmd } else { drop_modifiers(ctx).cmd };
-                    let (drag, at) = landing(panel, lines, &mv, force)?;
-                    drop_command(&drag, at, &panel.doc, &panel.selected)
-                })),
-                CollectionEvent::Dropped { at, payload, .. } if payload.get::<DragSelection>().is_some() => {
-                    // The drag service can deliver in a later pass, after the held modifiers change.
-                    reported.commands.extend(dropped_command(panel, lines, &at, drop_modifiers(ctx).cmd));
-                }
-                _ => {}
-            }
-        }
-        reported.commands.extend(toggle_commands(lines, toggles));
-        reported
-    }
-
-    /// What a menu request on `key` is for.
-    fn menu_for(key: LayerKey) -> MenuFor {
-        match key {
-            LayerKey::Layer(id) => MenuFor::Layer(id),
-            LayerKey::Object(_) => MenuFor::Object,
-        }
-    }
-
-    /// The commands the flipped cells run. A sweep reports a cell more than once, and the last report stands.
-    fn toggle_commands(lines: &Lines, toggles: Vec<(LayerKey, bool, bool)>) -> Vec<Command> {
-        let mut last: Vec<(LayerKey, bool, bool)> = Vec::new();
-        for (key, eye, on) in toggles {
-            match last.iter_mut().find(|held| held.0 == key && held.1 == eye) {
-                Some(held) => held.2 = on,
-                None => last.push((key, eye, on)),
-            }
-        }
-        last.into_iter().filter_map(|(key, eye, on)| toggle_command(lines, key, eye, on)).collect()
-    }
-
-    /// Opens or closes the group of `change`, every group with Alt held.
-    fn open_rows(lines: &Lines, memory: &mut Memory, change: &craft_ui_widgets::contract::OpenChange<LayerKey>) {
-        if change.all {
-            for line in lines.rows.iter().filter(|line| line.has_children) {
-                memory.open.insert(line.key, change.open);
-            }
-        } else {
-            memory.open.insert(change.key, change.open);
-        }
-    }
-
-    // ---------------------------------------------------------------------------------------------------------------
-    // The list
-
-    /// What showing the list returns.
-    struct Listed {
-        events: Vec<Event>,
-        keyboard_reorder: Option<usize>,
-        response: Response,
-        /// The rect of the row a reveal asked for, to bring into view in the page's own scroll.
-        revealed: Option<Rect>,
-        squares: Vec<LayerKey>,
-    }
-
-    fn columns() -> Vec<ColumnSpec> {
-        vec![
-            ColumnSpec::toggle(EYE, Label::Empty, ToggleColumn::default()).icon(crate::icons::id("eye")),
-            ColumnSpec::toggle(LOCK, Label::Empty, ToggleColumn::default()).icon(crate::icons::id("lock")),
-            ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
-        ]
-    }
-
-    /// The first row of the display order that holds the selection.
-    fn reveal_key(panel: &Panel, lines: &Lines) -> Option<LayerKey> {
-        let shown = panel.shown();
-        lines.rows.iter().map(|r| r.key).find(|key| matches!(key, LayerKey::Object(id) if panel.selected.contains(id) || shown.contains(id)))
-    }
-
-    /// What the list is shown with beside the panel's rows.
-    struct Shows<'a> {
-        /// The list's id: the focus stop select-by-name arms.
-        id: egui::Id,
-        names: &'a NameSelect,
-        reveal: Option<LayerKey>,
-    }
-
-    fn list(ui: &mut Ui, panel: &Panel, lines: &Lines, selection: &mut Selection<LayerKey>, shows: Shows<'_>) -> Listed {
-        let reveal = shows.reveal;
-        let words = Words::of(&panel.language);
-        let squares: RefCell<Vec<LayerKey>> = RefCell::new(Vec::new());
-        let accepted_keyboard_reorder = Cell::new(false);
-        let ctx = ui.ctx().clone();
-        let shown = panel.shown();
-        let objects_selected = !panel.selected.is_empty();
-        let sel_layers: Vec<LayerId> = panel.selected.iter().filter_map(|i| panel.doc.item(*i).map(|it| it.layer)).collect();
-        let mut widget = list_select::multi(List::<LayerKey>::new(crate::i18n::tr(&panel.language, "Layers").to_owned()), shows.names)
-            .id(shows.id)
-            .tree(true)
-            .natural_height(true)
-            .sizing(Sizing::FillWidth)
-            .header(false)
-            .columns(columns())
-            .rename(true)
-            .slow_click_rename(true)
-            // A right-click opens the row's menu and picks nothing: a pick activates its layer, and the menu of a row
-            // that isn't the active layer offers Merge into Active Layer.
-            .primary_picks(true)
-            .reorder(ReorderRule::new().into_groups())
-            .selection(Bind::bound(selection))
-            .can_rename(|key: &LayerKey| matches!(key, LayerKey::Object(_)))
-            .rename_draft(|key: &LayerKey| rename_draft(panel, key))
-            .accepts(|drag: &ListDrag<LayerKey>, over: Option<&LayerKey>, insert: usize| {
-                let before = lines.rows[..insert.min(lines.rows.len())].iter().filter(|r| drag.keys.contains(&r.key)).count();
-                let mv = Reorder { grabbed: drag.grabbed, keys: &drag.keys, to: insert.saturating_sub(before), parent: None };
-                // The pinned List passes a row under a pointer gap in a nonempty collection, and None for a stacking key.
-                let keyboard = over.is_none() && !lines.rows.is_empty();
-                let force = if keyboard { craft_ui_widgets::runtime::pointer::mods(&ctx).cmd } else { drop_modifiers(&ctx).cmd };
-                let accepted = landing(panel, lines, &mv, force).is_some();
-                if keyboard && accepted {
-                    accepted_keyboard_reorder.set(true);
-                }
-                accepted
-            })
-            .drag_payload(|drag: &ListDrag<LayerKey>| match drag.grabbed {
-                LayerKey::Layer(id) => Some(DragLayer(id)),
-                LayerKey::Object(_) => None,
-            })
-            .takes_drop(DropKind::new(DropPlace::Onto, |_: &DragSelection, at: &PlaceAt<LayerKey>| {
-                selection_target(panel, lines, at, drop_modifiers(&ctx).cmd).is_some()
-            }));
-        if let Some(key) = reveal {
-            widget = widget.reveal(key);
-        }
-        let out = widget.show_items(ui, lines, &mut |key, icx| {
-            let line = &lines.rows[icx.at];
-            let is_active = *key == LayerKey::Layer(panel.active);
-            let square_on = match line.key {
-                LayerKey::Layer(layer) => sel_layers.contains(&layer),
-                LayerKey::Object(id) => panel.selected.contains(&id) || shown.contains(&id),
-            };
-            let facts = Facts { active: is_active, square_on, highlight: is_active && objects_selected };
-            row_of(line, facts, &words, &squares).cells(icx.cells()).state(icx.row.clone())
-        });
-        let revealed = reveal.and_then(|key| out.shown.iter().find(|row| row.key == key).map(|row| row.rect));
-        // At this framework pin a stacking key emits exactly one Reorder after acceptance, after any pointer drop.
-        // Both sources use the same event, so only the last Reorder can be the accepted stacking key.
-        let keyboard_reorder =
-            if accepted_keyboard_reorder.get() { out.events.iter().rposition(|event| matches!(event, CollectionEvent::Reorder(_))) } else { None };
-        Listed { events: out.events, keyboard_reorder, response: out.response, revealed, squares: squares.into_inner() }
-    }
-
-    // ---------------------------------------------------------------------------------------------------------------
-    // The layer menu
-
-    /// A row of the list's menu.
-    enum MenuEntry {
-        Rule,
-        Item(String, Command),
-        /// Arms select-by-name.
-        SelectByName(String),
-    }
-
-    /// What a row of the list's menu asked for.
-    enum MenuRan {
-        Command(Command),
-        SelectByName,
-    }
-
-    /// The menu of `layer`. With several layer rows selected and `layer` among them, Delete Layer and Merge Layers act on
-    /// all of them.
-    fn menu_entries(panel: &Panel, layer: &designcraft_doc::Layer, picked: &ListSelection<LayerId>) -> Vec<MenuEntry> {
-        let tr = |text: &str| crate::i18n::tr(&panel.language, text).to_owned();
-        let id = layer.id.0;
-        let named = |text: &str| tr(text).replace("{name}", &layer.name);
-        let targets: Vec<u64> = picked.targets(&layer.id, |l| Some(l.0));
-        let delete = if targets.len() > 1 {
-            MenuEntry::Item(tr("Delete {n} Layers").replace("{n}", &targets.len().to_string()), ("layer.delete", json!({"ids": targets})))
-        } else {
-            MenuEntry::Item(tr("Delete Layer"), ("layer.delete", json!({"id": id})))
-        };
-        let mut entries = vec![
-            MenuEntry::Item(named("Layer Options for \"{name}\"…"), ("app.layerOptionsDialog", json!({"id": id}))),
-            MenuEntry::Rule,
-            MenuEntry::Item(named("Duplicate Layer \"{name}\""), ("layer.duplicate", json!({"id": id}))),
-            delete,
-            MenuEntry::Item(tr("Move Selection Here"), ("object.setLayer", json!({"layer": id}))),
-            MenuEntry::Rule,
-        ];
-        if picked.len() > 1 && picked.contains(&layer.id) {
-            let into = if picked.contains(&panel.active) { Some(panel.active) } else { picked.first_picked().copied() };
-            let ids: Vec<u64> = picked.keys().iter().map(|l| l.0).collect();
-            entries.push(MenuEntry::Item(tr("Merge Layers"), ("layer.merge", json!({"ids": ids, "into": into.map(|l| l.0)}))));
-        } else if panel.active != layer.id {
-            let merge = json!({"ids": [panel.active.0, id], "into": panel.active.0});
-            entries.push(MenuEntry::Item(tr("Merge into Active Layer"), ("layer.merge", merge)));
-        }
-        for (label, key) in [("Hide Others", "hide"), ("Lock Others", "lock"), ("Show All Layers", "show"), ("Unlock All Layers", "unlock")] {
-            entries.push(MenuEntry::Item(tr(label), ("layer.others", json!({"id": id, key: true}))));
-        }
-        entries.push(MenuEntry::Item(tr("Delete Unused Layers"), ("layer.deleteUnused", json!({}))));
-        entries.push(MenuEntry::Rule);
-        entries.push(MenuEntry::SelectByName(tr(list_select::SELECT_BY_NAME)));
-        entries
-    }
-
-    /// Shows the menu `menu` asked for from the list's response and returns what a row of it ran: a layer row's menu, or
-    /// Select by Name alone for an object row and the empty space.
-    fn list_menu(ui: &mut Ui, panel: &Panel, picked: &ListSelection<LayerId>, menu: MenuFor, opener: &Response) -> Option<MenuRan> {
-        let tr = |text: &str| crate::i18n::tr(&panel.language, text).to_owned();
-        let (title, entries) = match menu {
-            MenuFor::Layer(layer) => (tr("Layer"), menu_entries(panel, panel.doc.layer(layer)?, picked)),
-            MenuFor::Object | MenuFor::Empty => (tr("Layers"), vec![MenuEntry::SelectByName(tr(list_select::SELECT_BY_NAME))]),
-        };
-        let shown = Menu::context(title, opener).show(ui, |ui, _| {
-            let mut ran = None;
-            for (at, entry) in entries.iter().enumerate() {
-                match entry {
-                    MenuEntry::Rule => {
-                        Divider::horizontal().show(ui);
-                    }
-                    MenuEntry::Item(label, _) | MenuEntry::SelectByName(label) => {
-                        if MenuItem::new(label.clone()).show(ui).ran {
-                            ran = Some(at);
-                        }
-                    }
-                }
-            }
-            ran
-        });
-        match shown.inner.flatten().and_then(|at| entries.into_iter().nth(at)) {
-            Some(MenuEntry::Item(_, command)) => Some(MenuRan::Command(command)),
-            Some(MenuEntry::SelectByName(_)) => Some(MenuRan::SelectByName),
-            _ => None,
-        }
-    }
-
-    // ---------------------------------------------------------------------------------------------------------------
-    // The footer
-
-    /// The footer bar: the page and layer count at its start, Delete Layer and Create New Layer at its end. Delete Layer
-    /// deletes the selected layer rows, else the active layer. A layer row dropped on Create New Layer is duplicated.
-    fn footer(ui: &mut Ui, panel: &Panel, picked: &ListSelection<LayerId>) -> Vec<Command> {
-        let tr = |text: &str| crate::i18n::tr(&panel.language, text).to_owned();
-        let layers = crate::i18n::count_label(&panel.language, if panel.doc.layers.len() == 1 { "layer" } else { "layers" }, panel.doc.layers.len());
-        let status = if panel.location.is_empty() { layers } else { format!("{}, {layers}", panel.location) };
-        let actions = [
-            FooterAction::new(
-                IconSpec::svg(crate::icons::id("trash")),
-                if picked.len() > 1 { tr("Delete {n} Layers").replace("{n}", &picked.len().to_string()) } else { tr("Delete Layer") },
-            ),
-            FooterAction::new(IconSpec::svg(crate::icons::id("plus")), tr("Create New Layer")).accepts_drops::<DragLayer>(|_| true),
-        ];
-        let (bar, _) = FooterBar::actions(actions).id_salt("layers_footer").show_footer_leading(ui, |ui, _| {
-            Text::new(status.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-        });
-        let mut commands = Vec::new();
-        match bar.picked {
-            Some(0) if picked.is_empty() => commands.push(("layer.delete", json!({"id": panel.active.0}))),
-            Some(0) => commands.push(("layer.delete", json!({"ids": picked.keys().iter().map(|l| l.0).collect::<Vec<_>>()}))),
-            Some(1) => commands.push(("layer.new", json!({}))),
-            _ => {}
-        }
-        if let Some(dropped) = &bar.dropped
-            && dropped.index == 1
-            && let Some(DragLayer(id)) = dropped.payload::<DragLayer>()
-        {
-            commands.push(("layer.duplicate", json!({"id": id.0})));
-        }
-        commands
-    }
-
-    // ---------------------------------------------------------------------------------------------------------------
-
-    pub(super) fn show(app: &mut DesignApp, ui: &mut Ui) {
-        let Some(panel) = Panel::of(app) else { return };
-        let memory_id = egui::Id::unique(("layers_panel", panel.identity));
-        let mut memory: Memory = ui.data(|d| d.get_temp(memory_id)).unwrap_or_default();
-        let reveal = reveal_selection(&panel, &mut memory);
-        let lines = Lines::build(&panel.doc, &panel.spread, &memory, panel.active);
-        // Picked layer rows stay shown until the object selection they were picked over or the active layer changes (a
-        // new layer, Undo), so Delete Layer never takes rows the user no longer sees as the target.
-        let over = panel.selected_ids();
-        let lists = &mut app.ui.lists;
-        let picked = lists.layers.of(panel.identity);
-        let base = lists.layer_picks.entry(panel.identity).or_default();
-        if !picked.is_empty() && !base.holds(&over, panel.active) {
-            picked.clear();
-        }
-        picked.settle(|id| panel.doc.layer(*id).is_some());
-        let mut selection = shown_selection(&panel, &lines, picked, memory.lead);
-        let before = selection.clone();
-        let reveal = reveal.then(|| reveal_key(&panel, &lines)).flatten();
-        let list_id = egui::Id::unique(("layers_list", panel.identity));
-        let mut names = NameSelect::load(ui.ctx(), list_id, &panel.language);
-        let held = names.before(ui, memory.list_rect.unwrap_or(Rect::NOTHING), list_id);
-        let mut listed = list(ui, &panel, &lines, &mut selection, Shows { id: list_id, names: &names, reveal });
-        names.after(ui, held, before.clone(), &mut selection, &mut listed.events);
-        if held {
-            listed.squares.clear();
-        }
-        memory.list_rect = Some(listed.response.rect);
-        if let Some(rect) = listed.revealed {
-            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-        }
-        let mods = craft_ui_widgets::runtime::pointer::mods(ui.ctx());
-        let mut commands: Vec<Command> = listed.squares.iter().map(|key| square_command(&panel, *key, mods.shift || mods.cmd)).collect();
-        let picks = Picks { before: &before, after: &selection };
-        let reported = apply(ui.ctx(), &panel, &lines, &mut memory, picks, listed.events, listed.keyboard_reorder);
-        commands.extend(reported.commands);
-        let picked = app.ui.lists.layers.of(panel.identity);
-        if let Some(kept) = reported.picked {
-            if kept.items.iter().all(is_layer) && !kept.items.is_empty() {
-                let id = |key: &LayerKey| match key {
-                    LayerKey::Layer(id) => Some(*id),
-                    LayerKey::Object(_) => None,
-                };
-                *picked.bound() =
-                    Selection::new(kept.items.iter().filter_map(id).collect(), kept.lead.as_ref().and_then(id), kept.anchor.as_ref().and_then(id));
-                // The pick's own `layer.activate` makes its lead the active layer.
-                let active = picked.lead().copied();
-                app.ui.lists.layer_picks.insert(panel.identity, crate::list_select::LayerPick { over, active });
+/// The layer's colour before its name.
+fn color_chip(cx: &ContentPainterCx<'_>, slot: Rect, color: DataColor) {
+    let chip = Rect::from_center_size(slot.center(), egui::vec2(cx.stroke_width(StrokeWidth::Heavy), slot.width()));
+    cx.with_draw(|draw| draw.data_fill(&PaintShape::Rect(chip, CornerRadius::ZERO), color));
+}
+
+/// What `event` changes in the panel's own state, and the command it runs.
+fn apply(
+    app: &mut DesignApp,
+    ctx: &egui::Context,
+    key: DocKey,
+    event: LayersEvent<LayerKey>,
+    names: &mut NameSelect,
+    list: egui::Id,
+) -> Vec<Command> {
+    let Some(model) = app.layers_view.model.as_deref().cloned() else { return Vec::new() };
+    match event {
+        LayersEvent::Select(select) => select_rows(app, &model, key, select.change).into_iter().collect(),
+        LayersEvent::Open(change) => {
+            let open = &mut app.layers_view.docs.entry(key).or_default().open;
+            if change.all {
+                open.extend(model.groups().map(|row| (row, change.open)));
             } else {
-                picked.clear();
+                open.insert(change.key, change.open);
+            }
+            Vec::new()
+        }
+        LayersEvent::Rename { row, text, .. } => {
+            row.layer().object().map(|id| ("object.rename", json!({"id": id.0, "name": text}))).into_iter().collect()
+        }
+        // Enter or a double click; Shift or Cmd only select, and Enter on several rows has no one layer to open.
+        LayersEvent::Activate { row, .. } if row.layer().is_layer() && list_select::applies(ctx) => {
+            if model.rows.len() > 1 {
+                let status = list_select::select_one_to_apply(ctx, &app.ui.language);
+                app.status(&status);
+                return Vec::new();
+            }
+            row.layer().layer().map(|id| ("app.layerOptionsDialog", json!({"id": id.0}))).into_iter().collect()
+        }
+        LayersEvent::Drop(edit) => match edit.value() {
+            Some(LayerDrop::Layers(mv)) => drop_command(&model, mv).into_iter().collect(),
+            _ => Vec::new(),
+        },
+        LayersEvent::HostDrop { payload, target, .. } if payload.get::<DragSelection>().is_some() => {
+            let ids = model.selected_tops();
+            let Some(layer) = model.layer_of(target) else { return Vec::new() };
+            let moves = ids.iter().any(|id| model.doc.item(*id).is_some_and(|item| item.layer != layer));
+            let ids: Vec<u64> = ids.iter().map(|id| id.0).collect();
+            moves.then(|| ("object.setLayer", json!({"layer": layer.0, "ids": ids}))).into_iter().collect()
+        }
+        LayersEvent::Menu { target, command, .. } => {
+            let entries = menu_entries(app, &model, &app.ui.lists.layers, target.row.as_ref().map(|row| *row.layer()));
+            match command.parse().ok().and_then(|at: usize| entries.into_iter().nth(at)) {
+                Some(MenuEntry::Item(_, command)) => vec![command],
+                Some(MenuEntry::SelectByName(_)) => {
+                    names.arm(ctx, list);
+                    Vec::new()
+                }
+                _ => Vec::new(),
             }
         }
-        let picked = app.ui.lists.layers.of(panel.identity);
-        picked.settle(|id| panel.doc.layer(*id).is_some());
-        if let Some(menu) = reported.menu {
-            memory.menu = Some(menu);
-        }
-        if let Some(menu) = memory.menu {
-            match list_menu(ui, &panel, &app.ui.lists.layers, menu, &listed.response) {
-                Some(MenuRan::Command(command)) => commands.push(command),
-                Some(MenuRan::SelectByName) => names.arm(ui.ctx(), list_id),
-                None => {}
-            }
-        }
-        commands.extend(footer(ui, &panel, &app.ui.lists.layers));
-        names.keep(ui.ctx());
-        ui.data_mut(|d| d.insert_temp(memory_id, memory));
-        if let Some(status) = reported.status {
-            app.status(crate::i18n::tr(&panel.language, status));
-        }
-        for (id, params) in commands {
-            // A refusal (deleting every layer) says why on the status line.
-            if let Err(e) = app.run(id, params) {
-                app.status_error(crate::i18n::tr(&panel.language, "Layers"), e);
-            }
+        _ => Vec::new(),
+    }
+}
+
+/// Selects what `change` leaves, kept to one kind of row, the lead's: layer rows activate the lead's layer and leave the
+/// object selection alone, object rows select their objects.
+fn select_rows(app: &mut DesignApp, model: &LayersModel, key: DocKey, change: SelectionChange<LayerKey>) -> Option<Command> {
+    let mut rows = model.rows.clone();
+    let toggled = if let SelectionChange::Toggle(row) = &change { Some(*row) } else { None };
+    match change {
+        SelectionChange::Set(all) => rows = all,
+        SelectionChange::Toggle(row) if rows.contains(&row) => rows.retain(|other| *other != row),
+        SelectionChange::Toggle(row) => rows.push(row),
+        _ => rows.clear(),
+    }
+    if let Some(lead) = toggled.or(rows.last().copied()) {
+        rows.retain(|row| row.is_layer() == lead.is_layer());
+    }
+    let layers: Vec<LayerId> = rows.iter().filter_map(|row| row.layer()).collect();
+    let picked = app.ui.lists.layers.of(key);
+    *picked.bound() = Selection::new(layers.clone(), layers.last().copied(), layers.first().copied());
+    picked.settle(|id| model.doc.layer(*id).is_some());
+    if let Some(active) = layers.last() {
+        let over = model.selected.iter().map(|id| id.0).collect();
+        app.ui.lists.layer_picks.insert(key, LayerPick { over, active: Some(*active) });
+        return Some(("layer.activate", json!({"id": active.0})));
+    }
+    match toggled {
+        // A set would replace the selected members of closed groups by their groups.
+        Some(LayerKey::Object(id)) if !model.rows.iter().any(LayerKey::is_layer) => Some(("selection.toggle", json!({"id": id.0}))),
+        _ if rows.is_empty() => None,
+        _ => Some(("selection.set", json!({"ids": rows.iter().filter_map(|row| row.object()).map(|id| id.0).collect::<Vec<_>>()}))),
+    }
+}
+
+/// The command a click on the selection square of `row` runs, with `add` for Shift or Cmd/Ctrl held.
+fn square_command(model: &LayersModel, row: LayerKey, add: bool) -> Command {
+    let mut ids: Vec<u64> =
+        if row.is_layer() { model.children(Some(&row)) } else { vec![row] }.iter().filter_map(|row| row.object()).map(|id| id.0).collect();
+    ids.reverse();
+    ("selection.set", if row.is_layer() { json!({"ids": ids}) } else { json!({"ids": ids, "add": add}) })
+}
+
+/// The commands the pass's flipped eye and lock cells run. A sweep that ends in the pass it crosses a row, with a release
+/// or with Escape, reports the row twice, and the last report counts. Alt on an eye flips that row alone.
+fn toggle_commands(model: &LayersModel, events: &[LayersEvent<LayerKey>]) -> Vec<Command> {
+    let mut cells: Vec<(LayerKey, LayerColumn, bool)> = Vec::new();
+    for event in events {
+        let (rows, column, on) = match event {
+            LayersEvent::Toggle(LayerToggle { rows, column, edit, .. }) => (rows.as_slice(), *column, edit.landed().copied()),
+            LayersEvent::CellClick { row, column, .. } => (std::slice::from_ref(row), *column, Some(!is_on(model, *row.layer(), *column))),
+            _ => continue,
+        };
+        let Some(on) = on else { continue };
+        for row in rows.iter().map(|row| *row.layer()) {
+            cells.retain(|cell| (cell.0, cell.1) != (row, column));
+            cells.push((row, column, on));
         }
     }
+    cells.retain(|(row, column, on)| is_on(model, *row, *column) != *on);
+    let command = |(row, column, on): (LayerKey, LayerColumn, bool)| match (row, column == LayerColumn::Visibility) {
+        (LayerKey::Layer(id), eye) => ("layer.set", json!({"id": id.0, if eye { "visible" } else { "locked" }: on})),
+        (LayerKey::Object(id), true) => ("object.setFlags", json!({"ids": [id.0], "hidden": !on})),
+        (LayerKey::Object(id), false) => ("object.setFlags", json!({"ids": [id.0], "locked": on})),
+    };
+    cells.into_iter().map(command).collect()
+}
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
+/// Whether the eye or lock cell of `row` is on.
+fn is_on(model: &LayersModel, row: LayerKey, column: LayerColumn) -> bool {
+    let info = model.info(&row);
+    if column == LayerColumn::Visibility { info.visible } else { info.locks.all }
+}
 
-        /// A document with objects `a`, `b` and a group `g` of `m1`, `m2` on Layer 1, and `x` on Art (the active layer above).
-        struct Scene {
-            app: DesignApp,
-            a: ItemId,
-            b: ItemId,
-            g: ItemId,
-            x: ItemId,
-            art: LayerId,
+/// The command a drop of rows runs.
+fn drop_command(model: &LayersModel, mv: &LayerMove<LayerKey>) -> Option<Command> {
+    let layers: Vec<u64> = mv.layers.iter().filter_map(|row| row.layer()).map(|id| id.0).collect();
+    if !layers.is_empty() {
+        let stay: Vec<LayerKey> = model.children(None).into_iter().filter(|row| !mv.layers.contains(row)).collect();
+        let to = stay.iter().position(|row| *row == mv.target)? + usize::from(mv.position == LayerPosition::After);
+        return Some(("layer.move", json!({"ids": layers, "to": to})));
+    }
+    // The engine takes objects back to front.
+    let ids: Vec<u64> = mv.layers.iter().rev().filter_map(|row| row.object()).map(|id| id.0).collect();
+    let mut params = match (mv.position, mv.target) {
+        (LayerPosition::Into, LayerKey::Layer(id)) => json!({"layer": id.0, "index": 0}),
+        (LayerPosition::Into, group) => json!({"above": model.children(Some(&group)).iter().find(|row| !mv.layers.contains(row))?.object()?.0}),
+        (LayerPosition::Before, target) => json!({"above": target.object()?.0}),
+        (_, target) => json!({"below": target.object()?.0}),
+    };
+    params["ids"] = json!(ids);
+    let into = if mv.position == LayerPosition::Into { Some(mv.target) } else { model.parent(&mv.target) };
+    if model.parent(mv.layers.first()?) != into && model.parent(mv.layers.first()?).is_some_and(|from| !from.is_layer()) {
+        params["extract"] = true.into();
+    }
+    Some(("object.reorder", params))
+}
+
+/// A row of the panel's menu.
+enum MenuEntry {
+    Rule,
+    Item(String, Command),
+    /// Arms select-by-name.
+    SelectByName(String),
+}
+
+/// The menu of `row`: a layer's, or Select by Name alone for an object row and the empty space (`None`). With several
+/// layer rows selected and `row` among them, Delete Layer and Merge Layers act on all of them.
+fn menu_entries(app: &DesignApp, model: &LayersModel, picked: &ListSelection<LayerId>, row: Option<LayerKey>) -> Vec<MenuEntry> {
+    let tr = |text: &str| crate::i18n::tr(&app.ui.language, text).to_owned();
+    let Some(layer) = row.and_then(LayerKey::layer).and_then(|id| model.doc.layer(id)) else {
+        return vec![MenuEntry::SelectByName(tr(list_select::SELECT_BY_NAME))];
+    };
+    let id = layer.id.0;
+    let named = |text: &str| tr(text).replace("{name}", &layer.name);
+    let targets: Vec<u64> = picked.targets(&layer.id, |l| Some(l.0));
+    let delete = if targets.len() > 1 {
+        MenuEntry::Item(tr("Delete {n} Layers").replace("{n}", &targets.len().to_string()), ("layer.delete", json!({"ids": targets})))
+    } else {
+        MenuEntry::Item(tr("Delete Layer"), ("layer.delete", json!({"id": id})))
+    };
+    let mut entries = vec![
+        MenuEntry::Item(named("Layer Options for \"{name}\"…"), ("app.layerOptionsDialog", json!({"id": id}))),
+        MenuEntry::Rule,
+        MenuEntry::Item(named("Duplicate Layer \"{name}\""), ("layer.duplicate", json!({"id": id}))),
+        delete,
+        MenuEntry::Item(tr("Move Selection Here"), ("object.setLayer", json!({"layer": id}))),
+        MenuEntry::Rule,
+    ];
+    if picked.len() > 1 && picked.contains(&layer.id) {
+        let into = if picked.contains(&model.active) { Some(model.active) } else { picked.first_picked().copied() };
+        let ids: Vec<u64> = picked.keys().iter().map(|l| l.0).collect();
+        entries.push(MenuEntry::Item(tr("Merge Layers"), ("layer.merge", json!({"ids": ids, "into": into.map(|l| l.0)}))));
+    } else if model.active != layer.id {
+        let merge = json!({"ids": [model.active.0, id], "into": model.active.0});
+        entries.push(MenuEntry::Item(tr("Merge into Active Layer"), ("layer.merge", merge)));
+    }
+    for (label, key) in [("Hide Others", "hide"), ("Lock Others", "lock"), ("Show All Layers", "show"), ("Unlock All Layers", "unlock")] {
+        entries.push(MenuEntry::Item(tr(label), ("layer.others", json!({"id": id, key: true}))));
+    }
+    entries.push(MenuEntry::Item(tr("Delete Unused Layers"), ("layer.deleteUnused", json!({}))));
+    entries.push(MenuEntry::Rule);
+    entries.push(MenuEntry::SelectByName(tr(list_select::SELECT_BY_NAME)));
+    entries
+}
+
+/// The footer bar: the page and layer count at its start, Delete Layer and Create New Layer at its end. Delete Layer
+/// deletes the selected layer rows, else the active layer. Layer rows dropped on Create New Layer are duplicated.
+fn footer(app: &DesignApp, model: &LayersModel, picked: &ListSelection<LayerId>, ui: &mut Ui) -> Vec<Command> {
+    let tr = |text: &str| crate::i18n::tr(&app.ui.language, text).to_owned();
+    let layers = crate::i18n::count_label(&app.ui.language, if model.doc.layers.len() == 1 { "layer" } else { "layers" }, model.doc.layers.len());
+    let location = location(app, model);
+    let status = if location.is_empty() { layers } else { format!("{}, {layers}", location) };
+    let actions = [
+        FooterAction::new(
+            IconSpec::svg(crate::icons::id("trash")),
+            if picked.len() > 1 { tr("Delete {n} Layers").replace("{n}", &picked.len().to_string()) } else { tr("Delete Layer") },
+        ),
+        FooterAction::new(IconSpec::svg(crate::icons::id("plus")), tr("Create New Layer"))
+            .accepts_drops::<LayersDrag<LayerKey>>(|drag| drag.layers().iter().all(|row| row.is_layer())),
+    ];
+    let (bar, _) = FooterBar::actions(actions).id_salt("layers_footer").show_footer_leading(ui, |ui, _| {
+        Text::new(status.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+    });
+    let mut commands = Vec::new();
+    match bar.picked {
+        Some(0) if picked.is_empty() => commands.push(("layer.delete", json!({"id": model.active.0}))),
+        Some(0) => commands.push(("layer.delete", json!({"ids": picked.keys().iter().map(|l| l.0).collect::<Vec<_>>()}))),
+        Some(1) => commands.push(("layer.new", json!({}))),
+        _ => {}
+    }
+    if let Some(dropped) = &bar.dropped
+        && dropped.index == 1
+        && let Some(drag) = dropped.payload::<LayersDrag<LayerKey>>()
+    {
+        let ids: Vec<u64> = drag.layers().iter().filter_map(|row| row.layer()).map(|id| id.0).collect();
+        commands.push(("layer.duplicate", json!({"ids": ids})));
+    }
+    commands
+}
+
+/// The page or parent in view, for the footer.
+fn location(app: &DesignApp, model: &LayersModel) -> String {
+    match model.spread {
+        SpreadRef::Doc(spread) => {
+            let page = crate::canvas::current_spread_page(app).map_or(0, |(_, page)| page);
+            let page = app.session.page_label(model.doc.first_page_of_spread(spread) + page);
+            format!("{}: {page}", crate::i18n::tr(&app.ui.language, "Page"))
         }
-
-        fn scene() -> Scene {
-            let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
-            app.run("file.new", json!({})).unwrap();
-            let frame = |app: &mut DesignApp| ItemId(app.run("frame.create", json!({"rect": [0, 0, 10, 10]})).unwrap()["id"].as_u64().unwrap());
-            let (a, b, m1, m2) = (frame(&mut app), frame(&mut app), frame(&mut app), frame(&mut app));
-            let g = ItemId(app.run("object.group", json!({"ids": [m1.0, m2.0]})).unwrap()["id"].as_u64().unwrap());
-            let art = LayerId(app.run("layer.new", json!({"name": "Art"})).unwrap()["id"].as_u64().unwrap());
-            let x = frame(&mut app);
-            app.run("selection.set", json!({"ids": []})).unwrap();
-            Scene { app, a, b, g, x, art }
-        }
-
-        /// The panel's rows with every layer and the group open.
-        fn rows(scene: &Scene) -> (Panel, Lines) {
-            let panel = Panel::of(&scene.app).unwrap();
-            let mut memory = Memory::default();
-            for l in &panel.doc.layers {
-                memory.open.insert(LayerKey::Layer(l.id), true);
-            }
-            memory.open.insert(LayerKey::Object(scene.g), true);
-            let lines = Lines::build(&panel.doc, &panel.spread, &memory, panel.active);
-            (panel, lines)
-        }
-
-        fn at(lines: &Lines, key: LayerKey) -> usize {
-            lines.index[&key]
-        }
-
-        /// The drop of `keys` (grabbed at `grabbed`) released in the gap before row `insert`.
-        fn gap(panel: &Panel, lines: &Lines, grabbed: LayerKey, keys: &[LayerKey], insert: usize, force: bool) -> Option<(LayersDrag, DropAt)> {
-            let before = lines.rows[..insert].iter().filter(|r| keys.contains(&r.key)).count();
-            landing(panel, lines, &Reorder { grabbed, keys, to: insert - before, parent: None }, force)
-        }
-
-        #[test]
-        fn objects_land_above_the_object_under_the_gap_and_take_their_selected_siblings() {
-            let mut scene = scene();
-            let (a, b, x) = (LayerKey::Object(scene.a), LayerKey::Object(scene.b), LayerKey::Object(scene.x));
-            let (panel, lines) = rows(&scene);
-            let got = gap(&panel, &lines, a, &[a], at(&lines, b), false);
-            assert_eq!(got, Some((LayersDrag::Objects { ids: vec![scene.a], group: None }, DropAt::Object { id: scene.b, above: true })));
-            // A selected object drags the selected objects of its layer, back to front, to the other layer.
-            scene.app.run("selection.set", json!({"ids": [scene.a.0, scene.b.0]})).unwrap();
-            let (panel, lines) = rows(&scene);
-            let got = gap(&panel, &lines, a, &[a, b], at(&lines, x), false);
-            assert_eq!(got, Some((LayersDrag::Objects { ids: vec![scene.a, scene.b], group: None }, DropAt::Object { id: scene.x, above: true })));
-        }
-
-        #[test]
-        fn objects_stay_out_of_other_groups_and_members_can_land_on_the_layer() {
-            let scene = scene();
-            let a = LayerKey::Object(scene.a);
-            let (panel, lines) = rows(&scene);
-            let members: Vec<ItemId> = lines
-                .rows
-                .iter()
-                .filter(|r| r.group == Some(scene.g))
-                .filter_map(|r| match r.key {
-                    LayerKey::Object(id) => Some(id),
-                    LayerKey::Layer(_) => None,
-                })
-                .collect();
-            assert_eq!(members.len(), 2, "the open group lists its members");
-            let (first, second) = (LayerKey::Object(members[0]), LayerKey::Object(members[1]));
-            assert_eq!(gap(&panel, &lines, a, &[a], at(&lines, first), false), None, "outsiders stay out of the group");
-            // A member can still reorder among its group's members.
-            let got = gap(&panel, &lines, second, &[second], at(&lines, first), false);
-            assert_eq!(
-                got,
-                Some((LayersDrag::Objects { ids: vec![members[1]], group: Some(scene.g) }, DropAt::Object { id: members[0], above: true }))
-            );
-            let extracted = gap(&panel, &lines, second, &[second], at(&lines, LayerKey::Object(scene.g)), false).unwrap();
-            assert_eq!(extracted.1, DropAt::Object { id: scene.g, above: true });
-            assert_eq!(
-                drop_command(&extracted.0, extracted.1, &panel.doc, &panel.selected),
-                Some(("object.reorder", json!({"ids": [members[1].0], "above": scene.g.0, "extract": true})))
-            );
-            assert_eq!(gap(&panel, &lines, second, &[second], 0, false), None, "objects cannot land above layer rows");
-        }
-
-        #[test]
-        fn a_locked_layer_takes_objects_only_with_cmd() {
-            let mut scene = scene();
-            scene.app.run("layer.set", json!({"id": scene.art.0, "locked": true})).unwrap();
-            let (a, x) = (LayerKey::Object(scene.a), LayerKey::Object(scene.x));
-            let (panel, lines) = rows(&scene);
-            assert_eq!(gap(&panel, &lines, a, &[a], at(&lines, x), false), None);
-            assert!(gap(&panel, &lines, a, &[a], at(&lines, x), true).is_some());
-        }
-
-        #[test]
-        fn a_layer_lands_between_two_layers_blocks_and_not_where_it_already_is() {
-            let scene = scene();
-            let (panel, lines) = rows(&scene);
-            let (art, l1) = (LayerKey::Layer(scene.art), LayerKey::Layer(panel.doc.layers[1].id));
-            let end = gap(&panel, &lines, art, &[art], lines.rows.len(), false).expect("below the last layer");
-            assert_eq!(drop_command(&end.0, end.1, &panel.doc, &panel.selected), Some(("layer.move", json!({"id": scene.art.0, "to": 1}))));
-            assert_eq!(gap(&panel, &lines, art, &[art], at(&lines, l1), false), None, "it is already above Layer 1");
-            assert_eq!(gap(&panel, &lines, art, &[art], at(&lines, LayerKey::Object(scene.x)), false), None, "not among another layer's objects");
-        }
-
-        #[test]
-        fn a_selection_dropped_on_a_row_goes_to_that_rows_layer() {
-            let mut scene = scene();
-            scene.app.run("selection.set", json!({"ids": [scene.a.0]})).unwrap();
-            let (panel, lines) = rows(&scene);
-            let on_object = PlaceAt::Onto(LayerKey::Object(scene.x));
-            assert_eq!(selection_target(&panel, &lines, &on_object, false), Some(scene.art));
-            assert_eq!(
-                dropped_command(&panel, &lines, &on_object, false),
-                Some(("object.setLayer", json!({"layer": scene.art.0, "ids": [scene.a.0]})))
-            );
-            scene.app.run("layer.set", json!({"id": scene.art.0, "locked": true})).unwrap();
-            let (panel, lines) = rows(&scene);
-            assert_eq!(selection_target(&panel, &lines, &on_object, false), None);
-            assert_eq!(selection_target(&panel, &lines, &on_object, true), Some(scene.art));
-        }
-
-        #[test]
-        fn a_rename_that_keeps_the_automatic_label_or_the_name_runs_nothing() {
-            let mut scene = scene();
-            let (panel, _) = rows(&scene);
-            let key = LayerKey::Object(scene.a);
-            assert_eq!(rename_draft(&panel, &key).as_deref(), Some("rectangle"), "the label without its brackets");
-            assert_eq!(rename_command(&panel, &key, "rectangle"), None, "unedited");
-            assert_eq!(rename_command(&panel, &key, "  Hero "), Some(("object.rename", json!({"id": scene.a.0, "name": "Hero"}))));
-            scene.app.run("object.rename", json!({"id": scene.a.0, "name": "Hero"})).unwrap();
-            let (panel, _) = rows(&scene);
-            assert_eq!(rename_command(&panel, &key, "Hero"), None, "unchanged");
-        }
+        spread => model.doc.spread(spread).and_then(|spread| spread.parent.as_ref()).map(|parent| parent.label()).unwrap_or_default(),
     }
 }
 
@@ -1792,7 +911,7 @@ mod framework_tests {
         }
         steps(&mut h, 2);
         assert!(
-            craft_ui_widgets::runtime::drag::active::<framework::DragLayer>(&h.ctx).is_some(),
+            craft_ui_widgets::runtime::drag::active::<LayersDrag<LayerKey>>(&h.ctx).is_some(),
             "a layer row drag carries the layer for Create New Layer"
         );
         event(&mut h, button(to, PointerButton::Primary, false, Modifiers::NONE));
@@ -1818,12 +937,7 @@ mod framework_tests {
     }
 
     fn cmd_click(h: &mut Window, at: egui::Pos2) {
-        event(h, Event::ModifiersChanged(Modifiers::COMMAND));
-        event(h, Event::PointerMoved(at));
-        event(h, button(at, PointerButton::Primary, true, Modifiers::COMMAND));
-        event(h, button(at, PointerButton::Primary, false, Modifiers::COMMAND));
-        event(h, Event::ModifiersChanged(Modifiers::NONE));
-        steps(h, 3);
+        click_holding(h, at, Modifiers::COMMAND);
     }
 
     /// The layer rows `ui.inspect` reports selected in the Layers list.
@@ -2102,6 +1216,112 @@ mod framework_tests {
     }
 
     #[test]
+    fn a_selected_object_row_takes_the_selected_objects_of_its_layer_along() {
+        let (mut h, a, x, art, l1) = objects_on_two_layers();
+        h.state_mut().run("layer.activate", json!({"id": l1.0})).unwrap();
+        let b = frame(h.state_mut());
+        name(h.state_mut(), b, "B");
+        h.state_mut().run("selection.set", json!({"ids": [a.0, b.0, x.0]})).unwrap();
+        steps(&mut h, 3);
+        let x_row = rect_of(&h, "X");
+        let at = center(&h, "A");
+        drag(&mut h, at, egui::pos2(x_row.center().x, x_row.top() + 1.0));
+        assert_eq!([layer_of(&h, a), layer_of(&h, b), layer_of(&h, x)], [art; 3]);
+        let order: Vec<ItemId> = doc(&h).spreads[0].items.iter().map(|i| i.id).collect();
+        assert_eq!(order, [x, a, b], "A and B keep their order, above X");
+    }
+
+    #[test]
+    fn objects_stay_out_of_other_groups_and_inside_a_layer() {
+        let mut app = app();
+        let [m1, m2, a] = [(); 3].map(|()| frame(&mut app));
+        for (id, label) in [(m1, "M1"), (m2, "M2"), (a, "A")] {
+            name(&mut app, id, label);
+        }
+        let group = ItemId(app.run("object.group", json!({"ids": [m1.0, m2.0]})).unwrap()["id"].as_u64().unwrap());
+        name(&mut app, group, "Pair");
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = open(app);
+        let at = center(&h, "Expand Pair");
+        click_at(&mut h, at);
+        let before = doc(&h).clone();
+        let row = rect_of(&h, "M1");
+        let at = center(&h, "A");
+        drag(&mut h, at, egui::pos2(row.center().x, row.top() + 1.0));
+        assert_eq!(doc(&h), &before, "an outsider stays out of the group");
+        let row = rect_of(&h, "M2");
+        let at = center(&h, "M1");
+        drag(&mut h, at, egui::pos2(row.center().x, row.top() + 1.0));
+        let members: Vec<ItemId> = doc(&h).item(group).unwrap().children().iter().map(|i| i.id).collect();
+        assert_eq!(members, [m2, m1], "a member moves within its group");
+        let row = rect_of(&h, "Layer 1");
+        let at = center(&h, "M1");
+        drag(&mut h, at, egui::pos2(row.center().x, row.top() + 1.0));
+        let order: Vec<ItemId> = doc(&h).spreads[0].items.iter().map(|i| i.id).collect();
+        assert_eq!(order, [group, a, m1], "above the layer's row a member leaves the group for the top of that layer");
+    }
+
+    #[test]
+    fn a_stacking_key_moves_the_rows_of_the_last_picked_rows_group_when_the_selection_spans_two() {
+        for a_last in [true, false] {
+            let mut app = app();
+            let [m1, m2, a] = [(); 3].map(|()| frame(&mut app));
+            for (id, label) in [(m1, "M1"), (m2, "M2"), (a, "A")] {
+                name(&mut app, id, label);
+            }
+            let group = ItemId(app.run("object.group", json!({"ids": [m1.0, m2.0]})).unwrap()["id"].as_u64().unwrap());
+            name(&mut app, group, "Pair");
+            app.run("selection.set", json!({"ids": []})).unwrap();
+            let mut h = open(app);
+            let order = |h: &Window| doc(h).spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>();
+            assert_eq!(order(&h), [group, a]);
+            let (first, last) = if a_last { ("M2", "A") } else { ("A", "M2") };
+            for label in ["Expand Pair", first] {
+                let at = center(&h, label);
+                click_at(&mut h, at);
+            }
+            let at = center(&h, last);
+            cmd_click(&mut h, at);
+            assert_eq!(h.state().session.active().unwrap().selection.items, if a_last { [m2, a] } else { [a, m2] });
+            send_row_to_back(&mut h);
+            let members: Vec<ItemId> = doc(&h).item(group).unwrap().children().iter().map(|i| i.id).collect();
+            if a_last {
+                assert_eq!(order(&h), [a, group], "A moves behind the group");
+                assert_eq!(members, [m1, m2], "M2 stays where it is");
+            } else {
+                assert_eq!(order(&h), [m2, group, a], "M2 leaves the group for the back of the layer, and A stays");
+                assert_eq!(members, [m1]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_layer_dropped_where_it_is_adds_no_undo_step() {
+        let (app, _, _) = two_layers();
+        let mut h = open(app);
+        let row = rect_of(&h, "Layer 1");
+        let at = center(&h, "Art");
+        drag(&mut h, at, egui::pos2(row.center().x, row.top() + 1.0));
+        assert_eq!(layer_names(&h), ["Art", "Layer 1"]);
+        assert_eq!(journal(&h, "layer.move"), 0);
+    }
+
+    #[test]
+    fn a_selection_square_dropped_on_an_object_row_moves_the_selection_to_that_rows_layer() {
+        let (mut h, a, _, art, l1) = objects_on_two_layers();
+        h.state_mut().run("selection.set", json!({"ids": [a.0]})).unwrap();
+        for (locked, mods, landed) in [(true, Modifiers::NONE, l1), (true, Modifiers::COMMAND, art), (false, Modifiers::NONE, art)] {
+            h.state_mut().run("object.setLayer", json!({"ids": [a.0], "layer": l1.0})).unwrap();
+            h.state_mut().run("layer.set", json!({"id": art.0, "locked": locked})).unwrap();
+            steps(&mut h, 3);
+            let square = h.get_by_label("Select; drag to move the selection to another layer").rect().center();
+            let at = center(&h, "X");
+            drag_with(&mut h, square, at, mods);
+            assert_eq!(layer_of(&h, a), landed, "locked: {locked}, {mods:?}");
+        }
+    }
+
+    #[test]
     fn selecting_an_object_opens_its_layer_in_the_panel() {
         let mut app = app();
         let id = frame(&mut app);
@@ -2225,6 +1445,36 @@ mod framework_tests {
         assert!(!shows(&h, "Delete Unused Layers"));
     }
 
+    /// The labels of the open menu's rows, from the top.
+    fn menu_labels(h: &Window) -> Vec<String> {
+        let mut rows: Vec<_> = h
+            .query_all_by_role(egui::accesskit::Role::MenuItem)
+            .map(|node| (node.rect().min.y, node.accesskit_node().label().unwrap_or_default()))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|(_, label)| label).collect()
+    }
+
+    #[test]
+    fn a_rows_menu_has_the_panels_rows_and_no_others() {
+        let (app, _, _) = two_layers();
+        let mut h = open(app);
+        let common = ["Hide Others", "Lock Others", "Show All Layers", "Unlock All Layers", "Delete Unused Layers", list_select::SELECT_BY_NAME];
+        for (layer, merge) in [("Art", None), ("Layer 1", Some("Merge into Active Layer"))] {
+            let at = center(&h, layer);
+            click_with(&mut h, at, PointerButton::Secondary);
+            let own = [format!("Layer Options for \"{layer}\"…"), format!("Duplicate Layer \"{layer}\"")];
+            let rest = ["Delete Layer", "Move Selection Here"].into_iter().chain(merge).chain(common).map(str::to_owned);
+            assert_eq!(menu_labels(&h), own.into_iter().chain(rest).collect::<Vec<_>>(), "{layer}");
+            press_key(&mut h, Key::Escape);
+        }
+        let at = center(&h, "Expand Layer 1");
+        click_at(&mut h, at);
+        let at = center(&h, "A");
+        click_with(&mut h, at, PointerButton::Secondary);
+        assert_eq!(menu_labels(&h), [list_select::SELECT_BY_NAME], "an object row");
+    }
+
     #[test]
     fn a_right_click_on_another_layer_leaves_the_active_layer_and_offers_merge_into_it() {
         let (app, art, a) = two_layers();
@@ -2236,5 +1486,276 @@ mod framework_tests {
         click_at(&mut h, at);
         assert_eq!(layer_names(&h), ["Art"]);
         assert_eq!(layer_of(&h, a), art, "Layer 1's object moved into the active layer");
+    }
+
+    fn picked_names(h: &Window) -> Vec<String> {
+        picked_layers(h).iter().map(|id| doc(h).layer(*id).unwrap().name.clone()).collect()
+    }
+
+    fn click_holding(h: &mut Window, at: egui::Pos2, mods: Modifiers) {
+        event(h, Event::ModifiersChanged(mods));
+        event(h, Event::PointerMoved(at));
+        event(h, button(at, PointerButton::Primary, true, mods));
+        event(h, button(at, PointerButton::Primary, false, mods));
+        event(h, Event::ModifiersChanged(Modifiers::NONE));
+        steps(h, 3);
+    }
+
+    fn visible(h: &Window) -> Vec<bool> {
+        doc(h).layers.iter().map(|layer| layer.visible).collect()
+    }
+
+    #[test]
+    fn escape_during_an_eye_sweep_restores_every_row() {
+        let (app, _, _) = two_layers();
+        let mut h = open(app);
+        let (from, to) = (center(&h, "Visibility Art"), center(&h, "Visibility Layer 1"));
+        event(&mut h, Event::PointerMoved(from));
+        event(&mut h, button(from, PointerButton::Primary, true, Modifiers::NONE));
+        event(&mut h, Event::PointerMoved(to));
+        steps(&mut h, 2);
+        assert_eq!(visible(&h), [false, false], "the sweep hides the rows it crosses");
+        press_key(&mut h, Key::Escape);
+        event(&mut h, button(to, PointerButton::Primary, false, Modifiers::NONE));
+        steps(&mut h, 3);
+        assert_eq!(visible(&h), [true, true]);
+    }
+
+    #[test]
+    fn a_sweep_released_in_the_pass_it_crosses_a_row_runs_one_command_per_row() {
+        for passes in [&[2, 1][..], &[1, 2], &[3]] {
+            let (app, _, _) = two_layers();
+            let mut h = open(app);
+            let before = journal(&h, "layer.set");
+            let (from, to) = (center(&h, "Visibility Art"), center(&h, "Visibility Layer 1"));
+            event(&mut h, Event::PointerMoved(from));
+            steps(&mut h, 2);
+            let mut events = [
+                button(from, PointerButton::Primary, true, Modifiers::NONE),
+                Event::PointerMoved(to),
+                button(to, PointerButton::Primary, false, Modifiers::NONE),
+            ]
+            .into_iter();
+            for count in passes {
+                h.input_mut().events.extend(events.by_ref().take(*count));
+                steps(&mut h, 1);
+            }
+            steps(&mut h, 3);
+            assert_eq!(visible(&h), [false, false], "events per pass: {passes:?}");
+            assert_eq!(journal(&h, "layer.set") - before, 2, "events per pass: {passes:?}");
+        }
+    }
+
+    #[test]
+    fn a_right_click_on_an_eye_or_lock_cell_opens_the_rows_menu() {
+        for column in ["Visibility", "Lock"] {
+            let (mut h, _, _, _, _) = objects_on_two_layers();
+            let at = center(&h, &format!("{column} Art"));
+            click_with(&mut h, at, PointerButton::Secondary);
+            assert!(shows(&h, "Duplicate Layer \"Art\"") && !shows(&h, "No Color"), "{column} of a layer");
+            press_key(&mut h, Key::Escape);
+            let at = center(&h, &format!("{column} X"));
+            click_with(&mut h, at, PointerButton::Secondary);
+            assert!(shows(&h, list_select::SELECT_BY_NAME) && !shows(&h, "Delete Unused Layers"), "{column} of an object");
+        }
+    }
+
+    #[test]
+    fn a_hidden_rows_eye_cell_is_empty_and_a_click_on_it_shows_the_row() {
+        /// The shapes drawn inside the cell, which leaves out the row's own fills.
+        fn drawn(h: &Window, cell: egui::Rect) -> usize {
+            let inside = |shape: &egui::Shape| {
+                let at = shape.visual_bounding_rect();
+                at.is_positive() && cell.contains_rect(at)
+            };
+            fn count(shape: &egui::Shape, inside: &dyn Fn(&egui::Shape) -> bool) -> usize {
+                match shape {
+                    egui::Shape::Vec(shapes) => shapes.iter().map(|shape| count(shape, inside)).sum(),
+                    shape => usize::from(inside(shape)),
+                }
+            }
+            h.output().shapes.iter().map(|shape| count(&shape.shape, &inside)).sum()
+        }
+        let (mut h, _, x, art, _) = objects_on_two_layers();
+        for (label, is_layer) in [("Visibility Art", true), ("Visibility X", false)] {
+            for shown in [false, true] {
+                let cell = rect_of(&h, label);
+                click_at(&mut h, cell.center());
+                event(&mut h, Event::PointerMoved(egui::pos2(160.0, 500.0)));
+                steps(&mut h, 3);
+                let visible = if is_layer { doc(&h).layer(art).unwrap().visible } else { !doc(&h).item(x).unwrap().hidden };
+                assert_eq!(visible, shown, "{label}");
+                assert_eq!(drawn(&h, cell) > 0, shown, "{label}: the eye is drawn only while the row shows");
+            }
+        }
+    }
+
+    #[test]
+    fn alt_on_an_eye_flips_that_row_alone() {
+        let (mut h, _, x, art, _) = objects_on_two_layers();
+        for (label, is_layer) in [("Visibility Art", true), ("Visibility X", false)] {
+            for on in [false, true] {
+                let at = center(&h, label);
+                click_holding(&mut h, at, Modifiers::ALT);
+                let shown = if is_layer { doc(&h).layer(art).unwrap().visible } else { !doc(&h).item(x).unwrap().hidden };
+                assert_eq!(shown, on, "{label}");
+                assert!(doc(&h).layers[1].visible, "the other layer stays as it was");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_layer_lands_between_layers_wherever_it_is_dropped_on_one() {
+        // The lower half of a closed layer, and of the last object of an open one.
+        for (open_it, label) in [(false, "Layer 1"), (true, "A")] {
+            let (app, _, _) = two_layers();
+            let mut h = open(app);
+            if open_it {
+                let at = center(&h, "Expand Layer 1");
+                click_at(&mut h, at);
+            }
+            let from = center(&h, "Art");
+            let row = rect_of(&h, label);
+            drag(&mut h, from, row.center() + egui::vec2(0.0, 2.0));
+            assert_eq!(layer_names(&h), ["Layer 1", "Art"], "dropped on {label}");
+            assert_eq!(journal(&h, "layer.move"), 1);
+        }
+    }
+
+    #[test]
+    fn a_second_shift_click_extends_from_the_first_layer() {
+        let mut app = app();
+        for name in ["Three", "Two", "One"] {
+            app.run("layer.new", json!({"name": name})).unwrap();
+        }
+        let a = frame(&mut app);
+        name(&mut app, a, "A");
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = open(app);
+        // The active layer is open: a range over its object leaves the object out.
+        assert!(shows(&h, "A"));
+        let at = center(&h, "One");
+        click_at(&mut h, at);
+        for (label, expected) in [("Two", &["One", "Two"][..]), ("Three", &["One", "Two", "Three"]), ("Two", &["One", "Two"])] {
+            let at = center(&h, label);
+            click_holding(&mut h, at, Modifiers::SHIFT);
+            assert_eq!(picked_names(&h), expected, "Shift+click on {label}");
+        }
+        let active = h.state().session.active().unwrap().active_layer;
+        assert_eq!(doc(&h).layer(active).unwrap().name, "Two", "the row clicked last is the active layer");
+    }
+
+    /// Two spreads with the first in view.
+    fn two_spreads() -> DesignApp {
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+        app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)));
+        app
+    }
+
+    #[test]
+    fn a_layers_square_stays_filled_for_a_selection_on_another_spread() {
+        let mut app = two_spreads();
+        let id = app.run("frame.create", json!({"spread": SpreadRef::Doc(1), "rect": [36, 36, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+        let art = LayerId(app.run("layer.new", json!({"name": "Art"})).unwrap()["id"].as_u64().unwrap());
+        app.run("selection.set", json!({"ids": [id]})).unwrap();
+        crate::canvas::show_spread(&mut app, SpreadRef::Doc(0));
+        let mut h = open(app);
+        assert!(shows(&h, "Page: 1, 2 layers"));
+        let square = h.get_by_label("Select; drag to move the selection to another layer").rect().center();
+        let to = center(&h, "Art");
+        drag(&mut h, square, to);
+        assert_eq!(layer_of(&h, ItemId(id)), art);
+    }
+
+    #[test]
+    fn a_new_selection_scrolls_to_the_object_selected_last_on_the_spread_in_view() {
+        let mut app = two_spreads();
+        let ids: Vec<ItemId> = (0..60).map(|_| frame(&mut app)).collect();
+        for (at, id) in ids.iter().enumerate() {
+            name(&mut app, *id, &format!("Object {at}"));
+        }
+        let far = app.run("frame.create", json!({"spread": SpreadRef::Doc(1), "rect": [36, 36, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        crate::canvas::show_spread(&mut app, SpreadRef::Doc(0));
+        let mut h = open(app);
+        assert!(!shows(&h, "Object 30") && !shows(&h, "Object 0"), "the list is longer than the panel");
+        h.state_mut().run("selection.set", json!({"ids": [ids[59].0, ids[30].0, far]})).unwrap();
+        crate::canvas::show_spread(h.state_mut(), SpreadRef::Doc(0));
+        steps(&mut h, 6);
+        assert!(shows(&h, "Object 30"));
+    }
+
+    #[test]
+    fn several_layer_rows_drag_together_in_one_undo_step() {
+        let mut app = app();
+        for name in ["Three", "Two", "One"] {
+            app.run("layer.new", json!({"name": name})).unwrap();
+        }
+        let start = ["One", "Two", "Three", "Layer 1"];
+        let mut h = open(app);
+        let pick_two = |h: &mut Window| {
+            let at = center(h, "Two");
+            click_at(h, at);
+            let at = center(h, "One");
+            click_holding(h, at, Modifiers::SHIFT);
+        };
+        pick_two(&mut h);
+        let (from, last) = (center(&h, "Two"), rect_of(&h, "Layer 1"));
+        drag(&mut h, from, egui::pos2(last.center().x, last.bottom() - 1.0));
+        assert_eq!(layer_names(&h), ["Three", "Layer 1", "One", "Two"]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(layer_names(&h), start);
+
+        steps(&mut h, 3);
+        pick_two(&mut h);
+        let (from, to) = (center(&h, "Two"), center(&h, "Create New Layer"));
+        drag(&mut h, from, to);
+        assert_eq!(layer_names(&h), ["One copy", "One", "Two copy", "Two", "Three", "Layer 1"]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(layer_names(&h), start, "one undo step");
+    }
+
+    /// Each layer's objects topmost first, by name.
+    fn stacks(h: &Window) -> Vec<Vec<String>> {
+        let on = |layer: LayerId| doc(h).spreads[0].items.iter().rev().filter(move |item| item.layer == layer).map(|item| item.name.clone());
+        doc(h).layers.iter().map(|layer| on(layer.id).collect()).collect()
+    }
+
+    #[test]
+    fn stacking_keys_at_a_layers_edge() {
+        let far = Modifiers::COMMAND | Modifiers::SHIFT;
+        for (row, key, mods, upper, lower) in [
+            ("X", Key::OpenBracket, Modifiers::COMMAND, &["Y"][..], &["X", "B", "A"][..]),
+            ("Y", Key::OpenBracket, far, &["X"], &["B", "A", "Y"]),
+            ("B", Key::CloseBracket, Modifiers::COMMAND, &["Y", "X"], &["B", "A"]),
+            ("A", Key::CloseBracket, far, &["A", "Y", "X"], &["B"]),
+        ] {
+            let mut app = app();
+            for label in ["A", "B"] {
+                let id = frame(&mut app);
+                name(&mut app, id, label);
+            }
+            app.run("layer.new", json!({"name": "Art"})).unwrap();
+            for label in ["X", "Y"] {
+                let id = frame(&mut app);
+                name(&mut app, id, label);
+            }
+            app.run("selection.set", json!({"ids": []})).unwrap();
+            let mut h = open(app);
+            let at = center(&h, "Expand Layer 1");
+            click_at(&mut h, at);
+            assert_eq!(stacks(&h), [["Y", "X"], ["B", "A"]]);
+            let at = center(&h, row);
+            click_at(&mut h, at);
+            event(&mut h, Event::ModifiersChanged(mods));
+            for pressed in [true, false] {
+                event(&mut h, Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: mods });
+            }
+            event(&mut h, Event::ModifiersChanged(Modifiers::NONE));
+            steps(&mut h, 3);
+            assert_eq!(stacks(&h), [upper, lower], "{row} with {key:?} and {mods:?}");
+        }
     }
 }

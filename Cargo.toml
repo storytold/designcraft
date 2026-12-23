@@ -139,6 +139,7 @@ craft-cms = { version = "0.1.0", git = "https://github.com/storytold/craft-libs"
 # so resolves a second `craft-pdf` beside the app's pinned one (xtask's pdf-deps gate allows exactly one). These
 # crates pull none of that.
 craft-ui-widgets = { git = "https://github.com/storytold/craft-libs", rev = "776e8079f97500fe1ff3c1a3f4e0fa7f6d350540" }
+craft-layers = { git = "https://github.com/storytold/craft-libs", rev = "776e8079f97500fe1ff3c1a3f4e0fa7f6d350540" }
 craft-ui-panels = { git = "https://github.com/storytold/craft-libs", rev = "776e8079f97500fe1ff3c1a3f4e0fa7f6d350540" }
 # The shell's title bar, which draws the application bar's frame and moves the window by it.
 craft-ui-shell = { git = "https://github.com/storytold/craft-libs", rev = "776e8079f97500fe1ff3c1a3f4e0fa7f6d350540" }
