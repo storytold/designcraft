@@ -1256,6 +1256,48 @@ pub(super) fn duplicate_from_placed_with_story_map(dst: &mut Document, src: &Doc
     duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default())
 }
 
+/// Point the live captions among the objects `items` and in the stories `stories`, copies made in another document, at
+/// the copies of their objects (`ids`), in groups and anchored in text, table cells and notes too. A caption whose object
+/// was not copied keeps its text and follows nothing: here the object's id is some other object's, or none.
+pub(super) fn retarget_copied_captions(dst: &mut Document, items: &[ItemId], stories: impl Iterator<Item = StoryId>, ids: &HashMap<ItemId, ItemId>) {
+    fn walk(it: &mut Item, ids: &HashMap<ItemId, ItemId>, depth: usize) {
+        if let Some(caption) = it.live_caption.take() {
+            it.live_caption = ids.get(&caption.source).map(|&source| designcraft_doc::LiveCaption { source, ..caption });
+        }
+        if depth < MAX_COPY_DEPTH {
+            for child in it.children_mut().into_iter().flatten() {
+                walk(Arc::make_mut(child), ids, depth + 1);
+            }
+        }
+    }
+    fn inside(st: &mut Story, ids: &HashMap<ItemId, ItemId>, level: usize) {
+        for object in &mut st.objects {
+            walk(&mut Arc::make_mut(object).item, ids, 0);
+        }
+        // As deep as the copy goes (`renumber_anchored_in`).
+        if level < MAX_COPY_DEPTH {
+            for table in st.tables.values_mut() {
+                for cell in &mut Arc::make_mut(table).cells {
+                    inside(&mut cell.text, ids, level + 1);
+                }
+            }
+            for note in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+                inside(&mut Arc::make_mut(note).text, ids, level + 1);
+            }
+        }
+    }
+    for id in items {
+        if let Some(it) = dst.item_mut(*id) {
+            walk(it, ids, 0);
+        }
+    }
+    for id in stories {
+        if let Some(story) = dst.story_mut(id) {
+            inside(story, ids, 0);
+        }
+    }
+}
+
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
 pub(super) fn duplicate_from_with_story_map(
     dst: &mut Document,
@@ -1287,6 +1329,8 @@ pub(super) struct CopiedItems {
     pub(super) items: Vec<ItemId>,
     /// Each copied story of the source, with its copy.
     pub(super) stories: HashMap<StoryId, StoryId>,
+    /// Each copied object of the source, those in groups and anchored in text too, with its copy.
+    pub(super) item_ids: HashMap<ItemId, ItemId>,
     /// A sentence for each shortcut of a style that came with the copied tables that was not kept.
     pub(super) dropped: Vec<String>,
 }
@@ -1325,7 +1369,7 @@ fn duplicate_placed_with_story_map(
     super::style::drop_adopted_taken_shortcuts(dst, &adopted);
     let dropped = std::mem::take(&mut landing.dropped);
     landing.settle(dst, adopted, None, story_map.values().copied());
-    Ok(CopiedItems { items: out, stories: story_map, dropped })
+    Ok(CopiedItems { items: out, stories: story_map, item_ids, dropped })
 }
 
 /// Give each form field in the copy `it` (and in the groups below it) a name no field of `dst` has, so the copy

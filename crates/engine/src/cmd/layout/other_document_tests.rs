@@ -315,3 +315,93 @@ fn a_shortcut_an_incoming_table_style_loses_is_reported() {
     assert!(styles.table.iter().any(|t| t.name == "Grid" && t.shortcut.is_empty()), "the table style came without its shortcut");
     assert!(styles.cell.iter().any(|c| c.name == "Holder" && !c.shortcut.is_empty()), "the style there keeps it");
 }
+
+/// A live caption that goes to another document with its picture follows the copy there. One whose picture stays behind
+/// keeps its text and follows nothing: its picture's id is another object's there.
+#[test]
+fn live_captions_follow_the_copies_of_their_pictures() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    let picture = |s: &mut Session, spread: serde_json::Value, alt: &str| {
+        let id = s.execute("frame.create", &json!({"spread": spread, "rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.altText", &json!({"text": alt, "ids": [id]})).unwrap();
+        id
+    };
+    let stays = picture(&mut s, json!(0), "Stays");
+    let goes = picture(&mut s, json!(1), "Harbour");
+    // On the parent of the pages, which the other document doesn't have.
+    s.execute("layout.parents.options", &json!({"parent": "A", "prefix": "S", "name": "Sheets"})).unwrap();
+    let shown = picture(&mut s, json!({"kind": "parent", "index": 0}), "Logo");
+    let caption = |s: &mut Session, of: u64| {
+        let r = s.execute("object.caption", &json!({"ids": [of], "text": "Photo: {altText}", "live": true})).unwrap();
+        designcraft_doc::ItemId(r["ids"][0].as_u64().unwrap())
+    };
+    caption(&mut s, goes);
+    // The captions of the picture on page 1 and of the parent's, moved to page 2.
+    for of in [stays, shown] {
+        let away = caption(&mut s, of);
+        s.edit(|d, _| {
+            let it = d.take_item(away)?;
+            d.insert_item(SpreadRef::Doc(1), Arc::unwrap_or_clone(it), None)?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    for k in 0..6 {
+        s.execute("frame.create", &json!({"rect": [72 + 10 * k, 72, 172 + 10 * k, 172]})).unwrap();
+    }
+    s.set_active(0);
+    s.execute("layout.pages.moveToDocument", &json!({"pages": "2", "document": 1, "deleteAfterMoving": false})).unwrap();
+    s.set_active(1);
+    let d = &s.doc().unwrap().doc;
+    let there = |text: &str| text_on(d, 1, text).and_then(|id| d.item(id)).expect("the caption came along");
+    let source = there("Photo: Harbour").live_caption.as_ref().expect("still a live caption").source;
+    let logo = there("Photo: Logo").live_caption.as_ref().expect("still a live caption").source;
+    assert!(d.parents.iter().any(|sp| sp.items.iter().any(|it| it.id == logo && it.alt_text == "Logo")), "the copy on the copied parent");
+    assert_eq!(d.item(source).map(|it| it.alt_text.as_str()), Some("Harbour"), "the copy of its picture");
+    assert!(there("Photo: Stays").live_caption.is_none());
+}
+
+/// So does a live caption anchored in a table cell or in a footnote.
+#[test]
+fn live_captions_in_cells_and_notes_follow_the_copies_of_their_pictures() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    let picture = s.execute("frame.create", &json!({"spread": 1, "rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.altText", &json!({"text": "Harbour", "ids": [picture]})).unwrap();
+    let text = json!({"spread": 1, "rect": [72, 300, 500, 600], "content": "text", "text": "Plate"});
+    let frame = designcraft_doc::ItemId(s.execute("frame.create", &text).unwrap()["id"].as_u64().unwrap());
+    let story = s.doc().unwrap().doc.item(frame).unwrap().text_frame().unwrap().story;
+    s.execute("text.select", &json!({"story": story.0, "anchor": 5, "focus": 5})).unwrap();
+    s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+    let captions: Vec<_> = (0..2)
+        .map(|_| {
+            let r = s.execute("object.caption", &json!({"ids": [picture], "text": "Photo: {altText}", "live": true})).unwrap();
+            designcraft_doc::ItemId(r["ids"][0].as_u64().unwrap())
+        })
+        .collect();
+    s.edit(|d, _| {
+        let mut anchored = Vec::new();
+        for id in &captions {
+            anchored.push(designcraft_doc::AnchoredObject::new(Arc::unwrap_or_clone(d.take_item(*id)?), Default::default()));
+        }
+        let st = d.story_mut(story).unwrap();
+        st.insert_note(0, "Note", ParaFormat::default()).unwrap();
+        Arc::make_mut(&mut st.notes[0]).text.insert_object(0, anchored.remove(0));
+        Arc::make_mut(st.tables.values_mut().next().unwrap()).cells[0].text.insert_object(0, anchored.remove(0));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.set_active(0);
+    s.execute("layout.pages.moveToDocument", &json!({"pages": "2", "document": 1, "deleteAfterMoving": false})).unwrap();
+    let d = &s.documents()[1].doc;
+    let copy = d.stories.values().find(|st| !st.tables.is_empty()).expect("the text came along");
+    let in_note = &copy.notes[0].text.objects[0].item;
+    let in_cell = &copy.tables.values().next().unwrap().cells[0].text.objects[0].item;
+    for (place, caption) in [("note", in_note), ("cell", in_cell)] {
+        let source = caption.live_caption.as_ref().unwrap_or_else(|| panic!("in the {place}: still a live caption")).source;
+        assert_eq!(d.item(source).map(|it| it.alt_text.as_str()), Some("Harbour"), "in the {place}");
+    }
+}
