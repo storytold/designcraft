@@ -549,6 +549,7 @@ mod framework_path {
     /// scan the whole cache again.
     #[test]
     fn switching_to_a_cached_document_stores_it_in_the_clock() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
         let app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
         let mut h = open(app, vec2(280.0, 520.0));
         for _ in 0..2 {
@@ -690,6 +691,7 @@ mod framework_path {
     /// Thumbnails of pages are rendered only for the pages in view, and an unchanged document renders nothing more.
     #[test]
     fn only_the_thumbnails_in_view_are_rendered() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
         let before = THUMB_RENDERS.with(std::cell::Cell::get);
         let mut h = open(app_with(60, false), vec2(280.0, 520.0));
         steps(&mut h, 8);
@@ -700,11 +702,66 @@ mod framework_path {
         assert_eq!(THUMB_RENDERS.with(std::cell::Cell::get), settled, "an unchanged document renders nothing");
     }
 
+    /// Thumbnails are drawn again when the colour settings change, with and without a new revision of the document.
+    #[test]
+    fn thumbnails_are_drawn_again_in_new_colour_settings() {
+        use designcraft_color::cms;
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut h = open(app_with(3, false), vec2(280.0, 900.0));
+        let renders = || THUMB_RENDERS.with(std::cell::Cell::get);
+        let mut time = 0.0;
+        let mut redraws = |h: &mut Installed| {
+            let before = renders();
+            for quiet in [0.0, THUMB_QUIET_SECS + 0.01] {
+                time += quiet + 1.0;
+                h.input_mut().time = Some(time);
+                steps(h, 8);
+            }
+            renders() - before
+        };
+        redraws(&mut h);
+        let (key, st) = (h.state().session.active().unwrap().uid, super::super::THUMBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let shown = st.as_ref().unwrap().keys().filter(|k| k.0 == key).count();
+        drop(st);
+        assert!(shown > 1);
+        for (rgb, select) in [(cms::ADOBE_RGB, false), (cms::SRGB, true)] {
+            h.state_mut().run("color.settings", json!({"rgb": rgb})).unwrap();
+            assert_eq!(cms::active_settings().rgb, rgb);
+            if select {
+                h.state_mut().run("edit.selectAll", json!({})).unwrap();
+            }
+            assert_eq!(redraws(&mut h), shown, "{rgb}");
+            assert_eq!(redraws(&mut h), 0, "{rgb}: current once drawn");
+        }
+    }
+
+    /// Thumbnails drawn while images were still decoding are drawn again once more have finished, though the document
+    /// has not changed since.
+    #[test]
+    fn thumbnails_are_drawn_again_when_their_images_finish_decoding() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut h = open(app_with(3, false), vec2(280.0, 900.0));
+        steps(&mut h, 8);
+        let uid = h.state().session.active().unwrap().uid;
+        let earlier = designcraft_render::images::generation().wrapping_sub(1);
+        let mut waiting = 0;
+        for (_, thumb) in super::super::THUMBS.lock().unwrap().as_mut().unwrap().iter_mut().filter(|(k, _)| k.0 == uid) {
+            thumb.1 = Some((earlier, 0.0));
+            waiting += 1;
+        }
+        assert!(waiting > 1);
+        let before = THUMB_RENDERS.with(std::cell::Cell::get);
+        h.input_mut().time = Some(10.0);
+        steps(&mut h, waiting + 2);
+        assert_eq!(THUMB_RENDERS.with(std::cell::Cell::get) - before, waiting);
+    }
+
     /// Moving the caret or selecting changes the document's revision but nothing a thumbnail shows,
     /// and typing on one page leaves the other pages as they were: only the edited page's thumbnail
     /// is drawn again (#2735).
     #[test]
     fn caret_moves_redraw_no_thumbnails_and_typing_only_its_page() {
+        let _settings = designcraft_engine::colormgmt::lock_settings();
         let mut app = app_with(12, false);
         let r = app
             .run("frame.create", json!({"spread": 1, "rect": [36, 36, 400, 300], "content": "text", "text": "Some words to move through."}))
@@ -1580,13 +1637,13 @@ mod framework_path {
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 2]));
     }
 
-    /// Undoing an inserted page invalidates removed selection entries and anchors immediately so a subsequent insert that
-    /// reuses the same PageId does not inherit selection, while multi-page reorders keep selection by PageId.
+    /// Undoing an inserted page invalidates removed selection entries and anchors immediately, so a page inserted after
+    /// it (with a PageId of its own) does not inherit selection, while multi-page reorders keep selection by PageId.
     #[test]
-    fn undo_removing_inserted_page_invalidates_selection_and_anchor_before_page_id_reuse() {
+    fn undo_removing_inserted_page_invalidates_selection_and_anchor() {
         let mut h = open(app_with(3, false), vec2(300.0, 760.0));
 
-        // 1. Insert Page A, select it, undo, and insert Page B reusing Page A's PageId.
+        // 1. Insert Page A, select it, undo, and insert Page B in its place.
         h.state_mut().run("layout.pages.insert", json!({"after": 2, "count": 1})).unwrap();
         steps(&mut h, 3);
         let id_a = document(&h).page(3).unwrap().id;
@@ -1597,7 +1654,7 @@ mod framework_path {
         assert_eq!(explicit_selection(h.state(), &document(&h)), None);
         h.state_mut().run("layout.pages.insert", json!({"after": 2, "count": 1})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(3).unwrap().id, id_a, "restored allocator reuses PageId");
+        assert_ne!(document(&h).page(3).unwrap().id, id_a, "Page B gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), None);
         assert!(!selected(&h, "Page 4"));
 
@@ -1617,7 +1674,7 @@ mod framework_path {
         h.state_mut().run("edit.undo", json!({})).unwrap();
         h.state_mut().run("layout.pages.insert", json!({"after": 3, "count": 1})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(4).unwrap().id, id_c, "restored allocator reuses PageId");
+        assert_ne!(document(&h).page(4).unwrap().id, id_c, "Page D gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1]));
         assert!(!selected(&h, "Page 5"));
 
@@ -1635,8 +1692,8 @@ mod framework_path {
         assert_eq!(document(&h).page(4).unwrap().id, moved_ids[1]);
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![3, 4]));
 
-        // 4. Nested `script.run` executing undo + insert reuses the allocator PageId inside Session::execute
-        // before `after_engine` runs: replacement Page 6 must not inherit selection.
+        // 4. Nested `script.run` executing undo + insert inside Session::execute, before `after_engine` runs:
+        // replacement Page 6 must not inherit selection.
         h.state_mut().run("layout.pages.insert", json!({"after": 4, "count": 1})).unwrap();
         steps(&mut h, 3);
         let id_e = document(&h).page(5).unwrap().id;
@@ -1645,7 +1702,7 @@ mod framework_path {
 
         h.state_mut().run("script.run", json!({"text": "edit.undo {}\nlayout.pages.insert {\"after\":4,\"count\":1}"})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(5).unwrap().id, id_e, "nested script reuses PageId");
+        assert_ne!(document(&h).page(5).unwrap().id, id_e, "the nested script's page gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), None);
         assert!(!selected(&h, "Page 6"));
 
@@ -1666,7 +1723,7 @@ mod framework_path {
 
         h.state_mut().run("script.run", json!({"text": "edit.undo {}\nlayout.pages.insert {\"after\":5,\"count\":1}"})).unwrap();
         steps(&mut h, 3);
-        assert_eq!(document(&h).page(6).unwrap().id, id_f, "partial nested script reuses PageId");
+        assert_ne!(document(&h).page(6).unwrap().id, id_f, "the nested script's page gets a PageId of its own");
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1]));
         assert!(!selected(&h, "Page 7"));
 

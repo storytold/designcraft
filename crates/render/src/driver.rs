@@ -23,6 +23,7 @@ impl Renderer {
             casting_depth: 0,
             #[cfg(test)]
             nested_silhouette_passes: 0,
+            proxy: None,
             #[cfg(test)]
             cmyk_passes: 0,
             #[cfg(test)]

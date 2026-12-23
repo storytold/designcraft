@@ -1,10 +1,24 @@
 use super::{Align, DesignApp, Stroke, Tokens, Unit, panels};
 #[cfg(test)]
 use super::{NumField, Sense, icons, vec2};
+use crate::selection_context::{TableContext, control_bar_mode, settle_table_choice, table_context};
+use crate::state::ControlBarMode;
+
+mod table;
 
 /// Two-row context-sensitive Control panel.
 pub fn control_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
+    settle_table_choice(app);
+    let mode = control_bar_mode(app);
+    let in_table = table_context(app);
+    let chosen = std::mem::take(&mut app.ui.control_bar_mode_chosen);
+    let last = app.ui.control_bar_last_mode.replace(mode);
+    let changed = last.is_some_and(|last| last != mode);
+    // Page mode follows the tool, and a mode the user picked speaks through its own button's state.
+    if changed && !chosen && last != Some(ControlBarMode::Page) {
+        announce_mode(app, ui.ctx(), mode);
+    }
     let panel = match app.ui.control_bar_dock {
         crate::ControlBarDock::Top => egui::Panel::top("control_bar"),
         crate::ControlBarDock::Bottom => egui::Panel::bottom("control_bar"),
@@ -36,21 +50,21 @@ pub fn control_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
             let mut scroll_ui = ui.new_child(egui::UiBuilder::new().id_salt("control_bar_content").max_rect(scroll_rect));
             crate::widgets::overflow_scrolling(&mut scroll_ui);
             egui::ScrollArea::horizontal().id_salt("control_bar_scroll").auto_shrink([false, true]).show(&mut scroll_ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    if app.session.tool_id() == "page" {
-                        control_page(app, ui);
-                    } else if shows_text_controls(app) {
-                        control_text(app, ui);
-                    } else {
-                        crate::object_control::show(app, ui);
-                    }
+                ui.horizontal_top(|ui| match (mode, in_table) {
+                    (ControlBarMode::Page, _) => control_page(app, ui),
+                    (ControlBarMode::Table, Some(at)) => control_table(app, ui, at),
+                    (ControlBarMode::Text | ControlBarMode::Table, _) => control_text(app, ui, in_table),
+                    (ControlBarMode::Object, _) => crate::object_control::show(app, ui),
                 });
             });
             if std::mem::take(&mut app.ui.control_bar_focus_pending) {
                 focus_first_control(&scroll_ui, scroll_rect, rtl);
             }
             if let Some(menu_rect) = menu_rect {
-                control_bar_menu(app, ui, menu_rect);
+                control_bar_menu(app, ui, menu_rect, mode, in_table);
+            }
+            if changed {
+                return_focus_if_gone(ui, full);
             }
             ui.advance_cursor_after_rect(full);
         });
@@ -73,13 +87,33 @@ fn focus_first_control(ui: &egui::Ui, area: egui::Rect, rtl: bool) {
     }
 }
 
-/// Whether the bar shows the text controls (A / ¶).
-fn shows_text_controls(app: &DesignApp) -> bool {
-    app.session.tool_id() != "page"
-        && (matches!(app.session.tool_id(), "type" | "verticalType") || app.session.active().is_some_and(|d| d.selection.text.is_some()))
+/// Says which controls the bar shows after the selection changed them, in the status live region.
+fn announce_mode(app: &DesignApp, ctx: &egui::Context, mode: ControlBarMode) {
+    use craft_ui_widgets::contract::{Politeness, announce};
+    let text = match mode {
+        ControlBarMode::Table => "Table controls",
+        ControlBarMode::Text => "Text controls",
+        ControlBarMode::Object => "Object controls",
+        ControlBarMode::Page => return,
+    };
+    announce(ctx, crate::i18n::tr(&app.ui.language, text).to_owned(), Politeness::Polite);
 }
 
-fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rect) {
+/// After a mode change, a bar control that held the keyboard and is no longer drawn gives it up, so the canvas takes
+/// it at the end of the pass (`canvas::take_key_focus`) instead of the keyboard going nowhere.
+fn return_focus_if_gone(ui: &egui::Ui, bar: egui::Rect) {
+    let layer = ui.layer_id();
+    let Some(focused) = ui.memory(|m| m.focused()) else { return };
+    let gone = ui.ctx().viewport(|v| {
+        let was_in_bar = v.prev_pass.widgets.get(focused).is_some_and(|w| w.layer_id == layer && bar.y_range().contains(w.rect.center().y));
+        was_in_bar && v.this_pass.widgets.get(focused).is_none()
+    });
+    if gone {
+        ui.memory_mut(|m| m.surrender_focus(focused));
+    }
+}
+
+fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rect, mode: ControlBarMode, in_table: Option<TableContext>) {
     use crate::ControlBarDock;
     use craft_theme::ControlSize;
     use craft_ui_widgets::buttons::IconButton;
@@ -99,7 +133,8 @@ fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rec
         .popup(PopupKind::Menu)
         .show_at(ui, button_rect);
     let current = app.ui.control_bar_dock;
-    let text_controls = shows_text_controls(app);
+    let text_controls = mode == ControlBarMode::Text;
+    let table_controls = mode == ControlBarMode::Table;
     let para_mode = app.ui.control_bar_para_mode;
     let mut picked = None;
     let mut picked_mode = None;
@@ -110,13 +145,34 @@ fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rec
                 picked = Some(dock);
             }
         }
-        if text_controls {
+        if text_controls || table_controls {
             ui.separator();
             for (paragraph, item_label) in [(false, "Character Formatting Controls"), (true, "Paragraph Formatting Controls")] {
-                if MenuItem::new(tr(item_label)).id_salt(("control_bar_mode", paragraph)).radio_mark(para_mode == paragraph).show(ui).ran {
-                    picked_mode = Some(paragraph);
+                let on = text_controls && para_mode == paragraph;
+                if MenuItem::new(tr(item_label)).id_salt(("control_bar_mode", paragraph)).radio_mark(on).show(ui).ran {
+                    picked_mode = Some(if paragraph { "paragraph" } else { "character" });
                 }
             }
+            if in_table.is_some()
+                && MenuItem::new(tr("Table Formatting Controls")).id_salt(("control_bar_mode", "table")).radio_mark(table_controls).show(ui).ran
+            {
+                picked_mode = Some("table");
+            }
+        }
+        if in_table.is_some() && (text_controls || table_controls) {
+            ui.separator();
+            for (command, item_label) in [("app.tableOptionsDialog", "Table Options…"), ("app.cellOptionsTextDialog", "Cell Options…")] {
+                if MenuItem::new(tr(item_label))
+                    .id_salt(("control_bar_table_extra", command))
+                    .enabled(crate::menus::enabled(app, command))
+                    .show(ui)
+                    .ran
+                {
+                    picked_dialog = Some(command);
+                }
+            }
+        }
+        if text_controls {
             ui.separator();
             for (command, item_label) in [
                 ("app.bulletsNumberingDialog", "Bullets and Numbering…"),
@@ -138,8 +194,8 @@ fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rec
     if let Some(dock) = picked {
         let _ = app.run("window.controlBarDock", serde_json::json!({"dock": dock.id()}));
     }
-    if let Some(paragraph) = picked_mode {
-        let _ = app.run("window.controlBarMode", serde_json::json!({"mode": if paragraph { "paragraph" } else { "character" }}));
+    if let Some(mode) = picked_mode {
+        let _ = app.run("window.controlBarMode", serde_json::json!({"mode": mode}));
     }
     // A dialog item with no text to act on says so on the status line (a UI command's error
     // doesn't reach it by itself).
@@ -180,8 +236,15 @@ pub(crate) fn icon_field(ui: &mut egui::Ui, icon: &str, tip: &str, field: NumFie
 /// and skew, the character style and language); ¶ the Paragraph Formatting Controls (alignment,
 /// the indents, space before and after, the drop cap, the paragraph style, Hyphenate and Align to
 /// Baseline Grid).
-fn control_text(app: &mut DesignApp, ui: &mut egui::Ui) {
-    framework::text(app, ui);
+fn control_text(app: &mut DesignApp, ui: &mut egui::Ui, in_table: Option<TableContext>) {
+    framework::text(app, ui, in_table);
+}
+
+/// The table Control panel: the mode strip, then the table's groups (`table::show`).
+fn control_table(app: &mut DesignApp, ui: &mut egui::Ui, at: TableContext) {
+    framework::mode_strip(app, ui, ControlBarMode::Table, Some(at));
+    crate::object_control::framework::separator(ui);
+    table::show(app, ui, at);
 }
 
 /// The page and text Control panel on the framework's components, in fixed two-row groups as the object panel's.
@@ -190,6 +253,8 @@ mod framework {
     use crate::framework_transform::{self as kit, Length, Letters, Number, Quantity};
     use crate::object_control::HEIGHT;
     use crate::object_control::framework::{cell, separator};
+    use crate::selection_context::TableContext;
+    use crate::state::ControlBarMode;
     use egui::{Rect, Sense, Ui, vec2};
     use serde_json::{Value, json};
 
@@ -197,7 +262,7 @@ mod framework {
     const SCALES: &[f64] = &[25.0, 50.0, 75.0, 80.0, 90.0, 100.0, 110.0, 120.0, 125.0, 150.0, 200.0];
 
     /// A group of the panel `width` wide, its two rows drawn by `draw` in its rect.
-    fn group(ui: &mut Ui, key: &str, width: f32, draw: impl FnOnce(&mut Ui, Rect)) {
+    pub(super) fn group(ui: &mut Ui, key: &str, width: f32, draw: impl FnOnce(&mut Ui, Rect)) {
         let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
         ui.interact(rect, egui::Id::unique(("control_bar", key)), Sense::hover());
         let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("control_bar", key)).max_rect(rect));
@@ -205,12 +270,12 @@ mod framework {
     }
 
     /// The id of the control `key` of the panel.
-    fn id(key: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+    pub(super) fn id(key: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
         egui::Id::unique(("control-bar", key))
     }
 
     /// The width a label takes in the panel's caption type, rounded up.
-    fn text_width(ui: &Ui, text: &str) -> f32 {
+    pub(super) fn text_width(ui: &Ui, text: &str) -> f32 {
         ui.painter()
             .layout_no_wrap(text.to_owned(), egui::FontId::proportional(crate::widgets::LABEL_SIZE), egui::Color32::PLACEHOLDER)
             .size()
@@ -339,30 +404,51 @@ mod framework {
 
     /// The text Control panel: A shows the Character Formatting Controls, ¶ the Paragraph Formatting Controls, as the
     /// native panel's.
-    pub(super) fn text(app: &mut DesignApp, ui: &mut Ui) {
+    pub(super) fn text(app: &mut DesignApp, ui: &mut Ui, in_table: Option<TableContext>) {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
         let attrs = panels::text_attrs(app);
         let chars = attrs.as_ref().map(|a| a["chars"].clone()).unwrap_or_default();
         let para = attrs.as_ref().map(|a| a["para"].clone()).unwrap_or_default();
         let para_mode = app.ui.control_bar_para_mode;
-        group(ui, "text_mode", 24.0, |ui, rect| {
-            for (row, (mode, text, tip)) in
-                [(false, "A", "Character Formatting Controls"), (true, "¶", "Paragraph Formatting Controls")].into_iter().enumerate()
-            {
-                let on = para_mode == mode;
-                let letters = Letters { text, struck: false };
-                if cell(ui, rect, 0.0, row, 24.0, true, |ui, r| kit::letters_button(ui, r, id(("text_mode", row)), letters, &tr(tip), on)) {
-                    let _ = app.run("window.controlBarMode", json!({"mode": if mode { "paragraph" } else { "character" }}));
-                }
-            }
-        });
+        mode_strip(app, ui, ControlBarMode::Text, in_table);
         separator(ui);
         if para_mode {
             paragraph(app, ui, &attrs, &para, &tr);
         } else {
             character(app, ui, &attrs, &chars, &para, &tr);
             trailing_paragraph_groups(app, ui, &attrs, &para, &tr);
+        }
+    }
+
+    /// The mode strip at the start of the text and table panels: A and ¶ in its first column and, in a table, the
+    /// Table Formatting Controls button at the top of a second. The button of the `shown` mode is on.
+    pub(super) fn mode_strip(app: &mut DesignApp, ui: &mut Ui, shown: ControlBarMode, in_table: Option<TableContext>) {
+        let lang = app.ui.language.clone();
+        let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+        let para_mode = app.ui.control_bar_para_mode;
+        let text_shown = shown == ControlBarMode::Text;
+        let mut picked = None;
+        group(ui, "text_mode", if in_table.is_some() { 56.0 } else { 24.0 }, |ui, rect| {
+            for (row, (mode, text, tip)) in
+                [(false, "A", "Character Formatting Controls"), (true, "¶", "Paragraph Formatting Controls")].into_iter().enumerate()
+            {
+                let on = text_shown && para_mode == mode;
+                let letters = Letters { text, struck: false };
+                if cell(ui, rect, 0.0, row, 24.0, true, |ui, r| kit::letters_button(ui, r, id(("text_mode", row)), letters, &tr(tip), on)) {
+                    picked = Some(if mode { "paragraph" } else { "character" });
+                }
+            }
+            if in_table.is_some() {
+                let label = tr("Table Formatting Controls");
+                let on = shown == ControlBarMode::Table;
+                if cell(ui, rect, 32.0, 0, 24.0, true, |ui, r| kit::icon_button(ui, r, id(("text_mode", "table")), "panel-table", &label, on)) {
+                    picked = Some("table");
+                }
+            }
+        });
+        if let Some(mode) = picked {
+            let _ = app.run("window.controlBarMode", json!({"mode": mode}));
         }
     }
 
@@ -1225,5 +1311,93 @@ mod framework_tests {
         idle(&mut h, 6);
         let after = h.ctx.read_response(id).unwrap().rect;
         assert!(after.left() < before.left() && after.right() <= 900.0, "scrolling reaches the last group: {before:?} -> {after:?}");
+    }
+
+    /// A text frame with "Above" and a 3×4 table after it, with the Type tool: the frame and the table as created.
+    fn table_app() -> (DesignApp, Value, Value) {
+        let mut session = designcraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        let frame = session.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "Above"})).unwrap();
+        session.execute("text.select", &json!({"story": frame["story"], "anchor": 5, "focus": 5})).unwrap();
+        let made = session.execute("table.insert", &json!({"rows": 3, "cols": 4})).unwrap();
+        session.set_tool("type");
+        (DesignApp::new_for_panel_tests(session, crate::Services::default()), frame, made)
+    }
+
+    /// The Control panel's mode as `ui.inspect` reports it.
+    fn bar_mode(h: &Harness<'_, Rig>) -> String {
+        crate::control::inspect(&h.state().app, &h.ctx)["controlBar"]["mode"].as_str().unwrap_or_default().to_owned()
+    }
+
+    fn select_cells(h: &mut Harness<'_, Rig>, made: &Value, extra: Value) {
+        let mut params = json!({"story": made["story"], "table": made["table"]});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        h.state_mut().app.run("table.select", params).unwrap();
+        idle(h, 3);
+    }
+
+    /// The caret alone in cell (`row`, `col`): the cell selection `table.select` makes, without the cells.
+    fn caret_in_cell(h: &mut Harness<'_, Rig>, made: &Value, row: usize, col: usize) {
+        h.state_mut().app.run("table.select", json!({"story": made["story"], "table": made["table"], "row": row, "col": col})).unwrap();
+        h.state_mut().app.session.active_mut().unwrap().selection.cells = None;
+        idle(h, 3);
+    }
+
+    #[test]
+    fn table_mode_follows_the_selection() {
+        let (app, frame, made) = table_app();
+        let mut h = harness(app);
+        select_cells(&mut h, &made, json!({"rows": [0, 0], "cols": [0, 2]}));
+        assert_eq!(bar_mode(&h), "table", "a cell range");
+        select_cells(&mut h, &made, json!({"what": "table"}));
+        assert_eq!(bar_mode(&h), "table", "the whole table");
+        caret_in_cell(&mut h, &made, 1, 1);
+        assert_eq!(bar_mode(&h), "text", "the caret alone keeps the text controls");
+        assert!(has(&h, "Table Formatting Controls"), "the mode strip offers the table controls in a table");
+        h.state_mut().app.run("window.controlBarMode", json!({"mode": "table"})).unwrap();
+        idle(&mut h, 3);
+        assert_eq!(bar_mode(&h), "table", "the Table choice shows the table controls for the caret's cell");
+        h.state_mut().app.session.set_tool("selection");
+        h.state_mut().app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
+        idle(&mut h, 3);
+        assert_eq!(bar_mode(&h), "object", "the frame holding the table shows the frame controls");
+        select_cells(&mut h, &made, json!({"row": 2, "col": 3}));
+        assert_eq!(bar_mode(&h), "table", "cells selected with the Selection tool active show the table controls too");
+    }
+
+    #[test]
+    fn a_text_choice_holds_inside_one_table_only() {
+        let (app, frame, first) = table_app();
+        let mut h = harness(app);
+        let other = h.state_mut().app.run("frame.create", json!({"rect": [72, 450, 500, 700], "content": "text", "text": ""})).unwrap();
+        h.state_mut().app.run("text.select", json!({"story": other["story"], "anchor": 0, "focus": 0})).unwrap();
+        let second = h.state_mut().app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        select_cells(&mut h, &first, json!({"row": 0, "col": 0}));
+        assert_eq!(bar_mode(&h), "table");
+        button(&mut h, "Paragraph Formatting Controls");
+        assert_eq!(bar_mode(&h), "text", "¶ chooses the text controls for this table");
+        select_cells(&mut h, &first, json!({"rows": [1, 2], "cols": [1, 2]}));
+        assert_eq!(bar_mode(&h), "text", "the choice holds across cells of the same table");
+        h.state_mut().app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+        idle(&mut h, 3);
+        assert_eq!(bar_mode(&h), "text");
+        select_cells(&mut h, &first, json!({"row": 0, "col": 0}));
+        assert_eq!(bar_mode(&h), "table", "coming back into the table starts again from the selection");
+        button(&mut h, "Paragraph Formatting Controls");
+        assert_eq!(bar_mode(&h), "text");
+        select_cells(&mut h, &second, json!({"row": 0, "col": 0}));
+        assert_eq!(bar_mode(&h), "table", "another table starts from the selection");
+    }
+
+    #[test]
+    fn window_control_bar_mode_table_outside_a_table_is_refused() {
+        let (app, _) = text_app("Bulbs");
+        let mut h = harness(app);
+        let before = bar_mode(&h);
+        let refused = h.state_mut().app.run("window.controlBarMode", json!({"mode": "table"}));
+        assert!(refused.as_ref().is_err_and(|e| e.contains("table")), "refused, naming the table rule: {refused:?}");
+        idle(&mut h, 3);
+        assert_eq!(bar_mode(&h), before, "the bar is unchanged");
+        assert!(h.state().app.ui.control_bar_table_choice.is_none(), "no choice is recorded");
     }
 }
