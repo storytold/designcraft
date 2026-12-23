@@ -267,6 +267,10 @@ fn scan_content_for_mtef(data: &[u8], resources: &Dict<'_>, depth: usize, seen: 
         if looks_like_ole_mtef(&decoded) {
             return Ok(Some(decoded));
         }
+        // Nothing is left to read what follows, so the scan cannot finish.
+        if budget.0 == 0 {
+            return Err(Aborted);
+        }
         if subtype.is_some_and(|n| n.as_ref() == b"Form") {
             let form_res = stream.dict().get::<Dict<'_>>(b"Resources");
             let next_res = form_res.as_ref().unwrap_or(resources);
@@ -624,15 +628,22 @@ mod tests {
 
     /// One page invoking the Forms `forms` in order.
     fn forms_pdf(forms: Vec<Vec<u8>>) -> Vec<u8> {
+        forms_pdf_with("", forms, None)
+    }
+
+    /// [`forms_pdf`] with `catalog` added to the document catalog, and `extra` as the object after
+    /// the last Form, which the page does not invoke.
+    fn forms_pdf_with(catalog: &str, forms: Vec<Vec<u8>>, extra: Option<Vec<u8>>) -> Vec<u8> {
         let names: String = (0..forms.len()).map(|i| format!("/F{i} {} 0 R ", i + 5)).collect();
         let invoke: String = (0..forms.len()).map(|i| format!("/F{i} Do\n")).collect();
         let mut objects = vec![
-            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(),
             b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
             format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] /Contents 4 0 R /Resources << /XObject << {names}>> >> >>").into_bytes(),
             plain_stream("", invoke.as_bytes()),
         ];
         objects.extend(forms);
+        objects.extend(extra);
         build_pdf(&objects, 1)
     }
 
@@ -647,6 +658,28 @@ mod tests {
         };
         assert!(extract_mtef_payload(&pdf(fit - 2), 0).is_some());
         assert!(extract_mtef_payload(&pdf(fit), 0).is_none());
+    }
+
+    #[test]
+    fn a_form_that_spends_the_budget_exactly_aborts_the_scan() {
+        let fit = MAX_SCAN_BYTES / MAX_STREAM_BYTES;
+        // The page's own `/Fn Do` lines are paid for from the same budget.
+        let contents = fit * "/F0 Do\n".len();
+        let pdf = |spare: usize| {
+            let mut forms = vec![flate_stream(EQ_FORM, &vec![0u8; MAX_STREAM_BYTES]); fit - 1];
+            forms.push(flate_stream(EQ_FORM, &vec![0u8; MAX_STREAM_BYTES - contents - spare]));
+            let catalog = format!("/Metadata {} 0 R", forms.len() + 5);
+            forms_pdf_with(&catalog, forms, Some(flate_stream("", TEXT)))
+        };
+        let page_scan = |bytes: Vec<u8>| {
+            let pdf = Pdf::new(bytes).expect("test PDF");
+            scan_page_for_mtef(&pdf, pdf.pages()[0].raw(), &mut Budget(MAX_SCAN_BYTES))
+        };
+        assert!(page_scan(pdf(0)).is_err(), "spent budget");
+        assert!(extract_mtef_payload(&pdf(0), 0).is_none());
+        // Control: with room left the scan finishes and the metadata is read.
+        assert!(matches!(page_scan(pdf(1024)), Ok(None)));
+        assert!(extract_mtef_payload(&pdf(1024), 0).is_some());
     }
 
     #[test]
