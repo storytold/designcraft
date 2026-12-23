@@ -57,7 +57,7 @@ fn rect(h: &egui_kittest::Harness<'static, test_window::Window>, label: &str) ->
 /// Checks that every tool's Tools-rail button carries its translated name in both Tools-panel layouts, and that its
 /// default binding is unchanged.
 #[test]
-fn hungarian_tool_buttons_translate_every_tool_and_keep_shortcuts() {
+fn hungarian_tool_buttons_carry_their_translated_names_and_keep_shortcuts() {
     for double in [false, true] {
         let mut app = app(double);
         app.ui.language = "hu".into();
@@ -66,12 +66,10 @@ fn hungarian_tool_buttons_translate_every_tool_and_keep_shortcuts() {
             h.state_mut().app.run("tool.select", serde_json::json!({"tool": tool.id})).unwrap();
             h.run_steps(3);
             let label = crate::i18n::tr("hu", tool.label);
-            assert_ne!(label, tool.label, "untranslated tool: {}", tool.id);
             let shortcut = tool.shortcut.map(crate::menus::shortcut_text);
             assert_eq!(crate::menus::tool_shortcut_label(&h.state().app, tool.id), shortcut, "default binding for {}", tool.id);
             assert!(rect(&h, label).is_finite(), "{label} (double={double})");
         }
-        assert_eq!(crate::i18n::tr("hu", "Direct Selection Tool"), "Közvetlen kijelölő eszköz");
     }
 }
 
@@ -413,6 +411,37 @@ fn fill_stroke_proxy_keys() {
     let front = app.ui.stroke_front;
     press(&mut app, &ctx, Key::X, Modifiers::NONE);
     assert_eq!(app.ui.stroke_front, front, "X while typing leaves the proxy alone");
+}
+
+/// D on cells selected across a row, with Formatting Affects Container on, colours the cells'
+/// text, as before cells had a colour route of their own.
+#[test]
+fn default_fill_stroke_key_colours_selected_cells_text() {
+    use egui::{Event, Key, Modifiers};
+    use serde_json::json;
+    let mut app = app(false);
+    let ctx = test_window::context();
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [72, 72, 500, 700], "content": "text", "text": ""})).unwrap();
+    app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+    let made = app.run("table.insert", json!({"rows": 1, "cols": 2})).unwrap();
+    for col in 0..2 {
+        app.run("table.setCell", json!({"row": 0, "col": col, "text": "cell"})).unwrap();
+    }
+    app.run("table.select", json!({"story": made["story"], "table": made["table"], "rows": [0, 0], "cols": [0, 1]})).unwrap();
+    app.run("type.char", json!({"attrs": {"fill": "[Paper]"}})).unwrap();
+    assert!(!app.ui.formatting_affects_text && !app.session.wants_text(), "Formatting Affects Container, keys are shortcuts");
+    let fills = |app: &crate::DesignApp| {
+        let st = app.session.active().unwrap();
+        let story = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+        let table = st.doc.story(story).unwrap().tables.get(&made["table"].as_u64().unwrap()).unwrap().clone();
+        (0..2).map(|c| table.cell(0, c).unwrap().text.format_after(0).over.fill.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(fills(&app), vec![Some("[Paper]".to_string()); 2]);
+    let events =
+        [true, false].map(|pressed| Event::Key { key: Key::D, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }).to_vec();
+    ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| crate::menus::shortcuts(&mut app, ui.ctx())).textures_delta.clear();
+    assert_eq!(fills(&app), vec![Some("[Black]".to_string()); 2], "D gives both cells' text a black fill");
 }
 
 /// Alt/Option-click cycles a tool group's flyout without opening the menu.

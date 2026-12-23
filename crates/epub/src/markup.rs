@@ -16,7 +16,7 @@ fn escape_markup(s: &str, attr: bool, story_breaks: bool) -> String {
             '>' => o.push_str("&gt;"),
             '"' => o.push_str("&quot;"),
             '\'' if attr => o.push_str("&apos;"),
-            '\u{E000}'..='\u{E1FF}' => {}
+            c if designcraft_doc::is_story_marker(c) => {}
             '\u{2028}' if story_breaks => o.push_str("<br/>"),
             '\u{AD}' => o.push_str("&#173;"),
             c if valid_xml_char(c) => o.push(c),
