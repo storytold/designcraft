@@ -6,13 +6,12 @@
 //! double-click on a line chooses all outer or all inner lines; a triple-click chooses all lines,
 //! or none when all were chosen.
 
-use designcraft_doc::StrokeType;
-use egui::{Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use designcraft_doc::{StoryId, StrokeType};
+use egui::{Pos2, Rect, Sense, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
 use crate::DesignApp;
 use crate::i18n::tr;
-use crate::theme::Tokens;
 use crate::widgets::{NumField, caption};
 
 /// Edge names of the proxy lines, in proxy order; `table.setCell` takes them as `stroke.edges`.
@@ -21,10 +20,7 @@ pub const EDGE_NAMES: [&str; 6] = ["top", "bottom", "left", "right", "innerHoriz
 /// Proxy line choice, in [`EDGE_NAMES`] order.
 pub type Edges = [bool; 6];
 
-pub const PROXY_SIZE: f32 = 64.0;
-const PROXY_INSET: f32 = 8.0;
-
-const WEIGHTS: &[f64] = &[0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 20.0, 30.0, 40.0, 50.0, 100.0];
+pub(crate) const WEIGHTS: &[f64] = &[0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 20.0, 30.0, 40.0, 50.0, 100.0];
 
 /// Stroke types offered for cell edges (all of them draw on table edges).
 const TYPES: &[&str] =
@@ -48,17 +44,12 @@ pub fn edges_from(v: &Value) -> Edges {
     }
 }
 
-const PROXY_HELP: &str =
+pub(crate) const PROXY_HELP: &str =
     "Click a line to include or exclude it. Double-click selects all outer or all inner lines; triple-click selects or clears all.";
 
-/// The proxy's lines (start, end) inside its rect, in [`EDGE_NAMES`] order.
-pub fn proxy_lines(r: Rect) -> [(Pos2, Pos2); 6] {
-    lines_in(r, PROXY_INSET)
-}
-
-/// The proxy's lines in `r`, the cell grid `inset` inside it.
-fn lines_in(r: Rect, inset: f32) -> [(Pos2, Pos2); 6] {
-    let i = r.shrink(inset);
+/// The proxy's lines in `r`, the cell grid `margin` inside it, in [`EDGE_NAMES`] order.
+fn lines_in(r: Rect, margin: f32) -> [(Pos2, Pos2); 6] {
+    let i = r.shrink(margin);
     let c = i.center();
     [
         (i.left_top(), i.right_top()),
@@ -70,18 +61,54 @@ fn lines_in(r: Rect, inset: f32) -> [(Pos2, Pos2); 6] {
     ]
 }
 
-/// The line under `p`, if any is within reach.
-fn line_at(r: Rect, p: Pos2) -> Option<usize> {
-    proxy_lines(r)
-        .iter()
-        .enumerate()
-        .map(|(i, (a, b))| {
-            let t = if a == b { 0.0 } else { ((p - *a).dot(*b - *a) / (*b - *a).length_sq()).clamp(0.0, 1.0) };
-            (i, p.distance(*a + (*b - *a) * t))
-        })
-        .filter(|(_, d)| *d <= PROXY_INSET - 1.0)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
+/// The margin between the proxy `r` and its cell grid: `inset`, but at most a tenth of the side, so a small proxy keeps
+/// its cells large.
+fn margin_in(r: Rect, inset: f32) -> f32 {
+    inset.min(r.width().min(r.height()) / 10.0).max(0.0)
+}
+
+/// The area each line owns, in [`EDGE_NAMES`] order: its outline (the hit area and the focus ring) and the convex
+/// pieces it is made of (the hover tint).
+struct Zone {
+    outline: Vec<Pos2>,
+    pieces: Vec<Vec<Pos2>>,
+}
+
+/// The proxy `r` cut into the six lines' areas, which cover it without overlapping. Inside the grid, each cell is cut
+/// from its corners to its centre and each piece belongs to the cell side it rests on, so an outer line owns two
+/// pieces and an inner line four. Where an inner line meets an outer one, the outer line keeps a quarter cell of the
+/// inner line next to it: a press on or just beside the middle of an outer line is the outer line's. In the margin, a
+/// point belongs to the nearest outer line, the corners cut on their diagonal. The hit test's half-open even-odd rule
+/// gives a point on a cut to one of the two lines beside it, and the centre crossing to the inner horizontal line.
+fn zones(r: Rect, margin: f32) -> [Zone; 6] {
+    let g = r.shrink(margin);
+    let c = g.center();
+    let (wtl, wtr, wbl, wbr) = (r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom());
+    let (gtl, gtr, gbl, gbr) = (g.left_top(), g.right_top(), g.left_bottom(), g.right_bottom());
+    let (mt, mb, ml, mr) = (pos2(c.x, g.top()), pos2(c.x, g.bottom()), pos2(g.left(), c.y), pos2(g.right(), c.y));
+    // The cells' centres, and the ends of the inner lines' own parts, a quarter cell in from the outer lines.
+    let mid = |a: Pos2, b: Pos2| a + (b - a) / 2.0;
+    let (ptl, ptr, pbl, pbr) = (mid(gtl, c), mid(gtr, c), mid(gbl, c), mid(gbr, c));
+    let quarter = |a: Pos2, b: Pos2| a + (b - a) / 4.0;
+    let (vt, vb, hl, hr) = (quarter(mt, c), quarter(mb, c), quarter(ml, c), quarter(mr, c));
+    let zone = |outline: &[Pos2], pieces: &[&[Pos2]]| Zone { outline: outline.to_vec(), pieces: pieces.iter().map(|p| p.to_vec()).collect() };
+    let mut zones = [
+        zone(&[wtl, wtr, gtr, ptr, vt, ptl, gtl], &[&[wtl, wtr, gtr, gtl], &[gtl, mt, vt, ptl], &[mt, gtr, ptr, vt]]),
+        zone(&[wbl, gbl, pbl, vb, pbr, gbr, wbr], &[&[wbl, gbl, gbr, wbr], &[gbl, pbl, vb, mb], &[mb, vb, pbr, gbr]]),
+        zone(&[wtl, gtl, ptl, hl, pbl, gbl, wbl], &[&[wtl, gtl, gbl, wbl], &[gtl, ptl, hl, ml], &[ml, hl, pbl, gbl]]),
+        zone(&[wtr, wbr, gbr, pbr, hr, ptr, gtr], &[&[wtr, wbr, gbr, gtr], &[gtr, mr, hr, ptr], &[mr, gbr, pbr, hr]]),
+        zone(&[hl, ptl, c, ptr, hr, pbr, c, pbl], &[&[hl, ptl, c], &[hl, c, pbl], &[c, ptr, hr], &[c, hr, pbr]]),
+        zone(&[vt, ptr, c, pbr, vb, pbl, c, ptl], &[&[vt, ptr, c], &[vt, c, ptl], &[c, pbr, vb], &[c, vb, pbl]]),
+    ];
+    // Neighbouring outlines run along their shared cuts in the same direction, so the hit test computes the same
+    // crossing for both: a point on a cut is in exactly one of them, and no point of the proxy is in none. With the two
+    // running opposite ways, rounding puts some such points in both or in neither. Only a point exactly on a corner
+    // where three areas meet may still round into more than one, and the arena picks one of them. Top, bottom and
+    // inner horizontal run clockwise; the lines beside them run the other way.
+    for at in [2, 3, 5] {
+        zones[at].outline.reverse();
+    }
+    zones
 }
 
 /// A click on the proxy.
@@ -114,47 +141,6 @@ fn proxy_click(edges: &mut Edges, click: ProxyClick) -> bool {
     true
 }
 
-/// The edge proxy. Returns whether the choice changed.
-pub fn edge_proxy(ui: &mut Ui, id: &str, edges: &mut Edges, lang: &str) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let (r, resp) = ui.allocate_exact_size(vec2(PROXY_SIZE, PROXY_SIZE), Sense::click());
-    let label = tr(lang, "Cell edges").to_string();
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, &label));
-    let resp = resp.on_hover_text(tr(lang, PROXY_HELP));
-    let hit = resp.interact_pointer_pos().or_else(|| resp.hover_pos()).and_then(|p| line_at(r, p));
-    let mut changed = false;
-    if resp.clicked() {
-        let (double, triple) = (resp.double_clicked(), resp.triple_clicked());
-        // A double-click counts only on the line of the click before it; a triple-click
-        // decides from the choice before the sequence's first click.
-        let last_key = ui.scope_id().with((id, "proxy_last"));
-        let start_key = ui.scope_id().with((id, "proxy_start"));
-        let last: Option<usize> = ui.data(|d| d.get_temp(last_key)).flatten();
-        if !double && !triple {
-            ui.data_mut(|d| d.insert_temp(start_key, *edges));
-        }
-        let start: Edges = ui.data(|d| d.get_temp(start_key)).unwrap_or(*edges);
-        changed = proxy_click(edges, ProxyClick { start, hit, last, double, triple });
-        ui.data_mut(|d| d.insert_temp(last_key, hit));
-    }
-    let p = ui.painter();
-    p.rect_filled(r, 0.0, t.input);
-    p.rect_filled(r.shrink(PROXY_INSET), 0.0, egui::Color32::from_gray(0xf2));
-    p.rect_stroke(r, 0.0, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
-    for (i, (a, b)) in proxy_lines(r).into_iter().enumerate() {
-        let on = edges.get(i).copied().unwrap_or(false);
-        let w = if hit == Some(i) {
-            3.0
-        } else if on {
-            2.5
-        } else {
-            1.0
-        };
-        p.line_segment([a, b], Stroke::new(w, if on { t.accent } else { t.text_dim }));
-    }
-    changed
-}
-
 /// A built-in type by its `type` parameter name.
 fn builtin(kind: &str) -> StrokeType {
     match kind {
@@ -172,8 +158,16 @@ fn builtin(kind: &str) -> StrokeType {
     }
 }
 
+/// The built-in type `type` names, as `{"kind": …}` or as the bare name (`"dashed"` asks for weight-scaled dashes).
+fn builtin_name(v: &Value) -> Option<&str> {
+    v["kind"].as_str().or_else(|| v.as_str()).filter(|kind| TYPES.contains(kind))
+}
+
 /// The type's menu label (named styles by name).
 fn type_label(lang: &str, v: &Value) -> String {
+    if let Some(kind) = v.as_str().filter(|kind| TYPES.contains(kind)) {
+        return tr(lang, builtin(kind).label()).to_string();
+    }
     match serde_json::from_value::<StrokeType>(v.clone()) {
         Ok(StrokeType::Style { name }) => name,
         Ok(k) => tr(lang, k.label()).to_string(),
@@ -182,16 +176,26 @@ fn type_label(lang: &str, v: &Value) -> String {
 }
 
 // CELL_STROKE_TYPE_APPLICATION_BEGIN
-fn stroke_type_choice(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[String], lang: &str) -> Option<Value> {
+fn stroke_type_choice(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str) -> Option<Value> {
     let (rect, _) = ui.allocate_exact_size(vec2(140.0, 20.0), Sense::hover());
-    type_select(app, ui, id, v, custom, lang, Some(rect))
+    type_select(app, ui, id, v, lang, Some(rect), StrokeOwner::Cells(None))
 }
 // CELL_STROKE_TYPE_APPLICATION_END
 
+/// What a stroke field edits: the selected cells' edges (else the whole of the given story's table, when there is
+/// one), or a stroke the table keeps (a Table Options pattern), which needs no cell selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum StrokeOwner {
+    Cells(Option<(StoryId, u64)>),
+    Table,
+}
+
 /// The framework's Type select over the stroke attributes `v`: at `at` in a native parent, else in the
-/// flow of a framework form. Returns the `type` payload of a committed pick.
-fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[String], lang: &str, at: Option<Rect>) -> Option<Value> {
+/// flow of a framework form. A cell stroke edits the selected cells, else the whole table `owner_kind` names when
+/// given. Returns the `type` payload of a committed pick. Named stroke styles come from the active document.
+pub(crate) fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, lang: &str, at: Option<Rect>, owner_kind: StrokeOwner) -> Option<Value> {
     use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _};
+    let custom = &stroke_style_names(app);
     // Values are serialized type identities, never translated captions or row ordinals.
     // A built-in and a named style may legitimately have the same displayed name.
     let choices: Vec<(String, String, Value)> = TYPES
@@ -207,7 +211,8 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[Stri
         entries.push(Entry::separator());
         entries.extend(choices[TYPES.len()..].iter().map(|(key, label, _)| Entry::new(key.clone(), label.clone())));
     }
-    let target = app.session.active().and_then(|st| {
+    // A table's own stroke needs no cell: the select is enabled whenever a document is open.
+    let target = app.session.active().filter(|_| matches!(owner_kind, StrokeOwner::Cells(_))).and_then(|st| {
         let (story, table, range) = if let Some(cells) = st.selection.cells {
             (cells.story, cells.table, cells.range)
         } else {
@@ -215,26 +220,35 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[Stri
             let cell = text.cell?;
             (text.story, cell.table, designcraft_doc::CellRange::cell(cell.row, cell.col))
         };
-        let grid = st.doc.story(story)?.tables.get(&table)?;
+        let grid = st.doc.story(story)?.find_table(table)?;
         (range.r0 <= range.r1 && range.c0 <= range.c1 && range.r1 < grid.rows.len() && range.c1 < grid.columns.len())
             .then_some((story.0, table, range.r0, range.r1, range.c0, range.c1))
+    });
+    let target = target.or_else(|| {
+        let StrokeOwner::Cells(Some((story, table))) = owner_kind else {
+            return None;
+        };
+        let grid = app.session.active()?.doc.story(story)?.find_table(table)?;
+        Some((story.0, table, 0, grid.rows.len().checked_sub(1)?, 0, grid.columns.len().checked_sub(1)?))
     });
     let edges = if id == "csp" {
         ui.data(|data| data.get_temp::<Edges>(egui::Id::unique("cell_stroke_edges"))).unwrap_or([true; 6])
     } else {
         edges_from(&v["edges"])
     };
-    let valid = target.is_some() && edges.iter().any(|on| *on);
+    let valid = match owner_kind {
+        StrokeOwner::Cells(_) => target.is_some() && edges.iter().any(|on| *on),
+        StrokeOwner::Table => app.session.active().is_some(),
+    };
     let owner = app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision));
     // Native Type selects by builtin kind even when a dashed value carries an explicit
     // pattern. Activating that same popup row still commits the original scalar payload,
     // so the native command can restore its weight-scaled dash pattern.
-    let current =
-        v["type"]["kind"].as_str().filter(|kind| TYPES.contains(kind)).map_or_else(|| v["type"].to_string(), |kind| json!(builtin(kind)).to_string());
+    let current = builtin_name(&v["type"]).map_or_else(|| v["type"].to_string(), |kind| json!(builtin(kind)).to_string());
     // The parent's enabled state is part of the identity: the framework keeps an open popup when only the parent
     // Ui turns disabled, so the owner changes there and its popup retires with it.
     let enabled = ui.is_enabled();
-    let identity = ui.make_persistent_id(("cell-stroke-type", id, owner, target, edges, custom, &current, lang, enabled));
+    let identity = ui.make_persistent_id(("cell-stroke-type", id, owner, owner_kind, target, edges, custom, &current, lang, enabled));
     let binding = if v["type"].is_null() { craft_behavior::Mixed::Mixed } else { craft_behavior::Mixed::Same(current) };
     let select = craft_ui_widgets::pickers::Select::new(crate::i18n::tr_context(lang, "Type", "kind").to_owned(), Bind::given(binding), &entries)
         .id(identity)
@@ -248,11 +262,15 @@ fn type_select(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, custom: &[Stri
     shown.events.committed().and_then(|key| choices.iter().find(|(actual, _, _)| actual == key).map(|(_, _, payload)| payload.clone()))
 }
 
+/// The document's stroke style names, offered after the built-in types.
+fn stroke_style_names(app: &DesignApp) -> Vec<String> {
+    app.session.active().map(|d| d.doc.stroke_styles.iter().map(|x| x.name.clone()).collect()).unwrap_or_default()
+}
+
 /// Weight, type, colour, tint, gap colour and gap tint for the stroke attributes in `v`
 /// (`table.getCellStroke` keys; null shows as mixed). Returns the attribute the user changed.
 pub fn stroke_fields(app: &mut DesignApp, ui: &mut Ui, id: &str, v: &Value) -> Option<(&'static str, Value)> {
     let lang = app.ui.language.clone();
-    let custom: Vec<String> = app.session.active().map(|d| d.doc.stroke_styles.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
     let mut out = None;
     let percent = |key: &str| v[key].as_f64().map(|t| (t * 100.0).round());
     egui::Grid::new((id, "cell_stroke")).num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
@@ -263,7 +281,7 @@ pub fn stroke_fields(app: &mut DesignApp, ui: &mut Ui, id: &str, v: &Value) -> O
         }
         ui.end_row();
         caption(ui, tr(&lang, "Type:"));
-        if let Some(value) = stroke_type_choice(app, ui, id, v, &custom, &lang) {
+        if let Some(value) = stroke_type_choice(app, ui, id, v, &lang) {
             out = Some(("type", value));
         }
         ui.end_row();
@@ -303,9 +321,14 @@ pub fn panel(app: &mut DesignApp, ui: &mut Ui) {
         ui.data_mut(|d| d.insert_temp(key, edges));
     }
     ui.add_space(6.0);
-    let values = current(app, &edges);
+    let mut values = current(app, &edges);
+    // Overprint is set in Cell Options, not in the Stroke panel.
+    if let Some(o) = values.as_object_mut() {
+        o.remove("overprint");
+        o.remove("gapOverprint");
+    }
     let any = edges.iter().any(|on| *on);
-    let changed = framework::stroke_fields(app, ui, "csp", &values, any);
+    let changed = framework::stroke_fields(app, ui, "csp", &values, any, None);
     if let Some((k, v)) = changed
         && let Err(e) = app.run("table.setCell", json!({"stroke": {k: v, "edges": edges_param(&edges)}}))
     {
@@ -316,37 +339,41 @@ pub fn panel(app: &mut DesignApp, ui: &mut Ui) {
 /// Cell strokes on the craft framework, for the framework dialog forms (Cell Options › Strokes and Fills and
 /// Diagonal Lines): the edge proxy as a framework component, the stroke fields and the swatch select.
 pub(crate) mod framework {
-    use super::{EDGE_NAMES, Edges, PROXY_HELP, ProxyClick, WEIGHTS, lines_in, proxy_click};
+    use super::{EDGE_NAMES, Edges, PROXY_HELP, ProxyClick, StrokeOwner, WEIGHTS, lines_in, margin_in, proxy_click, zones};
     use crate::DesignApp;
     use crate::i18n::tr;
     use craft_behavior::{HitShape, Metrics, Mixed, NavShape, NumberCodec, PartKey, PartRef, PressPhase, Roving, Sense};
+    use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{
-        Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, Input, MeasureCx, Name, PaintUi, PartsCx, Pointer as _,
-        Props as _, Remember as _, Role, SetPosition, Show as _, ShowContainer as _, Styled as _,
+        Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, Input, MeasureCx, Name, PaintUi, PartsCx,
+        Pointer as _, Props as _, Remember as _, Role, SetPosition, Show as _, ShowContainer as _, Styled as _,
     };
     use craft_ui_widgets::form::{Field, FieldGroup};
     use craft_ui_widgets::pickers::Select;
-    use craft_ui_widgets::primitives::{ContentPainterCx, PaintShape, StrokeWidth};
+    use craft_ui_widgets::primitives::{ContentPainterCx, DataWidth, PaintShape, StrokeWidth};
     use craft_ui_widgets::runtime::env::{Env, Label, UnitKind};
-    use craft_ui_widgets::runtime::focus::{ActivateKeys, KeyUse};
+    use craft_ui_widgets::runtime::focus::{ActivateKeys, FocusShape, KeyUse};
     use craft_ui_widgets::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
     use craft_ui_widgets::text::{NumberField, NumberPick, StepArrows};
+    use designcraft_doc::StoryId;
     use egui::{Rect, Ui, Vec2};
     use serde_json::{Value, json};
 
     const LINE: PartKey = PartKey::new("line");
 
     /// The proxy lines' names, in [`EDGE_NAMES`] order.
-    const EDGE_LABELS: [&str; 6] = ["Top", "Bottom", "Left", "Right", "Inner Horizontal", "Inner Vertical"];
+    pub(crate) const EDGE_LABELS: [&str; 6] = ["Top", "Bottom", "Left", "Right", "Inner Horizontal", "Inner Vertical"];
 
-    /// The look of the edge proxy: a well around a cell grid, its lines in the solid accent colour while chosen.
+    /// The look of the edge proxy: a well around a cell grid, its lines in the solid accent colour while chosen. The line
+    /// under the pointer, or with the keyboard focus, tints its whole hit area; the line under the pointer is also drawn
+    /// over a halo in the text colour, so it stands out whether it is chosen or not.
     #[derive(Clone, Debug, PartialEq)]
     pub(crate) struct EdgeProxyStyle {
         surface: SurfaceLook,
         focus: FocusLook,
-        /// The side of one of the grid's 2 × 2 cells.
+        /// The cell side the proxy measures its size by.
         cell: f32,
-        /// Between the well's edge and the grid; a press this close to a line takes it.
+        /// The margin between the well's edge and the grid, at most: a smaller proxy takes a tenth of its side.
         inset: f32,
         /// The cells inside the lines.
         paper: Stateful<StyleColor>,
@@ -354,6 +381,13 @@ pub(crate) mod framework {
         on: Stateful<StyleColor>,
         /// A line that is not chosen.
         off: Stateful<StyleColor>,
+        /// The hit area of the line under the pointer or with the keyboard focus.
+        zone: StyleColor,
+        /// How far inside the well's edge the tint stops, clear of its border and rounded corners.
+        zone_inset: f32,
+        /// The halo under the line under the pointer, and its width.
+        halo: StyleColor,
+        halo_width: f32,
     }
 
     impl ComponentStyle for EdgeProxyStyle {
@@ -426,6 +460,13 @@ pub(crate) mod framework {
                 // apart at a glance on the dark cells as on light ones.
                 on: look(cx.color(colors.accent.indicator)),
                 off: look(cx.color(colors.text.faint)),
+                // The accent tint of selected table cells: the cells whose edge a click changes.
+                zone: cx.color(colors.state.text_selection),
+                // The border, and the depth of a rounded corner along its diagonal.
+                zone_inset: cx.tokens.stroke.thin
+                    + f32::from(well.radius.nw.max(well.radius.ne).max(well.radius.sw).max(well.radius.se)) * (1.0 - std::f32::consts::FRAC_1_SQRT_2),
+                halo: cx.color(colors.text.normal),
+                halo_width: cx.tokens.stroke.heavy + 2.0 * cx.tokens.stroke.medium,
             }
         }
 
@@ -439,10 +480,17 @@ pub(crate) mod framework {
 
         fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
             let current = cx.value().copied().unwrap_or([false; 6]);
-            let inset = cx.style.inset;
-            for (at, (a, b)) in lines_in(rect, inset).into_iter().enumerate() {
-                let part =
-                    cx.part(Self::part(at), HitShape::polyline_within(vec![a, b], false, inset)).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            // Each line's hit area is its zone: the zones cover the proxy without overlapping, so part order decides
+            // no press. `exact_hit` keeps each area as drawn: grown to the pointer's target size, the thin inner zones
+            // would overlap their neighbours (the hit map test checks the shapes as declared).
+            for (at, zone) in zones(rect, margin_in(rect, cx.style.inset)).into_iter().enumerate() {
+                let part = cx
+                    .part(Self::part(at), HitShape::Polygon(zone.outline.clone()))
+                    .exact_hit()
+                    .sense(Sense::CLICK | Sense::FOCUS)
+                    .focusable()
+                    .focus_shape(FocusShape::Polygon(zone.outline))
+                    .cursor(craft_behavior::CursorIcon::PointingHand);
                 if current[at] {
                     part.flags(Flags::CHECKED).selected();
                 }
@@ -484,19 +532,34 @@ pub(crate) mod framework {
 
         fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
             let current = cx.value().copied().unwrap_or([false; 6]);
-            let inset = cx.style.inset;
+            let margin = margin_in(cx.rect, cx.style.inset);
             let draw = ui.draw();
-            draw.fill(&PaintShape::Rect(cx.rect.shrink(inset), egui::CornerRadius::ZERO), cx.resolve(&cx.style.paper));
-            for (at, (a, b)) in lines_in(cx.rect, inset).into_iter().enumerate() {
+            draw.fill(&PaintShape::Rect(cx.rect.shrink(margin), egui::CornerRadius::ZERO), cx.resolve(&cx.style.paper));
+            // A disabled proxy shows no hover or focus.
+            let live = !cx.state().is_disabled();
+            let focused = (live && cx.focus_visible()).then(|| cx.active_part()).flatten();
+            let hovered = |at: usize| live && cx.part(Self::part(at)).hovered;
+            // The same zones with the well's edge moved in: the grid and the pieces inside it are unchanged.
+            let edge = cx.style.zone_inset.min(margin);
+            for (at, zone) in zones(cx.rect.shrink(edge), margin - edge).into_iter().enumerate() {
+                if hovered(at) || focused == Some(Self::part(at)) {
+                    for piece in zone.pieces {
+                        draw.fill(&PaintShape::Polygon(piece), cx.style.zone);
+                    }
+                }
+            }
+            for (at, (a, b)) in lines_in(cx.rect, margin).into_iter().enumerate() {
                 let ink = if current[at] { &cx.style.on } else { &cx.style.off };
-                let width = if cx.part(Self::part(at)).hovered {
+                let line = PaintShape::Path(vec![a, b]);
+                let width = if hovered(at) {
+                    draw.stroke(&line, DataWidth::points(cx.style.halo_width), cx.style.halo);
                     StrokeWidth::Heavy
                 } else if current[at] {
                     StrokeWidth::Thick
                 } else {
                     StrokeWidth::Thin
                 };
-                draw.stroke(&PaintShape::Path(vec![a, b]), width, cx.resolve(ink));
+                draw.stroke(&line, width, cx.resolve(ink));
             }
         }
 
@@ -583,11 +646,29 @@ pub(crate) mod framework {
     }
 
     /// Weight, type, colour, tint, gap colour and gap tint for the stroke attributes in `v` (`table.getCellStroke`
-    /// keys; null shows as mixed), as the native [`stroke_fields`](super::stroke_fields). Returns the attribute the
-    /// user changed.
-    pub(crate) fn stroke_fields(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool) -> Option<(&'static str, Value)> {
+    /// keys; null shows as mixed), as the native [`stroke_fields`](super::stroke_fields), plus Overprint Stroke and
+    /// Overprint Gap when `v` has an `overprint` key (the caller opts in). The gap fields are disabled while the type
+    /// is solid, which draws no gap. Its Type edits the selected cells, else the whole of `whole` (story, table) when
+    /// given. Returns the attribute the user changed.
+    pub(crate) fn stroke_fields(
+        app: &DesignApp,
+        ui: &mut Ui,
+        id: &str,
+        v: &Value,
+        enabled: bool,
+        whole: Option<(StoryId, u64)>,
+    ) -> Option<(&'static str, Value)> {
+        stroke_fields_for(app, ui, id, v, enabled, StrokeOwner::Cells(whole))
+    }
+
+    /// [`stroke_fields`] for a stroke the table keeps (a Table Options pattern): the Type select needs no cell
+    /// selection.
+    pub(crate) fn table_stroke_fields(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool) -> Option<(&'static str, Value)> {
+        stroke_fields_for(app, ui, id, v, enabled, StrokeOwner::Table)
+    }
+
+    fn stroke_fields_for(app: &DesignApp, ui: &mut Ui, id: &str, v: &Value, enabled: bool, owner: StrokeOwner) -> Option<(&'static str, Value)> {
         let lang = app.ui.language.clone();
-        let custom: Vec<String> = app.session.active().map(|d| d.doc.stroke_styles.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
         let mut out = None;
         FieldGroup::new(tr(&lang, "Stroke").to_owned()).id_salt((id, "stroke_fields")).enabled(enabled).show(ui, |ui, _| {
             Field::new(tr(&lang, "Weight").to_owned()).id_salt((id, "weight_field")).show(ui, |ui, _| {
@@ -596,26 +677,60 @@ pub(crate) mod framework {
                 }
             });
             Field::new(crate::i18n::tr_context(&lang, "Type", "kind").to_owned()).id_salt((id, "type_field")).show(ui, |ui, _| {
-                if let Some(value) = super::type_select(app, ui, id, v, &custom, &lang, None) {
+                if let Some(value) = super::type_select(app, ui, id, v, &lang, None, owner) {
                     out = Some(("type", value));
                 }
             });
+            let overprints = v.as_object().is_some_and(|o| o.contains_key("overprint"));
+            // A mixed type (null) may include gapped strokes, so the gap stays editable.
+            let gap = !is_solid(&v["type"]);
             // A field names its control with its label and adds the colon itself: the labels are the controls' names.
-            for (name, key, tint_name, tint_key) in [("Color", "color", "Tint", "tint"), ("Gap Color", "gapColor", "Gap Tint", "gapTint")] {
-                Field::new(tr(&lang, name).to_owned()).id_salt((id, key)).show(ui, |ui, _| {
+            for (name, key, tint_name, tint_key, overprint_name, overprint_key, on) in [
+                ("Color", "color", "Tint", "tint", "Overprint Stroke", "overprint", true),
+                ("Gap Color", "gapColor", "Gap Tint", "gapTint", "Overprint Gap", "gapOverprint", gap),
+            ] {
+                Field::new(tr(&lang, name).to_owned()).id_salt((id, key)).enabled(on).show(ui, |ui, _| {
                     if let Some(swatch) = swatch_select(app, ui, &format!("{id}_{key}"), tr(&lang, name), v[key].as_str()) {
                         out = Some((key, json!(swatch)));
                     }
                 });
-                Field::new(tr(&lang, tint_name).to_owned()).id_salt((id, tint_key)).show(ui, |ui, _| {
+                Field::new(tr(&lang, tint_name).to_owned()).id_salt((id, tint_key)).enabled(on).show(ui, |ui, _| {
                     if let Some(t) = percent_field(ui, &format!("{id}_{tint_key}"), tr(&lang, tint_name), v[tint_key].as_f64()) {
                         out = Some((tint_key, json!(t / 100.0)));
                     }
                 });
+                let salt = format!("{id}_{overprint_key}");
+                if overprints && let Some(next) = overprint_check(ui, &salt, tr(&lang, overprint_name), v[overprint_key].as_bool(), on) {
+                    out = Some((overprint_key, json!(next)));
+                }
             }
         });
         out
     }
+
+    /// `type` names the solid stroke: `"solid"` or `{"kind": "solid"}`.
+    fn is_solid(kind: &Value) -> bool {
+        kind.as_str().or_else(|| kind["kind"].as_str()) == Some("solid")
+    }
+
+    /// A tri-state check box (`None` shows mixed). Returns the state the user set.
+    fn overprint_check(ui: &mut Ui, id: &str, label: &str, value: Option<bool>, enabled: bool) -> Option<bool> {
+        let shown = value.map_or(Mixed::Mixed, Mixed::Same);
+        let out = Checkbox::new(Bind::given(shown)).label(label.to_owned()).id_salt(("cell_stroke_overprint", id)).enabled(enabled).show(ui);
+        out.events.committed().copied().filter(|next| Some(*next) != value)
+    }
+}
+
+/// Points on each line of the proxy `r` where a click must take that line, in [`EDGE_NAMES`] order: the middle of each
+/// half of the line (the middle of an inner line is the crossing, which only one of them owns). The grid is a tenth of
+/// the side inside `r`, the margin the proxy takes at the theme's sizes.
+#[cfg(test)]
+pub(crate) fn line_test_points(r: Rect) -> [(usize, [Pos2; 2]); 6] {
+    let lines = lines_in(r, margin_in(r, f32::INFINITY));
+    std::array::from_fn(|at| {
+        let (a, b) = lines[at];
+        (at, [a + (b - a) * 0.25, a + (b - a) * 0.75])
+    })
 }
 
 #[cfg(test)]
@@ -623,6 +738,73 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
+
+    /// The lines whose hit area (the arena's own polygon test) holds `p`.
+    fn hit_by(zones: &[Zone; 6], p: Pos2) -> Vec<usize> {
+        (0..zones.len()).filter(|at| craft_behavior::HitShape::Polygon(zones[*at].outline.clone()).hit(p)).collect()
+    }
+
+    #[test]
+    fn proxy_hit_areas_cover_the_proxy_once_each_line_owning_one_piece_around_it() {
+        // The control bar's size and the dialogs' sizes; the grid's corners at fractions of a point.
+        for side in [46.0, 64.0, 80.0] {
+            let r = Rect::from_min_size(pos2(10.0, 20.0), vec2(side, side));
+            let margin = margin_in(r, 8.0);
+            let zones = zones(r, margin);
+            // Every quarter point of the proxy (its right and bottom edges are the next widget's) is in exactly one
+            // line's area: on the cuts too, so no pixel is dead or shared.
+            let steps = (side * 4.0) as usize;
+            for j in 0..steps {
+                for i in 0..steps {
+                    let p = r.min + vec2(i as f32, j as f32) / 4.0;
+                    let hit = hit_by(&zones, p);
+                    assert_eq!(hit.len(), 1, "{side}: {p:?} is in the areas of lines {hit:?}");
+                }
+            }
+            for outside in [r.min - vec2(0.5, 0.0), r.min - vec2(0.0, 0.5), r.max + vec2(0.5, 0.5)] {
+                assert!(hit_by(&zones, outside).is_empty(), "{side}: {outside:?} is outside the proxy");
+            }
+            // Each line's points are one piece: a flood fill over the whole points from the first reaches them all.
+            // The crossing is inner horizontal's; the inner vertical's two halves meet there.
+            let n = side as usize;
+            let owner: Vec<usize> = (0..n * n).map(|k| hit_by(&zones, r.min + vec2((k % n) as f32, (k / n) as f32))[0]).collect();
+            let centre = (n / 2) * n + n / 2;
+            assert_eq!(owner[centre], 4, "{side}: the crossing is the inner horizontal line's");
+            for line in 0..6 {
+                let mine = |k: usize| owner[k] == line || (line == 5 && k == centre);
+                let all: Vec<usize> = (0..n * n).filter(|k| mine(*k)).collect();
+                let mut seen = vec![false; n * n];
+                let mut stack = vec![all[0]];
+                seen[all[0]] = true;
+                while let Some(k) = stack.pop() {
+                    let (i, j) = ((k % n) as i32, (k / n) as i32);
+                    for (ni, nj) in [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)] {
+                        if ni < 0 || nj < 0 || ni >= n as i32 || nj >= n as i32 {
+                            continue;
+                        }
+                        let nk = nj as usize * n + ni as usize;
+                        if mine(nk) && !seen[nk] {
+                            seen[nk] = true;
+                            stack.push(nk);
+                        }
+                    }
+                }
+                assert!(all.iter().all(|k| seen[*k]), "{side}: line {line}'s points are one piece");
+            }
+            for (line, points) in line_test_points(r) {
+                for p in points {
+                    assert_eq!(hit_by(&zones, p), [line], "{side}: {p:?} on line {line}");
+                }
+            }
+            for (line, (a, b)) in lines_in(r, margin).into_iter().enumerate().take(4) {
+                let middle = a + (b - a) / 2.0;
+                // On the line, and a point either side of it.
+                for p in [middle, middle + (b - a).rot90().normalized(), middle - (b - a).rot90().normalized()] {
+                    assert_eq!(hit_by(&zones, p), [line], "{side}: the middle of outer line {line} is its own ({p:?})");
+                }
+            }
+        }
+    }
 
     #[test]
     fn proxy_triple_click_clears_all_lines_when_all_were_chosen_and_chooses_all_otherwise() {
@@ -659,10 +841,10 @@ mod tests {
             app,
         );
         h.run_steps(3);
-        // Leave only the inner horizontal line chosen: click the others off (the framework proxy's lines are its
-        // own accessible check boxes).
-        for line in ["Top", "Bottom", "Left", "Right", "Inner Vertical"] {
-            let at = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, line).rect().center();
+        // Leave only the inner horizontal line chosen: click the others off.
+        let proxy = h.get_by_role_and_label(egui::accesskit::Role::Group, "Cell edges").rect();
+        for (_, [at, _]) in line_test_points(proxy).into_iter().filter(|(line, _)| *line != 4) {
+            h.run_steps(30);
             h.hover_at(at);
             h.drag_at(at);
             h.drop_at(at);
@@ -686,6 +868,86 @@ mod tests {
         let w = |r: usize, c: usize, side: usize| t.cell(r, c).unwrap().strokes[side].weight;
         assert_eq!([w(0, 0, 2), w(0, 1, 2), w(1, 0, 0), w(1, 1, 0)], [4.0; 4], "inner horizontal edges");
         assert_eq!([w(0, 0, 0), w(0, 0, 1), w(0, 0, 3), w(0, 1, 1), w(1, 1, 2), w(1, 1, 3)], [1.0; 6], "the other edges keep their weight");
+    }
+
+    /// The Stroke panel's proxy (the Cell Options one is the same component at the same size): a click on each line
+    /// toggles that line and no other, the inner horizontal included.
+    #[test]
+    fn stroke_panel_proxy_click_on_each_line_toggles_that_line_alone() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).unwrap();
+        app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        app.run("table.select", json!({"what": "table"})).unwrap();
+        let ctx = egui::Context::default();
+        app.install_framework(&ctx);
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(320.0, 600.0)).build_ui_state(
+            |ui, app: &mut DesignApp| {
+                let id = egui::Id::unique("test_fonts");
+                if ui.data(|d| d.get_temp::<bool>(id)).is_none() {
+                    crate::theme::install_fonts(ui.ctx(), "");
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
+                    ui.data_mut(|d| d.insert_temp(id, true));
+                    return;
+                }
+                crate::panels::properties::stroke_panel(app, ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let key = egui::Id::unique("cell_stroke_edges");
+        let proxy = h.get_by_role_and_label(egui::accesskit::Role::Group, "Cell edges").rect();
+        let lines = lines_in(proxy, margin_in(proxy, f32::INFINITY));
+        // The strokes drawn along the line `at` (width and colour), and the filled meshes inside the proxy.
+        let drawn = |h: &Harness<'_, DesignApp>, at: usize| {
+            let (a, b) = lines[at];
+            let along = |p: &[Pos2]| p.len() == 2 && [(p[0], p[1]), (p[1], p[0])].iter().any(|(x, y)| x.distance(a) < 0.5 && y.distance(b) < 0.5);
+            fn walk(s: &egui::Shape, proxy: Rect, along: &dyn Fn(&[Pos2]) -> bool, out: &mut (Vec<(f32, egui::epaint::ColorMode)>, usize)) {
+                match s {
+                    egui::Shape::LineSegment { points, stroke } if along(points) => {
+                        out.0.push((stroke.width, egui::epaint::ColorMode::Solid(stroke.color)))
+                    }
+                    egui::Shape::Path(p) if along(&p.points) => out.0.push((p.stroke.width, p.stroke.color.clone())),
+                    egui::Shape::Mesh(m) if !m.vertices.is_empty() && m.vertices.iter().all(|v| proxy.expand(0.5).contains(v.pos)) => out.1 += 1,
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, proxy, along, out)),
+                    _ => {}
+                }
+            }
+            let mut out = (vec![], 0);
+            h.output().shapes.iter().for_each(|s| walk(&s.shape, proxy, &along, &mut out));
+            out
+        };
+        let mut expected = [true; 6];
+        for (line, points) in line_test_points(proxy) {
+            // Each line is a named check box over its point.
+            let check = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, framework::EDGE_LABELS[line]).rect();
+            for p in points {
+                assert!(check.contains(p), "{}'s check box lies over {p:?}", EDGE_NAMES[line]);
+                // Half a second after the click before, so this one is not its double-click.
+                h.hover_at(proxy.max + vec2(40.0, 40.0));
+                h.run_steps(30);
+                let (rest, rest_fills) = drawn(&h, line);
+                h.hover_at(p);
+                h.run_steps(2);
+                let (hover, hover_fills) = drawn(&h, line);
+                let chosen = if expected[line] { "chosen" } else { "not chosen" };
+                // Under the pointer the line is drawn over a wider halo of another colour, and its area is tinted.
+                let line_ink = rest.iter().map(|(_, color)| color.clone()).collect::<Vec<_>>();
+                let widest_rest = rest.iter().map(|(w, _)| *w).fold(0.0, f32::max);
+                assert!(
+                    hover.iter().any(|(w, color)| *w > widest_rest && !line_ink.contains(color))
+                        && hover.iter().filter(|(w, _)| *w > widest_rest).count() >= 2,
+                    "{} ({chosen}) is drawn over a halo under the pointer: {rest:?} -> {hover:?}",
+                    EDGE_NAMES[line]
+                );
+                assert!(hover_fills > rest_fills, "{}'s area is tinted under the pointer", EDGE_NAMES[line]);
+                h.drag_at(p);
+                h.drop_at(p);
+                h.run_steps(3);
+                expected[line] = !expected[line];
+                assert_eq!(h.ctx.data(|d| d.get_temp::<Edges>(key)), Some(expected), "a click at {p:?} toggles {} alone", EDGE_NAMES[line]);
+            }
+        }
     }
 }
 
@@ -827,6 +1089,16 @@ mod type_style_sdk_tests {
     fn click(h: &mut Harness<'_, State>, role: egui::accesskit::Role, label: &str) {
         let at = h.get_by_role_and_label(role, label).rect().center();
         click_at(h, at);
+    }
+    /// Clicks every proxy line off but the inner horizontal one, each on a point of the line (the middle of an inner
+    /// line's check box is the crossing, which is the inner horizontal line's), half a second apart.
+    fn click_lines_but_inner_horizontal(h: &mut Harness<'_, State>) {
+        let lang = h.state().app.ui.language.clone();
+        let proxy = h.get_by_role_and_label(egui::accesskit::Role::Group, tr(&lang, "Cell edges")).rect();
+        for (_, [at, _]) in super::line_test_points(proxy).into_iter().filter(|(line, _)| *line != 4) {
+            idle(h, 30);
+            click_at(h, at);
+        }
     }
     fn name(h: &Harness<'_, State>) -> String {
         crate::i18n::tr_context(&h.state().app.ui.language, "Type", "kind").to_owned()
@@ -1114,6 +1386,12 @@ mod type_style_sdk_tests {
     fn payload(kind: Value, edges: Edges) -> Value {
         json!({"stroke": {"type": kind, "edges": edges_param(&edges)}})
     }
+    /// The edit the open Cell Options dialog's OK sends: `payload` on the cells it opened for.
+    fn dialog_payload(h: &Harness<'_, State>, kind: Value, edges: Edges) -> Value {
+        let mut p = h.state().app.ui.dialog.as_ref().unwrap().fields["cells"].clone();
+        p["stroke"] = payload(kind, edges)["stroke"].clone();
+        p
+    }
     fn undo_redo(h: &mut Harness<'_, State>, before: &Quiet) {
         let active = before.active.unwrap();
         let after = quiet(&h.state().app);
@@ -1288,11 +1566,7 @@ mod type_style_sdk_tests {
             let edges = if caret {
                 [true; 6]
             } else {
-                let lang = h.state().app.ui.language.clone();
-                // The framework proxy's lines are its own accessible check boxes, not guessed coordinates.
-                for line in ["Top", "Bottom", "Left", "Right", "Inner Vertical"] {
-                    click(&mut h, egui::accesskit::Role::CheckBox, tr(&lang, line));
-                }
+                click_lines_but_inner_horizontal(&mut h);
                 let chosen = h.ctx.data(|data| data.get_temp::<Edges>(egui::Id::unique("cell_stroke_edges"))).unwrap();
                 assert_eq!(chosen, [false, false, false, false, true, false]);
                 chosen
@@ -1325,9 +1599,10 @@ mod type_style_sdk_tests {
         pick(&mut h, "Dotted");
         assert_quiet(&h.state().app, &before);
         assert!(h.state().app.ui.dialog.is_some(), "picking a row is not dialog confirmation");
+        let expected = dialog_payload(&h, json!("dotted"), [true; 6]);
         click(&mut h, egui::accesskit::Role::Button, "OK");
         assert!(h.state().app.ui.dialog.is_none());
-        assert_edit(&h.state().app, &before, payload(json!("dotted"), [true; 6]));
+        assert_edit(&h.state().app, &before, expected);
         undo_redo(&mut h, &before);
     }
 
@@ -1347,8 +1622,9 @@ mod type_style_sdk_tests {
         assert_eq!(retained.id, "cellOptions");
         assert_eq!(retained.fields, draft, "real rejected confirmation preserves the complete correction draft");
         pick(&mut h, "Dotted");
+        let expected = dialog_payload(&h, json!("dotted"), [true; 6]);
         click(&mut h, egui::accesskit::Role::Button, "OK");
-        assert_edit(&h.state().app, &before, payload(json!("dotted"), [true; 6]));
+        assert_edit(&h.state().app, &before, expected);
         undo_redo(&mut h, &before);
     }
 
@@ -1618,11 +1894,7 @@ mod type_style_sdk_tests {
         crate::dialogs::open_cell_options(&mut app).unwrap();
         let mut h = harness(app, Parent::Dialog, 640.0);
         let before = quiet(&h.state().app);
-        let lang = h.state().app.ui.language.clone();
-        // The framework proxy's lines are its own accessible check boxes, not guessed coordinates.
-        for line in ["Top", "Bottom", "Left", "Right", "Inner Vertical"] {
-            click(&mut h, egui::accesskit::Role::CheckBox, tr(&lang, line));
-        }
+        click_lines_but_inner_horizontal(&mut h);
         let inner = [false, false, false, false, true, false];
         let fields = h.state().app.ui.dialog.as_ref().unwrap().fields.clone();
         assert_eq!(fields["edges"], edges_param(&inner), "only the inner horizontal lines are chosen");
@@ -1634,9 +1906,10 @@ mod type_style_sdk_tests {
         assert_quiet(&h.state().app, &before);
         pick(&mut h, "Dotted");
         assert_quiet(&h.state().app, &before);
+        let expected = dialog_payload(&h, json!("dotted"), inner);
         click(&mut h, egui::accesskit::Role::Button, "OK");
         assert!(h.state().app.ui.dialog.is_none());
-        assert_edit(&h.state().app, &before, payload(json!("dotted"), inner));
+        assert_edit(&h.state().app, &before, expected);
         undo_redo(&mut h, &before);
     }
 
@@ -1652,7 +1925,7 @@ mod type_style_sdk_tests {
         click(&mut h, egui::accesskit::Role::ListBoxOption, tr(&lang, "Content In Front"));
         assert_quiet(&h.state().app, &before);
         let fields = h.state().app.ui.dialog.as_ref().unwrap().fields.clone();
-        assert_eq!((&fields["lines"], &fields["inFront"]), (&json!("crossed"), &json!(false)), "picks are draft edits only");
+        assert_eq!((&fields["diagonal"]["lines"], &fields["diagonal"]["inFront"]), (&json!("crossed"), &json!(false)), "picks are draft edits only");
         // OK applies exactly the two changed values to the cells the dialog opened for.
         let mut expected = fields["cells"].clone();
         expected["diagonal"] = json!({"lines": "crossed", "inFront": false});

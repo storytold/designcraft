@@ -6,10 +6,11 @@ use std::collections::{HashMap, HashSet};
 use craft_wordmodel::Block;
 use craft_wordmodel::numbering::LevelSuffix;
 use craft_wordmodel::para::{InlineObject, NoteKind, Paragraph};
-use craft_wordmodel::props::{Align as WordAlign, CharProps as WordCharProps, NumRef, ParaProps as WordParaProps, Underline, VertAlign};
+use craft_wordmodel::props::{Align as WordAlign, CharProps as WordCharProps, NumRef, ParaProps as WordParaProps, Underline, VMerge, VertAlign};
 use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::styles::{StyleKind, StyleSheet};
 use designcraft_doc::story::{BASIC_PARAGRAPH, CharRun, NO_CHAR_STYLE};
+use designcraft_doc::table::{MAX_TABLE_COLS, clamped_size};
 use designcraft_doc::{CharAttrs, CharFormat, ListCounter, ListType, NumberStyle, ParaAttrs, ParaFormat, ParaProps, Story, StoryId, Table};
 
 use crate::{ImportError, Imported, ImportedStyle};
@@ -119,8 +120,18 @@ fn style_numbering(style_id: &str, doc: &craft_wordmodel::Document) -> Option<Nu
 
 #[derive(Clone, Default)]
 struct NumberingState {
-    counters: HashMap<String, [Option<u32>; 9]>,
+    /// Per abstract list: all its instances count together.
+    counters: HashMap<u32, [LevelCount; 9]>,
+    /// The (instance, level) pairs used so far: a start override applies on first use only.
+    used: HashSet<(u32, usize)>,
     model_counter: ListCounter,
+}
+
+#[derive(Clone, Copy, Default)]
+struct LevelCount {
+    value: Option<u32>,
+    /// The number the level takes next, when a start override sets it.
+    next: Option<u32>,
 }
 
 impl NumberingState {
@@ -136,16 +147,17 @@ impl NumberingState {
         if def.text.is_empty() && def.format != NumFormat::Bullet && def.format != NumFormat::None {
             return None;
         }
-        let own = !num.start_overrides.is_empty();
-        let key = if own { format!("n:{}", num.id) } else { format!("a:{}", abs.id) };
-        let start = |k: usize| {
-            let o = if own { num.start_overrides.iter().find(|(l, _)| *l as usize == k).map(|(_, s)| *s) } else { None };
-            o.or_else(|| level(k).map(|l| l.start)).unwrap_or(1)
-        };
-        let counters = self.counters.entry(key).or_default();
-        let n = counters.get(lv).copied().flatten().map_or_else(|| start(lv), |v| v.saturating_add(1));
+        let start_override = |k: usize| num.start_overrides.iter().find(|(l, _)| *l as usize == k).map(|(_, s)| *s);
+        let level_start = |k: usize| level(k).map_or(1, |l| l.start);
+        let counters = self.counters.entry(abs.id).or_default();
+        let first_use = self.used.insert((num.id, lv));
+        let mut count = counters.get(lv).copied().unwrap_or_default();
+        if first_use && let Some(s) = start_override(lv) {
+            count = LevelCount { value: None, next: Some(s) };
+        }
+        let n = count.value.map_or_else(|| count.next.unwrap_or_else(|| level_start(lv)), |v| v.saturating_add(1));
         if let Some(c) = counters.get_mut(lv) {
-            *c = Some(n);
+            *c = LevelCount { value: Some(n), next: None };
         }
         for (m, c) in counters.iter_mut().enumerate().skip(lv + 1) {
             let restart = match level(m) {
@@ -162,12 +174,27 @@ impl NumberingState {
                 }
             };
             if restart {
-                *c = None;
+                // The level restarts at this instance's override, else at the start of its own
+                // definition of the level, whichever instance counts it next.
+                *c = LevelCount { value: None, next: Some(start_override(m).unwrap_or_else(|| level_start(m))) };
+            }
+        }
+        // A level above that has not counted yet counts its first number here, so its next item
+        // goes on from it: this instance's pending override, else the level's restart value or start.
+        for (k, c) in counters.iter_mut().enumerate().take(lv) {
+            if c.value.is_none() {
+                let first_use = self.used.insert((num.id, k));
+                let pending = start_override(k).filter(|_| first_use);
+                *c = LevelCount { value: Some(pending.or(c.next).unwrap_or_else(|| level_start(k))), next: None };
             }
         }
 
+        let used = &self.used;
         let parent = |k: usize| -> String {
-            let v = counters.get(k).copied().flatten().unwrap_or_else(|| start(k));
+            // Only a level below this one is still uncounted here.
+            let count = counters.get(k).copied().unwrap_or_default();
+            let pending = || start_override(k).filter(|_| !used.contains(&(num.id, k)));
+            let v = count.value.or_else(pending).or(count.next).unwrap_or_else(|| level_start(k));
             match level(k).map(|l| l.format) {
                 Some(fmt) if !def.legal => number_style(fmt).map_or_else(String::new, |s| s.format(v)),
                 Some(_) => v.to_string(),
@@ -447,6 +474,7 @@ fn word_text(c: char) -> char {
 pub(crate) enum Source {
     Word,
     Markdown,
+    Html,
 }
 
 struct ImportContext<'a> {
@@ -495,10 +523,14 @@ fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
 }
 
 /// Note the link targets in `p`: its text comes in, but stories have no place for them yet. A
-/// link inside the file itself (a table of contents) is not one to report.
+/// link inside a Word file itself (a table of contents) is not one to report; in copied HTML a
+/// `#` link points into the page it came from, which the paste does not bring, so it is.
 fn note_links(ctx: &mut ImportContext<'_>, p: &Paragraph) {
-    ctx.lost_links |=
-        p.runs.iter().any(|r| r.len > 0 && r.props.del.is_none() && r.props.link.as_deref().is_some_and(|l| !l.is_empty() && !l.starts_with('#')));
+    let html = ctx.source == Source::Html;
+    ctx.lost_links |= p
+        .runs
+        .iter()
+        .any(|r| r.len > 0 && r.props.del.is_none() && r.props.link.as_deref().is_some_and(|l| !l.is_empty() && (html || !l.starts_with('#'))));
 }
 
 /// [`note_links`] for every paragraph of `blocks`, which come in as plain text.
@@ -543,17 +575,18 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
             text.clear();
         }
     };
+    // One cursor over the runs, as characters come in order: a lookup from the first run for each
+    // character makes a paragraph that changes format every few characters quadratic to import.
+    let mut run_i = 0usize;
+    let mut run_start = 0usize;
     for (at, c) in p.text.char_indices() {
-        let run = p
-            .runs
-            .iter()
-            .scan(0usize, |offset, r| {
-                let range = *offset..offset.saturating_add(r.len);
-                *offset = range.end;
-                Some((range, r))
-            })
-            .find(|(range, _)| range.contains(&at))
-            .map(|(_, r)| r);
+        while let Some(r) = p.runs.get(run_i)
+            && at >= run_start.saturating_add(r.len)
+        {
+            run_start = run_start.saturating_add(r.len);
+            run_i = run_i.saturating_add(1);
+        }
+        let run = p.runs.get(run_i);
 
         if run.is_some_and(|r| r.props.del.is_some()) {
             if c == craft_wordmodel::para::OBJ {
@@ -714,21 +747,11 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                 if table.rows.iter().any(|r| r.cells.iter().any(|c| blocks_lose_objects(&c.blocks))) {
                     ctx.warned_objects = true;
                 }
-                let rows: Vec<Vec<String>> = table.rows.iter().map(|r| r.cells.iter().map(|c| plain_blocks(&c.blocks)).collect()).collect();
-                if !rows.is_empty() {
+                if !table.rows.is_empty() {
                     let id = st.tables.keys().next_back().copied().unwrap_or(0).saturating_add(1);
-                    let mut t = Table::from_strings(id, &rows, 300.0, &ParaFormat::default(), &CharFormat::default());
-                    // The same cells' runs, to put their character formats back.
-                    for (r, row) in table.rows.iter().enumerate() {
-                        for (c, cell) in row.cells.iter().enumerate() {
-                            let mut pieces = CellPieces::new();
-                            plain_pieces(&cell.blocks, ctx.names, &mut pieces);
-                            note_cell_links(ctx, &cell.blocks);
-                            if let Some(target) = t.cell_mut(r, c) {
-                                format_cell(&mut target.text, &pieces);
-                            }
-                        }
-                    }
+                    // The cells' text comes in, but not their link addresses.
+                    table.rows.iter().flat_map(|r| &r.cells).for_each(|c| note_cell_links(ctx, &c.blocks));
+                    let t = doc_table(ctx, table, id);
                     st.insert_table(st.len(), t);
                     first = st.text.ends_with('\n');
                     was_empty = false;
@@ -736,6 +759,102 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
             }
         }
     }
+}
+
+/// A span is the file's claim: capped so one row can't ask for more columns than a table has.
+fn span(c: &craft_wordmodel::Cell) -> usize {
+    (c.props.span.max(1) as usize).min(MAX_TABLE_COLS)
+}
+
+/// The rows and columns [`doc_table`] gives a Word-model table, clamped as [`Table::new`] clamps them.
+fn table_size(table: &craft_wordmodel::Table) -> (usize, usize) {
+    let width = table.rows.iter().map(|r| r.cells.iter().map(span).fold(0, usize::saturating_add)).max().unwrap_or(1);
+    clamped_size(table.rows.len(), width)
+}
+
+/// The cells the tables in `body` become, counted before any is built: only the body's own tables
+/// are built ([`append_blocks`]); a table in a cell or a note comes in as its text.
+pub(crate) fn body_table_cells(body: &[std::sync::Arc<Block>]) -> usize {
+    body.iter()
+        .filter_map(|b| match b.as_ref() {
+            Block::Table(t) if !t.rows.is_empty() => {
+                let (r, c) = table_size(t);
+                Some(r.saturating_mul(c))
+            }
+            _ => None,
+        })
+        .fold(0, usize::saturating_add)
+}
+
+/// A Word-model table as a document table: each cell sits at its grid column (after the columns
+/// the cells before it in its row span), and horizontal spans and vertical merges become merged
+/// cells. The size is clamped as [`Table::new`] clamps it.
+fn doc_table(ctx: &ImportContext<'_>, table: &craft_wordmodel::Table, id: u64) -> Table {
+    let (nrows, ncols) = table_size(table);
+    // For each kept row and grid column, the source cell that starts there.
+    let starts: Vec<Vec<Option<&craft_wordmodel::Cell>>> = table
+        .rows
+        .iter()
+        .take(nrows)
+        .map(|row| {
+            let mut at = vec![None; ncols];
+            let mut g = 0usize;
+            for cell in &row.cells {
+                if let Some(slot) = at.get_mut(g) {
+                    *slot = Some(cell);
+                }
+                g = g.saturating_add(span(cell));
+            }
+            at
+        })
+        .collect();
+    // The cell a vertical merge continues holds no text of its own.
+    let owns = |c: &craft_wordmodel::Cell| c.props.vmerge != VMerge::Continue;
+    let grid: Vec<Vec<String>> =
+        starts.iter().map(|row| row.iter().map(|c| c.filter(|&c| owns(c)).map(|c| plain_blocks(&c.blocks)).unwrap_or_default()).collect()).collect();
+    let mut t = Table::from_strings(id, &grid, 300.0, &ParaFormat::default(), &CharFormat::default());
+    // The same cells' runs, to put their character formats back.
+    for (r, row) in starts.iter().enumerate() {
+        for (g, cell) in row.iter().enumerate() {
+            let Some(cell) = cell.filter(|&c| owns(c)) else { continue };
+            let mut pieces = CellPieces::new();
+            plain_pieces(&cell.blocks, ctx.names, &mut pieces);
+            if let Some(target) = t.cell_mut(r, g) {
+                format_cell(&mut target.text, &pieces);
+            }
+        }
+    }
+    // Merged cells, set in one pass (one `Table::merge` per region rescans the whole grid). A
+    // region stops at a position an earlier one took, so merges from a malformed file can't overlap.
+    let (nrows, ncols) = (starts.len().min(t.nrows()), ncols.min(t.ncols()));
+    let mut taken = vec![false; nrows * ncols];
+    for r in 0..nrows {
+        for g in 0..ncols {
+            let Some(cell) = starts[r][g].filter(|&c| owns(c)) else { continue };
+            if taken[r * ncols + g] {
+                continue;
+            }
+            let free = |rr: usize, cc: usize| !taken[rr * ncols + cc];
+            let cols = (g..(g + span(cell)).min(ncols)).take_while(|&cc| free(r, cc)).count().max(1);
+            let mut rows = 1;
+            if cell.props.vmerge == VMerge::Restart {
+                while r + rows < nrows && starts[r + rows][g].is_some_and(|c| !owns(c)) && (g..g + cols).all(|cc| free(r + rows, cc)) {
+                    rows += 1;
+                }
+            }
+            for rr in r..r + rows {
+                for cc in g..g + cols {
+                    taken[rr * ncols + cc] = true;
+                }
+            }
+            if (rows, cols) != (1, 1)
+                && let Some(owner) = t.cell_mut(r, g)
+            {
+                (owner.row_span, owner.col_span) = (rows as u32, cols as u32);
+            }
+        }
+    }
+    t
 }
 
 pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
@@ -795,11 +914,12 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
         let message = match ctx.source {
             Source::Word => "Images, drawings and endnotes in the Word file were not imported (place them separately).",
             Source::Markdown => "Embedded images in the Markdown file were not imported (place them separately).",
+            Source::Html => "Images in the copied HTML were not imported (place them separately).",
         };
         add_warning(&mut ctx.warnings, message.into());
     }
     // Markdown reports its links itself (`markdown::import`).
-    if ctx.lost_links && ctx.source == Source::Word {
+    if ctx.lost_links && ctx.source != Source::Markdown {
         add_warning(&mut ctx.warnings, "Links came in as their text: their addresses were not imported.".into());
     }
     // Styles used in the body and in its footnotes, and on the footnotes' number marks.
@@ -824,7 +944,7 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
     keep(&mut para_styles, &used_p);
     keep(&mut char_styles, &used_c);
     let default_para = (ctx.default_para != BASIC_PARAGRAPH).then(|| ctx.default_para.clone());
-    Imported { story, para_styles, char_styles, default_para, warnings: ctx.warnings }
+    Imported { story, para_styles, char_styles, default_para, warnings: ctx.warnings, pictures: vec![], colors: vec![] }
 }
 
 fn add_warning(warnings: &mut Vec<String>, message: String) {

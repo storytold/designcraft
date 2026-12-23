@@ -244,7 +244,7 @@ fn wheel_navigate(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, xf:
 
 /// In a pass's events: where the primary button was released before the pass's first primary press, if it was, and
 /// whether it is released again after the last one.
-fn primary_release_before_press(events: &[egui::Event]) -> (Option<Pos2>, bool) {
+pub(super) fn primary_release_before_press(events: &[egui::Event]) -> (Option<Pos2>, bool) {
     let primary: Vec<(bool, Pos2)> = events
         .iter()
         .filter_map(|event| match event {
@@ -260,7 +260,7 @@ fn primary_release_before_press(events: &[egui::Event]) -> (Option<Pos2>, bool) 
 }
 
 /// Where the primary button was last released in `events` (after its last primary press, if any).
-fn primary_release_pos(events: &[egui::Event]) -> Option<Pos2> {
+pub(super) fn primary_release_pos(events: &[egui::Event]) -> Option<Pos2> {
     events
         .iter()
         .rev()
@@ -276,7 +276,7 @@ fn primary_release_pos(events: &[egui::Event]) -> Option<Pos2> {
 /// Where the primary button went down this pass, if egui no longer holds the press origin. A pointer that left (or whose
 /// last event was malformed, which the input hook turns into `PointerGone`) ends the gesture: an earlier press of the pass
 /// is not recovered past it, so a later release cannot complete it.
-fn recent_primary_press(ui: &egui::Ui) -> Option<Pos2> {
+pub(super) fn recent_primary_press(ui: &egui::Ui) -> Option<Pos2> {
     ui.input(|i| {
         i.events
             .iter()
@@ -394,6 +394,11 @@ fn restart_caret_blink(ctx: &egui::Context, e: &egui::Event) {
 
 /// Give an open menu priority, then handle wheel/zoom/pan, spring Zoom, guide drags and primary pointer routing.
 pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect) {
+    // A selection change made by a menu command or a forwarded key is announced here, ahead of
+    // every gate below, so a focused panel field does not hold it back.
+    if let Some(before) = app.ui.table_announce_from.take() {
+        announce_table_move(app, ui.ctx(), before);
+    }
     // While a context menu is open (in either pane), the click that closes it and the keys go to the menu.
     let menu_open = context_menu_open(ui.ctx());
     let Some(v) = app.view().copied() else { return };
@@ -417,6 +422,9 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         return;
     }
     if ruler_drags(app, ui, resp, rect, &xf, space, menu_open) {
+        return;
+    }
+    if super::table_cursor::handle(app, ui, resp, rect, &xf) {
         return;
     }
     let m = ui.input(|i| mods(i, space));
@@ -514,8 +522,56 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         }
     });
     for e in events {
-        if let Err(err) = app.session.pointer(&e, vi) {
-            app.status(err.to_string());
+        // A committed table gesture says what it changed.
+        use designcraft_engine::cmd::table::{TableGesture, duplicated_tracks, selected_table_size};
+        let up = e.kind == PointerKind::Up;
+        let size_before = if up { selected_table_size(&app.session) } else { None };
+        app.session.committed_table_gesture = None;
+        let result = app.session.pointer(&e, vi);
+        let committed = app.session.committed_table_gesture.take().filter(|_| up);
+        let gesture = committed.or_else(|| if up { duplicated_tracks(size_before, selected_table_size(&app.session)) } else { None });
+        if let Err(err) = result {
+            let err = err.to_string();
+            // A press on a repeated header or footer row is refused away from the keyboard focus:
+            // the status line says why, and so does the live region.
+            match app.session.repeated_row_at(e.pos, vi.zoom).filter(|text| *text == err) {
+                Some(text) => {
+                    let text = crate::i18n::tr(&app.ui.language, text).to_string();
+                    app.status_announced(text);
+                }
+                None => app.status(err),
+            }
+        } else if let Some(g) = gesture
+            && app.session.active().is_some_and(|st| st.interaction.is_none())
+        {
+            let (msg, n) = match g {
+                TableGesture::Tracks { column, change } => {
+                    let n = change.unsigned_abs();
+                    let msg = match (change > 0, column, n == 1) {
+                        (true, false, true) => "Added 1 row",
+                        (true, false, false) => "Added {n} rows",
+                        (true, true, true) => "Added 1 column",
+                        (true, true, false) => "Added {n} columns",
+                        (false, false, true) => "Removed 1 row",
+                        (false, false, false) => "Removed {n} rows",
+                        (false, true, true) => "Removed 1 column",
+                        (false, true, false) => "Removed {n} columns",
+                    };
+                    (msg, n)
+                }
+                TableGesture::ResizedTable => ("Resized table", 0),
+                TableGesture::Duplicated { column, n } => (
+                    match (column, n == 1) {
+                        (true, true) => "Duplicated 1 column",
+                        (true, false) => "Duplicated {n} columns",
+                        (false, true) => "Duplicated 1 row",
+                        (false, false) => "Duplicated {n} rows",
+                    },
+                    n,
+                ),
+            };
+            let text = crate::i18n::tr(&app.ui.language, msg).replace("{n}", &n.to_string());
+            craft_ui_widgets::contract::announce(ui.ctx(), text, craft_ui_widgets::contract::Politeness::Polite);
         }
     }
     app.after_engine();
@@ -624,10 +680,80 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
                     crate::menus::activate(app, id, &params);
                 }
             }
-            egui::Event::Key { key, pressed: true, modifiers, .. } => tool_key(app, key, modifiers, vi),
+            egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                let before = table_selection(app);
+                tool_key(app, key, modifiers, vi);
+                announce_table_move(app, ui.ctx(), before);
+            }
             _ => {}
         }
     }
+}
+
+/// The text and cell selection, for comparing before and after a key or a command, with the
+/// document they belong to: a selection in another document is no table move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TableSelection {
+    doc: Option<(u64, u64)>,
+    text: Option<designcraft_doc::TextSel>,
+    cells: Option<designcraft_doc::TableSel>,
+}
+
+pub(crate) fn table_selection(app: &DesignApp) -> TableSelection {
+    app.session.doc().map_or(TableSelection { doc: None, text: None, cells: None }, |d| TableSelection {
+        doc: Some((d.uid, d.identity_epoch)),
+        text: d.selection.text,
+        cells: d.selection.cells,
+    })
+}
+
+/// Keeps the selection from before a change made away from the canvas's key handling, so the
+/// canvas announces it on its next frame. A kept selection from another document gives way, so
+/// a document switch followed by a change in the new document still announces that change.
+pub(crate) fn announce_table_change_later(app: &mut DesignApp, before: TableSelection) {
+    if table_selection(app) != before {
+        match &mut app.ui.table_announce_from {
+            Some(kept) if kept.doc == before.doc => {}
+            slot => *slot = Some(before),
+        }
+    }
+}
+
+/// Says where a key moved the selection in a table, through the window's polite live region:
+/// the new cell range, a selected table, the new cell, or the caret leaving the table.
+fn announce_table_move(app: &DesignApp, ctx: &egui::Context, before: TableSelection) {
+    let after = table_selection(app);
+    if after == before || after.doc != before.doc {
+        return;
+    }
+    let Ok(d) = app.session.doc() else { return };
+    let lang = &app.ui.language;
+    let table_cell = |t: Option<designcraft_doc::TextSel>| t.and_then(|t| t.cell).filter(|c| c.footnote_id().is_none());
+    // A text range in a story (not a cell) that takes in a table's anchor character.
+    let covers_table = |t: Option<designcraft_doc::TextSel>| {
+        t.filter(|t| t.cell.is_none() && !t.is_caret())
+            .and_then(|t| d.doc.story(t.story).and_then(|s| s.text.get(t.range())))
+            .is_some_and(|r| r.contains(designcraft_doc::TABLE_ANCHOR))
+    };
+    let text = if let Some(sel) = after.cells.filter(|_| after.cells != before.cells) {
+        let n = d.doc.story(sel.story).and_then(|s| s.find_table(sel.table)).map_or(0, |t| t.selected_owners(sel.range).len());
+        if n == 1 {
+            crate::i18n::tr(lang, "1 cell selected").to_owned()
+        } else {
+            crate::i18n::tr(lang, "{n} cells selected").replace("{n}", &n.to_string())
+        }
+    } else if covers_table(after.text) && !covers_table(before.text) {
+        crate::i18n::tr(lang, "Table selected").to_owned()
+    } else if let Some(c) =
+        table_cell(after.text).filter(|c| table_cell(before.text) != Some(*c) || (before.cells.is_some() && after.cells.is_none()))
+    {
+        crate::i18n::tr(lang, "Row {r}, column {c}").replace("{r}", &(c.row + 1).to_string()).replace("{c}", &(c.col + 1).to_string())
+    } else if table_cell(before.text).is_some() && after.text.is_some_and(|t| t.cell.is_none()) {
+        crate::i18n::tr(lang, "Before table").to_owned()
+    } else {
+        return;
+    };
+    craft_ui_widgets::contract::announce(ctx, text, craft_ui_widgets::contract::Politeness::Polite);
 }
 
 /// A key for the active tool (caret movement, nudging, Backspace); Escape it leaves alone
@@ -645,6 +771,8 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
         egui::Key::Tab => ToolKey::Tab,
         egui::Key::Home => ToolKey::Home,
         egui::Key::End => ToolKey::End,
+        egui::Key::PageUp => ToolKey::PageUp,
+        egui::Key::PageDown => ToolKey::PageDown,
         _ => return,
     };
     let m = Mods { shift: modifiers.shift, alt: modifiers.alt, cmd: modifiers.command, ctrl: modifiers.ctrl, space: false };
@@ -691,7 +819,9 @@ pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modi
                 continue;
             }
             (egui::Event::Key { key, pressed: true, modifiers, .. }, _) => {
+                let before = table_selection(app);
                 tool_key(app, key, modifiers, vi);
+                announce_table_change_later(app, before);
                 continue;
             }
             _ => continue,

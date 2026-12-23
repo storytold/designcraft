@@ -8,6 +8,8 @@ use super::tables::workspace_groups;
 use super::tree::recent_label;
 use super::{DesignApp, ScreenMode, Value, json};
 use crate::app::file_dialogs::{Bound, with_path};
+use crate::dialogs::preferences::Source;
+use serde_json::Map;
 
 /// A path the save dialog returned, with `ext` (the Save documents as format) added unless the name
 /// already ends in `.idml` or `.designcraft`: "Brochure" and "Issue 3.1" save as "Brochure.idml"
@@ -73,6 +75,65 @@ fn toggle_tabs_panel(app: &mut DesignApp) {
     }
 }
 
+/// Is the file at `path` a workbook: by its name (`.xlsx`, `.xls`, `.ods`), or, for a name that says nothing about its
+/// format, by its content, as the importer tells?
+fn is_spreadsheet_path(app: &DesignApp, path: &str) -> bool {
+    if designcraft_textimport::is_spreadsheet(path, &[]) {
+        return true;
+    }
+    if craft_file_formats::detect(path, &[]).is_some() {
+        return false;
+    }
+    app.services.read.as_ref().and_then(|read| read(path).ok()).is_some_and(|bytes| designcraft_textimport::is_spreadsheet(path, &bytes))
+}
+
+/// Opens Spreadsheet Import Options on the workbook at `path`, with the reference application's choices: the first
+/// visible worksheet and its used range, a formatted table, 3 decimal places and the typographer's quotes preference.
+/// A workbook `place.sheets` can't read gets the alert a failed File › Place gets.
+fn spreadsheet_import_options(app: &mut DesignApp, path: &str) -> Result<Value, String> {
+    let info = match app.run("place.sheets", json!({"path": path})) {
+        Ok(v) => v,
+        Err(e) => {
+            let file = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
+            app.ui.dialog = Some(crate::dialogs::Dialog::new("alert", json!({"title": "Can't Place the File", "file": file, "message": e})));
+            return Err(e);
+        }
+    };
+    let sheets = info["sheets"].as_array().cloned().unwrap_or_default();
+    let first = sheets.iter().find(|s| s["hidden"] != true).or(sheets.first());
+    let sheet = first.and_then(|s| s["name"].as_str()).unwrap_or_default();
+    let range = first.and_then(|s| s["usedRange"].as_str()).unwrap_or_default();
+    let can_hidden = info["hiddenCells"] == true;
+    let can_pictures = info["pictures"] == true;
+    app.ui.dialog = Some(crate::dialogs::Dialog::new(
+        "spreadsheetImportOptions",
+        json!({
+            "path": path,
+            "format": info["format"],
+            "sheets": sheets,
+            "names": info["names"],
+            "canFormat": info["formatting"] == true,
+            "canPictures": can_pictures,
+            "canHidden": can_hidden,
+            "sheet": sheet,
+            "range": range,
+            // A format that can't tell hidden rows places them all, and the disabled box says so.
+            "hidden": !can_hidden,
+            "table": designcraft_doc::SheetTable::Formatted.name(),
+            "tableStyle": designcraft_doc::BASIC_TABLE,
+            "align": designcraft_doc::SheetAlign::Current.name(),
+            "pictures": can_pictures,
+            "decimals": 3,
+            "quotes": app.session.prefs.typographers_quotes,
+        }),
+    ));
+    // The workbook places into the document active now; OK in another one is refused.
+    if let Some(d) = app.ui.dialog.as_mut() {
+        d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    }
+    Ok(Value::Null)
+}
+
 /// Asks for a file to open for `purpose`, then runs the UI command `id` again with `p` and the
 /// chosen file under `key`.
 #[track_caller]
@@ -97,7 +158,8 @@ pub(crate) enum LossyAnswer {
 pub(crate) type LossySave = Box<dyn FnOnce(&mut DesignApp, LossyAnswer) -> Result<Value, String>>;
 
 /// A save as IDML (`idml`) that would lose part of the active document (editorial notes,
-/// endnotes, hyphenation exceptions: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
+/// endnotes, hyphenation exceptions, broken cell style links, stored output settings, removed words,
+/// Compose Using: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
 /// Otherwise `then` runs now, as Save Anyway: there is nothing to lose, or the losses were
 /// accepted for this document with Don't ask again (this session only). The engine refuses such
 /// a save without `allowLoss`, so nothing is lost without this question (CodeRabbit on #1105).
@@ -110,7 +172,13 @@ pub(super) fn guard_idml_loss(
     if idml && !uid.is_some_and(|uid| app.idml_loss_accepted.contains(&uid)) {
         let mut lost = app.run("file.idmlLosses", json!({}))?;
         let count = |k: &str| lost.get(k).and_then(Value::as_u64).unwrap_or(0);
-        if count("editorialNotes") > 0 || count("endnotes") > 0 || count("hyphenationExceptions") > 0 {
+        let flag = |k: &str| lost.get(k).and_then(Value::as_bool).unwrap_or(false);
+        if ["editorialNotes", "endnotes", "hyphenationExceptions", "brokenCellLinks", "outputSettings", "inkSettings", "removedWords"]
+            .into_iter()
+            .any(|k| count(k) > 0)
+            || flag("colorProfiles")
+            || flag("composeUsing")
+        {
             lost["uid"] = json!(uid);
             lost["dontAskAgain"] = json!(false);
             app.ui.dialog = Some(crate::dialogs::Dialog::new("idmlLoss", lost));
@@ -126,6 +194,40 @@ pub(super) fn guard_idml_loss(
         }
     }
     then(app, LossyAnswer::SaveAnyway)
+}
+
+/// The one character the text selection holds, unless it is a private-use story marker (an anchored object, a variable,
+/// a footnote reference): Load Selected Glyph In Find loads it.
+pub(crate) fn selected_glyph_char(app: &DesignApp) -> Option<char> {
+    let st = app.session.active()?;
+    let t = st.selection.text?;
+    let story = st.doc.text_story(t.story, t.cell)?;
+    let text = story.slice(t.range());
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    let private_use = matches!(u32::from(c), 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD);
+    (chars.next().is_none() && !private_use).then_some(c)
+}
+
+/// The Find Glyph `app.loadGlyphInFind` fills: the `char`, `family` and `style` it is given (the Glyphs panel's cell),
+/// or else the selected character in the font family and style it is set in.
+fn load_glyph(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    if let Some(c) = p.get("char").and_then(Value::as_str) {
+        let text = |k: &str| p.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+        let (Some(family), Some(style)) = (text("family"), text("style")) else {
+            return Err("give the glyph's font `family` and `style` with its `char`".into());
+        };
+        if c.chars().count() != 1 {
+            return Err("`char` is one character".into());
+        }
+        return Ok(json!({"family": family, "style": style, "char": c}));
+    }
+    let Some(c) = selected_glyph_char(app) else {
+        return Err("select one character to load it in Find".into());
+    };
+    let attrs = crate::panels::text_attrs(app).unwrap_or(Value::Null);
+    let font = |k: &str| attrs["chars"][k].as_str().unwrap_or("").to_owned();
+    Ok(json!({"family": font("fontFamily"), "style": font("fontStyle"), "char": c.to_string()}))
 }
 
 /// Whether a save to `path` writes IDML.
@@ -273,6 +375,9 @@ fn run_ui_inner(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
     if let Some(result) = crate::panel_docking::command(app, id, p) {
         return Some(result);
     }
+    if let Some(result) = crate::presets_dialog::command(app, id, p) {
+        return Some(result);
+    }
     run_ui_part1(app, id, p)
         .or_else(|| run_ui_part2(app, id, p))
         .or_else(|| run_ui_part3(app, id, p))
@@ -322,9 +427,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.newDocumentDialog" => {
-            // In the default units (Preferences with no document open).
-            let fields = crate::new_document::defaults_for(&app.session.default_new_document());
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("newDocument", fields));
+            app.ui.dialog = Some(crate::new_document::opening_dialog(app));
             Ok(Value::Null)
         }
         "app.openDialog" => match p.get("path").and_then(Value::as_str) {
@@ -366,9 +469,13 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.placeWithOptions" => {
-            // Word/RTF Import Options: style mapping and conflicts before the text lands. Any other
-            // file is placed as File › Place does, so a multi-page PDF asks which page.
+            // Word/RTF Import Options: style mapping and conflicts before the text lands; Spreadsheet
+            // Import Options: the worksheet, cells and look of a workbook. Any other file is placed as
+            // File › Place does, so a multi-page PDF asks which page.
             let Some(path) = p.get("path").and_then(Value::as_str) else { return Some(rerun_with_path(app, "place", id, p, "path")) };
+            if is_spreadsheet_path(app, path) {
+                return Some(spreadsheet_import_options(app, path));
+            }
             if !matches!(craft_file_formats::detect(path, &[]), Some(craft_file_formats::Format::Docx | craft_file_formats::Format::Rtf)) {
                 return Some(app.place_path(path, false));
             }
@@ -452,9 +559,15 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.dialog = Some(crate::dialogs::Dialog::new("menus", json!({"query": ""})));
             Ok(Value::Null)
         }
-        "app.cellOptionsDialog" => crate::dialogs::open_cell_options(app),
+        "app.cellOptionsTextDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("text")),
+        "app.cellOptionsGraphicsDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("graphics")),
+        "app.cellOptionsDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("strokesFills")),
+        "app.cellOptionsRowsDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("rowsColumns")),
+        "app.diagonalLinesDialog" => crate::dialogs::open_cell_options_at(app, p.get("tab").and_then(Value::as_str).unwrap_or("diagonalLines")),
         "app.alternatingFillsDialog" => crate::dialogs::open_alternating_fills(app),
-        "app.diagonalLinesDialog" => crate::dialogs::open_diagonal_lines(app),
+        "app.alternatingRowStrokesDialog" => crate::dialogs::open_alternating_strokes(app, "rows"),
+        "app.alternatingColumnStrokesDialog" => crate::dialogs::open_alternating_strokes(app, "columns"),
+        "app.tableOptionsDialog" => crate::dialogs::open_table_options(app, p),
         "window.hideMenuItem" => {
             let Some(item) = p.get("item").and_then(Value::as_str) else { return Some(Err("missing item".into())) };
             let hide = p.get("hidden").and_then(Value::as_bool).unwrap_or(true);
@@ -571,7 +684,7 @@ fn open_export_batch(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
         return Err("no document open".into());
     }
     let layouts = p.get("layouts").and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok());
-    crate::export_batch_dialog::open(app, layouts);
+    crate::export_batch_dialog::open(app, layouts, None);
     Ok(Value::Null)
 }
 
@@ -594,10 +707,18 @@ fn open_layout_options(app: &mut DesignApp, id: &str) -> Result<Value, String> {
 
 /// One slice of the UI commands: `None` if `id` isn't one of them.
 fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if let Some(r) = crate::dialogs::framework::style_forms::ui_command(app, id, p) {
+        return Some(r);
+    }
     Some(match id {
+        "app.loadObjectStyles" => app.pick_styles("object"),
+        "app.saveStyles" => app.save_styles(p),
         "app.loadParagraphStyles" => app.pick_styles("paragraph"),
         "app.loadCharacterStyles" => app.pick_styles("character"),
         "app.loadTextStyles" => app.pick_styles(""),
+        "app.loadCellStyles" => app.pick_styles("cell"),
+        "app.loadTableStyles" => app.pick_styles("table"),
+        "app.loadTableAndCellStyles" => app.pick_styles("tableAndCell"),
         "app.saveSwatches" => {
             let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
                 let p = p.clone();
@@ -629,21 +750,47 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 Some(t) => {
                     app.story_editor = if app.story_editor == Some(t) { None } else { Some(t) };
                     crate::story_editor::follow_target(app);
+                    let in_cell = app.session.active().and_then(|st| st.selection.text).filter(|s| s.story == t.story);
+                    if app.story_editor == Some(t)
+                        && let Some((cell, caret)) = in_cell.and_then(|s| Some((s.cell?, s.focus)))
+                    {
+                        crate::story_editor::reveal_cell(app, cell, caret);
+                    }
                     Ok(Value::Null)
                 }
                 None => Err("select a text frame or place the cursor in text".into()),
             }
         }
+        "app.storyEditorTable" => crate::story_editor::table_command(app, p),
         "app.findChange" => {
             app.session.reset_find_scope();
             app.ui.dialog = Some(crate::dialogs::Dialog::new("findChange", json!({})));
             Ok(Value::Null)
         }
+        "app.loadGlyphInFind" => match load_glyph(app, p) {
+            Ok(glyph) => {
+                // An open Find/Change keeps what it holds and turns to its Glyph page; else it opens there.
+                match app.ui.dialog.as_mut().filter(|d| d.id == "findChange") {
+                    Some(d) => {
+                        d.fields.insert("glyph".into(), glyph);
+                        if d.set_field("mode", json!("glyph")) {
+                            app.session.reset_find_scope();
+                        }
+                    }
+                    None => {
+                        app.session.reset_find_scope();
+                        app.ui.dialog = Some(crate::dialogs::Dialog::new("findChange", json!({"mode": "glyph", "glyph": glyph})));
+                    }
+                }
+                Ok(Value::Null)
+            }
+            Err(e) => Err(e),
+        },
         "app.convertTextToTableDialog" => {
             if !menu_enabled(app, id) {
                 return Some(Err("select the text to convert to a table".into()));
             }
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("convertTextToTable", p.clone()));
+            crate::dialogs::open_with_default_style(app, "convertTextToTable", p);
             Ok(Value::Null)
         }
         "app.convertTableToTextDialog" => {
@@ -653,13 +800,8 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.dialog = Some(crate::dialogs::Dialog::new("convertTableToText", p.clone()));
             Ok(Value::Null)
         }
-        "app.insertTableDialog" => {
-            if app.session.active().is_none_or(|d| d.selection.text.is_none()) {
-                return Some(Err("place the insertion point in a text frame to create a table".into()));
-            }
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("insertTable", p.clone()));
-            Ok(Value::Null)
-        }
+        "app.insertTableDialog" => crate::dialogs::table_forms::open_insert_table(app, p),
+        "app.createTableDialog" => crate::dialogs::table_forms::open_create_table(app, p),
         "app.rubyDialog" => {
             let Some(st) = app.session.active() else { return Some(Err("no document open".into())) };
             let cur = st.selection.text.and_then(|t| {
@@ -788,92 +930,146 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         }
         "window.quickApplyTypes" => super::quick_apply::set_types(&mut app.ui, p),
         "app.preferences" => {
-            let mut f = app.session.execute("prefs.set", &json!({})).unwrap_or_default();
-            if app.session.active().is_some() {
-                let doc = app.session.execute("document.preferences", &json!({})).unwrap_or_default();
-                f["horizontalUnits"] = doc["horizontalUnits"].clone();
-                f["rulerOrigin"] = doc["rulerOrigin"].clone();
-                f["overprintBlack"] = doc["overprintBlack"].clone();
-                f["glyphFallback"] = doc["glyphFallback"].clone();
-                for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
-                    f[format!("adv.{k}")] = json!(format!("{}", doc["advancedType"][k].as_f64().unwrap_or(0.0)));
-                }
-                f["verticalUnits"] = doc["verticalUnits"].clone();
-                let words = app.session.execute("spelling.words", &json!({})).unwrap_or_default();
-                f["userWords"] =
-                    json!(words.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default());
-                let inc = doc["keyboardIncrement"].as_f64().unwrap_or(1.0);
-                f["keyboardIncrement"] = json!(designcraft_geom::format_measure(inc, designcraft_geom::Unit::Points));
-                f["kerningIncrement"] = json!(format!("{}", doc["kerningIncrement"].as_f64().unwrap_or(20.0)));
-                let units = app.session.active().map(|d| d.doc.settings.horizontal_units).unwrap_or_default();
-                let m = |v: &Value| json!(designcraft_geom::format_measure(v.as_f64().unwrap_or(0.0), units));
-                let (bg, g) = (&doc["baselineGrid"], &doc["grid"]);
-                f["bg.start"] = m(&bg["start"]);
-                f["bg.increment"] = m(&bg["increment"]);
-                f["bg.relativeTo"] = bg["relativeTo"].clone();
-                f["bg.viewThreshold"] = json!((bg["viewThreshold"].as_f64().unwrap_or(0.75) * 100.0).round());
-                f["bg.color"] = bg["color"].clone();
-                f["grid.horizontal"] = m(&g["horizontal"]);
-                f["grid.vertical"] = m(&g["vertical"]);
-                f["grid.subdivisions"] = g["subdivisions"].clone();
-                f["grid.inBack"] = g["inBack"].clone();
-                f["grid.color"] = g["color"].clone();
-                for k in ["marginColor", "columnColor", "bleedColor", "slugColor"] {
-                    f[k] = doc[k].clone();
-                }
-                f["pasteboard.h"] = m(&doc["pasteboard"][0]);
-                f["pasteboard.v"] = m(&doc["pasteboard"][1]);
-            } else {
-                // No document: Units & Increments are what new documents start with, as InDesign's.
-                let du = app.session.prefs.default_units;
-                f["defaults"] = json!(true);
-                f["horizontalUnits"] = json!(du.horizontal_units);
-                f["verticalUnits"] = json!(du.vertical_units);
-                f["rulerOrigin"] = json!(du.ruler_origin);
-                f["keyboardIncrement"] = json!(designcraft_geom::format_measure(du.keyboard_increment, designcraft_geom::Unit::Points));
-                f["kerningIncrement"] = json!(format!("{}", du.kerning_increment));
-            }
-            f["snap.alignEdges"] = json!(app.ui.align_edges);
-            f["snap.alignCenters"] = json!(app.ui.align_centers);
-            f["snap.dimensions"] = json!(app.ui.smart_dimensions);
-            f["snap.spacing"] = json!(app.ui.smart_spacing);
-            f["snap.zone"] = json!(app.ui.snap_zone);
-            f["displayQuality"] = json!(match app.ui.display_quality {
-                designcraft_render::DisplayQuality::Fast => "fast",
-                designcraft_render::DisplayQuality::Typical => "typical",
-                designcraft_render::DisplayQuality::High => "high",
-            });
-            f["uiScale"] = json!((app.ui.ui_scale * 100.0).round());
-            let listed = super::shown_types(&app.ui);
-            for kind in super::QuickType::ALL {
-                f[format!("quickApply.{}", kind.key())] = json!(listed.contains(&kind));
-            }
-            f["autoCollapseIconicPanels"] = json!(app.ui.dock_auto_collapse);
-            f["toolsColumns"] = json!(if app.ui.tools_double_column { "double" } else { "single" });
-            f["controlBarDock"] = json!(app.ui.control_bar_dock);
-            f["richBlack"] = json!(app.ui.rich_black);
-            f["dynamicSpelling"] = json!(app.ui.dynamic_spelling);
-            f["storyEditorSize"] = json!(app.ui.story_editor_size);
-            let list = app.session.prefs.autocorrect_list.iter().map(|(a, b)| format!("{a} → {b}")).collect::<Vec<_>>().join("\n");
-            f["autocorrectText"] = json!(list);
-            // The effective setting; it becomes an explicit preference only when the user changes it,
-            // so an untouched one keeps following the interface language.
-            let cjk = crate::cjk_features(app);
-            f["cjkFeatures"] = json!(cjk);
-            f["cjkFeatures.initial"] = json!(cjk);
-            let rtl = crate::rtl_features(app);
-            f["rtlFeatures"] = json!(rtl);
-            f["rtlFeatures.initial"] = json!(rtl);
-            f["section"] = json!("general");
-            // The language previews as it changes; Cancel goes back to this one.
-            f["openedLanguage"] = json!(app.ui.language);
+            let mut f = preferences_draft(app, Source::Current);
+            // A page the list doesn't show opens General (the form's rule).
+            let section = p.get("section").and_then(Value::as_str).unwrap_or("general");
+            f.insert("section".into(), json!(section));
             // A Preferences dialog this replaces is neither cancelled nor accepted: its unsaved theme pick goes.
             app.appearance.drop_draft();
-            app.ui.dialog = Some(crate::dialogs::Dialog::new("preferences", f));
+            app.ui.dialog = Some(crate::dialogs::preferences_dialog(app, Value::Object(f)));
             Ok(Value::Null)
         }
         _ => return None,
     })
+}
+
+/// The Preferences draft: the application preferences, the open document's settings (with none open, the ones new
+/// documents start with, and `defaults`), the interface's, then each shown page's own `load`. `Source::Defaults`
+/// builds it from the factory values (Reset Section) without reading the open document or the window's state, except
+/// what follows the window rather than a preference: whether a document is open, the language Preferences opened with
+/// and the CJK and right-to-left features' starting state.
+pub(crate) fn preferences_draft(app: &mut DesignApp, source: Source) -> Map<String, Value> {
+    let factory = source == Source::Defaults;
+    let factory_prefs = factory.then(designcraft_engine::Prefs::default);
+    let factory_ui = factory.then(crate::UiState::default);
+    let mut f = match &factory_prefs {
+        Some(prefs) => serde_json::to_value(prefs).unwrap_or_default(),
+        None => app.session.execute("prefs.set", &json!({})).unwrap_or_default(),
+    };
+    let has_doc = app.session.active().is_some();
+    let doc = if factory {
+        factory_document_preferences()
+    } else if has_doc {
+        app.session.execute("document.preferences", &json!({})).unwrap_or_default()
+    } else {
+        app.session.execute("prefs.documentDefaults", &json!({})).unwrap_or_default()
+    };
+    document_preference_fields(&mut f, &doc);
+    if has_doc {
+        // Compose Using: the open document's word lists; its factory value is both.
+        let using = doc.get("composeUsing").filter(|v| v.is_string()).cloned().unwrap_or_else(|| json!("both"));
+        f["composeUsing"] = using.clone();
+        if !factory {
+            f["composeUsing.initial"] = using;
+        }
+    }
+    if !has_doc {
+        f["defaults"] = json!(true);
+        // OK saves only the fields that differ from the ones these values show.
+        if !factory {
+            f["defaults.opened"] = doc;
+        }
+    } else if !factory {
+        let words = app.session.execute("spelling.words", &json!({})).unwrap_or_default();
+        f["userWords"] = json!(words.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default());
+    }
+    let ui = factory_ui.as_ref().unwrap_or(&app.ui);
+    f["snap.alignEdges"] = json!(ui.align_edges);
+    f["snap.alignCenters"] = json!(ui.align_centers);
+    f["snap.dimensions"] = json!(ui.smart_dimensions);
+    f["snap.spacing"] = json!(ui.smart_spacing);
+    f["snap.zone"] = json!(ui.snap_zone);
+    f["displayQuality"] = json!(match ui.display_quality {
+        designcraft_render::DisplayQuality::Fast => "fast",
+        designcraft_render::DisplayQuality::Typical => "typical",
+        designcraft_render::DisplayQuality::High => "high",
+    });
+    f["uiScale"] = json!((ui.ui_scale * 100.0).round());
+    let listed = super::shown_types(ui);
+    for kind in super::QuickType::ALL {
+        f[format!("quickApply.{}", kind.key())] = json!(listed.contains(&kind));
+    }
+    f["autoCollapseIconicPanels"] = json!(ui.dock_auto_collapse);
+    f["toolsColumns"] = json!(if ui.tools_double_column { "double" } else { "single" });
+    f["controlBarDock"] = json!(ui.control_bar_dock);
+    f["richBlack"] = json!(ui.rich_black);
+    f["dynamicSpelling"] = json!(ui.dynamic_spelling);
+    f["storyEditorSize"] = json!(ui.story_editor_size);
+    let prefs = factory_prefs.as_ref().unwrap_or(&app.session.prefs);
+    let list = prefs.autocorrect_list.iter().map(|(a, b)| format!("{a} → {b}")).collect::<Vec<_>>().join("\n");
+    f["autocorrectText"] = json!(list);
+    // The effective setting; it becomes an explicit preference only when the user changes it,
+    // so an untouched one keeps following the interface language.
+    let (cjk, rtl) = (crate::cjk_features(app), crate::rtl_features(app));
+    f["cjkFeatures"] = json!(prefs.cjk_features.unwrap_or_else(|| crate::i18n::is_cjk(&app.ui.language)));
+    f["cjkFeatures.initial"] = json!(cjk);
+    f["rtlFeatures"] = json!(prefs.rtl_features.unwrap_or_else(|| crate::i18n::is_rtl(&app.ui.language)));
+    f["rtlFeatures.initial"] = json!(rtl);
+    // The language previews as it changes; Cancel goes back to this one.
+    f["openedLanguage"] = json!(app.ui.language);
+    // Whether a page is shown depends on the draft, so each page is asked about the draft built so far.
+    let mut draft = crate::dialogs::Dialog::new("preferences", f);
+    for section in crate::dialogs::preferences::SECTIONS {
+        if let Some(load) = section.load
+            && (section.shown)(app, &draft)
+        {
+            load(app, source, &mut draft.fields);
+        }
+    }
+    draft.fields
+}
+
+/// The factory document settings, in `document.preferences` form, as Reset Section shows them: a new document's
+/// without a preset, in the factory units.
+pub(crate) fn factory_document_preferences() -> Value {
+    let du = designcraft_engine::Prefs::default().default_units;
+    let mut settings = designcraft_doc::DocSettings { horizontal_units: du.horizontal_units, ..designcraft_doc::DocSettings::default() };
+    du.apply(&mut settings, false);
+    serde_json::to_value(settings).unwrap_or_default()
+}
+
+/// The Preferences fields of the document settings `doc` (in `document.preferences` form), its measures in its own
+/// horizontal unit.
+pub(crate) fn document_preference_fields(f: &mut Value, doc: &Value) {
+    let units: designcraft_geom::Unit = serde_json::from_value(doc["horizontalUnits"].clone()).unwrap_or_default();
+    f["horizontalUnits"] = doc["horizontalUnits"].clone();
+    f["rulerOrigin"] = doc["rulerOrigin"].clone();
+    f["overprintBlack"] = doc["overprintBlack"].clone();
+    f["glyphFallback"] = doc["glyphFallback"].clone();
+    for k in ["superscriptSize", "superscriptPosition", "subscriptSize", "subscriptPosition"] {
+        f[format!("adv.{k}")] = json!(format!("{}", doc["advancedType"][k].as_f64().unwrap_or(0.0)));
+    }
+    f["verticalUnits"] = doc["verticalUnits"].clone();
+    let inc = doc["keyboardIncrement"].as_f64().unwrap_or(1.0);
+    f["keyboardIncrement"] = json!(designcraft_geom::format_measure(inc, designcraft_geom::Unit::Points));
+    f["kerningIncrement"] = json!(format!("{}", doc["kerningIncrement"].as_f64().unwrap_or(20.0)));
+    let m = |v: &Value| json!(designcraft_geom::format_measure(v.as_f64().unwrap_or(0.0), units));
+    let (bg, g) = (&doc["baselineGrid"], &doc["grid"]);
+    f["bg.start"] = m(&bg["start"]);
+    f["bg.increment"] = m(&bg["increment"]);
+    f["bg.relativeTo"] = bg["relativeTo"].clone();
+    f["bg.viewThreshold"] = json!((bg["viewThreshold"].as_f64().unwrap_or(0.75) * 100.0).round());
+    f["bg.color"] = bg["color"].clone();
+    f["grid.horizontal"] = m(&g["horizontal"]);
+    f["grid.vertical"] = m(&g["vertical"]);
+    f["grid.subdivisions"] = g["subdivisions"].clone();
+    f["grid.inBack"] = g["inBack"].clone();
+    f["grid.color"] = g["color"].clone();
+    for k in ["marginColor", "columnColor", "bleedColor", "slugColor"] {
+        f[k] = doc[k].clone();
+    }
+    f["pasteboard.h"] = m(&doc["pasteboard"][0]);
+    f["pasteboard.v"] = m(&doc["pasteboard"][1]);
 }
 
 /// One slice of the UI commands: `None` if `id` isn't one of them.
@@ -1119,6 +1315,9 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.dialog = Some(crate::dialogs::Dialog::new("colorSettings", f));
             Ok(Value::Null)
         }
+        "app.assignProfiles" => crate::dialogs::colormgmt_forms::open_assign_profiles(app),
+        "app.imageColorSettings" => crate::dialogs::colormgmt_forms::open_image_color_settings(app),
+        "app.inkManager" => crate::ink_manager::open(app),
         "view.separations" => separations_view(app, p),
         "view.firstPage" | "view.previousPage" | "view.nextPage" | "view.lastPage" => {
             let n = app.session.active().map_or(0, |d| d.doc.page_count());
@@ -1156,8 +1355,10 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "app.characterPanel"
         | "app.paragraphPanel"
         | "app.glyphsPanel"
+        | "app.cellStylesPanel"
         | "app.characterStylesPanel"
         | "app.objectStylesPanel"
+        | "app.tableStylesPanel"
         | "app.paragraphStylesPanel" => {
             let panel = match id {
                 "app.characterPanel" => "character",
@@ -1165,9 +1366,18 @@ fn run_ui_part4(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 "app.glyphsPanel" => "glyphs",
                 "app.characterStylesPanel" => "characterStyles",
                 "app.objectStylesPanel" => "objectStyles",
+                "app.cellStylesPanel" => "cellStyles",
+                "app.tableStylesPanel" => "tableStyles",
                 _ => "paragraphStyles",
             };
             run_ui(app, "window.panel", &json!({"panel": panel})).unwrap_or(Ok(Value::Null))
+        }
+        "app.newCellStyle" | "app.newTableStyle" => {
+            if crate::dialogs::table_style_forms::open_new(app, id == "app.newCellStyle") {
+                Ok(Value::Null)
+            } else {
+                Err("no document open".into())
+            }
         }
         "window.paragraphMenu" => crate::panels::properties::paragraph_menu::run_menu_row(app, p),
         "window.specialCharactersView" => match crate::panels::special_characters::view_is_grid(p) {
@@ -1322,17 +1532,42 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(json!(app.ui.control_bar))
         }
         "window.controlBarMode" => {
+            let table = crate::selection_context::table_context(app);
             let next = match p.get("mode") {
                 None | Some(Value::Null) => !app.ui.control_bar_para_mode,
                 Some(v) if v == "character" => false,
                 Some(v) if v == "paragraph" => true,
-                Some(_) => return Some(Err("window.controlBarMode: `mode` must be \"character\" or \"paragraph\"".into())),
+                Some(v) if v == "table" => {
+                    let Some(t) = table else {
+                        return Some(Err(
+                            "window.controlBarMode: the table controls show only while the insertion point or a cell selection is in a table".into(),
+                        ));
+                    };
+                    app.ui.control_bar_table_choice = Some((t.key(), true));
+                    app.ui.control_bar_mode_chosen = true;
+                    return Some(Ok(json!({"mode": "table"})));
+                }
+                Some(_) => return Some(Err("window.controlBarMode: `mode` must be \"character\", \"paragraph\" or \"table\"".into())),
             };
+            // Naming A or ¶ inside a table chooses the text controls for that table; the toggle only flips A and ¶.
+            if p.get("mode").is_some_and(|m| !m.is_null())
+                && let Some(t) = table
+            {
+                app.ui.control_bar_table_choice = Some((t.key(), false));
+            }
             app.ui.control_bar_para_mode = next;
+            app.ui.control_bar_mode_chosen = true;
             Ok(json!(if next { "paragraph" } else { "character" }))
         }
         "links.editOriginal" => open_link(app, p, false),
         "links.reveal" => open_link(app, p, true),
+        "links.findMissingDialog" => crate::dialogs::find_missing::open(app),
+        "links.relinkExtensionDialog" => crate::dialogs::relink_forms::open_relink_extension(app, p),
+        "links.searchChosenFolder" => {
+            let on = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.relink_search_folder);
+            app.ui.relink_search_folder = on;
+            Ok(json!({"on": on}))
+        }
         "window.controlBarFocus" => {
             if app.session.active().is_none() {
                 return Some(Err("window.controlBarFocus: the Control panel shows only while a document is open".into()));
@@ -1435,6 +1670,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.ui.pending_urls.push(url.clone());
             Ok(json!({"url": url}))
         }
+        "window.preferences" => set_interface_preferences(app, p),
         "window.toolsDoubleColumn" => {
             app.ui.tools_double_column = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.tools_double_column);
             Ok(json!(app.ui.tools_double_column))
@@ -1543,6 +1779,48 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         "window.appearance" => Ok(app.appearance.report()),
         _ => return None,
     })
+}
+
+/// `window.preferences`: the interface keys Preferences holds that have no command of their own. Every key is
+/// checked before any is set, so a refused call changes nothing.
+fn set_interface_preferences(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let empty = Map::new();
+    let keys = match p {
+        Value::Null => &empty,
+        Value::Object(m) => m,
+        _ => return Err("window.preferences: expected an object of preferences".to_owned()),
+    };
+    let (mut spelling, mut size, mut collapse) = (None, None, None);
+    for (key, v) in keys {
+        match key.as_str() {
+            "dynamicSpelling" => spelling = Some(v.as_bool().ok_or("window.preferences: dynamicSpelling must be true or false")?),
+            "autoCollapseIconicPanels" => collapse = Some(v.as_bool().ok_or("window.preferences: autoCollapseIconicPanels must be true or false")?),
+            // A size that isn't finite is saved as `null`, and ui.json then fails to load.
+            "storyEditorSize" => {
+                size = Some(
+                    v.as_f64()
+                        .filter(|n| n.is_finite())
+                        .ok_or("window.preferences: storyEditorSize must be a finite number of points")?
+                        .clamp(8.0, 36.0) as f32,
+                )
+            }
+            _ => return Err(format!("unknown preference {key}")),
+        }
+    }
+    if let Some(on) = spelling {
+        app.ui.dynamic_spelling = on;
+    }
+    if let Some(size) = size {
+        app.ui.story_editor_size = size;
+    }
+    if let Some(on) = collapse {
+        app.ui.dock_auto_collapse = on;
+    }
+    Ok(json!({
+        "dynamicSpelling": app.ui.dynamic_spelling,
+        "storyEditorSize": app.ui.story_editor_size,
+        "autoCollapseIconicPanels": app.ui.dock_auto_collapse,
+    }))
 }
 
 /// `links.editOriginal` (the linked file in its default application) or, with `reveal`, `links.reveal` (the file in

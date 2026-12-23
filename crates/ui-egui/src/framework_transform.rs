@@ -225,6 +225,8 @@ pub(crate) struct Number<'a> {
     enabled: bool,
     derived: bool,
     edit_target: Option<egui::Id>,
+    revert_refused: bool,
+    steps_outside: bool,
 }
 
 /// The presets row that empties a field that may be unset (`Number::ignore`).
@@ -233,7 +235,20 @@ const IGNORE: u32 = 0;
 impl<'a> Number<'a> {
     /// A field named `label` over `value` (`None` shows the blank), counting `quantity`.
     pub(crate) fn new(label: &'a str, value: Option<f64>, quantity: Quantity) -> Self {
-        Number { label, value, quantity, range: None, step: None, presets: &[], ignore: None, enabled: true, derived: false, edit_target: None }
+        Number {
+            label,
+            value,
+            quantity,
+            range: None,
+            step: None,
+            presets: &[],
+            ignore: None,
+            enabled: true,
+            derived: false,
+            edit_target: None,
+            revert_refused: false,
+            steps_outside: false,
+        }
     }
 
     /// The range a committed value stays in (in points for a length).
@@ -277,6 +292,22 @@ impl<'a> Number<'a> {
         self.derived = on;
         self
     }
+
+    /// Enter over text that is no number puts the value back instead of keeping the text, and the field keeps the
+    /// keyboard, in every unit.
+    pub(crate) fn revert_refused(mut self) -> Self {
+        self.revert_refused = true;
+        self
+    }
+
+    /// A placed field draws its up and down step halves before its box, as a measure field always does, so the boxes
+    /// and arrows of a column of fields line up whatever kind each is. A half steps once from the value as it is (ten
+    /// times with Shift), as a measure field's halves do: by the field's step, else the unit's step for a length and 1
+    /// for anything else. A blank value takes no step.
+    pub(crate) fn steps_outside(mut self) -> Self {
+        self.steps_outside = true;
+        self
+    }
 }
 
 /// A text field over the app's own spelling of a length in `unit`, at `at` or in the flow: the value it committed
@@ -293,25 +324,50 @@ fn measure_text(
     unit: Unit,
     enabled: bool,
     derived: bool,
+    revert_refused: bool,
 ) -> Option<Option<f64>> {
     let mut stepped = if enabled { measure_step(ui, id, unit) } else { None };
     // A placed field has the up and down step halves at its start, as the app's spinners had; the framework's text
     // field has none of its own.
     let at = at.map(|at| {
         let halves = Rect::from_min_size(at.min, vec2(STEP_W, at.height()));
-        if let Some(by) = step_halves(ui, halves, id, label, unit, enabled) {
+        if let Some(by) = step_halves(ui, halves, id, label, crate::widgets::NumKind::Measure(unit).step(), enabled) {
             stepped = Some(by);
         }
         Rect::from_min_max(egui::pos2(halves.max.x, at.min.y), at.max)
     });
     let codec = MeasureCodec { unit, derived };
     let field = TextField::with_codec(label.to_owned(), Bind::given(value), codec).id(id).enabled(enabled);
+    // Read before the field takes the key: a refused Enter is no submit, and the field consumes it.
+    let enter = revert_refused && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let out = match at {
         Some(at) => field.show_at(ui, at),
         None => field.show(ui),
     };
-    if let Some(by) = stepped {
-        return Some(Some(value.unwrap_or(0.0) + by));
+    // The framework's text field has no way to drop refused text on Enter, only when focus leaves it: Enter over text
+    // that is no length (the field holds unparsed text, which only the focused field can) gives the focus up for one
+    // pass, so the field puts its value back, then takes it again on the next pass. A field not drawn on that pass
+    // (the panel changed) takes nothing back later. Screen readers announce the field again when it takes focus back.
+    let refocus = id.with("refocus-after-refused");
+    let pass = ui.ctx().cumulative_pass_nr();
+    if let Some((part, given_up)) = ui.data(|d| d.get_temp::<(egui::Id, u64)>(refocus)) {
+        ui.data_mut(|d| d.remove::<(egui::Id, u64)>(refocus));
+        if given_up + 1 == pass {
+            ui.memory_mut(|m| m.request_focus(part));
+        }
+    } else if enter
+        && out.unparsed
+        && let Some(part) = ui.memory(|m| m.focused())
+    {
+        ui.memory_mut(|m| m.surrender_focus(part));
+        ui.data_mut(|d| d.insert_temp(refocus, (part, pass)));
+        ui.ctx().request_repaint();
+    }
+    // A blank value (mixed, or none yet) takes no step.
+    if let Some(by) = stepped
+        && let Some(v) = value
+    {
+        return Some(Some(v + by));
     }
     out.events.committed().copied().filter(|v| match (v, value) {
         (Some(v), Some(old)) => v.is_finite() && format_measure(*v, unit) != format_measure(old, unit),
@@ -322,12 +378,11 @@ fn measure_text(
 }
 
 /// The width of a measure field's step halves.
-const STEP_W: f32 = 14.0;
+pub(crate) const STEP_W: f32 = 14.0;
 
-/// The up and down halves at `at` that step the measure field `id` named `label`: the step a click asked for this
-/// pass, in points (ten steps with Shift). They are no Tab stops: the field's own Up and Down Arrow step it.
-fn step_halves(ui: &mut egui::Ui, at: Rect, id: egui::Id, label: &str, unit: Unit, enabled: bool) -> Option<f64> {
-    let step = crate::widgets::NumKind::Measure(unit).step();
+/// The up and down halves at `at` that step the field `id` named `label` by `step`: the change a click asked for this
+/// pass (ten steps with Shift). They are no Tab stops: the field's own Up and Down Arrow step it.
+fn step_halves(ui: &mut egui::Ui, at: Rect, id: egui::Id, label: &str, step: f64, enabled: bool) -> Option<f64> {
     let mid = at.center().y;
     let mut by = None;
     for (up, half) in [(true, Rect::from_min_max(at.min, egui::pos2(at.max.x, mid))), (false, Rect::from_min_max(egui::pos2(at.min.x, mid), at.max))]
@@ -356,7 +411,7 @@ fn step_halves(ui: &mut egui::Ui, at: Rect, id: egui::Id, label: &str, unit: Uni
 pub(crate) fn measure_steps(ui: &mut egui::Ui, id: egui::Id, label: &str, unit: Unit, enabled: bool) -> Option<f64> {
     let height = ui.spacing().interact_size.y.max(crate::widgets::FIELD_H);
     let (at, _) = ui.allocate_exact_size(vec2(STEP_W, height), egui::Sense::hover());
-    step_halves(ui, at, id, label, unit, enabled)
+    step_halves(ui, at, id, label, crate::widgets::NumKind::Measure(unit).step(), enabled)
 }
 
 /// The chevron of a step half: up, or down.
@@ -398,7 +453,7 @@ fn measure_step(ui: &mut egui::Ui, id: egui::Id, unit: Unit) -> Option<f64> {
 /// The number field `n` at `at` (or in the flow when `None`), with the id `id`: `Some(Some(v))` when it committed
 /// `v`, `Some(None)` when a field that may be unset (`Number::ignore`) was emptied or its Ignore row picked.
 pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n: Number<'_>) -> Option<Option<f64>> {
-    let Number { label, value, quantity, range, step, presets, ignore, enabled, derived, edit_target } = n;
+    let Number { label, value, quantity, range, step, presets, ignore, enabled, derived, edit_target, revert_refused, steps_outside } = n;
     let clamp = |v: f64| range.as_ref().map_or(v, |r| v.clamp(*r.start(), *r.end()));
     // A length the framework's field cannot spell in the app's way: a unit it has no kind for, or points, where the app
     // reads every unit it knows ("13Q", "5mm", "2H") and the framework's length field has no kind for Q or H. A points
@@ -409,7 +464,7 @@ pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n:
         _ => None,
     };
     if let Some(unit) = spelled {
-        return match measure_text(ui, at, edit_target.map_or(id, |owner| id.with(owner)), label, value, unit, enabled, derived)? {
+        return match measure_text(ui, at, edit_target.map_or(id, |owner| id.with(owner)), label, value, unit, enabled, derived, revert_refused)? {
             Some(v) => Some(Some(clamp(v))),
             None => ignore.map(|_| None),
         };
@@ -430,8 +485,23 @@ pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n:
         Quantity::Degrees => NumberField::new(label.to_owned(), Bind::given(value)).unit_kind(UnitKind::Degrees),
         Quantity::Plain { decimals } => NumberField::new(label.to_owned(), Bind::given(value)).commit_decimals(decimals),
     };
-    // The up and down step halves at the field's start, as the app's spinners had.
-    let mut field = field.id(id).enabled(enabled).derived(derived).step_arrows(StepArrows::Leading);
+    // The up and down step halves at the field's start, as the app's spinners had: inside its box, or before it.
+    let mut stepped = None;
+    let at = match at {
+        Some(at) if steps_outside => {
+            let halves = Rect::from_min_size(at.min, vec2(STEP_W, at.height()));
+            // The value is in points for a length, whose step is in the shown unit.
+            let by = match quantity {
+                Quantity::Length(unit) => step.map_or(crate::widgets::NumKind::Measure(unit).step(), |s| s * unit.points()),
+                _ => step.unwrap_or(1.0),
+            };
+            stepped = step_halves(ui, halves, id, label, by, enabled);
+            Some(Rect::from_min_max(egui::pos2(halves.max.x, at.min.y), at.max))
+        }
+        at => at,
+    };
+    let arrows = if steps_outside && at.is_some() { StepArrows::Hidden } else { StepArrows::Leading };
+    let mut field = field.id(id).enabled(enabled).derived(derived).step_arrows(arrows);
     if let Some(owner) = edit_target {
         field = field.edit_target(owner);
     }
@@ -444,11 +514,21 @@ pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n:
     if !rows.is_empty() {
         field = field.presets(&rows);
     }
+    if revert_refused {
+        field = field.cancel_rejected_submit();
+    }
     let out = match at {
         Some(at) => field.show_at(ui, at),
         None => field.show(ui),
     };
-    match (out.edit.events.committed().copied(), out.preset) {
+    // A step half pressed in the pass that commits typed text steps from that text.
+    let committed = out.edit.events.committed().copied();
+    if let Some(by) = stepped
+        && let Some(v) = committed.flatten().filter(|v| v.is_finite()).or(value)
+    {
+        return Some(Some(clamp(v + by)));
+    }
+    match (committed, out.preset) {
         (_, Some(NumberPick::Choice(IGNORE))) if ignore.is_some() => Some(None),
         (Some(Some(v)), _) if v.is_finite() => Some(Some(v)),
         (Some(None), _) if ignore.is_some() => Some(None),
@@ -657,6 +737,11 @@ pub(crate) fn button(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, label: &
     }
 }
 
+/// The width [`caption`] takes to show the whole of `text`.
+pub(crate) fn caption_width(ui: &egui::Ui, text: &str) -> f32 {
+    Text::new(text.to_owned()).measure_in(ui, craft_behavior::Proposal::Ideal).x.ceil()
+}
+
 /// Text in the panel's caption look at `at` (or in the flow).
 pub(crate) fn caption(ui: &mut egui::Ui, at: Option<Rect>, text: &str) {
     let text = Text::new(text.to_owned());
@@ -801,7 +886,7 @@ pub(crate) fn length_field_for_target(
             field.show_at(ui, at).edit.events.committed().copied().flatten()
         }
         // TextField has no edit-target property in this pin. Give the text field and its step buttons a target-scoped ID.
-        None => measure_text(ui, Some(at), target.map_or(id, |target| id.with(target)), label, value, unit, enabled, false)
+        None => measure_text(ui, Some(at), target.map_or(id, |target| id.with(target)), label, value, unit, enabled, false, false)
             .flatten()
             .map(|v| range.as_ref().map_or(v, |range| v.clamp(*range.start(), *range.end()))),
     });
