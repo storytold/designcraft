@@ -67,6 +67,7 @@ mod forms;
 mod optional_content;
 mod pdfx;
 mod pdfx1a;
+mod placed_groups;
 mod svg_options;
 mod transitions;
 pub use export::{
