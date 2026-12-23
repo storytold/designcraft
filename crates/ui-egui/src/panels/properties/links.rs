@@ -94,8 +94,9 @@ fn link_rows(app: &mut DesignApp, ui: &egui::Ui) -> Option<(std::sync::Arc<Vec<V
 }
 
 /// The Links actions under the list: Relink…, Go To, Update and Embed (or Unlink, Unembed…) for the chosen row, then
-/// Relink to Folder….
-fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: Option<u64>) {
+/// Relink to Folder…. Returns whether `Go To` succeeded.
+fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: Option<u64>) -> bool {
+    let mut went_to = false;
     ui.horizontal_wrapped(|ui| {
         let Some(aid) = chosen else {
             note(ui, crate::i18n::tr(&app.ui.language, "Choose a link."));
@@ -133,7 +134,7 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
             }
         }
         if link_button(app, ui, (kind, aid, "go_to"), "Go To", None, true).clicked {
-            let _ = app.run("links.goTo", target.clone());
+            went_to = app.run("links.goTo", target.clone()).is_ok();
         }
         let row = rows.iter().find(|r| r["asset"].as_u64() == Some(aid));
         let status = row.and_then(|r| r["status"].as_str()).unwrap_or("");
@@ -186,6 +187,7 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
             update_links(app, json!({}));
         }
     });
+    went_to
 }
 
 /// A small dim note ("Choose a link."), in the framework's faint text.
@@ -594,6 +596,10 @@ mod framework {
                 links,
             }
         }
+
+        fn same_canvas(&self, other: &Self) -> bool {
+            self.items == other.items && self.anchored == other.anchored && self.text_story == other.text_story
+        }
     }
 
     /// The Links panel's selection state: the single row selected and targeted by the action buttons (`chosen`) and
@@ -623,8 +629,13 @@ mod framework {
         }
     }
 
+    /// A link row's identity: its asset id for a graphic, or its story id for a linked text file.
+    fn row_id(r: &Value) -> Option<u64> {
+        r["asset"].as_u64().or_else(|| r["story"].as_u64())
+    }
+
     /// Every Links row id actively selected on the canvas, in selection order without duplicates.
-    fn selected_link_ids(st: &designcraft_engine::DocState, rows: &[Value], row_id: impl Fn(&Value) -> Option<u64>) -> Vec<u64> {
+    fn selected_link_ids(st: &designcraft_engine::DocState, rows: &[Value]) -> Vec<u64> {
         let mut out = Vec::new();
         let mut push = |id: u64| {
             if !out.contains(&id) && rows.iter().any(|r| row_id(r) == Some(id)) {
@@ -651,19 +662,12 @@ mod framework {
     }
 
     /// Synchronizes the panel's selection state with the canvas selection, returning the row id to scroll into view (if any).
-    fn sync_canvas_selection(
-        app: &DesignApp,
-        ui: &egui::Ui,
-        uid: Option<u64>,
-        rows: &[Value],
-        row_id: impl Fn(&Value) -> Option<u64>,
-        sel: &mut LinksSelection,
-        tr: impl Fn(&str) -> String,
-    ) -> Option<u64> {
+    fn sync_canvas_selection(app: &DesignApp, ui: &egui::Ui, rows: &[Value], prev_sel: &LinksSelection, sel: &mut LinksSelection) -> Option<u64> {
         // The canvas selection leads the highlighted rows: when it changes, every selected placed item's row is
         // highlighted (and cleared when nothing linked is selected). Between changes a click on a row still picks it.
+        let uid = app.session.active().map(|st| st.uid);
         let seen_key = egui::Id::unique(("links_panel_seen", uid));
-        let canvas_sel = app.session.active().map(|st| CanvasSelection::of(st, selected_link_ids(st, rows, &row_id))).unwrap_or(CanvasSelection {
+        let canvas_sel = app.session.active().map(|st| CanvasSelection::of(st, selected_link_ids(st, rows))).unwrap_or(CanvasSelection {
             items: Vec::new(),
             anchored: None,
             text_story: None,
@@ -673,22 +677,23 @@ mod framework {
         if prev_seen.as_ref() == Some(&canvas_sel) {
             return None;
         }
-        let old_chosen = sel.chosen;
-        let old_highlighted = sel.highlighted.clone();
+        let old_chosen = prev_sel.chosen;
+        let old_highlighted = &prev_sel.highlighted;
         sel.chosen = canvas_sel.links.first().copied();
         sel.highlighted = canvas_sel.links.clone();
         let scroll_to = if sel.chosen != old_chosen {
             sel.chosen
-        } else if sel.highlighted != old_highlighted {
+        } else if &sel.highlighted != old_highlighted {
             sel.highlighted.iter().copied().find(|id| !old_highlighted.contains(id))
         } else {
             None
         };
         if prev_seen.is_some()
-            && (sel.chosen != old_chosen || sel.highlighted != old_highlighted)
+            && (sel.chosen != old_chosen || &sel.highlighted != old_highlighted)
             && let Some(aid) = sel.chosen
             && let Some(name) = rows.iter().find(|r| row_id(r) == Some(aid)).and_then(|r| r["name"].as_str())
         {
+            let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_owned();
             let others = sel.highlighted.len().saturating_sub(1);
             let msg = match others {
                 0 => tr("Selected link: {name}").replace("{name}", name),
@@ -701,6 +706,32 @@ mod framework {
         }
         ui.data_mut(|d| d.insert_temp(seen_key, canvas_sel));
         scroll_to
+    }
+
+    /// Records a panel-originated `Go To` so the next frame does not treat its narrowed canvas selection
+    /// as an off-focus change or announce it in the live region.
+    fn record_panel_go_to(app: &DesignApp, ui: &egui::Ui, sel_key: egui::Id, rows: &[Value], aid: u64) {
+        ui.data_mut(|d| d.insert_temp(sel_key, LinksSelection { chosen: Some(aid), highlighted: vec![aid] }));
+        if let Some(st) = app.session.active() {
+            let seen_key = egui::Id::unique(("links_panel_seen", Some(st.uid)));
+            let seen = CanvasSelection::of(st, selected_link_ids(st, rows));
+            ui.data_mut(|d| d.insert_temp(seen_key, seen));
+        }
+    }
+
+    /// When all links vanish while the same canvas items remain selected (e.g. unlinking the document's only
+    /// linked story), clear `links` in the cached fingerprint so Undo re-highlights the restored row. When the
+    /// selected items themselves were deleted, leave the cached fingerprint untouched so restoring deleted
+    /// links does not unexpectedly re-select a row.
+    fn clear_seen_links_if_same_canvas(app: &DesignApp, ui: &egui::Ui, uid: Option<u64>) {
+        let seen_key = egui::Id::unique(("links_panel_seen", uid));
+        if let (Some(st), Some(mut seen)) = (app.session.active(), ui.data(|d| d.get_temp::<CanvasSelection>(seen_key))) {
+            let current = CanvasSelection::of(st, Vec::new());
+            if seen.same_canvas(&current) && !seen.links.is_empty() {
+                seen.links.clear();
+                ui.data_mut(|d| d.insert_temp(seen_key, seen));
+            }
+        }
     }
 
     pub(super) fn links_body(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -734,20 +765,21 @@ mod framework {
         }
         // The chosen row belongs to the document it was chosen in, and holds only while that document still lists it: a
         // row of another document, or one gone from this list, is no choice.
-        let row_id = |r: &Value| r["asset"].as_u64().or_else(|| r["story"].as_u64());
         let uid = app.session.active().map(|st| st.uid);
         let sel_key = egui::Id::unique("links_panel_sel").with(uid);
         let mut sel: LinksSelection = ui.data(|d| d.get_temp(sel_key)).unwrap_or_default();
+        let prev_sel = sel.clone();
         sel.highlighted.retain(|aid| rows.iter().any(|r| row_id(r) == Some(*aid)));
         sel.chosen = sel.chosen.filter(|aid| rows.iter().any(|r| row_id(r) == Some(*aid))).or_else(|| sel.highlighted.first().copied());
         if sel.chosen.is_none() {
             ui.data_mut(|d| d.remove::<LinksSelection>(sel_key));
         }
         if rows.is_empty() {
+            clear_seen_links_if_same_canvas(app, ui, uid);
             Text::new(tr("No placed graphics.")).shade(Shade::Muted).show(ui);
             return;
         }
-        let scroll_to = sync_canvas_selection(app, ui, uid, &rows, row_id, &mut sel, tr);
+        let scroll_to = sync_canvas_selection(app, ui, &rows, &prev_sel, &mut sel);
         // Status and Page · PPI are as wide as their widest entry (a chip sized to its words, a short readout) and Name
         // takes the rest, so a file name stays readable and every column fits the panel; long source paths are cut.
         let width = ui.available_width();
@@ -910,7 +942,11 @@ mod framework {
             shown.show_at(ui, sub(at, 0.0, 0.0, width, height));
             ui.add_space(6.0);
         }
-        link_actions(app, ui, &rows, chosen);
+        if link_actions(app, ui, &rows, chosen)
+            && let Some(aid) = chosen
+        {
+            record_panel_go_to(app, ui, sel_key, &rows, aid);
+        }
     }
 
     pub(super) fn info_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -1324,26 +1360,29 @@ mod ui223_links_tests {
             .join(" ")
     }
 
+    fn assert_row_state(h: &Harness<'_, DesignApp>, label: &str, nth: usize, selected: bool, description: Option<&str>) {
+        let node = h.get_all_by_role_and_label(egui::accesskit::Role::Button, label).nth(nth).unwrap();
+        assert_eq!(node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True), selected, "{label}[{nth}] selected");
+        assert_eq!(node.accesskit_node().description().as_deref(), description, "{label}[{nth}] description");
+    }
+
     #[test]
     fn ui223_links_multi_select_exposes_other_canvas_rows_and_announces_count_changes() {
+        const EXTRA_DESC: &str = "Also on canvas; actions affect the chosen link";
         let (mut app, items, assets) = graphics();
         app.session.active_mut().unwrap().selection.items.clear();
         let mut h = harness(app);
         let tokens = Tokens::get(&h.ctx);
         let y1 = row_y(&h, "studio-b/photo.svg");
         let y2 = row_y(&h, "embedded.svg");
-        let reported = |n: egui_kittest::Node<'_>| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
-        let desc = |n: egui_kittest::Node<'_>| n.accesskit_node().description();
 
         assert!(status_text(&h).is_empty(), "initial panel render does not announce");
 
         // Select the first link.
         h.state_mut().session.active_mut().unwrap().selection.items = vec![items[0]];
         frame(&mut h, None);
-        assert!(reported(h.get_all_by_role_and_label(egui::accesskit::Role::Button, "photo.svg").next().unwrap()));
-        assert_eq!(desc(h.get_all_by_role_and_label(egui::accesskit::Role::Button, "photo.svg").next().unwrap()), None);
-        assert!(!reported(h.get_by_role_and_label(egui::accesskit::Role::Button, "embedded.svg")));
-        assert_eq!(desc(h.get_by_role_and_label(egui::accesskit::Role::Button, "embedded.svg")), None);
+        assert_row_state(&h, "photo.svg", 0, true, None);
+        assert_row_state(&h, "embedded.svg", 0, false, None);
         let msg = status_text(&h);
         assert!(msg.contains("photo.svg") && !msg.contains("on canvas"), "single selection announcement: {msg:?}");
 
@@ -1354,11 +1393,8 @@ mod ui223_links_tests {
         // Keep the first link selected and add a second one.
         h.state_mut().session.active_mut().unwrap().selection.items = vec![items[0], items[2]];
         frame(&mut h, None);
-        assert!(reported(h.get_all_by_role_and_label(egui::accesskit::Role::Button, "photo.svg").next().unwrap()));
-        assert_eq!(desc(h.get_all_by_role_and_label(egui::accesskit::Role::Button, "photo.svg").next().unwrap()), None);
-        let embedded = h.get_by_role_and_label(egui::accesskit::Role::Button, "embedded.svg");
-        assert!(!reported(embedded));
-        assert_eq!(desc(embedded).as_deref(), Some("Also on canvas; actions affect the chosen link"));
+        assert_row_state(&h, "photo.svg", 0, true, None);
+        assert_row_state(&h, "embedded.svg", 0, false, Some(EXTRA_DESC));
         assert!(!row_outlines_at(&h, tokens.accent, y2).is_empty());
         assert!(row_rects_at(&h, tokens.row_selected, y2).is_empty());
         let msg = status_text(&h);
@@ -1366,21 +1402,21 @@ mod ui223_links_tests {
             msg.contains("photo.svg") && msg.contains("1 other on canvas") && msg.contains("chosen link"),
             "adding second link announces count without implying multi-target actions: {msg:?}"
         );
-        click(&mut h, "Go To");
-        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[0].0}));
-
         idle(&mut h, 20);
         assert!(status_text(&h).is_empty(), "unchanged multi-select stays silent");
+
+        // Panel-originated Go To narrows the canvas selection without announcing it in the live region.
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[0].0}));
+        assert!(status_text(&h).is_empty(), "panel Go To navigation does not announce in the live region");
+        assert!(row_outlines_at(&h, tokens.accent, y2).is_empty(), "Go To clears extra canvas row outline");
+        assert_row_state(&h, "embedded.svg", 0, false, None);
 
         // Add a third link while keeping the first chosen.
         h.state_mut().session.active_mut().unwrap().selection.items = vec![items[0], items[1], items[2]];
         frame(&mut h, None);
-        let second_photo = h.get_all_by_role_and_label(egui::accesskit::Role::Button, "photo.svg").nth(1).unwrap();
-        assert!(!reported(second_photo));
-        assert_eq!(desc(second_photo).as_deref(), Some("Also on canvas; actions affect the chosen link"));
-        let embedded = h.get_by_role_and_label(egui::accesskit::Role::Button, "embedded.svg");
-        assert!(!reported(embedded));
-        assert_eq!(desc(embedded).as_deref(), Some("Also on canvas; actions affect the chosen link"));
+        assert_row_state(&h, "photo.svg", 1, false, Some(EXTRA_DESC));
+        assert_row_state(&h, "embedded.svg", 0, false, Some(EXTRA_DESC));
         let msg = status_text(&h);
         assert!(
             msg.contains("photo.svg") && msg.contains("2 others on canvas") && msg.contains("chosen link"),
@@ -1393,11 +1429,8 @@ mod ui223_links_tests {
         // Remove the extra links while keeping the first link selected.
         h.state_mut().session.active_mut().unwrap().selection.items = vec![items[0]];
         frame(&mut h, None);
-        assert!(reported(h.get_all_by_role_and_label(egui::accesskit::Role::Button, "photo.svg").next().unwrap()));
-        assert_eq!(desc(h.get_all_by_role_and_label(egui::accesskit::Role::Button, "photo.svg").next().unwrap()), None);
-        let embedded = h.get_by_role_and_label(egui::accesskit::Role::Button, "embedded.svg");
-        assert!(!reported(embedded));
-        assert_eq!(desc(embedded), None);
+        assert_row_state(&h, "photo.svg", 0, true, None);
+        assert_row_state(&h, "embedded.svg", 0, false, None);
         assert!(row_outlines_at(&h, tokens.accent, y1).is_empty());
         assert!(row_outlines_at(&h, tokens.accent, y2).is_empty());
         let msg = status_text(&h);
@@ -1488,6 +1521,53 @@ mod ui223_links_tests {
         idle(&mut h, 3);
         click(&mut h, "Go To");
         assert_last_command(h.state(), "links.goTo", json!({"story": story.0}));
+
+        // Same when the unlinked story is the only link in the document (list becomes empty before Undo).
+        let mut only_app = self::app();
+        let only_res = only_app.run("frame.create", json!({"rect": [72, 72, 300, 160], "content": "text", "text": "Only link"})).unwrap();
+        let only_frame = ItemId(only_res["id"].as_u64().unwrap());
+        let only_story = StoryId(only_res["story"].as_u64().unwrap());
+        Arc::make_mut(&mut only_app.session.doc_mut().unwrap().doc).story_mut(only_story).unwrap().file_link =
+            Some(TextFileLink { path: "studio-c/only.txt".into(), ..Default::default() });
+        only_app.session.active_mut().unwrap().selection.items = vec![only_frame];
+        let mut h = harness(only_app);
+        let tokens = Tokens::get(&h.ctx);
+
+        click(&mut h, "Unlink");
+        idle(&mut h, 3);
+        assert!(h.query_by_label("No placed graphics.").is_some(), "unlinking the only link empties the list");
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        idle(&mut h, 3);
+        let y = h.get_by_role_and_label(egui::accesskit::Role::Button, "studio-c/only.txt").rect().center().y;
+        assert!(!row_rects_at(&h, tokens.row_selected, y).is_empty(), "undo re-highlights the restored only link");
+        assert!(!button(&h, "Go To").facts.as_ref().unwrap().disabled);
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"story": only_story.0}));
+    }
+
+    #[test]
+    fn ui223_links_removing_chosen_row_on_canvas_announces_fallback_row() {
+        let (mut app, items, assets) = graphics();
+        let text_res = app.run("frame.create", json!({"rect": [72, 300, 300, 380], "content": "text", "text": "Linked copy"})).unwrap();
+        let text_frame = ItemId(text_res["id"].as_u64().unwrap());
+        let story = StoryId(text_res["story"].as_u64().unwrap());
+        Arc::make_mut(&mut app.session.doc_mut().unwrap().doc).story_mut(story).unwrap().file_link =
+            Some(TextFileLink { path: "studio-c/article.txt".into(), ..Default::default() });
+        app.session.active_mut().unwrap().selection.items = vec![text_frame, items[0]];
+        let mut h = harness(app);
+        idle(&mut h, 20);
+        assert!(status_text(&h).is_empty());
+
+        // Removing the chosen link off-focus leaves the second link selected; the panel must announce the fallback.
+        h.state_mut().run("links.embed", json!({"story": story.0})).unwrap();
+        frame(&mut h, None);
+        let reported = |n: egui_kittest::Node<'_>| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+        assert!(reported(h.get_all_by_role_and_label(egui::accesskit::Role::Button, "photo.svg").next().unwrap()));
+        let msg = status_text(&h);
+        assert!(msg.contains("photo.svg") && !msg.contains("on canvas"), "removing chosen row announces fallback link: {msg:?}");
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[0].0}));
     }
 
     #[test]
