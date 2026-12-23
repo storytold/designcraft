@@ -1782,6 +1782,8 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
         app.ui.presentation_view = app.view_key().zip(app.view().copied());
         app.ui.presentation_page = crate::canvas::page_in_view(app);
         app.ui.presentation_history = app.page_history().cloned();
+        // Presentation is drawn in the first pane, also when the other one has the focus.
+        app.ui.presentation_canvas = app.pane_rect(0).map(|canvas| canvas.size());
         // Presentation is for viewing: Quick Apply, open from the menu bar, would apply its pick there.
         app.ui.palette = None;
     }

@@ -460,6 +460,9 @@ pub struct UiState {
     /// That view's Go Back / Go Forward history; leaving puts it back with one jump added.
     #[serde(skip)]
     pub(crate) presentation_history: Option<page_history::PageHistory>,
+    /// The size of the canvas Presentation's view was placed in last: the one it was entered from, then its own.
+    #[serde(skip)]
+    pub(crate) presentation_canvas: Option<egui::Vec2>,
     /// The text and cell selection before a menu command or a key forwarded from a floating panel
     /// changed it; the canvas announces the change on its next frame.
     #[serde(skip)]
@@ -775,6 +778,7 @@ impl Default for UiState {
             presentation_view: None,
             presentation_page: None,
             presentation_history: None,
+            presentation_canvas: None,
             table_announce_from: None,
             status_announce: None,
             presentation_background: PresentationBackground::Black,

@@ -1658,6 +1658,53 @@ fn go_back_after_presentation_returns_to_the_last_spread_presented() {
     assert_eq!(spread(&app), 2, "Go Forward");
 }
 
+/// Presentation begins with the spread in view. The window grows to the size of the screen some frames after the command,
+/// and a page at its centre is then far from the centre of the larger canvas.
+#[test]
+fn presentation_begins_with_the_spread_in_view_when_the_window_grows() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 7, "facingPages": true})).unwrap();
+    let ctx = crate::test_window::context();
+    let frame = |app: &mut crate::DesignApp, size: egui::Vec2| {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    };
+    let spread = |app: &crate::DesignApp| {
+        let st = app.session.active().unwrap();
+        crate::canvas::current_slot(app, &designcraft_tools::layout::CanvasLayout::new(&st.doc, false)).unwrap()
+    };
+    let (window, screen) = (egui::vec2(1400.0, 900.0), egui::vec2(3840.0, 2160.0));
+    frame(&mut app, window);
+    frame(&mut app, window);
+    let shown = spread(&app);
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    frame(&mut app, window);
+    frame(&mut app, screen);
+    assert_eq!(spread(&app), shown);
+    // Entered from the second pane, a larger window of its own: the first one is the one it is drawn in.
+    app.run("view.screenMode", json!({"mode": "normal"})).unwrap();
+    frame(&mut app, window);
+    assert_eq!(spread(&app), shown);
+    app.switch_pane(1);
+    app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window * 4.0));
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    frame(&mut app, window);
+    assert_eq!(spread(&app), shown, "entered from the second pane");
+    // A document presented before its first frame has no view yet. Its spreads are small, so several lie nearer to the
+    // centre of the canvas than the first one.
+    app.switch_pane(0);
+    app.run("view.screenMode", json!({"mode": "normal"})).unwrap();
+    frame(&mut app, window);
+    app.session.execute("file.new", &json!({"pages": 7, "facingPages": false, "width": 200, "height": 200})).unwrap();
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    frame(&mut app, screen);
+    assert_eq!(spread(&app), 0, "a document not drawn yet");
+}
+
 #[test]
 fn presentation_shows_one_spread_and_goes_through_them_with_keys_and_clicks() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
