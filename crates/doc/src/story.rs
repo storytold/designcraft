@@ -416,7 +416,7 @@ impl Story {
     /// list and the pointers to its notes and marks. Their capacity, not their length: a delete
     /// leaves a buffer as large as it was, and an undo step that holds the story holds that too.
     /// This is what copying the story for an edit duplicates (a copy is exactly as large as its
-    /// contents); the notes, tables and the like are shared `Arc`s, counted as pointers only. An
+    /// contents); the notes, tables and the like are shared `Arc`s: notes and marks are counted as pointers only, tables not at all. An
     /// estimate (it leaves out the short strings inside the records), so a little under the true
     /// size.
     pub fn owned_bytes(&self) -> usize {
