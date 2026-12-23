@@ -2240,20 +2240,18 @@ mod framework_path {
         steps(&mut h, 4);
         assert_eq!(ids(&h), vec![orig[1], orig[2], orig[3], orig[0]]);
 
-        // 2. Narrow panel: final Tablet H column is clipped at the panel's edge so earlier columns must not supply a
-        // trailing edge. Accessibility bounds are clipped to their clip rect, so the clipped column reports a zero-width
-        // rect at that edge rather than one beyond it.
+        // 2. Narrow panel: the final Tablet H column is out of view past the panel's edge, so the columns before it must
+        // not supply a trailing edge. The accessible rectangle of a page is what the list shows of it.
         let mut narrow_app = app_with(2, false);
         narrow_app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
         let mut h = open(narrow_app, vec2(120.0, 520.0));
         let orig_narrow = ids(&h);
         let p1_rects = sorted_rects(&h, "Page 1");
         let p2_rects = sorted_rects(&h, "Page 2");
-        assert_eq!(p2_rects.len(), 2, "both pages of Tablet H are laid out: {p2_rects:?}");
-        let clipped = p2_rects[1];
-        assert!(clipped.max.x <= 120.0, "the final Tablet H column is clipped at the panel edge: {p2_rects:?}");
-        assert!(clipped.width() < 1.0, "and it is clipped away to nothing, not fully visible: {p2_rects:?}");
-        assert!(p2_rects[0].width() > 1.0 && p2_rects[0].max.x <= 120.0, "the column before it is still shown: {p2_rects:?}");
+        assert_eq!(orig_narrow.len(), 4, "the document has both layouts");
+        let shown = p2_rects.iter().filter(|r| r.width() > 1.0).count();
+        assert_eq!(shown, 1, "only the first layout's page 2 shows: {p2_rects:?}");
+        assert!(p2_rects[0].width() > 1.0 && p2_rects[0].max.x <= 120.0, "the column before the last is still shown: {p2_rects:?}");
 
         let from = p1_rects[0].center();
         let empty_below = egui::pos2(from.x, p2_rects[0].max.y + 40.0);

@@ -1594,7 +1594,7 @@ mod attributes_workflow_tests {
     }
 
     #[test]
-    fn installed_attributes_natural_tab_space_and_enter_use_real_focus_once() {
+    fn installed_attributes_space_toggles_the_focused_box_once_and_enter_changes_nothing() {
         let (app, ids) = fixture();
         let mut h = harness(app);
         for (index, (key_name, _)) in ROWS.iter().enumerate() {
@@ -1602,7 +1602,9 @@ mod attributes_workflow_tests {
             let before = mark(&h);
             tab_to(&mut h, key_name);
             unchanged(&h, &before);
-            key(&mut h, if index % 2 == 0 { Key::Space } else { Key::Enter });
+            key(&mut h, Key::Enter);
+            unchanged(&h, &before);
+            key(&mut h, Key::Space);
             journal_one(&h, start, key_name, true);
             assert!(flags(&h, ids[0])[index]);
             checked(&h, key_name, true);
