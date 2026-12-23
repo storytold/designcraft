@@ -110,6 +110,22 @@ impl Unwritten {
     }
 }
 
+/// Whether story `s`'s endnotes go out as IDML endnotes, their text in the endnote story: `s` is a story of the
+/// document (not a table cell's or a footnote's text) other than the endnote story, and the endnote story is there.
+/// Otherwise each reference keeps its number as text and the endnote's text isn't written. The export and
+/// [`unwritten`] both go by this, so what is counted lost is what isn't written.
+pub(crate) fn endnotes_written(d: &designcraft_doc::Document, s: &designcraft_doc::Story) -> bool {
+    let Some(esid) = d.endnote_story else { return false };
+    s.id != esid && d.stories.contains_key(&esid) && d.stories.get(&s.id).is_some_and(|top| std::ptr::eq(top.as_ref(), s))
+}
+
+/// The endnotes in `s`'s footnotes and table cells, and in theirs: never written as IDML endnotes.
+fn nested_endnotes(s: &designcraft_doc::Story) -> usize {
+    let in_notes = s.notes.iter().map(|n| n.text.endnotes.len().saturating_add(nested_endnotes(&n.text)));
+    let in_cells = s.tables.values().flat_map(|t| t.cells.iter()).map(|c| c.text.endnotes.len().saturating_add(nested_endnotes(&c.text)));
+    in_notes.chain(in_cells).fold(0, usize::saturating_add)
+}
+
 /// The highest number IDML's `StartEndnoteNumberAt` takes (its lowest is 1).
 pub(crate) const MAX_ENDNOTE_START: u32 = 100_000;
 
@@ -117,8 +133,8 @@ pub(crate) const MAX_ENDNOTE_START: u32 = 100_000;
 /// stories (not in table cells or footnotes), so the stories are all there is to count; the
 /// tables include those nested in cells and footnotes. Hyphenation exceptions, colour profiles,
 /// stored output settings, ink settings, removed words and Compose Using belong to the document.
-/// Endnotes are written with the endnote story their text goes in, so they are lost only in a
-/// document without one.
+/// Endnotes are lost where [`endnotes_written`] says they aren't written, and in footnotes and
+/// table cells.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
     let document_default = || {
         d.placed_items()
@@ -140,7 +156,7 @@ pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
     };
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
-        endnotes: u.endnotes.saturating_add(if d.endnote_story.is_some() { 0 } else { st.endnotes.len() }),
+        endnotes: u.endnotes.saturating_add(if endnotes_written(d, st) { 0 } else { st.endnotes.len() }).saturating_add(nested_endnotes(st)),
         broken_cell_links: u.broken_cell_links.saturating_add(broken_cell_links(&d.styles, st)),
         ..u
     })

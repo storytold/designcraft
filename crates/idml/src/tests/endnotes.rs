@@ -701,3 +701,28 @@ fn content_outside_endnote_ranges_in_the_endnote_story_is_reported() {
         assert!(r.warnings.iter().any(|w| w.contains(what)), "{what} reported: {:?}", r.warnings);
     }
 }
+
+/// What is counted lost is what isn't written: with the endnote story missing, the references keep their numbers as
+/// text (no `Endnote` pointing at an unwritten range) and the endnotes are counted; an endnote in a footnote, never
+/// written as one, is counted too.
+#[test]
+fn endnotes_counted_lost_are_the_ones_not_written() {
+    let refs = [r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#, r#"<Endnote Self="n2" EndnoteTextRange="r2"/>"#];
+    let d = import_idml(&package(&refs, &[&range("r1", "n1", "One."), &range("r2", "n2", "Two.")], "")).unwrap();
+    assert_eq!(crate::unwritten(&d).endnotes, 0, "written with the endnote story");
+
+    // An endnote in a footnote's text.
+    let mut nested = d.clone();
+    let sid = body(&nested).id;
+    let st = nested.story_mut(sid).unwrap();
+    st.insert_note(1, "Footnote ", designcraft_doc::ParaFormat::default());
+    std::sync::Arc::make_mut(&mut st.notes[0]).text.insert_endnote(9, "Nested.", designcraft_doc::ParaFormat::default()).unwrap();
+    assert_eq!(crate::unwritten(&nested).endnotes, 1, "the endnote in the footnote");
+
+    // The endnote story missing.
+    let mut missing = d;
+    missing.endnote_story = Some(designcraft_doc::StoryId(0x7fff_ffff));
+    assert_eq!(crate::unwritten(&missing).endnotes, 2, "nowhere to write them");
+    let stories = zip_text(&export_idml(&missing), "Stories/");
+    assert!(!stories.contains("<Endnote "), "no reference to a range that isn't written");
+}
