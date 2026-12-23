@@ -307,7 +307,6 @@ pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[u
         // to be missing. Composing it once with no page reported neither (noted in review).
         if let Some(parent) = last.and_then(|f| parent_page_of(d, f)) {
             let mut by_count: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
-            let mut cells: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
             for page in pages_showing(d, parent) {
                 if pages.is_some_and(|sel| !sel.contains(&page)) {
                     continue;
@@ -317,7 +316,10 @@ pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[u
                 if cs.is_overset() && n > 0 {
                     by_count.entry(n).or_default().push(page);
                 }
-                for (_, warning) in cut_cell_warnings(&cut_cells(d, story, &cs)) {
+            }
+            let mut cells: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+            for (page, cut) in parent_cut_cells(d, cache, story, pages) {
+                for (_, warning) in cut_cell_warnings(&cut) {
                     cells.entry(warning).or_default().push(page);
                 }
             }
@@ -331,8 +333,9 @@ pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[u
             continue;
         }
         let cs = cache.get(d, story.id, None);
-        for (frame, warning) in cut_cell_warnings(&cut_cells(d, story, &cs)) {
-            let Some(page) = warned_page(overset_location(d, cache, frame).as_ref(), pages) else { continue };
+        let page_of_frame = |frame| warned_page(overset_location(d, cache, frame).as_ref(), pages);
+        for (frame, warning) in cut_cell_warnings(&cut_cells(d, story, &cs, |frame| page_of_frame(frame).is_some())) {
+            let Some(page) = page_of_frame(frame) else { continue };
             out.push(match page {
                 Some(page) => format!("page {}: {warning}", page + 1),
                 None => warning,
@@ -410,30 +413,30 @@ fn cut_cell_warnings(cells: &[CutCell]) -> Vec<(designcraft_doc::ItemId, String)
         .collect()
 }
 
-/// The cut cells of `story`, composed as `cs`, nested tables included, each once however often its row repeats.
-/// Graphic cells are not listed, nor is a low cell with nothing to lose.
-fn cut_cells(d: &Document, story: &designcraft_doc::Story, cs: &ComposedStory) -> Vec<CutCell> {
+/// The cut cells of `story`, composed as `cs`, in the frames `wanted` takes, nested tables included,
+/// each once however often its row repeats in those frames. Graphic cells are not listed, nor is a
+/// low cell with nothing to lose.
+fn cut_cells(d: &Document, story: &designcraft_doc::Story, cs: &ComposedStory, wanted: impl Fn(designcraft_doc::ItemId) -> bool) -> Vec<CutCell> {
     let mut out: Vec<CutCell> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for f in &cs.frames {
+        // Asked for at the frame's first cut cell.
+        let wanted = std::cell::LazyCell::new(|| wanted(f.frame));
         let mut texts = vec![f];
         while let Some(text) = texts.pop() {
             for t in &text.tables {
                 for c in &t.cells {
                     texts.extend(c.text.frames.first());
-                    if !c.overset || c.graphic.is_some() || !seen.insert((t.table, c.row, c.col)) {
+                    if !c.overset || c.graphic.is_some() || !*wanted {
                         continue;
                     }
-                    let chars = c.text.overset_at.and_then(|at| c.source.get(at..)).map_or(0, |rest| rest.chars().count());
+                    let Some(cell) = story.find_table(t.table).and_then(|t| t.cell(c.row, c.col)) else { continue };
+                    // Hidden and deleted text, and a note whose reference is, aren't set in a taller row either.
+                    let text = hyphenation::StoryText::new(d, &cell.text);
+                    let chars = c.text.overset_at.map_or(0, |at| Document::visible_text(&cell.text, text.shown(), at..usize::MAX).chars().count());
                     let shown = c.text.frames.first().map_or(0, |f| f.notes.len());
-                    let mut notes = c.source.matches(designcraft_doc::FOOTNOTE_REF).count().saturating_sub(shown);
-                    // A note whose reference is hidden or deleted isn't set in a taller row either.
-                    if notes > 0
-                        && let Some(cell) = story.find_table(t.table).and_then(|t| t.cell(c.row, c.col))
-                    {
-                        notes = notes.saturating_sub(hyphenation::StoryText::new(d, &cell.text).unshown_notes().count());
-                    }
-                    if chars > 0 || notes > 0 {
+                    let notes = cell.text.notes.len().saturating_sub(shown).saturating_sub(text.unshown_notes().count());
+                    if (chars > 0 || notes > 0) && seen.insert((t.table, c.row, c.col)) {
                         out.push(CutCell { frame: f.frame, table: t.table, row: c.row, col: c.col, chars, notes });
                     }
                 }
@@ -441,6 +444,63 @@ fn cut_cells(d: &Document, story: &designcraft_doc::Story, cs: &ComposedStory) -
         }
     }
     out
+}
+
+/// The cut cells of `story` in its frames on parent pages, for each document page of `pages`
+/// (`None`: all) that draws one of them. Each page composes its own copy: a page number there can
+/// take a line more than the parent page's own marker.
+fn parent_cut_cells(d: &Document, cache: &Cache, story: &designcraft_doc::Story, pages: Option<&[usize]>) -> Vec<(usize, Vec<CutCell>)> {
+    if story.tables.is_empty() {
+        return Vec::new();
+    }
+    let parents: Vec<_> = story.frames.iter().filter_map(|f| parent_item_pages(d, *f).map(|ps| (*f, ps))).collect();
+    let showing: std::collections::BTreeSet<usize> = parents.iter().flat_map(|(_, ps)| ps.iter().copied()).collect();
+    showing
+        .into_iter()
+        .filter(|page| pages.is_none_or(|sel| sel.contains(page)))
+        .map(|page| {
+            let on_page = |frame| parents.iter().any(|(f, ps)| *f == frame && ps.contains(&page));
+            (page, cut_cells(d, story, &cache.get(d, story.id, Some(page)), on_page))
+        })
+        .collect()
+}
+
+/// Preflight's issues for the cut cells of `story`, composed in its own frames as `cs`: one for
+/// each cell. A cell on a parent page is looked at on the document pages that draw it, and the
+/// issue names those that cut it.
+fn cut_cell_issues(d: &Document, cache: &Cache, story: &designcraft_doc::Story, cs: &ComposedStory) -> Vec<Issue> {
+    let on_pages = parent_cut_cells(d, cache, story, None);
+    // A parent page's own copy counts only while no document page draws it.
+    let own = cut_cells(d, story, cs, |frame| on_pages.is_empty() || parent_page_of(d, frame).is_none());
+    let mut found: Vec<(CutCell, Vec<usize>)> = own.into_iter().map(|c| (c, Vec::new())).collect();
+    let mut at = std::collections::HashMap::new();
+    for (page, cells) in on_pages {
+        for c in cells {
+            let i = *at.entry((c.table, c.row, c.col)).or_insert(found.len());
+            match found.get_mut(i) {
+                Some((most, pages)) => {
+                    most.chars = most.chars.max(c.chars);
+                    most.notes = most.notes.max(c.notes);
+                    pages.push(page);
+                }
+                None => found.push((c, vec![page])),
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|(c, pages)| {
+            let on = if pages.is_empty() { String::new() } else { format!(" on {}", page_list(&pages)) };
+            let location = overset_location(d, cache, c.frame);
+            Issue {
+                severity: "error",
+                kind: "overset",
+                message: format!("Overset table cell {},{} of table {}{on}: {} do not fit", c.row, c.col, c.table, lost(c.chars, c.notes)),
+                item: location.as_ref().map(|(item, _, _)| item.0).or(Some(c.frame.0)),
+                page: location.and_then(|(_, page, _)| page),
+            }
+        })
+        .collect()
 }
 
 /// The page a warning about the frame at `location` names, in an export of `pages` (`None`: all).
@@ -530,16 +590,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     for story in d.stories.values() {
         let cs = cache.get(d, story.id, None);
         missing_glyphs(&cs, None, 0, &mut missing);
-        for c in cut_cells(d, story, &cs) {
-            let location = overset_location(d, cache, c.frame);
-            out.push(Issue {
-                severity: "error",
-                kind: "overset",
-                message: format!("Overset table cell {},{} of table {}: {} do not fit", c.row, c.col, c.table, lost(c.chars, c.notes)),
-                item: location.as_ref().map(|(item, _, _)| item.0).or(Some(c.frame.0)),
-                page: location.and_then(|(_, page, _)| page),
-            });
-        }
+        out.extend(cut_cell_issues(d, cache, story, &cs));
         if cs.is_overset() {
             let last = story.frames.last().copied();
             let location = last.and_then(|f| overset_location(d, cache, f));

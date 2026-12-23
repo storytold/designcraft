@@ -98,3 +98,83 @@ fn an_empty_cell_in_a_low_row_is_not_reported() {
     let w = warnings(&mut s, json!({}));
     assert!(!w.iter().any(|w| w.contains("cell")), "{w:?}");
 }
+
+/// A header cell that repeats is cut in every frame: an export of any one of them warns, and
+/// preflight still lists the cell once.
+#[test]
+fn a_cut_repeated_header_is_reported_for_each_exported_page() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false})).unwrap();
+    let first = s.execute("frame.create", &json!({"rect": [20, 20, 280, 120], "content": "text", "text": ""})).unwrap();
+    let second = s.execute("frame.create", &json!({"spread": 1, "rect": [20, 20, 280, 180], "content": "text", "text": ""})).unwrap();
+    let sid = s.execute("text.thread", &json!({"from": first["id"], "to": second["id"]})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 4, "cols": 1, "headerRows": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setCell", &json!({"story": sid, "table": tid, "row": 0, "col": 0, "text": "Header\nIts second line"})).unwrap();
+    for (row, height) in [(0, 24.0), (1, 30.0), (2, 30.0), (3, 30.0), (4, 30.0)] {
+        s.execute("table.setRowHeight", &json!({"story": sid, "table": tid, "row": row, "height": height, "mode": "exactly"})).unwrap();
+    }
+
+    let issues = overset(&mut s);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    let cell = format!("cell 0,0 of table {tid}");
+    for page in ["1", "2"] {
+        let w = warnings(&mut s, json!({"pages": page}));
+        assert!(w.iter().any(|w| w.starts_with(&format!("page {page}:")) && w.contains(&cell)), "page {page}: {w:?}");
+    }
+    let w = warnings(&mut s, json!({}));
+    assert_eq!(w.iter().filter(|w| w.contains(&cell)).count(), 1, "{w:?}");
+}
+
+/// Hidden text after the cut is lost in no row height, so it isn't counted.
+#[test]
+fn hidden_text_after_the_cut_is_not_counted() {
+    let (mut s, sid, tid) = session("First line\nshown hidden", 24.0);
+    s.edit(|d, _| {
+        d.conditions.push(designcraft_doc::Condition { name: "Hidden".into(), color: [0, 0, 0], visible: false });
+        let story = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+        let cell = story.find_table_mut(tid).unwrap().cell_mut(0, 0).unwrap();
+        let hidden = cell.text.text.find(" hidden").unwrap()..cell.text.text.len();
+        cell.text.format_chars(hidden, |f| f.over.conditions = Some(vec!["Hidden".into()]));
+        Ok(())
+    })
+    .unwrap();
+    let issues = overset(&mut s);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    let message = issues[0]["message"].as_str().unwrap();
+    let count = format!(" {} character(s)", "shown".len());
+    assert!(message.contains(&count), "{message}");
+    let w = warnings(&mut s, json!({}));
+    assert!(w.iter().any(|w| w.contains(&count)), "{w:?}");
+}
+
+/// The page number takes a second line from page 10 on, which the row has no room for. The parent
+/// page's own marker fits.
+#[test]
+fn a_parent_page_cell_is_checked_on_the_pages_that_show_it() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 12, "facingPages": false})).unwrap();
+    let parent = json!({"kind": "parent", "index": 0});
+    let frame = s.execute("frame.create", &json!({"spread": parent, "rect": [20, 20, 280, 180], "content": "text", "text": ""})).unwrap();
+    let sid = frame["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    // Without insets the column is as wide as the text of a frame that fits one digit only.
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1, "width": 112})).unwrap()["table"].as_u64().unwrap();
+    let text = format!("Continued on page {}", designcraft_doc::story::PAGE_NUMBER);
+    s.execute("table.setCell", &json!({"story": sid, "table": tid, "row": 0, "col": 0, "text": text})).unwrap();
+    s.edit(|d, _| {
+        let story = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+        story.find_table_mut(tid).unwrap().cell_mut(0, 0).unwrap().insets = [0.0; 4];
+        Ok(())
+    })
+    .unwrap();
+    s.execute("table.setRowHeight", &json!({"story": sid, "table": tid, "row": 0, "height": 18.0, "mode": "exactly"})).unwrap();
+
+    let issues = overset(&mut s);
+    assert_eq!(issues.len(), 1, "one for the cell: {issues:?}");
+    assert_eq!(issues[0]["item"], frame["id"]);
+    let message = issues[0]["message"].as_str().unwrap();
+    assert!(message.contains(&format!("cell 0,0 of table {tid} on pages 10, 11, 12:")), "{message}");
+    let w = warnings(&mut s, json!({}));
+    assert!(w.iter().any(|w| w.starts_with("pages 10, 11, 12:") && w.contains("cell 0,0")), "{w:?}");
+}

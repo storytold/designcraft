@@ -31,7 +31,8 @@ impl<'a> StoryText<'a> {
         Self { d, story, shown: OnceCell::new(), runs: OnceCell::new() }
     }
 
-    fn shown(&self) -> &[Range<usize>] {
+    /// The byte ranges that show ([`Document::visible_spans`]).
+    pub(super) fn shown(&self) -> &[Range<usize>] {
         self.shown.get_or_init(|| self.d.visible_spans(self.story))
     }
 
