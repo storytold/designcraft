@@ -28,6 +28,7 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
             Arc::clone(&d.pasteboard_bounds),
         )
     });
+    let before_provisional = s.active().map(|d| (d.uid, d.interaction.as_ref().map(|it| (it.id, it.provisional_transforms.clone()))));
     let report = s.run_script(&steps);
     if let Some(st) = s.active_mut()
         && let Some((uid, doc, selection, history, page_removal_seq, page_removed_floor, page_removed_at, pasteboard_bounds)) = &before
@@ -43,6 +44,13 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
             if !Arc::ptr_eq(&st.pasteboard_bounds, pasteboard_bounds) && *st.pasteboard_bounds != **pasteboard_bounds {
                 st.pasteboard_bounds = Arc::clone(pasteboard_bounds);
                 st.pasteboard_revision = st.pasteboard_revision.wrapping_add(1);
+            }
+            if let Some((prov_uid, Some((it_id, provisional)))) = &before_provisional
+                && st.uid == *prov_uid
+                && let Some(it) = st.interaction.as_mut()
+                && it.id == *it_id
+            {
+                it.provisional_transforms = provisional.clone();
             }
             st.bump_revision();
         } else if st.history.undo.len() > history.undo.len() {

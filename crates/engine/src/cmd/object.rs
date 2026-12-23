@@ -1738,6 +1738,7 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let mut flex_before: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
         let mut flex_orig_xf: HashMap<ItemId, Affine> = HashMap::new();
+        let mut flex_orig_bounds: HashMap<ItemId, Rect> = HashMap::new();
         let mut flex_candidates: Vec<(ItemId, ItemId, ItemId)> = Vec::new();
         let mut moved: Vec<u64> = Vec::new();
         for id in &ids {
@@ -1753,6 +1754,7 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
                     .entry(cid)
                     .or_insert_with(|| d.item(cid).map(|c| c.children().iter().map(|ch| ch.id).collect()).unwrap_or_default());
                 flex_orig_xf.entry(*id).or_insert_with(|| d.item(*id).map_or(Affine::IDENTITY, |it| it.xf));
+                flex_orig_bounds.entry(flex_child).or_insert_with(|| d.item(flex_child).map_or(Rect::ZERO, Item::bounds));
                 flex_candidates.push((*id, flex_child, cid));
             }
             if let Some(target) = to
@@ -1779,8 +1781,9 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
             moved.push(id.0);
         }
         // An object dragged inside a Flex Layout takes the place it was dropped on; covered Flex
-        // children whose index didn't change are restored (Flex Layout would put them back) and
-        // excluded from `moved`, refusing only when nothing else in the selection moved.
+        // children whose index and laid-out position didn't change are restored (Flex Layout would
+        // put them back) and excluded from `moved`, refusing only when nothing else in the
+        // selection moved.
         if !flex_candidates.is_empty() {
             let moved_set: HashSet<ItemId> = moved.iter().copied().map(ItemId).collect();
             let mut seen_children: HashSet<ItemId> = HashSet::new();
@@ -1796,12 +1799,30 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
                 for &(flex_child, _) in &covered_children {
                     super::flex::drop_in_container(d, flex_child);
                 }
+                let mut laid_out: HashMap<ItemId, Item> = HashMap::new();
+                for &(_, cid) in &covered_children {
+                    if !laid_out.contains_key(&cid)
+                        && let Some(mut c) = d.item(cid).cloned()
+                    {
+                        designcraft_doc::flex::layout(&mut c);
+                        laid_out.insert(cid, c);
+                    }
+                }
                 let unchanged_children: HashSet<ItemId> = covered_children
                     .iter()
                     .filter(|&&(flex_child, cid)| {
                         let before_idx = flex_before.get(&cid).and_then(|v| v.iter().position(|&i| i == flex_child));
                         let after_idx = d.item(cid).and_then(|c| c.children().iter().position(|ch| ch.id == flex_child));
-                        before_idx == after_idx
+                        let same_pos = flex_orig_bounds.get(&flex_child).is_some_and(|old| {
+                            laid_out
+                                .get(&cid)
+                                .and_then(|c| c.children().iter().find(|ch| ch.id == flex_child))
+                                .is_some_and(|ch| {
+                                    let b = ch.bounds();
+                                    (b.x0 - old.x0).abs() <= 1e-6 && (b.y0 - old.y0).abs() <= 1e-6
+                                })
+                        });
+                        before_idx == after_idx && same_pos
                     })
                     .map(|&(fc, _)| fc)
                     .collect();
@@ -1856,7 +1877,9 @@ fn move_content(s: &mut Session, ids: &[ItemId], d: Vec2) -> Result<Value> {
     s.edit(|doc, _| {
         let mut moved = Vec::new();
         let mut frame_moved: HashSet<ItemId> = HashSet::new();
-        let mut flex_descendants: Vec<ItemId> = Vec::new();
+        let mut flex_orig_xf: HashMap<ItemId, Affine> = HashMap::new();
+        let mut flex_descendants: Vec<(ItemId, ItemId)> = Vec::new();
+        let mut saw_flex_blocked = false;
         for id in ids {
             let loc = doc.find(*id).ok_or(designcraft_doc::DocError::NoItem(*id))?;
             if is_locked_at(doc, &loc) {
@@ -1880,7 +1903,8 @@ fn move_content(s: &mut Session, ids: &[ItemId], d: Vec2) -> Result<Value> {
                 }
                 Content::Group { items } if nested => {
                     if d.hypot() > 1e-9 && it.flex.is_some() {
-                        return Err(bad(ID, "objects in a Flex Layout are positioned by their container; edit the Flex Layout settings instead"));
+                        saw_flex_blocked = true;
+                        continue;
                     }
                     let inner = inv(parent * it.xf)?;
                     for c in items.iter_mut() {
@@ -1893,9 +1917,11 @@ fn move_content(s: &mut Session, ids: &[ItemId], d: Vec2) -> Result<Value> {
                         && let Some((flex_child, _)) = flex_ancestor
                     {
                         if flex_child == *id {
-                            return Err(bad(ID, "objects in a Flex Layout are positioned by their container; edit the Flex Layout settings instead"));
+                            saw_flex_blocked = true;
+                            continue;
                         }
-                        flex_descendants.push(flex_child);
+                        flex_orig_xf.entry(*id).or_insert(it.xf);
+                        flex_descendants.push((*id, flex_child));
                     }
                     let local = inv(parent)?;
                     it.xf = Affine::translate(local) * it.xf;
@@ -1904,7 +1930,28 @@ fn move_content(s: &mut Session, ids: &[ItemId], d: Vec2) -> Result<Value> {
             }
             moved.push(id.0);
         }
-        if d.hypot() > 1e-9 && flex_descendants.iter().any(|&fc| doc.item(fc).is_some_and(|ch| all_leaves_covered(ch, &frame_moved))) {
+        if d.hypot() > 1e-9 && !flex_descendants.is_empty() {
+            let blocked_children: HashSet<ItemId> = flex_descendants
+                .iter()
+                .filter_map(|&(_, fc)| doc.item(fc).is_some_and(|ch| all_leaves_covered(ch, &frame_moved)).then_some(fc))
+                .collect();
+            if !blocked_children.is_empty() {
+                saw_flex_blocked = true;
+                let mut reverted: HashSet<u64> = HashSet::new();
+                for &(id, fc) in &flex_descendants {
+                    if blocked_children.contains(&fc) {
+                        if let Some(&old_xf) = flex_orig_xf.get(&id)
+                            && let Some(it) = doc.item_mut(id)
+                        {
+                            it.xf = old_xf;
+                        }
+                        reverted.insert(id.0);
+                    }
+                }
+                moved.retain(|id| !reverted.contains(id));
+            }
+        }
+        if moved.is_empty() && saw_flex_blocked {
             return Err(bad(ID, "objects in a Flex Layout are positioned by their container; edit the Flex Layout settings instead"));
         }
         Ok(json!({"moved": moved.len(), "ids": moved}))
@@ -10639,5 +10686,71 @@ mod transform_guard_tests {
         assert!((d.item(ItemId(g)).unwrap().graphic().unwrap().xf.translation().x - (g_gfx_before + 10.0)).abs() < 1e-6);
         assert!((d.item(ItemId(g)).unwrap().bounds().x0 - (g_frame_before.x0 + 15.0)).abs() < 1e-6);
         assert_eq!(d.item(ItemId(f0)).unwrap().bounds(), f0_before);
+    }
+
+    #[test]
+    fn wrapped_flex_move_reports_unchanged_index_sibling_that_moved_to_new_row() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [0, 0, 100, 50]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [110, 0, 310, 50]})).unwrap()["id"].as_u64().unwrap();
+        let c = s.execute("frame.create", &json!({"rect": [320, 0, 440, 50]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [a, b, c]})).unwrap();
+        let container = s.execute("flex.add", &json!({})).unwrap()["id"].as_u64().unwrap();
+        s.execute("flex.set", &json!({"direction": "row", "wrap": true, "width": 250, "gapH": 10, "gapV": 10, "justify": "flexStart"})).unwrap();
+
+        let c_before = s.doc().unwrap().doc.item(ItemId(c)).unwrap().bounds();
+        let r = s.execute("transform.move", &json!({"ids": [a, c], "dx": 200, "dy": 0})).unwrap();
+        assert_eq!(r, json!({"moved": 2, "ids": [a, c]}));
+        let d = &s.doc().unwrap().doc;
+        let order: Vec<u64> = d.item(ItemId(container)).unwrap().children().iter().map(|ch| ch.id.0).collect();
+        assert_eq!(order, [b, a, c]);
+        let c_after = d.item(ItemId(c)).unwrap().bounds();
+        assert!((c_after.x0 - c_before.x0).abs() > 1e-6 && (c_after.y0 - c_before.y0).abs() > 1e-6);
+    }
+
+    #[test]
+    fn failed_script_during_interaction_restores_provisional_transforms() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let free = s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [free]})).unwrap();
+        s.begin_interaction("Move").unwrap();
+        s.preview("transform.move", json!({"ids": [free], "dx": 25, "dy": 0})).unwrap();
+
+        assert!(s.execute("script.run", &json!({"text": "transform.move {\"dx\": 1, \"dy\": 0}\nno.such.command {}"})).is_err());
+        s.commit_interaction().unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - 35.0).abs() < 1e-6);
+
+        s.execute("transform.again", &json!({"ids": [free]})).unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - 60.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mixed_content_move_keeps_graphic_edit_when_flex_frame_is_skipped() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+        let gfx = s.execute("frame.create", &json!({"rect": [0, 0, 100, 50]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "p.png", "frame": gfx})).unwrap();
+        let empty = s.execute("frame.create", &json!({"rect": [110, 0, 210, 50]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [gfx, empty]})).unwrap();
+        s.execute("flex.add", &json!({})).unwrap();
+        s.execute("flex.set", &json!({"justify": "flexStart"})).unwrap();
+
+        let gfx_frame_before = s.doc().unwrap().doc.item(ItemId(gfx)).unwrap().bounds();
+        let empty_before = s.doc().unwrap().doc.item(ItemId(empty)).unwrap().bounds();
+        let gfx_x_before = s.doc().unwrap().doc.item(ItemId(gfx)).unwrap().graphic().unwrap().xf.translation().x;
+
+        let r = s.execute("transform.move", &json!({"ids": [gfx, empty], "dx": 12, "dy": 0, "content": true})).unwrap();
+        assert_eq!(r, json!({"moved": 1, "ids": [gfx]}));
+        let d = &s.doc().unwrap().doc;
+        assert!((d.item(ItemId(gfx)).unwrap().graphic().unwrap().xf.translation().x - (gfx_x_before + 12.0)).abs() < 1e-6);
+        assert_eq!(d.item(ItemId(gfx)).unwrap().bounds(), gfx_frame_before);
+        assert_eq!(d.item(ItemId(empty)).unwrap().bounds(), empty_before);
+
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("transform.move", &json!({"ids": [empty], "dx": 12, "dy": 0, "content": true})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
     }
 }
