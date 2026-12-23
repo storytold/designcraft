@@ -2086,7 +2086,7 @@ fn roman_only_kerning_keeps_a_variation_selector_with_its_ideograph() {
     let src = "日\u{093E}A";
     let runs = kerning_runs(src, 0..src.len(), true);
     assert_eq!(&src[runs[0].0.clone()], "日\u{093E}", "{runs:?}");
-    let upright = crate::shape::upright_runs("", src, true, false);
+    let upright = crate::shape::upright_runs(None, src, true, false);
     assert_eq!((&src[upright[0].0.clone()], upright[0].1), ("日\u{093E}", true), "{upright:?}");
 }
 
@@ -2114,6 +2114,59 @@ fn a_mark_from_a_fallback_font_stands_as_its_base_in_vertical_text() {
     };
     assert!(mark("日\u{093E}日"));
     assert!(!mark("A\u{093E}A"));
+}
+
+/// A mark with no base before it (at the start of the text, after a break or a tab) stands as its
+/// own character does: U+302E, a Hangul tone mark, is upright. With a base it stands as that base,
+/// also through a mark between them that another font draws.
+#[test]
+fn a_mark_with_no_base_keeps_its_own_orientation_in_vertical_text() {
+    const BASE: &str = "DC Test Base Before Tone Mark";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_mapping(BASE, &[('日', 'X'), ('A', 'A'), ('\u{302E}', 'o')]).unwrap());
+    db.add_font(designcraft_fonts::testing::font_mapping("DC Test Vowel Sign Alone", &[('\u{093E}', 'o')]).unwrap());
+    let marks = |text: &str, vertical: bool| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 200.0, 400.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().vertical = vertical;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(BASE.into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let glyphs = all_lines(&cs).into_iter().flat_map(|l| l.glyphs.iter());
+        glyphs.filter(|g| text.get(g.byte..).is_some_and(|t| t.starts_with(['\u{302E}', '\u{093E}']))).map(|g| g.upright).collect::<Vec<_>>()
+    };
+    for text in ["\u{302E}日", "A\n\u{302E}", "A\t\u{302E}", "A\u{2028}\u{302E}"] {
+        assert_eq!(marks(text, true), [true], "{text:?}");
+        assert_eq!(marks(text, false), [false], "{text:?}");
+    }
+    // The vowel sign may be drawn as more than one glyph (a dotted circle beside it).
+    for (text, upright) in [("日\u{302E}\u{093E}", true), ("A\u{302E}\u{093E}", false)] {
+        let got = marks(text, true);
+        assert!(got.len() >= 2 && got.iter().all(|u| *u == upright), "{text:?}: {got:?}");
+    }
+}
+
+/// A generated label (here the File Name variable) with a mark drawn from a fallback font: the mark
+/// stands as its base in the label does.
+#[test]
+fn a_fallback_mark_in_a_generated_label_stands_as_its_base_in_vertical_text() {
+    const BASE: &str = "DC Test Base Of Label Mark";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_mapping(BASE, &[('日', 'X'), ('A', 'A')]).unwrap());
+    db.add_font(designcraft_fonts::testing::font_mapping("DC Test Label Mark Alone", &[('\u{093E}', 'o')]).unwrap());
+    let mark = |title: &str| {
+        let mut d = Document::new(&NewDocument { title: title.into(), ..Default::default() });
+        d.settings.glyph_fallback = true;
+        let lid = d.default_layer();
+        let var = designcraft_doc::vars::var_char(d.variable("File Name").unwrap()).unwrap().to_string();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 400.0), lid, &var, ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().vertical = true;
+        d.story_mut(sid).unwrap().format_chars(0..var.len(), |f| f.over.font_family = Some(BASE.into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let g = all_lines(&cs)[0].glyphs.iter().find(|g| g.generated_text.as_deref() == Some("\u{093E}")).cloned();
+        g.expect("the mark is a glyph of its own").upright
+    };
+    assert!(mark("日\u{093E}"));
+    assert!(!mark("A\u{093E}"));
 }
 
 /// A font that kerns 日本 as Source Sans 3 kerns AV (日 is drawn as A and 本 as V): what a CJK
