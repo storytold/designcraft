@@ -255,7 +255,8 @@ impl Document {
 
     /// Remove an item (and its descendants) from its spread or group, leaving text frames in
     /// their stories' threads. Anchoring a text frame needs its story to stay threaded to it
-    /// after the frame is no longer a spread item.
+    /// after the frame is no longer a spread item. A state of a multi-state object takes its
+    /// state name with it, and the shown state stays on the same child where that child is left.
     pub fn take_item(&mut self, id: ItemId) -> Result<Arc<Item>> {
         let loc = self.find(id).ok_or(DocError::NoItem(id))?;
         let sp = self.spread_mut(loc.spread).ok_or(DocError::NoItem(id))?;
@@ -267,7 +268,14 @@ impl Document {
             it = Arc::make_mut(&mut it.children_mut().ok_or(DocError::NoItem(id))?[i]);
         }
         let last = *loc.path.last().ok_or(DocError::NoItem(id))?;
-        Ok(it.children_mut().ok_or(DocError::NoItem(id))?.remove(last))
+        let taken = it.children_mut().ok_or(DocError::NoItem(id))?.remove(last);
+        if last < it.states.len() {
+            it.states.remove(last);
+            if it.active_state > last || it.active_state >= it.states.len() {
+                it.active_state = it.active_state.saturating_sub(1);
+            }
+        }
+        Ok(taken)
     }
 
     /// Remove an item (and its descendants) from the document. Text frames leave their threads;
@@ -770,6 +778,16 @@ impl Document {
         v
     }
 
+    /// The graphics of table cells, in every story and in the stories nested in cells and notes.
+    /// [`Document::placed_items`] does not reach these: a graphic cell is no item.
+    pub fn cell_graphics(&self) -> Vec<&crate::Graphic> {
+        let mut v = Vec::new();
+        for st in self.stories.values() {
+            cell_story_graphics(st, 0, &mut v);
+        }
+        v
+    }
+
     /// Applies `f` to every placed item `hit` selects, wherever it sits: on document or parent
     /// spreads, in groups, and anchored in a story (also inside table cells and notes).
     /// Returns how many items `f` saw.
@@ -877,15 +895,13 @@ impl Document {
         st.chars = vec![CharRun { len: text.len(), format: fmt }];
         st.tables.clear();
         st.notes.clear();
-        st.fix_notes();
         st.endnotes.clear();
-        st.fix_endnotes();
         st.anchors.clear();
         st.xrefs.clear();
         st.index_refs.clear();
         st.objects.clear();
         st.editorial.clear();
-        st.fix_marks();
+        st.fix_points();
         st.rev = st.rev.wrapping_add(1);
         self.prune_story_text_ranges(sid);
         Ok(())
@@ -955,6 +971,22 @@ impl Document {
         });
     }
 
+    /// [`Document::move_text_ranges`] for a [`crate::Story::move_text_reporting`] of `from`:
+    /// also shifts the ranges past the paragraph returns the move's delete inserted. A move that
+    /// changed nothing (its range is `from`) leaves the ranges as they are.
+    pub fn moved_text_ranges(&mut self, story: StoryId, from: std::ops::Range<usize>, moved: &crate::TextMove) {
+        if moved.range == from {
+            return;
+        }
+        self.move_text_ranges(story, from.clone(), moved.to);
+        let len = from.len();
+        // Highest first, so each offset is still where the return went in.
+        for &r in moved.returns.iter().rev() {
+            let at = if r <= moved.to { r } else { r + len };
+            self.adjust_text_ranges(story, at..at, 1);
+        }
+    }
+
     /// Shifts text ranges when a block of text in `story` is moved from `from` to `to` (the insertion offset after deletion).
     /// Preserves the existing order of items in `hyperlinks` and `placeholders`.
     pub fn move_text_ranges(&mut self, story: StoryId, from: std::ops::Range<usize>, to: usize) {
@@ -1020,6 +1052,19 @@ fn placed_story_items<'a>(st: &'a Story, depth: usize, v: &mut Vec<&'a Item>) {
     }
     for n in st.notes.iter().chain(&st.endnotes) {
         placed_story_items(&n.text, depth + 1, v);
+    }
+}
+
+fn cell_story_graphics<'a>(st: &'a Story, depth: usize, v: &mut Vec<&'a crate::Graphic>) {
+    if depth > MAX_PLACEMENT_DEPTH {
+        return;
+    }
+    for c in st.tables.values().flat_map(|t| &t.cells) {
+        v.extend(c.graphic.as_ref());
+        cell_story_graphics(&c.text, depth + 1, v);
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        cell_story_graphics(&n.text, depth + 1, v);
     }
 }
 
@@ -1189,6 +1234,7 @@ mod placed_item_tests {
         let mut image = Item::new(ItemId(2), layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 400.0, 400.0)));
         image.xf = Affine::translate((-150.0, -150.0));
         image.content = Content::Graphic(crate::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: crate::AssetId(1),
             size: (400.0, 400.0),
@@ -1199,6 +1245,7 @@ mod placed_item_tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         let mut frame = Item::new(ItemId(1), layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0)));
         frame.xf = Affine::translate((100.0, 100.0));

@@ -513,6 +513,7 @@ fn display_performance_fast_draws_grey_boxes() {
     let id = designcraft_doc::ItemId(d.alloc());
     let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: aid,
         size: (100.0, 100.0),
@@ -523,6 +524,7 @@ fn display_performance_fast_draws_grey_boxes() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     let cache = Cache::new();
@@ -565,6 +567,7 @@ fn clipping_path_hides_the_image_outside_it() {
     let id = designcraft_doc::ItemId(d.alloc());
     let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: aid,
         size: (100.0, 100.0),
@@ -575,6 +578,7 @@ fn clipping_path_hides_the_image_outside_it() {
         wrap: Default::default(),
         clip: Some(Arc::new(clip.clone())),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     let cache = Cache::new();
@@ -1139,6 +1143,7 @@ fn images_in_view_are_decoded_together_before_drawing() {
         let mut it = Item::new(designcraft_doc::ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
         it.hidden = hidden;
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (r.width(), r.height()),
@@ -1149,6 +1154,7 @@ fn images_in_view_are_decoded_together_before_drawing() {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         data

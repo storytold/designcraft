@@ -784,6 +784,40 @@ fn a_formatted_paste_over_the_whole_title_stays_the_title() {
 }
 
 #[test]
+fn changing_the_title_to_the_clipboard_keeps_it_the_title() {
+    // Find/Change puts the copy where the title was: a title that reads like a heading gets no link.
+    let mut s = identical_headings(1, false);
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "Contents", "pageNumbers": false, "replace": true})).unwrap();
+    let toc = s.doc().unwrap().doc.tocs.first().unwrap().story;
+    s.execute("text.select", &json!({"story": toc.0, "anchor": 0, "focus": "Contents\n".len()})).unwrap();
+    s.execute("text.insert", &json!({"text": "Summary\n"})).unwrap();
+    s.execute("text.select", &json!({"story": toc.0, "anchor": 0, "focus": "Summary\n".len()})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": "Contents\n"})).unwrap();
+    assert_eq!(s.execute("find.change", &json!({"find": "Contents^p", "change": "^c"})).unwrap()["count"], 1);
+    assert_eq!(s.doc().unwrap().doc.story(toc).unwrap().text, "Summary\nSummary");
+    assert_eq!(destinations(&mut s, json!({})), [1]);
+}
+
+#[test]
+fn a_row_cut_off_by_a_frame_around_the_table_is_not_linked() {
+    // The first frame of the table is pasted into a frame; the second stays on the page.
+    for (height, expected) in [(200.0, vec![1, 2, 2]), (44.0, vec![1])] {
+        let mut s = wrapped_row_session();
+        let first = table_frame(&s);
+        thread_new_frame(&mut s, first, Rect::new(30.0, 100.0, 180.0, 160.0));
+        let holder =
+            s.execute("frame.create", &json!({"spread": 0, "rect": [30, 30, 180, height], "shape": "rectangle"})).unwrap()["id"].as_u64().unwrap();
+        let d = doc_mut(&mut s);
+        let child = d.take_item(first).unwrap();
+        d.item_mut(designcraft_doc::ItemId(holder)).unwrap().content = designcraft_doc::Content::Group { items: vec![child] };
+        for tagged in [false, true] {
+            assert_eq!(destinations(&mut s, json!({"tagged": tagged})), expected, "height: {height}, tagged: {tagged}");
+        }
+    }
+}
+
+#[test]
 fn replacing_a_heading_with_a_lookalike_leaves_the_other_heading_unambiguous() {
     let mut s = identical_headings(2, false);
     let heading = s.doc().unwrap().doc.stories.iter().filter(|(_, story)| story.text == "Summary").map(|(id, _)| *id).min_by_key(|id| id.0).unwrap();
@@ -992,7 +1026,8 @@ fn grouped_heading_ignores_empty_margins_and_keeps_split_ink_on_its_original_pag
     use designcraft_geom::Affine;
     let targets = [(40., 310.), (540., 310.), (40., 440.), (540., -190.), (40., 810.)]
         .map(|(x, dx)| moved_heading(x, Affine::translate((dx, 0.)), false, false, false));
-    assert_eq!(targets, [vec![1], vec![2], vec![1], vec![1], vec![2]]);
+    // Ink on both pages keeps the page the table prints, which follows the group.
+    assert_eq!(targets, [vec![1], vec![2], vec![2], vec![1], vec![2]]);
 }
 
 #[test]
@@ -1029,9 +1064,9 @@ fn grouped_heading_counts_the_ink_in_a_stationary_continuation() {
         s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "title": "", "pageNumbers": false})).unwrap();
         destinations(&mut s, json!({}))
     });
-    // With ink on both pages keep the original destination. With all ink
-    // on the right, follow the group.
-    assert_eq!(targets, [vec![1], vec![2]]);
+    // With ink on both pages keep the page the table prints, which follows
+    // the group. With all ink on the right that is the same page.
+    assert_eq!(targets, [vec![2], vec![2]]);
 }
 
 #[test]

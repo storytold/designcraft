@@ -23,6 +23,13 @@ fn allowed_link(url: &str) -> Option<&str> {
     designcraft_doc::is_safe_link_url(url).then_some(url)
 }
 
+/// Index of the output sheet showing absolute page `abs`.
+pub(crate) fn sheet_of_page(doc: &Document, sheets: &[Sheet], abs: usize) -> Option<usize> {
+    let (si, pi) = doc.page_loc(abs)?;
+    let page = doc.spreads.get(si)?.pages.get(pi)?.bounds();
+    sheets.iter().position(|s| s.spread == si && s.trim.x0 <= page.center().x && page.center().x <= s.trim.x1)
+}
+
 /// The output sheet that shows each page, found once for a whole export: a table of contents has a
 /// link for each of its lines, and looking the sheet of a link's page up among the pages and the
 /// sheets would go through them all for every link.
@@ -166,6 +173,8 @@ struct SheetFrame {
     on_path: bool,
     /// The frame's own bounds, in spread space.
     bounds: Rect,
+    /// Where the frames around it cut it off ([`heading::enclosing_clip`]).
+    clip: Option<Rect>,
 }
 
 /// A story's lines as one sheet draws them.
@@ -395,30 +404,32 @@ fn sheet_lines(
     let mut frames = Vec::new();
     let mut lines = Vec::new();
     let mut ranges = Vec::new();
-    let mut add = |xf: Affine, cs: &std::sync::Arc<designcraft_compose::ComposedStory>, index: usize, item: &designcraft_doc::Item| {
-        for (l, line) in cs.frames[index].lines.iter().enumerate() {
-            lines.push((frames.len(), l));
-            ranges.push(line.range.clone());
-        }
-        frames.push(SheetFrame {
-            transform: xf * doc.text_xf(item),
-            bounds: xf.transform_rect_bbox(item.bounds()),
-            composed: cs.clone(),
-            index,
-            on_path: item.text_frame().is_some_and(|frame| frame.options.path.is_some()),
-        });
-    };
+    let mut add =
+        |xf: Affine, cs: &std::sync::Arc<designcraft_compose::ComposedStory>, index: usize, item: &designcraft_doc::Item, clip: Option<Rect>| {
+            for (l, line) in cs.frames[index].lines.iter().enumerate() {
+                lines.push((frames.len(), l));
+                ranges.push(line.range.clone());
+            }
+            frames.push(SheetFrame {
+                transform: xf * doc.text_xf(item),
+                bounds: xf.transform_rect_bbox(item.bounds()),
+                clip,
+                composed: cs.clone(),
+                index,
+                on_path: item.text_frame().is_some_and(|frame| frame.options.path.is_some()),
+            });
+        };
     if let Some(placed) = placed {
         for (index, place, _) in placed.by_spread.get(&si).into_iter().flatten().filter(|(_, _, drawn)| *drawn || !drawn_only) {
             match place {
                 FramePlace::Item(loc) => {
                     let Some(it) = doc.item_at(loc) else { continue };
                     let Some(xf) = placed_on(doc, loc, si, None) else { continue };
-                    add(xf, &placed.composed, *index, it);
+                    add(xf, &placed.composed, *index, it, heading::enclosing_clip(doc, loc));
                 }
                 FramePlace::Anchored(p) => {
                     let Some(it) = doc.anchored_item(placed.composed.frames[*index].frame) else { continue };
-                    add(p.xf, &placed.composed, *index, it);
+                    add(p.xf, &placed.composed, *index, it, None);
                 }
             }
         }
@@ -456,7 +467,7 @@ fn sheet_lines(
                     placement.xf
                 }
             };
-            add(m, &cs, index, it);
+            add(m, &cs, index, it, None);
         }
     }
     let spans = Spans::new(ranges.into_iter());
@@ -464,7 +475,8 @@ fn sheet_lines(
 }
 
 /// The text of a table's lines on document spreads that no exported page shows: the page is left
-/// out of the export, or the line is off the pages. `bleeds`: each exported spread's sheets.
+/// out of the export, or the line is off the pages or cut off by a frame around its own.
+/// `bleeds`: each exported spread's sheets.
 fn unexported(
     doc: &Document,
     cache: &designcraft_compose::Cache,
@@ -485,7 +497,8 @@ fn unexported(
             } else {
                 frame.transform.transform_rect_bbox(Rect::new(line.x0, line.baseline - line.ascent, line.x1, line.baseline + line.descent))
             };
-            if !line.range.is_empty() && !bleeds.iter().any(|bleed| bleed.intersect(area).area() > 0.0) {
+            let cut_off = frame.clip.is_some_and(|clip| clip.intersect(area).area() <= 0.0);
+            if !line.range.is_empty() && (cut_off || !bleeds.iter().any(|bleed| bleed.intersect(area).area() > 0.0)) {
                 out.push(line.range.clone());
             }
         }
@@ -698,6 +711,10 @@ mod heading;
 /// A TOC row gets a generated link only if its full text (including any displayed page
 /// number) identifies exactly one heading. Row order and the number of copies are irrelevant.
 pub(crate) fn toc_links(ex: &crate::export::Exporter, sheets: &[Sheet], index: &PageSheets) -> Vec<TocLinks> {
+    // PDF/X allows no link annotations on the page.
+    if ex.opts.standard.is_pdfx() {
+        return Vec::new();
+    }
     let doc = ex.doc;
     let toc_stories: HashSet<_> = doc.tocs.iter().map(|toc| toc.story).collect();
     let frame_pages = std::cell::OnceCell::new();
@@ -840,6 +857,7 @@ fn links_for_toc<'a>(
 }
 
 /// Link annotations for the sheet at `idx`; those on text come apart, with their paragraph.
+/// `buttons_as_fields`: buttons are written as fields with their actions, so they get no link.
 pub(crate) fn annotations(
     doc: &Document,
     cache: &designcraft_compose::Cache,
@@ -847,6 +865,7 @@ pub(crate) fn annotations(
     idx: usize,
     toc: &[TocLinks],
     pages: &PageSheets,
+    buttons_as_fields: bool,
 ) -> (Vec<Annotation>, Vec<StoryLink>) {
     let sh = &sheets[idx];
     let mut out = Vec::new();
@@ -919,13 +938,12 @@ pub(crate) fn annotations(
             }
         }
     }
-    // Buttons: their bounds act on release.
-    let here = doc.spreads.get(sh.spread).and_then(|sp| {
-        let first = doc.spreads[..sh.spread].iter().map(|s| s.pages.len()).sum::<usize>();
-        sp.pages.iter().position(|p| p.bounds().intersect(sh.trim).area() > 0.0).map(|i| first + i)
-    });
+    // Buttons: their bounds act on release, with the first page or URL action that resolves.
+    let mut reported = None;
     for (xf, it) in crate::export::exported_items(doc, sh.spread) {
-        let Some(action) = &it.button else { continue };
+        let Some(b) = it.button.as_ref().filter(|_| !buttons_as_fields && it.form_field.is_none()) else { continue };
+        let reported = reported.get_or_insert_with(|| crate::forms::actions::reported(doc));
+        let Some((action, page)) = crate::forms::actions::link_action(doc, sheets, idx, it.id, b, reported) else { continue };
         let r = xf.transform_rect_bbox(it.bounds()).intersect(sh.bleed);
         let rect = krilla::geom::Rect::from_ltrb(
             (r.x0 - sh.media.x0) as f32,
@@ -934,25 +952,11 @@ pub(crate) fn annotations(
             (r.y1 - sh.media.y0) as f32,
         );
         let Some(rect) = rect.filter(|_| r.width() > 0.0 && r.height() > 0.0) else { continue };
-        use designcraft_doc::ButtonAction as B;
-        let total = doc.page_count();
-        let page = match action {
-            B::GoToUrl { url } => {
-                let Some(url) = allowed_link(url) else { continue };
-                out.push(Annotation::new_link(
-                    LinkAnnotation::new(rect, Target::Action(Action::Link(LinkAction::new(url.to_string())))),
-                    Some(it.name.clone()),
-                ));
-                continue;
-            }
-            B::GoToPage { page } => Some(page.to_owned()),
-            B::GoToFirstPage => Some(0),
-            B::GoToLastPage => total.checked_sub(1),
-            B::GoToNextPage => here.map(|h| h + 1).filter(|p| *p < total),
-            B::GoToPreviousPage => here.and_then(|h| h.checked_sub(1)),
+        let target = match (action, page) {
+            (designcraft_doc::ButtonAction::GoToUrl { url }, _) => Target::Action(Action::Link(LinkAction::new(url.to_string()))),
+            (_, Some(i)) => Target::Destination(XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0)).into()),
+            (_, None) => continue,
         };
-        let Some(i) = page.and_then(|p| pages.sheet_of_page(p)) else { continue };
-        let target = Target::Destination(XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0)).into());
         out.push(Annotation::new_link(LinkAnnotation::new(rect, target), Some(it.name.clone())));
     }
     // Cross-references link to their destination's page.

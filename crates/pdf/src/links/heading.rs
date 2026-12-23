@@ -1,6 +1,6 @@
-//! TOC labels use the frame's local page, just like toc.generate. Only the
-//! destination follows a moved group. In particular two identical stale labels
-//! must still collide, even if the headings now paint on different pages.
+//! TOC labels use the page of the frame's bounds under its groups, just like
+//! toc.generate. The destination follows the painted letters, which in a moved
+//! group can be on another page than the bounds' centre.
 use super::{PageSheets, Sheet, Spans, shown_with};
 use crate::export::{Exporter, reaches};
 use designcraft_compose::{ComposedStory, FrameText};
@@ -35,7 +35,7 @@ impl<'a> Headings<'a> {
             let mut record = |it: &designcraft_doc::Item, parent: Affine, loc: &ItemLoc| {
                 if it.is_text_frame() {
                     pages.entry(it.id).or_insert_with(|| FramePage {
-                        local: first + spread.page_at_x(it.bounds().center().x).unwrap_or(0),
+                        local: first + spread.page_at_x(it.bounds_under(parent).unwrap_or_default().center().x).unwrap_or(0),
                         moved: parent != Affine::IDENTITY && spread.pages.len() > 1,
                         widget: ex.field_items.contains(&it.id),
                         loc: loc.clone(),
@@ -199,6 +199,25 @@ impl<'a> AncestorClips<'a> {
             Visibility::Visible(rect) => Some(rect),
         }
     }
+}
+
+/// The rectangle outside which the frames around the item at `loc` cut it off: a frame with
+/// pasted-in items clips them. A clip that is not a rectangle counts as its bounds. `None`:
+/// nothing clips it.
+pub(super) fn enclosing_clip(doc: &Document, loc: &ItemLoc) -> Option<Rect> {
+    let (&top, rest) = loc.path.split_first()?;
+    let mut it = doc.spread(loc.spread)?.items.get(top)?.as_ref();
+    let mut parent = Affine::IDENTITY;
+    let mut clip: Option<Rect> = None;
+    for &child in rest {
+        if it.has_nested_items() {
+            let bounds = (parent * it.xf * designcraft_geom::corners::apply(&it.path, &it.corners)).bounding_box();
+            clip = Some(clip.map_or(bounds, |c| c.intersect(bounds)));
+        }
+        parent *= it.xf;
+        it = it.children().get(child)?;
+    }
+    clip
 }
 
 /// Apply the painter's sheet culling at every level. A pasted-into frame
