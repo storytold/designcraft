@@ -106,7 +106,9 @@ fn same_document(old: &Document, new: &Document) -> bool {
         xml,
         articles,
         stroke_styles,
+        presets,
         inks,
+        color_profiles,
         endnote_options,
         endnote_story,
         conditions,
@@ -115,8 +117,11 @@ fn same_document(old: &Document, new: &Document) -> bool {
         data_merge,
         bookmarks,
         user_words,
+        removed_words,
         hyphenation_exceptions,
-        toc,
+        dictionaries,
+        tocs,
+        toc_styles,
         text_variables,
         footnote_options,
         xref_formats,
@@ -124,6 +129,10 @@ fn same_document(old: &Document, new: &Document) -> bool {
         created,
         modified,
         next_id,
+        // Which ids new objects get: nothing drawn depends on it.
+        id_floor: _,
+        // How the cells of a file just read say how they got their styles: it draws nothing.
+        cell_style_direct: _,
         font_scope,
         alpha_outlines,
     } = new;
@@ -148,7 +157,9 @@ fn same_document(old: &Document, new: &Document) -> bool {
         && old.xml == *xml
         && old.articles == *articles
         && old.stroke_styles == *stroke_styles
+        && old.presets == *presets
         && old.inks == *inks
+        && old.color_profiles == *color_profiles
         && old.endnote_options == *endnote_options
         && old.endnote_story == *endnote_story
         && old.conditions == *conditions
@@ -157,8 +168,11 @@ fn same_document(old: &Document, new: &Document) -> bool {
         && old.data_merge == *data_merge
         && old.bookmarks == *bookmarks
         && old.user_words == *user_words
+        && old.removed_words == *removed_words
         && old.hyphenation_exceptions == *hyphenation_exceptions
-        && old.toc == *toc
+        && old.dictionaries == *dictionaries
+        && old.tocs == *tocs
+        && old.toc_styles == *toc_styles
         && old.text_variables == *text_variables
         && old.footnote_options == *footnote_options
         && old.xref_formats == *xref_formats
@@ -171,6 +185,17 @@ fn same_document(old: &Document, new: &Document) -> bool {
 
 fn supported(mode: DcBlend) -> bool {
     !matches!(mode, DcBlend::Hue | DcBlend::Saturation | DcBlend::Color | DcBlend::Luminosity)
+}
+/// Whether every effect that is on blends in a mode the ink passes can evaluate.
+fn effects_supported(e: &designcraft_doc::Effects) -> bool {
+    [
+        (e.drop_shadow.on, e.drop_shadow.mode),
+        (e.inner_shadow.on, e.inner_shadow.mode),
+        (e.outer_glow.on, e.outer_glow.mode),
+        (e.inner_glow.on, e.inner_glow.mode),
+    ]
+    .into_iter()
+    .all(|(on, mode)| !on || supported(mode))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pipeline {
@@ -205,21 +230,11 @@ fn pipeline(doc: &Document, sr: SpreadRef, opts: &RenderOptions) -> Pipeline {
             return Pipeline::Proof;
         }
     }
-    if let SpreadRef::Doc(si) = sr {
-        let first = doc.first_page_of_spread(si);
-        for (pi, page) in sp.pages.iter().enumerate() {
-            if !page.show_parent_items {
-                continue;
-            }
-            let Some((ppi, ppage)) = doc.parent_page_for(first.saturating_add(pi)) else { continue };
-            let Some(parent) = doc.parents.get(ppi) else { continue };
-            for item in &parent.items {
-                if page.overridden.contains(&item.id) || parent.pages.len() > 1 && parent.page_at_x(item.bounds().center().x) != Some(ppage) {
-                    continue;
-                }
-                if !inspect(item) {
-                    return Pipeline::Proof;
-                }
+    // The parent items behind each page, through the based-on chain (as drawing places them).
+    for pi in 0..sp.pages.len() {
+        for shown in doc.shown_parent_items(sr, pi) {
+            if !inspect(shown.item) {
+                return Pipeline::Proof;
             }
         }
     }
@@ -231,10 +246,21 @@ fn inspect_item(doc: &Document, it: &Item, opts: &RenderOptions, depth: usize, t
     if it.hidden || opts.hidden.contains(&it.id) || opts.printing_only && it.nonprinting {
         return true;
     }
-    if depth >= 64 || !supported(it.blend) {
+    // As drawing does, a Fill level with no fill and a Stroke level with no stroke paint nothing.
+    let paints = |l: &designcraft_doc::Level| match l {
+        designcraft_doc::Level::Fill => !it.fill.is_none(),
+        designcraft_doc::Level::Stroke => !it.stroke.is_none(),
+        _ => true,
+    };
+    let mut levels = crate::fx::PART_LEVELS.into_iter().filter(paints).filter_map(|l| crate::fx::level_of(it, l));
+    if depth >= 64
+        || !supported(it.blend)
+        || !effects_supported(&it.effects)
+        || levels.clone().any(|t| !supported(t.blend) || !effects_supported(&t.effects))
+    {
         return false;
     }
-    *transparent |= it.opacity < 1.0 || it.blend != DcBlend::Normal || it.effects.any() || it.knockout;
+    *transparent |= it.opacity < 1.0 || it.blend != DcBlend::Normal || it.effects.any() || it.knockout || levels.any(|t| t.any());
     if let Some(text) = it.text_frame()
         && let Some(story) = doc.story(text.story)
     {
@@ -361,20 +387,9 @@ impl Renderer {
             inspect_item(doc, item, f.opts, 0, &mut t);
             t
         };
-        if let SpreadRef::Doc(si) = sr {
-            let first = doc.first_page_of_spread(si);
-            for (pi, page) in sp.pages.iter().enumerate() {
-                if !page.show_parent_items {
-                    continue;
-                }
-                let Some((ppi, _)) = doc.parent_page_for(first.saturating_add(pi)) else { continue };
-                if doc
-                    .parents
-                    .get(ppi)
-                    .is_some_and(|parent| parent.items.iter().any(|it| visible(it) && !page.overridden.contains(&it.id) && transparent(it)))
-                {
-                    return None;
-                }
+        for pi in 0..sp.pages.len() {
+            if doc.shown_parent_items(sr, pi).iter().any(|shown| visible(shown.item) && transparent(shown.item)) {
+                return None;
             }
         }
         // What an object can paint on the spread: its bounds with its (and its children's)
@@ -567,6 +582,28 @@ mod tests {
         Arc::make_mut(&mut doc.spreads[0]).pages[0].show_parent_items = false;
         let hidden = draw(&doc, &mut renderer);
         assert_eq!(hidden.pixel(70, 50), [255; 4]);
+    }
+
+    /// Blending items on parent A show through parent B based on A as they do through A: the
+    /// blend-space check looked at the page's own parent only, so they were drawn in RGB. B's
+    /// page overriding the blending item takes it out, as drawing does.
+    #[test]
+    fn cmyk_blends_on_a_base_parent_follow_the_based_on_chain() {
+        let mut doc = document();
+        let black = dodge(&mut doc, SpreadRef::Parent(0));
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        let direct = draw(&doc, &mut renderer);
+        let a = doc.parents[0].id;
+        let b = doc.add_parent("B", "Opening", 1, 12.0, designcraft_doc::Margins::uniform(0.0));
+        Arc::make_mut(&mut doc.parents[1]).parent.as_mut().unwrap().based_on = Some(a);
+        doc.apply_parent(&[0], Some(b)).unwrap();
+        let through_b = draw(&doc, &mut renderer);
+        white(through_b.pixel(70, 50));
+        assert_eq!(through_b.pixels, direct.pixels);
+        Arc::make_mut(&mut doc.parents[1]).pages[0].overridden.push(black);
+        let overridden = draw(&doc, &mut renderer);
+        assert_ne!(overridden.pixel(70, 50), through_b.pixel(70, 50));
     }
 
     #[test]
@@ -817,5 +854,39 @@ mod tests {
         doc.item_mut(id).unwrap().blend = DcBlend::ColorDodge;
         draw(&doc, &mut renderer);
         assert_eq!(renderer.cmyk_passes, 2);
+    }
+
+    /// A nonseparable mode in a level's effect falls back like one in the level's own blend.
+    #[test]
+    fn cmyk_nonseparable_effect_modes_on_a_level_use_the_rgb_approximation() {
+        let mut doc = document();
+        let id = dodge(&mut doc, SpreadRef::Doc(0));
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        let shadow = &mut doc.item_mut(id).unwrap().levels.fill.effects.inner_shadow;
+        shadow.on = true;
+        shadow.mode = DcBlend::Hue;
+        draw(&doc, &mut renderer);
+        assert_eq!(renderer.cmyk_passes, 0, "a Hue inner shadow must not be evaluated on CMY channels");
+        doc.item_mut(id).unwrap().levels.fill.effects.inner_shadow.mode = DcBlend::Multiply;
+        draw(&doc, &mut renderer);
+        assert!(renderer.cmyk_passes > 0, "a separable inner shadow keeps the ink passes");
+    }
+
+    /// With no fill the Fill level draws nothing, so its effect's mode doesn't take the spread
+    /// off the ink passes.
+    #[test]
+    fn an_effect_mode_on_a_level_that_paints_nothing_keeps_the_ink_passes() {
+        let mut doc = document();
+        let id = dodge(&mut doc, SpreadRef::Doc(0));
+        let it = doc.item_mut(id).unwrap();
+        it.fill = Fill::none();
+        let shadow = &mut it.levels.fill.effects.inner_shadow;
+        shadow.on = true;
+        shadow.mode = DcBlend::Hue;
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        draw(&doc, &mut renderer);
+        assert!(renderer.cmyk_passes > 0, "the unpainted Fill level's Hue inner shadow must not force the RGB approximation");
     }
 }

@@ -26,10 +26,26 @@ fn transform_dialog_of(tool: &str) -> Option<&'static str> {
     }
 }
 
+/// The View command a double-clicked navigation tool runs, as in InDesign: Zoom shows the document at Actual Size, Hand
+/// fits the spread in the window.
+fn view_command_of(tool: &str) -> Option<&'static str> {
+    match tool {
+        "zoom" => Some("view.actualSize"),
+        "hand" => Some("view.fitSpread"),
+        _ => None,
+    }
+}
+
+/// D and Shift+X act on text when colour edits do ([`crate::panels::colors_affect_text`]) or a
+/// text selection is kept, also the one that started a drag across cells: they have no cell route.
+fn color_keys_affect_text(app: &DesignApp) -> bool {
+    crate::panels::colors_affect_text(app) || app.session.active().is_some_and(|st| st.selection.text.is_some())
+}
+
 /// Default Fill and Stroke (D): text gets a black fill and no stroke, objects no fill and a black
-/// stroke. Colour keys act on what the proxy shows (see `panels::colors_affect_text`).
+/// stroke (see [`color_keys_affect_text`]).
 pub(crate) fn default_fill_stroke(app: &mut DesignApp) -> Result<Value, String> {
-    if crate::panels::colors_affect_text(app) {
+    if color_keys_affect_text(app) {
         let attrs = json!({"fill": "[Black]", "fillTint": 1.0, "stroke": "[None]", "strokeTint": 1.0});
         return app.run("type.char", json!({ "attrs": attrs }));
     }
@@ -39,7 +55,7 @@ pub(crate) fn default_fill_stroke(app: &mut DesignApp) -> Result<Value, String> 
 /// Swap Fill and Stroke (Shift+X): the text's fill and stroke, or each selected object's, trade
 /// places, tints included.
 pub(crate) fn swap_fill_stroke(app: &mut DesignApp) -> Result<Value, String> {
-    if crate::panels::colors_affect_text(app) { app.run("type.swapFillStroke", json!({})) } else { app.run("object.swapFillStroke", json!({})) }
+    if color_keys_affect_text(app) { app.run("type.swapFillStroke", json!({})) } else { app.run("object.swapFillStroke", json!({})) }
 }
 
 /// Fill/Stroke toggle (X): brings the other of fill and stroke to the front of the proxy.
@@ -115,7 +131,7 @@ pub(crate) fn tool_catalog(lang: &str, keymap: &craft_keymap::Keymap) -> Option<
         .iter()
         .filter_map(|def| {
             let tool = crate::keys::tool_of(&def.command)?;
-            let icon = TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| t.id == tool).map(|t| t.icon);
+            let icon = TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| t.id == tool).and_then(|t| crate::icons::registered(t.icon));
             let mut def = def.clone();
             def.defaults = keymap.bindings(&def.command);
             def.label = crate::i18n::tr(lang, &def.label).to_owned();
@@ -124,6 +140,8 @@ pub(crate) fn tool_catalog(lang: &str, keymap: &craft_keymap::Keymap) -> Option<
             }
             Some(def.with_dispatch(Dispatch::App))
         })
+        .chain(crate::panels::special_characters::view_defs(lang))
+        .chain([crate::panels::properties::paragraph_menu::menu_command_def(lang)])
         .collect();
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     let catalog = match AppCatalog::new(defs, generation) {
@@ -146,9 +164,9 @@ pub(crate) fn tool_catalog(lang: &str, keymap: &craft_keymap::Keymap) -> Option<
 /// fill and stroke pair, Formatting affects container or text, the apply buttons, View Options and the Screen Mode.
 /// The same commands, tool state and dialogs as the native panel.
 mod framework {
-    use super::{VIEW_OPTIONS, transform_dialog_of};
+    use super::{VIEW_OPTIONS, transform_dialog_of, view_command_of};
     use crate::DesignApp;
-    use crate::framework_transform::{self as kit, Artwork, MenuRow};
+    use crate::framework_transform::{self as kit, MenuRow};
     use crate::theme::Tokens;
     use craft_behavior::Mixed;
     use craft_color_ui::ui::{Paint, PairWell, SwatchPair, Well};
@@ -162,7 +180,7 @@ mod framework {
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::primitives::{Glyph, IconSpec};
-    use craft_ui_widgets::style::UiTokens;
+    use craft_ui_widgets::style::{GlyphRole, UiTokens};
     use designcraft_tools::{SPLIT_IN_TWO_COLUMNS, TOOL_GROUPS, ToolInfo};
     use egui::{Color32, Rect, Ui, vec2};
     use serde_json::{Value, json};
@@ -174,22 +192,16 @@ mod framework {
         ALL.get_or_init(|| TOOL_GROUPS.iter().flat_map(|group| group.iter()).collect())
     }
 
-    /// Each tool's artwork, as the native panel draws it, by the tool's place in [`tools`].
-    fn artwork() -> &'static [Artwork] {
-        static ART: OnceLock<Vec<Artwork>> = OnceLock::new();
-        ART.get_or_init(|| tools().iter().map(|tool| Artwork(tool.icon)).collect())
-    }
-
     /// The rail's slots in `columns` columns: a slot per tool group (its current tool shown, the others in its
     /// flyout), or, in two columns, a slot per tool of a group InDesign lays out tool by tool. An empty group ends the
     /// group of slots before it.
     fn slots(columns: usize) -> Vec<ToolSlot<u8>> {
-        let (all, art) = (tools(), artwork());
+        let all = tools();
         let tool = |info: &ToolInfo| {
             let at = all.iter().position(|t| t.id == info.id).unwrap_or(0);
-            // The app's own artwork: the icon sets have no InDesign tool drawings. (Framework gap fixed on
-            // design-port/framework-gaps: `RailTool::icon`.)
-            RailTool::new(at as u8, crate::keys::tool(info.id)).icon(IconSpec::glyph(&art[at]))
+            // The app's own icon, boxed for the rail's `size.icon.lg` glyph: the framework's icon sets have no InDesign
+            // tool drawings.
+            RailTool::new(at as u8, crate::keys::tool(info.id)).icon(IconSpec::svg(crate::icons::boxed_id(info.icon)))
         };
         let mut slots: Vec<ToolSlot<u8>> = Vec::new();
         for (gi, group) in TOOL_GROUPS.iter().enumerate() {
@@ -265,11 +277,12 @@ mod framework {
                     Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
                         let icon = if cols == 1 { "double-chevron-right" } else { "double-chevron-left" };
                         let label = tr("Toggle double column");
-                        let toggled = IconButton::new(IconSpec::glyph(&Artwork(icon)))
+                        let toggled = IconButton::new(IconSpec::svg(crate::icons::id(icon)))
                             .id(egui::Id::unique("tools-double-column"))
                             .label(label.clone())
                             .tooltip(label)
                             .size(ControlSize::Sm)
+                            .glyphs(GlyphRole::Tool)
                             .enabled(!crowded)
                             .show(ui)
                             .clicked();
@@ -281,9 +294,13 @@ mod framework {
                     if let Some(at) = out.select {
                         app.select_tool(all[usize::from(at)].id);
                     }
-                    // A double click: Polygon Settings for a polygon tool, a transform tool's Object › Transform dialog.
+                    // A double click: Polygon Settings for a polygon tool, a transform tool's Object › Transform dialog,
+                    // Actual Size for the Zoom tool and Fit Spread in Window for the Hand tool.
                     if let Some(at) = out.double_clicked {
                         let id = all[usize::from(at)].id;
+                        if let Some(cmd) = view_command_of(id) {
+                            crate::menus::activate(app, cmd, &Value::Null);
+                        }
                         if matches!(id, "polygon" | "polygonFrame") {
                             let cur = app.session.execute("tool.polygonSettings", &json!({})).unwrap_or_default();
                             app.ui.dialog = Some(crate::dialogs::Dialog::new("polygonSettings", cur));
@@ -339,14 +356,16 @@ mod framework {
             .flatten()
     }
 
-    /// An icon button of the panel's artwork `icon`, named and tipped `label`, on while `on`.
+    /// An icon button of the panel's artwork `icon` at the small icon side (`crate::icons::small_side`), named and tipped
+    /// `label`, on while `on`.
     fn button(ui: &mut Ui, key: &str, icon: &'static str, label: &str, on: bool) -> ButtonOutput {
-        IconButton::new(IconSpec::glyph(&Artwork(icon)))
+        IconButton::new(IconSpec::svg(crate::icons::id(icon)))
             .id(egui::Id::unique(("tools-footer", key)))
             .label(label.to_owned())
             .tooltip(label.to_owned())
             .selected(on)
             .size(ControlSize::Sm)
+            .glyphs(GlyphRole::Tool)
             .show(ui)
     }
 
@@ -410,7 +429,15 @@ mod framework {
                     let current = if stroke { &stroke_sw } else { &fill_sw };
                     let mut fields = crate::panels::swatches::picker_fields(doc.as_ref().and_then(|d| d.resolve_color(current, 1.0)), stroke);
                     fields["text"] = json!(crate::panels::colors_affect_text(app));
-                    app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
+                    if crate::panels::colors_affect_cells(app) {
+                        fields["cells"] = json!(true);
+                        fields["edges"] = crate::panels::cell_stroke_edges(app);
+                    }
+                    // A stroke with no edge chosen in the Stroke panel has nothing to edit.
+                    let no_edge = stroke && crate::panels::colors_affect_cells(app) && crate::panels::chosen_cell_stroke_edges(app).is_err();
+                    if !no_edge {
+                        app.ui.dialog = Some(crate::dialogs::Dialog::new("colorPicker", fields));
+                    }
                 }
             });
             // Formatting affects container / text: side by side in two columns; in one, the two buttons don't fit the
@@ -1355,6 +1382,67 @@ mod framework_tests {
         }
         idle(&mut h, 3);
         assert_eq!(h.state().app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("polygonSettings"));
+    }
+
+    /// The View zoom of the open document.
+    fn zoom_of(h: &Harness<'_, Rig>) -> f64 {
+        h.state().app.view().expect("a document is open").zoom
+    }
+
+    /// Two quick clicks on the Tools panel button named `label`: a double click, as a person gives a tool icon.
+    fn double_click_tool(h: &mut Harness<'_, Rig>, label: &str) {
+        let at = control(h, &tr(h, label), BUTTONS).center();
+        for _ in 0..2 {
+            event(h, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+            event(h, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        }
+        idle(h, 3);
+    }
+
+    #[test]
+    fn installed_double_clicking_the_zoom_tool_shows_the_document_at_actual_size() {
+        let mut h = harness();
+        h.state_mut().app.run("view.zoom", json!({"zoom": 0.5})).unwrap();
+        idle(&mut h, 3);
+        assert!((zoom_of(&h) - 0.5).abs() < 1e-6, "the test starts zoomed out, at {}", zoom_of(&h));
+        // A single click only picks the tool: the view stays where it was.
+        let at = control(&h, &tr(&h, "Zoom Tool"), BUTTONS).center();
+        press(&mut h, at, PointerButton::Primary, Modifiers::NONE);
+        idle(&mut h, 3);
+        assert_eq!(h.state().app.session.tool_id(), "zoom");
+        assert!((zoom_of(&h) - 0.5).abs() < 1e-6, "a single click on the Zoom tool left the zoom at {}", zoom_of(&h));
+        // A double click (from another tool, as a person comes to it) also snaps to 100%. Let egui's multi-click window
+        // (0.3 s; 0.01 s a frame here) pass first, so the pair is a double click of its own and not a third click.
+        h.state_mut().app.select_tool("selection");
+        idle(&mut h, 50);
+        double_click_tool(&mut h, "Zoom Tool");
+        assert_eq!(h.state().app.session.tool_id(), "zoom", "the double click picks the Zoom tool too");
+        assert!((zoom_of(&h) - 1.0).abs() < 1e-6, "double-clicking the Zoom tool should show actual size, got {}", zoom_of(&h));
+    }
+
+    #[test]
+    fn installed_double_clicking_the_hand_tool_fits_the_spread_in_the_window() {
+        let mut h = harness();
+        // What View > Fit Spread in Window gives this window.
+        h.state_mut().app.run("view.fitSpread", json!({})).unwrap();
+        idle(&mut h, 3);
+        let fitted = zoom_of(&h);
+        h.state_mut().app.run("view.zoom", json!({"zoom": 1.0})).unwrap();
+        idle(&mut h, 3);
+        assert!((zoom_of(&h) - 1.0).abs() < 1e-6 && (fitted - 1.0).abs() > 1e-3, "the test starts at actual size, off the fit ({fitted})");
+        // A single click only picks the tool: the view stays where it was.
+        let at = control(&h, &tr(&h, "Hand Tool"), BUTTONS).center();
+        press(&mut h, at, PointerButton::Primary, Modifiers::NONE);
+        idle(&mut h, 3);
+        assert_eq!(h.state().app.session.tool_id(), "hand");
+        assert!((zoom_of(&h) - 1.0).abs() < 1e-6, "a single click on the Hand tool left the zoom at {}", zoom_of(&h));
+        // A double click (from another tool) fits the spread, as the menu command does, once the multi-click window has
+        // passed, so the pair is a double click of its own and not a third click.
+        h.state_mut().app.select_tool("selection");
+        idle(&mut h, 50);
+        double_click_tool(&mut h, "Hand Tool");
+        assert_eq!(h.state().app.session.tool_id(), "hand", "the double click picks the Hand tool too");
+        assert!((zoom_of(&h) - fitted).abs() < 1e-6, "double-clicking the Hand tool should fit the spread ({fitted}), got {}", zoom_of(&h));
     }
 
     #[test]

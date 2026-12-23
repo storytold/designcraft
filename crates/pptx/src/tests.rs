@@ -123,6 +123,21 @@ fn shapes_keep_geometry_fill_stroke_and_effects() {
     assert!(s.contains("rot=\"1800000\""), "{s}");
 }
 
+/// A fill level's plain opacity goes into the paint alpha of an editable shape; a blend mode on
+/// the level needs a raster.
+#[test]
+fn fill_level_opacity_stays_an_editable_shape() {
+    let mut d = Document::new(&NewDocument::default());
+    let a = rect_item(&mut d, Rect::new(72.0, 72.0, 172.0, 122.0), Shape::Rectangle);
+    edit(&mut d, a, |it| it.levels.fill.opacity = 0.4);
+    let item = |d: &Document| d.spreads[0].items.iter().find(|it| it.id == a).unwrap().clone();
+    assert!(!crate::needs_raster(&d, &item(&d)));
+    let s = part(&mut export(&d, &PptxOptions::default()), "ppt/slides/slide1.xml");
+    assert!(s.contains("<a:alpha val=\"40000\"/>"), "{s}");
+    edit(&mut d, a, |it| it.levels.fill.blend = designcraft_color::BlendMode::Multiply);
+    assert!(crate::needs_raster(&d, &item(&d)));
+}
+
 /// A dashed table edge with no pattern of its own is written with the pattern a dashed frame
 /// gets (three weights on, two off), not PowerPoint's fixed `dash` preset, so it matches the
 /// PDF and the screen.
@@ -276,6 +291,7 @@ fn pictures_are_cropped_to_their_frames() {
         it.fill = Fill::none();
         // 200 × 100 image at 1:1, its left quarter cut off by the frame.
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset,
             size: (200.0, 100.0),
@@ -286,6 +302,7 @@ fn pictures_are_cropped_to_their_frames() {
             clip: None,
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
     });
     let mut z = export(&d, &PptxOptions::default());
@@ -362,4 +379,36 @@ fn fonts_whose_licence_forbids_outline_embedding_are_not_embedded() {
             assert!(matches!(r, Err(crate::fonts::NoEmbed::Restricted)), "fsType {fs_type:#06x}");
         }
     }
+}
+
+/// Parent B based on A, used by the page: the slide holds A's item and B's, and leaves A's out
+/// once B's page overrides it or hides its parent's items. Only the page's first parent showed,
+/// without B's page's overrides.
+#[test]
+fn based_on_parent_items_follow_the_whole_chain() {
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..NewDocument::default() });
+    let a = d.parents[0].id;
+    let b = d.add_parent("B", "Opening", 1, 12.0, designcraft_doc::Margins::uniform(36.0));
+    Arc::make_mut(&mut d.parents[1]).parent.as_mut().unwrap().based_on = Some(a);
+    d.apply_parent(&[0], Some(b)).unwrap();
+    let lid = d.default_layer();
+    let mut ids = Vec::new();
+    for (pi, r) in [(0, Rect::new(36.0, 36.0, 136.0, 136.0)), (1, Rect::new(200.0, 36.0, 300.0, 136.0))] {
+        let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(r));
+        it.fill = Fill::swatch("[Black]");
+        ids.push(it.id);
+        d.insert_item(SpreadRef::Parent(pi), it, None).unwrap();
+    }
+    // (A's item at 36 pt, B's at 200 pt) on the slide.
+    let shown = |d: &Document| {
+        let s = part(&mut export(d, &PptxOptions::default()), "ppt/slides/slide1.xml");
+        (s.contains("<a:off x=\"457200\" y=\"457200\"/>"), s.contains("<a:off x=\"2540000\" y=\"457200\"/>"))
+    };
+    assert_eq!(shown(&d), (true, true), "B and the A it is based on");
+    Arc::make_mut(&mut d.parents[1]).pages[0].overridden.push(ids[0]);
+    assert_eq!(shown(&d), (false, true), "B's page overrides A's item");
+    let page = &mut Arc::make_mut(&mut d.parents[1]).pages[0];
+    page.overridden.clear();
+    page.show_parent_items = false;
+    assert_eq!(shown(&d), (false, true), "B's page hides its parent's items");
 }

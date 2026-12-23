@@ -36,7 +36,9 @@ fn failed_library_remove_keeps_existing_items() {
     library_failure("library.remove");
 }
 
-fn book_failure(command: &str) {
+/// A book change waits for Save Book; when the save fails, the session keeps the change, unsaved, and the file keeps
+/// what it held.
+fn book_save_failure(command: &str) {
     let temp = tempfile::tempdir().unwrap();
     let mut s = Session::new();
     let mut chapters = Vec::new();
@@ -53,33 +55,36 @@ fn book_failure(command: &str) {
     s.execute("book.add", &json!({"path": chapters[0]})).unwrap();
     s.execute("book.add", &json!({"path": chapters[1]})).unwrap();
     s.execute("book.styleSource", &json!({"index": 1})).unwrap();
-    let before = serde_json::to_value(&s.book).unwrap();
+    s.execute("book.save", &json!({})).unwrap();
     let path = s.book.as_ref().unwrap().path.clone();
-    let journal = s.journal.clone();
     let original_bytes = std::fs::read(&file).unwrap();
     let kept = temp.path().join("kept-book");
     std::fs::rename(&folder, &kept).unwrap();
     let params = if command == "book.add" { json!({"path": chapters[2]}) } else { json!({"index": 0}) };
+    s.execute(command, &params).unwrap();
+    let changed = serde_json::to_value(&s.book).unwrap();
+    let journal = s.journal.clone();
 
-    assert!(s.execute(command, &params).is_err());
+    assert!(s.execute("book.save", &json!({})).is_err());
 
-    assert_eq!(before, serde_json::to_value(&s.book).unwrap(), "a failed book write must retain its original chapter list and style source");
+    assert_eq!(changed, serde_json::to_value(&s.book).unwrap(), "a failed save keeps the session's chapter list and style source");
+    assert!(s.book.as_ref().unwrap().modified, "and they stay unsaved");
     assert_eq!(path, s.book.as_ref().unwrap().path);
     assert_eq!(journal, s.journal);
     assert_eq!(original_bytes, std::fs::read(kept.join("chapters.dcbook")).unwrap());
 }
 
 #[test]
-fn failed_book_add_keeps_existing_chapters() {
-    book_failure("book.add");
+fn a_failed_save_keeps_an_added_chapter_unsaved() {
+    book_save_failure("book.add");
 }
 
 #[test]
-fn failed_book_remove_keeps_existing_chapters() {
-    book_failure("book.remove");
+fn a_failed_save_keeps_a_removal_unsaved() {
+    book_save_failure("book.remove");
 }
 
 #[test]
-fn failed_book_style_source_keeps_existing_source() {
-    book_failure("book.styleSource");
+fn a_failed_save_keeps_a_style_source_change_unsaved() {
+    book_save_failure("book.styleSource");
 }

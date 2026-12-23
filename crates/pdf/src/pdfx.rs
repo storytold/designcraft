@@ -14,11 +14,11 @@ use craft_pdf::write::WriteError;
 use craft_pdf::write::backend as krilla;
 use craft_pdf::write::print::{self, PrintColor};
 
-use crate::transitions::{find, int_after, object, rfind};
+use crate::transitions::{Xref, find, int_after, object, rfind};
 
 mod fonts;
 
-/// [`print_settings_and_profile`] without the ICC bytes, kept for tests.
+/// [`print_settings_and_profile_with`] without the ICC bytes, kept for tests.
 #[cfg(test)]
 pub(crate) fn print_settings_with(cms: &designcraft_color::cms::Cms, intent: bool) -> crate::Result<(krilla::SerializeSettings, Option<String>)> {
     let (settings, _, warning) = print_settings_and_profile_with(cms, intent)?;
@@ -26,15 +26,10 @@ pub(crate) fn print_settings_with(cms: &designcraft_color::cms::Cms, intent: boo
 }
 
 /// The serialization settings for CMYK print output: DeviceCMYK and CMYK blending groups in the
-/// document's CMYK working space (Coated FOGRA39 when it has none or its profile can't be
+/// CMYK space of `cms`, the document's (Coated FOGRA39 when it has none or its profile can't be
 /// written), together with the validated ICC profile bytes actually used. With `intent` (PDF/X),
-/// the working space is also the `GTS_PDFX` output intent, with `/Trapped /False`. The third
-/// value is a warning when the working space's profile was replaced.
-pub(crate) fn print_settings_and_profile(intent: bool) -> crate::Result<(krilla::SerializeSettings, Vec<u8>, Option<String>)> {
-    print_settings_and_profile_with(&designcraft_color::cms::active(), intent)
-}
-
-/// [`print_settings_and_profile`] for the working spaces of `cms`.
+/// that space is also the `GTS_PDFX` output intent, with `/Trapped /False`. The third value is a
+/// warning when its profile was replaced.
 pub(crate) fn print_settings_and_profile_with(
     cms: &designcraft_color::cms::Cms,
     intent: bool,
@@ -89,9 +84,10 @@ pub fn make_pdfx4(pdf: &[u8], date: Option<i64>) -> Option<Vec<u8>> {
     let prev = int_after(&trailer, "startxref")?;
     let info = int_after(&trailer, "/Info").map(|i| format!("/Info {i} 0 R")).unwrap_or_default();
     let id = trailer.find("/ID").and_then(|i| trailer.get(i..)?.find(']').and_then(|j| trailer.get(i..i + j + 1)).map(str::to_string));
-    let cat = String::from_utf8_lossy(pdf.get(object(pdf, root)?)?).to_string();
+    let xref = Xref::read(pdf)?;
+    let cat = String::from_utf8_lossy(pdf.get(object(pdf, &xref, root)?)?).to_string();
     let meta = int_after(&cat, "/Metadata")?;
-    let body = pdf.get(object(pdf, meta)?)?;
+    let body = pdf.get(object(pdf, &xref, meta)?)?;
     let s0 = find(body, b"stream", 0)? + b"stream".len();
     let s0 = s0 + body.get(s0..)?.iter().take_while(|c| **c == b'\r' || **c == b'\n').count();
     let s1 = rfind(body, b"endstream")?;
@@ -221,7 +217,8 @@ fn box_nesting(file: &craft_pdf::syntax::Pdf) -> Vec<String> {
             |inner: &Rect, outer: &Rect| inner.x0 >= outer.x0 - e && inner.y0 >= outer.y0 - e && inner.x1 <= outer.x1 + e && inner.y1 <= outer.y1 + e;
         let (media, crop) = (page.media_box(), page.crop_box());
         let raw = page.raw();
-        let bleed = raw.get::<Rect>(b"BleedBox");
+        // A box counts only as the trim check counts it, an array of exactly four numbers.
+        let bleed = raw.get::<Rect>(b"BleedBox").filter(|_| is_rect(raw, b"BleedBox"));
         if let Some(b) = &bleed
             && !inside(b, &media)
         {
@@ -231,7 +228,7 @@ fn box_nesting(file: &craft_pdf::syntax::Pdf) -> Vec<String> {
             add("the crop box extends past the media box".into());
         }
         for (name, key) in [("trim", &b"TrimBox"[..]), ("art", &b"ArtBox"[..])] {
-            let Some(r) = raw.get::<Rect>(key) else { continue };
+            let Some(r) = raw.get::<Rect>(key).filter(|_| is_rect(raw, key)) else { continue };
             if !inside(&r, &media) {
                 add(format!("the {name} box extends past the media box"));
             }
@@ -261,9 +258,13 @@ fn is_rect(page: &craft_pdf::syntax::object::Dict<'_>, key: &[u8]) -> bool {
 }
 
 /// The document information's `GTS_PDFXVersion` (`PDF/X-4`, `PDF/X-1:2003`, …), read as an
-/// object; `None` when the file can't be read or doesn't name one.
-pub fn pdfx_version(pdf: &[u8]) -> Option<String> {
-    info_text(pdf, &craft_pdf::syntax::Pdf::new(pdf.to_vec()).ok()?, b"GTS_PDFXVersion")
+/// object. Returns `Ok(None)` for a readable PDF with no declaration, and an error for an unreadable PDF.
+pub fn pdfx_version(pdf: &[u8]) -> Result<Option<String>, &'static str> {
+    let file = craft_pdf::syntax::Pdf::new(pdf.to_vec()).map_err(|_| "invalid or unreadable PDF")?;
+    if file.pages().is_empty() {
+        return Err("invalid PDF: no readable pages");
+    }
+    Ok(info_text(pdf, &file, b"GTS_PDFXVersion"))
 }
 
 /// The XMP namespaces the PDF/X-4 check reads, by URI, with the prefixes it names them by.

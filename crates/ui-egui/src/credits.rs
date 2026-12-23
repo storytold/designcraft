@@ -296,6 +296,17 @@ impl craft_behavior::DisplayOrder<usize> for Rows {
 
 impl craft_behavior::ItemSource<usize> for Rows {}
 
+/// How wide a text column of a credit table is. Where the table has at least a wide dialog's width the column takes a share
+/// (`weight`) of the spare room, so it grows with the dialog; in less it keeps its content's width, so it is never squeezed.
+fn text_column(ui: &egui::Ui, weight: f32) -> craft_behavior::ColumnWidth {
+    use craft_behavior::ColumnWidth;
+    use craft_ui_widgets::contract::LeastWidth;
+
+    let wide = LeastWidth::WideDialog.points(craft_ui_widgets::runtime::env::Env::of(ui).tokens.tokens());
+    // Half a point of slack for rounding in the layout.
+    if ui.available_width() >= wide - 0.5 { ColumnWidth::fill(weight) } else { ColumnWidth::Content }
+}
+
 /// About ▸ Contributors on the framework: the name toggle, sort and layout controls, then the list as a grab bag of links or
 /// as a sortable table. The link that was activated (a click on a name, or Enter on a table row) comes back as the URL to open.
 pub fn contributors_framework(ui: &mut egui::Ui, lang: &str) -> Option<String> {
@@ -323,11 +334,12 @@ pub fn contributors_framework(ui: &mut egui::Ui, lang: &str) -> Option<String> {
     if list.is_empty() {
         Text::new(tr(lang, "No contributor data was built into this copy.").to_owned()).sizing(Sizing::FillWidth).show(ui);
     } else if v.table {
+        let name_width = text_column(ui, 1.0);
         let columns: Vec<ColumnSpec> = SortKey::ALL
             .iter()
             .enumerate()
             .map(|(i, &k)| {
-                let width = if i == 0 { ColumnWidth::fill(1.0) } else { ColumnWidth::Content };
+                let width = if i == 0 { name_width } else { ColumnWidth::Content };
                 let mut column = ColumnSpec::new(ColumnKey::index(i as u32), tr_context(lang, k.label().1, "contributors").to_owned(), width)
                     .sortable()
                     .resizable();
@@ -343,18 +355,31 @@ pub fn contributors_framework(ui: &mut egui::Ui, lang: &str) -> Option<String> {
         let rows: Vec<[String; 9]> = list.iter().map(|c| cells(c)).collect();
         let names = Rows(list.iter().map(|c| c.name(v.names)).collect());
         let sort_at = SortKey::ALL.iter().position(|k| *k == v.key).unwrap_or(0);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let mut layout_sample = ui.data(|d| d.get_temp::<successor_tests::LayoutSample>(successor_tests::layout_sample_id()));
         let out = Table::<usize>::new(tr(lang, "Contributors").to_owned(), columns)
             .striped(true)
             .sort(ColumnSort::new(ColumnKey::index(sort_at as u32), !v.ascending))
             .max_rows(14)
             .selection(craft_ui_widgets::contract::Bind::given(Selection::default()))
             .show_items(ui, &names, &mut |at, icx| {
+                #[cfg(all(test, not(target_arch = "wasm32")))]
+                if let Some(sample) = &mut layout_sample
+                    && icx.row_index == 0
+                    && icx.cells().len() == SortKey::ALL.len()
+                {
+                    sample.0 = icx.cells().iter().map(|(_, rect)| *rect).collect();
+                }
                 let mut row = ListRow::new(list[*at].name(v.names)).cells(icx.cells()).striped(icx.row.striped);
                 for (col, text) in rows[*at].iter().enumerate() {
                     row = row.cell(ColumnKey::index(col as u32 + 1), text.clone());
                 }
                 row
             });
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if let Some(sample) = layout_sample {
+            ui.data_mut(|d| d.insert_temp(successor_tests::layout_sample_id(), sample));
+        }
         for event in out.events {
             match event {
                 CollectionEvent::Column(ColumnEvent::Sort { key, descending, .. }) => {
@@ -408,7 +433,7 @@ pub fn models_framework(ui: &mut egui::Ui, lang: &str) {
         .iter()
         .enumerate()
         .map(|(i, title)| {
-            let width = if grow[i] > 0.0 { ColumnWidth::fill(grow[i]) } else { ColumnWidth::Content };
+            let width = if grow[i] > 0.0 { text_column(ui, grow[i]) } else { ColumnWidth::Content };
             let column = ColumnSpec::new(ColumnKey::index(i as u32), tr(lang, title).to_owned(), width).resizable();
             if right[i] { column.numeric() } else { column }
         })

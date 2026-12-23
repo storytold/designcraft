@@ -7,21 +7,28 @@
 //! - `ui.docking`: the panel layout in use and the focused panel
 //! - `ui.menu.list`: flattened menu tree
 //! - `ui.tool.select {tool}`, `ui.tool.list`
-//! - `ui.pointer {events:[{kind: down|drag|up|move|doubleclick, x, y, space?: "doc"|"screen"}], mods?}`:
-//!   drive the active tool through the same path as the mouse
+//! - `ui.pointer {events:[{kind: down|drag|up|move|doubleclick, x, y, space?: "doc"|"screen", mods?}], mods?}`:
+//!   drive the active tool through the same path as the mouse; an event's `mods` replace the request's
 //! - `ui.key {key, shift?, alt?, cmd?}`: synthetic keyboard input
+//! - `ui.clipboard.set {text}` / `ui.clipboard.get`: the clipboard control requests copy to and paste
+//!   from, in place of the system clipboard (another application's copy; what Copy and Cut wrote)
 //! - `ui.text {text}`: insert at the explicit caret, or type into a focused UI field
 //! - `ui.ime {preedit?, active?: [start, end], commit?}`: input method events, as the system IME
 //!   sends them (marked text with its converting clause in characters, then the committed text)
-//! - `ui.move {x, y}` / `ui.click {x, y, button?, count?, shift?…}` / `ui.drag {x, y, toX, toY, steps?}`:
-//!   real egui pointer input in screen points (reaches every widget: panels, flyouts, dialogs)
-//! - `ui.set {brightness?, panel?, dockTab?, rulers?, outline?, …}`
+//! - `ui.move {x, y}` / `ui.click {x, y, button?, count?, mods?}` / `ui.drag {x, y, toX, toY, steps?, mods?, modsAt?}`:
+//!   real egui pointer input in screen points (reaches every widget: panels, flyouts, dialogs);
+//!   `modsAt: [{step, mods}]` changes the held modifiers from a drag step on
+//! - `ui.set {brightness?, theme?, appearanceMode?, contrast?, motion?, scope?, panel?, dockTab?, rulers?, outline?, …}`
 //! - `ui.dialog.set {field, value}` / `ui.dialog.confirm` / `ui.dialog.cancel`
-//! - `ui.resize {width, height}`, `ui.focus`, `ui.screenshot {path?}`
+//! - `ui.resize {width, height}`, `ui.focus`, `ui.screenshot {path?, inline?}` (`inline`: the PNG in the reply as `pngBase64`)
 //! - `ui.render {path?, scale?}`: render the active artboard headlessly (PNG)
 //! - `app.open {path}` / `app.save {path?}` / `app.export {path, page?, scale?}` (PNG) / `app.quit`
+//! - `agent.folders`: the folders an agent's requests may open and save files in (`crate::agents`)
 
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
+
+use designcraft_engine::file_access::AutomationRoots;
 
 use designcraft_tools::{Mods, PointerEvent, PointerKind};
 use serde_json::{Value, json};
@@ -36,18 +43,73 @@ pub struct ControlRequest {
     pub method: String,
     pub params: Value,
     pub reply: Sender<ControlResponse>,
+    /// An agent's request through the ArtCraft Launcher's switch (`crate::agents`): what it may
+    /// do. `None` for the person's own channel (`--control`).
+    pub agent: Option<Arc<AgentScope>>,
 }
+
+/// What an agent's requests may do in the open window: the files they, and the input they queue
+/// while it is applied, read and write stay inside `roots` (the agent folders, checked as a
+/// headless agent session checks them).
+pub struct AgentScope {
+    pub roots: Arc<AutomationRoots>,
+    /// The `agent_folders` answer: the folders the requests may use.
+    pub folders: Value,
+}
+
+/// The control method `designcraft-cli mcp`'s `agent_folders` tool calls.
+pub const AGENT_FOLDERS_METHOD: &str = "agent.folders";
+
+/// The UI commands an agent's request may not run: the agent settings choose the agent folders.
+const NOT_FOR_AGENTS: &[&str] = &["app.agentSettings"];
 
 impl ControlRequest {
     pub fn new(method: impl Into<String>, params: Value) -> (Self, std::sync::mpsc::Receiver<ControlResponse>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        (Self { method: method.into(), params, reply: tx }, rx)
+        (Self { method: method.into(), params, reply: tx, agent: None }, rx)
     }
+
+    /// An agent's request answered on `reply`, which may do what `scope` allows.
+    pub fn for_agent(method: String, params: Value, reply: Sender<ControlResponse>, scope: Arc<AgentScope>) -> Self {
+        Self { method, params, reply, agent: Some(scope) }
+    }
+}
+
+/// The `agent_folders` answer on the person's own channel (`--control`), which isn't confined.
+fn unrestricted_folders() -> Value {
+    json!({
+        "read_folder": null,
+        "write_folder": null,
+        "unrestricted": true,
+        "note": "This channel was opened with --control: its file commands open and save wherever the user can.",
+    })
+}
+
+/// An agent's request that names a file to write or a command it may not run: `Err` says why.
+/// `ui.screenshot` writes its file after the frame, outside the request, so its path is checked
+/// here; the other methods' files go through the engine's checks while the request runs.
+fn agent_refuses(method: &str, p: &Value, scope: &AgentScope) -> Result<(), String> {
+    let command = p.get("command").or_else(|| p.get("id")).and_then(Value::as_str);
+    if matches!(method, "engine.execute" | "ui.menu.invoke" | "command")
+        && let Some(id) = command.filter(|id| NOT_FOR_AGENTS.contains(id))
+    {
+        return Err(format!("`{id}` changes what agents may do; only the person can run it, in Preferences"));
+    }
+    if method == "ui.screenshot"
+        && let Some(path) = p.get("path").and_then(Value::as_str)
+    {
+        scope.roots.check(path, designcraft_engine::file_access::Access::Write)?;
+    }
+    Ok(())
 }
 
 pub enum Outcome {
     Done(Value),
-    Screenshot { path: Option<String> },
+    /// A `ui.screenshot`, captured after the frame: written to `path`, or in the reply when `inline`.
+    Screenshot {
+        path: Option<String>,
+        inline: bool,
+    },
 }
 
 fn ok(v: Value) -> Outcome {
@@ -82,11 +144,48 @@ fn framework_opacity(app: &DesignApp) -> Value {
     crate::framework_opacity::inspect(app)
 }
 
+/// `ui.set`'s result so far, with the next part's: every failing part's error is kept, joined in order.
+fn both(r: Result<Value, String>, next: Result<Value, String>) -> Result<Value, String> {
+    match (r, next) {
+        (Err(a), Err(b)) => Err(format!("{a}; {b}")),
+        (Err(e), Ok(_)) | (Ok(_), Err(e)) => Err(e),
+        (Ok(_), Ok(v)) => Ok(v),
+    }
+}
+
+/// `ui.set`'s interface theme parts (`brightness`, `theme`, `appearanceMode`, `contrast`, `motion`), for the suite or
+/// (`scope: "app"`) DesignCraft alone, each with `scope` when given. A null value is no value and is skipped, except
+/// `theme: null` with a scope, which clears that scope's theme. Every failing part's error is in the reply.
+fn set_theme(app: &mut DesignApp, p: &Value) -> Result<(), String> {
+    let scope = p.get("scope").cloned().unwrap_or(Value::Null);
+    let mut result = Ok(Value::Null);
+    for (key, command, param) in [
+        ("brightness", "window.brightness", "brightness"),
+        ("theme", "window.theme", "theme"),
+        ("appearanceMode", "window.appearanceMode", "mode"),
+        ("contrast", "window.contrast", "contrast"),
+        ("motion", "window.motion", "motion"),
+    ] {
+        let Some(value) = p.get(key) else { continue };
+        if value.is_null() && !(key == "theme" && !scope.is_null()) {
+            continue;
+        }
+        let mut params = json!({ param: value });
+        if !scope.is_null() {
+            params["scope"] = scope.clone();
+        }
+        result = both(result, app.run(command, params));
+    }
+    result.map(drop)
+}
+
 pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
     let r = ctx.content_rect();
     json!({
         "tool": app.session.tool_id(),
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
+        // The set of controls the Control panel shows: page, text, table or object.
+        "controlBar": {"mode": crate::selection_context::control_bar_mode(app).id()},
         "view": app.view().map(|v| serde_json::to_value(v).unwrap_or_default()),
         "canvasRect": app.canvas_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
         "docking": crate::panel_docking::inspect(app, ctx),
@@ -107,11 +206,15 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
         "separations": crate::separations::inspect(app),
         "dialog": app.ui.dialog.as_ref().map(|d| serde_json::to_value(d).unwrap_or_default()),
         "activeDocument": app.session.active_index(),
+        // The interface theme: `window.appearance`'s report.
+        "appearance": app.appearance.report(),
         "perf": {"frameMs": app.perf.frame_ms, "renderMs": app.perf.render_ms, "fps": app.perf.fps, "patches": app.canvas.patches},
         // The Transform fields' rects, as the craft UI framework laid them out.
         "frameworkTransform": framework_transform(app),
         // The Opacity row's rects: the field, the chevron and the slider.
         "frameworkOpacity": framework_opacity(app),
+        // The rows selected in the list panels for the active document, in pick order.
+        "listSelections": app.ui.lists.report(app.session.active()),
     })
 }
 
@@ -155,8 +258,88 @@ fn pointer_counts(p: &Value, drag: bool, pending: usize) -> Result<(u64, u64), S
     Ok((count, steps))
 }
 
+/// Read a `mods` object: `shift`, `alt`, `cmd`, `ctrl` and (for `ui.pointer` only) `space`, each a
+/// boolean. An unknown key or a non-boolean value is an error, never a silent default.
+fn parse_mods(v: &Value, allow_space: bool) -> Result<Mods, String> {
+    let Some(map) = v.as_object() else { return Err("`mods` must be an object".into()) };
+    let mut m = Mods::default();
+    for (key, value) in map {
+        let on = value.as_bool().ok_or_else(|| format!("`mods.{key}` must be true or false"))?;
+        match key.as_str() {
+            "shift" => m.shift = on,
+            "alt" => m.alt = on,
+            "cmd" => m.cmd = on,
+            "ctrl" => m.ctrl = on,
+            "space" if allow_space => m.space = on,
+            other => return Err(format!("unknown modifier `{other}` in `mods`")),
+        }
+    }
+    Ok(m)
+}
+
+fn egui_mods(m: Mods) -> egui::Modifiers {
+    egui::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift, mac_cmd: m.cmd && cfg!(target_os = "macos"), command: m.cmd }
+}
+
+/// The modifiers a `ui.click` / `ui.drag` holds: `mods` from the press, and `modsAt` entries (`ui.drag` only), each from its
+/// drag step on. Steps run from 0 (the press) through `steps` (the last move before the release)
+/// and must increase.
+struct HeldMods {
+    base: Mods,
+    at: Vec<(u64, Mods)>,
+    /// Whether `mods` or `modsAt` was given. The top-level flags alone only mark the button
+    /// events, as they always have, and send egui no modifier change.
+    announce: bool,
+}
+
+impl HeldMods {
+    fn parse(p: &Value, drag: bool, steps: u64) -> Result<Self, String> {
+        let base = match p.get("mods") {
+            Some(v) => parse_mods(v, false)?,
+            None => {
+                let b = |n: &str| p.get(n).and_then(Value::as_bool).unwrap_or(false);
+                Mods { shift: b("shift"), alt: b("alt"), cmd: b("cmd"), ctrl: b("ctrl"), space: false }
+            }
+        };
+        let mut at = Vec::new();
+        if let Some(list) = p.get("modsAt") {
+            if !drag {
+                return Err("`modsAt` applies to `ui.drag` only".into());
+            }
+            let Some(list) = list.as_array() else { return Err("`modsAt` must be a list of {step, mods}".into()) };
+            for entry in list {
+                let Some(map) = entry.as_object() else { return Err("each `modsAt` entry must be {step, mods}".into()) };
+                if let Some(extra) = map.keys().find(|k| !matches!(k.as_str(), "step" | "mods")) {
+                    return Err(format!("unknown key `{extra}` in a `modsAt` entry"));
+                }
+                let step = map.get("step").and_then(Value::as_u64).ok_or("each `modsAt` entry needs an integer `step`")?;
+                if step > steps {
+                    return Err(format!("`modsAt` step {step} is past the last drag step {steps}"));
+                }
+                if at.last().is_some_and(|(prev, _)| step <= *prev) {
+                    return Err("`modsAt` steps must increase".into());
+                }
+                at.push((step, parse_mods(map.get("mods").ok_or("each `modsAt` entry needs `mods`")?, false)?));
+            }
+        }
+        Ok(Self { base, at, announce: p.get("mods").is_some() || p.get("modsAt").is_some() })
+    }
+
+    fn at_step(&self, step: u64) -> egui::Modifiers {
+        egui_mods(self.at.iter().rev().find(|(s, _)| *s <= step).map_or(self.base, |(_, m)| *m))
+    }
+}
+
 /// Handle one control request. Commands it runs leave the user's system clipboard alone.
 pub fn handle(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+    if req.method == AGENT_FOLDERS_METHOD {
+        return ok(req.agent.as_ref().map_or_else(unrestricted_folders, |scope| scope.folders.clone()));
+    }
+    if let Some(scope) = &req.agent
+        && let Err(e) = agent_refuses(&req.method, &req.params, scope)
+    {
+        return err(e);
+    }
     app.install_clipboard_guard(ctx);
     let was = std::mem::replace(&mut app.in_control, true);
     let out = handle_request(app, ctx, req);
@@ -164,13 +347,17 @@ pub fn handle(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) ->
     out
 }
 
-/// `ui.pointer`: canvas-space pointer events straight to the tool.
+/// `ui.pointer`: canvas-space pointer events straight to the tool. Each event holds its own
+/// `mods`, else the request's `mods`; every event is read before the first one runs.
 fn control_pointer(app: &mut DesignApp, ctx: &egui::Context, p: &Value) -> Outcome {
     let Some(events) = p.get("events").and_then(Value::as_array) else { return err("missing `events`") };
-    let base_mods: Mods = p.get("mods").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
+    let base_mods = match p.get("mods").map(|m| parse_mods(m, true)).transpose() {
+        Ok(m) => m.unwrap_or_default(),
+        Err(e) => return err(e),
+    };
     let view = app.view_info();
     let xf = app.canvas_rect.zip(app.view().copied()).map(|(rect, v)| Xf::new(rect, &v));
-    let mut last = None;
+    let mut parsed = Vec::with_capacity(events.len());
     for e in events {
         let kind = match e.get("kind").and_then(Value::as_str).unwrap_or("") {
             "down" => PointerKind::Down,
@@ -190,13 +377,20 @@ fn control_pointer(app: &mut DesignApp, ctx: &egui::Context, p: &Value) -> Outco
         } else {
             designcraft_geom::Point::new(x, y)
         };
-        let mods = e.get("mods").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or(base_mods);
+        let mods = match e.get("mods").map(|m| parse_mods(m, true)).transpose() {
+            Ok(m) => m.unwrap_or(base_mods),
+            Err(e) => return err(e),
+        };
         let clicks = e.get("clicks").and_then(Value::as_u64).map_or(1, |n| n.clamp(1, 255) as u8);
-        if let Err(e) = app.session.pointer(&PointerEvent { kind, pos, mods, clicks }, view) {
+        parsed.push(PointerEvent { kind, pos, mods, clicks });
+    }
+    let mut last = None;
+    for event in &parsed {
+        if let Err(e) = app.session.pointer(event, view) {
             return err(e);
         }
         app.after_engine();
-        last = Some((pos, mods));
+        last = Some((event.pos, event.mods));
     }
     ctx.request_repaint();
     // The tool's cursor where the last event was.
@@ -205,12 +399,21 @@ fn control_pointer(app: &mut DesignApp, ctx: &egui::Context, p: &Value) -> Outco
 }
 
 /// `ui.click` and `ui.drag`: screen-space pointer input through egui itself, which reaches every widget.
+///
+/// Held modifiers reach egui as `ModifiersChanged` events ahead of the pointer event they first
+/// apply to, as a real key press does, and are released after the gesture.
 fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
+    let drag = req.method == "ui.drag";
+    let pending = app.control_synthetic.len().saturating_add(app.synthetic.len());
     // Screen-space (egui points) pointer input through egui itself: reaches every widget.
-    let (count, steps) = match pointer_counts(p, req.method == "ui.drag", app.control_synthetic.len().saturating_add(app.synthetic.len())) {
+    let (count, steps) = match pointer_counts(p, drag, pending) {
         Ok(counts) => counts,
+        Err(e) => return err(e),
+    };
+    let held = match HeldMods::parse(p, drag, steps) {
+        Ok(h) => h,
         Err(e) => return err(e),
     };
     let f = |k: &str| p.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
@@ -219,24 +422,44 @@ fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest)
         Some("middle") => egui::PointerButton::Middle,
         _ => egui::PointerButton::Primary,
     };
-    let b = |n: &str| p.get(n).and_then(Value::as_bool).unwrap_or(false);
-    let modifiers =
-        egui::Modifiers { alt: b("alt"), ctrl: b("ctrl"), shift: b("shift"), mac_cmd: b("cmd") && cfg!(target_os = "macos"), command: b("cmd") };
     let a = egui::pos2(f("x"), f("y"));
-    let end = if req.method == "ui.drag" { egui::pos2(f("toX"), f("toY")) } else { a };
-    app.control_synthetic.push(egui::Event::PointerMoved(a));
-    app.control_synthetic.push(egui::Event::PointerButton { pos: a, button, pressed: true, modifiers });
-    if req.method == "ui.drag" {
+    let end = if drag { egui::pos2(f("toX"), f("toY")) } else { a };
+    let mut events = Vec::new();
+    // What egui was last told. With `mods` or `modsAt` the first call always tells it, NONE
+    // included, so a modifier held by something else (a real key) cannot reach the gesture.
+    let mut shown: Option<egui::Modifiers> = None;
+    let mut hold = |events: &mut Vec<egui::Event>, step: u64| {
+        let m = held.at_step(step);
+        if held.announce && shown != Some(m) {
+            events.push(egui::Event::ModifiersChanged(m));
+            shown = Some(m);
+        }
+        m
+    };
+    let modifiers = hold(&mut events, 0);
+    events.push(egui::Event::PointerMoved(a));
+    events.push(egui::Event::PointerButton { pos: a, button, pressed: true, modifiers });
+    if drag {
         for i in 1..=steps {
+            hold(&mut events, i);
             let t = i as f32 / steps as f32;
-            app.control_synthetic.push(egui::Event::PointerMoved(a + (end - a) * t));
+            events.push(egui::Event::PointerMoved(a + (end - a) * t));
         }
     }
-    app.control_synthetic.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
+    let modifiers = held.at_step(steps);
+    events.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
     for _ in 1..count {
-        app.control_synthetic.push(egui::Event::PointerButton { pos: end, button, pressed: true, modifiers });
-        app.control_synthetic.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
+        events.push(egui::Event::PointerButton { pos: end, button, pressed: true, modifiers });
+        events.push(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers });
     }
+    if shown.is_some_and(|m| m != egui::Modifiers::NONE) {
+        events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    }
+    // Modifier changes are the only events `pointer_counts` did not count.
+    if events.len().saturating_add(pending) > MAX_PENDING_POINTER_EVENTS {
+        return err(format!("pointer input would exceed the {MAX_PENDING_POINTER_EVENTS} pending-event limit"));
+    }
+    app.control_synthetic.extend(events);
     ctx.request_repaint();
     ok(Value::Null)
 }
@@ -312,6 +535,16 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             ctx.request_repaint();
             ok(Value::Null)
         }
+        // Another application's copy: Paste commands run afterwards by control read it, until a
+        // Copy or Cut under control replaces it. The system clipboard is never touched.
+        "ui.clipboard.set" => {
+            let Some(text) = s("text") else { return err("missing `text`") };
+            app.control_clipboard.set_from_elsewhere(text.to_string());
+            ok(Value::Null)
+        }
+        // What the control clipboard holds: the text of the last Copy or Cut under control, or of
+        // `ui.clipboard.set`.
+        "ui.clipboard.get" => ok(json!({"text": app.control_clipboard.text()})),
         "ui.move" => {
             let pos = egui::pos2(p.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32, p.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32);
             app.control_synthetic.push(egui::Event::PointerMoved(pos));
@@ -348,14 +581,12 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
         }
         "ui.set" => {
             let mut r = Ok(Value::Null);
-            if let Some(b) = s("brightness") {
-                r = app.run("window.brightness", json!({"brightness": b}));
-            }
+            r = both(r, set_theme(app, p).map(|()| Value::Null));
             if let Some(pn) = s("panel") {
-                r = app.run("window.panel", json!({"panel": pn}));
+                r = both(r, app.run("window.panel", json!({"panel": pn})));
             }
             if let Some(st) = s("status") {
-                app.ui.status = st.to_string();
+                app.status(st);
             }
             for (k, flag) in [
                 ("rulers", "view.rulers"),
@@ -377,30 +608,33 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                         _ => app.ui.text_threads,
                     };
                     if cur != want {
-                        r = app.run(flag, json!({}));
+                        r = both(r, app.run(flag, json!({})));
                     }
                 }
             }
             if let Some(m) = s("screenMode") {
-                r = app.run("view.screenMode", json!({"mode": m}));
+                r = both(r, app.run("view.screenMode", json!({"mode": m})));
             }
             if let Some(z) = p.get("zoom").and_then(Value::as_f64) {
-                r = app.run("view.zoom", json!({"zoom": z}));
+                r = both(r, app.run("view.zoom", json!({"zoom": z})));
             }
             if let Some(pg) = p.get("page").and_then(Value::as_u64) {
                 crate::canvas::go_to_page(app, (pg as usize).saturating_sub(1));
             }
             if let Some(f) = s("fit") {
-                r = app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({}));
+                r = both(r, app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({})));
             }
             if let Some(v) = p.get("controlBar").and_then(Value::as_bool) {
                 app.ui.control_bar = v;
             }
+            if let Some(dock) = p.get("controlBarDock").filter(|v| !v.is_null()) {
+                r = both(r, app.run("window.controlBarDock", json!({"dock": dock})));
+            }
             if p.get("closePanel").is_some() {
-                r = crate::panel_docking::close_visible(app).map(|_| Value::Null);
+                r = both(r, crate::panel_docking::close_visible(app).map(|_| Value::Null));
             }
             if let Some(v) = p.get("dockExpanded").and_then(Value::as_bool) {
-                r = crate::panel_docking::set_iconic(app, !v);
+                r = both(r, crate::panel_docking::set_iconic(app, !v));
             }
             wrap(r)
         }
@@ -426,18 +660,33 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             let fields = p.get("fields").cloned().unwrap_or(Value::Null);
             let d = match id {
                 "frameSize" => crate::dialogs::frame_size_dialog(app, fields),
-                // Bound to the target cells and document, as Table › Cell Options › Diagonal Lines… opens it.
+                // Bound to the target cells and document, as Table › Cell Options opens it.
+                "cellOptions" => match crate::dialogs::cell_options_dialog(app, fields) {
+                    Ok(d) => d,
+                    Err(e) => return err(e),
+                },
                 "diagonalLines" => match crate::dialogs::diagonal_lines_dialog(app, fields) {
                     Ok(d) => d,
                     Err(e) => return err(e),
                 },
                 "contactSheet" => crate::dialogs::contact_sheet_dialog(app, fields),
+                "printBooklet" => crate::dialogs::print_booklet_dialog(app, fields),
+                "applyParent" => crate::dialogs::apply_parent_dialog(app, fields),
+                "newParent" | "parentOptions" => crate::dialogs::parent_dialog(app, id, fields),
                 "fittingOptions" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.unit = app.session.active().map_or(designcraft_geom::Unit::Picas, |s| s.doc.settings.horizontal_units);
                     d.vertical_unit = Some(d.unit);
                     d
                 }
+                // The Table Style starts on the document's default table style, as the menu opens them.
+                "insertTable" | "convertTextToTable" => crate::dialogs::default_style_dialog(app, id, &fields),
+                "deleteObjectStyle" => {
+                    let mut d = crate::dialogs::Dialog::new(id, fields);
+                    d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));
+                    d
+                }
+                "preferences" => crate::dialogs::preferences_dialog(app, fields),
                 _ => crate::dialogs::Dialog::new(id, fields),
             };
             let v = serde_json::to_value(&d).unwrap_or_default();
@@ -464,7 +713,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
             ctx.request_repaint();
-            Outcome::Screenshot { path: s("path").map(str::to_string) }
+            Outcome::Screenshot { path: s("path").map(str::to_string), inline: p.get("inline").and_then(Value::as_bool).unwrap_or(false) }
         }
         "ui.render" => {
             let Some(st) = app.session.active() else { return err("no document") };
@@ -497,7 +746,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 None => ok(json!({"width": img.width, "height": img.height, "pngBase64": designcraft_engine::cmd::base64_encode(&png)})),
             }
         }
-        "app.open" => wrap(app.run("file.open", json!({"path": s("path")}))),
+        "app.open" => wrap(app.open_scripted(s("path"))),
         "app.save" => wrap(app.run("file.save", json!({"path": s("path")}))),
         "app.export" => wrap(app.run("app.exportPng", p.clone())),
         "app.quit" => {
@@ -510,14 +759,17 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
     }
 }
 
-pub fn save_screenshot(app: &mut DesignApp, image: &egui::ColorImage, path: Option<&str>) -> Value {
+pub fn save_screenshot(app: &mut DesignApp, image: &egui::ColorImage, path: Option<&str>, inline: bool) -> Value {
     let [w, h] = image.size;
-    let Some(path) = path else {
+    if path.is_none() && !inline {
         return json!({"ok": true, "result": {"width": w, "height": h}});
-    };
+    }
     let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     let img = designcraft_render::Rendered { width: w as u32, height: h as u32, pixels: rgba };
     let png = img.to_png();
+    let Some(path) = path else {
+        return json!({"ok": true, "result": {"width": w, "height": h, "pngBase64": designcraft_engine::cmd::base64_encode(&png)}});
+    };
     match app.services.write.as_mut() {
         Some(wr) => match wr(path, &png) {
             Ok(()) => json!({"ok": true, "result": {"path": path, "width": w, "height": h}}),
@@ -551,12 +803,14 @@ mod automation_contract_tests {
         let history = app.session.doc().unwrap().history.undo.len();
         app.session.begin_interaction("Style Options").unwrap();
         app.session.preview("style.paragraph.edit", json!({"name":designcraft_doc::BASIC_PARAGRAPH,"chars":{"size":24}})).unwrap();
-        app.ui.dialog = Some(crate::dialogs::Dialog::new(
+        let mut d = crate::dialogs::Dialog::new(
             "paragraphStyleOptions",
             json!({
                 "name":designcraft_doc::BASIC_PARAGRAPH,"preview":true,"_previewed":{"chars":{"size":24}}
             }),
-        ));
+        );
+        crate::dialogs::record_preview_owner(&app, &mut d);
+        app.ui.dialog = Some(d);
         assert_ne!(app.session.doc().unwrap().doc, before);
         let response = call(&mut app, &ctx, "ui.dialog.open", json!({"id":"characterStyleOptions","fields":{"new":true}}));
         assert_eq!(response["ok"], true);
@@ -596,6 +850,99 @@ mod automation_contract_tests {
         assert_eq!(response["ok"], true, "{response}");
         let d = app.ui.dialog.as_ref().unwrap();
         assert_eq!(d.unit, designcraft_geom::Unit::Inches);
+    }
+
+    /// `ui.dialog.open` opens Preferences as the menu does: a bare number in a measure is in the unit the measures
+    /// show in, here the inch document's.
+    #[test]
+    fn preferences_opened_over_the_control_channel_use_the_document_unit() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        app.run("document.preferences", json!({"horizontalUnits": "inches"})).unwrap();
+        let response = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "preferences", "fields": {"section": "grids"}}));
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(app.ui.dialog.as_ref().unwrap().unit, designcraft_geom::Unit::Inches);
+    }
+
+    #[test]
+    fn apply_parent_opened_over_the_control_channel_refuses_a_switched_document() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        let doc0_parent = app.session.documents()[0].doc.parents[0].id;
+        app.run("file.new", json!({"pages": 3, "facingPages": false})).unwrap();
+        let doc1_parent = app.session.documents()[1].doc.parents[0].id;
+        app.run("file.activate", json!({"index": 0})).unwrap();
+
+        let opened = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": "", "pages": "all"}}));
+        assert_eq!(opened["ok"], true, "{opened}");
+
+        let switched = call(&mut app, &ctx, "engine.execute", json!({"command": "file.activate", "params": {"index": 1}}));
+        assert_eq!(switched["ok"], true, "{switched}");
+
+        let refused = call(&mut app, &ctx, "ui.dialog.confirm", json!({}));
+        assert_eq!(refused["ok"], false, "{refused}");
+        // Paste in Place at the caret would paste the copy that `set` replaced: refused.
+        let (req, _) = ControlRequest::new("engine.execute", json!({"command": "edit.pasteInPlace", "params": {}}));
+        let Outcome::Done(refused) = handle(&mut app, &ctx, &req) else { panic!("unexpected screenshot") };
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(app.session.documents()[1].doc.page(0).unwrap().parent, Some(doc1_parent));
+        assert_eq!(app.session.documents()[0].doc.page(0).unwrap().parent, Some(doc0_parent));
+        let d = app.ui.dialog.as_ref().expect("applyParent keeps draft open on refusal");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str(), d.s("parent").as_str()), ("applyParent", "all", ""));
+        assert!(!d.s("status").is_empty());
+
+        let back = call(&mut app, &ctx, "engine.execute", json!({"command": "file.activate", "params": {"index": 0}}));
+        assert_eq!(back["ok"], true, "{back}");
+        let confirmed = call(&mut app, &ctx, "ui.dialog.confirm", json!({}));
+        assert_eq!(confirmed["ok"], true, "{confirmed}");
+        assert!(app.ui.dialog.is_none());
+        assert_eq!(app.session.documents()[0].doc.page(0).unwrap().parent, None);
+    }
+
+    #[test]
+    fn apply_parent_control_clears_status_on_set_and_matches_non_string_fields() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        app.run("layout.pages.insert", json!({"count": 2})).unwrap();
+        let doc_parent = app.session.doc().unwrap().doc.parents[0].id;
+
+        // ui.dialog.set clears stale refusal status.
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": "", "pages": "2-9"}}))["ok"], true);
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], false);
+        assert!(app.ui.dialog.as_ref().unwrap().fields.contains_key("status"));
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"field": "pages", "value": "2"}))["ok"], true);
+        assert!(!app.ui.dialog.as_ref().unwrap().fields.contains_key("status"));
+
+        // Non-string scalar `pages: 3` displays `"3"` and confirms `"3"` (page 3), while `[0, 1]` displays as JSON and refuses.
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": null, "pages": 3}}))["ok"], true);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!((crate::dialogs::apply_parent_selected(d).as_str(), crate::dialogs::apply_parent_pages_text(d).as_str()), ("", "3"));
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], true);
+        let doc = &app.session.doc().unwrap().doc;
+        assert_eq!(
+            (doc.page(0).unwrap().parent, doc.page(1).unwrap().parent, doc.page(2).unwrap().parent),
+            (Some(doc_parent), Some(doc_parent), None)
+        );
+
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": null, "pages": [0, 1]}}))["ok"], true);
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], false);
+        assert_eq!(app.session.doc().unwrap().doc.page(0).unwrap().parent, Some(doc_parent));
+    }
+    /// #3643: `app.open` opens a book file as File › Open does, in the Book panel, rather than
+    /// reading it as a document.
+    #[test]
+    fn app_open_opens_a_book_file_as_a_book() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Guide.dcbook").to_string_lossy().to_string();
+        app.run("book.new", json!({"path": path})).unwrap();
+        app.run("book.close", json!({})).unwrap();
+        let documents = app.session.documents().len();
+        let response = call(&mut app, &ctx, "app.open", json!({"path": path}));
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(app.session.book.as_ref().map(|b| b.path.as_str()), Some(path.as_str()));
+        assert_eq!(app.session.documents().len(), documents, "no document opened");
     }
     fn app() -> DesignApp {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -930,6 +1277,85 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(text(&app).contains("SECRET"));
     }
+
+    #[test]
+    fn control_clipboard_holds_another_apps_copy_and_what_copy_wrote() {
+        let (user, services) = crate::test_clipboard::fake_clipboard(Some("USER CLIPBOARD"), None);
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+        let ctx = crate::test_window::context();
+        let call = |app: &mut DesignApp, method: &str, params: Value| {
+            let (req, _) = ControlRequest::new(method, params);
+            match handle(app, &ctx, &req) {
+                Outcome::Done(v) => v,
+                Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+            }
+        };
+        let run = |app: &mut DesignApp, command: &str, params: Value| {
+            let r = call(app, "engine.execute", json!({"command": command, "params": params}));
+            assert_eq!(r["ok"], true, "{command}: {r}");
+            r["result"].clone()
+        };
+        run(&mut app, "file.new", json!({}));
+        let rows = "a\tb\nc\td";
+        let story = run(&mut app, "frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": rows}))["story"].clone();
+        let sid = designcraft_doc::StoryId(story.as_u64().unwrap());
+        let text = |app: &DesignApp| app.session.active().unwrap().doc.story(sid).unwrap().text.clone();
+
+        run(&mut app, "text.select", json!({"story": story, "anchor": 0, "focus": rows.chars().count()}));
+        run(&mut app, "edit.copy", json!({}));
+        let copied = call(&mut app, "ui.clipboard.get", json!({}))["result"]["text"].as_str().unwrap().to_string();
+        assert!(copied.contains('\t'), "Copy's text is what a spreadsheet would receive: {copied:?}");
+
+        // Another application copies: Paste now takes that, not the copy made here.
+        let foreign = "from another app";
+        assert_eq!(call(&mut app, "ui.clipboard.set", json!({"text": foreign}))["ok"], true);
+        let held = call(&mut app, "ui.clipboard.get", json!({}))["result"]["text"].as_str().unwrap().to_string();
+        assert_ne!(held, copied);
+        assert_eq!(held, foreign);
+        run(&mut app, "edit.paste", json!({}));
+        assert!(text(&app).contains(foreign) && !text(&app).contains('\t'), "{:?}", text(&app));
+
+        // The user's clipboard was neither read nor written.
+        let user = user.borrow();
+        assert!(user.written.is_empty(), "control copies must not reach the system clipboard");
+        assert_eq!(user.text.as_deref(), Some("USER CLIPBOARD"));
+        assert!(call(&mut app, "ui.clipboard.set", json!({}))["ok"] == false, "`text` is required");
+    }
+
+    #[test]
+    fn control_paste_with_its_own_text_pastes_that_text() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let ctx = crate::test_window::context();
+        let run = |app: &mut DesignApp, command: &str, params: Value| {
+            let (req, _) = ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+            match handle(app, &ctx, &req) {
+                Outcome::Done(v) => {
+                    assert_eq!(v["ok"], true, "{command}: {v}");
+                    v["result"].clone()
+                }
+                Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+            }
+        };
+        run(&mut app, "file.new", json!({}));
+        // Objects copied under control after the clipboard was set from elsewhere.
+        let (req, _) = ControlRequest::new("ui.clipboard.set", json!({"text": "elsewhere"}));
+        let _ = handle(&mut app, &ctx, &req);
+        let shape = run(&mut app, "frame.create", json!({"rect": [10, 10, 60, 60]}))["id"].clone();
+        run(&mut app, "selection.set", json!({"ids": [shape]}));
+        run(&mut app, "edit.copy", json!({}));
+        let story = run(&mut app, "frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "ab"}))["story"].clone();
+        run(&mut app, "text.select", json!({"story": story, "anchor": 2}));
+        let pasted = run(&mut app, "edit.paste", json!({"text": "typed"}));
+        let sid = designcraft_doc::StoryId(story.as_u64().unwrap());
+        assert_eq!(app.session.active().unwrap().doc.story(sid).unwrap().text, "abtyped", "{pasted}");
+        // Empty text is no text: with another app's copy on the clipboard there is nothing to paste.
+        let (req, _) = ControlRequest::new("ui.clipboard.set", json!({"text": "new"}));
+        let _ = handle(&mut app, &ctx, &req);
+        let (req, _) = ControlRequest::new("engine.execute", json!({"command": "edit.paste", "params": {"text": ""}}));
+        let Outcome::Done(refused) = handle(&mut app, &ctx, &req) else { panic!("unexpected screenshot") };
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(app.session.active().unwrap().doc.story(sid).unwrap().text, "abtyped");
+    }
 }
 
 #[cfg(test)]
@@ -976,6 +1402,39 @@ mod deferred_clipboard_tests {
         app.run("edit.paste", json!({})).unwrap();
         assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
+
+    /// Regression: the window's ⌘V sent by a control client (`ui.key`) asks the profile question
+    /// with Ask When Pasting on, every time, as a person's ⌘V does; Cancel pastes nothing.
+    #[test]
+    fn control_paste_key_asks_the_profile_question_each_time() {
+        use designcraft_color::cms;
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let other = if cms::working().cmyk == cms::GENERIC_CMYK { cms::COATED_FOGRA39 } else { cms::GENERIC_CMYK };
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.session.execute("color.assignProfiles", &json!({"cmyk": other})).unwrap();
+        let frame = app.session.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].clone();
+        app.session.execute("object.color", &json!({"color": {"c": 60, "m": 10, "y": 0, "k": 0}, "ids": [frame]})).unwrap();
+        app.session.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+        app.session.execute("edit.copy", &json!({})).unwrap();
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.session.execute("color.assignProfiles", &json!({"cmyk": "working"})).unwrap();
+        app.session.execute("color.settings", &json!({"askPasteMismatch": true})).unwrap();
+        let ctx = crate::test_window::context();
+        for paste in 0..2 {
+            let (req, _) = ControlRequest::new("ui.key", json!({"key": "V", "cmd": true}));
+            assert!(matches!(handle(&mut app, &ctx, &req), Outcome::Done(v) if v["ok"] == true));
+            for step in 0..3 {
+                let mut raw = egui::RawInput { time: Some(f64::from(paste * 3 + step) * 0.05), ..Default::default() };
+                app.raw_input_hook(&ctx, &mut raw);
+                ctx.run_ui(raw, |ui| menus::shortcuts(&mut app, ui.ctx())).textures_delta.clear();
+            }
+            assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("profileAlert"), "paste {paste} asks");
+            crate::dialogs::cancel(&mut app);
+            assert!(app.session.active().unwrap().doc.spreads[0].items.is_empty(), "paste {paste}: Cancel pastes nothing");
+        }
+    }
+
     #[test]
     fn deferred_control_widget_copy_leaves_native_clipboard_output_alone() {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());

@@ -397,7 +397,22 @@ mod tests {
                 assert!(focused(&h, "Letter"), "Tab leaves the recent group and enters the presets");
                 key(&mut h, Key::End);
                 assert!(focused(&h, "Postcard"), "End focuses the last preset");
-                for label in ["Business Card", "B5", "A6"] {
+                // The Japanese print presets sit between B5 and Business Card, as the New Document
+                // list has them.
+                for label in [
+                    "Business Card",
+                    "Japanese Business Card (91 × 55 mm)",
+                    "B6 (JIS 128 × 182 mm)",
+                    "Japanese Double Postcard (148 × 200 mm)",
+                    "Japanese Postcard (100 × 148 mm)",
+                    "AB (210 × 257 mm)",
+                    "Kiku (152 × 227 mm)",
+                    "Shiroku (127 × 188 mm)",
+                    "Shinsho (103 × 182 mm)",
+                    "Bunko (105 × 148 mm)",
+                    "B5",
+                    "A6",
+                ] {
                     key(&mut h, Key::ArrowLeft);
                     assert!(focused(&h, label), "Left focuses the adjacent preset, {label}");
                 }

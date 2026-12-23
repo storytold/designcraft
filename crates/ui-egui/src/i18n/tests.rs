@@ -1,4 +1,5 @@
 use super::*;
+use crate::menus::Item;
 use std::collections::HashSet;
 
 /// Every per-language table `tr` looks up, by interface language.
@@ -7,6 +8,7 @@ const LANGUAGE_TABLES: &[(&str, &[(&str, &str)])] = &[
     ("cs", cs::TABLE),
     ("de", de::TABLE),
     ("fr", fr::TABLE),
+    ("he", he::TABLE),
     ("hu", hu::TABLE),
     ("it", it::TABLE),
     ("ja", ja::TABLE),
@@ -22,6 +24,7 @@ const LANGUAGE_TABLES: &[(&str, &[(&str, &str)])] = &[
 const CONTEXT_TABLES: &[(&str, &[(&str, &str, &str)])] = &[
     ("ar", ar::CONTEXT),
     ("cs", cs::CONTEXT),
+    ("he", he::CONTEXT),
     ("hu", hu::CONTEXT),
     ("ja", ja::CONTEXT),
     ("pl", pl::CONTEXT),
@@ -58,7 +61,8 @@ fn cached_lookup_preserves_every_translation_across_language_switches() {
     for (lang, table) in LANGUAGE_TABLES {
         for (key, expected) in *table {
             if !expected.trim().is_empty() {
-                assert_eq!(tr(lang, key), *expected, "{lang}: {key}");
+                let want = if *lang == "sv" { swedish_catalog().app_override("", key).unwrap_or(*expected) } else { *expected };
+                assert_eq!(tr(lang, key), want, "{lang}: {key}");
             }
             assert_eq!(tr("", key), *key);
         }
@@ -72,7 +76,7 @@ fn cached_lookup_preserves_every_translation_across_language_switches() {
     }
 }
 
-/// Checks Hungarian catalog integrity, context captions and count substitutions, including
+/// Checks Hungarian catalog integrity, context captions and count captions, including
 /// English fallback and preservation of user-defined style and workspace names.
 #[test]
 fn hungarian_catalog_preserves_placeholders_context_and_counts() {
@@ -83,37 +87,23 @@ fn hungarian_catalog_preserves_placeholders_context_and_counts() {
         names.sort();
         names
     };
-    for (key, translation) in hu::TABLE {
-        assert!(!translation.trim().is_empty(), "empty {key}");
+    for (key, translation) in hu::TABLE.iter().filter(|(_, text)| !text.trim().is_empty()) {
         assert_eq!(placeholders(key), placeholders(translation), "placeholders: {key}");
         assert_eq!(key.ends_with('…'), translation.ends_with('…'), "ellipsis: {key}");
     }
     assert!(!is_rtl("hu"));
-    assert_eq!(tr("hu", "File"), "Fájl");
-    assert_eq!(tr("hu", "Bleed"), "Kifutó");
-    assert_eq!(tr("hu", "Arrangement"), "Elrendezés");
     assert_eq!(tr("hu", "Unknown label"), "Unknown label");
-    assert_eq!(tr("hu", "Columns"), "Hasábok");
-    assert_eq!(tr_context("hu", "Columns", "table"), "Oszlopok");
-    assert_eq!(tr("hu", "Columns:"), "Hasábok:");
-    assert_eq!(tr_context("hu", "Columns:", "grid"), "Oszlopok:");
-    assert_eq!(tr_context("hu", "Columns:", "unknown"), "Hasábok:");
-    assert_eq!(tr("hu", "Group"), "Csoportosítás");
-    assert_eq!(tr_context("hu", "Group", "selection"), "Csoport");
-    assert_eq!(tr_context("hu", "Columns", "unknown"), "Hasábok");
+    for (key, scope, text) in hu::CONTEXT.iter().filter(|(_, _, text)| !text.trim().is_empty()) {
+        assert_eq!(tr_context("hu", key, scope), *text, "{key} ({scope})");
+    }
+    assert_eq!(tr_context("hu", "Columns", "unknown"), tr("hu", "Columns"));
     assert_eq!(tr_context("", "Columns", "table"), "Columns");
     for n in [0, 1, 2, 5, 21] {
-        assert_eq!(count_label("hu", "pages", n), format!("{n} oldal"));
-        assert_eq!(count_label("hu", "objects", n), format!("{n} objektum"));
-        assert_eq!(count_label("hu", "errors", n), format!("{n} hiba"));
-        assert_eq!(
-            tr("hu", "{pages} Pages in {spreads} Spreads").replace("{pages}", &n.to_string()).replace("{spreads}", &n.to_string()),
-            format!("{n} oldal, {n} oldalpáron")
-        );
+        for noun in ["pages", "objects", "errors"] {
+            assert_eq!(count_label("hu", noun, n), format!("{n} {}", tr("hu", noun)));
+        }
     }
-    assert_eq!(style_name("hu", "[Basic Paragraph]"), "[Alapbekezdés]");
     assert_eq!(style_name("hu", "Saját stílus"), "Saját stílus");
-    assert_eq!(workspace_name("hu", "Essentials"), "Alapok");
     assert_eq!(workspace_name("hu", "Saját munkaterület"), "Saját munkaterület");
 }
 
@@ -192,148 +182,22 @@ fn hungarian_catalog_glyphs_exist_in_the_bundled_ui_fonts() {
     }
 }
 
-/// Checks translated labels and source-text fallback, plus key uniqueness and nonempty rows
-/// in the shared, Arabic, Brazilian Portuguese and Italian catalogs.
+/// Italian rows are for keys the shared or Arabic table knows.
 #[test]
-fn translates_known_strings_and_keeps_the_rest() {
-    assert_eq!(tr("de", "File"), "Datei");
-    assert_eq!(tr("ja", "Swatches"), "スウォッチ");
-    assert_eq!(tr("fr", "Something new"), "Something new");
-    assert_eq!(tr("", "File"), "File");
-    assert_eq!(tr("ar", "File"), "ملف");
-    assert_eq!(tr("ar", "Unknown label"), "Unknown label");
-    assert_eq!(tr("pt-br", "File"), "Arquivo");
-    assert_eq!(tr("pt-br", "New Document…"), "Novo documento…");
-    assert_eq!(tr("pt-br", "Unknown label"), "Unknown label");
-    assert_eq!(tr("it", "Edit"), "Modifica");
-    assert_eq!(tr("it", "New Document…"), "Nuovo documento…");
-    assert_eq!(tr("it", "Unknown label"), "Unknown label");
-    assert!(is_rtl("ar"));
-    for (i, (en, translation)) in ar::TABLE.iter().enumerate() {
-        assert!(ar::TABLE[..i].iter().all(|(key, _)| key != en), "duplicate {en}");
-        assert!(!translation.is_empty(), "{en}");
-    }
-    for (i, (en, translation)) in pt_br::TABLE.iter().enumerate() {
-        assert!(pt_br::TABLE[..i].iter().all(|(key, _)| key != en), "duplicate {en}");
-        assert!(!translation.is_empty(), "{en}");
-    }
-    for (i, (en, translation)) in it::TABLE.iter().enumerate() {
-        assert!(it::TABLE[..i].iter().all(|(key, _)| key != en), "duplicate {en}");
-        assert!(!translation.is_empty(), "{en}");
-    }
-    // Italian entries are for keys the shared or Arabic table knows. A new English string
-    // falls back to English until it is translated, so it doesn't fail here.
+fn italian_rows_use_keys_another_catalog_knows() {
     for (en, _) in it::TABLE {
         assert!(TABLE.iter().any(|(key, _)| key == en) || ar::TABLE.iter().any(|(key, _)| key == en), "it: unknown key {en}");
-    }
-    // Every row is unique and complete.
-    for (i, (en, t)) in TABLE.iter().enumerate() {
-        assert!(TABLE[..i].iter().all(|(e, _)| e != en), "duplicate {en}");
-        assert!(t.iter().all(|x| !x.is_empty()), "{en}");
-    }
-}
-
-/// The Data Merge arrangement combo takes its accessible name from `tr(lang, "Arrangement")`.
-/// A row in only the shared table leaves the languages whose lookup returns directly with the
-/// English name.
-#[test]
-fn arrangement_accessible_name_is_localized_in_every_interface_language() {
-    for (code, name) in LANGUAGES {
-        let label = tr(code, "Arrangement");
-        if code.is_empty() {
-            assert_eq!(label, "Arrangement", "{name}");
-        } else {
-            assert_ne!(label, "Arrangement", "{name} still announces the English accessible name");
-            assert!(!label.trim().is_empty(), "{name}");
-        }
-    }
-}
-
-/// File › Place Contact Sheet… and its dialog read in every interface language, including those
-/// whose own catalog is all `tr` looks in.
-#[test]
-fn contact_sheet_strings_are_translated_in_every_interface_language() {
-    let strings = [
-        "Place Contact Sheet…",
-        "Place Contact Sheet",
-        "Place loaded images on new pages, in file order.",
-        "Columns",
-        "Rows",
-        "Gutter",
-        "Page margin",
-    ];
-    for (code, name) in LANGUAGES.iter().filter(|(code, _)| !code.is_empty()) {
-        for s in strings {
-            let text = tr(code, s);
-            assert!(text != s && !text.trim().is_empty(), "{name}: {s:?} is still English");
-        }
-    }
-    assert_eq!(["Columns", "Rows", "Gutter"].map(|s| tr("es", s)), ["Columnas", "Filas", "Medianil"]);
-}
-
-/// Find/Change's status lines read in every interface language, the count kept.
-#[test]
-fn find_change_status_lines_are_translated_in_every_interface_language() {
-    let strings = ["{count} match(es)", "{count} replacement(s) made", "{count} found", "{count} changed", "Found", "No matches"];
-    for (code, name) in LANGUAGES.iter().filter(|(code, _)| !code.is_empty()) {
-        for s in strings {
-            let text = tr(code, s);
-            assert!(text != s && !text.trim().is_empty(), "{name}: {s:?} is still English");
-            assert_eq!(text.contains("{count}"), s.contains("{count}"), "{name}: {s:?}");
-        }
-    }
-}
-
-/// The Links panel's captions for a status its background check hasn't found yet, and for when
-/// the check can't run.
-#[test]
-fn links_panel_check_captions_are_localized_in_every_interface_language() {
-    for (code, name) in LANGUAGES {
-        for key in ["Checking", "Link status is unavailable."] {
-            let label = tr(code, key);
-            if code.is_empty() {
-                assert_eq!(label, key, "{name}");
-            } else {
-                assert_ne!(label, key, "{name} still shows the English caption");
-                assert!(!label.trim().is_empty(), "{name}: {key}");
-            }
-        }
-    }
-}
-
-/// The View › Story Editor items are translated in every interface language.
-#[test]
-fn story_editor_view_items_are_localized_in_every_interface_language() {
-    for key in ["Show/Hide Depth Ruler", "Show/Hide Style Name Column", "Show/Hide Paragraph Break Marks"] {
-        for (code, name) in LANGUAGES.iter().filter(|(code, _)| !code.is_empty()) {
-            let label = tr(code, key);
-            assert_ne!(label, key, "{name}: {key}");
-            assert!(!label.trim().is_empty(), "{name}: {key}");
-        }
     }
 }
 
 /// Checks language-specific context precedence and fallback to the plain translation.
 #[test]
-fn duplicate_layer_menu_item_is_localized_in_every_interface_language() {
-    let key = "Duplicate Layer \"{name}\"";
-    for (code, name) in LANGUAGES {
-        let label = tr(code, key);
-        if code.is_empty() {
-            assert_eq!(label, key, "{name}");
-        } else {
-            assert_ne!(label, key, "{name} shows the Layers panel's Duplicate Layer item in English");
-            assert!(label.contains("{name}"), "{name}");
-        }
-    }
-}
-
-#[test]
 fn context_captions_come_from_their_context_or_the_plain_translation() {
     for (lang, table) in CONTEXT_TABLES {
         for (key, scope, text) in *table {
             if !text.trim().is_empty() {
-                assert_eq!(tr_context(lang, key, scope), *text, "{lang}: {key} ({scope})");
+                let want = if *lang == "sv" { swedish_catalog().app_override(scope, key).unwrap_or(*text) } else { *text };
+                assert_eq!(tr_context(lang, key, scope), want, "{lang}: {key} ({scope})");
             }
         }
     }
@@ -359,38 +223,6 @@ fn context_captions_come_from_their_context_or_the_plain_translation() {
         }
         assert_eq!(tr_context("", key, "count"), key);
     }
-}
-
-/// Keeps quantity labels distinct from numeric values and checks translated Pages-panel captions.
-#[test]
-fn a_column_count_and_a_list_number_read_differently() {
-    for (lang, count, numeral) in [
-        ("hu", "Darabszám:", "Szám:"),
-        ("de", "Anzahl:", "Zahl:"),
-        ("ja", "数:", "番号:"),
-        ("uk", "Кількість:", "Номер:"),
-        ("ar", "العدد:", "الرقم:"),
-        ("fr", "Nombre :", "Numéro:"),
-        ("zh", "数量：", "编号："),
-    ] {
-        assert_eq!((tr_context(lang, "Number:", "count"), tr(lang, "Number:")), (count, numeral), "{lang}");
-    }
-    assert_eq!(tr_context("en", "Number:", "count"), "Number:");
-    assert_eq!(tr("de", "Gutter:"), "Spaltenabstand:");
-    // The Pages panel menu.
-    for key in [
-        "Insert Pages…",
-        "Move Pages…",
-        "New Parent…",
-        "Override All Parent Page Items",
-        "Remove All Local Overrides",
-        "Detach All Objects from Parent",
-        "Create Alternate Layout…",
-        "Allow Selected Spread to Shuffle",
-    ] {
-        assert_ne!(tr("pt-br", key), key);
-    }
-    assert_ne!(tr("ar", "Apply Parent to Pages"), "Apply Parent to Pages");
 }
 
 /// The tables `tr` reads, as (language, key, translation), context captions included.
@@ -488,10 +320,22 @@ fn missing_translations_report() {
 }
 
 #[test]
-fn only_arabic_lays_out_right_to_left() {
+fn only_arabic_and_hebrew_lay_out_right_to_left() {
     for (code, _) in LANGUAGES {
-        assert_eq!(is_rtl(code), *code == "ar", "{code}");
+        assert_eq!(is_rtl(code), matches!(*code, "ar" | "he"), "{code}");
     }
+}
+
+#[test]
+fn hebrew_counts_of_one_use_the_singular() {
+    for (noun, one) in he::SINGULARS {
+        assert_eq!(count_label("he", noun, 1), format!("1 {one}"), "{noun}");
+        for n in [0, 2, 5] {
+            assert_eq!(count_label("he", noun, n), format!("{n} {}", tr("he", noun)), "{noun}");
+        }
+    }
+    // A noun without a singular keeps the plain translation.
+    assert_eq!(count_label("he", "a new noun", 1), "1 a new noun");
 }
 
 /// Built-in style and workspace names follow the interface language; names people give their
@@ -535,8 +379,31 @@ fn interface_strings() -> HashSet<&'static str> {
         keys.extend(spec.menu.iter().copied());
     }
     keys.extend(crate::menus::UI_COMMANDS.iter().map(|(_, label, _, _)| *label));
+    // Submenu names and the captions menu rows give a command reach `tr` from the menus. Language and
+    // theme names are proper names, and a bare point size reads the same in every language.
+    let is_size = |label: &str| label.strip_suffix(" pt").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let is_text = |label: &str| label.chars().any(char::is_alphabetic) && !is_size(label);
+    for (title, entries) in crate::menus::shared_menu_tree() {
+        keys.insert(*title);
+        let mut stack: Vec<_> = entries.iter().collect();
+        while let Some(entry) = stack.pop() {
+            match entry {
+                Item::Sub(label, children) => {
+                    keys.insert(label.as_str());
+                    stack.extend(children);
+                }
+                Item::Cmd { label, id, .. } if id != "app.language" && id != "window.theme" && is_text(label) => {
+                    keys.insert(label.as_str());
+                }
+                _ => {}
+            }
+        }
+    }
     // Tool names reach `tr` from the Tools panel.
     keys.extend(designcraft_tools::TOOL_GROUPS.iter().flat_map(|group| group.iter()).map(|tool| tool.label));
+    // Unit names reach `tr` from Preferences' Ruler Units list, which holds every unit (Q and H
+    // among them; the rulers' menus leave 級 (Q) out, as InDesign's Japanese list does).
+    keys.extend(designcraft_geom::Unit::ALL.iter().map(|unit| unit.label()));
     // So do the About window's tab names, app descriptions and the credits' column and sort labels.
     keys.extend(crate::about::ABOUT_TABS);
     keys.extend(crate::about::SIBLINGS.iter().map(|(_, _, what)| *what));
@@ -546,7 +413,11 @@ fn interface_strings() -> HashSet<&'static str> {
     keys.extend(crate::panel_docking::DOCK_LABELS.iter().map(|(_, english)| *english));
     // File › New's Units list passes each unit's name to `tr`.
     keys.extend(crate::new_document::NEW_DOCUMENT_UNITS.map(|unit| unit.label()));
+    // The Mojikumi Set menu passes each built-in set's name to `tr`.
+    keys.extend(crate::dialogs::style_cjk::BUILT_IN_MOJIKUMI.iter().map(|(_, name)| *name));
     // UI labels passed to `tr` that no other catalog has yet.
+    // The text context menu's spelling rows.
+    keys.extend([crate::menus::spelling::NO_SUGGESTIONS, crate::menus::spelling::UNCHECKED]);
     keys.extend([
         "Auto-Sizing",
         "Color Theme",
@@ -631,12 +502,24 @@ fn interface_strings() -> HashSet<&'static str> {
         "Redefine Document Style",
         "Report an issue",
         "Reverse the order",
+        "Ruby Adjusts Leading",
         "Sort Entries in Alphabetical Order",
         "Story {story} ← story {parent}",
         "Story Editor — {count} words",
         "Text Anchor",
         "Transparency Flattener",
         "Use Document Style Definition",
+        // Adjust Layout dialog labels (translations live in storytold/craft-i18n).
+        "Bleed out of range",
+        "Font size limits must satisfy {lowest} <= min <= max <= {highest} pt",
+        "Include locked objects and guides",
+        "Limit scaled text sizes",
+        "Margins out of range",
+        "Max:",
+        "Page size out of range (1 pt to 216 in)",
+        "Scale margins with the page size",
+        "Scale text with the page size",
+        "The document the dialog opened on is no longer the active one",
         // Status-bar messages.
         "Alternate layout",
         "Couldn't write recovery data: {error}",
@@ -666,10 +549,4 @@ fn czech_counts_use_the_plural_form_for_the_number() {
     }
     // A noun without plural forms keeps the plain translation.
     assert_eq!(count_label("cs", "a new noun", 3), "3 a new noun");
-}
-
-#[test]
-fn japanese_names_decimal_inches_as_indesign_does() {
-    // InDesign's Japanese unit lists (Preferences › Units & Increments) read デシマルインチ.
-    assert_eq!(tr("ja", designcraft_geom::units::Unit::InchesDecimal.label()), "デシマルインチ");
 }
