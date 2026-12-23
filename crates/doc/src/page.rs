@@ -21,6 +21,14 @@ impl Margins {
     pub fn uniform(v: f64) -> Self {
         Margins { top: v, bottom: v, inside: v, outside: v }
     }
+
+    /// Whether all four margins are finite, non-negative, and leave a usable interior inside
+    /// `width × height`.
+    pub fn fits(&self, width: f64, height: f64) -> bool {
+        [self.top, self.bottom, self.inside, self.outside].iter().all(|v| v.is_finite() && *v >= 0.0)
+            && self.top + self.bottom < height - 1e-6
+            && self.inside + self.outside < width - 1e-6
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,6 +119,39 @@ impl Columns {
     pub fn mirrored(&self, margin_width: f64) -> Columns {
         let positions = self.valid_positions(margin_width).map(|p| p.iter().rev().map(|&v| inside(margin_width - v, margin_width)).collect());
         Columns { count: self.count, gutter: self.gutter, positions }
+    }
+
+    /// Scale custom column positions from a margin box `width_before` wide to one `width` wide.
+    /// Positions that are invalid for `width_before` or cannot scale into a valid set for `width`
+    /// clear back to `None` (evenly spaced).
+    pub fn scale_positions(&mut self, width_before: f64, width: f64) {
+        if self.positions.is_none() {
+            return;
+        }
+        if self.valid_positions(width_before).is_none() {
+            self.positions = None;
+            return;
+        }
+        if (width - width_before).abs() <= COLUMN_POSITION_TOLERANCE && self.valid_positions(width).is_some() {
+            return;
+        }
+        let factor = width / width_before;
+        if factor.is_finite()
+            && factor > 0.0
+            && let Some(positions) = self.positions.as_mut()
+        {
+            positions.iter_mut().for_each(|p| *p *= factor);
+            // The ends sit exactly on the margins whatever the rounding.
+            if let Some(first) = positions.first_mut() {
+                *first = 0.0;
+            }
+            if let Some(last) = positions.last_mut() {
+                *last = width;
+            }
+        }
+        if self.valid_positions(width).is_none() {
+            self.positions = None;
+        }
     }
 }
 

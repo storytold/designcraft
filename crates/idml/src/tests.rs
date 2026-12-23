@@ -7342,3 +7342,29 @@ fn idml_round_trip_keeps_document_default_margins_separate_from_modified_a_paren
     assert_eq!(back.parents[0].pages[0].margins, designcraft_doc::Margins::uniform(84.0), "A-Parent keeps its own margins");
     assert_eq!((back.parents[0].pages[0].columns.count, back.parents[0].pages[0].columns.gutter), (4, 6.0));
 }
+
+#[test]
+fn legacy_native_doc_with_wide_first_page_exports_fitting_idml_default_margins() {
+    let mut doc = designcraft_doc::Document::new(&designcraft_doc::build::NewDocument {
+        pages: 1,
+        width: 612.0,
+        height: 792.0,
+        facing_pages: false,
+        margins: designcraft_doc::Margins::uniform(36.0),
+        ..Default::default()
+    });
+    {
+        let pg0 = &mut std::sync::Arc::make_mut(&mut doc.spreads[0]).pages[0];
+        pg0.width = 1200.0;
+        pg0.margins = designcraft_doc::Margins { top: 36.0, bottom: 36.0, inside: 350.0, outside: 350.0 };
+        pg0.local_margins = true;
+    }
+    doc.settings.margins = None;
+    doc.settings.columns = None;
+    doc.init_default_margins();
+
+    let bytes = export_idml(&doc);
+    let back = import_idml(&bytes).unwrap();
+    assert!(back.default_margins().fits(612.0, 792.0));
+    assert_eq!(back.default_margins(), designcraft_doc::Margins::uniform(36.0));
+}

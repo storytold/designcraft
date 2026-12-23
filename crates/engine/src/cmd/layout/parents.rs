@@ -1414,4 +1414,46 @@ mod parent_base_tests {
         assert!(appended.margin_rect().width() > 0.0, "appended page must have positive margin box width: {:?}", appended.margins);
         assert_eq!(appended.margins, d.default_margins());
     }
+
+    #[test]
+    fn legacy_different_width_page_preserves_default_column_guides_on_parent_and_resize() {
+        let mut s = crate::Session::new();
+        s.execute(
+            "file.new",
+            &json!({"width": 612.0, "height": 792.0, "pages": 1, "facingPages": false, "margins": 50.0, "columns": 2, "gutter": 12.0}),
+        )
+        .unwrap();
+        s.edit(|d, _| {
+            let pg0 = &mut std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0];
+            pg0.width = 500.0;
+            pg0.columns.positions = Some(vec![0.0, 100.0, 112.0, 400.0]);
+            d.settings.margins = None;
+            d.settings.columns = None;
+            d.mark_differing_margins_local();
+            d.init_default_margins();
+            Ok(())
+        })
+        .unwrap();
+
+        let created = s.execute("layout.parents.new", &json!({"prefix": "B", "name": "Unbased"})).unwrap();
+        let pid = created["id"].as_u64().unwrap();
+        let d = &s.doc().unwrap().doc;
+        let b_parent = d.parents.iter().find(|p| p.id.0 == pid).unwrap();
+        let expected_parent = [0.0, 128.0, 143.36, 512.0];
+        let parent_pos = b_parent.pages[0].columns.positions.as_deref().expect("new parent keeps normalized custom column positions");
+        for (got, want) in parent_pos.iter().zip(expected_parent) {
+            assert!((got - want).abs() < 1e-6, "got {parent_pos:?}, want {expected_parent:?}");
+        }
+
+        s.execute("layout.documentSetup", &json!({"width": 900.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let expected_resized = [0.0, 200.0, 224.0, 800.0];
+        let def_pos = d.default_columns().positions.expect("default positions kept after resize");
+        let pg0_pos = d.page(0).unwrap().columns.positions.clone().expect("page 0 positions kept after resize");
+        for (label, got_pos) in [("default", def_pos), ("page 0", pg0_pos)] {
+            for (got, want) in got_pos.iter().zip(expected_resized) {
+                assert!((got - want).abs() < 1e-6, "{label}: got {got_pos:?}, want {expected_resized:?}");
+            }
+        }
+    }
 }

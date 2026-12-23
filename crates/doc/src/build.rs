@@ -776,12 +776,9 @@ impl Document {
             }
         }
         let template = self.page(at.saturating_sub(1).min(n.saturating_sub(1))).cloned();
-        let margins_fit = |m: Margins, w: f64, h: f64| m.top + m.bottom < h - 1e-6 && m.inside + m.outside < w - 1e-6;
         let dm = self.default_margins();
         let use_doc_defaults = parent.is_none()
-            && template
-                .as_ref()
-                .is_some_and(|t| !t.local_margins && (margins_fit(dm, t.width, t.height) || !margins_fit(t.margins, t.width, t.height)));
+            && template.as_ref().is_some_and(|t| !t.local_margins && (dm.fits(t.width, t.height) || !t.margins.fits(t.width, t.height)));
         let (cols, gutter, margins, default_positions) = match &template {
             Some(t) if !use_doc_defaults => (t.columns.count, t.columns.gutter, t.margins, None),
             _ => {
@@ -1220,9 +1217,85 @@ impl Document {
         })
     }
 
+    /// Sanitize margins loaded from a legacy page or parent (finite and non-negative).
+    fn clean_margins(m: Margins) -> Margins {
+        let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 36.0 };
+        Margins { top: clean(m.top), bottom: clean(m.bottom), inside: clean(m.inside), outside: clean(m.outside) }
+    }
+
+    /// Scale a pair of opposite margins to fit inside `new_dim` when their sum exceeds it.
+    fn fit_margin_axis(a: &mut f64, b: &mut f64, old_dim: f64, new_dim: f64) {
+        if !new_dim.is_finite() || new_dim <= 0.0 {
+            return;
+        }
+        let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let (ca, cb) = (clean(*a), clean(*b));
+        let sum = ca + cb;
+        if !a.is_finite() || !b.is_finite() || sum >= new_dim - 1e-6 {
+            let ratio = if old_dim.is_finite() && old_dim > 1e-6 { new_dim / old_dim } else { 0.0 };
+            let factor = if sum <= 1e-6 {
+                0.0
+            } else if ratio > 0.0 && sum * ratio < new_dim - 1e-6 {
+                ratio
+            } else {
+                ((new_dim - 1e-6).max(0.0) * 0.5) / sum
+            };
+            *a = ca * factor;
+            *b = cb * factor;
+        }
+    }
+
+    /// Pick the source page for legacy document defaults: prefer page 0 if its margins fit the
+    /// document dimensions, else A-Parent's first page if its margins fit, else page 0 or A-Parent.
+    fn legacy_default_source(&self) -> Option<&Page> {
+        let (doc_w, doc_h) = (self.settings.page_width, self.settings.page_height);
+        let p0 = self.page(0);
+        let a0 = self.parents.first().and_then(|p| p.pages.first());
+        if let Some(p) = p0
+            && Self::clean_margins(p.margins).fits(doc_w, doc_h)
+        {
+            return Some(p);
+        }
+        if let Some(p) = a0
+            && Self::clean_margins(p.margins).fits(doc_w, doc_h)
+        {
+            return Some(p);
+        }
+        p0.or(a0)
+    }
+
+    /// Derive default margins from legacy page/parent values, fitted to the document size.
+    fn derived_default_margins(&self) -> Margins {
+        let (mut m, src_w, src_h) = self
+            .legacy_default_source()
+            .map(|p| (Self::clean_margins(p.margins), p.width, p.height))
+            .unwrap_or_else(|| (Margins::uniform(36.0), 0.0, 0.0));
+        Self::fit_margin_axis(&mut m.inside, &mut m.outside, src_w, self.settings.page_width);
+        Self::fit_margin_axis(&mut m.top, &mut m.bottom, src_h, self.settings.page_height);
+        m
+    }
+
+    /// Derive default columns from legacy page/parent values, oriented for right/single pages and
+    /// scaled from the source page's margin box width to the document default margin box width.
+    fn derived_default_columns(&self, dm: Margins) -> Columns {
+        let doc_mw = (self.settings.page_width - dm.inside - dm.outside).max(0.0);
+        let mut c = if let Some(p) = self.legacy_default_source() {
+            let mut c = Self::right_oriented_columns(p);
+            c.scale_positions(p.margin_rect().width(), doc_mw);
+            c
+        } else {
+            Columns::default()
+        };
+        c.count = c.count.clamp(1, crate::MAX_COLUMNS);
+        if !c.gutter.is_finite() || c.gutter < 0.0 {
+            c.gutter = Columns::default().gutter;
+        }
+        c
+    }
+
     /// The document's default margins (set by New Document or Document Setup).
     pub fn default_margins(&self) -> Margins {
-        self.settings.margins.or_else(|| self.page(0).map(|p| p.margins)).unwrap_or_else(|| Margins::uniform(36.0))
+        self.settings.margins.unwrap_or_else(|| self.derived_default_margins())
     }
 
     /// Return `p`'s columns normalized to right/single-page orientation (the convention stored
@@ -1234,34 +1307,18 @@ impl Document {
     /// The document's default columns (set by New Document or imported MarginPreference),
     /// stored in right/single-page orientation.
     pub fn default_columns(&self) -> Columns {
-        self.settings.columns.clone().or_else(|| self.page(0).map(Self::right_oriented_columns)).unwrap_or_default()
+        self.settings.columns.clone().unwrap_or_else(|| self.derived_default_columns(self.default_margins()))
     }
 
     /// Populate document default margins and columns on documents loaded without them (saved
     /// before `DocSettings` stored them), so later parent edits do not rewrite document defaults.
     pub fn init_default_margins(&mut self) {
         if self.settings.margins.is_none() {
-            let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 36.0 };
-            let m = self
-                .page(0)
-                .or_else(|| self.parents.first().and_then(|p| p.pages.first()))
-                .map(|p| Margins {
-                    top: clean(p.margins.top),
-                    bottom: clean(p.margins.bottom),
-                    inside: clean(p.margins.inside),
-                    outside: clean(p.margins.outside),
-                })
-                .unwrap_or_else(|| Margins::uniform(36.0));
-            self.settings.margins = Some(m);
+            self.settings.margins = Some(self.derived_default_margins());
         }
         if self.settings.columns.is_none() {
-            let mut c =
-                self.page(0).or_else(|| self.parents.first().and_then(|p| p.pages.first())).map(Self::right_oriented_columns).unwrap_or_default();
-            c.count = c.count.clamp(1, crate::MAX_COLUMNS);
-            if !c.gutter.is_finite() || c.gutter < 0.0 {
-                c.gutter = Columns::default().gutter;
-            }
-            self.settings.columns = Some(c);
+            let dm = self.default_margins();
+            self.settings.columns = Some(self.derived_default_columns(dm));
         }
     }
 
@@ -2463,5 +2520,113 @@ mod tests {
         empty.spreads.clear();
         empty.insert_pages(None, 1, None).unwrap();
         assert_eq!(empty.page(0).unwrap().columns.positions.as_deref(), Some(custom_pos.as_slice()));
+    }
+
+    #[test]
+    fn legacy_oversized_first_page_margins_reconcile_to_document_size() {
+        // Subcase A: wide page 0 with local margins exceeding document width falls back to A-Parent's fitting margins.
+        let mut with_parent = Document::new(&NewDocument {
+            pages: 1,
+            width: 612.0,
+            height: 792.0,
+            margins: Margins::uniform(36.0),
+            facing_pages: false,
+            ..Default::default()
+        });
+        {
+            let pg0 = &mut Arc::make_mut(&mut with_parent.spreads[0]).pages[0];
+            pg0.width = 1200.0;
+            pg0.margins = Margins { top: 36.0, bottom: 36.0, inside: 350.0, outside: 350.0 };
+            pg0.local_margins = true;
+        }
+        with_parent.settings.margins = None;
+        with_parent.settings.columns = None;
+        with_parent.init_default_margins();
+        assert_eq!(with_parent.default_margins(), Margins::uniform(36.0));
+        assert!(with_parent.check().is_ok());
+
+        // Subcase B: without a fitting parent, page 0's oversized margins scale to fit and keep proportional column positions.
+        let mut no_parent = Document::new(&NewDocument {
+            pages: 1,
+            width: 612.0,
+            height: 792.0,
+            margins: Margins::uniform(36.0),
+            columns: 2,
+            gutter: 12.0,
+            facing_pages: false,
+            ..Default::default()
+        });
+        {
+            let pg0 = &mut Arc::make_mut(&mut no_parent.spreads[0]).pages[0];
+            pg0.width = 1200.0;
+            pg0.margins = Margins { top: 36.0, bottom: 36.0, inside: 350.0, outside: 350.0 };
+            pg0.columns.positions = Some(vec![0.0, 125.0, 137.0, 500.0]);
+        }
+        no_parent.parents.clear();
+        no_parent.settings.margins = None;
+        no_parent.settings.columns = None;
+        no_parent.init_default_margins();
+        let dm = no_parent.default_margins();
+        assert!(dm.fits(612.0, 792.0), "fitted defaults must fit document size: {dm:?}");
+        assert!(dm.inside + dm.outside < 612.0);
+        let doc_mw = 612.0 - dm.inside - dm.outside;
+        let pos = no_parent.default_columns().valid_positions(doc_mw).expect("valid scaled default positions").to_vec();
+        let expected_guide = 125.0 / 500.0 * doc_mw;
+        assert!((pos[1] - expected_guide).abs() < 1e-6, "got {pos:?}, expected guide at {expected_guide}");
+    }
+
+    #[test]
+    fn legacy_different_width_first_page_normalizes_default_column_positions() {
+        let mut d = Document::new(&NewDocument {
+            pages: 1,
+            width: 612.0,
+            height: 792.0,
+            margins: Margins::uniform(50.0),
+            columns: 2,
+            gutter: 12.0,
+            facing_pages: false,
+            ..Default::default()
+        });
+        {
+            let pg0 = &mut Arc::make_mut(&mut d.spreads[0]).pages[0];
+            pg0.width = 500.0;
+            pg0.columns.positions = Some(vec![0.0, 100.0, 112.0, 400.0]);
+        }
+        d.settings.margins = None;
+        d.settings.columns = None;
+
+        let expected = [0.0, 128.0, 143.36, 512.0];
+        let check_positions = |cols: &Columns| {
+            let pos = cols.valid_positions(512.0).expect("valid positions for 512pt doc margin width");
+            assert_eq!(pos.len(), expected.len());
+            for (got, want) in pos.iter().zip(expected) {
+                assert!((got - want).abs() < 1e-6, "got {pos:?}, want {expected:?}");
+            }
+        };
+
+        check_positions(&d.default_columns());
+        d.init_default_margins();
+        check_positions(&d.default_columns());
+
+        // Invalid positions on page 0 clear to None instead of being rescaled as valid guides.
+        let mut invalid = Document::new(&NewDocument {
+            pages: 1,
+            width: 612.0,
+            height: 792.0,
+            margins: Margins::uniform(50.0),
+            columns: 2,
+            gutter: 12.0,
+            facing_pages: false,
+            ..Default::default()
+        });
+        {
+            let pg0 = &mut Arc::make_mut(&mut invalid.spreads[0]).pages[0];
+            pg0.width = 500.0;
+            pg0.columns.positions = Some(vec![0.0, 100.0, 112.0, 999.0]);
+        }
+        invalid.settings.margins = None;
+        invalid.settings.columns = None;
+        invalid.init_default_margins();
+        assert_eq!(invalid.default_columns().positions, None);
     }
 }

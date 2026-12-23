@@ -793,24 +793,7 @@ pub(super) fn set_margins_columns(pg: &mut designcraft_doc::Page, p: &Value) {
 /// `width_before` wide and now has another width, they scale with it, as InDesign's do; a set
 /// that doesn't scale into a valid one goes back to the even split rather than stay hidden.
 pub(super) fn scale_column_positions(columns: &mut designcraft_doc::Columns, width_before: f64, width: f64) {
-    if (width - width_before).abs() <= GUTTER_TOLERANCE && columns.valid_positions(width).is_some() {
-        return;
-    }
-    let Some(positions) = columns.positions.as_mut() else { return };
-    let factor = width / width_before;
-    if factor.is_finite() && factor > 0.0 {
-        positions.iter_mut().for_each(|p| *p *= factor);
-        // The ends sit exactly on the margins whatever the rounding.
-        if let Some(first) = positions.first_mut() {
-            *first = 0.0;
-        }
-        if let Some(last) = positions.last_mut() {
-            *last = width;
-        }
-    }
-    if columns.valid_positions(width).is_none() {
-        columns.positions = None;
-    }
+    columns.scale_positions(width_before, width);
 }
 
 /// Scales `pg`'s dragged column positions from `width_before` to its current margin box width.
