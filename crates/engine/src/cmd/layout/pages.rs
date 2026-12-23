@@ -452,6 +452,52 @@ mod page_size_tests {
     }
 
     #[test]
+    fn document_setup_moves_spread_guides_by_their_old_liquid_owner() {
+        for binding in ["leftToRight", "rightToLeft"] {
+            for rule in ["reCenter", "scale", "objectBased", "guideBased"] {
+                let mut s = crate::Session::new();
+                s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792})).unwrap();
+                s.execute("layout.documentSetup", &json!({"binding": binding})).unwrap();
+                let right = s.doc().unwrap().doc.spreads[1].pages.iter().position(|page| page.x == 612.0).unwrap();
+                s.execute("liquid.pageRule", &json!({"pages": [2 + right], "rule": rule})).unwrap();
+                // Store on the opposite page. At 650 the guide would be over the left page after widening.
+                for (page, orientation, position) in [(1 - right, "vertical", 650), (right, "vertical", 500), (right, "horizontal", 200)] {
+                    s.execute(
+                        "guide.add",
+                        &json!({"spread": 1, "page": page, "orientation": orientation, "position": position, "spreadGuide": true}),
+                    )
+                    .unwrap();
+                }
+
+                s.execute("layout.documentSetup", &json!({"width": 700, "adjustLayout": false})).unwrap();
+                let pages = &s.doc().unwrap().doc.spreads[1].pages;
+                let mut positions = pages.iter().flat_map(|p| p.guides.iter().map(|g| g.position)).collect::<Vec<_>>();
+                positions.sort_by(f64::total_cmp);
+                assert_eq!(positions, [200.0, 500.0, 738.0], "{binding} {rule}");
+            }
+        }
+    }
+
+    #[test]
+    fn document_setup_moves_flagged_spread_guide_after_judging_the_original_crossing() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792})).unwrap();
+        s.execute("liquid.pageRule", &json!({"pages": [3], "rule": "guideBased"})).unwrap();
+        let frame = s.execute("frame.create", &json!({"spread": 1, "rect": [780, 80, 850, 100]})).unwrap();
+        let id = designcraft_doc::ItemId(frame["id"].as_u64().unwrap());
+        s.execute("guide.add", &json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 800, "spreadGuide": true})).unwrap();
+        s.execute("guide.liquid", &json!({"spread": 1, "page": 1, "index": 0})).unwrap();
+
+        s.execute("layout.documentSetup", &json!({"width": 700, "adjustLayout": false})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let bounds = d.item(id).unwrap().bounds();
+        assert!((bounds.width() - 70.0 * 700.0 / 612.0).abs() < 1e-6, "{bounds:?}");
+        let guide = &d.spreads[1].pages[1].guides[0];
+        assert!(guide.spread && guide.liquid);
+        assert_eq!(guide.position, 888.0);
+    }
+
+    #[test]
     fn inserting_pages_keeps_a_spread_guide_over_the_original_page() {
         let mut session = crate::Session::new();
         session.execute("file.new", &json!({"pages":7,"width":612,"height":792,"facingPages":true})).unwrap();

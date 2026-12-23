@@ -12,6 +12,37 @@ use super::parents::{new_parent, parent_options, parent_page_size, parent_page_t
 use super::sections::{ChapterEdit, SectionEdit, chapter_numbering, start_number};
 use super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Margins, Result, SpreadId, Value, bad, cmd, has_doc, json, ok, str_param};
 
+/// Without Adjust Layout only liquid pages carry guides. Resolve spread guides before
+/// the page origins change, since they can be stored on a different page.
+fn relayout_liquid_guides(sp: &mut designcraft_doc::Spread, liquid_pages: &std::collections::HashSet<designcraft_doc::PageId>) {
+    if !sp.pages.iter().any(|pg| liquid_pages.contains(&pg.id)) {
+        sp.relayout_page_bounds();
+        return;
+    }
+    let old_x: Vec<_> = sp.pages.iter().map(|pg| pg.x).collect();
+    let mut carried = Vec::new();
+    for (stored, pg) in sp.pages.iter().enumerate() {
+        for (index, guide) in pg.guides.iter().enumerate() {
+            if guide.spread && guide.orientation == designcraft_doc::Orientation::Vertical {
+                let owner = sp.page_under_guide(stored, guide.position);
+                if liquid_pages.contains(&sp.pages[owner].id) {
+                    carried.push((stored, index, owner));
+                }
+            }
+        }
+    }
+    sp.relayout_page_bounds();
+    for (pg, &old) in sp.pages.iter_mut().zip(&old_x).filter(|(pg, _)| liquid_pages.contains(&pg.id)) {
+        let new = pg.x;
+        pg.x = old;
+        pg.move_to(new);
+    }
+    for (stored, index, owner) in carried {
+        let dx = sp.pages[owner].x - old_x[owner];
+        sp.pages[stored].guides[index].position += dx;
+    }
+}
+
 fn numbering_edit(s: &crate::Session, p: &Value) -> Result<(SectionEdit, Option<ChapterEdit>)> {
     let section = SectionEdit::parse("layout.numberingOptions", s, p)?;
     let chapter = match p.get("chapter") {
@@ -578,14 +609,7 @@ pub fn specs() -> Vec<CommandSpec> {
                                 sp.relayout();
                                 continue;
                             }
-                            // Without Adjust Layout, items stay in spread coordinates, so guides do too.
-                            let old_x: Vec<f64> = sp.pages.iter().map(|pg| pg.x).collect();
-                            sp.relayout_page_bounds();
-                            for (pg, old) in sp.pages.iter_mut().zip(old_x).filter(|(pg, _)| liquid_pages.contains(&pg.id)) {
-                                let new = pg.x;
-                                pg.x = old;
-                                pg.move_to(new);
-                            }
+                            relayout_liquid_guides(sp, &liquid_pages);
                         }
                     }
                     if let Some(m) = margins {
