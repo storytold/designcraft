@@ -374,7 +374,7 @@ pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Foun
             let Some((ei, e)) = entries.iter().enumerate().find(|(_, e)| e.style == st.paras[pi].style) else { continue };
             let text: String = st.text[r.clone()]
                 .chars()
-                .filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c))
+                .filter(|c| !designcraft_doc::is_story_marker(*c))
                 .map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c })
                 .collect();
             let text = text.trim().to_string();
@@ -389,8 +389,9 @@ pub fn collect(d: &Document, entries: &[TocEntry], skip: &[StoryId]) -> Vec<Foun
             }
             let Some(loc) = d.find(ft.frame) else { continue };
             let SpreadRef::Doc(si) = loc.spread else { continue };
-            let Some(item) = d.item(ft.frame) else { continue };
-            let b = item.bounds();
+            let Some(item) = d.item_at(&loc) else { continue };
+            // A group's transform moves its members, so measure under the parent groups.
+            let b = item.bounds_under(d.parent_xf(&loc)).unwrap_or_default();
             let in_spread = d.spreads[si].page_at_x(b.center().x).unwrap_or(0);
             let abs = d.first_page_of_spread(si) + in_spread;
             out.push(Found {
@@ -963,6 +964,27 @@ mod tests {
         }
         s.execute("layout.pages.insert", &json!({"count": 1})).unwrap();
         (s, 2)
+    }
+
+    #[test]
+    fn toc_page_number_follows_a_heading_in_a_moved_group() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
+        let pages = &s.doc().unwrap().doc.spreads[1].pages;
+        let (left, right) = (pages[0].x, pages[1].x);
+        let rect = [left + 36.0, 36.0, left + 236.0, 136.0];
+        let r = s.execute("frame.create", &json!({"spread": 1, "rect": rect, "content": "text", "text": "Apples"})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
+        let other = s.execute("frame.create", &json!({"spread": 1, "rect": [left + 36.0, 200.0, left + 86.0, 250.0]})).unwrap();
+        let group = s.execute("object.group", &json!({"ids": [r["id"], other["id"]]})).unwrap()["id"].clone();
+        s.execute("toc.generate", &json!({"styles": ["Head"], "page": 1})).unwrap();
+        assert_eq!(toc_lines(&s)[1].0, "Apples\t2");
+
+        s.execute("transform.move", &json!({"ids": [group], "dx": right - left, "dy": 0})).unwrap();
+        s.execute("toc.update", &json!({})).unwrap();
+        assert_eq!(toc_lines(&s)[1].0, "Apples\t3");
     }
 
     /// The table of contents' character runs as (text, character style), merged by style.
