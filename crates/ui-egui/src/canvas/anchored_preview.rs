@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::render::{screen_options, screen_post};
+use super::render::screen_options;
 use super::{Affine, CanvasLayout, Color32, DesignApp, Document, Overlay, Rect, Xf};
 
 #[derive(Clone, PartialEq)]
@@ -29,7 +29,7 @@ pub(super) fn paint(
     else {
         return;
     };
-    let Some(original) = doc.story(anchor.story).and_then(|story| story.objects.get(anchor.index)).map(|object| &object.item) else { return };
+    let Some(original) = anchor.object(doc).map(|object| &object.item) else { return };
     let Some(item) = app.session.anchored_resize_preview(*anchor, *from, *to, *content) else { return };
     let outset = designcraft_render::effect_outset(original).max(designcraft_render::effect_outset(&item));
     let rect = xf.rect(area.inflate(outset + 2.0, outset + 2.0)).intersect(painter.clip_rect());
@@ -54,8 +54,7 @@ pub(super) fn paint(
         let mut options = screen_options(app, layout, false, scale);
         options.background = Some(background.to_array());
         options.anchored_preview = Some(Arc::new(item));
-        let mut image = app.canvas.patcher.render(doc, &app.session.cache, &placed, size, view, &options);
-        screen_post(app, &mut image);
+        let image = app.canvas.patcher.render(doc, &app.session.cache, &placed, size, view, &options);
         let pixels = egui::ColorImage::from_rgba_premultiplied([image.width as usize, image.height as usize], &image.pixels);
         let texture = match cached {
             Some((_, mut texture)) => {
