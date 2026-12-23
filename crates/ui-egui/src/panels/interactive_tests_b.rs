@@ -24,7 +24,7 @@ fn fixture(mut app: DesignApp, panel: fn(&mut DesignApp, &mut egui::Ui)) -> Harn
     let ctx = egui::Context::default();
     app.install_framework(&ctx);
     let mut ready = false;
-    let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(320.0, 480.0)).build_ui_state(
+    let mut h = Harness::builder().with_step_dt(TEST_FRAME).with_context(ctx).with_size(egui::vec2(320.0, 480.0)).build_ui_state(
         move |ui, state: &mut Window| {
             if !ready {
                 crate::theme::install_fonts(ui.ctx(), "");
