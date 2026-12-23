@@ -8,10 +8,14 @@
 //! the edit. The result is the composition a full pass over the edited story gives.
 //!
 //! Only plain stories are traced ([`plain`]): the features left out carry state between
-//! paragraphs that the trace does not hold, or move lines after they are set. Footnotes are
-//! covered ([`NoteTrace`]) unless they span columns. A composition that
-//! goes back over a paragraph (keep options, column balancing, hyphenation across columns)
-//! leaves no trace, and one that does so while it reuses a trace is abandoned for a full pass.
+//! paragraphs that the trace does not hold, or move lines after they are set.
+//! [`NoteTrace`] covers footnotes unless they span columns or any footnote shows the section marker
+//! or contains a cross-reference or a table. In those cases, and for stories with endnotes,
+//! we compose the whole story. Adding, removing or changing a footnote also requires a full pass.
+//!
+//! A composition that goes back over a paragraph (keep options, column balancing, hyphenation
+//! across columns) leaves no trace, and one that does so while it reuses a trace is abandoned
+//! for a full pass.
 
 use std::rc::Rc;
 
