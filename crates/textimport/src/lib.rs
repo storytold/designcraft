@@ -10,9 +10,13 @@
 
 mod docx;
 pub mod export;
+mod html;
+pub use html::MAX_HTML_CELLS;
 mod markdown;
+mod numfmt;
 mod ods;
 mod rtf;
+mod sheet;
 pub mod tagged;
 mod xls;
 mod xlsx;
@@ -24,7 +28,7 @@ pub const DATA_MERGE_MAX_COLS: usize = 200;
 
 /// Worksheet rows for data merge. Empty cells inside the header width are kept.
 /// `sheet` names a worksheet; `None` is the first sheet in workbook order.
-/// Place keeps [`xlsx::import`], which drops empty cells.
+/// Place uses [`import_with`], which drops empty cells.
 pub fn xlsx_records(bytes: &[u8], sheet: Option<&str>) -> Result<Vec<Vec<String>>, ImportError> {
     xlsx::records(bytes, sheet)
 }
@@ -50,6 +54,54 @@ pub struct Imported {
     pub default_para: Option<String>,
     /// Anything the import couldn't keep (images, fields, …).
     pub warnings: Vec<String>,
+    /// Spreadsheet pictures for graphic cells of the story's table.
+    pub pictures: Vec<ImportedPicture>,
+    /// The colours the story's cell fills, strokes and text name, by the name it uses: the
+    /// importer turns each into a document swatch and renames the uses.
+    pub colors: Vec<(String, designcraft_doc::color::Color)>,
+}
+
+/// A spreadsheet picture for the graphic cell at `row`, `col` of the imported table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedPicture {
+    pub row: usize,
+    pub col: usize,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+pub use designcraft_doc::{SheetAlign, SheetImport, SheetTable};
+
+/// What a workbook offers the Spreadsheet Import Options (`place.sheets`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SheetsInfo {
+    /// `xlsx`, `xls` or `ods`.
+    pub format: &'static str,
+    /// The worksheets in workbook order (chart and dialog sheets left out).
+    pub sheets: Vec<SheetInfo>,
+    /// Range names that are one rectangular range, hidden names left out.
+    pub names: Vec<RangeName>,
+    /// Whether the format gives cell formatting, pictures and hidden rows and columns.
+    pub formatting: bool,
+    pub pictures: bool,
+    pub hidden_cells: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SheetInfo {
+    pub name: String,
+    pub hidden: bool,
+    /// `A1:G15`; `None` for an empty sheet.
+    pub used_range: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RangeName {
+    pub name: String,
+    /// The sheet the name is scoped to; `None`: workbook-wide.
+    pub sheet: Option<String>,
+    /// `Sheet1!A1:G15`.
+    pub range: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -94,27 +146,79 @@ pub fn is_text_file(name: &str) -> bool {
         )
 }
 
-/// Import `bytes` (format from the file name, else sniffed).
-pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
+/// The workbook formats this crate reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Workbook {
+    Xlsx,
+    Xls,
+    Ods,
+}
+
+/// The workbook format of `bytes`, by name or, as [`import`] does, by content.
+fn workbook_format(name: &str, bytes: &[u8]) -> Option<Workbook> {
     if is_ods_name(name) || (bytes.starts_with(b"PK") && craft_ods::is_ods(bytes)) {
-        return ods::import(bytes);
+        return Some(Workbook::Ods);
+    }
+    if markdown::is_markdown(name) {
+        return None;
+    }
+    match craft_file_formats::detect(name, bytes) {
+        Some(craft_file_formats::Format::Xlsx) => Some(Workbook::Xlsx),
+        Some(craft_file_formats::Format::LegacyExcel) if is_xls_extension(name) => Some(Workbook::Xls),
+        None if craft_xls::is_xls(bytes) => Some(Workbook::Xls),
+        _ => None,
+    }
+}
+
+/// Is `bytes` a workbook (`.xlsx`, `.xls`, `.ods`), by name or, as [`import`] does, by content?
+pub fn is_spreadsheet(name: &str, bytes: &[u8]) -> bool {
+    workbook_format(name, bytes).is_some()
+}
+
+/// [`import`] with Spreadsheet Import Options; other formats ignore `sheet`.
+pub fn import_with(name: &str, bytes: &[u8], sheet: &SheetImport) -> Result<Imported, ImportError> {
+    match workbook_format(name, bytes) {
+        Some(Workbook::Ods) => return ods::import_with(bytes, sheet),
+        Some(Workbook::Xlsx) => return xlsx::import_with(bytes, sheet),
+        Some(Workbook::Xls) => return xls::import_with(bytes, sheet),
+        None => {}
     }
     if markdown::is_markdown(name) {
         return markdown::import(bytes);
     }
     match craft_file_formats::detect(name, bytes) {
-        Some(craft_file_formats::Format::Xlsx) => return xlsx::import(bytes),
-        Some(craft_file_formats::Format::LegacyExcel) if is_xls_extension(name) => return xls::import(bytes),
         Some(craft_file_formats::Format::Docx) => return docx::import(bytes),
         Some(craft_file_formats::Format::Rtf) => return rtf::import(bytes),
         Some(craft_file_formats::Format::TaggedText) => return tagged::import(bytes),
         Some(craft_file_formats::Format::LegacyDoc) => {
             return Err(ImportError::Unsupported("legacy Word .doc (save it as .docx)".into()));
         }
-        None if craft_xls::is_xls(bytes) => return xls::import(bytes),
         _ => {}
     }
     Ok(plain(&tagged::decode(bytes)))
+}
+
+/// HTML from the system clipboard, already decoded (the markup's own charset is not applied
+/// again): tables with their merged cells, and text with its emphasis. [`ImportError::TooLarge`]
+/// when its tables hold more than [`MAX_HTML_CELLS`] cells together.
+pub fn import_html(text: &str) -> Result<Imported, ImportError> {
+    html::import(text)
+}
+
+/// The worksheets and range names of a workbook, for the Spreadsheet Import Options.
+pub fn sheets(name: &str, bytes: &[u8]) -> Result<SheetsInfo, ImportError> {
+    match workbook_format(name, bytes) {
+        Some(Workbook::Xlsx) => xlsx::sheets(bytes),
+        Some(Workbook::Xls) => xls::sheets(bytes),
+        Some(Workbook::Ods) => ods::sheets(bytes),
+        None => Err(ImportError::Unsupported("not a spreadsheet".into())),
+    }
+}
+
+/// Import `bytes` (format from the file name, else sniffed). A workbook gives one plain table of
+/// its first worksheet's used range.
+pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
+    import_with(name, bytes, &SheetImport::default())
 }
 
 /// Plain text: line breaks become paragraphs (CRLF / CR normalised). The private-use characters
@@ -124,13 +228,13 @@ pub fn plain(text: &str) -> Imported {
     let t = text.trim_start_matches('\u{FEFF}').replace("\r\n", "\n").replace('\r', "\n");
     let t = drop_story_markers(&t);
     let story = Story::with_text(designcraft_doc::StoryId(0), &t, Default::default());
-    Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings: vec![] }
+    Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings: vec![], pictures: vec![], colors: vec![] }
 }
 
 /// `text` without the private-use characters (U+E000–U+E1FF) that stories use as markers: a
 /// stray one in a source file would be read as a marker without its payload.
 pub(crate) fn drop_story_markers(text: &str) -> String {
-    text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect()
+    designcraft_doc::without_markers(text).collect()
 }
 
 #[cfg(test)]
@@ -222,6 +326,70 @@ mod tests {
         assert!(i.warnings.iter().any(|w| w.contains("Link targets")), "{:?}", i.warnings);
         let i = import("anchor.md", b"<a id=\"top\"></a>\n\nJust text\n\n| A |\n|---|\n| <a name=\"x\"></a>b |\n").unwrap();
         assert!(i.warnings.is_empty(), "an anchor loses nothing: {:?}", i.warnings);
+    }
+
+    #[test]
+    fn oversized_or_malformed_html_tables_import_without_panic() {
+        let nested = format!("{}deep", "<table><tr><td>".repeat(500));
+        let wide = format!("<table><tr>{}</tr></table>", "<td>x".repeat(5_000));
+        let unclosed = "<table><tr><td>a<td>b<tr><td>c".to_string();
+        for html in [nested, wide, unclosed] {
+            let i = import_html(&html).unwrap();
+            assert!(!i.story.tables.is_empty(), "{}", &html[..40.min(html.len())]);
+            for t in i.story.tables.values() {
+                assert!(t.ncols() <= craft_wordmodel::table::MAX_COLS && t.nrows() <= craft_wordmodel::table::MAX_ROWS);
+            }
+        }
+        // Many tables, each within its caps, that hold more cells together than one import builds:
+        // each a row widened to the widest colspan the reader keeps (63), then one cell a row.
+        let table = format!("<table><tr><td colspan=63>x</td></tr>{}</table>", "<tr><td>y</td></tr>".repeat(9));
+        let many = table.repeat(MAX_HTML_CELLS / (10 * 63) + 1);
+        assert!(matches!(import_html(&many), Err(ImportError::TooLarge(_))));
+    }
+
+    /// The cell budget holds for the whole import, not per table: ten tables, each well within the
+    /// table caps, are refused together once their cells pass it, however the cells are asked for.
+    #[test]
+    fn clipboard_html_has_one_cell_budget_across_tables() {
+        // Each table is 3 × 4 cells: twelve cell tags, or one row widened by a colspan, or rowspans.
+        let tags = "<table><tr><td>a<td>b<td>c<td>d<tr><td>e<td>f<td>g<td>h<tr><td>i<td>j<td>k<td>l</table>".repeat(10);
+        let colspan = "<table><tr><td colspan=4>a</td></tr><tr><td>b</td></tr><tr><td>c</td></tr></table>".repeat(10);
+        let rowspan = "<table><tr><td rowspan=3>a<td>b<td>c<td>d<tr><td>e<td>f<td>g<tr><td>h<td>i<td>j</table>".repeat(10);
+        for html in [&tags, &colspan, &rowspan] {
+            let all = html::import_within(html, 120).unwrap();
+            assert_eq!(all.story.tables.len(), 10, "within the budget every table comes in: {html}");
+            assert!(all.story.tables.values().all(|t| (t.nrows(), t.ncols()) == (3, 4)), "{html}");
+            assert!(matches!(html::import_within(html, 119), Err(ImportError::TooLarge(_))), "one cell over the budget: {html}");
+        }
+        // The cells the reader makes count too, where the table then keeps fewer (rows past its cap).
+        let long = format!("<table>{}</table>", "<tr><td>x</td></tr>".repeat(designcraft_doc::table::MAX_TABLE_ROWS + 1));
+        let budget = designcraft_doc::table::MAX_TABLE_ROWS;
+        assert!(matches!(html::import_within(&long, budget), Err(ImportError::TooLarge(_))));
+    }
+
+    #[test]
+    fn clipboard_html_keeps_its_text_and_merged_cells() {
+        // The clipboard read already decoded the text: the markup's charset must not apply again.
+        let html = r#"<html><head><meta charset="windows-1252"></head><body><table>
+            <tr><th colspan="2">Head</th><th>Next</th></tr>
+            <tr><td rowspan="2">café</td><td>b</td></tr>
+            <tr><td>d</td></tr>
+            </table></body></html>"#;
+        let i = import_html(html).unwrap();
+        let t = i.story.tables.values().next().unwrap();
+        let at = |s: &str| {
+            let mut cells = (0..t.nrows()).flat_map(|r| (0..t.ncols()).map(move |c| (r, c)));
+            cells.find(|&(r, c)| t.cell(r, c).is_some_and(|x| x.text.text.trim() == s)).unwrap()
+        };
+        let (head, next, cafe, b, d) = (at("Head"), at("Next"), at("café"), at("b"), at("d"));
+        let head_span = t.cell(head.0, head.1).unwrap().col_span as usize;
+        assert!(head_span > 1, "the colspan is kept");
+        assert_eq!(next, (head.0, head.1 + head_span), "the cell after the colspan follows it");
+        let cafe_cell = t.cell(cafe.0, cafe.1).unwrap();
+        assert!(cafe_cell.row_span > 1, "the rowspan is kept");
+        let after_cafe = cafe.1 + cafe_cell.col_span as usize;
+        assert_eq!(b.1, after_cafe, "the cell beside the rowspan follows it");
+        assert_eq!(d, (cafe.0 + 1, after_cafe), "the next row's cell sits beside the rowspan");
     }
 
     #[test]

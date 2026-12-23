@@ -41,6 +41,7 @@ enum Drag {
         start: Point,
         origin_spread: SpreadRef,
         bounds0: Option<Rect>,
+        item_bounds0: Vec<(SpreadRef, bool, Rect)>,
         exclude: Vec<ItemId>,
         content: bool,
     },
@@ -248,6 +249,59 @@ fn spread_delta_to_canvas(xf: Affine, d: Vec2) -> Vec2 {
     (xf * Point::new(d.x, d.y)) - (xf * Point::ORIGIN)
 }
 
+/// True intersection of two rectangles, returning `None` when they are disjoint (unlike
+/// `kurbo::Rect::intersect`, which clamps disjoint bounds to zero area). Boundary touches and
+/// zero-width/zero-height lines inside `b` return `Some`.
+fn clip_rect(a: Rect, b: Rect) -> Option<Rect> {
+    let (x0, x1) = (a.x0.max(b.x0), a.x1.min(b.x1));
+    let (y0, y1) = (a.y0.max(b.y0), a.y1.min(b.y1));
+    (x0 <= x1 && y0 <= y1).then_some(Rect::new(x0, y0, x1, y1))
+}
+
+/// Starting bounds for a move drag: the content's bounds (with no per-item bounds), or the
+/// selection's visible bounds plus each unlocked item's own bounds.
+fn move_start_bounds(cx: &ToolContext, content: bool, exclude: &[ItemId]) -> (Option<Rect>, Vec<(SpreadRef, bool, Rect)>) {
+    if content { (content_bounds(cx), Vec::new()) } else { (cx.selection_visible_bounds(), moving_item_bounds(cx, exclude)) }
+}
+
+/// For each unlocked id in `ids` (in that order): its spread, whether it is a top-level item and
+/// its visible bounds in spread coordinates. Found in one walk of the document (a search per id
+/// made a big selection quadratic), with the same first match per id as `Document::find`.
+fn moving_item_bounds(cx: &ToolContext, ids: &[ItemId]) -> Vec<(SpreadRef, bool, Rect)> {
+    let mut want: std::collections::HashSet<ItemId> = ids.iter().copied().collect();
+    let mut found: std::collections::HashMap<ItemId, (SpreadRef, bool, Rect)> = std::collections::HashMap::new();
+    'spreads: for r in cx.doc.spread_refs() {
+        let Some(sp) = cx.doc.spread(r) else { continue };
+        for top in &sp.items {
+            // Pre-order with an explicit stack: a deep group tree must not exhaust the call stack.
+            let mut stack = vec![(std::slice::from_ref(top).iter(), Affine::IDENTITY, true)];
+            while let Some((kids, parent, top_level)) = stack.last_mut() {
+                let (parent, top_level) = (*parent, *top_level);
+                let Some(it) = kids.next() else {
+                    stack.pop();
+                    continue;
+                };
+                if want.remove(&it.id)
+                    && !it.locked
+                    && let Some(b) = crate::layout::item_visible_bounds(it)
+                {
+                    found.insert(it.id, (r, top_level, parent.transform_rect_bbox(b)));
+                }
+                if want.is_empty() {
+                    break 'spreads;
+                }
+                if !it.children().is_empty() {
+                    stack.push((it.children().iter(), parent * it.xf, false));
+                }
+            }
+        }
+        if want.is_empty() {
+            break;
+        }
+    }
+    ids.iter().filter_map(|id| found.get(id).copied()).collect()
+}
+
 /// The anchor points inside `r` (canvas) of the unlocked, visible paths, groups' members included.
 fn anchors_in(cx: &ToolContext, r: Rect) -> Vec<(ItemId, usize, usize)> {
     fn walk_item(cx: &ToolContext, it: &Item, r: Rect, out: &mut Vec<(ItemId, usize, usize)>) {
@@ -272,9 +326,12 @@ fn anchors_in(cx: &ToolContext, r: Rect) -> Vec<(ItemId, usize, usize)> {
     }
     let mut out = Vec::new();
     for slot in &cx.layout.slots {
+        let Some(clip) = clip_rect(r, slot.pasteboard) else {
+            continue;
+        };
         if let Some(sp) = cx.doc.spread(slot.spread) {
             for it in &sp.items {
-                walk_item(cx, it, r, &mut out);
+                walk_item(cx, it, clip, &mut out);
             }
         }
     }
@@ -290,24 +347,22 @@ fn guides_crossing(cx: &ToolContext, r: Rect) -> Vec<Value> {
     let mut out = Vec::new();
     for slot in &cx.layout.slots {
         let Some(sp) = cx.doc.spread(slot.spread) else { continue };
-        let pasteboard = slot.xf.inverse().transform_rect_bbox(cx.layout.pasteboard);
+        let pasteboard = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
         for (pi, pg) in sp.pages.iter().enumerate() {
             for (gi, g) in pg.guides.iter().enumerate() {
                 if !g.editable_in(cx.doc) {
                     continue;
                 }
-                // The line as the canvas draws it: a spread guide crosses the pasteboard (a
-                // vertical one the spread's height and a little), a page guide its page.
-                let span = match (g.spread, g.orientation) {
-                    (false, _) => pg.bounds(),
-                    (true, designcraft_doc::Orientation::Horizontal) => pasteboard,
-                    (true, designcraft_doc::Orientation::Vertical) => sp.bounds().inflate(0.0, 36.0),
-                };
+                // The line as the canvas draws it: a spread guide crosses its spread's pasteboard,
+                // a page guide its page.
+                let span = if g.spread { pasteboard } else { pg.bounds() };
                 let line = match g.orientation {
                     designcraft_doc::Orientation::Horizontal => Rect::new(span.x0, g.position, span.x1, g.position),
                     designcraft_doc::Orientation::Vertical => Rect::new(g.position, span.y0, g.position, span.y1),
                 };
-                let b = slot.xf.transform_rect_bbox(line);
+                let Some(b) = clip_rect(slot.xf.transform_rect_bbox(line), slot.pasteboard) else {
+                    continue;
+                };
                 if b.x0 <= r.x1 && b.x1 >= r.x0 && b.y0 <= r.y1 && b.y1 >= r.y0 {
                     out.push(json!({"spread": slot.spread, "page": pi, "index": gi}));
                 }
@@ -661,7 +716,10 @@ fn content_handle_at(cx: &ToolContext, p: Point) -> Option<(ItemId, usize)> {
 fn anchored_handle_at(cx: &ToolContext, p: Point) -> Option<(crate::anchored::Placed, usize)> {
     let pl = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)?;
     let tol = cx.tol(5.0);
-    let h = handles(pl.canvas_rect).iter().position(|h| (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol)?;
+    // A handle in the hidden part of an object in a nested table can't be grabbed. Inflated, as
+    // `contains` leaves out the right and bottom edges, where handles sit.
+    let shown = pl.hit_rect.inflate(1e-6, 1e-6);
+    let h = handles(pl.canvas_rect).iter().position(|h| shown.contains(*h) && (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol)?;
     Some((pl, h))
 }
 
@@ -671,7 +729,7 @@ fn anchored_content_is_frontmost(cx: &ToolContext, placed: &crate::anchored::Pla
 }
 
 fn anchored_select(pl: &crate::anchored::Placed) -> Action {
-    Action::Exec("anchored.select".into(), json!({"story": pl.sel.story.0, "index": pl.sel.index}))
+    Action::Exec("anchored.select".into(), crate::anchored::params(pl.sel))
 }
 
 /// The box of `it` in its own space when `m` (its own space to the canvas) turns it off the
@@ -1295,7 +1353,7 @@ impl SelectionTool {
     }
 
     fn pointer_drag_move(&mut self, cx: &ToolContext, ev: &PointerEvent, drag: Drag) -> Vec<Action> {
-        let Drag::Move { start, origin_spread, bounds0, exclude, content } = drag else { return vec![] };
+        let Drag::Move { start, origin_spread, bounds0, item_bounds0, exclude, content } = drag else { return vec![] };
         let p = ev.pos;
 
         let mut d: Vec2 = p - start;
@@ -1326,6 +1384,27 @@ impl SelectionTool {
         let q0 = b0s.map_or(Point::ORIGIN, |b| Point::new(b.x0, b.y0));
         // Same corner conversion transform.move already uses when the spread changes.
         let mut landed = cx.layout.to_spread(target, cx.layout.to_canvas(origin_spread, q0 + ds));
+        let target_pointer = cx.layout.to_spread(target, p);
+        let copying = ev.mods.alt && !content;
+        let snap_at = |rect: Rect, xe: [bool; 3], ye: [bool; 3]| {
+            crate::snap::snap(
+                cx,
+                SnapRequest {
+                    spread: target,
+                    gesture: Gesture::Move,
+                    rect,
+                    x_edges: xe,
+                    y_edges: ye,
+                    exclude: &exclude,
+                    exclude_guides: &[],
+                    copying,
+                    lengths: [None, None],
+                    angle: None,
+                    radius: 0.0,
+                    pointer: target_pointer,
+                },
+            )
+        };
         // Command suspends snapping. A Shift-locked spread axis is not offered.
         if !ev.mods.cmd
             && cx.snap.any()
@@ -1337,23 +1416,7 @@ impl SelectionTool {
                 let shift = landed - q0;
                 Rect::new(b0.x0 + shift.x, b0.y0 + shift.y, b0.x1 + shift.x, b0.y1 + shift.y)
             };
-            let hit = crate::snap::snap(
-                cx,
-                SnapRequest {
-                    spread: target,
-                    gesture: Gesture::Move,
-                    rect: proposed,
-                    x_edges,
-                    y_edges,
-                    exclude: &exclude,
-                    exclude_guides: &[],
-                    copying: ev.mods.alt && !content,
-                    lengths: [None, None],
-                    angle: None,
-                    radius: 0.0,
-                    pointer: cx.layout.to_spread(target, p),
-                },
-            );
+            let hit = snap_at(proposed, x_edges, y_edges);
             if target == origin_spread {
                 if x_edges != [false, false, false] && hit.delta.x.is_finite() {
                     ds.x += hit.delta.x;
@@ -1373,12 +1436,45 @@ impl SelectionTool {
         }
         // Same spread: dx, dy are the origin spread translation. Crossing: the corner
         // conversion, so the reparented item lands on the snapped target point.
-        let (dx, dy) = if target == origin_spread {
+        let (mut dx, mut dy) = if target == origin_spread {
             (ds.x, ds.y)
         } else {
             let dt = landed - q0;
             (dt.x, dt.y)
         };
+        // Keep at least a small selectable part of each moved object inside its destination spread's
+        // pasteboard (horizontal edges, outer vertical edges, or a large object staying on its spread).
+        if !content && !item_bounds0.is_empty() {
+            let shift = Vec2::new(dx, dy);
+            let pairs: Vec<(Rect, Rect, Option<Vec2>)> = item_bounds0
+                .iter()
+                .filter_map(|&(item_spread, top_level, b0)| {
+                    let dest = if target != origin_spread && (ev.mods.alt || top_level) { target } else { item_spread };
+                    let slot = cx.layout.slot(dest)?;
+                    let pb = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
+                    Some((pb, b0 + shift, (dest == item_spread).then_some(shift)))
+                })
+                .collect();
+            let sc = crate::layout::clamp_items_to_pasteboards(&pairs, !spread_x_locked, !spread_y_locked);
+            if sc != Vec2::ZERO {
+                dx += sc.x;
+                dy += sc.y;
+                if !self.guides.is_empty() {
+                    let xe = if sc.x != 0.0 { [false; 3] } else { x_edges };
+                    let ye = if sc.y != 0.0 { [false; 3] } else { y_edges };
+                    if (xe == [false; 3] && ye == [false; 3]) || b0s.is_none() {
+                        self.guides.clear();
+                    } else if let Some(b0) = b0s {
+                        let resnap = snap_at(b0 + Vec2::new(dx, dy), xe, ye);
+                        if resnap.delta.x.abs() <= 1e-6 && resnap.delta.y.abs() <= 1e-6 {
+                            self.guides = resnap.guides;
+                        } else {
+                            self.guides.clear();
+                        }
+                    }
+                }
+            }
+        }
         if content {
             let ids: Vec<u64> = exclude.iter().map(|i| i.0).collect();
             return vec![Action::Preview("transform.move".into(), json!({"dx": dx, "dy": dy, "ids": ids, "content": true}))];
@@ -1413,8 +1509,8 @@ impl SelectionTool {
                     let content = content && cx.selection.items.iter().any(|i| cx.doc.item(*i).is_some_and(holds_content));
                     let sr = cx.selection.items.first().and_then(|i| cx.doc.find(*i)).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
                     let exclude = cx.selection.items.clone();
-                    let bounds0 = if content { content_bounds(cx) } else { cx.selection_visible_bounds() };
-                    self.drag = Drag::Move { start, origin_spread: sr, bounds0, exclude: exclude.clone(), content };
+                    let (bounds0, item_bounds0) = move_start_bounds(cx, content, &exclude);
+                    self.drag = Drag::Move { start, origin_spread: sr, bounds0, item_bounds0, exclude: exclude.clone(), content };
                     let mut v = vec![];
                     // Dragging a content selection by its frame moves the frame: select it.
                     if !content && cx.selection.content {
@@ -1534,10 +1630,15 @@ impl SelectionTool {
                         delta.dot(original) / original.hypot2()
                     };
                     let scale = (1.0 + scale_change).clamp(0.01, 100.0);
-                    json!({"story":sel.story.0,"index":sel.index,"scale":scale})
+                    let mut v = crate::anchored::params(sel);
+                    v["scale"] = json!(scale);
+                    v
                 } else {
                     let delta = canvas_to_frame * p - canvas_to_frame * start;
-                    json!({"story":sel.story.0,"index":sel.index,"dx":delta.x,"dy":delta.y})
+                    let mut v = crate::anchored::params(sel);
+                    v["dx"] = json!(delta.x);
+                    v["dy"] = json!(delta.y);
+                    v
                 };
                 vec![Action::Preview("anchored.contentTransform".into(), params)]
             }
@@ -1703,9 +1804,9 @@ impl Tool for SelectionTool {
             && ev.mods.alt
             && self.loaded.is_none()
             && let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)
-            && let Some(object) = cx.doc.story(pl.sel.story).and_then(|story| story.objects.get(pl.sel.index))
+            && let Some(object) = pl.sel.object(cx.doc)
             && matches!(object.item.content, Content::Graphic(_))
-            && pl.canvas_rect.contains(p)
+            && pl.hit_rect.contains(p)
             && anchored_handle_at(cx, p).is_none()
             && anchored_content_is_frontmost(cx, &pl, p)
             && let Some(loc) = cx.doc.find(pl.frame)
@@ -1724,7 +1825,7 @@ impl Tool for SelectionTool {
         if !self.direct && matches!(ev.kind, PointerKind::Down | PointerKind::DoubleClick) {
             // A handle resizes, with Shift too (proportionally, as other frames).
             if let Some((pl, h)) = anchored_handle_at(cx, p)
-                && let Some(o) = cx.doc.story(pl.sel.story).and_then(|s| s.objects.get(pl.sel.index))
+                && let Some(o) = pl.sel.object(cx.doc)
             {
                 let turns = cx.layout.slot(pl.spread).map_or(0, |s| s.rotation as usize);
                 let handle = (h + 8 - 2 * turns) % 8;
@@ -1831,10 +1932,11 @@ impl Tool for SelectionTool {
                             local.x0 + (to.x1 - from.x0) * kx,
                             local.y0 + (to.y1 - from.y0) * ky,
                         );
-                        vec![Action::Exec(
-                            "anchored.resize".into(),
-                            json!({"story": sel.story.0, "index": sel.index, "from": rect_json(local), "to": rect_json(to_local), "content": cmd}),
-                        )]
+                        let mut params = crate::anchored::params(sel);
+                        params["from"] = rect_json(local);
+                        params["to"] = rect_json(to_local);
+                        params["content"] = json!(cmd);
+                        vec![Action::Exec("anchored.resize".into(), params)]
                     }
                     Drag::AnchoredResize { to: None, .. } => vec![],
                     Drag::Pending { .. } => match (release, key) {
@@ -1861,14 +1963,17 @@ impl Tool for SelectionTool {
                                 return vec![Action::Exec("selection.set".into(), anchor_selection(cx, &points, ev.mods.shift))];
                             }
                         }
-                        // Items whose bounds intersect the marquee.
+                        // Items whose visible portion inside their spread's pasteboard intersects the marquee.
                         let mut ids: Vec<Value> = Vec::new();
                         for slot in &cx.layout.slots {
                             let Some(sp) = cx.doc.spread(slot.spread) else { continue };
                             for it in &sp.items {
-                                let b = slot.xf.transform_rect_bbox(it.bounds());
+                                let orig = slot.xf.transform_rect_bbox(crate::layout::item_visible_bounds(it).unwrap_or_else(|| it.bounds()));
+                                let Some(b) = clip_rect(orig, slot.pasteboard) else { continue };
+                                let visible_x = orig.x0 == orig.x1 || b.x0 < b.x1;
+                                let visible_y = orig.y0 == orig.y1 || b.y0 < b.y1;
                                 let locked = it.locked || cx.doc.layer(it.layer).is_some_and(|l| l.locked || !l.visible);
-                                if !locked && !it.hidden && b.x0 < r.x1 && b.x1 > r.x0 && b.y0 < r.y1 && b.y1 > r.y0 {
+                                if !locked && !it.hidden && visible_x && visible_y && b.x0 < r.x1 && b.x1 > r.x0 && b.y0 < r.y1 && b.y1 > r.y0 {
                                     ids.push(Value::from(it.id.0));
                                 }
                             }
@@ -1938,11 +2043,7 @@ impl Tool for SelectionTool {
         // A keyboard alternative to Alt-drag for the native anchored graphic selection.
         if mods.alt
             && let Some(sel) = cx.selection.anchored
-            && cx
-                .doc
-                .story(sel.story)
-                .and_then(|story| story.objects.get(sel.index))
-                .is_some_and(|object| matches!(object.item.content, Content::Graphic(_)))
+            && sel.object(cx.doc).is_some_and(|object| matches!(object.item.content, Content::Graphic(_)))
         {
             let delta = match key {
                 ToolKey::Left => Some((-inc, 0.0)),
@@ -1955,7 +2056,10 @@ impl Tool for SelectionTool {
                 if matches!(self.drag, Drag::AnchoredContent { .. }) {
                     return vec![Action::Handled];
                 }
-                return vec![Action::Exec("anchored.contentTransform".into(), json!({"story":sel.story.0,"index":sel.index,"dx":dx,"dy":dy}))];
+                let mut params = crate::anchored::params(sel);
+                params["dx"] = json!(dx);
+                params["dy"] = json!(dy);
+                return vec![Action::Exec("anchored.contentTransform".into(), params)];
             }
         }
         // A selected anchored object: Delete and Backspace delete it (with its place in the
@@ -2069,13 +2173,9 @@ impl Tool for SelectionTool {
             && !self.free
             && self.loaded.is_none()
             && let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)
-            && pl.canvas_rect.contains(p)
+            && pl.hit_rect.contains(p)
             && anchored_content_is_frontmost(cx, &pl, p)
-            && cx
-                .doc
-                .story(pl.sel.story)
-                .and_then(|story| story.objects.get(pl.sel.index))
-                .is_some_and(|object| matches!(object.item.content, Content::Graphic(_)))
+            && pl.sel.object(cx.doc).is_some_and(|object| matches!(object.item.content, Content::Graphic(_)))
         {
             return Cursor::Hand;
         }
@@ -2236,6 +2336,7 @@ mod anchored_content_tests {
         let id = ItemId(d.alloc());
         let mut item = Item::new(id, layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 60.0, 40.0)));
         item.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(1),
             size: (60.0, 40.0),
@@ -2246,6 +2347,7 @@ mod anchored_content_tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         d.story_mut(sid).unwrap().insert_object(0, AnchoredObject::new(item, Default::default()));
         let c = Cache::new();
@@ -2296,7 +2398,7 @@ mod anchored_content_tests {
     fn alt_press_on_every_anchored_handle_keeps_native_centred_frame_resize() {
         let (d, host, _, _) = anchored_fixture();
         let sid = d.item(host).unwrap().text_frame().unwrap().story;
-        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
         let cache = Cache::new();
         let layout = CanvasLayout::new(&d, false);
         let cx = context(&d, &selection, &cache, &layout, 1.0);
@@ -2336,7 +2438,7 @@ mod anchored_content_tests {
     fn alt_hover_shows_hand_only_over_unobscured_anchored_content() {
         let (mut d, host, _, point) = anchored_fixture();
         let sid = d.item(host).unwrap().text_frame().unwrap().story;
-        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
         let cache = Cache::new();
         let layout = CanvasLayout::new(&d, false);
         let tool = SelectionTool::new(false);
@@ -2374,14 +2476,14 @@ mod anchored_content_tests {
         front.item.id = front_id;
         story.insert_object(OBJECT_MARK.len_utf8(), front);
 
-        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
         let cache = Cache::new();
         let layout = CanvasLayout::new(&d, false);
         let cx = context(&d, &selection, &cache, &layout, 1.0);
         let rear = crate::anchored::selected(&d, &cache, &layout, selection.anchored).unwrap();
         let point = rear.canvas_rect.center();
         let front = crate::anchored::at(&d, &cache, &layout, point).unwrap();
-        assert_eq!(front.sel, AnchoredSel { story: sid, index: 1 });
+        assert_eq!(front.sel, AnchoredSel { story: sid, index: 1, cell: None });
         assert_eq!(front.frame, rear.frame);
         let mods = Mods { alt: true, ..Default::default() };
         let mut tool = SelectionTool::new(false);
@@ -2394,7 +2496,7 @@ mod anchored_content_tests {
     fn alt_drag_uses_native_anchored_selection_for_content_move_and_scale() {
         let (d, host, _, _) = anchored_fixture();
         let sid = d.item(host).unwrap().text_frame().unwrap().story;
-        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
         let cache = Cache::new();
         let layout = CanvasLayout::new(&d, false);
         let cx = context(&d, &selection, &cache, &layout, 1.0);
@@ -2431,7 +2533,7 @@ mod anchored_content_tests {
     fn cmd_alt_drag_near_anchored_centre_scales_in_both_directions() {
         let (d, host, _, centre) = anchored_fixture();
         let sid = d.item(host).unwrap().text_frame().unwrap().story;
-        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
         let cache = Cache::new();
         let layout = CanvasLayout::new(&d, false);
         let cx = context(&d, &selection, &cache, &layout, 1.0);

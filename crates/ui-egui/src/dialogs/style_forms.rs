@@ -1,7 +1,8 @@
 //! The framework forms of the style dialogs: Paragraph Style Options and Character Style Options (sections beside a
-//! page, the General page, the live preview), Delete Paragraph Style and Delete Character Style, and Load Styles.
-//! Each edits the draft the native window edits and leaves OK, Cancel, the preview and every command to the existing
-//! controller, so documents, undo and saved settings are what they were.
+//! page, the General page, the live preview), Delete Style (one form for every kind), the style group dialogs (New and
+//! Rename Style Group, Copy To Group, Delete Style Group) and Load Styles. The options forms edit the draft the native
+//! window edits and leave OK, Cancel, the preview and every command to the existing controller; the delete, group and
+//! load forms confirm here, each with one command.
 
 #[path = "cjk_forms.rs"]
 pub(crate) mod cjk_forms;
@@ -12,25 +13,34 @@ use super::Form;
 use crate::DesignApp;
 use crate::dialogs::text_forms::{self, Attrs};
 use crate::dialogs::{CharFields, Dialog, paragraph_forms};
+use crate::panels::styles::StyleRow;
+use crate::panels::styles::framework::{join, shown_path};
 use craft_ui_widgets::choice::{Radio, RadioGroup};
 use craft_ui_widgets::contract::{Bind, Gap, Props as _, Scroll, Show as _, ShowContainer as _};
-use craft_ui_widgets::display::Divider;
+use craft_ui_widgets::display::{Divider, Text};
 use craft_ui_widgets::form::FieldGroup;
 use craft_ui_widgets::layout_components::{Row, Stack};
+use craft_ui_widgets::text::TextField;
+use designcraft_doc::StyleKind;
 use egui::Ui;
-use serde_json::{Value, json};
-use text_forms::{field, heading, line, message, pick, push, toggle};
+use serde_json::{Map, Value, json};
+use text_forms::{field, heading, line, message, pick, pick_list_described, push, toggle};
 
 /// Paragraph Style Options, with its live preview.
 pub(crate) const PARAGRAPH_STYLE_OPTIONS: Form = Form::new(paragraph_style_options).width(760.0).footer(preview);
 /// Character Style Options, with its live preview.
 pub(crate) const CHARACTER_STYLE_OPTIONS: Form = Form::new(character_style_options).width(760.0).footer(preview);
-/// Delete Paragraph Style: what the text using it is reassigned to.
-pub(crate) const DELETE_PARAGRAPH_STYLE: Form = Form::new(delete_paragraph_style).width(380.0).fixed_size();
-/// Delete Character Style: what the text using it is reassigned to.
-pub(crate) const DELETE_CHARACTER_STYLE: Form = Form::new(delete_character_style).width(380.0).fixed_size();
-/// Delete Object Style: what the objects using it are reassigned to.
-pub(crate) const DELETE_OBJECT_STYLE: Form = Form::new(delete_object_style).width(380.0).fixed_size();
+/// Delete Style, for every kind: what the uses of the deleted styles take, and whether they keep their look.
+pub(crate) const DELETE_STYLE: Form = Form::new(delete_style).width(400.0).fixed_size();
+pub(crate) const DELETE_PARAGRAPH_STYLE: Form = DELETE_STYLE;
+pub(crate) const DELETE_CHARACTER_STYLE: Form = DELETE_STYLE;
+pub(crate) const DELETE_OBJECT_STYLE: Form = DELETE_STYLE;
+/// New Style Group and Rename Style Group: the group's name.
+pub(crate) const STYLE_GROUP_NAME: Form = Form::new(style_group_name).width(380.0).fixed_size();
+/// Copy To Group: the group the copies go to.
+pub(crate) const COPY_TO_GROUP: Form = Form::new(copy_to_group).width(380.0);
+/// Delete Style Group: a confirmation, then a replacement for each style in the group.
+pub(crate) const DELETE_STYLE_GROUP: Form = Form::new(delete_style_group).width(400.0).fixed_size();
 /// The Ruby dialog: the reading over the selected text and the four ruby panes.
 pub(crate) const RUBY: Form = Form::new(cjk_forms::ruby).width(700.0);
 /// Load Styles: which styles of the chosen file to bring in, and what to do on a name conflict.
@@ -246,7 +256,7 @@ fn paragraph_general(
                     d.fields.insert("nextStyle".into(), if picked.is_empty() { Value::Null } else { json!(picked) });
                 }
             });
-            shortcut_field(app, ui, d, &doc.styles, (true, name.as_str()), &style.shortcut);
+            shortcut_field(app, ui, d, &doc.styles, (ShortcutKind::Paragraph, name.as_str()), &style.shortcut);
         });
         // Reset To Base: the style keeps nothing of its own (the edits made here stay).
         if !new && push(ui, "reset_to_base", &tr(app, "Reset To Base"), !based_name.is_empty() && based_name != designcraft_doc::NO_PARA_STYLE) {
@@ -464,18 +474,34 @@ fn character_general(
                     d.fields.insert("basedOn".into(), json!(picked));
                 }
             });
-            shortcut_field(app, ui, d, styles, (false, name.as_str()), &style.shortcut);
+            shortcut_field(app, ui, d, styles, (ShortcutKind::Character, name.as_str()), &style.shortcut);
         });
         heading(ui, &tr(app, "Style Settings:"));
         message(ui, &parts.join(" + "), false);
     });
 }
 
-/// The Shortcut field of both style dialogs, held in the `shortcut` field once changed. A click or Enter on the
+/// The kinds of style that take a shortcut. One chord belongs to at most one style of any kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutKind {
+    Paragraph,
+    Character,
+    Cell,
+    Table,
+}
+
+/// The Shortcut field of the style dialogs, held in the `shortcut` field once changed. A click or Enter on the
 /// recorder starts recording (`shortcutRecording`); the next chord with Cmd or Ctrl held, or a function key, becomes
 /// the shortcut, and Escape stops. Clear leaves the style without one. A chord an app command or another style holds
 /// is refused, naming its holder, and recording goes on.
-fn shortcut_field(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, styles: &designcraft_doc::Styles, own: (bool, &str), stored: &str) {
+pub(crate) fn shortcut_field(
+    app: &DesignApp,
+    ui: &mut Ui,
+    d: &mut Dialog,
+    styles: &designcraft_doc::Styles,
+    own: (ShortcutKind, &str),
+    stored: &str,
+) {
     use craft_keymap::{Chord, Key};
     let platform = app.keymap.platform();
     let current = match d.fields.get("shortcut") {
@@ -574,7 +600,7 @@ fn cmd_folded(c: craft_keymap::Chord) -> craft_keymap::Chord {
 
 /// Why `chord` can't be the style's shortcut: no Cmd or Ctrl and not a function key (typing keeps those keys), a
 /// text-editing chord, a chord the system keeps, or one an app command or another style holds.
-fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (bool, &str), chord: craft_keymap::Chord) -> Option<String> {
+fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (ShortcutKind, &str), chord: craft_keymap::Chord) -> Option<String> {
     let keymap = &app.keymap;
     let platform = keymap.platform();
     let chord = chord.effective(platform);
@@ -600,127 +626,816 @@ fn shortcut_refusal(app: &DesignApp, styles: &designcraft_doc::Styles, own: (boo
         let label = keymap.bindable(command).map_or_else(|| command.id.to_string(), |c| tr(app, &c.label));
         return Some(tr(app, "{chord} is the shortcut of {command}.").replace("{chord}", &shown).replace("{command}", &label));
     }
-    let paragraphs = styles.paragraph.iter().map(|s| (true, &s.name, &s.shortcut));
-    let holder = paragraphs
-        .chain(styles.character.iter().map(|s| (false, &s.name, &s.shortcut)))
-        .find(|(para, name, sc)| (*para, name.as_str()) != own && craft_keymap::Chord::parse(sc).is_ok_and(|c| cmd_folded(c) == cmd_folded(chord)));
-    holder.map(|(para, name, _)| {
-        let message = if para { "{chord} is the shortcut of paragraph style {name}." } else { "{chord} is the shortcut of character style {name}." };
+    let holder = styles
+        .paragraph
+        .iter()
+        .map(|s| (ShortcutKind::Paragraph, &s.name, &s.shortcut))
+        .chain(styles.character.iter().map(|s| (ShortcutKind::Character, &s.name, &s.shortcut)))
+        .chain(styles.cell.iter().map(|s| (ShortcutKind::Cell, &s.name, &s.shortcut)))
+        .chain(styles.table.iter().map(|s| (ShortcutKind::Table, &s.name, &s.shortcut)))
+        .find(|(kind, name, sc)| (*kind, name.as_str()) != own && craft_keymap::Chord::parse(sc).is_ok_and(|c| cmd_folded(c) == cmd_folded(chord)));
+    holder.map(|(kind, name, _)| {
+        let message = match kind {
+            ShortcutKind::Paragraph => "{chord} is the shortcut of paragraph style {name}.",
+            ShortcutKind::Character => "{chord} is the shortcut of character style {name}.",
+            ShortcutKind::Cell => "{chord} is the shortcut of cell style {name}.",
+            ShortcutKind::Table => "{chord} is the shortcut of table style {name}.",
+        };
         tr(app, message).replace("{chord}", &shown).replace("{name}", crate::i18n::style_name(&app.ui.language, name))
     })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Delete styles
+// Delete Style (every kind) and the style group dialogs
 
-/// Whether style `name` is in use, and what the text using it can be reassigned to.
-fn delete_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, paragraph: bool) -> Option<bool> {
-    let name = d.s("name");
-    let lang = app.ui.language.clone();
-    let kind = if paragraph { "paragraph" } else { "character" };
-    let question =
-        crate::i18n::tr(&lang, if paragraph { "Delete the paragraph style \"{name}\"?" } else { "Delete the character style \"{name}\"?" })
-            .replace("{name}", crate::i18n::style_name(&lang, &name));
-    let st = app.session.active()?;
-    let (in_use, names): (bool, Vec<String>) = if paragraph {
-        (
-            st.doc.stories.values().any(|s| s.paras.iter().any(|f| f.style == name)),
-            st.doc.styles.paragraph.iter().map(|p| p.name.clone()).filter(|n| *n != name).collect(),
-        )
-    } else {
-        (
-            st.doc.stories.values().any(|s| s.chars.iter().any(|r| r.format.style == name)),
-            std::iter::once(designcraft_doc::NO_CHAR_STYLE.to_owned())
-                .chain(st.doc.styles.character.iter().map(|c| c.name.clone()).filter(|n| *n != name))
-                .collect(),
-        )
-    };
-    let default = if paragraph { designcraft_doc::BASIC_PARAGRAPH } else { designcraft_doc::NO_CHAR_STYLE };
-    if !d.fields.contains_key("replaceWith") {
-        d.fields.insert("replaceWith".into(), json!(default));
+/// The dialog ids this module titles and confirms: the group dialogs and the Delete Style form of each kind.
+pub(crate) const IDS: [&str; 6] =
+    [GROUP_NAME_ID, COPY_TO_GROUP_ID, DELETE_GROUP_ID, "deleteParagraphStyle", "deleteCharacterStyle", "deleteObjectStyle"];
+/// New Style Group and Rename Style Group.
+pub(crate) const GROUP_NAME_ID: &str = "styleGroupName";
+/// Copy To Group.
+pub(crate) const COPY_TO_GROUP_ID: &str = "copyToGroup";
+/// Delete Style Group.
+pub(crate) const DELETE_GROUP_ID: &str = "deleteStyleGroup";
+
+/// The Delete Style dialog's id for `kind`.
+fn delete_id(kind: StyleKind) -> &'static str {
+    match kind {
+        StyleKind::Paragraph => "deleteParagraphStyle",
+        StyleKind::Character => "deleteCharacterStyle",
+        StyleKind::Object => "deleteObjectStyle",
+        StyleKind::Cell => "deleteCellStyle",
+        StyleKind::Table => "deleteTableStyle",
     }
-    let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
+}
+
+/// The kind a Delete Style dialog deletes, by its id.
+pub(crate) fn delete_kind(id: &str) -> Option<StyleKind> {
+    StyleKind::ALL.into_iter().find(|k| delete_id(*k) == id)
+}
+
+/// The kind a group dialog acts on.
+fn kind_of(d: &Dialog) -> Option<StyleKind> {
+    delete_kind(&d.id).or_else(|| StyleKind::parse(&d.s("kind")))
+}
+
+/// A list of names in the draft.
+fn names_in(d: &Dialog, key: &str) -> Vec<String> {
+    d.fields.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+/// The styles a Delete Style dialog deletes: `names`, else `name`.
+fn deleted(d: &Dialog) -> Vec<String> {
+    let names = names_in(d, "names");
+    if names.is_empty() { vec![d.s("name")] } else { names }
+}
+
+/// The document `(uid, identity_epoch)` that is active.
+fn active_document(app: &DesignApp) -> Option<(u64, u64)> {
+    app.session.active().map(|st| (st.uid, st.identity_epoch))
+}
+
+/// Whether the active document is the one the dialog opened on (its `document`, or the `doc` field the control channel
+/// sets).
+fn on_document(app: &DesignApp, d: &Dialog) -> bool {
+    let active = active_document(app);
+    d.document.is_none_or(|doc| Some(doc) == active) && d.fields.get("doc").is_none_or(|doc| *doc == crate::object_style_dialog::document_key(app))
+}
+
+/// A new dialog bound to the active document.
+fn bound_dialog(app: &DesignApp, id: &str, fields: Value) -> Dialog {
+    let mut d = Dialog::new(id, fields);
+    d.document = active_document(app);
+    d
+}
+
+/// The Delete Style dialog for `names` of `kind`: the replacement their uses take and, for text, cell and table styles,
+/// Preserve Formatting.
+pub(crate) fn open_delete(app: &mut DesignApp, kind: StyleKind, names: &[String]) {
+    let Some(first) = names.first() else { return };
+    let mut fields = json!({"name": first});
+    if names.len() > 1 {
+        fields["names"] = json!(names);
+    }
+    let dialog = bound_dialog(app, delete_id(kind), fields);
+    crate::dialogs::replace_dialog(app, dialog);
+}
+
+/// New Style Group: a group inside `parent` (`""`: the root), named with the first free "Style Group N", that takes
+/// `names` in (New Group From Styles).
+pub(crate) fn open_new_group(app: &mut DesignApp, kind: StyleKind, parent: &str, names: Vec<String>) {
+    let Some(st) = app.session.active() else { return };
+    let groups = st.doc.styles.groups_of(kind);
+    let lang = &app.ui.language;
+    let name = (1..)
+        .map(|n: u32| crate::i18n::tr(lang, "Style Group {n}").replace("{n}", &n.to_string()))
+        .find(|n| !groups.contains(&join(parent, n)))
+        .unwrap_or_default();
+    let fields = json!({"kind": kind.id(), "parent": parent, "names": names, "name": name});
+    let dialog = bound_dialog(app, GROUP_NAME_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
+}
+
+/// Rename Style Group: the last segment of `group`'s path.
+pub(crate) fn open_rename_group(app: &mut DesignApp, kind: StyleKind, group: &str) {
+    let fields = json!({"kind": kind.id(), "group": group, "parent": designcraft_doc::group_of(group), "name": designcraft_doc::leaf_of(group)});
+    let dialog = bound_dialog(app, GROUP_NAME_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
+}
+
+/// Copy To Group for `names` and `groups` of `kind`.
+pub(crate) fn open_copy_to_group(app: &mut DesignApp, kind: StyleKind, names: Vec<String>, groups: Vec<String>) {
+    if names.is_empty() && groups.is_empty() {
+        return;
+    }
+    let fields = json!({"kind": kind.id(), "names": names, "groups": groups, "group": ""});
+    let dialog = bound_dialog(app, COPY_TO_GROUP_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
+}
+
+/// The styles in `group` and its subgroups, in the order the panel lists them.
+fn styles_in_group(styles: &designcraft_doc::Styles, kind: StyleKind, group: &str) -> Vec<String> {
+    fn find<'a>(node: &'a designcraft_doc::StyleGroupNode, path: &str) -> Option<&'a designcraft_doc::StyleGroupNode> {
+        if node.path == path {
+            return Some(node);
+        }
+        node.groups.iter().find_map(|g| find(g, path))
+    }
+    fn collect(node: &designcraft_doc::StyleGroupNode, out: &mut Vec<String>) {
+        out.extend(node.styles.iter().cloned());
+        node.groups.iter().for_each(|g| collect(g, out));
+    }
+    let tree = styles.group_tree(kind);
+    let mut out = Vec::new();
+    if let Some(node) = find(&tree, group) {
+        collect(node, &mut out);
+    }
+    out
+}
+
+/// Delete Style Group: a confirmation, then one Delete Style page per style in the group. Nothing changes until the last
+/// page's OK.
+pub(crate) fn open_delete_group(app: &mut DesignApp, kind: StyleKind, group: &str) {
+    let Some(st) = app.session.active() else { return };
+    let names = styles_in_group(&st.doc.styles, kind, group);
+    let fields = json!({"kind": kind.id(), "group": group, "names": names, "page": 0, "replace": {}, "preserve": {}});
+    let dialog = bound_dialog(app, DELETE_GROUP_ID, fields);
+    crate::dialogs::replace_dialog(app, dialog);
+}
+
+/// A dialog's title.
+pub(crate) fn title(d: &Dialog) -> &'static str {
+    match d.id.as_str() {
+        GROUP_NAME_ID if d.fields.contains_key("group") => "Rename Style Group",
+        GROUP_NAME_ID => "New Style Group",
+        COPY_TO_GROUP_ID => "Copy To Group",
+        DELETE_GROUP_ID => "Delete Style Group",
+        "deleteParagraphStyle" => "Delete Paragraph Style",
+        "deleteCharacterStyle" => "Delete Character Style",
+        _ => "Delete Object Style",
+    }
+}
+
+/// The accept and cancel labels where they are not OK and Cancel: Delete Style Group's confirmation asks Yes or No.
+pub(crate) fn footer_labels(d: &Dialog) -> Option<(&'static str, &'static str)> {
+    (d.id == DELETE_GROUP_ID && page_of(d) == 0).then_some(("Yes", "No"))
+}
+
+/// The question over a Delete Style page.
+fn delete_question(lang: &str, kind: StyleKind, names: &[String]) -> String {
+    if let [name] = names {
+        let key = match kind {
+            StyleKind::Paragraph => "Delete the paragraph style \"{name}\"?",
+            StyleKind::Character => "Delete the character style \"{name}\"?",
+            StyleKind::Object => "Delete the object style \"{name}\"?",
+            StyleKind::Cell => "Delete the cell style \"{name}\"?",
+            StyleKind::Table => "Delete the table style \"{name}\"?",
+        };
+        return crate::i18n::tr(lang, key).replace("{name}", crate::i18n::style_name(lang, name));
+    }
+    crate::i18n::tr(lang, "Delete {n} {kind} styles?").replace("{n}", &names.len().to_string()).replace("{kind}", crate::i18n::tr(lang, kind.label()))
+}
+
+/// Whether anything in the document uses one of `names`: text and tables are looked for in every story and in the
+/// text of its table cells, footnotes and endnotes, where the engine's delete reassigns them too. A cell style is
+/// also in use by a linked cell without a style name that its table style's regions give it.
+fn in_use(doc: &designcraft_doc::Document, kind: StyleKind, names: &[String]) -> bool {
+    let named = |s: &str| names.iter().any(|n| n == s);
+    if kind == StyleKind::Object {
+        return doc.placed_items().iter().any(|it| named(&it.object_style));
+    }
+    let mut used = false;
+    for story in doc.stories.values() {
+        story.for_each_text(&mut |s: &designcraft_doc::Story| {
+            used = used
+                || match kind {
+                    StyleKind::Paragraph => s.paras.iter().any(|f| named(&f.style)),
+                    StyleKind::Character => s.chars.iter().any(|r| named(&r.format.style)),
+                    StyleKind::Cell => s.tables.values().any(|t| {
+                        // A linked cell that stores no style name (as an IDML import leaves one) takes the region
+                        // styles its place gives it.
+                        let regions = doc.styles.table_style_of(t);
+                        let nc = t.columns.len().max(1);
+                        t.cells.iter().enumerate().any(|(i, c)| {
+                            named(&c.style)
+                                || (c.style.is_empty() && !c.unlinked && regions.region_styles(t, i / nc, i % nc).iter().any(|n| named(n)))
+                        })
+                    }),
+                    StyleKind::Table => s.tables.values().any(|t| named(&t.style)),
+                    StyleKind::Object => false,
+                };
+        });
+    }
+    used
+}
+
+/// The prompt over the replacement: what the uses take, or "Replace with:" when nothing uses the styles.
+fn replace_prompt(kind: StyleKind, used: bool) -> &'static str {
+    match (used, kind) {
+        (false, _) => "Replace with:",
+        (true, StyleKind::Paragraph | StyleKind::Character) => "This style is in use. Text using it will be reassigned to:",
+        (true, StyleKind::Object) => "This style is in use. Objects using it will be reassigned to:",
+        (true, StyleKind::Cell) => "This style is in use. Cells using it will be reassigned to:",
+        (true, StyleKind::Table) => "This style is in use. Tables using it will be reassigned to:",
+    }
+}
+
+/// The styles the uses can take instead, as (name, caption): the kind's styles but `excluded`, with its "no style" and
+/// default replacement first where the list lacks them.
+fn replacements(lang: &str, styles: &designcraft_doc::Styles, kind: StyleKind, excluded: &[String]) -> Vec<(String, String)> {
+    let mut names: Vec<String> = styles.names(kind).into_iter().map(str::to_owned).collect();
+    for builtin in [kind.plain(), kind.default_replacement()] {
+        if !names.iter().any(|n| n == builtin) {
+            names.insert(0, builtin.to_owned());
+        }
+    }
+    names.retain(|n| !excluded.contains(n));
+    names.into_iter().map(|n| (n.clone(), crate::i18n::style_name(lang, &n).to_owned())).collect()
+}
+
+/// The draft's replacement, or the kind's "no style", so a delete keeps the text's look unless the user picks another.
+fn replacement(d: &Dialog, kind: StyleKind) -> String {
     let replace = d.s("replaceWith");
-    let prompt =
-        crate::i18n::tr(&lang, if in_use { "This style is in use. Text using it will be reassigned to:" } else { "Replace with:" }).to_string();
-    Stack::new().id_salt(("delete_style", kind)).fill_width().show(ui, |ui, _| {
+    if replace.is_empty() { kind.plain().to_owned() } else { replace }
+}
+
+/// Whether the page keeps the text's look: on unless unticked, and only when the replacement is the kind's "no style".
+fn preserves(d: &Dialog, kind: StyleKind) -> bool {
+    kind != StyleKind::Object && replacement(d, kind) == kind.plain() && d.fields.get("preserveFormatting").and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// A Delete Style page for `names` of `kind`: the question, the replacement (none of `excluded`) and Preserve
+/// Formatting. `salt` keeps each page's controls apart.
+fn delete_page(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, (kind, names): (StyleKind, &[String]), excluded: &[String], salt: &str) {
+    let lang = app.ui.language.clone();
+    let Some(st) = app.session.active() else { return };
+    let question = delete_question(&lang, kind, names);
+    let prompt = crate::i18n::tr(&lang, replace_prompt(kind, in_use(&st.doc, kind, names))).to_owned();
+    let entries = replacements(&lang, &st.doc.styles, kind, excluded);
+    if !d.fields.contains_key("replaceWith") {
+        d.fields.insert("replaceWith".into(), json!(kind.plain()));
+    }
+    let replace = d.s("replaceWith");
+    Stack::new().id_salt(("delete_style", salt.to_owned())).fill_width().show(ui, |ui, _| {
         line(ui, &question);
         message(ui, &prompt, false);
-        if let Some(next) = pick(ui, &format!("delete_{kind}_replace"), &prompt, &replace, &entries, true) {
+        if let Some(next) = pick(ui, &format!("{salt}_replace"), &prompt, &replace, &entries, true) {
             d.fields.insert("replaceWith".into(), json!(next));
         }
-    });
-    None
-}
-
-fn delete_paragraph_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    delete_style(app, ui, d, true)
-}
-
-fn delete_character_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    delete_style(app, ui, d, false)
-}
-
-/// A plain confirmation when no object uses the style; otherwise also the style they take instead.
-fn delete_object_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    let name = d.s("name");
-    let lang = app.ui.language.clone();
-    let question = crate::i18n::tr(&lang, "Delete the object style \"{name}\"?").replace("{name}", crate::i18n::style_name(&lang, &name));
-    let st = app.session.active()?;
-    let in_use = st.doc.placed_items().iter().any(|it| it.object_style == name);
-    let names: Vec<String> = st.doc.styles.object.iter().map(|o| o.name.clone()).filter(|n| *n != name).collect();
-    if !d.fields.contains_key("replaceWith") {
-        d.fields.insert("replaceWith".into(), json!(designcraft_doc::NO_OBJECT_STYLE));
-    }
-    let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
-    let replace = d.s("replaceWith");
-    let prompt = crate::i18n::tr(&lang, "This style is in use. Objects using it will be reassigned to:").to_string();
-    Stack::new().id_salt("delete_style_object").fill_width().show(ui, |ui, _| {
-        line(ui, &question);
-        if in_use {
-            message(ui, &prompt, false);
-            if let Some(next) = pick(ui, "delete_object_replace", &prompt, &replace, &entries, true) {
-                d.fields.insert("replaceWith".into(), json!(next));
+        if kind != StyleKind::Object {
+            // Keeping the look only means something when the uses take no other style.
+            let plain = replacement(d, kind) == kind.plain();
+            let label = crate::i18n::tr(&lang, "Preserve Formatting").to_owned();
+            if let Some(on) = toggle(ui, &format!("{salt}_preserve"), &label, Some(preserves(d, kind)), plain) {
+                d.fields.insert("preserveFormatting".into(), json!(on));
+            }
+            if !plain {
+                let only = crate::i18n::tr(&lang, "Applies only when replacing with {plain}")
+                    .replace("{plain}", crate::i18n::style_name(&lang, kind.plain()));
+                message(ui, &only, false);
             }
         }
     });
+}
+
+/// The Delete Style form of every kind.
+fn delete_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let kind = kind_of(d)?;
+    if !on_document(app, d) {
+        line(ui, &tr(app, "The document this dialog opened on is no longer active."));
+        return None;
+    }
+    let names = deleted(d);
+    delete_page(app, ui, d, (kind, names.as_slice()), &names, "delete_style");
+    status_line(ui, d, &app.ui.language.clone());
     None
+}
+
+/// A refusal keeps the dialog open with the reason, announced once.
+fn keep_open(app: &mut DesignApp, mut d: Dialog, reason: &str) {
+    d.fields.insert("status".into(), json!(reason));
+    d.announce_status = true;
+    app.ui.dialog = Some(d);
+}
+
+/// OK of a Delete Style form: one `style.delete` of every named style.
+pub(crate) fn confirm_delete(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let Some(kind) = kind_of(&d) else { return Err(format!("no style kind for `{}`", d.id)) };
+    if !on_document(app, &d) {
+        let reason = tr(app, "The document this dialog opened on is no longer active.");
+        keep_open(app, d, &reason);
+        return Err(reason);
+    }
+    let names = deleted(&d);
+    let replace = replacement(&d, kind);
+    let mut params = json!({"kind": kind.id(), "replaceWith": replace});
+    match names.as_slice() {
+        [name] => params["name"] = json!(name),
+        _ => params["names"] = json!(names),
+    }
+    if kind != StyleKind::Object && replace == kind.plain() {
+        params["preserveFormatting"] = json!(preserves(&d, kind));
+    }
+    let r = app.run("style.delete", params);
+    match &r {
+        Ok(v) => warn_lost_look(app, v),
+        Err(e) => keep_open(app, d, e),
+    }
+    r
+}
+
+/// A delete whose Preserve Formatting couldn't keep every look says so in the status line, announced, worded from the
+/// result's `lostLook`.
+fn warn_lost_look(app: &mut DesignApp, result: &Value) {
+    let lang = app.ui.language.clone();
+    let t = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+    let lines: Vec<String> = result
+        .get("lostLook")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|l| {
+            let text = |key: &str| l.get(key).and_then(Value::as_str).unwrap_or_default();
+            let flag = |key: &str| l.get(key).and_then(Value::as_bool).unwrap_or(false);
+            let mut places: Vec<String> = l
+                .get("paragraphStyles")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|n| t("paragraph style \"{name}\"").replace("{name}", crate::i18n::style_name(&lang, n)))
+                .collect();
+            let settings = l.get("paragraphSettings").and_then(Value::as_u64).unwrap_or(0);
+            if settings > 0 {
+                places.push(t("{count} settings of paragraphs' own formatting").replace("{count}", &settings.to_string()));
+            }
+            for (key, label) in [
+                ("footnoteReference", "the footnote reference style"),
+                ("footnoteMarks", "footnote custom marks"),
+                ("toc", "tables of contents"),
+                ("endnotes", "the endnotes"),
+                ("linkedFiles", "linked files"),
+            ] {
+                if flag(key) {
+                    places.push(t(label));
+                }
+            }
+            t("Preserve Formatting can't keep the look \"{style}\" gave to {places}; they use \"{replacement}\" instead")
+                .replace("{style}", crate::i18n::style_name(&lang, text("style")))
+                .replace("{places}", &places.join(", "))
+                .replace("{replacement}", crate::i18n::style_name(&lang, text("replacedWith")))
+        })
+        .collect();
+    if !lines.is_empty() {
+        let text = lines.join(" ");
+        app.status(text.clone());
+        app.ui.style_announcement = Some(text);
+    }
+}
+
+/// Why `name` can't be the group's name inside `parent`, if it can't. `own`: the group being renamed, which may keep its
+/// name.
+fn group_name_problem(lang: &str, groups: &[String], parent: &str, name: &str, own: Option<&str>) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Some(crate::i18n::tr(lang, "A group name can't be empty").to_owned());
+    }
+    if name.contains('/') {
+        return Some(crate::i18n::tr(lang, "A group name can't contain \"/\"").to_owned());
+    }
+    let path = join(parent, name);
+    if let Err(reason) = designcraft_doc::check_group_path(&path) {
+        return Some(crate::i18n::tr(lang, &reason).to_owned());
+    }
+    if own != Some(path.as_str()) && groups.contains(&path) {
+        return Some(crate::i18n::tr(lang, "a group `{path}` already exists").replace("{path}", &path));
+    }
+    None
+}
+
+/// What stands against the draft's name, from the active document's groups.
+fn draft_group_problem(app: &DesignApp, d: &Dialog) -> Option<String> {
+    let kind = kind_of(d)?;
+    let groups = app.session.active().map(|st| st.doc.styles.groups_of(kind)).unwrap_or_default();
+    let own = d.fields.get("group").and_then(Value::as_str);
+    group_name_problem(&app.ui.language, &groups, &d.s("parent"), &d.s("name"), own)
+}
+
+/// New Style Group and Rename Style Group: one Name field; why the name can't be used shows under it as it is typed.
+fn style_group_name(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let label = tr(app, "Name:");
+    let mut name = d.s("name");
+    let problem = draft_group_problem(app, d);
+    Stack::new().id_salt("style_group_name").fill_width().show(ui, |ui, _| {
+        let _ = TextField::new(label.clone(), Bind::bound(&mut name)).id_salt("style_group_name_field").limit(None::<usize>).show(ui);
+        if let Some(problem) = &problem {
+            let shown = Text::new(problem.clone()).tone(craft_theme::variant::Tone::Bad).show(ui);
+            ui.ctx().accesskit_node_builder(shown.id, |b| b.set_live(egui::accesskit::Live::Polite));
+        }
+    });
+    if name != d.s("name") {
+        d.fields.insert("name".into(), json!(name));
+        d.fields.remove("status");
+    }
+    None
+}
+
+/// OK of the group name dialog: `style.group.create` (with the styles New Group From Styles takes in) or
+/// `style.group.rename`. A name that can't be used keeps the dialog open.
+fn confirm_group_name(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let Some(kind) = kind_of(&d) else { return Err("no style kind".into()) };
+    if !on_document(app, &d) {
+        let reason = tr(app, "The document this dialog opened on is no longer active.");
+        keep_open(app, d, &reason);
+        return Err(reason);
+    }
+    if let Some(problem) = draft_group_problem(app, &d) {
+        keep_open(app, d, &problem);
+        return Err(problem);
+    }
+    let name = d.s("name").trim().to_owned();
+    let parent = d.s("parent");
+    let r = match d.fields.get("group").and_then(Value::as_str).map(str::to_owned) {
+        Some(group) if group == join(&parent, &name) => return Ok(Value::Null),
+        Some(group) => app.run("style.group.rename", json!({"kind": kind.id(), "group": group, "to": name})).inspect(|done| {
+            let to = done["group"].as_str().map_or_else(|| join(&parent, &name), str::to_owned);
+            crate::list_select::styles_moved(app, kind, done, &[(group.clone(), to)]);
+        }),
+        None => {
+            let mut params = json!({"kind": kind.id(), "name": name, "parent": parent});
+            let names = names_in(&d, "names");
+            if !names.is_empty() {
+                params["names"] = json!(names);
+            }
+            app.run("style.group.create", params).inspect(|done| {
+                crate::list_select::styles_moved(app, kind, done, &[]);
+                // The new group shows: every group it sits in opens.
+                let path = done["group"].as_str().unwrap_or_default();
+                for (at, _) in path.match_indices('/') {
+                    app.ui.style_groups_open.insert((kind, path[..at].to_owned()), true);
+                }
+            })
+        }
+    };
+    if let Err(e) = &r {
+        keep_open(app, d, e);
+    }
+    r
+}
+
+/// Copy To Group: where the copies go, "[Root]" or a group, in the panel's tree order, each group by its last level
+/// indented by its depth; a screen reader hears its full path described, so two groups of one name differ.
+fn copy_to_group(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let kind = kind_of(d)?;
+    let groups = app.session.active().map(|st| st.doc.styles.groups_of(kind)).unwrap_or_default();
+    let mut targets: Vec<String> = vec![String::new()];
+    targets.extend(groups);
+    let paths: Vec<Option<String>> = targets.iter().map(|g| (!g.is_empty()).then(|| shown_path(g))).collect();
+    let captions: Vec<String> = targets
+        .iter()
+        .map(|g| {
+            if g.is_empty() {
+                tr(app, "[Root]")
+            } else {
+                // An em space per level indents a group under the one it sits in.
+                format!("{}{}", "\u{2003}".repeat(g.matches('/').count() + 1), designcraft_doc::leaf_of(g))
+            }
+        })
+        .collect();
+    let chosen = d.s("group");
+    let at = targets.iter().position(|g| *g == chosen);
+    let label = tr(app, "Copy To Group");
+    let lang = app.ui.language.clone();
+    Stack::new().id_salt("copy_to_group").fill_width().show(ui, |ui, _| {
+        if let Some(picked) = pick_list_described(ui, "copy_to_group_targets", &label, &captions, &paths, at, 12) {
+            d.fields.insert("group".into(), json!(targets[picked]));
+        }
+        status_line(ui, d, &lang);
+    });
+    None
+}
+
+/// OK of Copy To Group: one `style.copyToGroup`.
+fn confirm_copy_to_group(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let Some(kind) = kind_of(&d) else { return Err("no style kind".into()) };
+    if !on_document(app, &d) {
+        let reason = tr(app, "The document this dialog opened on is no longer active.");
+        keep_open(app, d, &reason);
+        return Err(reason);
+    }
+    let mut params = json!({"kind": kind.id(), "group": d.s("group")});
+    for key in ["names", "groups"] {
+        let list = names_in(&d, key);
+        if !list.is_empty() {
+            params[key] = json!(list);
+        }
+    }
+    let r = app.run("style.copyToGroup", params);
+    if let Err(e) = &r {
+        keep_open(app, d, e);
+    }
+    r
+}
+
+/// The page Delete Style Group shows: 0 for the confirmation, then one per style.
+fn page_of(d: &Dialog) -> usize {
+    d.fields.get("page").and_then(Value::as_u64).and_then(|p| usize::try_from(p).ok()).unwrap_or(0)
+}
+
+/// Delete Style Group: the confirmation, then a Delete Style page for each style in the group with Apply to All.
+fn delete_style_group(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let kind = kind_of(d)?;
+    if !on_document(app, d) {
+        line(ui, &tr(app, "The document this dialog opened on is no longer active."));
+        return None;
+    }
+    let names = names_in(d, "names");
+    let page = page_of(d);
+    let lang = app.ui.language.clone();
+    if page == 0 {
+        let question = crate::i18n::tr(&lang, "Delete the group \"{group}\" and the {n} styles in it?")
+            .replace("{group}", &shown_path(&d.s("group")))
+            .replace("{n}", &names.len().to_string());
+        line(ui, &question);
+        status_line(ui, d, &lang);
+        return None;
+    }
+    let name = names.get(page - 1).cloned()?;
+    delete_page(app, ui, d, (kind, std::slice::from_ref(&name)), &names, &format!("delete_group_{page}"));
+    let label = crate::i18n::tr(&lang, "Apply to All").to_owned();
+    if let Some(on) = toggle(ui, &format!("delete_group_all_{page}"), &label, Some(d.b("applyAll")), true) {
+        d.fields.insert("applyAll".into(), json!(on));
+    }
+    status_line(ui, d, &lang);
+    None
+}
+
+/// Sets `name` to `value` in the draft's map `key`, which starts empty.
+fn put(d: &mut Dialog, key: &str, name: &str, value: Value) {
+    let entry = d.fields.entry(key).or_insert_with(|| json!({}));
+    if !entry.is_object() {
+        *entry = json!({});
+    }
+    if let Some(map) = entry.as_object_mut() {
+        map.insert(name.to_owned(), value);
+    }
+}
+
+/// OK of a Delete Style Group page: the confirmation turns to the first style's page; a style's page keeps its
+/// replacement and turns to the next. The last page, or Apply to All, sends one `style.group.delete` with every
+/// replacement.
+fn confirm_delete_group(app: &mut DesignApp, mut d: Dialog) -> Result<Value, String> {
+    let Some(kind) = kind_of(&d) else { return Err("no style kind".into()) };
+    if !on_document(app, &d) {
+        let reason = tr(app, "The document this dialog opened on is no longer active.");
+        keep_open(app, d, &reason);
+        return Err(reason);
+    }
+    let names = names_in(&d, "names");
+    let page = page_of(&d);
+    let mut finished = names.is_empty();
+    if page > 0 {
+        let replace = replacement(&d, kind);
+        let preserve = preserves(&d, kind);
+        let rest = if d.b("applyAll") { names.get(page - 1..) } else { names.get(page - 1..page) };
+        for name in rest.unwrap_or_default() {
+            put(&mut d, "replace", name, json!(replace));
+            put(&mut d, "preserve", name, json!(preserve));
+        }
+        finished = d.b("applyAll") || page >= names.len();
+    }
+    if !finished {
+        // The next style's page starts from its own defaults.
+        for key in ["replaceWith", "preserveFormatting", "applyAll", "status"] {
+            d.fields.remove(key);
+        }
+        d.fields.insert("page".into(), json!(page + 1));
+        app.ui.dialog = Some(d);
+        return Ok(Value::Null);
+    }
+    let group = d.s("group");
+    // A style that joined or left the group while the dialog was open got no page of its own: ask again.
+    let now = app.session.active().map(|st| styles_in_group(&st.doc.styles, kind, &group)).unwrap_or_default();
+    if now != names {
+        let reason = tr(app, "The group's styles changed while this dialog was open. Choose their replacements again.");
+        open_delete_group(app, kind, &group);
+        app.status(reason.clone());
+        return Err(reason);
+    }
+    let replace = d.fields.get("replace").cloned().unwrap_or_else(|| json!({}));
+    let mut params = json!({"kind": kind.id(), "group": group, "replace": replace});
+    if kind != StyleKind::Object {
+        params["preserve"] = d.fields.get("preserve").cloned().unwrap_or_else(|| json!({}));
+    }
+    let r = app.run("style.group.delete", params);
+    match &r {
+        Ok(v) => {
+            let text = crate::i18n::tr(&app.ui.language, "Deleted the group \"{group}\"").replace("{group}", &shown_path(&group));
+            app.status(text.clone());
+            app.ui.style_announcement = Some(text);
+            warn_lost_look(app, v);
+        }
+        Err(e) => keep_open(app, d, e),
+    }
+    r
+}
+
+/// OK of the dialogs in [`IDS`].
+pub(crate) fn confirm(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    match d.id.as_str() {
+        GROUP_NAME_ID => confirm_group_name(app, d),
+        COPY_TO_GROUP_ID => confirm_copy_to_group(app, d),
+        DELETE_GROUP_ID => confirm_delete_group(app, d),
+        _ => confirm_delete(app, d),
+    }
+}
+
+/// The style group UI commands: `app.newStyleGroup`, `app.newGroupFromStyles`, `app.copyToGroup` and
+/// `app.deleteStyleGroup`, each `{kind, group?}`, open their dialogs on the panel's selected rows; `group` names the
+/// group they act in or on instead of the selection's. `None` for another id.
+pub(crate) fn ui_command(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if !matches!(id, "app.newStyleGroup" | "app.newGroupFromStyles" | "app.copyToGroup" | "app.deleteStyleGroup") {
+        return None;
+    }
+    Some(group_command(app, id, p))
+}
+
+fn group_command(app: &mut DesignApp, id: &str, p: &Value) -> Result<Value, String> {
+    designcraft_engine::cmd::has_doc(&app.session)?;
+    let k = p.get("kind").and_then(Value::as_str).unwrap_or_default();
+    let kind = StyleKind::parse(k).ok_or_else(|| format!("unknown kind `{k}`"))?;
+    let doc = active_document(app).unwrap_or_default();
+    let rows = app.ui.lists.styles(kind).of(doc).keys().to_vec();
+    let group = p.get("group").and_then(Value::as_str).map(str::to_owned);
+    let names: Vec<String> = rows.iter().filter_map(StyleRow::style).filter(|n| !kind.is_builtin(n)).map(str::to_owned).collect();
+    let lead_group = app.ui.lists.styles(kind).of(doc).lead().and_then(StyleRow::group).map(str::to_owned);
+    match id {
+        "app.newStyleGroup" => open_new_group(app, kind, &group.or(lead_group).unwrap_or_default(), Vec::new()),
+        "app.newGroupFromStyles" => {
+            if names.is_empty() {
+                return Err("select one or more styles that aren't built in".into());
+            }
+            open_new_group(app, kind, &group.unwrap_or_default(), names);
+        }
+        "app.copyToGroup" => {
+            let groups = match group {
+                Some(g) => vec![g],
+                None => rows.iter().filter_map(StyleRow::group).map(str::to_owned).collect(),
+            };
+            if names.is_empty() && groups.is_empty() {
+                return Err("select the styles or groups to copy".into());
+            }
+            open_copy_to_group(app, kind, names, groups);
+        }
+        _ => {
+            let Some(group) = group.or(lead_group) else { return Err("select a style group".into()) };
+            open_delete_group(app, kind, &group);
+        }
+    }
+    Ok(Value::Null)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Load Styles
 
-/// The path of the file the styles come from, Select All and Deselect All, the styles to bring in (each marked where
-/// it differs from the document's) and, when a chosen one conflicts, what to do about the conflict.
+/// The kinds Load Styles lists, with their headings, in the order it lists them.
+const LOAD_KINDS: [(&str, &str); 5] = [
+    ("paragraph", "Paragraph Styles"),
+    ("character", "Character Styles"),
+    ("object", "Object Styles"),
+    ("table", "Table Styles"),
+    ("cell", "Cell Styles"),
+];
+
+/// The conflict choices: what the command takes and the dialog's label.
+const CHOICES: [(&str, &str); 3] = [("redefine", "Use Incoming Definition"), ("useExisting", "Keep Existing"), ("autoRename", "Auto-Rename")];
+
+/// A row of Load Styles: a style of the file, whether it is chosen, whether it conflicts with this document's, its own
+/// conflict choice, and (for a conflicting one) the settings of both definitions.
+struct LoadRow {
+    name: String,
+    on: bool,
+    conflict: bool,
+    choice: Option<String>,
+    incoming: Vec<(String, Value)>,
+    existing: Vec<(String, Value)>,
+}
+
+/// `[{key, value}]` as pairs.
+fn settings(v: Option<&Value>) -> Vec<(String, Value)> {
+    v.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|kv| Some((kv.get("key")?.as_str()?.to_owned(), kv.get("value").cloned().unwrap_or(Value::Null))))
+        .collect()
+}
+
+fn load_rows(d: &Dialog, key: &str) -> Vec<LoadRow> {
+    d.fields
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter_map(|row| {
+            Some(LoadRow {
+                name: row.get("name")?.as_str()?.to_owned(),
+                on: row.get("on") != Some(&json!(false)),
+                conflict: row.get("conflict") == Some(&json!(true)),
+                choice: row.get("choice").and_then(Value::as_str).map(str::to_owned),
+                incoming: settings(row.get("incoming")),
+                existing: settings(row.get("existing")),
+            })
+        })
+        .collect()
+}
+
+/// The comparison of a conflicting row, one side: "Label: value" for each setting that side has, "≠ " before one that
+/// differs from the other side or that only this side has.
+fn comparison_lines(lang: &str, side: &[(String, Value)], other: &[(String, Value)]) -> Vec<(String, String, bool)> {
+    side.iter()
+        .map(|(key, value)| {
+            let label = crate::dialogs::setting_label(lang, key.rsplit('.').next().unwrap_or(key));
+            let text = compared_text(value);
+            let differs = other.iter().find(|(k, _)| k == key).is_none_or(|(_, v)| v != value);
+            (label, text, differs)
+        })
+        .collect()
+}
+
+/// A setting's value in the comparison: as the settings summary writes it, but an object with no `value` or `kind` (a
+/// tab stop) shows its fields' values, so two such settings can be told apart.
+fn compared_text(v: &Value) -> String {
+    match v {
+        Value::Array(a) => a.iter().map(compared_text).collect::<Vec<_>>().join(", "),
+        Value::Object(o) if !o.contains_key("value") && !o.contains_key("kind") => {
+            o.values().map(compared_text).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+        }
+        _ => crate::dialogs::setting_text(v),
+    }
+}
+
+/// One column of the comparison pane: its heading and its lines, each read as "{side} {label} {value}" with "differs"
+/// in its description; a differing line starts with "≠ " and reads in the strong weight, so colour is not its only
+/// sign.
+fn comparison_column(ui: &mut Ui, lang: &str, side: &str, lines: &[(String, String, bool)]) {
+    let side = crate::i18n::tr(lang, side).to_owned();
+    let differs = crate::i18n::tr(lang, "differs").to_owned();
+    Stack::new().id_salt(("load_compare", side.clone())).fill_width().show(ui, |ui, _| {
+        heading(ui, &side);
+        for (label, value, differ) in lines {
+            let shown = format!("{}{label}: {value}", if *differ { "≠ " } else { "" });
+            // Styled text draws its spans; its label is only the accessible name, which a plain Text would draw.
+            let span = craft_ui_widgets::primitives::Span::new(shown);
+            let text = Text::styled(vec![if *differ { span.strong() } else { span }]).label(format!("{side} {label} {value}"));
+            let text = if *differ { text.role(craft_ui_widgets::style::TypeRole::BodyStrong).description(differs.clone()) } else { text };
+            text.show(ui);
+        }
+    });
+}
+
+/// The path of the file the styles come from, Select All and Deselect All, the styles to bring in by kind (each under
+/// its group, a conflicting one with its own conflict choice), the choice that sets every conflict, and the comparison
+/// of the focused conflicting style's two definitions.
 fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     use craft_ui_widgets::choice::Checkbox;
+    // The listing and its comparison were read against the document the dialog opened on.
+    if !on_document(app, d) {
+        line(ui, &tr(app, "The document this dialog opened on is no longer active."));
+        return None;
+    }
     let (select_all, deselect_all) = (tr(app, "Select All"), tr(app, "Deselect All"));
     let lang = app.ui.language.clone();
-    let rows_of = |d: &Dialog, key: &str| -> Vec<(String, bool, bool)> {
-        d.fields
-            .get(key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_object)
-            .filter_map(|row| {
-                Some((row.get("name")?.as_str()?.to_owned(), row.get("on") != Some(&json!(false)), row.get("conflict") == Some(&json!(true))))
-            })
-            .collect()
-    };
-    let groups = [("paragraph", "Paragraph Styles"), ("character", "Character Styles")];
-    let listed: Vec<(&str, &str, Vec<(String, bool, bool)>)> = groups.iter().map(|(key, title)| (*key, *title, rows_of(d, key))).collect();
-    let conflicts = listed.iter().flat_map(|(_, _, rows)| rows).filter(|(_, on, conflict)| *on && *conflict).count();
+    let listed: Vec<(&str, &str, Vec<LoadRow>)> = LOAD_KINDS.iter().map(|(key, title)| (*key, *title, load_rows(d, key))).collect();
+    let conflicts = listed.iter().flat_map(|(_, _, rows)| rows).filter(|row| row.on && row.conflict).count();
     let mut set_all = None;
     let mut toggled: Vec<(&str, usize, bool)> = Vec::new();
-    let differs = tr(app, "Differs from this document");
-    let (conflicts_title, none_label) = (tr(app, "Style Name Conflicts"), tr(app, "No conflicts"));
+    let mut chosen_rows: Vec<(&str, usize, String)> = Vec::new();
+    let mut focused: Option<(String, usize)> =
+        d.fields.get("focus").and_then(|f| Some((f.get("kind")?.as_str()?.to_owned(), usize::try_from(f.get("at")?.as_u64()?).ok()?)));
+    let (set_title, none_label) = (tr(app, "Set all conflicts to"), tr(app, "No conflicts"));
     let policy = d.s("conflicts");
-    let policies = [
-        ("redefine", tr(app, "Redefine Document Style")),
-        ("useExisting", tr(app, "Use Document Style Definition")),
-        ("autoRename", tr(app, "Auto Rename")),
-    ];
+    let choices: Vec<(String, String)> = CHOICES.iter().map(|(value, label)| ((*value).to_owned(), tr(app, label))).collect();
     let mut chosen = None;
     Stack::new().id_salt("load_styles").fill_width().show(ui, |ui, _| {
         message(ui, &d.s("path"), false);
@@ -738,54 +1453,156 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
                     continue;
                 }
                 heading(ui, &tr(app, title));
-                for (at, (name, on, conflict)) in rows.iter().enumerate() {
-                    Row::new().id_salt(("load_style_row", format!("{key}{at}"))).show(ui, |ui, _| {
-                        let out = Checkbox::new(Bind::given(*on))
-                            .label(crate::i18n::style_name(&lang, name).to_owned())
-                            .id_salt(("load_style", format!("{key}{at}")))
-                            .show(ui);
-                        if let Some(next) = out.events.committed().copied().filter(|next| next != on) {
-                            toggled.push((*key, at, next));
-                        }
-                        if *conflict {
-                            message(ui, &differs, false);
-                        }
-                    });
+                let mut last_group = "";
+                // Rows of one group sit together under one heading, each group in the file's order within it.
+                let mut order: Vec<usize> = (0..rows.len()).collect();
+                order.sort_by_key(|&i| designcraft_doc::group_of(&rows[i].name));
+                for at in order {
+                    let row = &rows[at];
+                    let group = designcraft_doc::group_of(&row.name);
+                    let depth = if group.is_empty() { 0 } else { group.matches('/').count() + 1 };
+                    if group != last_group && !group.is_empty() {
+                        Stack::new().id_salt(("load_style_group", format!("{key}{at}"))).indent(u8::try_from(depth - 1).unwrap_or(u8::MAX)).show(
+                            ui,
+                            |ui, _| {
+                                message(ui, &shown_path(group), false);
+                            },
+                        );
+                    }
+                    last_group = group;
+                    Stack::new().id_salt(("load_style_indent", format!("{key}{at}"))).indent(u8::try_from(depth).unwrap_or(u8::MAX)).show(
+                        ui,
+                        |ui, _| {
+                            Row::new().id_salt(("load_style_row", format!("{key}{at}"))).show(ui, |ui, _| {
+                                let shown =
+                                    if group.is_empty() { crate::i18n::style_name(&lang, &row.name) } else { designcraft_doc::leaf_of(&row.name) };
+                                let out =
+                                    Checkbox::new(Bind::given(row.on)).label(shown.to_owned()).id_salt(("load_style", format!("{key}{at}"))).show(ui);
+                                if out.response.has_focus() || out.response.clicked() {
+                                    focused = Some(((*key).to_owned(), at));
+                                }
+                                if let Some(next) = out.events.committed().copied().filter(|next| *next != row.on) {
+                                    toggled.push((*key, at, next));
+                                }
+                                if row.conflict {
+                                    let current = row.choice.clone().unwrap_or_else(|| policy.clone());
+                                    if let Some(next) = pick(ui, &format!("load_style_choice_{key}{at}"), shown, &current, &choices, row.on) {
+                                        chosen_rows.push((*key, at, next));
+                                        focused = Some(((*key).to_owned(), at));
+                                    }
+                                }
+                            });
+                        },
+                    );
                 }
             }
         });
-        heading(ui, &conflicts_title);
         if conflicts == 0 {
             line(ui, &none_label);
-            return;
-        }
-        let shown = RadioGroup::new(conflicts_title.clone(), Bind::given(policy.clone())).id_salt("load_styles_conflicts").show(ui, |ui, _| {
-            Row::new().show(ui, |ui, _| {
-                for (value, caption) in &policies {
-                    Radio::new((*value).to_owned()).label(caption.clone()).show(ui);
-                }
+        } else {
+            let shown = RadioGroup::new(set_title.clone(), Bind::given(policy.clone())).id_salt("load_styles_conflicts").show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    for (value, caption) in &choices {
+                        Radio::new(value.clone()).label(caption.clone()).show(ui);
+                    }
+                });
             });
-        });
-        chosen = shown.output.events.committed().cloned().filter(|next| *next != policy);
+            // Every commit counts, the selected option's too: a click on it clears the rows' own choices.
+            chosen = shown.output.events.committed().cloned();
+        }
+        // The comparison of the focused row's two definitions.
+        let row = focused.as_ref().and_then(|(key, at)| listed.iter().find(|(k, _, _)| *k == key.as_str()).and_then(|(_, _, rows)| rows.get(*at)));
+        if let Some(row) = row {
+            Divider::horizontal().show(ui);
+            if row.conflict {
+                Row::new().id_salt("load_compare").fill_width().show(ui, |ui, _| {
+                    comparison_column(ui, &lang, "Incoming", &comparison_lines(&lang, &row.incoming, &row.existing));
+                    comparison_column(ui, &lang, "Existing", &comparison_lines(&lang, &row.existing, &row.incoming));
+                });
+            } else {
+                line(ui, &tr(app, "No conflict"));
+            }
+        }
     });
+    status_line(ui, d, &lang);
     if let Some(on) = set_all {
-        for key in ["paragraph", "character"] {
+        for (key, _) in LOAD_KINDS {
             for row in d.fields.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
                 row.insert("on".into(), json!(on));
             }
         }
     }
-    for (key, at, on) in toggled {
-        if let Some(row) =
-            d.fields.get_mut(key).and_then(Value::as_array_mut).and_then(|rows| rows.iter_mut().filter_map(Value::as_object_mut).nth(at))
-        {
-            row.insert("on".into(), json!(on));
+    let row_at = |d: &mut Dialog, key: &str, at: usize, field: &str, value: Value| {
+        if let Some(row) = d.fields.get_mut(key).and_then(Value::as_array_mut).and_then(|rows| rows.get_mut(at)).and_then(Value::as_object_mut) {
+            row.insert(field.into(), value);
         }
+    };
+    for (key, at, on) in toggled {
+        row_at(d, key, at, "on", json!(on));
+    }
+    for (key, at, choice) in chosen_rows {
+        row_at(d, key, at, "choice", json!(choice));
     }
     if let Some(next) = chosen {
+        // "Set all conflicts to" sets every row's choice.
         d.fields.insert("conflicts".into(), json!(next));
+        for (key, _) in LOAD_KINDS {
+            for row in d.fields.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+                row.remove("choice");
+            }
+        }
+    }
+    if let Some((key, at)) = focused {
+        d.fields.insert("focus".into(), json!({"kind": key, "at": at}));
     }
     None
+}
+
+/// OK of Load Styles: one `style.load` of the chosen styles of every kind, with each conflicting row's own choice where
+/// it differs from the dialog's; the result is reported, an error in an alert.
+pub(crate) fn confirm_load(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    if !on_document(app, &d) {
+        let reason = tr(app, "The document this dialog opened on is no longer active.");
+        keep_open(app, d, &reason);
+        return Err(reason);
+    }
+    let policy = d.s("conflicts");
+    let mut params = json!({"path": d.s("path"), "conflicts": policy});
+    let mut per_style = Map::new();
+    let (mut asked, mut kept) = (false, false);
+    for (key, _) in LOAD_KINDS {
+        let rows = load_rows(&d, key);
+        params[key] = json!(rows.iter().filter(|row| row.on).map(|row| row.name.as_str()).collect::<Vec<_>>());
+        asked |= rows.iter().any(|row| row.on);
+        kept |= rows.iter().any(|row| row.on && row.conflict && row.choice.as_deref().unwrap_or(policy.as_str()) == "useExisting");
+        let own: Map<String, Value> = rows
+            .iter()
+            .filter(|row| row.on && row.conflict)
+            .filter_map(|row| row.choice.as_ref().filter(|c| **c != policy).map(|c| (row.name.clone(), json!(c))))
+            .collect();
+        if !own.is_empty() {
+            per_style.insert(key.to_owned(), Value::Object(own));
+        }
+    }
+    if !per_style.is_empty() {
+        params["conflictsFor"] = Value::Object(per_style);
+    }
+    if !asked {
+        let text = tr(app, "No styles loaded");
+        app.status(text.clone());
+        app.ui.style_announcement = Some(text);
+        return Ok(Value::Null);
+    }
+    match app.run("style.load", params) {
+        Ok(done) => {
+            app.report_styles_loaded(&done, kept);
+            Ok(done)
+        }
+        Err(e) => {
+            app.report_styles_failed(&e);
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1109,10 +1926,39 @@ pub(crate) mod tests {
         app
     }
 
+    /// The comparison pane draws "Label: value", a differing line strong with "≠ " before it, and names each line
+    /// "{side} {label} {value}" for assistive technology.
+    #[test]
+    fn load_styles_comparison_draws_labelled_values_and_marks_differences() {
+        let mut app = app_of();
+        let settings = |size: u64| json!([{"key": "size", "value": size}, {"key": "leading", "value": 14}]);
+        app.ui.dialog = Some(Dialog::new(
+            "loadStyles",
+            json!({
+                "path": "/tmp/book.designcraft",
+                "paragraph": [{"name": "Beta", "on": true, "conflict": true, "incoming": settings(30), "existing": settings(12)}],
+                "conflicts": "redefine",
+                "focus": {"kind": "paragraph", "at": 0},
+            }),
+        ));
+        let h = open(app);
+        let galleys: Vec<_> =
+            h.output().shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.clone()) } else { None }).collect();
+        let painted: Vec<String> = galleys.iter().map(|g| g.job.text.clone()).collect();
+        let face = |text: &str| galleys.iter().find(|g| g.job.text == text).and_then(|g| g.job.sections.first()).map(|s| s.format.font_id.clone());
+        let (size, leading) = (crate::dialogs::setting_label("en", "size"), crate::dialogs::setting_label("en", "leading"));
+        assert!(painted.contains(&format!("≠ {size}: 30")), "a differing line is drawn marked: {painted:?}");
+        assert!(painted.contains(&format!("{leading}: 14")), "an equal line is drawn unmarked: {painted:?}");
+        assert!(!painted.iter().any(|t| t.starts_with("Incoming ")), "no line is drawn as its accessible name: {painted:?}");
+        assert_ne!(face(&format!("≠ {size}: 30")), face(&format!("{leading}: 14")), "a differing line is drawn in the strong face");
+        assert!(shows(&h, &format!("Incoming {size} 30")) && shows(&h, &format!("Existing {size} 12")), "each line is named by side");
+    }
+
     #[test]
     fn load_styles_toggles_styles_marks_conflicts_and_chooses_how_to_resolve_them() {
         let mut h = open(load_dialog());
-        assert!(shows(&h, "/tmp/book.designcraft") && shows(&h, "Differs from this document"));
+        assert!(shows(&h, "/tmp/book.designcraft"));
+        assert!(h.query_all_by_role_and_label(Role::ComboBox, "Beta").next().is_some(), "the conflicting style has its own choice");
         let on = |h: &Window, key: &str, at: usize| dialog(h).fields[key][at]["on"] != json!(false);
         click(&mut h, Role::CheckBox, "Alpha");
         assert!(!on(&h, "paragraph", 0) && on(&h, "paragraph", 1) && on(&h, "character", 0));
@@ -1121,7 +1967,7 @@ pub(crate) mod tests {
         assert!(shows(&h, "No conflicts"), "a conflicting style that is not chosen conflicts with nothing");
         click(&mut h, Role::Button, "Select All");
         assert!(on(&h, "paragraph", 0) && on(&h, "paragraph", 1) && on(&h, "character", 0));
-        click(&mut h, Role::RadioButton, "Auto Rename");
+        click(&mut h, Role::RadioButton, "Auto-Rename");
         assert_eq!(dialog(&h).s("conflicts"), "autoRename");
         click(&mut h, Role::Button, "Cancel");
         assert!(h.state().ui.dialog.is_none());
@@ -1246,5 +2092,95 @@ pub(crate) mod tests {
         let a = h.state_mut().run("type.selectionAttrs", json!({})).unwrap();
         assert_eq!(a["chars"]["ruby"], "かんじ");
         assert_eq!(journal(&h, "type.ruby").len(), 1);
+    }
+
+    /// Delete Style Group changes nothing until its last page: Cancel on the second style's page runs no command, and
+    /// Apply to All on the first style's page finishes with one `style.group.delete` that replaces every style in the
+    /// group.
+    #[test]
+    fn delete_style_group_cancels_on_any_page() {
+        let names = ["Kit/One", "Kit/Two", "Kit/Three"];
+        let setup = || {
+            let mut app = app_of();
+            for name in names {
+                app.run("style.paragraph.create", json!({"name": name})).unwrap();
+            }
+            super::open_delete_group(&mut app, StyleKind::Paragraph, "Kit");
+            app
+        };
+        let style_commands = |h: &Window| h.state().session.journal.iter().filter(|(id, _)| id.starts_with("style.")).count();
+
+        let mut h = open(setup());
+        let before = style_commands(&h);
+        click(&mut h, Role::Button, "Yes");
+        click(&mut h, Role::Button, "OK");
+        assert!(shows(&h, "Delete the paragraph style \"Kit/Two\"?"), "the second style's page");
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(style_commands(&h), before, "nothing ran");
+        assert!(names.iter().all(|n| h.state().session.active().unwrap().doc.styles.para(n).is_some()), "the group's styles stay");
+
+        let mut h = open(setup());
+        click(&mut h, Role::Button, "Yes");
+        click(&mut h, Role::CheckBox, "Apply to All");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let sent = journal(&h, "style.group.delete");
+        assert_eq!(sent.len(), 1, "one command for the whole group");
+        assert!(names.iter().all(|n| sent[0]["replace"].get(*n).is_some()), "every style has its replacement: {sent:?}");
+    }
+
+    /// Copy To Group lists the groups as the panel's tree does: a subgroup after its parent and before the next top-level
+    /// group, by its last level, with its full path in its description so two groups of one name differ.
+    #[test]
+    fn copy_to_group_lists_groups_in_tree_order() {
+        use egui_kittest::kittest::NodeT as _;
+        let mut app = app_of();
+        for name in ["G/A", "G/S/B", "G copy/C", "G copy/S/D", "Loose"] {
+            app.run("style.paragraph.create", json!({"name": name})).unwrap();
+        }
+        open_copy_to_group(&mut app, StyleKind::Paragraph, vec!["Loose".to_owned()], Vec::new());
+        let h = open(app);
+        let mut rows: Vec<(f32, String, Option<String>)> = h
+            .query_all_by_role(Role::ListItem)
+            .map(|node| {
+                let item = node.accesskit_node();
+                (node.rect().top(), item.label().unwrap_or_default().trim().to_owned(), item.description())
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let at = |label: &str, path: Option<&str>| {
+            rows.iter().position(|(_, l, d)| l == label && d.as_deref() == path).unwrap_or_else(|| panic!("no row {label} ({path:?}) in {rows:?}"))
+        };
+        let (root, g, g_s, copy, copy_s) =
+            (at("[Root]", None), at("G", Some("G")), at("S", Some("G › S")), at("G copy", Some("G copy")), at("S", Some("G copy › S")));
+        assert!(root < g, "[Root] comes first: {rows:?}");
+        assert!(g < g_s && g_s < copy, "a subgroup follows its parent, before the next top-level group: {rows:?}");
+        assert!(copy < copy_s, "{rows:?}");
+    }
+
+    /// A linked cell that stores no style name, as an IDML import leaves one, uses the region style its table style
+    /// gives it, so deleting that cell style asks where its cells go.
+    #[test]
+    fn cells_without_a_style_name_use_their_region_style_for_delete() {
+        let mut app = app_of();
+        let frame = app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "text": ""})).unwrap();
+        app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+        let made = app.run("table.insert", json!({"rows": 3, "cols": 2, "headerRows": 1})).unwrap();
+        app.run("style.cell.create", json!({"name": "Heading", "vj": "center"})).unwrap();
+        app.run("style.cell.create", json!({"name": "Unused", "vj": "bottom"})).unwrap();
+        app.run("style.table.create", json!({"name": "Grid", "header": "Heading"})).unwrap();
+        app.run("style.table.apply", json!({"name": "Grid", "table": made["table"]})).unwrap();
+        let (sid, tid) = (made["story"].as_u64().unwrap(), made["table"].as_u64().unwrap());
+        app.session
+            .edit(|d, _| {
+                let t = d.story_mut(designcraft_doc::StoryId(sid)).and_then(|st| st.find_table_mut(tid)).unwrap();
+                t.cells.iter_mut().for_each(|c| c.style.clear());
+                Ok(())
+            })
+            .unwrap();
+        let doc = &app.session.active().unwrap().doc;
+        assert!(in_use(doc, StyleKind::Cell, &["Heading".to_owned()]), "the header cells take Heading from the table style");
+        assert!(!in_use(doc, StyleKind::Cell, &["Unused".to_owned()]), "no region gives Unused");
     }
 }

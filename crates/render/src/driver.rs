@@ -1,4 +1,4 @@
-use super::color::{PLATE, RICH_BLACK, blend_space_view, rect_overlaps};
+use super::color::{PLATE, RICH_BLACK, blend_space_view, proof_pass, rect_overlaps};
 use super::decode::now;
 use super::draw::wanted_images;
 use super::types::{Frame, FrameStats, MAX_PAGE_PIXELS, MAX_SIDE, Placed, RenderOptions, Rendered, default_threads};
@@ -20,6 +20,7 @@ impl Renderer {
             images_pending: false,
             kept: Default::default(),
             bare: false,
+            proxy: None,
             #[cfg(test)]
             cmyk_passes: 0,
             #[cfg(test)]
@@ -54,6 +55,17 @@ impl Renderer {
 
     /// Render the given spreads into a `width`×`height` image with `view` (canvas → pixels).
     pub fn render(&mut self, doc: &Document, cache: &Cache, spreads: &[Placed], size: (u32, u32), view: Affine, opts: &RenderOptions) -> Rendered {
+        let start = now();
+        let mut image = self.render_view(doc, cache, spreads, size, view, opts);
+        // Proofed here, after the kept CMYK view, so the kept view stays unproofed.
+        if let Some(setup) = &opts.proof {
+            proof_pass(&mut image, setup, self.threads);
+            self.stats.micros = now().saturating_sub(start);
+        }
+        image
+    }
+
+    fn render_view(&mut self, doc: &Document, cache: &Cache, spreads: &[Placed], size: (u32, u32), view: Affine, opts: &RenderOptions) -> Rendered {
         let start = now();
         let (width, height) = size;
         // Capture before drawing: publication during a render must not tag earlier fallback
@@ -121,7 +133,8 @@ impl Renderer {
         }
         let px = 1.0 / view.determinant().abs().sqrt().max(1e-12);
         let canvas_visible = view.inverse().transform_rect_bbox(Rect::new(0.0, 0.0, w as f64, h as f64));
-        // Canvas bounds of each placed spread: a spread's items are clipped halfway to its neighbours.
+        // Canvas bounds of each placed spread: a spread's items are clipped to its own pasteboard
+        // (`opts.spread_clips`), or halfway to its neighbours when it has no explicit clip.
         let placed_bounds: Vec<Option<Rect>> =
             spreads.iter().map(|pl| doc.spread(pl.spread).map(|sp| pl.xf.transform_rect_bbox(sp.bounds()))).collect();
         let frames: Vec<(Frame, SpreadRef, Option<Rect>)> = spreads
@@ -129,13 +142,18 @@ impl Renderer {
             .enumerate()
             .filter_map(|(i, pl)| {
                 let sp = doc.spread(pl.spread)?;
+                let clip = opts.spread_clips.iter().find(|(r, _)| *r == pl.spread).map(|(_, c)| *c);
                 let visible = pl.xf.inverse().transform_rect_bbox(canvas_visible);
-                // Cull spreads far outside the viewport (pasteboard items may extend; allow a margin).
-                rect_overlaps(sp.bounds().inflate(2000.0, 2000.0), visible).then_some((
-                    Frame { doc, cache, view: view * pl.xf, visible, px, opts, mt },
-                    pl.spread,
-                    spread_band(&placed_bounds, i, canvas_visible),
-                ))
+                let (in_view, band, visible) = if let Some(c) = clip {
+                    let b = c.intersect(canvas_visible.inflate(1.0, 1.0));
+                    let band = Rect::new(b.x0, b.y0, b.x1.max(b.x0), b.y1.max(b.y0));
+                    let spread_clip = pl.xf.inverse().transform_rect_bbox(c);
+                    (rect_overlaps(c, canvas_visible), Some(band), visible.intersect(spread_clip))
+                } else {
+                    // Cull spreads far outside the viewport (pasteboard items may extend; allow a margin).
+                    (rect_overlaps(sp.bounds().inflate(2000.0, 2000.0), visible), spread_band(&placed_bounds, i, canvas_visible), visible)
+                };
+                in_view.then_some((Frame { doc, cache, view: view * pl.xf, visible, px, opts, mt }, pl.spread, band))
             })
             .collect();
         // Decode the images in view that aren't cached yet together, before drawing them. The
@@ -171,7 +189,7 @@ impl Renderer {
                 let Some(sp) = doc.spread(pl.spread) else { continue };
                 if blendspace::uses_rgb_proof(doc, pl.spread, opts) {
                     let r = (view * pl.xf).transform_rect_bbox(sp.bounds());
-                    blend_space_view(&mut img, r);
+                    blend_space_view(&mut img, r, self.threads);
                 }
             }
             pixels = img.pixels;
@@ -245,8 +263,8 @@ impl Renderer {
 }
 
 /// The canvas band spread `i` may paint in: up to halfway to the spreads stacked above and below
-/// it (the same boundary the canvas uses to pick a spread), across the visible canvas. `None` when
-/// no other spread is stacked above or below.
+/// it, across the visible canvas: the fallback for a spread with no explicit clip (the canvas picks
+/// a spread by its pasteboard). `None` when no other spread is stacked above or below.
 fn spread_band(bounds: &[Option<Rect>], i: usize, visible: Rect) -> Option<Rect> {
     let own = (*bounds.get(i)?)?;
     let (mut top, mut bottom) = (f64::NEG_INFINITY, f64::INFINITY);

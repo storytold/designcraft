@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets, within};
+use designcraft_doc::numbering::ListCounters;
 use designcraft_doc::{AssetId, ListType, XREF_MARK};
 
 use super::chapters::{CHAPTER_MARK, heading_level, starts_chapter};
@@ -42,6 +44,55 @@ fn visible_table<'a>(
         .filter(|_| text.find(story::TABLE_ANCHOR).is_some_and(|at| !doc.hides_run(base, st.char_format_of(r.start + at))))
 }
 
+/// For each paragraph of `st`, the table it is a caption of when that table is written here: the
+/// paragraph is in the run flagged `caption_of` beside the table's visible anchor, on the side the
+/// table's options name. Also the last caption paragraph of each table with a caption after it.
+fn caption_runs(doc: &Document, st: &Story, ranges: &[std::ops::Range<usize>]) -> (Vec<Option<u64>>, BTreeMap<u64, usize>) {
+    let mut of = vec![None; st.paras.len()];
+    let mut last_after = BTreeMap::new();
+    for (r, pf) in ranges.iter().zip(&st.paras) {
+        let Some(text) = st.text.get(r.clone()) else { continue };
+        let base = doc.styles.resolve_para(pf).1;
+        let Some(t) = visible_table(doc, st, pf, &base, r, text) else { continue };
+        let run = st.caption_paras(t.id);
+        if t.options.caption_position == designcraft_doc::CaptionPosition::After
+            && let Some(&last) = run.iter().max()
+        {
+            last_after.insert(t.id, last);
+        }
+        for i in run {
+            if let Some(slot) = of.get_mut(i) {
+                *slot = Some(t.id);
+            }
+        }
+    }
+    (of, last_after)
+}
+
+/// How a paragraph with export tag `tag` writes its list `label`: the `ol`/`ul` it belongs to, the
+/// label as text when a browser wouldn't draw it by itself, and its number when it reads as a
+/// browser's own "1." ("01." is not one: a browser would write "1.").
+fn list_form<'l>(tag: &str, list_type: ListType, label: Option<&'l str>) -> (Option<&'static str>, Option<&'l str>, Option<u32>) {
+    let number = label.and_then(|l| {
+        let digits = l.trim_end().strip_suffix('.')?;
+        digits.parse::<u32>().ok().filter(|n| n.to_string() == digits)
+    });
+    let drawn = tag == "li"
+        && match list_type {
+            ListType::Numbers => number.is_some(),
+            ListType::Bullets => label.is_some_and(|l| l.trim_end() == "\u{2022}"),
+            ListType::None => false,
+        };
+    let as_text = label.filter(|_| !drawn);
+    let list_tag = (tag == "li").then_some(match list_type {
+        ListType::Numbers if as_text.is_none() => "ol",
+        ListType::Numbers => "ol style=\"list-style:none\"",
+        ListType::Bullets if as_text.is_none() => "ul",
+        ListType::Bullets | ListType::None => "ul style=\"list-style:none\"",
+    });
+    (list_tag, as_text, number)
+}
+
 /// Writes stories with their tables and notes, numbering notes across the stories of one export.
 pub(crate) struct StoryWriter<'a, 'f> {
     doc: &'a Document,
@@ -79,6 +130,11 @@ pub(crate) struct StoryWriter<'a, 'f> {
     generated_bytes: usize,
     /// The cross-reference destinations read so far.
     targets: XrefTargets<'a>,
+    /// Where the named lists of the table cell written next start (its host story's counters).
+    cell_lists: Option<Arc<ListCounters>>,
+    /// Whether the markup written next inherits a right-to-left direction (it is inside a
+    /// right-to-left table), so left-to-right content must say so.
+    rtl_context: bool,
 }
 
 impl<'a, 'f> StoryWriter<'a, 'f> {
@@ -102,6 +158,8 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             note_refs: std::collections::HashMap::new(),
             generated_bytes: MAX_GENERATED_BYTES,
             targets: XrefTargets::new(doc),
+            cell_lists: None,
+            rtl_context: false,
         }
     }
 
@@ -146,7 +204,18 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let runs: Vec<(std::ops::Range<usize>, &story::CharFormat)> = st.runs().collect();
         let ranges = st.para_ranges();
         let mut labels = ListLabels::new(doc, st, &ranges);
+        if let Some(counters) = self.cell_lists.take() {
+            labels = labels.starting_from(&counters);
+        }
         let xrefs = StoryXrefs::new(st);
+        // Caption paragraphs are written inside their table's `caption`, not at their story place.
+        // Past the nesting limit tables are left out, so their captions stay ordinary paragraphs.
+        let (caption_of, last_after) = if depth < MAX_DEPTH { caption_runs(doc, st, &ranges) } else { (vec![None; st.paras.len()], BTreeMap::new()) };
+        let mut caption = String::new();
+        let mut in_caption = false;
+        // A table with a caption after it waits for its caption paragraphs, its rows already
+        // written so notes in its cells number before the caption's.
+        let mut waiting: Option<(&Table, Option<String>)> = None;
         // The number the browser gives the next item of the open `ol`.
         let mut next_value = 1u32;
         for (pi, (r, pf)) in ranges.iter().cloned().zip(&st.paras).enumerate() {
@@ -158,7 +227,14 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             // A table whose anchor is hidden or deleted is off the page, so it stays out.
             let table = visible_table(doc, st, pf, &base, &r, text);
             let only_table = table.is_some() && text.chars().all(|c| c == story::TABLE_ANCHOR || c.is_whitespace());
+            let cap_table = caption_of.get(pi).copied().flatten();
+            // Lists and preformatted blocks stay inside or outside the caption they started in.
+            if cap_table.is_some() != in_caption {
+                close_blocks(&mut list, &mut pre, if in_caption { &mut caption } else { &mut *out });
+                in_caption = cap_table.is_some();
+            }
             if !only_table || !lead.is_empty() {
+                let out: &mut String = if in_caption { &mut caption } else { &mut *out };
                 // Export Tagging: the style's element and class.
                 let (tag, class) = export_mapping(&doc.styles, &pf.style, false, &self.pc);
                 let label = label.map(|l| within(l, &mut self.generated_bytes)).filter(|l| !l.is_empty());
@@ -168,7 +244,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 let rtl = props.direction == designcraft_doc::TextDirection::RightToLeft;
                 // Chapter files start only at top-level paragraphs, after any open list or
                 // preformatted block is closed, so each file stays balanced.
-                if depth == 0 && self.heading_ids.is_some() && starts_chapter(&self.split, &doc.styles, &pf.style) {
+                if depth == 0 && !in_caption && self.heading_ids.is_some() && starts_chapter(&self.split, &doc.styles, &pf.style) {
                     close_blocks(&mut list, &mut pre, out);
                     out.push_str(CHAPTER_MARK);
                 }
@@ -176,25 +252,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 if !continues_pre && pre.take().is_some() {
                     out.push_str("</pre>\n");
                 }
-                // The number of a label that reads as a browser's own "1.".
-                // "01." is not one: a browser would write "1.".
-                let number = label.as_deref().and_then(|l| {
-                    let digits = l.trim_end().strip_suffix('.')?;
-                    digits.parse::<u32>().ok().filter(|n| n.to_string() == digits)
-                });
-                let drawn = tag == "li"
-                    && match props.list_type {
-                        ListType::Numbers => number.is_some(),
-                        ListType::Bullets => label.as_deref().is_some_and(|l| l.trim_end() == "\u{2022}"),
-                        ListType::None => false,
-                    };
-                let as_text = label.as_deref().filter(|_| !drawn);
-                let list_tag = (tag == "li").then_some(match props.list_type {
-                    ListType::Numbers if as_text.is_none() => "ol",
-                    ListType::Numbers => "ol style=\"list-style:none\"",
-                    ListType::Bullets if as_text.is_none() => "ul",
-                    ListType::Bullets | ListType::None => "ul style=\"list-style:none\"",
-                });
+                let (list_tag, as_text, number) = list_form(tag, props.list_type, label.as_deref());
                 if list != list_tag {
                     close_list(&mut list, out);
                     if let Some(l) = list_tag {
@@ -218,7 +276,12 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                         }
                         next_value = n.saturating_add(1);
                     }
-                    let _ = write!(out, "<{tag}{id} class=\"{}\"{}{value}>", xml_attr(&class), if rtl { " dir=\"rtl\"" } else { "" });
+                    // A caption is inside its table's element and inherits its direction.
+                    let inherited = match cap_table {
+                        Some(tid) => st.tables.get(&tid).is_some_and(|t| t.options.direction == designcraft_doc::TextDirection::RightToLeft),
+                        None => self.rtl_context,
+                    };
+                    let _ = write!(out, "<{tag}{id} class=\"{}\"{}{value}>", xml_attr(&class), dir_attr(rtl, inherited));
                 }
                 out.push_str(lead);
                 if let Some(l) = as_text {
@@ -248,10 +311,25 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 && depth < MAX_DEPTH
             {
                 close_blocks(&mut list, &mut pre, out);
-                self.table(t, depth + 1, out);
+                let rows = self.table_rows(t, labels.cell_starts(t.id), depth + 1);
+                if last_after.contains_key(&t.id) {
+                    waiting = Some((t, rows));
+                } else {
+                    write_table(t, &std::mem::take(&mut caption), rows.as_deref(), self.rtl_context, out);
+                }
+            }
+            if waiting.as_ref().is_some_and(|(t, _)| cap_table == Some(t.id) && last_after.get(&t.id) == Some(&pi))
+                && let Some((t, rows)) = waiting.take()
+            {
+                close_blocks(&mut list, &mut pre, &mut caption);
+                in_caption = false;
+                write_table(t, &std::mem::take(&mut caption), rows.as_deref(), self.rtl_context, out);
             }
         }
-        close_blocks(&mut list, &mut pre, out);
+        close_blocks(&mut list, &mut pre, if in_caption { &mut caption } else { &mut *out });
+        if let Some((t, rows)) = waiting {
+            write_table(t, &std::mem::take(&mut caption), rows.as_deref(), self.rtl_context, out);
+        }
     }
 
     /// The markup for one run's text `raw` (starting at byte `a` of the story): anchored objects
@@ -466,9 +544,12 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         out
     }
 
-    /// One table cell with its row and column spans, as `th` or `td`.
-    fn table_cell(&mut self, text: &Story, cell_tag: &str, (rs, cs): (usize, usize), depth: usize, out: &mut String) {
+    /// One table cell with its row and column spans, as `th` (with its `scope`) or `td`.
+    fn table_cell(&mut self, text: &Story, (cell_tag, scope): (&str, Option<&str>), (rs, cs): (usize, usize), depth: usize, out: &mut String) {
         let _ = write!(out, "<{cell_tag}");
+        if let Some(scope) = scope {
+            let _ = write!(out, " scope=\"{scope}\"");
+        }
         if rs > 1 {
             let _ = write!(out, " rowspan=\"{rs}\"");
         }
@@ -480,18 +561,28 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let _ = writeln!(out, "</{cell_tag}>");
     }
 
-    /// A table: header rows as `thead`, footer rows as `tfoot`, merged cells as row and column
-    /// spans (kept within their row group).
-    fn table(&mut self, t: &Table, depth: usize, out: &mut String) {
+    /// A table's rows (see [`write_table`]): header rows as `thead` of column headers, footer rows
+    /// as `tfoot`, cells of header columns in the body and footer as row headers, merged cells as
+    /// row and column spans (kept within their row group). `None` for a malformed table.
+    fn table_rows(&mut self, t: &Table, cell_lists: &[Option<Arc<ListCounters>>], depth: usize) -> Option<String> {
         let (nr, nc) = (t.nrows(), t.ncols());
         if nr.checked_mul(nc) != Some(t.cells.len()) {
-            return;
+            return None;
         }
+        let mut out = String::new();
+        let out = &mut out;
         let (h, f) = (t.header_rows(), t.footer_rows());
         let body_end = nr.saturating_sub(f).max(h);
         let mut covered = vec![false; t.cells.len()];
-        out.push_str("<table>\n");
-        for (rows, group, cell_tag) in [(0..h, "thead", "th"), (h..body_end, "tbody", "td"), (body_end..nr, "tfoot", "td")] {
+        // Header columns are the physically leftmost or rightmost ones; in a right-to-left table the
+        // physical left holds the last logical columns.
+        let header_cols = (t.options.header_cols as usize).min(nc);
+        let rtl = t.options.direction == designcraft_doc::TextDirection::RightToLeft;
+        // The cells inherit the table element's direction.
+        let outer = std::mem::replace(&mut self.rtl_context, rtl);
+        let at_start = (t.options.header_cols_side == designcraft_doc::HeaderSide::Left) != rtl;
+        let row_header = |c: usize| if at_start { c < header_cols } else { c >= nc - header_cols };
+        for (rows, group, head) in [(0..h, "thead", true), (h..body_end, "tbody", false), (body_end..nr, "tfoot", false)] {
             if rows.is_empty() {
                 continue;
             }
@@ -513,13 +604,50 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                             }
                         }
                     }
-                    self.table_cell(&cell.text, cell_tag, (rs, cs), depth, out);
+                    let tag = if head {
+                        ("th", Some("col"))
+                    } else if row_header(c) {
+                        ("th", Some("row"))
+                    } else {
+                        ("td", None)
+                    };
+                    // The cell's named lists number on from the host story's.
+                    self.cell_lists = cell_lists.get(i).cloned().flatten();
+                    self.table_cell(&cell.text, tag, (rs, cs), depth, out);
                 }
                 out.push_str("</tr>\n");
             }
             let _ = writeln!(out, "</{group}>");
         }
-        out.push_str("</table>\n");
+        self.rtl_context = outer;
+        Some(std::mem::take(out))
+    }
+}
+
+/// Table `t` with its `rows` ([`StoryWriter::table_rows`]; nothing for `None`) and `caption` (its
+/// caption paragraphs' markup), on the side its options name. A right-to-left table says so, so
+/// its first logical column is drawn on the right, where its header columns expect it; so does a
+/// left-to-right one inside a right-to-left table (`rtl_context`), which would inherit that.
+fn write_table(t: &Table, caption: &str, rows: Option<&str>, rtl_context: bool, out: &mut String) {
+    let Some(rows) = rows else { return };
+    let dir = dir_attr(t.options.direction == designcraft_doc::TextDirection::RightToLeft, rtl_context);
+    let _ = writeln!(out, "<table{dir}>");
+    if !caption.is_empty() {
+        let side = if t.options.caption_position == designcraft_doc::CaptionPosition::After { " style=\"caption-side:bottom\"" } else { "" };
+        let _ = writeln!(out, "<caption{side}>{caption}</caption>");
+    }
+    out.push_str(rows);
+    out.push_str("</table>\n");
+}
+
+/// The `dir` attribute of an element whose direction is right to left (`rtl`) or not, inside one
+/// that is (`inherited`) or not. Right to left is always written, so markup moved out of its
+/// context (an endnote written at the end) keeps it.
+fn dir_attr(rtl: bool, inherited: bool) -> &'static str {
+    match (rtl, inherited) {
+        (true, _) => " dir=\"rtl\"",
+        (false, true) => " dir=\"ltr\"",
+        (false, false) => "",
     }
 }
 
