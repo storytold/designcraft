@@ -461,8 +461,35 @@ pub(super) fn pick_list(ui: &mut Ui, salt: &str, label: &str, items: &[String], 
     pick_list_at_least(ui, salt, label, items, current, max_rows, LIST_LEAST_HEIGHT)
 }
 
+/// [`pick_list`] whose rows a screen reader also hears described: `descriptions[at]` for the row `at`.
+pub(super) fn pick_list_described(
+    ui: &mut Ui,
+    salt: &str,
+    label: &str,
+    items: &[String],
+    descriptions: &[Option<String>],
+    current: Option<usize>,
+    max_rows: usize,
+) -> Option<usize> {
+    pick_rows(ui, salt, label, (items, descriptions), current, max_rows, LIST_LEAST_HEIGHT)
+}
+
 /// [`pick_list`] with a well that is at least `least` tall.
 fn pick_list_at_least(ui: &mut Ui, salt: &str, label: &str, items: &[String], current: Option<usize>, max_rows: usize, least: f32) -> Option<usize> {
+    let none: &[Option<String>] = &[];
+    pick_rows(ui, salt, label, (items, none), current, max_rows, least)
+}
+
+/// The list of [`pick_list`]: `items` with their `descriptions` (none past its end).
+fn pick_rows(
+    ui: &mut Ui,
+    salt: &str,
+    label: &str,
+    (items, descriptions): (&[String], &[Option<String>]),
+    current: Option<usize>,
+    max_rows: usize,
+    least: f32,
+) -> Option<usize> {
     let rows = Rows(items.to_vec());
     let mut selected = current.map_or_else(Selection::default, Selection::single);
     // The list sits in a well that keeps its room when the list is empty, so a list with nothing in it still shows where
@@ -476,7 +503,13 @@ fn pick_list_at_least(ui: &mut Ui, salt: &str, label: &str, items: &[String], cu
                 .max_rows(u16::try_from(max_rows).unwrap_or(u16::MAX))
                 .sizing(Sizing::FillWidth)
                 .selection(Bind::bound(&mut selected))
-                .show_items(ui, &rows, &mut |at, _| ListRow::new(rows.0.get(*at).cloned().unwrap_or_default()));
+                .show_items(ui, &rows, &mut |at, _| {
+                    let row = ListRow::new(rows.0.get(*at).cloned().unwrap_or_default());
+                    match descriptions.get(*at).cloned().flatten() {
+                        Some(description) => row.description(description),
+                        None => row,
+                    }
+                });
         });
     });
     selected.items.first().copied().filter(|at| Some(*at) != current)

@@ -9,6 +9,17 @@ use crate::attrs::{CharAttrs, CharProps, ParaAttrs, ParaProps};
 use crate::item::{Effects, Fill, Item, Stroke, TextFrameOptions};
 use crate::story::{BASIC_PARAGRAPH, CharFormat, NO_CHAR_STYLE, ParaFormat, Story};
 
+mod groups;
+mod settings;
+mod table_attrs;
+mod table_landing;
+mod table_levels;
+pub use groups::{MAX_GROUP_DEPTH, StyleGroupNode, StyleGroups, StyleKind, check_group_path, group_of, leaf_of, path_under};
+pub use settings::{style_settings, style_settings_of};
+pub use table_attrs::{CellAttr, TableAttr};
+pub use table_landing::CopiedTables;
+pub use table_levels::{CellChain, clear_edge_copies, restyle_cell, restyle_table, restyle_table_cells, table_overrides};
+
 pub const NO_PARA_STYLE: &str = "[No Paragraph Style]";
 pub const BASIC_GRAPHICS_FRAME: &str = "[Basic Graphics Frame]";
 pub const BASIC_TEXT_FRAME: &str = "[Basic Text Frame]";
@@ -141,11 +152,12 @@ impl ObjectStyle {
 
     /// After an edit from `old`: the paragraphs of `st` still in the paragraph style `old` gives
     /// them (every paragraph, when `old` set none) with the one this style gives each, where that
-    /// differs. A paragraph in another style is left out.
-    pub fn restyle_from(&self, old: &ObjectStyle, styles: &Styles, st: &Story) -> Vec<(usize, String)> {
+    /// differs. A paragraph in another style is left out. `old` resolves its chain in `old_styles`
+    /// (the catalog before the change), this style in `styles`.
+    pub fn restyle_from(&self, old: &ObjectStyle, old_styles: &Styles, styles: &Styles, st: &Story) -> Vec<(usize, String)> {
         let n = st.paras.len();
         let Some(want) = self.paragraph_styles(styles, n) else { return Vec::new() };
-        let was = old.paragraph_styles(styles, n);
+        let was = old.paragraph_styles(old_styles, n);
         st.paras
             .iter()
             .zip(want)
@@ -188,11 +200,18 @@ pub struct Styles {
     pub cell: Vec<CellStyle>,
     #[serde(default)]
     pub table: Vec<TableStyle>,
+    /// Style groups kept even with no style in them, per kind. Other groups come from style names
+    /// (`Group/Name`); [`Styles::groups_of`] gives both.
+    #[serde(default, skip_serializing_if = "StyleGroups::is_empty")]
+    pub groups: StyleGroups,
     /// Default styles for new text/frames (the style selected with nothing selected).
     pub default_paragraph: String,
     pub default_character: String,
     pub default_text_frame: String,
     pub default_graphic_frame: String,
+    /// The table style new tables take; "" = [Basic Table].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_table: String,
     /// Whether the [Basic Graphics Frame] stroke has the current built-in value or one set in the
     /// document. False in documents saved by versions whose built-in stroke was 1 pt [Black]
     /// ([`crate::Document::drop_legacy_graphic_frame_stroke`]).
@@ -266,10 +285,12 @@ impl Default for Styles {
             ],
             cell: vec![CellStyle { name: NO_CELL_STYLE.into(), ..Default::default() }],
             table: vec![TableStyle { name: BASIC_TABLE.into(), ..Default::default() }],
+            groups: StyleGroups::default(),
             default_paragraph: BASIC_PARAGRAPH.into(),
             default_character: NO_CHAR_STYLE.into(),
             default_text_frame: BASIC_TEXT_FRAME.into(),
             default_graphic_frame: BASIC_GRAPHICS_FRAME.into(),
+            default_table: String::new(),
             graphic_frame_stroke_current: true,
         }
     }
@@ -296,6 +317,10 @@ pub struct CellStrokeAttrs {
     pub gap_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gap_tint: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overprint: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_overprint: Option<bool>,
 }
 
 impl CellStrokeAttrs {
@@ -306,6 +331,8 @@ impl CellStrokeAttrs {
             && self.kind.is_none()
             && self.gap_color.is_none()
             && self.gap_tint.is_none()
+            && self.overprint.is_none()
+            && self.gap_overprint.is_none()
     }
 
     pub fn apply_to(&self, stroke: &mut crate::table::CellStroke) {
@@ -326,6 +353,12 @@ impl CellStrokeAttrs {
         }
         if let Some(v) = self.gap_tint {
             stroke.gap_tint = v;
+        }
+        if let Some(v) = self.overprint {
+            stroke.overprint = v;
+        }
+        if let Some(v) = self.gap_overprint {
+            stroke.gap_overprint = v;
         }
     }
 
@@ -348,9 +381,15 @@ impl CellStrokeAttrs {
         if other.gap_tint.is_some() {
             self.gap_tint = other.gap_tint;
         }
+        if other.overprint.is_some() {
+            self.overprint = other.overprint;
+        }
+        if other.gap_overprint.is_some() {
+            self.gap_overprint = other.gap_overprint;
+        }
     }
 
-    fn from_stroke(stroke: &crate::table::CellStroke) -> Self {
+    pub fn from_stroke(stroke: &crate::table::CellStroke) -> Self {
         Self {
             weight: Some(stroke.weight),
             color: Some(stroke.color.clone()),
@@ -358,6 +397,8 @@ impl CellStrokeAttrs {
             kind: Some(stroke.kind.clone()),
             gap_color: Some(stroke.gap_color.clone()),
             gap_tint: Some(stroke.gap_tint),
+            overprint: Some(stroke.overprint),
+            gap_overprint: Some(stroke.gap_overprint),
         }
     }
 }
@@ -425,7 +466,20 @@ impl AltFillsAttrs {
         }
     }
 
-    fn from_fills(fills: &crate::table::AltFills) -> Self {
+    /// Every attribute of `fills`, as a style that sets the whole pattern holds it.
+    /// The pattern a style takes from a table's own fills. A table's pattern with a first count of 0 and a second run
+    /// paints every row in the second run's colour, while a style reads a first count of 0 as no fills (as IDML does),
+    /// so the style takes it as the same look with the first run set.
+    pub fn from_table_fills(fills: &crate::table::AltFills) -> Self {
+        if fills.first == 0 && fills.next > 0 {
+            let same =
+                crate::table::AltFills { first: fills.next, first_color: fills.next_color.clone(), first_tint: fills.next_tint, ..fills.clone() };
+            return Self::from_fills(&same);
+        }
+        Self::from_fills(fills)
+    }
+
+    pub fn from_fills(fills: &crate::table::AltFills) -> Self {
         Self {
             first: Some(fills.first),
             first_color: Some(fills.first_color.clone()),
@@ -443,6 +497,13 @@ impl AltFillsAttrs {
             return;
         }
         let mut value = fills.clone().unwrap_or_default();
+        self.set_on(&mut value);
+        // A first count of 0 turns the pattern off, as IDML's StartRowFillCount="0" does.
+        *fills = (value.first > 0).then_some(value);
+    }
+
+    /// Writes the attributes set here into `value`, which stays a pattern whatever its counts.
+    pub(crate) fn set_on(&self, value: &mut crate::table::AltFills) {
         if let Some(v) = self.first {
             value.first = v;
         }
@@ -467,7 +528,6 @@ impl AltFillsAttrs {
         if let Some(v) = self.skip_last {
             value.skip_last = v;
         }
-        *fills = (value.first > 0).then_some(value);
     }
 }
 
@@ -508,6 +568,18 @@ impl AltStrokesAttrs {
         }
         if other.skip_last.is_some() {
             self.skip_last = other.skip_last;
+        }
+    }
+
+    /// Every attribute of `strokes`, as a style that sets the whole pattern holds it.
+    pub fn from_strokes(strokes: &crate::table::AltStrokes) -> Self {
+        Self {
+            first: Some(strokes.first),
+            next: Some(strokes.next),
+            first_stroke: CellStrokeAttrs::from_stroke(&strokes.first_stroke),
+            next_stroke: CellStrokeAttrs::from_stroke(&strokes.next_stroke),
+            skip_first: Some(strokes.skip_first),
+            skip_last: Some(strokes.skip_last),
         }
     }
 
@@ -568,6 +640,9 @@ pub struct CellStyle {
     pub strokes: [CellStrokeAttrs; 4],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paragraph_style: Option<String>,
+    /// Keyboard shortcut chord; one chord belongs to at most one style of any kind.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub shortcut: String,
 }
 
 /// A table style: cell styles per region, the border, alternating row fills and spacing.
@@ -613,57 +688,43 @@ pub struct TableStyle {
     pub space_before: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space_after: Option<f64>,
+    /// Keyboard shortcut chord; one chord belongs to at most one style of any kind.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub shortcut: String,
 }
 
 impl CellStyle {
-    /// Write this style's attributes into `cell`.
+    /// Write this style's attributes into `cell` and apply the style to the cell itself (direct).
+    /// A caller giving the cell its region's style clears `style_direct` afterwards.
     pub fn apply_to(&self, cell: &mut crate::table::Cell) {
-        if let Some(v) = &self.fill {
-            cell.fill = v.clone();
-        }
-        if let Some(v) = self.fill_tint {
-            cell.fill_tint = v;
-        }
-        if let Some(v) = self.insets {
-            cell.insets = v;
-        }
-        for (slot, value) in cell.insets.iter_mut().zip(self.inset_overrides) {
-            if let Some(value) = value {
-                *slot = value;
-            }
-        }
-        if let Some(v) = self.vj {
-            cell.vj = v;
-        }
-        if let Some(v) = self.first_baseline {
-            cell.first_baseline = v;
-        }
-        if let Some(v) = self.first_baseline_min {
-            cell.first_baseline_min = v;
-        }
-        if let Some(v) = &self.stroke {
-            cell.strokes = [v.clone(), v.clone(), v.clone(), v.clone()];
-            cell.border_overrides = [true; 4];
-            cell.stroke_defined = [true; 4];
-        }
-        for (i, edge) in self.strokes.iter().enumerate() {
-            edge.apply_to(&mut cell.strokes[i]);
-            if !edge.is_empty() {
-                cell.border_overrides[i] = true;
-                cell.stroke_defined[i] = true;
-            }
-        }
-        if let Some(ps) = &self.paragraph_style {
-            for p in &mut cell.text.paras {
-                p.style = ps.clone();
-            }
-            cell.text.rev = cell.text.rev.wrapping_add(1);
-        }
-        cell.style = if self.name == NO_CELL_STYLE { String::new() } else { self.name.clone() };
+        self.apply_only(cell, &CellAttr::ALL);
+        cell.set_style(&self.name, true);
     }
 }
 
 impl TableStyle {
+    /// A style holding the look of a table with options `o`, as a new table style takes it from a table: the four
+    /// border edges, the row and column fills and strokes, and the space before and after, every attribute set.
+    pub fn from_table(o: &crate::table::TableOptions) -> Self {
+        // A table without a fill pattern gives the style a pattern whose runs both count zero, which applies as none.
+        let fills = |f: &Option<crate::table::AltFills>| match f {
+            Some(f) => AltFillsAttrs::from_table_fills(f),
+            None => AltFillsAttrs { first: Some(0), next: Some(0), ..Default::default() },
+        };
+        // A table without a stroke pattern has the default one, whose counts of zero draw nothing.
+        let strokes = |s: &Option<crate::table::AltStrokes>| AltStrokesAttrs::from_strokes(&s.clone().unwrap_or_default());
+        Self {
+            borders: std::array::from_fn(|i| CellStrokeAttrs::from_stroke(o.border_for(i))),
+            row_fills: fills(&o.alt_rows),
+            column_fills: fills(&o.alt_cols),
+            row_strokes: strokes(&o.row_strokes),
+            column_strokes: strokes(&o.column_strokes),
+            space_before: Some(o.space_before),
+            space_after: Some(o.space_after),
+            ..Default::default()
+        }
+    }
+
     /// Write the resolved table options, then region cell styles in precedence order:
     /// body, left/right columns, header/footer. Explicit cell formatting is applied later.
     pub fn apply_to(&self, t: &mut crate::table::Table, cells: &[CellStyle]) {
@@ -684,10 +745,9 @@ impl TableStyle {
             t.options.border = borders[0].clone();
             t.options.borders = borders.map(Some);
         }
-        if self.alt_rows.is_some() {
-            t.options.alt_rows = self.alt_rows.clone();
-        }
-        self.row_fills.apply_to(&mut t.options.alt_rows);
+        // The complete legacy pattern with the partial settings over it, written as `apply_only` writes it (a pattern
+        // whose runs both count zero is none), so `differs` finds nothing right after.
+        self.row_fill_attrs().apply_to(&mut t.options.alt_rows);
         self.column_fills.apply_to(&mut t.options.alt_cols);
         self.row_strokes.apply_to(&mut t.options.row_strokes);
         self.column_strokes.apply_to(&mut t.options.column_strokes);
@@ -699,35 +759,47 @@ impl TableStyle {
         }
         let (nr, nc) = (t.rows.len(), t.columns.len());
         for r in 0..nr {
-            let kind = t.rows[r].kind;
             for c in 0..nc {
-                let visual_column = if t.options.direction == crate::TextDirection::RightToLeft { nc - 1 - c } else { c };
-                let same_or_region = |same, region: &Option<String>| {
-                    if same == Some(true) { self.body.clone() } else { region.clone() }
-                };
-                let left = same_or_region(self.left_column_same_as_body, &self.left_column);
-                let column = if visual_column == 0 && left.is_some() {
-                    left
-                } else if visual_column + 1 == nc {
-                    same_or_region(self.right_column_same_as_body, &self.right_column)
-                } else {
-                    None
-                };
-                let row = match kind {
-                    crate::table::RowKind::Header => same_or_region(self.header_same_as_body, &self.header),
-                    crate::table::RowKind::Footer => same_or_region(self.footer_same_as_body, &self.footer),
-                    crate::table::RowKind::Body => None,
-                };
+                let names = self.region_styles(t, r, c);
                 if let Some(cell) = t.cells.get_mut(r * nc + c) {
-                    for name in [self.body.as_ref(), column.as_ref(), row.as_ref()].into_iter().flatten() {
-                        if name != NO_CELL_STYLE {
-                            resolve_cell_style(cells, name).apply_to(cell);
-                        }
+                    // A region naming no style in the catalog is skipped, as `CellChain::build`
+                    // skips it, so `cell.style` never names a missing style.
+                    for name in names.iter().filter(|name| cells.iter().any(|s| s.name == **name)) {
+                        resolve_cell_style(cells, name).apply_to(cell);
+                        cell.style_direct = false;
                     }
                 }
             }
         }
         t.style = if self.name == BASIC_TABLE { String::new() } else { self.name.clone() };
+    }
+
+    /// The region cell styles this style gives the cell at row `r`, column `c` of `t`, lowest
+    /// precedence first: body, left/right column, header/footer row. [None] is left out.
+    pub fn region_styles(&self, t: &crate::table::Table, r: usize, c: usize) -> Vec<String> {
+        let nc = t.columns.len();
+        let Some(row) = t.rows.get(r) else { return Vec::new() };
+        if c >= nc {
+            return Vec::new();
+        }
+        let visual_column = if t.options.direction == crate::TextDirection::RightToLeft { nc - 1 - c } else { c };
+        let same_or_region = |same, region: &Option<String>| {
+            if same == Some(true) { self.body.clone() } else { region.clone() }
+        };
+        let left = same_or_region(self.left_column_same_as_body, &self.left_column);
+        let column = if visual_column == 0 && left.is_some() {
+            left
+        } else if visual_column + 1 == nc {
+            same_or_region(self.right_column_same_as_body, &self.right_column)
+        } else {
+            None
+        };
+        let row = match row.kind {
+            crate::table::RowKind::Header => same_or_region(self.header_same_as_body, &self.header),
+            crate::table::RowKind::Footer => same_or_region(self.footer_same_as_body, &self.footer),
+            crate::table::RowKind::Body => None,
+        };
+        [self.body.clone(), column, row].into_iter().flatten().filter(|name| name != NO_CELL_STYLE).collect()
     }
 
     fn merge(&mut self, other: &Self) {
@@ -780,6 +852,45 @@ impl TableStyle {
     }
 }
 
+impl CellStyle {
+    /// Overlay the attributes `style` sets, as a style based on this one or a later region
+    /// style applied over it would: stroke edges field by field. Name and based-on stay.
+    pub fn merge(&mut self, style: &CellStyle) {
+        if style.fill.is_some() {
+            self.fill = style.fill.clone();
+        }
+        if style.fill_tint.is_some() {
+            self.fill_tint = style.fill_tint;
+        }
+        if let Some(insets) = style.insets {
+            self.inset_overrides = insets.map(Some);
+        }
+        for (slot, value) in self.inset_overrides.iter_mut().zip(style.inset_overrides) {
+            if value.is_some() {
+                *slot = value;
+            }
+        }
+        if style.vj.is_some() {
+            self.vj = style.vj;
+        }
+        if style.first_baseline.is_some() {
+            self.first_baseline = style.first_baseline;
+        }
+        if style.first_baseline_min.is_some() {
+            self.first_baseline_min = style.first_baseline_min;
+        }
+        if let Some(stroke) = &style.stroke {
+            self.strokes = std::array::from_fn(|_| CellStrokeAttrs::from_stroke(stroke));
+        }
+        for (slot, attrs) in self.strokes.iter_mut().zip(&style.strokes) {
+            slot.merge(attrs);
+        }
+        if style.paragraph_style.is_some() {
+            self.paragraph_style = style.paragraph_style.clone();
+        }
+    }
+}
+
 /// Resolve a cell style with the same 32-level/cycle limit as paragraph styles.
 pub fn resolve_cell_style(cells: &[CellStyle], name: &str) -> CellStyle {
     let mut chain = Vec::new();
@@ -793,38 +904,7 @@ pub fn resolve_cell_style(cells: &[CellStyle], name: &str) -> CellStyle {
     }
     let mut out = CellStyle { name: name.into(), ..Default::default() };
     for style in chain.into_iter().rev() {
-        if style.fill.is_some() {
-            out.fill = style.fill.clone();
-        }
-        if style.fill_tint.is_some() {
-            out.fill_tint = style.fill_tint;
-        }
-        if let Some(insets) = style.insets {
-            out.inset_overrides = insets.map(Some);
-        }
-        for (slot, value) in out.inset_overrides.iter_mut().zip(style.inset_overrides) {
-            if value.is_some() {
-                *slot = value;
-            }
-        }
-        if style.vj.is_some() {
-            out.vj = style.vj;
-        }
-        if style.first_baseline.is_some() {
-            out.first_baseline = style.first_baseline;
-        }
-        if style.first_baseline_min.is_some() {
-            out.first_baseline_min = style.first_baseline_min;
-        }
-        if let Some(stroke) = &style.stroke {
-            out.strokes = std::array::from_fn(|_| CellStrokeAttrs::from_stroke(stroke));
-        }
-        for (slot, attrs) in out.strokes.iter_mut().zip(&style.strokes) {
-            slot.merge(attrs);
-        }
-        if style.paragraph_style.is_some() {
-            out.paragraph_style = style.paragraph_style.clone();
-        }
+        out.merge(style);
     }
     out
 }
@@ -1133,9 +1213,38 @@ mod tests {
     }
 
     #[test]
+    fn differs_names_only_attributes_the_style_defines_and_the_cell_changed() {
+        let mut style = CellStyle { name: "Shaded".into(), fill: Some("Brand".into()), insets: Some([6.0; 4]), ..Default::default() };
+        style.strokes[0].weight = Some(2.0);
+        let mut cell = crate::table::Cell::default();
+        style.apply_to(&mut cell);
+        assert!(style.differs(&cell).is_empty());
+        cell.fill = "Other".into();
+        cell.vj = crate::item::VerticalJustification::Bottom;
+        cell.strokes[0].color = "Other".into();
+        assert_eq!(style.differs(&cell), [CellAttr::Fill]);
+    }
+
+    #[test]
     fn unique_names() {
         let names = ["Body", "Body 2"];
         assert_eq!(Styles::unique_name(|n| names.contains(&n), "Body"), "Body 3");
         assert_eq!(Styles::unique_name(|n| names.contains(&n), "Head"), "Head");
+    }
+
+    #[test]
+    fn clearing_overrides_under_a_style_that_sets_only_a_fill_colour_keeps_the_tables_own_counts() {
+        let own = crate::table::AltFills { first: 2, first_color: "[Paper]".into(), next: 2, next_color: "[Black]".into(), ..Default::default() };
+        let mut t = crate::table::Table::new(1, 4, 4, 0, 0, 100.0);
+        t.options.alt_rows = Some(own.clone());
+        t.options.alt_cols = Some(own.clone());
+        let colour = AltFillsAttrs { first_color: Some("[Black]".into()), ..Default::default() };
+        let ts = TableStyle { name: "Tinted".into(), row_fills: colour.clone(), column_fills: colour, ..Default::default() };
+        restyle_table(&mut t, &ts, &ts, false);
+        for fills in [&t.options.alt_rows, &t.options.alt_cols] {
+            let fills = fills.as_ref().expect("the pattern stays");
+            assert_eq!((fills.first, fills.next), (own.first, own.next), "the style sets no counts");
+            assert_ne!(fills.first_color, own.first_color, "the style's colour replaces the table's own");
+        }
     }
 }
