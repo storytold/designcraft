@@ -804,7 +804,9 @@ impl RunFeatures {
         let (mut unkerned_flat, mut unkerned_upright) = (flat.to_vec(), upright.to_vec());
         if roman_only {
             unkerned_flat.extend(feature("-kern"));
+            // An upright run is kerned by `vkrn`: it is off for the CJK characters too.
             unkerned_upright.extend(feature("-kern"));
+            unkerned_upright.extend(feature("-vkrn"));
         }
         RunFeatures { flat: flat.to_vec(), upright: upright.to_vec(), unkerned_flat, unkerned_upright }
     }
