@@ -531,7 +531,7 @@ fn with_ranges(first: &str, more: &[&str], body_text: &str, links: &str) -> crat
     });
     files.push(("Stories/Story_s9.xml", inner.to_string()));
     let bytes = zip_files(&files.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>());
-    let r = crate::import_idml_report(&bytes, &|_| None).expect("the import reports what it dropped, not fail");
+    let r = crate::import_idml_report(&bytes, &|_| None).unwrap_or_else(|e| panic!("the import reports what it dropped, not fail: {e}"));
     r.document.check().unwrap();
     r
 }
@@ -677,4 +677,27 @@ fn endnote_prefix_suffix_shown_and_start_number_bounds() {
     let map = written(&d);
     assert!(map.contains(r#"<ShowEndnotePrefixSuffix type="enumeration">NoPrefixSuffix</ShowEndnotePrefixSuffix>"#), "{map}");
     assert!(map.contains(r#"StartEndnoteNumberAt="100000""#), "{map}");
+}
+
+/// Content in the endnote story outside its endnote ranges goes when the story's text is generated from the endnotes:
+/// an inline frame there (its thread place too), a hyperlink from text there, and an endnote reference there (its
+/// endnote too) are left out and reported, and the document stays whole.
+#[test]
+fn content_outside_endnote_ranges_in_the_endnote_story_is_reported() {
+    let loose_frame = format!(r#"{FRAME_CSR}<Content>Loose </Content>{INLINE_FRAME}</CharacterStyleRange>"#);
+    let loose_link =
+        format!(r#"<HyperlinkTextSource Self="hts1" Name="loose">{FRAME_CSR}<Content>link</Content></CharacterStyleRange></HyperlinkTextSource>"#);
+    let loose_ref = format!(r#"{FRAME_CSR}<Endnote Self="n2" EndnoteTextRange="r2"/></CharacterStyleRange>"#);
+    let link = r#"<HyperlinkURLDestination Self="u1" Name="Site" DestinationURL="https://example.com/" Hidden="false"/><Hyperlink Self="h1" Name="Loose link" Source="hts1" Visible="true" DestinationUniqueKey="1"><Properties><Destination type="object">u1</Destination></Properties></Hyperlink>"#;
+    let r = with_ranges(&range("r1", "n1", "Kept."), &[&loose_frame, &loose_link, &loose_ref, &range("r2", "n2", "Its text.")], "", link);
+    let d = &r.document;
+    assert_eq!(body(d).endnotes.len(), 1, "the body's endnote");
+    assert!(d.hyperlinks.is_empty(), "no link from text that is gone: {:?}", d.hyperlinks);
+    assert!(
+        !d.stories.values().any(|st| st.text.contains("Its text.") && !st.endnotes.is_empty()),
+        "no endnote is made from the reference in the endnote story"
+    );
+    for what in ["a1", "Loose link", "n2"] {
+        assert!(r.warnings.iter().any(|w| w.contains(what)), "{what} reported: {:?}", r.warnings);
+    }
 }

@@ -352,16 +352,27 @@ impl<'r> Importer<'r> {
     /// Each story's endnote references take their text from the `EndnoteRange` they name (`EndnoteTextRange`), or the
     /// one that names them (`SourceEndnote`). A reference with no text, or text with no reference, is reported.
     pub(super) fn attach_endnotes(&mut self) {
+        let generated = self.leave_out_endnote_story_text();
         let mut by_source: HashMap<String, String> = HashMap::new();
         for (me, (source, _)) in &self.endnote_ranges {
             if let Some(s) = source {
                 by_source.insert(s.clone(), me.clone());
             }
         }
+        // Endnote references in the endnote story itself, outside the endnotes' text: it is generated from the endnotes.
+        for (me, range) in generated {
+            let key = range.filter(|r| self.endnote_ranges.contains_key(r)).or_else(|| by_source.get(&me).cloned());
+            if let Some((_, text)) = key.and_then(|r| self.endnote_ranges.remove(&r)) {
+                self.forget_items_in(&text, LEFT_OUT);
+            }
+            self.warnings.push(format!(
+                "endnote {me} is in the endnote story outside the endnotes' text, which is generated from the endnotes, so it was left out with its text"
+            ));
+        }
         for (me, range) in std::mem::take(&mut self.endnotes_left_out) {
             let key = range.filter(|r| self.endnote_ranges.contains_key(r)).or_else(|| by_source.get(&me).cloned());
             if let Some((_, text)) = key.and_then(|r| self.endnote_ranges.remove(&r)) {
-                self.forget_items_in(&text);
+                self.forget_items_in(&text, LEFT_OUT);
             }
             self.warnings
                 .push(format!("endnote {me} is in a table cell or a footnote, where DesignCraft has no endnotes, so it was left out with its text"));
@@ -382,26 +393,51 @@ impl<'r> Importer<'r> {
         let mut left: Vec<(String, Story)> = std::mem::take(&mut self.endnote_ranges).into_iter().map(|(me, (_, text))| (me, text)).collect();
         left.sort_by(|a, b| a.0.cmp(&b.0));
         for (me, text) in left {
-            self.forget_items_in(&text);
+            self.forget_items_in(&text, LEFT_OUT);
             self.warnings.push(format!("endnote text {me}: no reference in the text points to it, so it was dropped"));
         }
     }
 
-    /// Endnote text that is dropped takes its items with it, those in its footnotes and table cells included: their
-    /// places in their stories' threads go, so no story keeps a frame that isn't in the document, and so do their
-    /// names, so no hyperlink starts from one (it is reported as dropped with the text).
-    fn forget_items_in(&mut self, text: &Story) {
+    /// The endnote story's own content, outside its endnote ranges (taken out as they were read), goes when its text is
+    /// generated from the endnotes: its items (with their thread places and names) and the hyperlink text sources in
+    /// it are left out and reported. Returns the endnote references in it, which are left out with their text.
+    fn leave_out_endnote_story_text(&mut self) -> Vec<(String, Option<String>)> {
+        let Some(esid) = self.endnote_story else { return Vec::new() };
+        if let Some(own) = self.stories.get(&esid).cloned() {
+            let mut names = self.forget_items_in(&own, IN_ENDNOTE_STORY);
+            names.sort();
+            for name in names {
+                self.warnings.push(format!(
+                    "page item {name} is in the endnote story outside the endnotes' text, which is generated from the endnotes, so it was left out"
+                ));
+            }
+        }
+        let gone: Vec<String> = self.link_text_srcs.iter().filter(|(_, (sid, ..))| *sid == esid).map(|(name, _)| name.clone()).collect();
+        for name in gone {
+            self.link_text_srcs.remove(&name);
+            self.dropped_text_srcs.insert(name);
+        }
+        let (here, elsewhere): (Vec<_>, Vec<_>) = std::mem::take(&mut self.endnote_refs).into_iter().partition(|(sid, _)| *sid == esid);
+        self.endnote_refs = elsewhere;
+        here.into_iter().flat_map(|(_, refs)| refs).collect()
+    }
+
+    /// Text that is dropped takes its items with it, those in its footnotes and table cells included: their places in
+    /// their stories' threads go, so no story keeps a frame that isn't in the document, and so do their names, so no
+    /// hyperlink starts from one (it is reported, `why` saying where the item was). Returns the names.
+    fn forget_items_in(&mut self, text: &Story, why: &'static str) -> Vec<String> {
         let mut gone = HashSet::new();
         items_in(text, &mut gone);
         if gone.is_empty() {
-            return;
+            return Vec::new();
         }
         self.ctx.threads.retain(|(id, ..)| !gone.contains(id));
         let names: Vec<String> = self.item_ids.iter().filter(|(_, id)| gone.contains(id)).map(|(name, _)| name.clone()).collect();
-        for name in names {
-            self.item_ids.remove(&name);
-            self.dropped_items.insert(name);
+        for name in &names {
+            self.item_ids.remove(name);
+            self.dropped_items.insert(name.clone(), why);
         }
+        names
     }
 
     fn change_node(
@@ -825,6 +861,11 @@ fn mark_caption_paras(paras: &mut [ParaFormat], anchor: usize, id: u64, count: u
 
 /// Deepest table-in-cell or note nesting the drop cap pass walks into.
 pub(super) const MAX_STORY_NESTING: usize = 32;
+
+/// Why a hyperlink from an item in dropped endnote text is dropped.
+const LEFT_OUT: &str = "was in endnote text that was left out";
+/// Why a hyperlink from an item in the endnote story's own text is dropped.
+const IN_ENDNOTE_STORY: &str = "was in the endnote story outside the endnotes' text, which is generated from the endnotes";
 
 /// The ids of the items in `text`: its anchored objects and everything inside them, and those in its footnotes and
 /// table cells.
