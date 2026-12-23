@@ -17914,6 +17914,219 @@ fn a_kept_heading_moves_with_a_first_row_that_starts_in_the_next_column() {
     assert!(heading.baseline <= first.rect.y0 + 1e-6, "the heading is above the table");
 }
 
+/// The heading stands with the first row whether or not the table's paragraph keeps its lines
+/// together, where a frame holds the heading and the whole table.
+#[test]
+fn a_kept_heading_stands_where_the_first_row_of_a_kept_table_does() {
+    let started = StartParagraph::NextFrame;
+    // (text, frame heights, header rows, first body row's start, whether heading and first row meet)
+    for (text, heights, header, start, together) in [
+        ("One\nHeading", &[90.0, 69.0, 120.0][..], 0, started, true),
+        ("One\nHeading", &[90.0, 69.0, 120.0], 1, started, true),
+        // The heading starts in the first frame, and only its last lines go on.
+        ("One\nA\u{2028}B\u{2028}C\u{2028}Heading", &[23.0, 90.0, 69.0, 120.0], 0, started, true),
+        // The first frame would be left empty.
+        ("Heading", &[90.0, 69.0, 120.0], 0, started, false),
+        // No frame holds the heading and a row.
+        ("One\nHeading", &[90.0, 30.0, 30.0, 30.0], 0, started, false),
+    ] {
+        let layout = |kept: bool| {
+            let (mut d, sid, _, i) = text_then_table(text, heights, &[25.0; 2]);
+            let st = d.story_mut(sid).unwrap();
+            st.paras[i - 1].para.keep_with_next = Some(1);
+            st.paras[i].para.keep_all_lines = Some(kept);
+            let t = st.table_mut(77).unwrap();
+            t.set_header_footer(header, 0);
+            t.rows[header].start = start;
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            assert!(!cs.is_overset(), "{text:?} {heights:?}");
+            (last_line_frame(&cs, i - 1), first_fragment_frame(&cs))
+        };
+        let (heading, first) = layout(true);
+        assert_eq!(heading == first, together, "{text:?} {heights:?} header {header}: heading in {heading}, first row in {first}");
+        assert_eq!((heading, first), layout(false), "{text:?} {heights:?} header {header}: as without Keep All Lines");
+    }
+}
+
+/// The same where the first row starts on a page: the next one, or the next odd or even one.
+#[test]
+fn a_kept_heading_stands_on_the_page_where_the_first_row_of_a_kept_table_starts() {
+    for (start, page) in [(StartParagraph::NextPage, 1), (StartParagraph::NextEvenPage, 1), (StartParagraph::NextOddPage, 2)] {
+        for kept in [true, false] {
+            let mut d = Document::new(&NewDocument { pages: 4, facing_pages: false, ..Default::default() });
+            let lid = d.default_layer();
+            let frame = |d: &mut Document, page, text| {
+                d.add_text_frame(SpreadRef::Doc(page), Rect::new(0.0, 0.0, 200.0, 100.0), lid, text, ParaFormat::default()).unwrap()
+            };
+            let (mut last, sid) = frame(&mut d, 0, "One\nHeading");
+            for page in 1..4 {
+                let (next, _) = frame(&mut d, page, "");
+                d.thread(last, next).unwrap();
+                last = next;
+            }
+            let st = d.story_mut(sid).unwrap();
+            let end = st.len();
+            st.insert_table(end, designcraft_doc::Table::new(77, 2, 2, 0, 0, 150.0));
+            st.table_mut(77).unwrap().rows[0].start = start;
+            let i = st.paras.iter().position(|p| p.table.is_some()).unwrap();
+            st.paras[i - 1].para.keep_with_next = Some(1);
+            st.paras[i].para.keep_all_lines = Some(kept);
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (page, page), "{start:?}, kept whole: {kept}");
+        }
+    }
+}
+
+/// A table after the kept one matters to the heading only while every paragraph up to it is kept
+/// with the next.
+#[test]
+fn a_table_that_is_not_in_the_kept_chain_leaves_the_heading_with_its_table() {
+    // (the kept table's own Keep with Next, that of the two paragraphs after it, Keep with Previous
+    // on the first of them, whether heading and table meet)
+    for (table, after, previous, together) in [
+        (true, [false, false], false, true),
+        (true, [true, false], false, true),
+        (false, [false, false], true, true),
+        (true, [true, true], false, false),
+        (false, [true, true], true, false),
+    ] {
+        let (mut d, sid, _, i) = text_then_table("One\nHeading", &[90.0, 69.0, 120.0, 120.0], &[25.0; 2]);
+        let st = d.story_mut(sid).unwrap();
+        st.insert(st.len(), "Body\nBody\n");
+        let end = st.len();
+        st.insert_table(end, designcraft_doc::Table::new(78, 1, 2, 0, 0, 150.0));
+        assert_eq!(st.paras.iter().rposition(|p| p.table.is_some()), Some(i + 3));
+        for (p, kept) in [(i - 1, true), (i, table), (i + 1, after[0]), (i + 2, after[1])] {
+            st.paras[p].para.keep_with_next = Some(u32::from(kept));
+        }
+        st.paras[i + 1].para.keep_with_previous = Some(previous);
+        st.paras[i].para.keep_all_lines = Some(true);
+        st.table_mut(77).unwrap().rows[0].start = StartParagraph::NextFrame;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let heading = last_line_frame(&cs, i - 1);
+        assert_eq!((heading == 1, first_fragment_frame(&cs)), (together, 1), "table {table}, after {after:?}, previous {previous}: {heading}");
+    }
+}
+
+/// A table that tracked changes delete takes no room, so it doesn't part the heading from the
+/// table after it.
+#[test]
+fn a_deleted_table_leaves_a_kept_heading_with_the_table_after_it() {
+    let (mut d, sid, _, i) = text_then_table("One\nHeading", &[90.0, 69.0, 120.0], &[25.0; 2]);
+    let st = d.story_mut(sid).unwrap();
+    let at = st.para_ranges()[i].start;
+    st.insert_table(at, designcraft_doc::Table::new(78, 1, 2, 0, 0, 150.0));
+    let ranges = st.para_ranges();
+    assert!(st.para_table(i).is_some_and(|t| t.id == 78) && st.para_table(i + 1).is_some_and(|t| t.id == 77));
+    st.format_chars(ranges[i].start..ranges[i + 1].start, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    assert!(st.deleted_paras(&ranges)[i]);
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.paras[i + 1].para.keep_all_lines = Some(true);
+    st.table_mut(77).unwrap().rows[0].start = StartParagraph::NextFrame;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (1, 1));
+}
+
+/// A heading and its kept table go on together past a frame that holds only the table, whether the
+/// first row's start option or a lack of room moves the table. A second table can then no longer fit.
+#[test]
+fn a_kept_table_that_takes_its_heading_along_can_leave_a_later_table_no_room() {
+    let layout = |first_frame: f64, start: StartParagraph| {
+        let (mut d, sid, _, i) = text_then_table("Text\nOne\nTwo\nHeading", &[first_frame, 50.0, 70.0], &[20.0]);
+        let st = d.story_mut(sid).unwrap();
+        let mut second = designcraft_doc::Table::new(78, 2, 2, 0, 0, 90.0);
+        for row in &mut second.rows {
+            row.mode = designcraft_doc::RowHeightMode::Exactly;
+            row.height = 20.0;
+        }
+        let end = st.len();
+        st.insert_table(end, second);
+        let j = st.paras.iter().rposition(|p| p.table.is_some()).unwrap();
+        for para in &mut st.paras[1..i] {
+            para.para.keep_with_next = Some(1);
+        }
+        st.paras[i].para.keep_all_lines = Some(true);
+        st.paras[j].para.keep_all_lines = Some(true);
+        st.table_mut(77).unwrap().rows[0].start = start;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let second_placed = cs.frames.iter().any(|f| f.tables.iter().any(|t| t.table == 78));
+        (last_line_frame(&cs, 0), last_line_frame(&cs, i - 1), first_fragment_frame(&cs), second_placed, cs.is_overset())
+    };
+    let moved = layout(130.0, StartParagraph::NextColumn);
+    assert_eq!(moved, (0, 2, 2, false, true));
+    assert_eq!(moved, layout(60.0, StartParagraph::Anywhere), "as when the first frame has no room for the table");
+}
+
+/// A heading that spans the columns goes on from the top of its frame with a table kept whole,
+/// which stands below it in a later column of the same frame.
+#[test]
+fn a_spanning_heading_at_the_top_of_a_frame_moves_with_a_kept_table() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[50.0, 130.0, 200.0], &[16.0; 8]);
+    for id in ids {
+        d.item_mut(id).unwrap().text_frame_mut().unwrap().options.columns = 3;
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.paras[i - 1].para.span_columns = Some(SpanColumns::Span(0));
+    st.paras[i].para.keep_all_lines = Some(true);
+    let t = st.table_mut(77).unwrap();
+    for column in &mut t.columns {
+        column.width = 25.0;
+    }
+    t.set_header_footer(1, 0);
+    t.rows[1].start = StartParagraph::NextColumn;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (2, 2));
+    assert_eq!(cs.frames[2].tables[0].rows.len(), 8, "the table is whole");
+}
+
+/// Balancing the columns doesn't split a kept table that its first row's start option moved to the
+/// column after the heading.
+#[test]
+fn a_kept_table_that_starts_in_the_next_balanced_column_stays_whole() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[130.0, 50.0, 200.0], &[16.0; 4]);
+    for id in ids {
+        let options = &mut d.item_mut(id).unwrap().text_frame_mut().unwrap().options;
+        options.columns = 3;
+        options.balance_columns = true;
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.paras[i].para.keep_all_lines = Some(true);
+    let t = st.table_mut(77).unwrap();
+    for column in &mut t.columns {
+        column.width = 25.0;
+    }
+    t.rows[0].start = StartParagraph::NextColumn;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (0, 0));
+    let first = &cs.frames[0].tables[0];
+    assert_eq!((first.column, first.rows.len()), (1, 4), "whole, in the column after the heading");
+}
+
+/// Two tables kept with a heading, each kept whole and with a start option: the first stands in the
+/// heading's frame, and the second one's start doesn't take it from there.
+#[test]
+fn a_heading_before_two_kept_tables_stays_with_the_first() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[50.0, 50.0, 50.0, 200.0], &[16.0; 2]);
+    for id in ids {
+        d.item_mut(id).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    let st = d.story_mut(sid).unwrap();
+    let end = st.len();
+    st.insert_table(end, designcraft_doc::Table::new(78, 2, 2, 0, 0, 90.0));
+    let j = st.paras.iter().rposition(|p| p.table.is_some()).unwrap();
+    for (p, table) in [(i, 77), (j, 78)] {
+        st.paras[p - 1].para.keep_with_next = Some(1);
+        st.paras[p].para.keep_all_lines = Some(true);
+        st.table_mut(table).unwrap().rows[0].start = StartParagraph::NextColumn;
+    }
+    st.paras[i].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (0, 0));
+}
+
 /// Frames of 48, 48 and 48 pt and a last one that only takes the empty paragraph after the table:
 /// a 45 pt row fits a frame alone, never below a heading moved to its top.
 const NO_ROOM_FOR_HEADING_AND_ROW: [f64; 4] = [48.0, 48.0, 48.0, 20.0];
