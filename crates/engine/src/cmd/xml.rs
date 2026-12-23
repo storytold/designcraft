@@ -309,10 +309,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 .collect();
             Ok(json!({"root": root_name(d), "elements": elements}))
         }),
-        cmd!(noundo "file.exportXml", "Export XML…", ["File"], None, "{path?} — the tagged content in reading order → {path, bytes} (no path: {text})", has_doc, |s, p| {
+        cmd!(noundo "file.exportXml", "Export XML…", ["File"], None, "{path?, createFolders?: bool (default false: make the missing folders above path)} — the tagged content in reading order → {path, bytes} (no path: {text})", has_doc, |s, p| {
             let text = export_xml(&s.doc()?.doc);
             match str_param(p, "path") {
                 Some(path) => {
+                    crate::cmd::create_folders(p, "file.exportXml", path)?;
                     #[cfg(not(target_arch = "wasm32"))]
                     crate::io::write_file(path, text.as_bytes()).map_err(crate::EngineError::Other)?;
                     Ok(json!({"path": path, "bytes": text.len()}))

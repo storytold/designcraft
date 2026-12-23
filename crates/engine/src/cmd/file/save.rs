@@ -51,6 +51,7 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let allow_loss = p.get("allowLoss").and_then(Value::as_bool).unwrap_or(false);
     let (bytes, written) = bytes_for_path(&saved, &path, &s.cache, allow_loss)?;
     warnings.extend(written);
+    crate::cmd::create_folders(p, "file.save", &path)?;
     #[cfg(not(target_arch = "wasm32"))]
     let (disk_version, _) = s.write_document_disk_version(&path, &bytes)?;
     let st = s.doc_mut()?;
@@ -110,6 +111,7 @@ pub(super) fn file_save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let allow_loss = p.get("allowLoss").and_then(Value::as_bool).unwrap_or(false);
     let (bytes, written) = bytes_for_path(&copy, &path, &s.cache, allow_loss)?;
     warnings.extend(written);
+    crate::cmd::create_folders(p, "file.saveACopy", &path)?;
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (disk_version, own) = s.write_document_disk_version(&path, &bytes)?;
