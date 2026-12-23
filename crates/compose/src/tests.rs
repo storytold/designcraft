@@ -2086,8 +2086,34 @@ fn roman_only_kerning_keeps_a_variation_selector_with_its_ideograph() {
     let src = "日\u{093E}A";
     let runs = kerning_runs(src, 0..src.len(), true);
     assert_eq!(&src[runs[0].0.clone()], "日\u{093E}", "{runs:?}");
-    let upright = crate::shape::upright_runs(src, true, false);
+    let upright = crate::shape::upright_runs("", src, true, false);
     assert_eq!((&src[upright[0].0.clone()], upright[0].1), ("日\u{093E}", true), "{upright:?}");
+}
+
+/// A spacing mark the text's font lacks is drawn from a fallback font, so it is shaped apart from
+/// its base. In vertical text it still stands as its base does: upright after an ideograph, turned
+/// after a roman letter. It was turned after both (noted in review).
+#[test]
+fn a_mark_from_a_fallback_font_stands_as_its_base_in_vertical_text() {
+    const BASE: &str = "DC Test Base Without Mark";
+    const MARK: &str = "DC Test Mark Alone";
+    let db = designcraft_fonts::FontDb::global();
+    db.add_font(designcraft_fonts::testing::font_mapping(BASE, &[('日', 'X'), ('A', 'A')]).unwrap());
+    db.add_font(designcraft_fonts::testing::font_mapping(MARK, &[('\u{093E}', 'o')]).unwrap());
+    let mark = |text: &str| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 200.0, 400.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().vertical = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(BASE.into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let at = text.find('\u{093E}').unwrap();
+        let g = all_lines(&cs)[0].glyphs.iter().find(|g| g.byte == at).cloned().expect("the mark is a glyph of its own");
+        // Drawn by a font that has it: the one added here, or one of the system's.
+        assert!(g.face.family != BASE && g.gid != 0, "{text:?}: {} {}", g.face.family, g.gid);
+        g.upright
+    };
+    assert!(mark("日\u{093E}日"));
+    assert!(!mark("A\u{093E}A"));
 }
 
 /// A font that kerns 日本 as Source Sans 3 kerns AV (日 is drawn as A and 本 as V): what a CJK

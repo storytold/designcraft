@@ -1645,7 +1645,8 @@ fn shape_segment(
     // "Metrics - Roman Only": the CJK characters of the run are shaped without pair kerning.
     let roman_only = p.kerning == Kerning::MetricsRomanOnly;
     let run_features = RunFeatures::new(roman_only, &feats, &upright_feats);
-    let pieces = upright_runs(src, vertical && !p.tate_chu_yoko, mode.rotate_roman)
+    let before = if replacement.is_none() { text.get(..range.start).unwrap_or("") } else { "" };
+    let pieces = upright_runs(before, src, vertical && !p.tate_chu_yoko, mode.rotate_roman)
         .into_iter()
         .flat_map(|(run, up)| kerning_runs(src, run, roman_only).into_iter().map(move |(r, cjk)| (r, up, cjk)));
     for (r, up, cjk) in pieces {
@@ -1843,12 +1844,18 @@ fn joins_after_cluster(text: &str, starts: &[usize], cl: usize, end: usize) -> b
 /// `src` cut into runs set upright in vertical text (CJK, and with `rotate_roman` half-width
 /// characters too) and runs that turn with the line, as (byte range, upright); combining marks
 /// stay with the run they follow. One horizontal run when `vertical` is false.
-pub(crate) fn upright_runs(src: &str, vertical: bool, rotate_roman: bool) -> Vec<(std::ops::Range<usize>, bool)> {
+///
+/// `before` is the text `src` follows. A mark that opens `src` has its base there (the mark is
+/// drawn from another face than its base), and stands as that base does.
+pub(crate) fn upright_runs(before: &str, src: &str, vertical: bool, rotate_roman: bool) -> Vec<(std::ops::Range<usize>, bool)> {
+    let upright = |c: char| vertical && (crate::upright_in_vertical(c) || (rotate_roman && half_width_roman(c)));
+    let mark = |c: char| is_mark(c) || is_spacing_mark(c);
     let mut runs: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
     for (i, c) in src.char_indices() {
-        let up = vertical && (crate::upright_in_vertical(c) || (rotate_roman && half_width_roman(c)));
+        let up = upright(c);
         match runs.last_mut() {
-            Some((r, u)) if *u == up || is_mark(c) || is_spacing_mark(c) => r.end = i + c.len_utf8(),
+            Some((r, u)) if *u == up || mark(c) => r.end = i + c.len_utf8(),
+            None if mark(c) => runs.push((i..i + c.len_utf8(), before.chars().rev().find(|c| !mark(*c)).is_some_and(upright))),
             _ => runs.push((i..i + c.len_utf8(), up)),
         }
     }
