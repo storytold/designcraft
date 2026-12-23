@@ -798,6 +798,7 @@ impl Transaction {
         if let Some(saved) = &location.group {
             actions.push(Action::resize_group(panel.clone(), saved.height));
             actions.push(Action::set_minimized(panel.clone(), saved.minimized));
+            actions.push(Action::resize_flyout_height(panel.clone(), saved.flyout_height));
             actions.push(Action::resize_flyout_width(panel.clone(), saved.flyout_width));
             actions.push(Action::move_flyout_top(panel.clone(), saved.flyout_offset));
             // A group that had a column of its own gets that column back as it was.
@@ -915,6 +916,7 @@ fn known(action: &Action<String>) -> bool {
         | Action::SetColumnSteps { panel, .. }
         | Action::ResizeGroup { panel, .. }
         | Action::ResizeIconic { panel, .. }
+        | Action::ResizeFlyoutHeight { panel, .. }
         | Action::ResizeFlyoutWidth { panel, .. }
         | Action::MoveFlyoutTop { panel, .. }
         | Action::SetNative { panel, .. } => registered(panel),

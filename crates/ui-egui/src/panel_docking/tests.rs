@@ -348,29 +348,35 @@ fn serialized_layout_actions_cover_geometry_reorder_accordion_and_atomic_rejecti
     assert_eq!(entries[0].height, Some(150.0));
 }
 
-/// Dragging a flyout's side or top edge sends its new width and top; both are kept for a
+/// Dragging a flyout's side, bottom or top edge sends its new width, height and top; they are kept for a
 /// registered panel and refused for an unknown one.
 #[test]
-fn flyout_width_and_top_actions_are_kept_for_registered_panels() {
+fn flyout_size_and_top_actions_are_kept_for_registered_panels() {
     let mut app = app();
     assert!(in_iconic_column(&layout_of(&app), "stroke"));
+    app.run("window.panel.layout", json!({"action":{"ResizeFlyoutHeight":{"panel":"stroke","height":410}}})).unwrap();
     app.run("window.panel.layout", json!({"action":{"ResizeFlyoutWidth":{"panel":"stroke","width":320}}})).unwrap();
     app.run("window.panel.layout", json!({"action":{"MoveFlyoutTop":{"panel":"stroke","offset":-40}}})).unwrap();
     let layout = layout_of(&app);
     let group = dock_columns(&layout).into_iter().flat_map(|c| &c.groups).find(|g| g.panels.iter().any(|p| p == "stroke")).unwrap();
+    assert_eq!(group.flyout_height, Some(410.0));
     assert_eq!(group.flyout_width, Some(320.0));
     assert_eq!(group.flyout_offset, Some(-40.0));
     let before = app.ui.docking.clone();
-    for action in [json!({"ResizeFlyoutWidth":{"panel":"unknown","width":320}}), json!({"MoveFlyoutTop":{"panel":"unknown","offset":-40}})] {
+    for action in [
+        json!({"ResizeFlyoutHeight":{"panel":"unknown","height":410}}),
+        json!({"ResizeFlyoutWidth":{"panel":"unknown","width":320}}),
+        json!({"MoveFlyoutTop":{"panel":"unknown","offset":-40}}),
+    ] {
         assert!(app.run("window.panel.layout", json!({"action":action})).is_err());
         assert_eq!(app.ui.docking, before);
     }
 }
 
-/// A group of an iconic column that floats as a whole and docks back keeps its flyout's width
+/// A group of an iconic column that floats as a whole and docks back keeps its flyout's size
 /// and top.
 #[test]
-fn a_group_docked_back_keeps_its_flyout_width_and_top() {
+fn a_group_docked_back_keeps_its_flyout_size_and_top() {
     let mut app = app();
     let layout = layout_of(&app);
     let members = dock_columns(&layout)
@@ -382,6 +388,7 @@ fn a_group_docked_back_keeps_its_flyout_width_and_top() {
         .panels
         .clone();
     let panel = members[0].clone();
+    app.run("window.panel.layout", json!({"action":{"ResizeFlyoutHeight":{"panel":panel,"height":410}}})).unwrap();
     app.run("window.panel.layout", json!({"action":{"ResizeFlyoutWidth":{"panel":panel,"width":320}}})).unwrap();
     app.run("window.panel.layout", json!({"action":{"MoveFlyoutTop":{"panel":panel,"offset":-40}}})).unwrap();
     app.run("window.panel.float", json!({"panel": panel, "group": true, "x": 80, "y": 80, "width": 300, "height": 400})).unwrap();
@@ -391,6 +398,7 @@ fn a_group_docked_back_keeps_its_flyout_width_and_top() {
     assert!(layout.floating.is_empty());
     let group = dock_columns(&layout).into_iter().flat_map(|c| &c.groups).find(|g| g.panels.contains(&panel)).unwrap();
     assert_eq!(group.panels, members);
+    assert_eq!(group.flyout_height, Some(410.0));
     assert_eq!(group.flyout_width, Some(320.0));
     assert_eq!(group.flyout_offset, Some(-40.0));
 }
@@ -2022,4 +2030,40 @@ fn named_icon_groups_show_their_longest_name_in_full() {
     }
     let longest = crate::i18n::tr("de", "Buttons and Forms");
     assert!(shown.iter().any(|t| t == longest), "{longest} is shown in full: {shown:?}");
+}
+
+/// The bottom edge of the Pages panel's flyout (a panel shown from its icon) drags it taller, and it stays so (#2131).
+#[test]
+fn the_bottom_edge_of_the_pages_flyout_drags_it_taller() {
+    let mut app = essentials();
+    app.run("file.new", json!({"pages": 12})).unwrap();
+    app.run("window.collapseToIcons", json!({})).unwrap();
+    app.run("window.panel", json!({"panel": "pages"})).unwrap();
+    let mut h = harness(app, vec2(1280.0, 900.0));
+    h.run_steps(20);
+    // The flyout is the nearest node around its tab that is taller than a tab strip.
+    let flyout = |h: &Harness<'static, DesignApp>| {
+        let name = crate::i18n::tr(&h.state().ui.language, crate::dock::panel_label("pages"));
+        let around = h.query_all_by_role_and_label(Role::Tab, name).find_map(|tab| {
+            let mut at = tab.parent();
+            loop {
+                let node = at?;
+                if node.accesskit_node().bounding_box().is_some() && node.rect().height() > 100.0 {
+                    return Some(node.rect());
+                }
+                at = node.parent();
+            }
+        });
+        around.expect("a flyout around the Pages tab")
+    };
+    let first = flyout(&h);
+    let edge = pos2(first.center().x, first.bottom() - 1.0);
+    let by = (900.0 - first.bottom() - 20.0).min(150.0);
+    assert!(by > 40.0, "room below to drag into: {first:?}");
+    drag(&mut h, edge, edge + vec2(0.0, by));
+    h.run_steps(20);
+    let grown = flyout(&h);
+    assert!((grown.bottom() - first.bottom() - by).abs() < 3.0, "dragged {by} down: {first:?} -> {grown:?}");
+    h.run_steps(20);
+    assert_eq!(flyout(&h), grown, "and stays");
 }
