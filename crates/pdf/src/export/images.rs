@@ -124,12 +124,19 @@ fn pdf16_accepts_icc(icc: &[u8]) -> bool {
     icc.get(8).is_some_and(|&major| major <= 4) && icc.get(9).is_some_and(|&minor| (minor >> 4) <= 1)
 }
 
-/// `icc` as krilla embeds it in PDF 1.7, which takes ICC up to 4.2: craft-cms writes its built-in
-/// and Image Color Settings profiles as ICC 4.3, which krilla would drop to `/DeviceRGB`. ICC 4.3
-/// only corrects the 4.2 text, so such a profile is marked 4.2, with its profile ID cleared (the ID
-/// is a digest over the header, version included; zero means "not computed").
-fn icc_for_pdf17(icc: Arc<Vec<u8>>) -> Arc<Vec<u8>> {
-    if icc.len() < 100 || icc[8] != 4 || (icc[9] >> 4) <= 2 {
+/// Whether krilla drops `icc` from a PDF 1.7 file for its minor version alone: ICC v2.3, v2.4,
+/// v4.3 and v4.4.
+fn needs_pdf17_mark(icc: &[u8]) -> bool {
+    icc.len() >= 100 && matches!(icc[8], 2 | 4) && (icc[9] >> 4) > 2
+}
+
+/// `icc` as krilla embeds it in PDF 1.7, which takes ICC up to 4.2 and compares the minor version
+/// whatever the major one: a newer v2 or v4 profile (craft-cms writes its built-in and Image Color
+/// Settings profiles as ICC 4.3) would be dropped to `/DeviceRGB`. Such a profile is marked x.2,
+/// with its profile ID cleared (the ID is a digest over the header, version included; zero means
+/// "not computed").
+pub(super) fn icc_for_pdf17(icc: Arc<Vec<u8>>) -> Arc<Vec<u8>> {
+    if !needs_pdf17_mark(&icc) {
         return icc;
     }
     let mut marked = icc.to_vec();
@@ -169,7 +176,11 @@ pub(super) fn is_grey(data: &[u8]) -> bool {
 /// or DeviceCMYK.
 pub(super) fn jpeg(data: krilla::Data, icc: impl FnOnce() -> Option<Vec<u8>>, mode: RasterMode) -> Option<Image> {
     if !mode.tag_rgb {
-        return Image::from_jpeg(data, mode.interpolate).ok();
+        // krilla reads the file's own profile, unless it has to be marked for PDF 1.7 first.
+        return match icc().filter(|p| needs_pdf17_mark(p)) {
+            Some(p) => Image::from_jpeg_with_icc(data, Some(icc_for_pdf17(Arc::new(p)).into()), mode.interpolate).ok(),
+            None => Image::from_jpeg(data, mode.interpolate).ok(),
+        };
     }
     let color = craft_image_codecs::inspect_raster(data.as_ref()).ok().flatten().map(|info| info.color_type);
     let own = icc();
@@ -203,6 +214,8 @@ pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Form
     let direct_format = matches!(fmt, Some(craft_image_codecs::Format::Png | craft_image_codecs::Format::Gif | craft_image_codecs::Format::WebP));
     let own_icc = if mode.tag_rgb { embedded_icc(data) } else { None };
     let will_tag_srgb = mode.tag_rgb && !is_grey(data) && !(direct_format && own_icc.as_deref().is_some_and(pdf16_accepts_rgb_icc));
+    // In PDF 1.7, a file whose profile krilla would drop can't go in as it is.
+    let newer_icc = if !mode.tag_rgb && direct_format { embedded_icc(data).filter(|p| needs_pdf17_mark(p)) } else { None };
     // krilla reads PNG, GIF and WebP lazily: a damaged file is accepted here and fails the whole
     // export when the PDF is written. Decoding it first means it is skipped, like any other
     // image that can't be decoded.
@@ -212,7 +225,7 @@ pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Form
         designcraft_images::decode_rgba(data)?
     };
     let direct = match fmt {
-        Some(craft_image_codecs::Format::Png | craft_image_codecs::Format::Gif | craft_image_codecs::Format::WebP) if will_tag_srgb => None,
+        _ if will_tag_srgb || newer_icc.is_some() => None,
         Some(craft_image_codecs::Format::Png) => Image::from_png(data.clone().into(), i).ok(),
         Some(craft_image_codecs::Format::Gif) => Image::from_gif(data.clone().into(), i).ok(),
         Some(craft_image_codecs::Format::WebP) => Image::from_webp(data.clone().into(), i).ok(),
@@ -220,6 +233,14 @@ pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Form
     };
     if let Some(image) = direct {
         return Some(OrientedImage { image, orientation: designcraft_images::orientation(data) });
+    }
+    // An RGB file keeps its own samples under the marked profile; grey does in `decoded`.
+    if let Some(icc) = newer_icc.filter(|p| is_rgb_icc(p) && !is_grey(data))
+        && let Some((img, _)) = decode_8bit(data)
+        && let Some(s) = SrgbImage::new(img.into_rgba8())
+    {
+        let tagged = TaggedRgbImage { rgb: s.rgb, alpha: s.alpha, size: s.size, icc: icc_for_pdf17(Arc::new(icc)) };
+        return Image::from_custom(tagged, i).ok().map(OrientedImage::upright);
     }
     decoded(data, rgba, mode, own_icc.as_deref().filter(|_| !will_tag_srgb)).map(OrientedImage::upright)
 }
@@ -234,7 +255,7 @@ fn decoded(data: &[u8], rgba: image::RgbaImage, mode: RasterMode, own_icc: Optio
     if let Some((raw, icc)) = designcraft_images::decode_grey_psd_with_profile(data).filter(|(_, icc)| is_grey_icc(icc))
         && let Some(grey) = GreyImage::from_neutral(&raw)
     {
-        return Image::from_custom(GreyImage { icc: Some(Arc::new(icc)), ..grey }, i).ok();
+        return Image::from_custom(GreyImage { icc: Some(icc_for_pdf17(Arc::new(icc))), ..grey }, i).ok();
     }
     if let Some(grey) = GreyImage::new(data).or_else(|| is_grey(data).then(|| GreyImage::from_neutral(&rgba)).flatten()) {
         return Image::from_custom(grey, i).ok();
@@ -366,7 +387,7 @@ fn cmyk_image(
     {
         return Some(img);
     }
-    Image::from_custom(CmykImage(Arc::new(r), icc.map(Arc::new)), mode.interpolate).ok()
+    Image::from_custom(CmykImage(Arc::new(r), icc.map(|p| icc_for_pdf17(Arc::new(p)))), mode.interpolate).ok()
 }
 
 /// Inks as a CMYK JPEG at `quality`, through the shared codecs: 4:4:4 (CMYK is never
@@ -629,7 +650,7 @@ fn encoded_jpeg(buf: Vec<u8>, icc: Option<Vec<u8>>, mode: RasterMode) -> Option<
     if mode.tag_rgb {
         return jpeg(buf.into(), || icc, mode);
     }
-    Image::from_jpeg_with_icc(buf.into(), icc.map(Into::into), mode.interpolate).ok()
+    Image::from_jpeg_with_icc(buf.into(), icc.map(|p| icc_for_pdf17(Arc::new(p)).into()), mode.interpolate).ok()
 }
 
 /// `img` as PNG with `icc`: a downsampled image kept lossless goes in through [`lossless`] as a
@@ -1959,6 +1980,58 @@ mod recompress_tests {
         srgb_v44[8] = 4;
         srgb_v44[9] = 0x40;
         assert!(jpeg(bad_scan.into(), || Some(srgb_v44), mode).is_some());
+    }
+
+    /// Plain PDF 1.7 keeps the profile of an image whose ICC version krilla refuses (2.3, 2.4,
+    /// 4.3, 4.4), whether the file is passed through or recompressed.
+    #[test]
+    fn a_newer_icc_profile_stays_iccbased_in_pdf17() {
+        use craft_image_codecs::{ChannelLayout as L, Format as F, SampleType};
+        let rgb = craft_cms::Builtin::DisplayP3.profile().clone().with_encoded_bytes().to_bytes().to_vec();
+        let grey = craft_cms::Profile::gray(craft_cms::math::D50, craft_cms::Curve::gamma(1.0).unwrap()).unwrap().to_bytes().to_vec();
+        let mode = RasterMode { interpolate: false, tag_rgb: false };
+        let settings = crate::CompressionSettings::default();
+        for version in [[2, 0x30], [2, 0x40], [4, 0x30], [4, 0x40]] {
+            for (layout, profile, space) in [(L::Rgb, &rgb, "ICCBased RGB"), (L::Gray, &grey, "ICCBased GRAY")] {
+                let mut icc = profile.clone();
+                icc[8..10].copy_from_slice(&version);
+                let samples = if layout == L::Rgb { [60, 200, 60].repeat(64) } else { vec![90; 64] };
+                let raw = craft_image_codecs::Image::from_raw(8, 8, layout, SampleType::U8, samples).unwrap().with_icc(Some(icc));
+                let options = craft_image_codecs::EncodeOptions { embed_icc: true, ..Default::default() };
+                for fmt in [F::Png, F::Jpeg] {
+                    let data = Arc::new(craft_image_codecs::encode(&raw, fmt, &options).unwrap());
+                    let image = raster(&data, Some(fmt), mode, &compression(&settings, 8.0)).unwrap().image;
+                    assert_eq!(written_space(image), space, "{fmt:?}, ICC {version:?}");
+                }
+            }
+            // A grey Photoshop file. The version is 4 bytes before the profile's class and space.
+            let mut psd = crate::tests::grey_psd_with_profile(&[40; 8]);
+            let class = psd.windows(8).position(|w| w == b"mntrGRAY").unwrap();
+            psd[class - 4..class - 2].copy_from_slice(&version);
+            let image = raster(&Arc::new(psd), None, mode, &compression(&settings, 8.0)).unwrap().image;
+            assert_eq!(written_space(image), "ICCBased GRAY", "PSD, ICC {version:?}");
+        }
+    }
+
+    /// The same for a CMYK JPEG, passed through or downsampled, as JPEG or lossless.
+    #[test]
+    fn a_newer_cmyk_profile_stays_iccbased_in_pdf17() {
+        let mut icc = designcraft_color::cms::icc_out::generic_cmyk_icc().unwrap().to_vec();
+        icc[8..10].copy_from_slice(&[4, 0x30]);
+        let r = designcraft_images::CmykRaster { width: 64, height: 64, cmyk: [0, 0, 0, 255].repeat(64 * 64), alpha: None };
+        let data = Arc::new(craft_image_codecs::jpeg_inks::jpeg_with_icc(&encode_cmyk_jpeg(&r, 90).unwrap(), &icc).unwrap());
+        let mode = RasterMode { interpolate: false, tag_rgb: false };
+        for (downsample, codec) in [
+            (crate::Downsample::None, crate::ImageCodec::Auto),
+            (crate::Downsample::Bicubic, crate::ImageCodec::Jpeg),
+            (crate::Downsample::Bicubic, crate::ImageCodec::Zip),
+        ] {
+            let color = crate::ImageCompression { downsample, ppi: 72.0, above_ppi: 72.0, compression: codec, ..Default::default() };
+            let settings = crate::CompressionSettings { color, ..Default::default() };
+            // 64 px over 16 pt: 288 ppi.
+            let image = raster(&data, Some(craft_image_codecs::Format::Jpeg), mode, &compression(&settings, 16.0)).unwrap().image;
+            assert_eq!(written_space(image), "ICCBased CMYK", "{downsample:?}, {codec:?}");
+        }
     }
 
     /// The colour space `image` is written with: a device space's name, or `ICCBased` with its
