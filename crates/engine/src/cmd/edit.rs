@@ -454,7 +454,9 @@ fn paste_slice(
 
 /// Paste at the insertion point with another application's HTML flavour beside the text: markup
 /// holding a table pastes as formatted text (tables, merged cells, emphasis); other markup leaves
-/// the plain text to paste as [`paste_text`] does. Markup that can't be imported (its tables hold
+/// the plain text to paste as [`paste_text`] does, with a warning for the link addresses and the
+/// `data:` images the markup held that plain text leaves out (images it only points to are dropped
+/// by the HTML reader without a trace). Markup that can't be imported (its tables hold
 /// more cells than one import builds) leaves the plain text too, with a warning. The HTML is not
 /// read in a table cell, for the text copied here (it pastes as copied) or with Clipboard Handling
 /// set to text only.
@@ -472,16 +474,14 @@ fn paste_text_or_html(s: &mut Session, p: &Value, text: Option<&str>, html: Opti
             if r.is_null() {
                 r = json!({});
             }
-            if let Some(o) = r.as_object_mut()
-                && let Some(w) = o.entry("warnings").or_insert_with(|| json!([])).as_array_mut()
-            {
-                w.push(json!(format!("the copied formatting could not be read ({reason}); pasted as text")));
-            }
+            add_warnings(&mut r, &[format!("the copied formatting could not be read ({reason}); pasted as text")]);
             return Ok(r);
         }
     };
     if imp.story.tables.is_empty() {
-        return paste_text(s, p, text.map(str::to_string), true);
+        let mut r = paste_text(s, p, text.map(str::to_string), true)?;
+        add_warnings(&mut r, &imp.warnings);
+        return Ok(r);
     }
     paste_imported(s, t, imp)
 }
@@ -518,14 +518,18 @@ fn paste_imported(s: &mut Session, t: TextSel, imp: designcraft_textimport::Impo
         }
     }
     let mut r = paste_slice(s, t, imp.story, &source, CopiedTables::Whole)?;
-    if !imp.warnings.is_empty()
-        && let Some(o) = r.as_object_mut()
-    {
-        let mut warnings = o.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
-        warnings.extend(imp.warnings.iter().map(|w| json!(w)));
-        o.insert("warnings".into(), Value::Array(warnings));
-    }
+    add_warnings(&mut r, &imp.warnings);
     Ok(r)
+}
+
+/// Add `new` to the warnings of a paste's result; a paste that did nothing (null) takes none.
+fn add_warnings(result: &mut Value, new: &[String]) {
+    if !new.is_empty()
+        && let Some(o) = result.as_object_mut()
+        && let Some(warnings) = o.entry("warnings").or_insert_with(|| json!([])).as_array_mut()
+    {
+        warnings.extend(new.iter().map(|w| json!(w)));
+    }
 }
 
 /// Refuse a paste of `slice` into story `story` or its cell `cell` that would nest a table deeper
@@ -1066,7 +1070,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: clipboard text (formatted when it is the text copied here), plainText?: bool (false; true uses destination formatting for supplied text and ignores html), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes, with a warning when the markup's tables hold more than 250,000 cells together; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coordinates of a new text frame's center), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}}. The desktop app can supply system clipboard text. If the engine receives no text, it pastes from the session clipboard according to the selection. With plainText false, null or an empty string supplies no text. With plainText true, supplied text must be a nonempty string. With no insertion point, text becomes a new text frame. Copied objects and formatted text whose colour profiles differ from this document's follow the colour policy or `profiles`; with askProfiles and Ask When Pasting on, nothing is pasted and the result is {profileQuestion: {rgb?, cmyk?: {from, to}}}. With cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table or copied cells are nested in that cell as a table (tables nest at most 8 deep). With plainText true and text supplied, copied cells or a copied table paste as that text. Result for a cell paste: {cells, rows, cols, skipped, warnings?}; for objects: {ids, droppedActions?: button actions the copies lost because what they act on stayed in the other document}",
+            "{inPlace?: bool, spread?: index (0), text?: clipboard text (formatted when it is the text copied here), plainText?: bool (false; true uses destination formatting for supplied text and ignores html), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes, with a warning when the markup's tables hold more than 250,000 cells together; links paste as their text, with a warning; images embedded in the markup as data: addresses are left out, with a warning, and images it only points to are left out without one; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coordinates of a new text frame's center), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}}. The desktop app can supply system clipboard text. If the engine receives no text, it pastes from the session clipboard according to the selection. With plainText false, null or an empty string supplies no text. With plainText true, supplied text must be a nonempty string. With no insertion point, text becomes a new text frame. Copied objects and formatted text whose colour profiles differ from this document's follow the colour policy or `profiles`; with askProfiles and Ask When Pasting on, nothing is pasted and the result is {profileQuestion: {rgb?, cmyk?: {from, to}}}. With cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table or copied cells are nested in that cell as a table (tables nest at most 8 deep). With plainText true and text supplied, copied cells or a copied table paste as that text. Result for a cell paste: {cells, rows, cols, skipped, warnings?}; for objects: {ids, droppedActions?: button actions the copies lost because what they act on stayed in the other document}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
