@@ -92,6 +92,9 @@ fn path_options(s: &mut Session, p: &Value) -> Result<Value> {
         if delete {
             let sid = tf.story;
             it.content = Content::Unassigned;
+            if d.story(sid).is_some_and(|st| st.frames.len() == 1) {
+                d.story_element_to_item(sid, id);
+            }
             d.stories.remove(&sid);
             sel.text = None;
             return Ok(json!({"deleted": true}));
