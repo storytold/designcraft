@@ -45,8 +45,9 @@ const DEEP: f64 = 0.262;
 /// A band where only one glyph has ink counts that glyph's side bearing plus this many `DEEP`.
 const OPEN_SIDE: f64 = 1.26;
 /// The target white in em for a font whose `n` advances `TARGET_N` em; it grows by
-/// `TARGET_WIDTH` per em of a wider `n`.
+/// `TARGET_WIDTH` per em of a wider `n`, with `SERIF_TARGET_BONUS` for serif faces.
 const TARGET: f64 = 0.143;
+const SERIF_TARGET_BONUS: f64 = 0.020;
 const TARGET_N: f64 = 0.55;
 const TARGET_WIDTH: f64 = 0.15;
 /// How far a pair moves towards the target: closing an open pair, opening a tight one.
@@ -189,14 +190,15 @@ fn profile_of(db: &ScopedFonts<'_>, face: &FontFace, gid: u32) -> Arc<Profile> {
     w.entry(key).or_insert(p).clone()
 }
 
-/// The white a pair moves towards, in font units: `TARGET` em, wider for a font whose `n` is
-/// wider than `TARGET_N` em.
-fn target_for_n_width(width: f64, upem: f64) -> f64 {
-    (TARGET + TARGET_WIDTH * (width - TARGET_N)) * upem
+/// The white a pair moves towards, in font units: `TARGET` em (plus `SERIF_TARGET_BONUS` for
+/// serif faces whose serifs narrow the baseline/x-height gap while leaving wide mid-stem white),
+/// wider for a font whose `n` is wider than `TARGET_N` em.
+fn target_for_n_width(width: f64, upem: f64, serif: bool) -> f64 {
+    let base = TARGET + if serif { SERIF_TARGET_BONUS } else { 0.0 };
+    (base + TARGET_WIDTH * (width - TARGET_N)) * upem
 }
 
-/// The white a pair moves towards, in font units: `TARGET` em, wider for a font whose `n` is
-/// wider than `TARGET_N` em.
+/// The white a pair moves towards, in font units.
 fn target(face: &FontFace) -> f64 {
     let id = face.id();
     if let Some(t) = TARGETS.read().unwrap_or_else(PoisonError::into_inner).get(&id) {
@@ -204,7 +206,8 @@ fn target(face: &FontFace) -> f64 {
     }
     let n = face.glyph_for('n');
     let width = if n == 0 { TARGET_N } else { face.advance(n) / face.upem };
-    let t = target_for_n_width(width, face.upem);
+    let serif = matches!(face.kind().class, designcraft_fonts::FontClass::Serif | designcraft_fonts::FontClass::SlabSerif);
+    let t = target_for_n_width(width, face.upem, serif);
     let mut w = TARGETS.write().unwrap_or_else(PoisonError::into_inner);
     if w.len() >= PROFILE_CACHE_MAX {
         w.clear();
@@ -372,9 +375,12 @@ mod tests {
     #[test]
     fn width_scaling_and_open_vs_tight_calibration() {
         // Target scales meaningfully with `n` advance for condensed (0.40), regular (0.55), and wide (0.68) faces.
-        let t_cond = target_for_n_width(0.40, 1000.0);
-        let t_reg = target_for_n_width(0.55, 1000.0);
-        let t_wide = target_for_n_width(0.68, 1000.0);
+        let t_cond = target_for_n_width(0.40, 1000.0, false);
+        let t_reg = target_for_n_width(0.55, 1000.0, false);
+        let t_wide = target_for_n_width(0.68, 1000.0, false);
+        let t_serif = target_for_n_width(0.50, 1000.0, true);
+        let t_sans = target_for_n_width(0.50, 1000.0, false);
+        assert!((t_serif - t_sans - SERIF_TARGET_BONUS * 1000.0).abs() < 1e-9);
         assert!((0.115 * 1000.0..=0.130 * 1000.0).contains(&t_cond), "condensed target: {t_cond:.1}");
         assert!((0.138 * 1000.0..=0.148 * 1000.0).contains(&t_reg), "regular target: {t_reg:.1}");
         assert!((0.155 * 1000.0..=0.170 * 1000.0).contains(&t_wide), "wide target: {t_wide:.1}");
