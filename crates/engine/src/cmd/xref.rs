@@ -27,7 +27,15 @@ pub fn specs() -> Vec<CommandSpec> {
             create_anchor
         ),
         cmd!(query "xref.list", "Cross-References", [], None, "{} → [{story, pos, target, format, text}]", has_doc, list),
-        cmd!(query "anchor.list", "Text Anchors", [], None, "{} → [{id, name, story, pos, page}]", has_doc, list_anchors),
+        cmd!(
+            query "anchor.list",
+            "Text Anchors",
+            [],
+            None,
+            "{path?: a .designcraft file whose anchors to list (read without opening it; a relative or local absolute path, no network share or URL; default the active document)} → [{id, name, story, pos, page}]",
+            super::always,
+            list_anchors
+        ),
         cmd!(query "xref.formats", "Cross-Reference Formats", [], None, "{} → [{name, definition}]", has_doc, |s, _| {
             Ok(serde_json::to_value(&s.doc()?.doc.xref_formats).unwrap_or_default())
         }),
@@ -149,9 +157,31 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(Value::Array(out))
 }
 
-fn list_anchors(s: &mut Session, _: &Value) -> Result<Value> {
-    let d = s.doc()?.doc.clone();
-    let index = s.cache.xref_index(&d);
+fn list_anchors(s: &mut Session, p: &Value) -> Result<Value> {
+    let (d, index) = match str_param(p, "path") {
+        // Another file (a Go To Destination in another document): read through the automation read roots, and
+        // laid out on a cache of its own, so the session's caches stay this session's documents'.
+        Some(path) => {
+            // A stored Go To Destination path comes from the document: one naming a network share would make
+            // the app contact that host.
+            if !designcraft_doc::is_safe_file_path(path) {
+                return Err(bad("anchor.list", "`path` must be a relative path or a local absolute path"));
+            }
+            let bytes = crate::io::read_file(path).map_err(crate::EngineError::Other)?;
+            let mut d = super::from_bytes(&bytes)?;
+            // Composed as an open document is, with the session's user dictionaries: their
+            // hyphenation exceptions move text, and with it the pages anchors land on.
+            d.dictionaries = s.user_dictionaries().clone();
+            let d = std::sync::Arc::new(d);
+            let index = designcraft_compose::Cache::new().xref_index(&d);
+            (d, index)
+        }
+        None => {
+            let d = s.doc()?.doc.clone();
+            let index = s.cache.xref_index(&d);
+            (d, index)
+        }
+    };
     let mut out = Vec::new();
     for st in d.stories.values() {
         for a in &st.anchors {
