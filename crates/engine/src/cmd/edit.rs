@@ -1061,9 +1061,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste without Formatting",
             ["Edit"],
             Some("Cmd+Shift+V"),
-            "{text?} — plain text at the insertion point, in the format there",
+            "{text?} — plain text at the insertion point, in the format there; fills table cells as edit.paste with plainText does",
             super::has_text,
-            |s, p| paste_text(s, p, super::str_param(p, "text").map(str::to_string), false)
+            |s, p| {
+                let text = super::str_param(p, "text");
+                if let Some(r) = cells::paste_cells(s, text, false)? {
+                    return Ok(r);
+                }
+                paste_text(s, p, text.map(str::to_string), false)
+            }
         ),
         cmd!(
             "edit.paste",

@@ -1009,7 +1009,7 @@ How to read an entry:
 **Paste without Formatting** · menu: Edit · shortcut: `Cmd+Shift+V`
 
 ```text
-{text?} — plain text at the insertion point, in the format there
+{text?} — plain text at the insertion point, in the format there; fills table cells as edit.paste with plainText does
 ```
 
 ### `edit.preview`

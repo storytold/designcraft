@@ -1542,6 +1542,22 @@ mod tests {
     }
 
     #[test]
+    fn paste_without_formatting_announces_a_refusal_and_its_warnings() {
+        let (mut app, _) = app_over(None);
+        app.session.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text"})).unwrap();
+        app.session.execute("text.insert", &json!({"text": "Intro"})).unwrap();
+        app.session.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap();
+        app.session.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 1]})).unwrap();
+        app.session.execute("table.merge", &json!({})).unwrap();
+        app.session.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+        let error = app.run("edit.pasteWithoutFormatting", json!({"text": "a\tb\tc"})).unwrap_err();
+        assert_eq!(app.ui.status_announce.take(), Some(error));
+        let r = app.run("edit.pasteWithoutFormatting", json!({"text": "a\tb"})).unwrap();
+        let warning = r["warnings"][0].as_str().unwrap();
+        assert!(app.ui.status_announce.as_deref().is_some_and(|said| said.contains(warning)), "{r}");
+    }
+
+    #[test]
     fn paste_with_cells_selected_routes_foreign_text_to_the_cells() {
         let html = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>";
         let (mut app, clip) = app_over(Some("a\tb\nc\td\n"));
