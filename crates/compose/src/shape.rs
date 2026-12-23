@@ -790,6 +790,35 @@ fn is_variation_selector(c: char) -> bool {
     matches!(c as u32, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
 }
 
+/// The features of the horizontal and the upright runs, and the same with pair kerning off for the CJK
+/// characters of a "Metrics - Roman Only" run.
+struct RunFeatures {
+    flat: Vec<Feature>,
+    upright: Vec<Feature>,
+    unkerned_flat: Vec<Feature>,
+    unkerned_upright: Vec<Feature>,
+}
+
+impl RunFeatures {
+    fn new(roman_only: bool, flat: &[Feature], upright: &[Feature]) -> Self {
+        let (mut unkerned_flat, mut unkerned_upright) = (flat.to_vec(), upright.to_vec());
+        if roman_only {
+            unkerned_flat.extend(feature("-kern"));
+            unkerned_upright.extend(feature("-kern"));
+        }
+        RunFeatures { flat: flat.to_vec(), upright: upright.to_vec(), unkerned_flat, unkerned_upright }
+    }
+
+    fn pick(&self, upright: bool, cjk: bool) -> &[Feature] {
+        match (upright, cjk) {
+            (true, true) => &self.unkerned_upright,
+            (true, false) => &self.upright,
+            (false, true) => &self.unkerned_flat,
+            (false, false) => &self.flat,
+        }
+    }
+}
+
 fn features_for(p: &CharProps) -> Vec<Feature> {
     let mut v = Vec::new();
     // Optical kerning replaces the font's pairs with measured ones (`crate::optical`).
@@ -1606,60 +1635,45 @@ fn shape_segment(
     let shaping = stand_in.as_ref().map_or(src, |(s, _)| s.as_str());
     // "Metrics - Roman Only": the CJK characters of the run are shaped without pair kerning.
     let roman_only = p.kerning == Kerning::MetricsRomanOnly;
-    let (mut unkerned_feats, mut unkerned_upright_feats) = (feats.clone(), upright_feats.clone());
-    if roman_only {
-        unkerned_feats.extend(feature("-kern"));
-        unkerned_upright_feats.extend(feature("-kern"));
-    }
-    for (run, up) in upright_runs(src, vertical && !p.tate_chu_yoko, mode.rotate_roman) {
-        for (r, cjk) in kerning_runs(src, run, roman_only) {
-            let around = match replacement {
-                None => (text.get(..range.start + r.start).unwrap_or(""), text.get(range.start + r.end..).unwrap_or("")),
-                Some(_) => ("", ""),
-            };
-            let sr = stand_in_offset(starts, r.start, true)..stand_in_offset(starts, r.end, true);
-            let context = designcraft_fonts::ShapeContext {
-                before: around.0,
-                after: around.1,
-                language: lang,
-                split_marks: false,
-                unjoined: auto_leading.unjoined,
-            };
-            let run_feats = match (up, cjk) {
-                (true, true) => &unkerned_upright_feats,
-                (true, false) => &upright_feats,
-                (false, true) => &unkerned_feats,
-                (false, false) => &feats,
-            };
-            let g = shape_cached(face, &shaping[sr.clone()], run_feats, lang, caps, up, context);
-            if split_marks {
-                let split = shape_cached(
-                    face,
-                    &shaping[sr.clone()],
-                    run_feats,
-                    lang,
-                    caps,
-                    up,
-                    designcraft_fonts::ShapeContext { split_marks: true, ..context },
-                );
-                let map = |c: char| if caps { c.to_uppercase().next().unwrap_or(c) } else { c };
-                let glyph_for = |c: char| face.glyph_for(map(c));
-                let forms = |s: &str| {
-                    let alone = designcraft_fonts::ShapeContext { language: lang, unjoined: auto_leading.unjoined, ..Default::default() };
-                    let g = if up {
-                        designcraft_fonts::shape_vertical(face, s, run_feats, map, alone)
-                    } else {
-                        designcraft_fonts::shape_with_context(face, s, run_feats, map, alone)
-                    };
-                    g.into_iter().map(|g| g.gid).collect::<Vec<u32>>()
+    let run_features = RunFeatures::new(roman_only, &feats, &upright_feats);
+    let pieces = upright_runs(src, vertical && !p.tate_chu_yoko, mode.rotate_roman)
+        .into_iter()
+        .flat_map(|(run, up)| kerning_runs(src, run, roman_only).into_iter().map(move |(r, cjk)| (r, up, cjk)));
+    for (r, up, cjk) in pieces {
+        let around = match replacement {
+            None => (text.get(..range.start + r.start).unwrap_or(""), text.get(range.start + r.end..).unwrap_or("")),
+            Some(_) => ("", ""),
+        };
+        let sr = stand_in_offset(starts, r.start, true)..stand_in_offset(starts, r.end, true);
+        let context = designcraft_fonts::ShapeContext {
+            before: around.0,
+            after: around.1,
+            language: lang,
+            split_marks: false,
+            unjoined: auto_leading.unjoined,
+        };
+        let run_feats = run_features.pick(up, cjk);
+        let g = shape_cached(face, &shaping[sr.clone()], run_feats, lang, caps, up, context);
+        if split_marks {
+            let split =
+                shape_cached(face, &shaping[sr.clone()], run_feats, lang, caps, up, designcraft_fonts::ShapeContext { split_marks: true, ..context });
+            let map = |c: char| if caps { c.to_uppercase().next().unwrap_or(c) } else { c };
+            let glyph_for = |c: char| face.glyph_for(map(c));
+            let forms = |s: &str| {
+                let alone = designcraft_fonts::ShapeContext { language: lang, unjoined: auto_leading.unjoined, ..Default::default() };
+                let g = if up {
+                    designcraft_fonts::shape_vertical(face, s, run_feats, map, alone)
+                } else {
+                    designcraft_fonts::shape_with_context(face, s, run_feats, map, alone)
                 };
-                paint.extend(
-                    paint_bytes(&shaping[sr.clone()], &g, &split, glyph_for, forms).into_iter().map(|b| stand_in_offset(starts, b + sr.start, false)),
-                );
-            }
-            upright.extend(std::iter::repeat_n(up, g.len()));
-            shaped.extend(g.into_iter().map(|g| ShapedGlyph { cluster: stand_in_offset(starts, g.cluster + sr.start, false), ..g }));
+                g.into_iter().map(|g| g.gid).collect::<Vec<u32>>()
+            };
+            paint.extend(
+                paint_bytes(&shaping[sr.clone()], &g, &split, glyph_for, forms).into_iter().map(|b| stand_in_offset(starts, b + sr.start, false)),
+            );
         }
+        upright.extend(std::iter::repeat_n(up, g.len()));
+        shaped.extend(g.into_iter().map(|g| ShapedGlyph { cluster: stand_in_offset(starts, g.cluster + sr.start, false), ..g }));
     }
     // Upright glyphs fill the ideographic em box across the line.
     let (em_top, em_bottom) = face.em_box();
