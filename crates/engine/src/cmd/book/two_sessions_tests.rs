@@ -106,8 +106,16 @@ fn the_updating_commands_go_by_the_book_file_this_session_knows() -> TestResult 
                 }
                 continue;
             }
-            result.map_err(|e| format!("{case}: {e}"))?;
+            let result = result.map_err(|e| format!("{case}: {e}"))?;
             assert!(std::fs::read(&chapters[1])? != before[1], "{case}: nothing was written");
+            if command == "book.refreshToc" || contents_open {
+                assert_eq!(result.get("bookTocWarning").is_some(), state == BookFile::Deleted, "{case}: {result}");
+                assert_eq!(result["fresh"], !contents_open && state != BookFile::Deleted, "{case}: {result}");
+            }
+            if command == "book.refreshToc" {
+                f.s.execute("book.save", &json!({}))?;
+                assert_eq!(f.s.execute("book.tocFreshness", &json!({}))?["fresh"], true, "{case}: recorded once the book is saved");
+            }
             if command != "book.syncStyles" {
                 assert!(first_page(&chapters[1])? < first_page(&chapters[2])?, "{case}: numbered in this session's order");
                 assert_eq!(first_page(&chapters[1])?, 1, "{case}: numbered in this session's order");
@@ -117,8 +125,8 @@ fn the_updating_commands_go_by_the_book_file_this_session_knows() -> TestResult 
     Ok(())
 }
 
-/// The open contents document updated while the book file is gone: once the book and then that document are saved, the
-/// book exports. Saving the document first says so.
+/// The open contents document updated while the book file is gone: once the book, that document and the book again are
+/// saved, the book exports. The update says so, and so does saving the document first.
 #[test]
 fn a_contents_update_without_the_book_file_is_complete_once_both_are_saved() -> TestResult {
     let root = tempfile::tempdir()?;
@@ -136,11 +144,12 @@ fn a_contents_update_without_the_book_file_is_complete_once_both_are_saved() -> 
                 f.s.execute("book.open", &json!({"path": book, "discard": true}))?;
             }
             std::fs::remove_file(&file)?;
-            f.s.execute("toc.update", &json!({}))?;
+            let updated = f.s.execute("toc.update", &json!({}))?;
+            assert!(updated["bookTocWarning"].as_str().is_some_and(|w| w.contains("then the book once more")), "{case}: {updated}");
             if document_first {
                 let saved = f.s.execute("file.save", &json!({}))?;
                 assert!(
-                    saved["bookTocWarning"].as_str().is_some_and(|w| w.contains("Save the book, then save this document again")),
+                    saved["bookTocWarning"].as_str().is_some_and(|w| w.contains("Save the book, then this document again, then the book once more")),
                     "{case}: {saved}"
                 );
             }
@@ -184,23 +193,36 @@ fn numbering_and_synchronize_need_the_book_file_readable_or_writable_not_both() 
     }
     let at = |folder: &str| root.path().join(folder);
     let roots = AutomationRoots::new(&[&at("chapters"), &at("read")], &[&at("chapters"), &at("write")])?;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Book {
+        Unchanged,
+        Changed,
+        Deleted,
+        /// Deleted with the folder it was in.
+        FolderDeleted,
+    }
     for command in ["book.paginate", "book.syncStyles"] {
         for (folder, comparable) in [("read", true), ("write", true), ("neither", false)] {
-            for changed in [false, true] {
-                let case = format!("{command}-{folder}-{changed}");
+            for state in [Book::Unchanged, Book::Changed, Book::Deleted, Book::FolderDeleted] {
+                let case = format!("{command}-{folder}-{state:?}");
                 let chapters = ["a", "b"].map(|n| at("chapters").join(format!("{case}-{n}.designcraft")));
                 std::fs::write(&chapters[0], designcraft_format::save(&toc_document(160.0, 140.0, true, "\t"))?)?;
                 std::fs::write(&chapters[1], designcraft_format::save(&chapter("B", 1, 1)?)?)?;
-                let book = at(folder).join(format!("{case}.dcbook"));
+                let book_folder = at(folder).join(&case);
+                std::fs::create_dir(&book_folder)?;
+                let book = book_folder.join("test.dcbook");
                 std::fs::write(&book, serde_json::to_vec(&json!({"documents": chapters}))?)?;
                 let mut s = open(&book)?;
-                if changed {
-                    std::fs::write(&book, serde_json::to_vec(&json!({"documents": [chapters[1], chapters[0]]}))?)?;
+                match state {
+                    Book::Unchanged => {}
+                    Book::Changed => std::fs::write(&book, serde_json::to_vec(&json!({"documents": [chapters[1], chapters[0]]}))?)?,
+                    Book::Deleted => std::fs::remove_file(&book)?,
+                    Book::FolderDeleted => std::fs::remove_dir_all(&book_folder)?,
                 }
                 let before = contents(&chapters)?;
                 // The chapters are outside the book's folder.
                 let result = confine(roots.as_ref(), || s.execute(command, &json!({"allowOutside": true})));
-                if comparable && !changed {
+                if comparable && state != Book::Changed {
                     result.map_err(|e| format!("{case}: {e}"))?;
                     assert!(contents(&chapters)? != before, "{case}: nothing was written");
                 } else {

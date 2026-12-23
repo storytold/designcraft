@@ -447,7 +447,7 @@ impl Prepared {
         }
         // Final preflight happens after serialization/staging, before any Book/chapter mutation.
         snapshot.verify(s)?;
-        refuse_changed_manifest(&snapshot.book, REFRESH)?;
+        let book_file = refuse_changed_manifest(&snapshot.book, REFRESH)?;
         let mut book = snapshot.book.clone();
         book.toc_state = None;
         // A write that fails partway leaves some chapters renumbered, so the numbering is owed from here on; only the
@@ -510,8 +510,16 @@ impl Prepared {
         let tocs: Vec<Value> =
             toc_doc.tocs.iter().filter_map(|t| regenerated.get(&t.story.0).map(|n| json!({"story": t.story.0, "entries": n}))).collect();
         let first = tocs.first().cloned().ok_or_else(|| bad(REFRESH, "TOC definition missing"))?;
-        Ok(json!({"story":first["story"],"entries":first["entries"],"tocs":tocs,"passes":self.history.len(),"fresh":!live_result,
-            "pendingSave":live_result,"history":self.history}))
+        let mut result = json!({"story":first["story"],"entries":first["entries"],"tocs":tocs,"passes":self.history.len(),
+            "fresh":!live_result && book_file,"pendingSave":live_result,"history":self.history});
+        if !book_file {
+            result["bookTocWarning"] = json!(if live_result {
+                "The book file is missing. To record this table of contents, save the book, then this document, then the book once more."
+            } else {
+                "The book file is missing. Save the book to record this table of contents."
+            });
+        }
+        Ok(result)
     }
 }
 
@@ -563,7 +571,7 @@ pub(super) fn finish_save(s: &mut Session) -> Option<String> {
             let warning = saved_toc_error(e).to_string();
             // An update doesn't need the book's file. The confirmation waits for Save Book to write it again, where it can.
             let missing = crate::io::write_target(&book.path).is_ok_and(|target| !target.existed);
-            return Some(if missing { format!("{warning}. Save the book, then save this document again.") } else { warning });
+            return Some(if missing { format!("{warning}. Save the book, then this document again, then the book once more.") } else { warning });
         }
     }
     let expected = pending.state.clone();

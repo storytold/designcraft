@@ -317,9 +317,14 @@ pub(crate) fn same_existing_write_file(original: &WriteTarget, target: &WriteTar
 /// outside the read roots; own-file verification separately requires write authority.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_target(path: impl AsRef<Path>) -> Result<WriteTarget, String> {
-    let path = path.as_ref();
+    find_write_target(path.as_ref()).map_err(|e| e.to_string())
+}
+
+/// [`write_target`], with the kind of error kept: `NotFound` when the folder is missing.
+#[cfg(not(target_arch = "wasm32"))]
+fn find_write_target(path: &Path) -> std::io::Result<WriteTarget> {
     touch(path);
-    crate::file_access::check_write(path)?;
+    crate::file_access::check_write(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
     let resolve = || -> std::io::Result<WriteTarget> {
         let resolved = follow_write_links(path)?;
         let path = resolved.as_path();
@@ -340,7 +345,7 @@ pub(crate) fn write_target(path: impl AsRef<Path>) -> Result<WriteTarget, String
             Err(e) => Err(e),
         }
     };
-    resolve().map_err(|e| format!("{}: {e}", path.display()))
+    resolve().map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
 }
 
 /// Match the atomic writer's treatment of a final symbolic link, including a dangling link
@@ -369,7 +374,7 @@ fn follow_write_links(path: &Path) -> std::io::Result<PathBuf> {
 /// Metadata alone cannot detect another writer preserving the size and modification time.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]) -> std::io::Result<bool> {
-    let target = write_target(path).map_err(std::io::Error::other)?;
+    let target = find_write_target(path.as_ref())?;
     regular_file_digest(&target.path).map(|actual| actual == *expected)
 }
 

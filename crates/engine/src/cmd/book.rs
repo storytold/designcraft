@@ -146,11 +146,12 @@ fn save_unless_changed(b: &Book, agreed: Option<[u8; 32]>) -> Result<Vec<u8>> {
 /// when the book file no longer holds the bytes this session last read or wrote: another session saved a book the
 /// chapters would no longer fit. The session's own unsaved changes don't count, only the file is compared. A deleted file
 /// holds nobody's newer book, so the command goes on, as Save Book does. A save that lands after this check is not seen.
+/// Returns whether the book file is there.
 #[cfg(not(target_arch = "wasm32"))]
-fn refuse_changed_manifest(b: &Book, command: &str) -> Result<()> {
+fn refuse_changed_manifest(b: &Book, command: &str) -> Result<bool> {
     match crate::io::file_matches(&b.path, &known_digest(b)?) {
-        Ok(true) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(true) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Ok(false) => Err(bad(command, format!("{NOT_UPDATED}: {CHANGED_ON_DISK}, then run the command again"))),
         Err(e) => Err(bad(command, format!("{NOT_UPDATED}: {} ({}: {e}){}", CANNOT_CHECK.0, b.path, CANNOT_CHECK.1))),
     }
@@ -1889,7 +1890,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"chapters": chapters}))
         }),
         cmd!(noundo "book.refreshToc", "Refresh Table of Contents", [], None,
-        "{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history}", refresh_available, refresh_toc),
+        "{allowOutside?: bool} — close all Book documents first; stabilize one configured Entire Book TOC and Book numbering in at most four passes, then save (chapters outside the book's folder only with allowOutside, see book.outsideFolder). Refused, with no document written, when another session changed the book file since this one read or saved it (see book.save) → {story, entries, tocs: [{story, entries}], passes, fresh, pendingSave, history, bookTocWarning? (the book file is missing: what to save so that the book records the table)}", refresh_available, refresh_toc),
         cmd!(query "book.tocFreshness", "Book Table of Contents Freshness", [], None,
         "{check?: bool} → {configured, fresh, reason?}; read-only validation of saved Book TOC sources, numbering and content. configured is false with fresh false and a reason when the Book could not be checked for an Entire Book table (an unreadable chapter, or a size limit). With check false it only looks for an Entire Book table and returns {configured} without fresh when there is one", has_book, |s, p| toc_freshness(s, p)),
         cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?, pages?: \"1-3,5\" or [n] (counted through the book, in book order), pageNumbering?: absolute (section is refused: a book has no single set of sections), preset?: name (a built-in PDF preset, as file.exportPdf; when pages of several chapters are merged, its tagging is left out and a preset with a standard is refused unless standard is given; useDocumentSettings is refused: a book has no single document's settings), …the options of file.exportPdf (bleed, marks, spreads, flatten, compressImages, title; standard, tagged, media, author, created, view, pageLayout, fullScreen, bookmarksPanel and advanceSeconds only when the pages come from one chapter)} — every document in order as one PDF; refused while numberingNeedsUpdate is set (reordered, or an Entire Book table of contents not yet saved: Update Numbering or save it first) and while the Book has an Entire Book table of contents that is out of date, see book.tocFreshness → {path, bytes, pages, warnings} (no path: {base64, …})", has_book, |s, p| {
