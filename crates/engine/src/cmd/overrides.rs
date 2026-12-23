@@ -2,6 +2,8 @@
 //! can be edited there (the parent's version is hidden on that page), remove those local
 //! overrides, or detach them from the parent.
 
+use std::collections::HashMap;
+
 use designcraft_doc::{Document, ItemId, SpreadRef};
 use designcraft_geom::Vec2;
 use serde_json::{Value, json};
@@ -75,6 +77,7 @@ fn override_items(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, sel| {
         let all = parent_items(d, page).ok_or_else(|| bad("layout.overrideParentItems", "the page has no parent"))?;
         let (si, pi) = d.page_loc(page).ok_or_else(|| bad("layout.overrideParentItems", "no such page"))?;
+        let order = parent_order(d, si);
         let picked: Vec<(ItemId, Vec2)> = all.into_iter().filter(|(i, _)| wanted.as_ref().is_none_or(|w| w.contains(i))).collect();
         if picked.is_empty() {
             return Ok(json!({"ids": []}));
@@ -93,11 +96,44 @@ fn override_items(s: &mut Session, p: &Value) -> Result<Value> {
                 new.push(*nid);
             }
         }
+        restack_behind_page_objects(d, (si, pi), &new, &order);
         let pg = &mut std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi];
         pg.overridden.extend(ids.iter().copied());
         *sel = designcraft_doc::Selection::items(new.clone());
         Ok(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}))
     })
+}
+
+/// Where each item of the parents behind each page of spread `si` is in the stacking order of that page (back to
+/// front), the items already overridden included: their copies are on the spread.
+fn parent_order(d: &Document, si: usize) -> HashMap<(usize, ItemId), usize> {
+    let pages = d.spreads.get(si).map_or(0, |sp| sp.pages.len());
+    let on = move |pi: usize| {
+        let parents = d.shown_parent_pages(SpreadRef::Doc(si), pi).into_iter().filter_map(move |(ppi, _)| d.parents.get(ppi));
+        parents.flat_map(|parent| parent.items.iter()).enumerate().map(move |(i, it)| ((pi, it.id), i))
+    };
+    (0..pages).flat_map(on).collect()
+}
+
+/// Overriding leaves the page looking as it did. A parent item is drawn behind the page's own
+/// objects on its layer, so each new copy in `new` (added at the front, for page `page` of spread `si`)
+/// goes behind them: before the first item of its layer that is neither a copy of a parent item
+/// drawn below it (parent items are drawn page by page, each page's in `order`) nor one whose place isn't known.
+fn restack_behind_page_objects(d: &mut Document, (si, page): (usize, usize), new: &[ItemId], order: &HashMap<(usize, ItemId), usize>) {
+    let sp = std::sync::Arc::make_mut(&mut d.spreads[si]);
+    let (copies, mut rest): (Vec<_>, Vec<_>) = sp.items.iter().cloned().partition(|it| new.contains(&it.id));
+    let place = |page: usize, source: ItemId| order.get(&(page, source)).map(|i| (page, *i));
+    for copy in copies {
+        let own = copy.overrides.and_then(|source| place(page, source)).unwrap_or((page, usize::MAX));
+        let at = rest.iter().position(|it| {
+            it.layer == copy.layer
+                && it
+                    .overrides
+                    .is_none_or(|source| sp.page_at_x(it.bounds().center().x).and_then(|pi| place(pi, source)).is_some_and(|other| other > own))
+        });
+        rest.insert(at.unwrap_or(rest.len()), copy);
+    }
+    sp.items = rest.into();
 }
 
 /// Items on a document page that override parent items.
@@ -175,6 +211,94 @@ mod tests {
         let (si, pi) = d.page_loc(2).unwrap();
         assert!(d.spreads[si].pages[pi].overridden.is_empty());
         d.check().unwrap();
+    }
+
+    /// Overriding keeps the page as it looked: a parent's background goes behind the page's own
+    /// objects (the parent item was drawn behind them), and parent items overridden one at a time
+    /// keep the parent's stacking order among themselves.
+    #[test]
+    fn overridden_parent_items_stay_behind_the_page_objects() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        let on_parent = |s: &mut Session, rect: [f64; 4]| {
+            let r = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": rect})).unwrap();
+            ItemId(r["id"].as_u64().unwrap())
+        };
+        let background = on_parent(&mut s, [0.0, 0.0, 612.0, 792.0]);
+        let band = on_parent(&mut s, [0.0, 300.0, 612.0, 400.0]);
+        let page_box = ItemId(s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap());
+        let stack = |s: &Session| s.doc().unwrap().doc.spreads[0].items.iter().map(|it| it.id).collect::<Vec<_>>();
+        let copy_of = |s: &Session, source: ItemId| s.doc().unwrap().doc.spreads[0].items.iter().find(|it| it.overrides == Some(source)).unwrap().id;
+        // The band first, then the background behind it.
+        s.execute("layout.overrideParentItems", &json!({"page": 0, "ids": [band.0]})).unwrap();
+        s.execute("layout.overrideParentItems", &json!({"page": 0, "ids": [background.0]})).unwrap();
+        let order = stack(&s);
+        let at = |id: ItemId| order.iter().position(|i| *i == id).unwrap();
+        let (bg, bd) = (copy_of(&s, background), copy_of(&s, band));
+        assert!(at(bg) < at(bd) && at(bd) < at(page_box), "back to front: background, band, the page's box: {order:?}");
+        // Overriding everything at once on a fresh page does the same.
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("layout.overrideParentItems", &json!({"page": 0})).unwrap();
+        let order = stack(&s);
+        let at = |id: ItemId| order.iter().position(|i| *i == id).unwrap();
+        assert!(at(copy_of(&s, background)) < at(copy_of(&s, band)) && at(copy_of(&s, band)) < at(page_box), "{order:?}");
+        s.doc().unwrap().doc.check().unwrap();
+    }
+
+    /// The parent items of a spread are drawn page by page, whatever their order on a facing parent: overriding them
+    /// in either order leaves the right page's over the left page's where the two meet.
+    #[test]
+    fn overridden_items_of_facing_pages_keep_the_order_of_the_pages() {
+        for first in [1, 2] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+            let w = s.doc().unwrap().doc.parents[0].pages[0].width;
+            let on_parent = |s: &mut Session, x0: f64, x1: f64| {
+                let r = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [x0, 100.0, x1, 300.0]})).unwrap();
+                ItemId(r["id"].as_u64().unwrap())
+            };
+            // The right page's is the older one; both reach over the spine.
+            let left_edge = s.doc().unwrap().doc.parents[0].pages[0].x;
+            let right = on_parent(&mut s, left_edge + w - 50.0, left_edge + 2.0 * w - 100.0);
+            let left = on_parent(&mut s, left_edge + 100.0, left_edge + w + 50.0);
+            for page in [first, 3 - first] {
+                s.execute("layout.overrideParentItems", &json!({"page": page})).unwrap();
+            }
+            let sources: Vec<_> = s.doc().unwrap().doc.spreads[1].items.iter().filter_map(|it| it.overrides).collect();
+            assert_eq!(sources, [left, right], "page {first} first");
+        }
+    }
+
+    /// Only the objects of its own layer count for a copy's place: one of another layer sent to the back is not in the
+    /// way of the parent's order.
+    #[test]
+    fn an_object_of_another_layer_does_not_change_the_order_of_overridden_items() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        let on_parent = |s: &mut Session, rect: [f64; 4]| {
+            let r = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": rect})).unwrap();
+            ItemId(r["id"].as_u64().unwrap())
+        };
+        let background = on_parent(&mut s, [0.0, 0.0, 612.0, 792.0]);
+        let band = on_parent(&mut s, [0.0, 300.0, 612.0, 400.0]);
+        s.execute("layout.overrideParentItems", &json!({"page": 0, "ids": [background.0]})).unwrap();
+        s.execute("layer.new", &json!({"name": "Notes"})).unwrap();
+        let note = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            // At the very back of the spread's list, as an imported document can have it.
+            let sp = std::sync::Arc::make_mut(&mut d.spreads[0]);
+            let mut items: Vec<_> = sp.items.iter().cloned().collect();
+            items.sort_by_key(|it| it.id.0 != note);
+            sp.items = items.into();
+            Ok(())
+        })
+        .unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_ne!(d.item(ItemId(note)).map(|it| it.layer), d.item(background).map(|it| it.layer));
+        s.execute("layout.overrideParentItems", &json!({"page": 0, "ids": [band.0]})).unwrap();
+        let sources: Vec<_> = s.doc().unwrap().doc.spreads[0].items.iter().filter_map(|it| it.overrides).collect();
+        assert_eq!(sources, [background, band]);
     }
 
     /// An item that parent B overrode and deleted doesn't show on the pages using B, so overriding
