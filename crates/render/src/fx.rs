@@ -402,11 +402,18 @@ impl Renderer {
             // multiplies with every level of nesting. A frame with fewer than
             // MAX_NESTED_SILHOUETTE_DEPTH casting ancestors keeps those objects' effects; deeper
             // ones cast the silhouettes without them, which costs a pass what its subtree costs
-            // and not a multiple of it. Only the frame's place in the document decides, never
-            // what was drawn before it, so every render of a frame agrees.
-            let over = self.bare || self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
+            // and not a multiple of it. A text frame that places no object has nothing nested to
+            // redraw: it keeps its own Text level's effects at any depth. Only the frame's place
+            // in the document decides, never what was drawn before it, so every render of a frame
+            // agrees.
+            let nests = it.has_nested_items()
+                || match it.text_frame() {
+                    Some(tf) => self.story(fr, tf.story, page).frame(it.id).is_some_and(places_objects),
+                    None => false,
+                };
+            let over = self.bare || nests && self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
             #[cfg(test)]
-            if !over {
+            if !over && nests {
                 self.nested_silhouette_passes += 1;
             }
             let was = std::mem::replace(&mut self.bare, over);
@@ -954,9 +961,12 @@ impl Renderer {
         let rich_black = crate::color::RICH_BLACK.with(std::cell::Cell::get);
         let key = (it.id, self.proxy, page, look.slot, plate);
         let tick = self.kept.tick;
-        // A text frame's silhouette is cast without its text level's effects (and anchored objects')
-        // below the nesting cap, which edits to the frames around it can cross.
-        let capped = it.text_frame().is_some() && self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
+        // Whether the nesting cap casts this text frame's silhouette bare (see `draw_silhouette`),
+        // which edits to the frames around it can change. Only a frame that places objects is
+        // capped, and none is kept today; matching it keeps an image from outliving the policy
+        // should that change.
+        let capped =
+            story.as_ref().is_some_and(|cs| cs.frame(it.id).is_some_and(places_objects)) && self.casting_depth >= MAX_NESTED_SILHOUETTE_DEPTH;
         if let Some(k) = self.kept.entries.get_mut(&key)
             && k.look == look
             && k.capped == capped
@@ -1074,7 +1084,7 @@ struct Kept {
     /// The device position of the object's origin.
     anchor: Vec2,
     look: Look,
-    /// Whether the nesting cap cast it without the effects inside (see [`MAX_NESTED_SILHOUETTE_DEPTH`]).
+    /// Whether the nesting cap cast it without the objects inside (see [`MAX_NESTED_SILHOUETTE_DEPTH`]).
     capped: bool,
     opts: RenderOptions,
     px: f64,
@@ -1652,8 +1662,9 @@ mod tests {
         assert!(kept <= 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
     }
 
-    /// A text frame's kept shadow follows whether the frames around it cap its silhouette: it is
-    /// drawn again, not placed from before, once another frame around it starts to cast.
+    /// A text frame that places no object keeps its own Text level's effects in its silhouette
+    /// however many frames around it cast, and its kept shadow image stays what a fresh render
+    /// draws when another frame around it starts to cast.
     #[test]
     fn a_kept_text_shadow_follows_the_nesting_cap() {
         use designcraft_doc::build::NewDocument;
@@ -1716,6 +1727,17 @@ mod tests {
         let plain = render(&mut plain, &doc);
         let worst = again.pixels.iter().zip(&plain.pixels).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
         assert!(worst <= 1, "the kept shadow was cast under another nesting: off by {worst}");
+        // A fourth casting frame that paints nothing changes nothing: no nested object is redrawn.
+        let mut quiet = doc.clone();
+        quiet.item_mut(top).unwrap().effects.drop_shadow.opacity = 0.0;
+        let mut unseen = Renderer::new();
+        unseen.threads = 0;
+        let unseen = render(&mut unseen, &quiet);
+        quiet.item_mut(top).unwrap().effects.drop_shadow.on = false;
+        let mut off = Renderer::new();
+        off.threads = 0;
+        let off = render(&mut off, &quiet);
+        assert!(unseen.pixels == off.pixels, "the text frame lost its Text level's shadow from its own");
     }
 
     /// A frame is cast the same wherever it is drawn from: the whole page and a cropped repaint

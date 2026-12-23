@@ -340,7 +340,7 @@ impl Renderer {
                 ctx.set_transform(f.view * xf);
                 ctx.push_clip_layer(bp);
                 // A frame that casts counts its pasted items' own silhouette passes one level deeper.
-                let casts = counts_as_caster(f, it);
+                let casts = !self.bare && counts_as_caster(f, it);
                 self.casting_depth = self.casting_depth.saturating_add(u32::from(casts));
                 for c in items {
                     self.draw_item(ctx, f, c, xf, page);
@@ -354,7 +354,7 @@ impl Renderer {
                 if let Some(ft) = cs.frame(it.id) {
                     // The objects anchored in the text (also in its tables and footnotes) are drawn
                     // inside this frame's silhouette passes like items pasted into a frame.
-                    let casts = u32::from(counts_as_caster(f, it));
+                    let casts = u32::from(!self.bare && counts_as_caster(f, it));
                     self.casting_depth = self.casting_depth.saturating_add(casts);
                     self.draw_level(ctx, f, body, Level::Text, |me, ctx| match &tf.options.path {
                         Some(pt) => me.draw_path_text(ctx, f, &cs, ft, xf, bp, pt),
@@ -439,7 +439,8 @@ impl Renderer {
 }
 
 /// Whether `it` raises the nesting depth of the silhouette passes ([`fx::MAX_NESTED_SILHOUETTE_DEPTH`])
-/// for what is drawn inside it. The Fast display draws no shadows or glows, so there is nothing to count.
+/// for what is drawn inside it. The Fast display draws no shadows or glows, and neither does a
+/// silhouette drawn bare (callers skip it then), so there is nothing to count.
 fn counts_as_caster(f: &Frame, it: &Item) -> bool {
     f.opts.quality != DisplayQuality::Fast && fx::casts(f.doc, it)
 }
