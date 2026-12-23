@@ -222,6 +222,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         bytes = crate::optional_content::register(&bytes)?;
     }
     let mut warnings = ex.warnings;
+    bytes = crate::placed_groups::drop_needless_groups(bytes)?;
     bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), Standard::None, &mut warnings)?;
     warnings.dedup();
     Ok(ExportReport { bytes, pages: pairs.len(), warnings })
