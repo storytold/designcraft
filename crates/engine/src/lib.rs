@@ -1094,51 +1094,47 @@ impl Session {
     pub(crate) fn sync_user_dictionaries(&mut self) {
         let user = &self.user_dictionaries;
         for st in self.docs.iter_mut() {
-            // Identities are taken before anything is replaced: the template, the interaction's
-            // snapshot and the saved document may be one document, and stay one.
-            let saved_doc = Arc::as_ptr(&st.saved_doc);
-            // A data-merge preview's unfilled template gets them too, since ending the preview
-            // puts it back. A template that is the saved document stays the saved document.
-            let mut new_stash = None;
-            if let Some(stash) = st.preview_stash.as_mut().filter(|d| d.dictionaries.generation != user.generation) {
-                let old = Arc::as_ptr(stash);
-                Arc::make_mut(stash).dictionaries = user.clone();
-                if old == saved_doc {
-                    st.saved_doc = stash.clone();
-                    st.saved_revision = next_revision();
+            // The document, a data-merge preview's unfilled template (ending the preview puts it
+            // back) and an open interaction's snapshot (a preview or cancel puts it back) all get
+            // them. Several of these and the saved document may be one document, and stay one:
+            // each document replaced is kept here with its replacement until all are done.
+            let mut replaced: Vec<(Arc<Document>, Arc<Document>)> = Vec::new();
+            let mut replace = |held: &mut Arc<Document>| {
+                if held.dictionaries.generation == user.generation {
+                    return false;
                 }
-                new_stash = Some((old, stash.clone()));
+                let known = replaced.iter().find(|(old, _)| Arc::ptr_eq(old, held)).map(|(_, new)| new.clone());
+                let new = known.unwrap_or_else(|| {
+                    let mut doc = (**held).clone();
+                    doc.dictionaries = user.clone();
+                    let new = Arc::new(doc);
+                    replaced.push((held.clone(), new.clone()));
+                    new
+                });
+                *held = new;
+                true
+            };
+            let began_here = st.interaction.as_ref().is_some_and(|it| Arc::ptr_eq(&it.doc, &st.doc));
+            if let Some(stash) = st.preview_stash.as_mut() {
+                replace(stash);
             }
-            if st.doc.dictionaries.generation == user.generation {
-                continue;
+            if replace(&mut st.doc) {
+                st.revision = next_revision();
             }
-            let saved = !st.is_dirty();
-            // An open interaction's snapshot gets them too, else a preview or cancel brings the
-            // old ones back. A snapshot of the saved document stays the saved document, and one
-            // with no preview over it stays the current document.
-            if let Some(it) = st.interaction.as_mut() {
-                let snapshot = Arc::as_ptr(&it.doc);
-                let (snapshot_saved, current) = (snapshot == saved_doc, Arc::ptr_eq(&it.doc, &st.doc));
-                match &new_stash {
-                    Some((old, stash)) if *old == snapshot => it.doc = stash.clone(),
-                    _ => Arc::make_mut(&mut it.doc).dictionaries = user.clone(),
-                }
-                it.revision = next_revision();
-                if snapshot_saved {
-                    st.saved_doc = it.doc.clone();
-                    st.saved_revision = it.revision;
-                }
-                if current {
-                    st.doc = it.doc.clone();
-                    st.revision = it.revision;
-                    continue;
-                }
+            if let Some(it) = st.interaction.as_mut()
+                && replace(&mut it.doc)
+            {
+                it.revision = if began_here { st.revision } else { next_revision() };
             }
-            Arc::make_mut(&mut st.doc).dictionaries = user.clone();
-            st.bump_revision();
-            if saved {
-                st.saved_doc = st.doc.clone();
-                st.saved_revision = st.revision;
+            // A saved document that is none of these is left as it is: it only says that the
+            // document has changed since.
+            if let Some((_, new)) = replaced.iter().find(|(old, _)| Arc::ptr_eq(old, &st.saved_doc)) {
+                st.saved_doc = new.clone();
+                st.saved_revision = match &st.interaction {
+                    _ if Arc::ptr_eq(new, &st.doc) => st.revision,
+                    Some(it) if Arc::ptr_eq(new, &it.doc) => it.revision,
+                    _ => next_revision(),
+                };
             }
         }
     }
