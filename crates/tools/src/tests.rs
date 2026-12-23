@@ -28,6 +28,7 @@ fn color_theme_tool_requests_a_palette_without_editing_the_image() {
     let mut d = Document::new(&NewDocument::default());
     let id = add_rect(&mut d, Rect::new(100.0, 100.0, 200.0, 200.0));
     d.item_mut(id).unwrap().content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (100.0, 100.0),
@@ -38,6 +39,7 @@ fn color_theme_tool_requests_a_palette_without_editing_the_image() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
     let off = l.xf(SpreadRef::Doc(0)).translation();
@@ -1360,7 +1362,7 @@ fn escape_unloads_and_keeps_the_selection() {
     let cx = td.cx();
     let mut t = create("selection");
     click(&mut t, &cx, td.port(td.a, true), Mods::default());
-    assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Cancel]);
+    assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Handled]);
     assert_eq!(t.cursor(&cx, td.at(500.0, 700.0), Mods::default()), Cursor::Arrow);
     // An ordinary click on empty space deselects again.
     let p = td.at(500.0, 700.0);
@@ -1834,6 +1836,7 @@ fn graphic_frame(doc: &mut Document) -> ItemId {
     let id = ItemId(doc.alloc());
     let mut item = Item::new(id, doc.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
     item.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (200.0, 100.0),
@@ -1844,6 +1847,7 @@ fn graphic_frame(doc: &mut Document) -> ItemId {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     doc.insert_item(SpreadRef::Doc(0), item, None).unwrap();
     id
@@ -2258,6 +2262,112 @@ fn table_frame(degrees: f64) -> (Document, ItemId) {
     (d, id)
 }
 
+/// [`table_frame`] with a `w` × `h` object anchored by `position` in cell (1, 1), which `set`
+/// sets up.
+fn cell_object(w: f64, h: f64, position: designcraft_doc::AnchorPosition, set: impl FnOnce(&mut designcraft_doc::Cell)) -> (Document, ItemId) {
+    let (mut d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let tid = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    let item = Item::new(ItemId(d.alloc()), d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, w, h)));
+    let cell = d.story_mut(sid).unwrap().find_table_mut(tid).unwrap().cell_mut(1, 1).unwrap();
+    set(cell);
+    cell.text.insert_object(0, designcraft_doc::AnchoredObject::new(item, position));
+    (d, id)
+}
+
+/// An object in a cell whose text is turned is selected where it is drawn: turned with the text,
+/// so its handles don't resize it.
+#[test]
+fn an_object_in_a_turned_cell_is_picked_where_it_is_drawn() {
+    let (d, id) = cell_object(30.0, 10.0, Default::default(), |c| c.rotation = 90.0);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let placed = crate::anchored::placed(&d, &c, &l, None);
+    let [p] = placed.as_slice() else { panic!("{placed:?}") };
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let cs = c.get(&d, sid, None);
+    let cell = p.sel.cell.unwrap();
+    let f = designcraft_compose::find_cell_placed(&cs, cell.table, cell.row, cell.col).unwrap();
+    let o = &f.cell.text.frames[0].objects[0];
+    let frame = d.parent_xf(&d.find(id).unwrap()) * d.text_xf(d.item(id).unwrap());
+    let drawn = o.object.item.bounds_under(frame * f.text_xf() * designcraft_geom::Affine::translate(o.origin.to_vec2())).unwrap();
+    assert!(drawn.height() > drawn.width(), "the turned text turns the 30 × 10 object: {drawn:?}");
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let r = p.spread_rect;
+    assert!(close(r.x0, drawn.x0) && close(r.y0, drawn.y0) && close(r.x1, drawn.x1) && close(r.y1, drawn.y1), "placed at {r:?}, drawn at {drawn:?}");
+    assert!(p.turned, "its handles don't resize a turned object");
+}
+
+/// An object in a header cell of a table split across two frames is picked only at its own
+/// placement, not at the header's repeat in the second frame.
+#[test]
+fn an_object_in_a_repeated_header_cell_is_picked_only_at_its_own_placement() {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let (a, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 400.0, 250.0), layer, "", ParaFormat::default()).unwrap();
+    let (b, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 300.0, 400.0, 450.0), layer, "", ParaFormat::default()).unwrap();
+    d.thread(a, b).unwrap();
+    let tid = d.alloc();
+    d.story_mut(sid).unwrap().insert_table(0, designcraft_doc::Table::new(tid, 40, 2, 1, 0, 240.0));
+    let item = Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 5.0)));
+    let cell = d.story_mut(sid).unwrap().find_table_mut(tid).unwrap().cell_mut(0, 0).unwrap();
+    cell.text.insert_object(0, designcraft_doc::AnchoredObject::new(item, Default::default()));
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cs = c.get(&d, sid, None);
+    assert!(cs.frames.get(1).is_some_and(|f| f.tables.iter().any(|t| t.cells.iter().any(|c| c.repeated))), "the header repeats in the second frame");
+    let placed = crate::anchored::placed(&d, &c, &l, None);
+    let [p] = placed.as_slice() else { panic!("{placed:?}") };
+    assert_eq!(p.frame, a, "picked where the header is editable");
+}
+
+/// A click on the part of a cell's object outside the cell selects it only when the cell lets
+/// its contents overhang; with Clip Contents to Cell that part isn't drawn.
+#[test]
+fn a_cell_that_clips_its_contents_hides_its_objects_overhang_from_clicks() {
+    use designcraft_doc::anchored::AnchorRelative;
+    let past_the_cell = designcraft_doc::AnchorPosition::Custom {
+        x_relative: AnchorRelative::TextFrame,
+        y_relative: AnchorRelative::TextFrame,
+        x_offset: 60.0,
+        y_offset: 0.0,
+        object_point: 0,
+        ref_point: 0,
+        keep_within_column: false,
+        spine_relative: false,
+    };
+    for clip in [false, true] {
+        let (d, _) = cell_object(40.0, 10.0, past_the_cell.clone(), |c| c.clip_text = clip);
+        let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+        let placed = crate::anchored::placed(&d, &c, &l, None);
+        let [p] = placed.as_slice() else { panic!("clip {clip}: {placed:?}") };
+        assert_eq!(p.hit_rect.width() < p.canvas_rect.width() - 1.0, clip, "clip {clip}: {p:?}");
+    }
+}
+
+/// A place-cursor click on a cell of a table nested in turned cell text places into that cell.
+#[test]
+fn a_place_click_on_a_cell_nested_in_turned_text_places_into_it() {
+    let (mut d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let tid = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    let inner = d.alloc();
+    let cell = d.story_mut(sid).unwrap().find_table_mut(tid).unwrap().cell_mut(1, 1).unwrap();
+    cell.rotation = 90.0;
+    cell.text.insert_table(0, designcraft_doc::Table::new(inner, 1, 1, 0, 0, 40.0));
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let mut cx = ctx(&d, &s, &c, &l);
+    cx.loaded = Some((40.0, 20.0));
+    let at = {
+        let cs = c.get(&d, sid, None);
+        let f = designcraft_compose::find_cell_placed(&cs, inner, 0, 0).expect("the nested table is composed");
+        cx.item_canvas_xf(id).unwrap() * d.text_xf(d.item(id).unwrap()) * f.rect().center()
+    };
+    let mut t = create("placeGun");
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, at.x, at.y));
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, at.x, at.y));
+    let [Action::Exec(cmd, p)] = a.as_slice() else { panic!("{a:?}") };
+    assert_eq!((cmd.as_str(), p["table"].as_u64(), p["row"].as_u64(), p["col"].as_u64()), ("place.drop", Some(inner), Some(0), Some(0)));
+}
+
 /// In a table cell Shift+Tab goes back a cell and Esc toggles cell selection, as InDesign; out of
 /// a table Tab types a tab and Esc leaves the text.
 #[test]
@@ -2282,6 +2392,26 @@ fn type_tool_keys_in_a_table_cell() {
         assert_eq!(t.key(&cx, ToolKey::Tab, shift), exec("text.insert", serde_json::json!({"text": "\t"})), "{cell:?}");
         assert!(matches!(t.key(&cx, ToolKey::Escape, Mods::default()).first(), Some(Action::SwitchTool(_))), "{cell:?}");
     }
+}
+
+/// Alt+Home jumps to the row's first cell only in a table cell; elsewhere it stays a line move.
+#[test]
+fn alt_home_moves_by_cell_only_inside_a_table() {
+    let (d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let table = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let alt = Mods { alt: true, ..Default::default() };
+    let mut t = create("type");
+    let mut sent = |cell: Option<designcraft_doc::CellAddr>| {
+        let s = Selection::text(designcraft_doc::TextSel { cell, ..designcraft_doc::TextSel::caret(sid, 0) });
+        match t.key(&ctx(&d, &s, &c, &l), ToolKey::Home, alt).first() {
+            Some(Action::Exec(id, _)) => id.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(sent(Some(designcraft_doc::CellAddr { table, row: 1, col: 1 })), "table.moveToCell");
+    assert_eq!(sent(None), "text.move");
 }
 
 #[test]
@@ -2314,7 +2444,8 @@ fn type_tool_drags_a_table_column_border() {
             ("table.resizeBorder", &serde_json::json!("column"), &serde_json::json!(0), &serde_json::json!(id.0))
         );
         assert!((p["delta"].as_f64().unwrap() - 20.0).abs() < 1e-6, "{p}");
-        assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, dragged.x, dragged.y)), vec![Action::Commit]);
+        let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, dragged.x, dragged.y));
+        assert!(matches!(up.as_slice(), [Action::Preview(cmd, _), Action::Commit] if cmd == "table.resizeBorder"), "{up:?}");
         // Esc cancels a drag in progress.
         t.pointer(&cx, &PointerEvent::new(PointerKind::Down, on_border.x, on_border.y));
         t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, dragged.x, dragged.y));
@@ -2325,6 +2456,41 @@ fn type_tool_drags_a_table_column_border() {
         let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, inside.x, inside.y));
         assert!(matches!(&a[..], [Action::Exec(cmd, _)] if cmd == "text.placeCaret"), "{a:?}");
     }
+}
+
+/// Alt pressed after the press turns a border drag's previews from resizing into adding or removing
+/// columns, and releasing it mid-drag turns them back, all in one gesture measured from the press.
+#[test]
+fn alt_mid_drag_switches_between_resize_and_add_remove() {
+    let (d, id) = table_frame(0.0);
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let it = d.item(id).unwrap();
+    let cs = c.get(&d, it.text_frame().unwrap().story, None);
+    let cell = cs.frames[0].tables[0].cell(1, 0).unwrap();
+    let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+    let at = |dx: f64| xf * Point::new(cell.rect.x1 + dx, (cell.rect.y0 + cell.rect.y1) / 2.0);
+    let alt = Mods { alt: true, ..Default::default() };
+    let mut t = create("type");
+    let press = at(1.0);
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, press.x, press.y)).is_empty());
+    let mut actions = vec![];
+    for (dx, mods) in [(21.0, Mods::default()), (31.0, alt), (41.0, alt), (51.0, Mods::default())] {
+        let p = at(dx);
+        actions.extend(t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p.x, p.y).with_mods(mods)));
+    }
+    assert_eq!(actions.iter().filter(|a| matches!(a, Action::Begin(_))).count(), 1, "{actions:?}");
+    let previews: Vec<_> = actions.iter().filter_map(|a| if let Action::Preview(cmd, p) = a { Some((cmd.as_str(), p)) } else { None }).collect();
+    let cmds: Vec<&str> = previews.iter().map(|(cmd, _)| *cmd).collect();
+    assert_eq!(cmds, ["table.resizeBorder", "table.dragTracks", "table.dragTracks", "table.resizeBorder"]);
+    assert!(previews.iter().all(|(_, p)| p["axis"] == "column" && p["index"] == 0 && p["frame"] == id.0), "{previews:?}");
+    let deltas: Vec<f64> = previews.iter().map(|(_, p)| p["delta"].as_f64().unwrap()).collect();
+    assert!(deltas.windows(2).all(|w| w[1] > w[0]), "each preview measures from the press: {deltas:?}");
+    // Alt released after the last drag event, without moving: the release resizes, not adds.
+    let end = at(61.0);
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, end.x, end.y).with_mods(alt));
+    let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, end.x, end.y));
+    assert!(matches!(up.as_slice(), [Action::Preview(cmd, _), Action::Commit] if cmd == "table.resizeBorder"), "{up:?}");
 }
 
 #[test]
@@ -2576,6 +2742,7 @@ fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
     let photo = ItemId(d.alloc());
     let mut it = Item::new(photo, lid, Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (100.0, 100.0),
@@ -2586,6 +2753,7 @@ fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.assets.insert(
         designcraft_doc::AssetId(1),
@@ -2605,6 +2773,7 @@ fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
             pdf_crop: Default::default(),
             pdf_box: None,
             pdf_recorded_box: None,
+            auto_embedded: false,
         }),
     );
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
@@ -3149,6 +3318,7 @@ fn eyedropper_ignores_inactive_states_of_a_multi_state_object() {
     let raster = {
         let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(area));
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(1),
             size: (100.0, 100.0),
@@ -3159,6 +3329,7 @@ fn eyedropper_ignores_inactive_states_of_a_multi_state_object() {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         it
     };
@@ -3263,7 +3434,7 @@ fn selection_tool_selects_an_inline_object_and_resizes_it_by_a_handle() {
     assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, c0.x + 30.0, c0.y)).is_empty());
     // Selected, its left handle drags an outline (the object stays as it is while dragging, as in
     // InDesign); on release it resizes in its own space and the text places it again.
-    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
     let cx = ctx(&d, &s, &c, &l);
     let mut t = create("selection");
     let left = Point::new(r.x0, r.center().y);
@@ -3339,7 +3510,7 @@ fn an_item_above_the_text_frame_keeps_a_click_on_an_anchored_object() {
 fn keys_act_on_a_selected_anchored_object() {
     let (d, sid) = inline_box_doc();
     let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
-    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
     let cx = ctx(&d, &s, &c, &l);
     let mut t = create("selection");
     for key in [ToolKey::Delete, ToolKey::Backspace] {
@@ -3376,7 +3547,7 @@ fn shift_on_an_anchored_handle_resizes_proportionally() {
     let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
     let r = crate::anchored::placed(&d, &c, &l, None)[0].canvas_rect;
     let shift = Mods { shift: true, ..Default::default() };
-    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
     let cx = ctx(&d, &s, &c, &l);
     let mut t = create("selection");
     // The bottom-right corner, dragged 12 to the right with Shift: 24 × 40 becomes 36 × 60.
@@ -3981,4 +4152,333 @@ fn resize_handle_beats_overlapping_live_corner_widget_and_picks_closest_handle()
     let cx2 = ctx(&d, &s2, &c, &l);
     let right_mid = at(108.0, 204.0);
     assert_eq!(t.cursor(&cx2, right_mid, Mods::default()), Cursor::ResizeH);
+}
+
+/// A press on the lower-end corner of a table laid out in one fragment resizes the whole table,
+/// not the bottom or end edge that meet there.
+#[test]
+fn corner_drag_previews_resize_table() {
+    let (d, id) = table_frame(0.0);
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let it = d.item(id).unwrap();
+    let cs = c.get(&d, it.text_frame().unwrap().story, None);
+    let r = cs.frames[0].tables[0].rect;
+    let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+    let corner = xf * Point::new(r.x1 + 1.0, r.y1 + 1.0);
+    let dragged = xf * Point::new(r.x1 + 21.0, r.y1 + 11.0);
+    let mut t = create("type");
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, corner.x, corner.y)).is_empty());
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, dragged.x, dragged.y));
+    let Some(Action::Preview(cmd, p)) = a.last() else { panic!("{a:?}") };
+    assert_eq!(cmd, "table.resizeTable");
+    assert!(p["dx"].as_f64().unwrap() > 0.0 && p["dy"].as_f64().unwrap() > 0.0, "{p}");
+    let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, dragged.x, dragged.y));
+    assert!(matches!(up.as_slice(), [Action::Preview(cmd, _), Action::Commit] if cmd == "table.resizeTable"), "{up:?}");
+}
+
+/// A table wider than its frame overflows it. Its far column border and lower-end corner lie
+/// outside the frame's outline and still start a resize, unless another object covers them.
+#[test]
+fn overflowing_table_border_and_corner_start_resizes() {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let (id, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 300.0, 400.0), layer, "", ParaFormat::default()).unwrap();
+    let tid = d.alloc();
+    d.story_mut(sid).unwrap().insert_table(0, designcraft_doc::Table::new(tid, 3, 3, 0, 0, 360.0));
+    let c = Cache::new();
+    let cs = c.get(&d, sid, None);
+    let frag = &cs.frames[0].tables[0];
+    let (r, last) = (frag.rect, frag.cell(1, 2).unwrap().rect);
+    let it = d.item(id).unwrap();
+    let inner = d.text_xf(it);
+    let (corner_in, border_in) = (Point::new(r.x1 + 1.0, r.y1 + 1.0), Point::new(last.x1 + 1.0, (last.y0 + last.y1) / 2.0));
+    let drag = |d: &Document, at: Point| {
+        let (s, l) = (Selection::default(), CanvasLayout::new(d, false));
+        let cx = ctx(d, &s, &c, &l);
+        let xf = cx.item_canvas_xf(id).unwrap() * inner;
+        let (from, to) = (xf * at, xf * Point::new(at.x + 20.0, at.y + 10.0));
+        let mut t = create("type");
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Down, from.x, from.y));
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, to.x, to.y))
+    };
+    let previewed = |a: &[Action]| match a.last() {
+        Some(Action::Preview(cmd, _)) => cmd.clone(),
+        _ => String::new(),
+    };
+    // Both points lie outside the frame (right edge at 300) by more than the hit tolerance.
+    assert!((inner * corner_in).x > 310.0 && (inner * border_in).x > 310.0, "the table overflows the frame: {r:?}");
+    assert_eq!(previewed(&drag(&d, corner_in)), "table.resizeTable");
+    let a = drag(&d, border_in);
+    assert_eq!(previewed(&a), "table.resizeBorder", "{a:?}");
+    assert!(matches!(a.last(), Some(Action::Preview(_, p)) if p["index"] == 2), "{a:?}");
+    // With the last column selected, a press on its overflowing cell drags the column.
+    {
+        let cells = designcraft_doc::TableSel { story: sid, table: tid, range: designcraft_doc::CellRange::new(0, 2, 2, 2) };
+        let (s, l) = (Selection { cells: Some(cells), ..Default::default() }, CanvasLayout::new(&d, false));
+        let cx = ctx(&d, &s, &c, &l);
+        let xf = cx.item_canvas_xf(id).unwrap() * inner;
+        let (from, to) = (xf * last.center(), xf * Point::new(last.center().x, r.y0 + 2.0));
+        assert!((inner * last.center()).x > 310.0, "the cell lies outside the frame");
+        let mut t = create("type");
+        assert_eq!(t.cursor(&cx, from, Mods::default()), Cursor::Move);
+        assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, from.x, from.y)).is_empty());
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, to.x, to.y));
+        let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, to.x, to.y));
+        assert!(matches!(&up[..], [Action::Exec(cmd, p)] if cmd == "table.dropCells" && p["frame"] == id.0), "{up:?}");
+    }
+    // An object in front of the overflowing part takes the press.
+    let (corner, border) = (inner * corner_in, inner * border_in);
+    add_rect(&mut d, Rect::new(corner.x - 10.0, border.y - 10.0, corner.x + 10.0, corner.y + 10.0));
+    assert_ne!(previewed(&drag(&d, corner_in)), "table.resizeTable");
+    assert_ne!(previewed(&drag(&d, border_in)), "table.resizeBorder");
+}
+
+/// Marquee selection selects horizontal and vertical zero-thickness lines inside the pasteboard,
+/// while rejecting anchors on the pasteboard boundary for a disjoint marquee outside it and
+/// ignoring guides placed outside the spread's pasteboard.
+#[test]
+fn marquee_selects_lines_and_ignores_off_pasteboard_anchors_and_guides() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let h_line = ItemId(d.alloc());
+    d.insert_item(
+        SpreadRef::Doc(0),
+        Item::new(h_line, lid, designcraft_doc::Shape::GraphicLine, shapes::line(Point::new(100.0, 200.0), Point::new(240.0, 200.0))),
+        None,
+    )
+    .unwrap();
+    let v_line = ItemId(d.alloc());
+    d.insert_item(
+        SpreadRef::Doc(0),
+        Item::new(v_line, lid, designcraft_doc::Shape::GraphicLine, shapes::line(Point::new(170.0, 140.0), Point::new(170.0, 260.0))),
+        None,
+    )
+    .unwrap();
+    let layout = CanvasLayout::new(&d, false);
+    let pb = layout.slots[0].pasteboard;
+    // Small rect flush against the left pasteboard edge, plus a spread guide outside the right edge.
+    let edge_box = add_rect(&mut d, Rect::new(pb.x0, 100.0, pb.x0 + 20.0, 120.0));
+    std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0].guides.push(designcraft_doc::Guide {
+        orientation: designcraft_doc::Orientation::Vertical,
+        position: pb.x1 + 200.0,
+        spread: true,
+        locked: false,
+        layer: None,
+        liquid: false,
+    });
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+
+    // Selection marquee over both horizontal and vertical lines selects both.
+    let mut sel = create("selection");
+    sel.pointer(&cx, &PointerEvent::new(PointerKind::Down, 120.0, 150.0));
+    sel.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 220.0, 240.0));
+    let up = sel.pointer(&cx, &PointerEvent::new(PointerKind::Up, 220.0, 240.0));
+    let ids = match &up[..] {
+        [Action::Exec(cmd, p)] if cmd == "selection.set" => p["ids"].as_array().unwrap().clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(ids.contains(&serde_json::json!(h_line.0)), "horizontal line selected: {ids:?}");
+    assert!(ids.contains(&serde_json::json!(v_line.0)), "vertical line selected: {ids:?}");
+
+    // Direct-selection marquee strictly left of the pasteboard must not select anchors at `pb.x0`.
+    let mut direct = create("directSelection");
+    direct.pointer(&cx, &PointerEvent::new(PointerKind::Down, pb.x0 - 100.0, 80.0));
+    direct.pointer(&cx, &PointerEvent::new(PointerKind::Drag, pb.x0 - 50.0, 140.0));
+    let up_direct = direct.pointer(&cx, &PointerEvent::new(PointerKind::Up, pb.x0 - 50.0, 140.0));
+    match &up_direct[..] {
+        [Action::Exec(cmd, p)] if cmd == "selection.set" => {
+            assert!(p["ids"].as_array().unwrap().is_empty(), "must not hit edge box {edge_box:?}: {p}");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Marquee over blank canvas right of the pasteboard must not select the off-pasteboard guide.
+    let mut sel_g = create("selection");
+    sel_g.pointer(&cx, &PointerEvent::new(PointerKind::Down, pb.x1 + 150.0, 50.0));
+    sel_g.pointer(&cx, &PointerEvent::new(PointerKind::Drag, pb.x1 + 250.0, 250.0));
+    let up_g = sel_g.pointer(&cx, &PointerEvent::new(PointerKind::Up, pb.x1 + 250.0, 250.0));
+    assert!(
+        matches!(&up_g[..], [Action::Exec(cmd, p)] if cmd == "selection.set" && p["ids"].as_array().unwrap().is_empty()),
+        "off-pasteboard guide must not be selected: {up_g:?}"
+    );
+}
+
+#[test]
+fn multi_spread_move_clamps_each_item_to_its_own_pasteboard_and_skips_locked() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+    std::sync::Arc::make_mut(&mut d.spreads[1]).pages[0].height = 1000.0;
+    let a = add_rect(&mut d, Rect::new(100.0, 100.0, 120.0, 120.0));
+    let lid = d.default_layer();
+    let b = ItemId(d.alloc());
+    d.insert_item(SpreadRef::Doc(1), Item::new(b, lid, Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 950.0, 120.0, 970.0))), None).unwrap();
+
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let pb0 = l.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l.slots[0].pasteboard);
+    let pb1 = l.xf(SpreadRef::Doc(1)).inverse().transform_rect_bbox(l.slots[1].pasteboard);
+    assert!(950.0 > pb0.y1 && 970.0 < pb1.y1);
+
+    // Dragging on spread 0 with b on taller spread 1 must not clamp b against spread 0's pasteboard.
+    let s_ab = Selection::items(vec![a, b]);
+    let cx_ab = ctx(&d, &s_ab, &c, &l);
+    let p0 = l.to_canvas(SpreadRef::Doc(0), Point::new(110.0, 110.0));
+    let mut t = create("selection");
+    t.pointer(&cx_ab, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_ok = t.pointer(&cx_ab, &PointerEvent::new(PointerKind::Drag, p0.x, p0.y + 10.0));
+    let Some(Action::Preview(cmd, p)) = drag_ok.last() else { panic!("{drag_ok:?}") };
+    assert_eq!(cmd, "transform.move");
+    assert!(p.get("toSpread").is_none());
+    assert!((p["dy"].as_f64().unwrap() - 10.0).abs() < 1e-6, "dy must not falsely clamp to spread 0: {p}");
+
+    // Dragging further down past spread 1's bottom pasteboard edge still clamps b to spread 1's pasteboard.
+    let drag_clamped = t.pointer(&cx_ab, &PointerEvent::new(PointerKind::Drag, p0.x, p0.y + 150.0));
+    let Some(Action::Preview(_, p)) = drag_clamped.last() else { panic!("{drag_clamped:?}") };
+    let dy = p["dy"].as_f64().unwrap();
+    assert!(dy > 10.0 && dy < 150.0, "clamped below raw drag: {p}");
+    assert!(950.0 + dy < pb1.y1 && 970.0 + dy > pb1.y1, "b stays overlapping spread 1's bottom pasteboard edge: {p}");
+
+    // Locked items stay stationary in transform.move and must not restrict unlocked items' drag.
+    let locked_edge = ItemId(d.alloc());
+    let mut locked_item = Item::new(locked_edge, lid, Shape::Rectangle, shapes::rectangle(Rect::new(pb0.x1 - 20.0, 100.0, pb0.x1, 120.0)));
+    locked_item.locked = true;
+    d.insert_item(SpreadRef::Doc(0), locked_item, None).unwrap();
+    let s_locked = Selection::items(vec![a, locked_edge]);
+    let cx_locked = ctx(&d, &s_locked, &c, &l);
+    let mut t2 = create("selection");
+    t2.pointer(&cx_locked, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_locked = t2.pointer(&cx_locked, &PointerEvent::new(PointerKind::Drag, p0.x + 100.0, p0.y));
+    let Some(Action::Preview(_, p)) = drag_locked.last() else { panic!("{drag_locked:?}") };
+    assert!((p["dx"].as_f64().unwrap() - 100.0).abs() < 1e-6, "locked item must not clamp unlocked drag: {p}");
+}
+
+#[test]
+fn vertical_drag_leaves_an_object_already_past_the_pasteboard_sideways_where_it_is() {
+    let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let l0 = CanvasLayout::new(&d, false);
+    let pb = l0.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l0.slots[0].pasteboard);
+    // Mostly past the right pasteboard edge, with a sliver inside to grab.
+    let r = add_rect(&mut d, Rect::new(pb.x1 - 11.0, 100.0, pb.x1 + 49.0, 400.0));
+    let s = Selection::items(vec![r]);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let p0 = l.to_canvas(SpreadRef::Doc(0), Point::new(pb.x1 - 5.5, 150.0));
+    let mut t = create("selection");
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x, p0.y + 30.0));
+    let Some(Action::Preview(_, p)) = drag.last() else { panic!("{drag:?}") };
+    assert_eq!(p["dx"].as_f64(), Some(0.0), "{p}");
+    assert!((p["dy"].as_f64().unwrap() - 30.0).abs() < 1e-6, "{p}");
+    // A little hand drift outward is held, not turned into a jump back to the edge; drift inward moves.
+    let drift_out = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + 1.0, p0.y + 30.0));
+    let Some(Action::Preview(_, p_out)) = drift_out.last() else { panic!("{drift_out:?}") };
+    assert_eq!(p_out["dx"].as_f64(), Some(0.0), "{p_out}");
+    let drift_in = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x - 1.0, p0.y + 30.0));
+    let Some(Action::Preview(_, p_in)) = drift_in.last() else { panic!("{drift_in:?}") };
+    assert!((p_in["dx"].as_f64().unwrap() + 1.0).abs() < 1e-6, "{p_in}");
+}
+
+#[test]
+fn pasteboard_clamp_clears_invalidated_snap_guides_and_keeps_valid_axis() {
+    let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let l0 = CanvasLayout::new(&d, false);
+    let pb = l0.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l0.slots[0].pasteboard);
+    let r1_top = 200.0;
+    let r2_left = pb.x1 - 50.0;
+    let target_y_top = 240.0;
+    let raw_dx = 99.0;
+    let raw_dy = (target_y_top - r1_top) + 1.0;
+    let r1 = add_rect(&mut d, Rect::new(pb.x1 - 130.0, r1_top, pb.x1 - 110.0, r1_top + 20.0));
+    let r2 = add_rect(&mut d, Rect::new(r2_left, r1_top, r2_left + 20.0, r1_top + 20.0));
+    let _target_x = add_rect(&mut d, Rect::new(pb.x1 - 30.0, 300.0, pb.x1 - 10.0, 320.0));
+    let _target_y = add_rect(&mut d, Rect::new(100.0, target_y_top, 140.0, target_y_top + 20.0));
+
+    let s = Selection::items(vec![r1, r2]);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let mut cx = dims_ctx(&d, &s, &c, &l, true);
+    cx.snap.smart_dimensions = false;
+    cx.snap.smart_spacing = false;
+    let p0 = l.to_canvas(SpreadRef::Doc(0), Point::new(pb.x1 - 120.0, r1_top + 10.0));
+
+    // X snaps to target_x, then the pasteboard clamp pulls it back so r2 stays overlapping pb.x1; X guide is cleared.
+    let mut t = create("selection");
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_x = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + raw_dx, p0.y));
+    let Some(Action::Preview(_, px)) = drag_x.last() else { panic!("{drag_x:?}") };
+    let dx = px["dx"].as_f64().unwrap();
+    assert!(dx > 0.0 && dx < raw_dx, "pasteboard clamp pulled X back short of the raw drag: {px}");
+    assert!(r2_left + dx < pb.x1, "r2 stays overlapping the pasteboard: {px}");
+    assert!(t.overlays(&cx).is_empty(), "invalidated X guide must be cleared: {:?}", t.overlays(&cx));
+
+    // When Y also snaps to target_y (uncorrected by clamp), only the invalidated X guide is dropped.
+    let mut t2 = create("selection");
+    t2.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_xy = t2.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + raw_dx, p0.y + raw_dy));
+    let Some(Action::Preview(_, pxy)) = drag_xy.last() else { panic!("{drag_xy:?}") };
+    let dx2 = pxy["dx"].as_f64().unwrap();
+    let dy2 = pxy["dy"].as_f64().unwrap();
+    assert!(dx2 > 0.0 && dx2 < raw_dx && r2_left + dx2 < pb.x1, "X clamped inside pasteboard: {pxy}");
+    assert!(dy2 < raw_dy && (r1_top + dy2 - target_y_top).abs() < 1e-6, "Y snapped onto target_y: {pxy}");
+    let overlays = t2.overlays(&cx);
+    let guides: Vec<_> = overlays
+        .iter()
+        .filter_map(|o| match o {
+            Overlay::Guide { a, b } => Some((*a, *b)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(guides.len(), 1, "expected only valid horizontal Y guide, got {guides:?}");
+    let y_canvas = l.to_canvas(SpreadRef::Doc(0), Point::new(0.0, target_y_top)).y;
+    assert!(
+        (guides[0].0.y - y_canvas).abs() < 1e-4 && (guides[0].1.y - y_canvas).abs() < 1e-4,
+        "expected horizontal guide at y={y_canvas}, got {guides:?}"
+    );
+}
+
+#[test]
+fn marquee_selects_stroke_visible_inside_pasteboard() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let l0 = CanvasLayout::new(&d, false);
+    let pb = l0.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l0.slots[0].pasteboard);
+
+    let h_line = ItemId(d.alloc());
+    let mut line_item = Item::new(h_line, lid, Shape::GraphicLine, shapes::line(Point::new(100.0, pb.y0 - 38.0), Point::new(240.0, pb.y0 - 38.0)));
+    line_item.stroke = Stroke { weight: 100.0, swatch: "Black".into(), ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), line_item, None).unwrap();
+
+    let mut child = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(300.0, pb.y0 - 60.0, 380.0, pb.y0 - 40.0)));
+    child.stroke = Stroke { weight: 100.0, swatch: "Black".into(), ..Default::default() };
+    let grp = ItemId(d.alloc());
+    let mut group_item = Item::new(grp, lid, Shape::Group, designcraft_geom::PathData::default());
+    group_item.content = designcraft_doc::Content::Group { items: vec![Arc::new(child)] };
+    d.insert_item(SpreadRef::Doc(0), group_item, None).unwrap();
+
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let pt = |x, y| l.to_canvas(SpreadRef::Doc(0), Point::new(x, y));
+
+    // Marquee over the visible 10–12 pt stroke strips inside the top pasteboard edge selects both.
+    let mut t = create("selection");
+    let (a, b) = (pt(80.0, pb.y0 + 1.0), pt(400.0, pb.y0 + 15.0));
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, a.x, a.y));
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, b.x, b.y));
+    let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, b.x, b.y));
+    let ids = match &up[..] {
+        [Action::Exec(cmd, p)] if cmd == "selection.set" => p["ids"].as_array().unwrap().clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(ids.contains(&serde_json::json!(h_line.0)), "stroke-visible line selected: {ids:?}");
+    assert!(ids.contains(&serde_json::json!(grp.0)), "stroke-visible group selected: {ids:?}");
+
+    // Marquee strictly above the pasteboard boundary rejects both clipped strokes.
+    let mut t2 = create("selection");
+    let (oa, ob) = (pt(80.0, pb.y0 - 30.0), pt(400.0, pb.y0 - 5.0));
+    t2.pointer(&cx, &PointerEvent::new(PointerKind::Down, oa.x, oa.y));
+    t2.pointer(&cx, &PointerEvent::new(PointerKind::Drag, ob.x, ob.y));
+    let up2 = t2.pointer(&cx, &PointerEvent::new(PointerKind::Up, ob.x, ob.y));
+    assert!(
+        matches!(&up2[..], [Action::Exec(cmd, p)] if cmd == "selection.set" && p["ids"].as_array().unwrap().is_empty()),
+        "off-pasteboard stroke strip must not be selected: {up2:?}"
+    );
 }

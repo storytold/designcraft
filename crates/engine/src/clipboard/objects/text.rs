@@ -153,12 +153,15 @@ fn outlines(w: &mut Writer, it: &Item) -> Vec<co::Node> {
 /// Frame `ft` of `cs` as nodes of the format's 1.0 kinds: its tables, then its glyph outlines.
 /// `xf` maps the frame's text space into the nodes' space.
 pub(super) fn text_nodes(w: &mut Writer, cs: &ComposedStory, ft: &FrameText, xf: Affine) -> Vec<co::Node> {
-    let mut nodes = Vec::new();
-    for t in &ft.tables {
-        nodes.extend(super::table::drawn(w, t, xf));
-    }
-    nodes.extend(glyph_nodes(w, crate::cmd::paths::line_outlines(cs, ft), xf));
+    let (mut nodes, glyphs) = text_parts(w, cs, ft, xf);
+    nodes.extend(glyphs);
     nodes
+}
+
+/// [`text_nodes`] in two parts: the tables' nodes and the glyph outlines.
+pub(super) fn text_parts(w: &mut Writer, cs: &ComposedStory, ft: &FrameText, xf: Affine) -> (Vec<co::Node>, Vec<co::Node>) {
+    let tables = ft.tables.iter().flat_map(|t| super::table::drawn(w, t, xf)).collect();
+    (tables, glyph_nodes(w, crate::cmd::paths::line_outlines(cs, ft), xf))
 }
 
 /// Glyph outlines in text space as filled (and stroked) paths, mapped by `xf`.
@@ -209,7 +212,7 @@ fn plain_marker(c: char) -> Option<&'static str> {
         designcraft_doc::RIGHT_INDENT_TAB => Some("\t"),
         // The rest of DesignCraft's private-use characters: markers of page numbers and sections,
         // breaks (each followed by a paragraph separator), and anchors of what the side lists hold.
-        '\u{E000}'..='\u{E1FF}' => Some(""),
+        c if designcraft_doc::is_story_marker(c) => Some(""),
         _ => None,
     }
 }
@@ -631,7 +634,7 @@ pub(super) fn story_in(r: &mut Reader, story: &co::Story, bounds: Rect) -> Story
     let (text, at) = map_text(&story.text, |i, c| match tables.get(&i) {
         Some((_, Some(_))) => Some(anchor.as_str()),
         Some((_, None)) => Some(""),
-        None => ('\u{E000}'..='\u{E1FF}').contains(&c).then_some("\u{FFFD}"),
+        None => designcraft_doc::is_story_marker(c).then_some("\u{FFFD}"),
     });
     let mut st = Story::new(StoryId(0));
     st.paras = story.paragraphs.iter().map(|p| para_format_in(r, p)).collect();
@@ -910,7 +913,6 @@ pub(super) fn text_from_objects(payload: &co::Payload) -> Option<crate::clipboar
         all
     })?;
     // As DesignCraft's own text copies: markers (table anchors) left out.
-    let plain: String =
-        slice.text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect();
+    let plain: String = designcraft_doc::without_markers(&slice.text).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect();
     Some((Arc::new(slice), plain, Arc::new(r.doc)))
 }

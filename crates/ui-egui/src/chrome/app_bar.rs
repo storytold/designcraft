@@ -178,7 +178,7 @@ mod framework {
                 }
                 Item::Sub(name, children) => {
                     let sub = format!("{path}/{name}");
-                    let shown = crate::i18n::tr(lang, name).to_owned();
+                    let shown = menus::row_label(crate::i18n::tr(lang, name));
                     let _ = Menu::submenu_row(ui, shown, |ui, _| {
                         if sub == menus::OPEN_RECENT {
                             for recent in menus::recent_items(app) {
@@ -190,7 +190,8 @@ mod framework {
                                             .cloned()
                                             .unwrap_or_default();
                                         let gone = !crate::chrome::recent_file_stat(ui.ctx(), &file).exists;
-                                        let row = MenuItem::new(label.clone()).id_salt(("recent", file.clone())).tooltip(file).enabled(true);
+                                        let name = menus::row_label(&label);
+                                        let row = MenuItem::new(name).id_salt(("recent", file.clone())).tooltip(file).enabled(true);
                                         // A file that is gone is dimmed (choosing it says so).
                                         let row = if gone { row.detail(crate::i18n::tr(lang, "Not found").to_owned()) } else { row };
                                         if row.show(ui).ran {
@@ -217,7 +218,8 @@ mod framework {
                         }
                         _ => crate::i18n::tr(lang, label).to_owned(),
                     };
-                    let mut row = MenuItem::new(text).id_salt(("cmd", path.to_owned(), i)).enabled(menus::menu_enabled(app, id));
+                    let text = menus::row_label(&text);
+                    let mut row = MenuItem::new(text).id_salt(("cmd", path.to_owned(), i)).enabled(menus::menu_item_enabled(app, id, params));
                     // A command that is not a toggle has no mark.
                     if let Some(on) = menus::checked(app, id, params) {
                         row = row.check(on);
@@ -237,15 +239,16 @@ mod framework {
     /// The menu bar: a title for each menu of the tree (the Windows and Linux in-window bar; macOS uses the native menu).
     fn menu_bar(app: &DesignApp, ui: &mut egui::Ui, asks: Asks<'_>) {
         let lang = app.ui.language.clone();
-        let titles: Vec<MenuTitle<'_>> = menus::menu_tree()
-            .into_iter()
-            .map(|(menu, entries)| {
-                let label = crate::i18n::tr(&lang, menu).to_owned();
+        let titles: Vec<MenuTitle<'_>> = menus::shared_menu_tree()
+            .iter()
+            .map(|&(menu, ref entries)| {
+                let label = menus::row_label(crate::i18n::tr(&lang, menu));
                 MenuTitle::new(label, move |ui: &mut egui::Ui| {
-                    let hidden = rows(app, ui, &entries, menu, asks);
+                    let hidden = rows(app, ui, entries, menu, asks);
                     if hidden > 0 && !app.ui.show_full_menus {
                         Divider::horizontal().show(ui);
-                        if MenuItem::new(crate::i18n::tr(&app.ui.language, "Show All Menu Items").to_owned()).id_salt("show_all").show(ui).ran {
+                        let show_all = menus::row_label(crate::i18n::tr(&app.ui.language, "Show All Menu Items"));
+                        if MenuItem::new(show_all).id_salt("show_all").show(ui).ran {
                             asks.borrow_mut().push(Ask::ShowAllMenuItems);
                         }
                     }
@@ -324,7 +327,7 @@ mod framework {
                                 .show(ui);
                         }
                         for (k, it) in items.iter().enumerate() {
-                            let mut row = MenuItem::new(it.label.clone())
+                            let mut row = MenuItem::new(menus::row_label(&it.label))
                                 .id_salt(("match", k))
                                 .radio_mark(k == st.highlight)
                                 .enabled(menus::menu_enabled(app, &it.id));
@@ -376,14 +379,15 @@ mod framework {
         let customs: Vec<String> = app.ui.custom_workspaces.iter().map(|w| w.name.clone()).collect();
         let _ = Menu::new(tr("Workspace")).id_salt("app_bar_workspace_menu").opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             for w in menus::WORKSPACES.iter().map(|w| w.to_string()).chain(customs.iter().cloned()) {
-                let row = MenuItem::new(crate::i18n::workspace_name(&lang, &w).to_owned()).id_salt(("workspace", w.clone())).check(w == current);
+                let name = menus::row_label(crate::i18n::workspace_name(&lang, &w));
+                let row = MenuItem::new(name).id_salt(("workspace", w.clone())).check(w == current);
                 if row.show(ui).ran {
                     asks.borrow_mut().push(Ask::Workspace(w.clone()));
                 }
             }
             Divider::horizontal().show(ui);
             let reset = format!("{} {}", tr("Reset"), crate::i18n::workspace_name(&lang, &current));
-            if MenuItem::new(reset).id_salt("reset").show(ui).ran {
+            if MenuItem::new(menus::row_label(&reset)).id_salt("reset").show(ui).ran {
                 asks.borrow_mut().push(Ask::Run("window.resetWorkspace", json!({})));
             }
             if MenuItem::new(tr("New Workspace…")).id_salt("new").show(ui).ran {
@@ -392,7 +396,7 @@ mod framework {
             if !customs.is_empty() {
                 let _ = Menu::submenu_row(ui, tr("Delete Workspace"), |ui, _| {
                     for w in &customs {
-                        if MenuItem::new(w.clone()).id_salt(("delete", w.clone())).show(ui).ran {
+                        if MenuItem::new(menus::row_label(w)).id_salt(("delete", w.clone())).show(ui).ran {
                             asks.borrow_mut().push(Ask::DeleteWorkspace(w.clone()));
                         }
                     }
