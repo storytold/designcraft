@@ -149,7 +149,7 @@ impl<'r> Importer<'r> {
         if let Some(k) = cjk.kenten_kind.as_deref() {
             a.kenten = Some(k != "None");
             a.kenten_character = crate::cjk::kenten_character(k).map(str::to_string);
-            if k == "Custom" {
+            if k == "Custom" || (k == "None" && cjk.kenten_custom_character.is_some()) {
                 a.kenten_character = cjk.kenten_custom_character.clone();
             }
         }

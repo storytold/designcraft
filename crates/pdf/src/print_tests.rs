@@ -502,10 +502,51 @@ fn rgb_blend_spot_only_document_with_cmyk_alternate_attaches_default_cmyk() {
     assert_eq!(prof, craft_cms::builtin::COATED_FOGRA39_ICC);
 }
 
-/// 100% [Black] table edges and paragraph rules overprint like frame strokes do, and only
-/// when Appearance of Black says so.
+/// A cell's edge, gap, fill and diagonal overprint by their own flags. 100% [Black] table edges
+/// and paragraph rules overprint like frame strokes do, and only when Appearance of Black says so.
 #[test]
-fn black_table_edges_and_paragraph_rules_overprint() {
+fn cell_overprint_flags_and_turned_glyphs_reach_the_pdf() {
+    use designcraft_doc::{Cell, CellDiagonal, CellStroke, DiagonalLines, StrokeType};
+    // One cell with a dashed top edge over a gap colour, a fill and a diagonal; `edit` sets flags.
+    fn cell(edit: fn(&mut Cell)) -> Vec<u8> {
+        let mut d = Document::new(&NewDocument::default());
+        d.settings.overprint_black = false;
+        let lid = d.default_layer();
+        let (_, sid) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", designcraft_doc::ParaFormat::default()).unwrap();
+        let mut t = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+        t.rows[0].height = 40.0;
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        t.options.border.weight = 0.0;
+        let c = t.cell_mut(0, 0).unwrap();
+        c.fill = "C=0 M=100 Y=0 K=0".into();
+        c.strokes[0] = CellStroke {
+            weight: 2.0,
+            color: "C=100 M=0 Y=0 K=0".into(),
+            kind: StrokeType::Dashed { pattern: vec![6.0, 3.0] },
+            gap_color: "C=0 M=0 Y=100 K=0".into(),
+            ..Default::default()
+        };
+        c.border_overrides[0] = true;
+        c.stroke_defined[0] = true;
+        let stroke = CellStroke { color: "C=100 M=0 Y=0 K=0".into(), ..Default::default() };
+        c.diagonal = CellDiagonal { lines: DiagonalLines::TopLeft, stroke, in_front: true };
+        edit(c);
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        exported(&d)
+    }
+    assert_eq!(overprint_states(&cell(|_| {})), [], "no flags");
+    assert_eq!(overprint_states(&cell(|c| c.fill_overprint = true)), [(true, false, 1)], "fill");
+    let strokes: [(&str, fn(&mut Cell)); 3] = [
+        ("edge", |c| c.strokes[0].overprint = true),
+        ("gap", |c| c.strokes[0].gap_overprint = true),
+        ("diagonal", |c| c.diagonal.stroke.overprint = true),
+    ];
+    for (what, edit) in strokes {
+        let states = overprint_states(&cell(edit));
+        assert!(!states.is_empty() && states.iter().all(|(_, s, opm)| *s && *opm == 1), "{what}: {states:?}");
+    }
+
     let black = designcraft_color::swatch::BLACK;
     let table = |overprint_black: bool| {
         let mut d = Document::new(&NewDocument::default());
@@ -543,4 +584,189 @@ fn black_table_edges_and_paragraph_rules_overprint() {
     };
     assert_eq!(overprint_states(&rule(false)), [], "off in the preferences");
     assert_eq!(overprint_states(&rule(true)), [(true, false, 1)]);
+
+    // A cell turned 270 is drawn turned: its glyphs stand in one column, one above the other.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", designcraft_doc::ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(2, 1, 1, 0, 0, 100.0);
+    t.cells[0] = designcraft_doc::Cell::with_text("Turned", designcraft_doc::ParaFormat::default());
+    t.cells[0].rotation = 270.0;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let glyphs = crate::rtl_tests::glyph_origins(&exported(&d));
+    let (first, last) = (glyphs.first().unwrap(), glyphs.last().unwrap());
+    assert!(glyphs.len() >= 6 && (first.x - last.x).abs() < 0.5 && (first.y - last.y).abs() > 10.0, "{glyphs:?}");
+}
+
+/// An object anchored in a nested table's cell shows only inside the outer cell holding that
+/// table, as the screen draws it, though neither cell clips its contents.
+#[test]
+fn objects_in_a_nested_table_are_clipped_to_the_container_cell() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", designcraft_doc::ParaFormat::default()).unwrap();
+    let mut object =
+        Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 150.0, 20.0)));
+    object.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+    // The nested table is wider than its container cell, so the box fits its own cell but not the container.
+    let mut inner = designcraft_doc::Table::new(78, 1, 1, 0, 0, 180.0);
+    inner.cells[0].text.insert_object(0, designcraft_doc::AnchoredObject::new(object, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 }));
+    let mut outer = designcraft_doc::Table::new(77, 1, 2, 0, 0, 200.0);
+    outer.columns[0].width = 60.0;
+    outer.columns[1].width = 140.0;
+    outer.cells[0].text.insert_table(0, inner);
+    d.story_mut(sid).unwrap().insert_table(0, outer);
+    let container = Cache::new().get(&d, sid, None).frames[0].tables[0].cell(0, 0).unwrap().rect;
+    assert!(!container.is_zero_area() && container.width() < 100.0, "{container:?}");
+    let fills = fills_in_clips(&exported(&d));
+    let (_, clips) = fills.iter().find(|(b, _)| b.width() > 140.0).unwrap_or_else(|| panic!("no anchored box: {fills:?}"));
+    let shown = clips.iter().fold(kurbo::Rect::new(f64::MIN, f64::MIN, f64::MAX, f64::MAX), |a, c| a.intersect(*c));
+    // The cell's rectangle is in page coordinates with y down; the PDF's device space has y up.
+    let page = &d.spreads[0].pages[0];
+    let cell =
+        kurbo::Rect::new(container.x0 - page.x, page.height - container.y1, container.x1 - page.x, page.height - container.y0).inflate(1.0, 1.0);
+    assert!(
+        shown.x0 >= cell.x0 && shown.y0 >= cell.y0 && shown.x1 <= cell.x1 && shown.y1 <= cell.y1,
+        "the box shows past its container cell: {shown:?} in {cell:?}"
+    );
+}
+
+/// Device bounds of every filled path on the first page, with the bounds of the clips around it.
+fn fills_in_clips(bytes: &[u8]) -> Vec<(kurbo::Rect, Vec<kurbo::Rect>)> {
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+    use kurbo::Shape;
+    #[derive(Default)]
+    struct Rec {
+        clips: Vec<kurbo::Rect>,
+        fills: Vec<(kurbo::Rect, Vec<kurbo::Rect>)>,
+    }
+    impl Device<'_> for Rec {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, p: &kurbo::BezPath, xf: kurbo::Affine, _: &Paint<'_>, mode: &PathDrawMode) {
+            if let PathDrawMode::Fill(_) = mode {
+                self.fills.push(((xf * p.clone()).bounding_box(), self.clips.clone()));
+            }
+        }
+        fn push_clip_path(&mut self, c: &ClipPath) {
+            self.clips.push(c.path.bounding_box());
+        }
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, _: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
+        fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
+        fn pop_clip_path(&mut self) {
+            self.clips.pop();
+        }
+        fn pop_transparency_group(&mut self) {}
+    }
+    let pdf = craft_pdf::syntax::Pdf::new(bytes.to_vec()).expect("parse");
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(kurbo::Affine::IDENTITY, kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut rec = Rec::default();
+    interpret_page(&pdf.pages()[0], &mut ctx, &mut rec);
+    rec.fills
+}
+
+/// Device origin of every glyph on the first page, with the bounds of the clips around it.
+fn glyphs_in_clips(bytes: &[u8]) -> Vec<(kurbo::Point, Vec<kurbo::Rect>)> {
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+    use kurbo::Shape;
+    #[derive(Default)]
+    struct Rec {
+        clips: Vec<kurbo::Rect>,
+        glyphs: Vec<(kurbo::Point, Vec<kurbo::Rect>)>,
+    }
+    impl Device<'_> for Rec {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, _: &kurbo::BezPath, _: kurbo::Affine, _: &Paint<'_>, _: &PathDrawMode) {}
+        fn push_clip_path(&mut self, c: &ClipPath) {
+            self.clips.push(c.path.bounding_box());
+        }
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, g: &Glyph<'_>, xf: kurbo::Affine, gxf: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {
+            if let Glyph::Outline(_) = g {
+                self.glyphs.push(((xf * gxf) * kurbo::Point::ZERO, self.clips.clone()));
+            }
+        }
+        fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
+        fn pop_clip_path(&mut self) {
+            self.clips.pop();
+        }
+        fn pop_transparency_group(&mut self) {}
+    }
+    let pdf = craft_pdf::syntax::Pdf::new(bytes.to_vec()).expect("parse");
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(kurbo::Affine::IDENTITY, kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut rec = Rec::default();
+    interpret_page(&pdf.pages()[0], &mut ctx, &mut rec);
+    rec.glyphs
+}
+
+#[test]
+fn a_turned_cells_text_is_clipped_to_the_cell() {
+    for rotation in [90.0, 270.0] {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", designcraft_doc::ParaFormat::default()).unwrap();
+        let mut t = designcraft_doc::Table::new(2, 1, 1, 0, 0, 100.0);
+        t.cells[0] = designcraft_doc::Cell::with_text("Turned", designcraft_doc::ParaFormat::default());
+        t.cells[0].rotation = rotation;
+        t.cells[0].clip_text = true;
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        let glyphs = glyphs_in_clips(&exported(&d));
+        assert!(glyphs.len() >= 6, "{rotation}: {glyphs:?}");
+        // The text fits its cell, so the cell's clip holds every glyph.
+        for (p, clips) in &glyphs {
+            assert!(!clips.is_empty(), "{rotation}: the cell text is clipped");
+            assert!(clips.iter().all(|c| c.inflate(0.5, 0.5).contains(*p)), "{rotation}: glyph at {p:?} outside its clips {clips:?}");
+        }
+    }
+}
+
+/// Striped strokes keep their arrowheads, and an inside- or outside-aligned one has no gap
+/// colour, as on screen.
+#[test]
+fn striped_strokes_export_arrowheads_and_aligned_gaps_as_on_screen() {
+    use designcraft_doc::{Arrowhead, StrokeAlign, StrokeType};
+    let striped = |b: &mut Item| {
+        b.stroke.swatch = "C=100 M=0 Y=0 K=0".into();
+        b.stroke.weight = 8.0;
+        b.stroke.kind = StrokeType::Stripes { bands: vec![(0.0, 0.25), (0.75, 0.25)] };
+    };
+    // Fill operators in the uncompressed file.
+    let fills = |end: Arrowhead| {
+        let d = one_box(designcraft_color::swatch::NONE, |b| {
+            striped(b);
+            b.path = designcraft_geom::shapes::line(designcraft_geom::Point::new(36.0, 36.0), designcraft_geom::Point::new(236.0, 36.0));
+            b.shape = designcraft_doc::Shape::GraphicLine;
+            b.stroke.end = end;
+        });
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..PdfOptions::default() }).unwrap();
+        String::from_utf8_lossy(&bytes).lines().filter(|l| l.trim() == "f").count()
+    };
+    assert_eq!(fills(Arrowhead::Triangle), fills(Arrowhead::None) + 1, "the head is filled");
+
+    // Only the gap overprints, so an overprint state means the gap colour was painted.
+    let gap = |align: StrokeAlign| {
+        let d = one_box(designcraft_color::swatch::NONE, |b| {
+            striped(b);
+            b.stroke.align = align;
+            b.stroke.gap_swatch = "C=0 M=0 Y=100 K=0".into();
+            b.stroke.gap_overprint = true;
+        });
+        overprint_states(&exported(&d)).len()
+    };
+    assert_eq!(gap(StrokeAlign::Center), 1);
+    assert_eq!(gap(StrokeAlign::Inside), 0);
+    assert_eq!(gap(StrokeAlign::Outside), 0);
 }

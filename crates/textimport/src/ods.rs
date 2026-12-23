@@ -1,187 +1,189 @@
-//! OpenDocument spreadsheets (`.ods`) → a story holding one table: the first worksheet's used
-//! range, cell values as shown text, repeated cells expanded, and merged cells preserved.
+//! OpenDocument spreadsheets (`.ods`) → a story: the worksheet and cells the Spreadsheet Import
+//! Options choose, values as shown text, repeated cells expanded, merged cells kept. Cell
+//! formatting, hidden rows and columns and pictures are not read.
 
-use designcraft_doc::{CharFormat, MAX_TABLE_COLS, MAX_TABLE_ROWS, ParaFormat, Story, StoryId, Table};
-
-use crate::{ImportError, Imported};
+use crate::sheet::{self, GridCell, Kind, SheetData, SheetRef};
+use crate::{ImportError, Imported, SheetImport, SheetInfo, SheetTable, SheetsInfo};
 
 const MAX_TEXT_BYTES: u64 = 64 << 20;
 const MAX_COLLECTED_CELLS: u64 = 400_000;
-const MAX_CELLS: usize = 100_000;
+const MAX_MERGES: u64 = 100_000;
 
-fn cell_display(cell: &craft_ods::Cell) -> String {
-    let text = if cell.paragraphs > 0 {
-        cell.text.clone()
+/// The cell's text as the spreadsheet shows it: its displayed paragraphs, else its value (numbers
+/// in General form with at most `decimals` fraction digits).
+fn cell_display(cell: &craft_ods::Cell, decimals: Option<u8>) -> (String, Kind) {
+    let number = |text: String| (text, Kind::Number);
+    let (text, kind) = if cell.paragraphs > 0 {
+        let kind = match cell.value_type {
+            Some(
+                craft_ods::ValueType::Float
+                | craft_ods::ValueType::Currency
+                | craft_ods::ValueType::Percentage
+                | craft_ods::ValueType::Date
+                | craft_ods::ValueType::Time,
+            ) => Kind::Number,
+            Some(craft_ods::ValueType::Boolean) => Kind::Bool,
+            Some(craft_ods::ValueType::Error) => Kind::Error,
+            _ => Kind::Text,
+        };
+        (rounded_general(cell, decimals).unwrap_or_else(|| cell.text.clone()), kind)
     } else {
         match cell.value_type {
             Some(craft_ods::ValueType::Float | craft_ods::ValueType::Currency) => match cell.value() {
-                Some(craft_ods::Value::Number(n)) => crate::xlsx::general(n),
-                _ => cell.raw.clone().unwrap_or_default(),
+                Some(craft_ods::Value::Number(n)) => number(crate::numfmt::shown(None, n, false, decimals)),
+                _ => (cell.raw.clone().unwrap_or_default(), Kind::Text),
             },
             Some(craft_ods::ValueType::Percentage) => match cell.value() {
-                Some(craft_ods::Value::Number(n)) => format!("{}%", crate::xlsx::general(n * 100.0)),
-                _ => cell.raw.clone().unwrap_or_default(),
+                Some(craft_ods::Value::Number(n)) => number(format!("{}%", crate::xlsx::general(n * 100.0))),
+                _ => (cell.raw.clone().unwrap_or_default(), Kind::Text),
             },
             Some(craft_ods::ValueType::Time) => match cell.value() {
                 Some(craft_ods::Value::Number(days)) if (0.0..1e9).contains(&days) => {
                     let secs = (days * 86_400.0).round() as u64;
-                    format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+                    number(format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60))
                 }
-                _ => cell.raw.clone().unwrap_or_default(),
+                _ => (cell.raw.clone().unwrap_or_default(), Kind::Text),
             },
             Some(craft_ods::ValueType::Boolean) => match cell.value() {
-                Some(craft_ods::Value::Bool(true)) => "TRUE".into(),
-                Some(craft_ods::Value::Bool(false)) => "FALSE".into(),
-                _ => cell.raw.clone().unwrap_or_default(),
+                Some(craft_ods::Value::Bool(true)) => ("TRUE".into(), Kind::Bool),
+                Some(craft_ods::Value::Bool(false)) => ("FALSE".into(), Kind::Bool),
+                _ => (cell.raw.clone().unwrap_or_default(), Kind::Text),
             },
-            Some(craft_ods::ValueType::String | craft_ods::ValueType::Date) => cell.raw.clone().unwrap_or_default(),
-            Some(craft_ods::ValueType::Void | craft_ods::ValueType::Error) | None => String::new(),
+            Some(craft_ods::ValueType::Date) => number(cell.raw.clone().unwrap_or_default()),
+            Some(craft_ods::ValueType::String) => (cell.raw.clone().unwrap_or_default(), Kind::Text),
+            Some(craft_ods::ValueType::Void | craft_ods::ValueType::Error) | None => (String::new(), Kind::Empty),
         }
     };
-    // Drop private-use characters (U+E000–U+E1FF) reserved for story markers.
-    if text.chars().any(|c| ('\u{E000}'..='\u{E1FF}').contains(&c)) {
-        text.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect()
-    } else {
-        text
-    }
+    let kind = if text.is_empty() { Kind::Empty } else { kind };
+    (text, kind)
 }
 
-fn used_bounds(cells: &[(usize, usize, String)], merges: &[craft_ods::Range]) -> Option<(usize, usize, usize, usize)> {
-    let mut bounds: Option<(usize, usize, usize, usize)> = None;
-    let mut extend = |r: usize, c: usize| {
-        bounds = Some(match bounds {
-            None => (r, c, r, c),
-            Some((r0, c0, r1, c1)) => (r0.min(r), c0.min(c), r1.max(r), c1.max(c)),
-        });
-    };
-    for &(r, c, _) in cells {
-        extend(r, c);
+/// A number cell whose shown text is its stored value in General form (or as stored), with at
+/// most `decimals` fraction digits; `None` for any other cell, and for a number its format shows
+/// another way, which keeps its text.
+fn rounded_general(cell: &craft_ods::Cell, decimals: Option<u8>) -> Option<String> {
+    let d = decimals?;
+    if cell.value_type != Some(craft_ods::ValueType::Float) {
+        return None;
     }
-    for m in merges {
-        extend(m.first.row as usize, m.first.col as usize);
-        extend(m.last.row as usize, m.last.col as usize);
-    }
-    bounds
+    let Some(craft_ods::Value::Number(n)) = cell.value() else { return None };
+    let general = cell.text == crate::xlsx::general(n) || cell.raw.as_deref() == Some(cell.text.as_str());
+    general.then(|| crate::sheet::round_decimals(&cell.text, d))
 }
 
-/// Validates and clips merged ranges to the kept grid in `O(nrows * ncols)` for the merges it keeps
-/// (a merge skipped for overlapping costs up to the size of its own rectangle), clearing any covered
-/// positions in `rows` so covered cells stay empty as `Table` expects.
-fn collect_merges(sheet_merges: &[craft_ods::Range], r0: usize, c0: usize, rows: &mut [Vec<String>]) -> (Vec<(usize, usize, u32, u32)>, bool) {
-    let nrows = rows.len();
-    let ncols = rows.first().map_or(0, Vec::len);
-    let mut occupied = vec![false; nrows.saturating_mul(ncols)];
-    let mut kept = Vec::new();
-    let mut skipped_overlap = false;
-    for m in sheet_merges {
-        let Some(r) = (m.first.row as usize).checked_sub(r0) else { continue };
-        let Some(c) = (m.first.col as usize).checked_sub(c0) else { continue };
-        if r >= nrows || c >= ncols {
-            continue;
-        }
-        let r_end = (m.last.row as usize).saturating_sub(r0).min(nrows - 1);
-        let c_end = (m.last.col as usize).saturating_sub(c0).min(ncols - 1);
-        let rs = r_end.saturating_sub(r).saturating_add(1);
-        let cs = c_end.saturating_sub(c).saturating_add(1);
-        if rs <= 1 && cs <= 1 {
-            continue;
-        }
-        if (r..=r_end).any(|rr| (c..=c_end).any(|cc| occupied.get(rr * ncols + cc).copied().unwrap_or(true))) {
-            skipped_overlap = true;
-            continue;
-        }
-        for rr in r..=r_end {
-            for cc in c..=c_end {
-                if let Some(slot) = occupied.get_mut(rr * ncols + cc) {
-                    *slot = true;
-                }
-                if (rr, cc) != (r, c)
-                    && let Some(cell) = rows.get_mut(rr).and_then(|row| row.get_mut(cc))
-                {
-                    cell.clear();
-                }
-            }
-        }
-        kept.push((r, c, rs as u32, cs as u32));
-    }
-    (kept, skipped_overlap)
-}
-
-pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
+/// The workbook under the place caps: the cells of sheet `only_sheet` only, or of every sheet
+/// (`None`, the caps counting over all of them).
+fn read(bytes: &[u8], only_sheet: Option<usize>) -> Result<craft_ods::Workbook, ImportError> {
     let options = craft_ods::Options {
         max_cells: MAX_COLLECTED_CELLS,
-        max_merges: MAX_CELLS as u64,
+        max_merges: MAX_MERGES,
         max_text: MAX_TEXT_BYTES,
         truncate_text: true,
-        only_sheet: Some(0),
+        only_sheet,
         ..craft_ods::Options::default()
     };
-    let workbook = craft_ods::read(bytes, &options).map_err(|e| match e {
+    craft_ods::read(bytes, &options).map_err(|e| match e {
         craft_ods::Error::Encrypted => ImportError::Unsupported(e.to_string()),
         craft_ods::Error::TooLarge(detail) => ImportError::TooLarge(format!("{detail}; place a smaller sheet")),
         other => ImportError::Corrupt(other.to_string()),
-    })?;
-    let mut warnings = Vec::new();
-    if workbook.text_truncated {
-        warnings.push(format!("the worksheet holds more than {} MB of text: the rest was not read", MAX_TEXT_BYTES >> 20));
+    })
+}
+
+/// The sheet names, read without their cells.
+fn sheet_names(bytes: &[u8]) -> Result<Vec<String>, ImportError> {
+    Ok(read(bytes, Some(usize::MAX))?.sheets.into_iter().map(|s| s.name).collect())
+}
+
+/// Every sheet with its cells, in one read; `None` when together they pass the place caps or
+/// their text is cut, so each sheet is read on its own instead.
+fn read_all(bytes: &[u8]) -> Result<Option<craft_ods::Workbook>, ImportError> {
+    match read(bytes, None) {
+        Ok(book) if !book.text_truncated => Ok(Some(book)),
+        Ok(_) | Err(ImportError::TooLarge(_)) => Ok(None),
+        Err(e) => Err(e),
     }
-    let Some(sheet) = workbook.sheets.first() else {
-        return Err(ImportError::Corrupt("the workbook has no sheets".into()));
+}
+
+/// The workbook read for placing the sheet `opts` names (the first when it names none), and that
+/// sheet's position: one read when every sheet fits the caps together, else the names, then the
+/// one sheet.
+fn read_chosen(bytes: &[u8], opts: &SheetImport) -> Result<(craft_ods::Workbook, usize), ImportError> {
+    if opts.sheet.is_none() {
+        return Ok((read(bytes, Some(0))?, 0));
+    }
+    let all = read_all(bytes)?;
+    let names = match &all {
+        Some(book) => book.sheets.iter().map(|s| s.name.clone()).collect(),
+        None => sheet_names(bytes)?,
     };
-    let mut cells = Vec::new();
-    for (&at, cell) in &sheet.cells {
+    let sheets: Vec<SheetRef> = names.iter().map(|n| SheetRef { name: n, worksheet: true }).collect();
+    let at = sheet::resolve(&SheetImport { range: None, ..opts.clone() }, &sheets, &[])?.0;
+    match all {
+        Some(book) => Ok((book, at)),
+        None => Ok((read(bytes, Some(at))?, at)),
+    }
+}
+
+/// The used range of a sheet as read, in A1 form.
+fn sheet_used_range(ws: &craft_ods::Sheet) -> Option<String> {
+    let cells = ws.cells.iter().filter(|(_, c)| !c.covered && cell_display(c, None).1 != Kind::Empty).map(|(at, _)| *at);
+    sheet::used_range(cells, &ws.merges).map(|r| r.a1())
+}
+
+#[cfg(test)]
+pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
+    import_with(bytes, &SheetImport::default())
+}
+
+/// File › Place of a spreadsheet: the worksheet and cells `opts` choose.
+pub(crate) fn import_with(bytes: &[u8], opts: &SheetImport) -> Result<Imported, ImportError> {
+    let (workbook, at) = read_chosen(bytes, opts)?;
+    let ws = workbook.sheets.get(at).ok_or_else(|| ImportError::Corrupt("the workbook has no sheets".into()))?;
+    let names = [SheetRef { name: &ws.name, worksheet: true }];
+    let (_, window) = sheet::resolve(&SheetImport { sheet: None, ..opts.clone() }, &names, &[])?;
+    let mut data = SheetData::default();
+    if workbook.text_truncated {
+        data.warnings.push(format!("the worksheet holds more than {} MB of text: the rest was not read", MAX_TEXT_BYTES >> 20));
+    }
+    if !opts.hidden {
+        data.warnings.push("hidden rows and columns of .ods files are not detected; all were placed".into());
+    }
+    if opts.pictures && opts.table != SheetTable::TabbedText {
+        data.warnings.push("pictures in .ods files are not placed".into());
+    }
+    for (&at, cell) in &ws.cells {
         if cell.covered {
             continue;
         }
-        let value = cell_display(cell);
-        if !value.is_empty() {
-            cells.push((at.row as usize, at.col as usize, value));
+        let (text, kind) = cell_display(cell, opts.decimals);
+        if kind != Kind::Empty {
+            data.cells.push((at, GridCell { text, kind, look: None }));
         }
     }
-    let (r0, c0, nrows, ncols) = match used_bounds(&cells, &sheet.merges) {
-        Some((r0, c0, r1, c1)) => (r0, c0, r1.saturating_sub(r0).saturating_add(1), c1.saturating_sub(c0).saturating_add(1)),
-        None => {
-            warnings.push("the worksheet is empty".into());
-            (0, 0, 1, 1)
-        }
-    };
-    let ncols_kept = ncols.min(MAX_TABLE_COLS);
-    if ncols_kept < ncols {
-        warnings.push(format!("only the first {ncols_kept} columns were placed"));
+    data.merges.clone_from(&ws.merges);
+    Ok(sheet::build(data, opts, window))
+}
+
+/// The worksheets of a spreadsheet, for the Spreadsheet Import Options (`.ods` has no range names).
+pub(crate) fn sheets(bytes: &[u8]) -> Result<SheetsInfo, ImportError> {
+    let mut out = SheetsInfo { format: "ods", ..SheetsInfo::default() };
+    if let Some(book) = read_all(bytes)? {
+        out.sheets = book.sheets.iter().map(|ws| SheetInfo { name: ws.name.clone(), hidden: false, used_range: sheet_used_range(ws) }).collect();
+        return Ok(out);
     }
-    let nrows_kept = nrows.min(MAX_TABLE_ROWS).min((MAX_CELLS / ncols_kept).max(1));
-    if nrows_kept < nrows {
-        warnings.push(format!("only the first {nrows_kept} rows were placed"));
+    for (i, name) in sheet_names(bytes)?.into_iter().enumerate() {
+        // A sheet over the read caps shows no used range; placing it reports why.
+        let used_range = read(bytes, Some(i)).ok().and_then(|book| sheet_used_range(book.sheets.get(i)?));
+        out.sheets.push(SheetInfo { name, hidden: false, used_range });
     }
-    let mut rows: Vec<Vec<String>> = vec![vec![String::new(); ncols_kept]; nrows_kept];
-    for (r, c, value) in cells {
-        if let Some(cell) = r.checked_sub(r0).and_then(|rr| rows.get_mut(rr)).and_then(|row| c.checked_sub(c0).and_then(|cc| row.get_mut(cc))) {
-            *cell = value;
-        }
-    }
-    let (merges, skipped_overlap) = collect_merges(&sheet.merges, r0, c0, &mut rows);
-    if skipped_overlap {
-        warnings.push("some overlapping merged cells were skipped".into());
-    }
-    let mut story = Story::new(StoryId(0));
-    let width = 72.0 * ncols_kept as f64;
-    let mut table = Table::from_strings(1, &rows, width, &ParaFormat::default(), &CharFormat::default());
-    for (r, c, rs, cs) in merges {
-        if r.saturating_add(rs as usize) <= table.nrows()
-            && c.saturating_add(cs as usize) <= table.ncols()
-            && let Some(cell) = table.cell_mut(r, c)
-        {
-            cell.row_span = rs;
-            cell.col_span = cs;
-        }
-    }
-    story.insert_table(0, table);
-    Ok(Imported { story, para_styles: vec![], char_styles: vec![], default_para: None, warnings })
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+
+    use designcraft_doc::MAX_TABLE_COLS;
 
     use super::*;
 
@@ -459,5 +461,29 @@ mod tests {
             }
             other => panic!("expected TooLarge error for oversized ods, got {other:?}"),
         }
+    }
+
+    /// A whole-column or whole-row range ends with the content inside it, not with the rest of
+    /// the sheet's.
+    #[test]
+    fn a_whole_column_or_row_range_ends_with_its_own_content() {
+        let s = |t: &str| format!(r#"<table:table-cell office:value-type="string"><text:p>{t}</text:p></table:table-cell>"#);
+        let row = |cells: &[&str]| {
+            format!(
+                "<table:table-row>{}</table:table-row>",
+                cells.iter().map(|c| if c.is_empty() { "<table:table-cell/>".into() } else { s(c) }).collect::<String>()
+            )
+        };
+        let mut rows = vec![row(&["a", "b", "c", "d"]), row(&["a", "b"])];
+        rows.extend((0..20).map(|_| row(&["", "b"])));
+        let bytes = ods_with_tables(&format!(r#"<table:table table:name="S">{}</table:table>"#, rows.concat()));
+        let place = |range: &str| {
+            let opts = SheetImport { range: Some(range.into()), ..SheetImport::default() };
+            let imp = crate::import_with("s.ods", &bytes, &opts).unwrap();
+            let t = imp.story.tables.values().next().expect("a table").clone();
+            (t.nrows(), t.ncols())
+        };
+        assert!(place("A:A").0 < place("B:B").0, "column A ends above column B: {:?} {:?}", place("A:A"), place("B:B"));
+        assert!(place("2:2").1 < place("1:1").1, "row 2 ends left of row 1: {:?} {:?}", place("2:2"), place("1:1"));
     }
 }

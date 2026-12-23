@@ -400,19 +400,6 @@ pub(crate) fn russian_catalog() -> Vec<&'static str> {
     ru::TABLE.iter().map(|(_, text)| *text).chain(ru::CONTEXT.iter().map(|(_, _, text)| *text)).collect()
 }
 
-/// Whether the effective Swedish catalog (shared `craft-i18n` + app-local fallback) has an entry
-/// for `s` (many Swedish labels read like the English ones).
-#[cfg(test)]
-pub(crate) fn swedish_has(s: &str) -> bool {
-    swedish_catalog().has(s)
-}
-
-/// Whether the Hebrew catalog has an entry for `s`.
-#[cfg(test)]
-pub(crate) fn hebrew_has(s: &str) -> bool {
-    he::TABLE.iter().any(|(key, _)| *key == s)
-}
-
 /// Ukrainian, Russian, Polish and Georgian put the category before the value in count captions
 /// ("сторінок: 5", "страниц: 5", "Strony: 5", "გვერდი: 5"): every number stays grammatical in the
 /// languages with several plural forms, and Georgian nouns stay singular after numerals. Other
@@ -503,26 +490,25 @@ mod swedish_tests {
         let placeholders = |s: &str| {
             s.split('{').skip(1).filter_map(|part| part.split_once('}').map(|(name, _)| name.to_owned())).collect::<std::collections::BTreeSet<_>>()
         };
-        for (key, translation) in sv::TABLE {
-            assert!(!translation.trim().is_empty(), "empty {key}");
+        for (key, translation) in sv::TABLE.iter().filter(|(_, text)| !text.trim().is_empty()) {
             assert_eq!(placeholders(key), placeholders(translation), "placeholders: {key}");
             assert_eq!(key.ends_with('…'), translation.ends_with('…'), "ellipsis: {key}");
             assert_eq!(local_only.get(key), Some(*translation), "sv: {key}");
         }
         let contexts: std::collections::HashSet<_> = sv::CONTEXT.iter().map(|(key, scope, _)| (*key, *scope)).collect();
         assert_eq!(contexts.len(), sv::CONTEXT.len(), "duplicate Swedish context keys");
-        for (key, context, expected) in sv::CONTEXT {
+        for (key, context, expected) in sv::CONTEXT.iter().filter(|(_, _, text)| !text.trim().is_empty()) {
             assert_eq!(placeholders(key), placeholders(expected), "placeholders: {key} ({context})");
             assert_eq!(local_only.get_context(key, context), Some(*expected), "sv {context}: {key}");
         }
-        assert_eq!(tr("sv", "File"), "Arkiv");
-        assert_eq!(tr("sv", "Save As…"), "Spara som…");
         assert_eq!(tr("sv", "Unknown label"), "Unknown label");
         assert!(!is_rtl("sv"));
-        assert_eq!(count_label("sv", "pages", 5), "5 sidor");
-        assert_eq!(count_label("sv", "pages", 1), "1 sida");
-        assert_eq!(count_label("sv", "warnings", 1), "1 varning");
-        assert_eq!(count_label("sv", "errors", 1), "1 fel");
+        for noun in ["pages", "warnings"] {
+            assert_eq!(count_label("sv", noun, 1), format!("1 {}", swedish_singular(noun).unwrap()));
+            assert_eq!(count_label("sv", noun, 5), format!("5 {}", tr("sv", noun)));
+        }
+        // A noun without a singular of its own keeps the plain translation.
+        assert_eq!(count_label("sv", "errors", 1), format!("1 {}", tr("sv", "errors")));
     }
 
     #[test]

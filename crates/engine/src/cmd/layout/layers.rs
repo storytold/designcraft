@@ -161,6 +161,8 @@ pub(super) fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
                 remap_xrefs(st, &anchors);
             }
         }
+        // With every copy and copied anchor given its id, copied button actions act on the copies of what they name.
+        super::super::object::retarget_buttons_of_copies(d, &src, &ids, &stories, &anchors);
         // The hyperlinks of copied objects and copied text get copies with ids of their own and the same destinations.
         let links: Vec<_> = src
             .hyperlinks
@@ -287,6 +289,7 @@ fn renumber_tables(d: &mut designcraft_doc::Document, st: &mut Story) {
     }
     for pf in &mut st.paras {
         pf.table = pf.table.and_then(|t| tables.get(&t).copied());
+        pf.caption_of = pf.caption_of.and_then(|t| tables.get(&t).copied());
     }
     for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
         renumber_tables(d, &mut Arc::make_mut(n).text);
