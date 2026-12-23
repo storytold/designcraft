@@ -4366,6 +4366,11 @@ pub(crate) fn delete_style_dialog(app: &DesignApp, id: &str, fields: Value) -> D
     d
 }
 
+/// The replacement style name for a Delete Style dialog: an explicit non-empty string, else `default`.
+pub(crate) fn delete_style_replacement<'a>(d: &'a Dialog, default: &'a str) -> &'a str {
+    d.fields.get("replaceWith").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(default)
+}
+
 /// Refuse confirming a delete-style dialog if the active document changed after it opened.
 fn check_delete_style_doc(app: &mut DesignApp, d: &Dialog, title: &str) -> Result<(), String> {
     let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
@@ -4388,11 +4393,8 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "deleteParagraphStyle" => {
             check_delete_style_doc(app, &d, "Delete Paragraph Style")?;
             let name = d.s("name");
-            let replace = d.s("replaceWith");
-            app.run(
-                "style.paragraph.delete",
-                json!({"name": name, "replaceWith": if replace.is_empty() { json!(designcraft_doc::BASIC_PARAGRAPH) } else { json!(replace) }}),
-            )
+            let replace = delete_style_replacement(&d, designcraft_doc::BASIC_PARAGRAPH);
+            app.run("style.paragraph.delete", json!({"name": name, "replaceWith": replace}))
         }
         "paragraphLocal" => {
             let attrs: Map<String, Value> = d.fields.iter().filter_map(|(k, v)| k.strip_prefix("p.").map(|a| (a.to_string(), v.clone()))).collect();
@@ -4495,20 +4497,14 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "deleteObjectStyle" => {
             check_delete_style_doc(app, &d, "Delete Object Style")?;
             let name = d.s("name");
-            let replace = d.s("replaceWith");
-            app.run(
-                "style.object.delete",
-                json!({"name": name, "replaceWith": if replace.is_empty() { json!(designcraft_doc::NO_OBJECT_STYLE) } else { json!(replace) }}),
-            )
+            let replace = delete_style_replacement(&d, designcraft_doc::NO_OBJECT_STYLE);
+            app.run("style.object.delete", json!({"name": name, "replaceWith": replace}))
         }
         "deleteCharacterStyle" => {
             check_delete_style_doc(app, &d, "Delete Character Style")?;
             let name = d.s("name");
-            let replace = d.s("replaceWith");
-            app.run(
-                "style.character.delete",
-                json!({"name": name, "replaceWith": if replace.is_empty() { json!(designcraft_doc::NO_CHAR_STYLE) } else { json!(replace) }}),
-            )
+            let replace = delete_style_replacement(&d, designcraft_doc::NO_CHAR_STYLE);
+            app.run("style.character.delete", json!({"name": name, "replaceWith": replace}))
         }
         "swatchOptions" | "colorGroupOptions" | "layerSettings" => {
             let r = match d.id.as_str() {
