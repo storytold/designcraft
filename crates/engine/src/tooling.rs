@@ -424,6 +424,7 @@ impl Session {
             selection: st.selection.clone(),
             pasteboard_bounds: st.pasteboard_bounds.clone(),
             preview: None,
+            provisional_transforms: Vec::new(),
             revision: st.revision,
             id: crate::next_interaction(),
             tool,
@@ -440,20 +441,28 @@ impl Session {
         // A preview that fails or changes nothing shows the snapshot under the snapshot's
         // revision, not under the revision of the preview before it.
         st.revision = it.revision;
+        if let Some(i) = st.interaction.as_mut() {
+            i.provisional_transforms.clear();
+        }
         // Not through `execute`: a preview is part of the gesture (an IME composition included),
         // not a command that ends it.
         let r = self.guarded(cmd, |s| s.execute_unguarded(cmd, &params, crate::find_command(cmd), true));
         if r.is_ok() {
-            if let Some(st) = self.active_mut()
-                && let Some(i) = st.interaction.as_mut()
-            {
-                i.preview = Some((cmd.to_string(), params));
-                // A Free Transform side-handle drag begins as a resize and is a shear while Cmd is
-                // held: the undo step is named for what it commits.
-                match (cmd, i.label.as_str()) {
-                    ("transform.shear", "Resize") => i.label = "Shear".into(),
-                    ("transform.resize", "Shear") => i.label = "Resize".into(),
-                    _ => {}
+            if let Some(st) = self.active_mut() {
+                let doc_changed = !Arc::ptr_eq(&it.doc, &st.doc);
+                let sel = st.selection.items.clone();
+                if let Some(i) = st.interaction.as_mut() {
+                    if doc_changed && crate::Session::is_recorded_transform(cmd) {
+                        i.provisional_transforms.push((cmd.to_string(), params.clone(), sel, it.selection.content));
+                    }
+                    i.preview = Some((cmd.to_string(), params));
+                    // A Free Transform side-handle drag begins as a resize and is a shear while Cmd is
+                    // held: the undo step is named for what it commits.
+                    match (cmd, i.label.as_str()) {
+                        ("transform.shear", "Resize") => i.label = "Shear".into(),
+                        ("transform.resize", "Shear") => i.label = "Resize".into(),
+                        _ => {}
+                    }
                 }
             }
             // Journal only the committed result.
@@ -472,7 +481,6 @@ impl Session {
         let st = self.doc_mut()?;
         let Some(it) = st.interaction.take() else { return Ok(()) };
         let changed = !Arc::ptr_eq(&it.doc, &st.doc);
-        let content_selection = it.selection.content;
         if changed {
             // Previews skip the live caption refresh, so the committed change brings captions up
             // to date here, in the same undo step, and auto-sizes the caption frames it changed.
@@ -492,10 +500,12 @@ impl Session {
             st.shrink_pasteboards();
             self.record_undo_entry(entry);
         }
-        if let Some((c, p)) = it.preview {
-            if changed {
-                self.record_transform(&c, &p, content_selection);
+        if changed {
+            for (c, p, sel, content_sel) in it.provisional_transforms {
+                self.record_transform(&c, &p, Some(sel), content_sel);
             }
+        }
+        if let Some((c, p)) = it.preview {
             self.journal.push((c, p));
         }
         Ok(())

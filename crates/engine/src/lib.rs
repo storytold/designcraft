@@ -91,6 +91,10 @@ pub struct Interaction {
     pub selection: Selection,
     pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
     pub preview: Option<(String, Value)>,
+    /// Transforms run while this interaction is open (preview or direct command), kept
+    /// provisional until commit so a snapshot restore or cancel discards them.
+    /// Each entry is `(command_id, params, selection_items_after_cmd, content_selection_before_cmd)`.
+    pub(crate) provisional_transforms: Vec<(String, Value, Vec<designcraft_doc::ItemId>, bool)>,
     /// The document's revision when the gesture began: a cancel puts it back.
     pub revision: u64,
     /// A number no other interaction has had, also one begun later with the same label at the
@@ -1124,9 +1128,22 @@ impl Session {
             {
                 st.active_layer = st.doc.working_layer();
             }
-            if !in_preview && doc_changed {
+            if !in_preview && doc_changed && Self::is_recorded_transform(id) {
                 let content_sel = before.as_ref().is_some_and(|(_, _, sel)| sel.content);
-                self.record_transform(id, params, content_sel);
+                let provisional = if let Some(st) = self.active_mut() {
+                    let sel = st.selection.items.clone();
+                    if let Some(it) = st.interaction.as_mut() {
+                        it.provisional_transforms.push((id.to_string(), params.clone(), sel, content_sel));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !provisional {
+                    self.record_transform(id, params, None, content_sel);
+                }
             }
             // A stabilized Entire Book TOC ran these passes on each candidate already.
             if !stabilized_toc {
@@ -1407,13 +1424,22 @@ impl Session {
         }
     }
 
+    pub(crate) fn is_recorded_transform(id: &str) -> bool {
+        matches!(id, "transform.move" | "transform.rotate" | "transform.scale" | "transform.shear" | "transform.flip")
+    }
+
     /// Remember a committed move/rotate/scale/shear/flip for Transform Again.
-    pub(crate) fn record_transform(&mut self, id: &str, params: &Value, content_selection: bool) {
-        if !matches!(id, "transform.move" | "transform.rotate" | "transform.scale" | "transform.shear" | "transform.flip") {
+    pub(crate) fn record_transform(&mut self, id: &str, params: &Value, selection: Option<Vec<designcraft_doc::ItemId>>, content_selection: bool) {
+        if !Self::is_recorded_transform(id) {
             return;
         }
-        let Some(st) = self.active() else { return };
-        let sel = st.selection.items.clone();
+        let sel = match selection {
+            Some(sel) => sel,
+            None => {
+                let Some(st) = self.active() else { return };
+                st.selection.items.clone()
+            }
+        };
         let mut p = params.clone();
         if let Some(o) = p.as_object_mut() {
             if id == "transform.move" && o.get("content").and_then(Value::as_bool).is_none() {

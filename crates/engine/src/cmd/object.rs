@@ -1685,10 +1685,11 @@ fn renumber_anchored_in(
     complete
 }
 
-/// Whether `root` has at least one visible non-group leaf and every such leaf is in `moved`
-/// (or descends from an id in `moved`). When true for a Flex Layout child group, moving `moved`
-/// rigidly translates the whole group, which Flex Layout will snap back unless the container reorders.
-fn all_shown_leaves_covered(root: &Item, moved: &HashSet<ItemId>) -> bool {
+/// Whether `root` has at least one leaf contributing to its bounds (across all children and
+/// states, matching `Item::bounds`) and every such leaf is in `moved` (or descends from an id
+/// in `moved`). When true for a Flex Layout child group, moving `moved` rigidly translates the
+/// whole child, which Flex Layout will snap back unless the container reorders.
+fn all_leaves_covered(root: &Item, moved: &HashSet<ItemId>) -> bool {
     let mut stack = vec![root];
     let mut any = false;
     while let Some(it) = stack.pop() {
@@ -1697,8 +1698,8 @@ fn all_shown_leaves_covered(root: &Item, moved: &HashSet<ItemId>) -> bool {
             continue;
         }
         if it.is_group() {
-            stack.extend(it.shown_children().map(Arc::as_ref));
-        } else {
+            stack.extend(it.children().iter().map(Arc::as_ref));
+        } else if it.path.bounds().is_some() {
             return false;
         }
     }
@@ -1777,16 +1778,16 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
             it.xf = Affine::translate(v) * it.xf;
             moved.push(id.0);
         }
-        // An object dragged inside a Flex Layout takes the place it was dropped on; if a
-        // container's order didn't change, restore its children (Flex Layout would put them back)
-        // and refuse only when nothing else in the selection moved.
+        // An object dragged inside a Flex Layout takes the place it was dropped on; covered Flex
+        // children whose index didn't change are restored (Flex Layout would put them back) and
+        // excluded from `moved`, refusing only when nothing else in the selection moved.
         if !flex_candidates.is_empty() {
             let moved_set: HashSet<ItemId> = moved.iter().copied().map(ItemId).collect();
             let mut seen_children: HashSet<ItemId> = HashSet::new();
             let mut covered_children: Vec<(ItemId, ItemId)> = Vec::new();
             for &(_, flex_child, cid) in &flex_candidates {
                 if seen_children.insert(flex_child)
-                    && d.item(flex_child).is_some_and(|ch| all_shown_leaves_covered(ch, &moved_set))
+                    && d.item(flex_child).is_some_and(|ch| all_leaves_covered(ch, &moved_set))
                 {
                     covered_children.push((flex_child, cid));
                 }
@@ -1795,19 +1796,19 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
                 for &(flex_child, _) in &covered_children {
                     super::flex::drop_in_container(d, flex_child);
                 }
-                let touched_containers: HashSet<ItemId> = covered_children.iter().map(|&(_, cid)| cid).collect();
-                let unchanged: HashSet<ItemId> = touched_containers
-                    .into_iter()
-                    .filter(|cid| {
-                        let after: Vec<ItemId> = d.item(*cid).map(|c| c.children().iter().map(|ch| ch.id).collect()).unwrap_or_default();
-                        flex_before.get(cid).is_some_and(|before| *before == after)
+                let unchanged_children: HashSet<ItemId> = covered_children
+                    .iter()
+                    .filter(|&&(flex_child, cid)| {
+                        let before_idx = flex_before.get(&cid).and_then(|v| v.iter().position(|&i| i == flex_child));
+                        let after_idx = d.item(cid).and_then(|c| c.children().iter().position(|ch| ch.id == flex_child));
+                        before_idx == after_idx
                     })
+                    .map(|&(fc, _)| fc)
                     .collect();
-                if !unchanged.is_empty() {
-                    let covered_set: HashSet<ItemId> = covered_children.iter().map(|&(fc, _)| fc).collect();
+                if !unchanged_children.is_empty() {
                     let mut reverted: HashSet<u64> = HashSet::new();
-                    for &(id, flex_child, cid) in &flex_candidates {
-                        if covered_set.contains(&flex_child) && unchanged.contains(&cid) {
+                    for &(id, flex_child, _) in &flex_candidates {
+                        if unchanged_children.contains(&flex_child) {
                             if let Some(&old_xf) = flex_orig_xf.get(&id)
                                 && let Some(it) = d.item_mut(id)
                             {
@@ -1903,7 +1904,7 @@ fn move_content(s: &mut Session, ids: &[ItemId], d: Vec2) -> Result<Value> {
             }
             moved.push(id.0);
         }
-        if d.hypot() > 1e-9 && flex_descendants.iter().any(|&fc| doc.item(fc).is_some_and(|ch| all_shown_leaves_covered(ch, &frame_moved))) {
+        if d.hypot() > 1e-9 && flex_descendants.iter().any(|&fc| doc.item(fc).is_some_and(|ch| all_leaves_covered(ch, &frame_moved))) {
             return Err(bad(ID, "objects in a Flex Layout are positioned by their container; edit the Flex Layout settings instead"));
         }
         Ok(json!({"moved": moved.len(), "ids": moved}))
@@ -2204,7 +2205,8 @@ fn transform_again(s: &mut Session, p: &Value) -> Result<Value> {
                 (spec.run)(s, &q)?;
             }
             // Moving a copy selects the copies: later steps (and the next repeat) act on them.
-            if bool_or(params, "copy", false) {
+            // When `content` is true, `transform.move` moves content without creating copies.
+            if cmd == "transform.move" && bool_or(params, "copy", false) && !bool_or(params, "content", false) {
                 groups = vec![s.doc()?.selection.items.clone()];
             }
         }
@@ -10508,5 +10510,134 @@ mod transform_guard_tests {
         let gfx_x_after_repeat = s.doc().unwrap().doc.item(ItemId(g)).unwrap().graphic().unwrap().xf.translation().x;
         assert!((gfx_x_after_repeat - gfx_x_after_move - 10.0).abs() < 1e-6);
         assert_eq!(s.doc().unwrap().doc.item(ItemId(g)).unwrap().bounds(), frame_before);
+    }
+
+    #[test]
+    fn flex_child_multistate_group_allows_single_state_move_and_refuses_all_states() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let s0 = s.execute("frame.create", &json!({"rect": [20, 20, 40, 40]})).unwrap()["id"].as_u64().unwrap();
+        let s1 = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+        let mso = s.execute("states.create", &json!({"ids": [s0, s1]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [110, 0, 210, 50]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [mso, b]})).unwrap();
+        s.execute("flex.add", &json!({})).unwrap();
+        s.execute("flex.set", &json!({"justify": "flexStart"})).unwrap();
+
+        let s1_before = super::distribution_bounds(&s.doc().unwrap().doc, ItemId(s1)).unwrap();
+        let s0_before = super::distribution_bounds(&s.doc().unwrap().doc, ItemId(s0)).unwrap();
+        let r = s.execute("transform.move", &json!({"ids": [s0], "dx": 10, "dy": 0})).unwrap();
+        assert_eq!(r, json!({"moved": 1, "ids": [s0]}));
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(super::distribution_bounds(d, ItemId(s1)).unwrap(), s1_before);
+        assert!((super::distribution_bounds(d, ItemId(s0)).unwrap().x0 - (s0_before.x0 + 10.0)).abs() < 1e-6);
+
+        let s0_mid = super::distribution_bounds(d, ItemId(s0)).unwrap();
+        let r = s.execute("transform.move", &json!({"ids": [s0], "dx": 10, "dy": 0, "content": true})).unwrap();
+        assert_eq!(r, json!({"moved": 1, "ids": [s0]}));
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(super::distribution_bounds(d, ItemId(s1)).unwrap(), s1_before);
+        assert!((super::distribution_bounds(d, ItemId(s0)).unwrap().x0 - (s0_mid.x0 + 10.0)).abs() < 1e-6);
+
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("transform.move", &json!({"ids": [s0, s1], "dx": 10, "dy": 0})).is_err());
+        assert!(s.execute("transform.move", &json!({"ids": [mso], "dx": 10, "dy": 0})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+    }
+
+    #[test]
+    fn flex_move_excludes_unchanged_index_sibling_from_moved_ids() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let mut ids = Vec::new();
+        for x in [0.0, 110.0, 220.0] {
+            ids.push(s.execute("frame.create", &json!({"rect": [x, 0.0, x + 100.0, 50.0]})).unwrap()["id"].as_u64().unwrap());
+        }
+        s.execute("selection.set", &json!({"ids": ids})).unwrap();
+        let c = s.execute("flex.add", &json!({})).unwrap()["id"].as_u64().unwrap();
+        s.execute("flex.set", &json!({"justify": "flexStart"})).unwrap();
+
+        let x2_before = s.doc().unwrap().doc.item(ItemId(ids[2])).unwrap().bounds();
+        let r = s.execute("transform.move", &json!({"ids": [ids[0], ids[2]], "dx": 150, "dy": 0})).unwrap();
+        assert_eq!(r, json!({"moved": 1, "ids": [ids[0]]}));
+        let d = &s.doc().unwrap().doc;
+        let order: Vec<u64> = d.item(ItemId(c)).unwrap().children().iter().map(|ch| ch.id.0).collect();
+        assert_eq!(order, [ids[1], ids[0], ids[2]]);
+        assert_eq!(d.item(ItemId(ids[2])).unwrap().bounds(), x2_before);
+    }
+
+    #[test]
+    fn direct_transform_during_interaction_is_provisional_across_cancel_preview_and_commit() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let free = s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [free]})).unwrap();
+        s.execute("transform.move", &json!({"dx": 7, "dy": 0})).unwrap();
+
+        // Cancel discards both the preview and the direct transform run inside the interaction.
+        let before_cancel = s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0;
+        s.begin_interaction("Move").unwrap();
+        s.preview("transform.move", json!({"ids": [free], "dx": 25, "dy": 0})).unwrap();
+        s.execute("transform.move", &json!({"ids": [free], "dx": 1, "dy": 0})).unwrap();
+        s.cancel_interaction();
+        assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - before_cancel).abs() < 1e-6);
+        s.execute("transform.again", &json!({"ids": [free]})).unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - (before_cancel + 7.0)).abs() < 1e-6);
+
+        // A later preview restores the snapshot and discards the earlier provisional direct transform.
+        let before_overwrite = s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0;
+        s.execute("selection.set", &json!({"ids": [free]})).unwrap();
+        s.begin_interaction("Move").unwrap();
+        s.preview("transform.move", json!({"ids": [free], "dx": 25, "dy": 0})).unwrap();
+        s.execute("transform.move", &json!({"ids": [free], "dx": 1, "dy": 0})).unwrap();
+        s.preview("transform.move", json!({"ids": [free], "dx": 50, "dy": 0})).unwrap();
+        s.commit_interaction().unwrap();
+        let after_overwrite = s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0;
+        assert!((after_overwrite - (before_overwrite + 50.0)).abs() < 1e-6);
+        // Sequence includes the seeded +7 move; verify repeating on a fresh target applies +7 + 50 (not +58).
+        let probe = s.execute("frame.create", &json!({"rect": [10, 100, 60, 150]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("transform.again", &json!({"ids": [probe], "sequence": true})).unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(probe)).unwrap().bounds().x0 - (10.0 + 7.0 + 50.0)).abs() < 1e-6);
+
+        // Preview followed by direct move and commit preserves chronological order (latest is +1).
+        let before_commit = s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0;
+        s.execute("selection.set", &json!({"ids": [free]})).unwrap();
+        s.begin_interaction("Move").unwrap();
+        s.preview("transform.move", json!({"ids": [free], "dx": 25, "dy": 0})).unwrap();
+        s.execute("transform.move", &json!({"ids": [free], "dx": 1, "dy": 0})).unwrap();
+        s.commit_interaction().unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - (before_commit + 26.0)).abs() < 1e-6);
+        s.execute("transform.again", &json!({"ids": [free]})).unwrap();
+        assert!((s.doc().unwrap().doc.item(ItemId(free)).unwrap().bounds().x0 - (before_commit + 27.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn transform_again_sequence_with_content_and_copy_keeps_explicit_targets() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+        let g = s.execute("frame.create", &json!({"rect": [0, 200, 100, 250]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "p.png", "frame": g})).unwrap();
+        let f0 = s.execute("frame.create", &json!({"rect": [0, 0, 100, 50]})).unwrap()["id"].as_u64().unwrap();
+        let f1 = s.execute("frame.create", &json!({"rect": [110, 0, 210, 50]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.set", &json!({"ids": [f0, f1]})).unwrap();
+        s.execute("flex.add", &json!({})).unwrap();
+        s.execute("flex.set", &json!({"justify": "flexStart"})).unwrap();
+
+        s.execute("selection.set", &json!({"ids": [g]})).unwrap();
+        s.execute("transform.move", &json!({"dx": 10, "dy": 0, "content": true, "copy": true})).unwrap();
+        s.execute("transform.move", &json!({"dx": 15, "dy": 0})).unwrap();
+
+        let g_frame_before = s.doc().unwrap().doc.item(ItemId(g)).unwrap().bounds();
+        let g_gfx_before = s.doc().unwrap().doc.item(ItemId(g)).unwrap().graphic().unwrap().xf.translation().x;
+        let f0_before = s.doc().unwrap().doc.item(ItemId(f0)).unwrap().bounds();
+
+        s.execute("selection.set", &json!({"ids": [f0]})).unwrap();
+        s.execute("transform.again", &json!({"ids": [g], "sequence": true})).unwrap();
+
+        let d = &s.doc().unwrap().doc;
+        assert!((d.item(ItemId(g)).unwrap().graphic().unwrap().xf.translation().x - (g_gfx_before + 10.0)).abs() < 1e-6);
+        assert!((d.item(ItemId(g)).unwrap().bounds().x0 - (g_frame_before.x0 + 15.0)).abs() < 1e-6);
+        assert_eq!(d.item(ItemId(f0)).unwrap().bounds(), f0_before);
     }
 }
