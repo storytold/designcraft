@@ -56,13 +56,35 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
     // an object out of view adds no shapes and no work on its story.
     let clip = painter.clip_rect();
     let parent_items = doc.parents.iter().any(|p| !p.items.is_empty());
-    let mut table_hints = std::collections::HashMap::new();
+    let active_doc = app.session.active().filter(|st| std::ptr::eq(doc, std::sync::Arc::as_ptr(&st.doc)));
+    let table_hint_cache_id = active_doc.map(|_| egui::Id::unique(("table_hints", app.pane)));
+    let (mut table_hint_cache, save_table_hints) = if let (Some(st), Some(cache_id)) = (active_doc, table_hint_cache_id) {
+        let cached = painter.ctx().data(|d| d.get_temp::<TableHintCache>(cache_id));
+        if let Some(c) = cached
+            && c.uid == st.uid
+            && c.doc.upgrade().is_some_and(|d| std::sync::Arc::ptr_eq(&d, &st.doc))
+        {
+            (c, false)
+        } else {
+            (TableHintCache { doc: std::sync::Arc::downgrade(&st.doc), uid: st.uid, hints: TableHintMap::default() }, true)
+        }
+    } else {
+        (TableHintCache::default(), false)
+    };
+    let start_table_hints_len = table_hint_cache.hints.len();
     let (mut next_spread, mut next_page) = (0usize, 0usize);
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
         let a = slot.xf;
-        let mut grid_canvas =
-            GridlineCanvas { painter, xf, doc, cache: &app.session.cache, spread_bounds: slot.bounds, hints: &mut table_hints, clips: Vec::new() };
+        let mut grid_canvas = GridlineCanvas {
+            painter,
+            xf,
+            doc,
+            cache: &app.session.cache,
+            spread_bounds: slot.bounds,
+            hints: &mut table_hint_cache.hints,
+            clips: Vec::new(),
+        };
         // Parent items on document pages, and base parents' items on a parent spread: dotted edges.
         if parent_items {
             let first_page = match slot.spread {
@@ -137,6 +159,11 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
                 });
             }
         }
+    }
+    if let Some(cache_id) = table_hint_cache_id
+        && (save_table_hints || table_hint_cache.hints.len() != start_table_hints_len)
+    {
+        painter.ctx().data_mut(|d| d.insert_temp(cache_id, table_hint_cache));
     }
 }
 
@@ -262,6 +289,20 @@ impl TableHint {
     }
 }
 
+type TableHintMap = std::sync::Arc<std::collections::HashMap<designcraft_doc::StoryId, TableHint>>;
+
+#[derive(Clone, Default)]
+struct TableHintCache {
+    doc: std::sync::Weak<Document>,
+    uid: u64,
+    hints: TableHintMap,
+}
+
+#[cfg(test)]
+pub(super) fn table_hint_cache_ptr(ctx: &egui::Context, pane: u8) -> Option<usize> {
+    ctx.data(|d| d.get_temp::<TableHintCache>(egui::Id::unique(("table_hints", pane))).map(|c| std::sync::Arc::as_ptr(&c.hints) as usize))
+}
+
 fn anchor_pad(pos: &designcraft_doc::AnchorPosition, b: DRect) -> f64 {
     let base = b.width().max(b.height()).max(0.0);
     let extra = match pos {
@@ -320,6 +361,7 @@ fn story_table_hint_inner(
     let mut hint = TableHint::default();
     let mut max_w = 0.0f64;
     let mut total_neg_y = 0.0f64;
+    let mut max_cell_y = 0.0f64;
     for t in story.tables.values() {
         hint.any = true;
         let w: f64 = t.columns.iter().map(|c| c.width).filter(|w| w.is_finite() && *w > 0.0).sum();
@@ -328,7 +370,12 @@ fn story_table_hint_inner(
         let neg_after = if t.options.space_after.is_finite() { (-t.options.space_after).max(0.0) } else { f64::INFINITY };
         total_neg_y = add_pad(total_neg_y, add_pad(neg_before, neg_after));
         for c in &t.cells {
-            hint.merge(story_table_hint_inner(doc, &c.text, depth + 1, seen_stories));
+            let sub = story_table_hint_inner(doc, &c.text, depth + 1, seen_stories);
+            hint.any |= sub.any;
+            hint.anchored_overflow |= sub.anchored_overflow;
+            // A nested table starts inside its cell, at most the outer table's width from the frame edge.
+            max_w = max_pad(max_w, add_pad(w, sub.max_x));
+            max_cell_y = max_pad(max_cell_y, sub.max_y);
         }
     }
     let mut max_indent = 0.0f64;
@@ -369,7 +416,7 @@ fn story_table_hint_inner(
             max_w = max_pad(max_w, max_measure);
         }
         hint.max_x = max_pad(hint.max_x, add_pad(max_w, max_indent));
-        hint.max_y = max_pad(hint.max_y, add_pad(total_neg_y, neg_para_after));
+        hint.max_y = max_pad(hint.max_y, add_pad(add_pad(total_neg_y, neg_para_after), max_cell_y));
     }
     for n in &story.notes {
         hint.merge(story_table_hint_inner(doc, &n.text, depth + 1, seen_stories));
@@ -387,12 +434,7 @@ fn story_table_hint_inner(
     hint
 }
 
-fn story_table_hint_cached(
-    doc: &Document,
-    sid: designcraft_doc::StoryId,
-    story: &designcraft_doc::Story,
-    hints: &mut std::collections::HashMap<designcraft_doc::StoryId, TableHint>,
-) -> TableHint {
+fn story_table_hint_cached(doc: &Document, sid: designcraft_doc::StoryId, story: &designcraft_doc::Story, hints: &mut TableHintMap) -> TableHint {
     if story.tables.is_empty() && story.notes.is_empty() && story.objects.is_empty() {
         return TableHint::default();
     }
@@ -401,16 +443,11 @@ fn story_table_hint_cached(
     }
     let mut seen = vec![sid];
     let hint = story_table_hint_inner(doc, story, 0, &mut seen);
-    hints.insert(sid, hint);
+    std::sync::Arc::make_mut(hints).insert(sid, hint);
     hint
 }
 
-fn item_has_tables_cached(
-    doc: &Document,
-    it: &Item,
-    hints: &mut std::collections::HashMap<designcraft_doc::StoryId, TableHint>,
-    depth: usize,
-) -> bool {
+fn item_has_tables_cached(doc: &Document, it: &Item, hints: &mut TableHintMap, depth: usize) -> bool {
     if depth > PORT_GROUP_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
         return false;
     }
@@ -582,7 +619,7 @@ fn clip_segment(clips: &[ClipPoly], a: Point, b: Point, mut emit: impl FnMut(Poi
 struct GridlineCollector<'a, F> {
     doc: &'a Document,
     cache: &'a compose::Cache,
-    hints: &'a mut std::collections::HashMap<designcraft_doc::StoryId, TableHint>,
+    hints: &'a mut TableHintMap,
     clips: Vec<ClipPoly>,
     zoom: f64,
     visiting: Vec<designcraft_doc::ItemId>,
@@ -678,7 +715,7 @@ struct GridlineCanvas<'a> {
     doc: &'a Document,
     cache: &'a compose::Cache,
     spread_bounds: DRect,
-    hints: &'a mut std::collections::HashMap<designcraft_doc::StoryId, TableHint>,
+    hints: &'a mut TableHintMap,
     clips: Vec<ClipPoly>,
 }
 
@@ -772,7 +809,7 @@ fn draw_item_table_gridlines(g: &mut GridlineCanvas<'_>, it: &Item, a: Affine, s
 pub(super) fn table_gridlines(doc: &Document, cache: &compose::Cache, it: &Item) -> Vec<(Point, Point)> {
     let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else { return vec![] };
     let Some(story) = doc.story(tf.story) else { return vec![] };
-    let mut hints = std::collections::HashMap::new();
+    let mut hints = TableHintMap::default();
     if !story_table_hint_cached(doc, tf.story, story, &mut hints).any {
         return vec![];
     }

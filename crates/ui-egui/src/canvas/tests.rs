@@ -5682,3 +5682,111 @@ fn right_aligned_continuation_table_shows_gridlines_past_narrower_frame() {
         assert!(Rect::from_two_pos(q0, q1).expand(1.0).intersects(window));
     }
 }
+
+#[test]
+fn nested_overflowing_borderless_table_shows_gridlines_past_outer_width() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid = app.run("frame.create", json!({"rect": [100, 100, 200, 260], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+    let tid_outer = app.run("table.insert", json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let sid = {
+        let st = app.session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let inner_id = doc.alloc();
+        let mut inner = designcraft_doc::Table::new(inner_id, 2, 2, 0, 0, 300.0);
+        inner.options.border = designcraft_doc::CellStroke::none();
+        for c in &mut inner.cells {
+            c.strokes = std::array::from_fn(|_| designcraft_doc::CellStroke::none());
+            c.border_overrides = [true; 4];
+            c.stroke_defined = [true; 4];
+        }
+        let sid = out_frame(doc, fid).text_frame().unwrap().story;
+        let story = doc.story_mut(sid).unwrap();
+        let outer = std::sync::Arc::make_mut(story.tables.get_mut(&tid_outer).unwrap());
+        outer.columns[0].width = 200.0;
+        outer.columns[1].width = 100.0;
+        outer.cell_mut(0, 1).unwrap().text.insert_table(0, inner);
+        story.rev = story.rev.wrapping_add(1);
+        st.revision += 1;
+        sid
+    };
+
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let it = out_frame(&doc, fid);
+    let col = frames::layer_color(&doc, it);
+    let (a, _) = item_canvas_xf(&doc, &layout, it.id).unwrap();
+    let frame = a.transform_rect_bbox(it.bounds());
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(120.0, 200.0));
+    let xf = Xf { min: Pos2::ZERO, origin: Point::new(frame.x1 + 330.0, frame.y0 - 20.0), zoom: 1.0, rot: 0, pivot: window.center() };
+    let paint_at = |view_xf: Xf| {
+        let ctx = crate::test_window::context();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+            draw_frames(&app, &ui.painter_at(window), &view_xf, &doc, &layout);
+        });
+        out.textures_delta.clear();
+        let paths = out.shapes.iter().filter(|s| matches!(s.shape, egui::Shape::Path(_))).count();
+        let want = col.gamma_multiply(0.4);
+        let segs: Vec<_> = out
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == want => Some(points),
+                _ => None,
+            })
+            .collect();
+        (paths, segs)
+    };
+
+    let (paths, segs) = paint_at(xf);
+    assert_eq!(paths, 0, "outer frame sits strictly left of the viewport");
+    assert!(!segs.is_empty(), "nested overflowing table gridlines past outer table width must paint");
+    for [q0, q1] in segs {
+        assert!(Rect::from_two_pos(q0, q1).expand(1.0).intersects(window));
+    }
+
+    let far = Xf { origin: Point::new(frame.x1 + 650.0, frame.y0 - 20.0), ..xf };
+    app.session.cache.clear();
+    let (_, far_segs) = paint_at(far);
+    assert!(far_segs.is_empty());
+    assert!(app.session.cache.composed_for(&doc, sid).is_none(), "far-offscreen nested table story remains culled without composition");
+}
+
+#[test]
+fn table_hint_cache_reuses_entries_across_repaints_and_invalidates_on_edit() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid = app.run("frame.create", json!({"rect": [100, 100, 340, 260], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+    let tid = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    app.run("table.select", json!({"table": tid, "frame": fid, "what": "table"})).unwrap();
+    app.run("table.setCell", json!({"stroke": {"weight": 0}})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    let ctx = crate::test_window::context();
+    let step = |app: &mut DesignApp| {
+        let raw = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| show(app, ui));
+        out.textures_delta.clear();
+    };
+
+    step(&mut app);
+    let ptr1 = frames::table_hint_cache_ptr(&ctx, app.pane).expect("table hint cache populated on frame 1");
+    step(&mut app);
+    let ptr2 = frames::table_hint_cache_ptr(&ctx, app.pane).expect("table hint cache retained on frame 2");
+    assert_eq!(ptr2, ptr1, "TableHintCache must hit across consecutive repaints");
+
+    app.run("selection.set", json!({"ids": [fid]})).unwrap();
+    step(&mut app);
+    let ptr3 = frames::table_hint_cache_ptr(&ctx, app.pane).expect("table hint cache retained on selection.set");
+    assert_eq!(ptr3, ptr1, "selection.set must not rebuild TableHintCache");
+
+    app.run("table.select", json!({"table": tid, "frame": fid, "what": "table"})).unwrap();
+    app.run("table.setCell", json!({"stroke": {"weight": 1}})).unwrap();
+    step(&mut app);
+    let ptr4 = frames::table_hint_cache_ptr(&ctx, app.pane).expect("table hint cache rebuilt after document edit");
+    assert_ne!(ptr4, ptr1, "editing the document must invalidate TableHintCache");
+}
