@@ -623,3 +623,58 @@ fn index_cross_references_stay_out_of_the_endnote_story() {
     assert_eq!(refs, 1, "the See cross-reference is kept");
     assert_eq!(body(&d).index_refs.len(), 1, "in the body story");
 }
+
+/// `EndnoteOption` is written in `designmap.xml`'s preferences group, next to the `Preferences` part and before the text
+/// variables, layers, spreads and stories, where IDML's package schema puts it.
+#[test]
+fn endnote_options_go_in_the_designmaps_preferences_group() {
+    let d = import_idml(&package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&range("r1", "n1", "Note.")], "")).unwrap();
+    let map = zip_text(&export_idml(&d), "designmap.xml");
+    let at = |what: &str| map.find(what).unwrap_or_else(|| panic!("{what} in {map}"));
+    let option = at("<EndnoteOption");
+    assert!(at("<idPkg:Preferences") < option, "after the Preferences part");
+    for later in ["<TextVariable", "<Layer", "<idPkg:Spread", "<Section", "<idPkg:Story"] {
+        assert!(option < at(later), "before {later}");
+    }
+}
+
+/// `ShowEndnotePrefixSuffix` says where the prefix and suffix show: `NoPrefixSuffix` means there are none, whatever
+/// `EndnotePrefix` and `EndnoteSuffix` hold; on the references alone shows them on both, as DesignCraft does, and says
+/// so. `StartEndnoteNumberAt` is kept within IDML's 1 to 100000. Export writes where they show, and the number within
+/// those bounds.
+#[test]
+fn endnote_prefix_suffix_shown_and_start_number_bounds() {
+    let option = |shown: &str, start: &str| {
+        format!(
+            r#"<EndnoteOption StartEndnoteNumberAt="{start}" EndnotePrefix="[" EndnoteSuffix="]"><Properties><ShowEndnotePrefixSuffix type="enumeration">{shown}</ShowEndnotePrefixSuffix></Properties></EndnoteOption>"#
+        )
+    };
+    let read = |shown: &str, start: &str| {
+        crate::import_idml_report(
+            &package(&[r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#], &[&range("r1", "n1", "Note.")], &option(shown, start)),
+            &|_| None,
+        )
+        .unwrap()
+    };
+    let none = read("NoPrefixSuffix", "999999");
+    let o = &none.document.endnote_options;
+    assert_eq!((o.prefix.as_str(), o.suffix.as_str()), ("", ""), "not shown, so none");
+    assert_eq!(o.start_at, 100_000, "the start number within IDML's bounds");
+    let both = read("PrefixSuffixBoth", "4");
+    assert_eq!((both.document.endnote_options.prefix.as_str(), both.document.endnote_options.start_at), ("[", 4));
+    assert!(!both.warnings.iter().any(|w| w.contains("prefix")), "{:?}", both.warnings);
+    let refs_only = read("PrefixSuffixReference", "4");
+    assert_eq!(refs_only.document.endnote_options.suffix, "]", "kept");
+    assert!(refs_only.warnings.iter().any(|w| w.contains("prefix and suffix show only on the references")), "{:?}", refs_only.warnings);
+
+    // Export.
+    let mut d = both.document;
+    let written = |d: &Document| zip_text(&export_idml(d), "designmap.xml");
+    assert!(written(&d).contains(r#"<ShowEndnotePrefixSuffix type="enumeration">PrefixSuffixBoth</ShowEndnotePrefixSuffix>"#));
+    d.endnote_options.prefix.clear();
+    d.endnote_options.suffix.clear();
+    d.endnote_options.start_at = 250_000;
+    let map = written(&d);
+    assert!(map.contains(r#"<ShowEndnotePrefixSuffix type="enumeration">NoPrefixSuffix</ShowEndnotePrefixSuffix>"#), "{map}");
+    assert!(map.contains(r#"StartEndnoteNumberAt="100000""#), "{map}");
+}

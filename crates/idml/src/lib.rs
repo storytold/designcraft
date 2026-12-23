@@ -110,6 +110,9 @@ impl Unwritten {
     }
 }
 
+/// The highest number IDML's `StartEndnoteNumberAt` takes (its lowest is 1).
+pub(crate) const MAX_ENDNOTE_START: u32 = 100_000;
+
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
 /// stories (not in table cells or footnotes), so the stories are all there is to count; the
 /// tables include those nested in cells and footnotes. Hyphenation exceptions, colour profiles,

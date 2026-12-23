@@ -128,11 +128,13 @@ impl<'a> Ex<'a> {
             prop("RestartEndnoteNumbering", "Continuous"),
             prop("EndnoteMarkerPositioning", names::note_marker_out(designcraft_doc::Position::Superscript)),
             prop("ScopeValue", "EndnoteDocumentScope"),
+            // DesignCraft's prefix and suffix are on the references and the numbers in the frame alike.
+            prop("ShowEndnotePrefixSuffix", if o.prefix.is_empty() && o.suffix.is_empty() { "NoPrefixSuffix" } else { "PrefixSuffixBoth" }),
         ];
         let mut el = El::new("EndnoteOption")
             .attr("EndnoteTitle", &o.heading)
             .attr("EndnoteTitleStyle", names::style_self("ParagraphStyle", PARA_BUILTINS, &o.heading_style))
-            .attr("StartEndnoteNumberAt", o.start_at.max(1).to_string())
+            .attr("StartEndnoteNumberAt", o.start_at.clamp(1, crate::MAX_ENDNOTE_START).to_string())
             .attr("EndnoteTextStyle", names::style_self("ParagraphStyle", PARA_BUILTINS, &o.para_style))
             .attr("EndnoteSeparatorText", &o.separator)
             .attr("EndnotePrefix", &o.prefix)

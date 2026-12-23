@@ -252,13 +252,25 @@ impl<'r> Importer<'r> {
     pub(super) fn endnote_option(&mut self, e: &El) {
         let mut o = designcraft_doc::EndnoteOptions::default();
         if let Some(v) = e.get("StartEndnoteNumberAt").and_then(|v| v.trim().parse::<u32>().ok()) {
-            o.start_at = v.max(1);
+            o.start_at = v.clamp(1, crate::MAX_ENDNOTE_START);
         }
-        if let Some(v) = e.get("EndnotePrefix") {
-            o.prefix = v.to_string();
-        }
-        if let Some(v) = e.get("EndnoteSuffix") {
-            o.suffix = v.to_string();
+        // Where the prefix and suffix show: nowhere, so there are none; on the references or the numbers in the frame
+        // alone, which DesignCraft can't do, so they show on both and that is reported.
+        let shown = e.prop("ShowEndnotePrefixSuffix");
+        let shown = shown.as_deref().map(str::trim);
+        if shown != Some("NoPrefixSuffix") {
+            if let Some(v) = e.get("EndnotePrefix") {
+                o.prefix = v.to_string();
+            }
+            if let Some(v) = e.get("EndnoteSuffix") {
+                o.suffix = v.to_string();
+            }
+            if let Some(only @ ("PrefixSuffixReference" | "PrefixSuffixMarker")) = shown
+                && !(o.prefix.is_empty() && o.suffix.is_empty())
+            {
+                let place = if only == "PrefixSuffixReference" { "references" } else { "numbers in the endnote frame" };
+                self.warnings.push(format!("the endnote prefix and suffix show only on the {place} in the file; DesignCraft shows them on both"));
+            }
         }
         if let Some(v) = e.get("EndnoteSeparatorText") {
             o.separator = v.to_string();
