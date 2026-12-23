@@ -231,3 +231,34 @@ fn partly_overset_thread_warns_from_the_last_composed_line() {
         }
     }
 }
+
+#[test]
+fn turned_cell_keeps_its_glyph_and_anchored_overset_warnings_on_the_sheet() {
+    use designcraft_doc::{OBJECT_MARK, StoryId};
+    use std::sync::Arc;
+
+    let mut s = two_pages();
+    // The right edge of the cell is past the trim. At 180 degrees the line and
+    // its inline frame run back onto the sheet from that edge.
+    let host = run(&mut s, "frame.create", json!({"rect":[20,20,325,210],"content":"text"}));
+    let inner = run(&mut s, "frame.create", json!({"rect":[0,0,50,4],"content":"text","text":"Cannot fit."}));
+    let sid = StoryId(host["story"].as_u64().unwrap());
+    run(&mut s, "anchored.insert", json!({"ids":[inner["id"]],"story":sid.0,"pos":0,"position":"inline"}));
+    run(&mut s, "text.select", json!({"story":sid.0,"anchor":0,"focus":0}));
+    run(&mut s, "table.insert", json!({"rows":1,"cols":1}));
+    let story = Arc::make_mut(&mut s.doc_mut().unwrap().doc).story_mut(sid).unwrap();
+    let pos = story.text.find(OBJECT_MARK).unwrap();
+    let object = story.objects.remove(0);
+    story.delete(pos..pos + OBJECT_MARK.len_utf8());
+    let table = Arc::make_mut(story.tables.values_mut().next().unwrap());
+    table.columns[0].width = 300.0;
+    let cell = &mut table.cells[0];
+    cell.rotation = 180.0;
+    cell.text.insert(0, &format!("Inside the sheet न {OBJECT_MARK}"));
+    cell.text.objects[0] = object;
+
+    let warnings = sheet_warnings(&mut s, Some(1));
+    assert!(warnings.iter().any(|w| w.contains("missing-glyph")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("11 character(s)") && w.contains("do not fit")), "{warnings:?}");
+    assert!(sheet_warnings(&mut s, Some(2)).is_empty());
+}

@@ -22,6 +22,15 @@ impl Commands for DcCommands {
     }
 }
 
+/// The file service framework features pick files through (Import Theme… in Preferences); its panels are the app's
+/// (`DesignApp::file_panels`).
+static FILES: std::sync::OnceLock<Arc<dyn craft_host::Files>> = std::sync::OnceLock::new();
+
+/// Installs the file service of the first app made; the hosts built from then on use it.
+pub(crate) fn set_files(files: Arc<dyn craft_host::Files>) {
+    let _ = FILES.set(files);
+}
+
 /// The host for the interface language `lang` (`UiState::language`): the same `Arc` every frame, so the framework does not
 /// build its views again.
 pub(crate) fn host(lang: &str) -> Arc<Host> {
@@ -31,7 +40,10 @@ pub(crate) fn host(lang: &str) -> Arc<Host> {
         return host.clone();
     }
     let info = AppInfo { id: "designcraft", name: "DesignCraft", version: env!("CARGO_PKG_VERSION") };
-    let builder = Host::builder(info).commands(Arc::new(DcCommands { lang: lang.to_owned() }));
+    let mut builder = Host::builder(info).commands(Arc::new(DcCommands { lang: lang.to_owned() }));
+    if let Some(files) = FILES.get() {
+        builder = builder.files(files.clone());
+    }
     #[cfg(test)]
     let builder = builder.i18n(pinned_region());
     let host = Arc::new(builder.build());

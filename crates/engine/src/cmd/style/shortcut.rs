@@ -1,19 +1,20 @@
-//! Keyboard shortcuts of paragraph and character styles: the chord text a style keeps, and the rule that in one
-//! document a chord belongs to at most one of them.
+//! Keyboard shortcuts of paragraph, character, cell and table styles: the chord text a style keeps, and the rule that
+//! in one document a chord belongs to at most one style of any kind.
 //!
 //! A style keeps the keymap's canonical chord text (`Cmd+Alt+1`; `Cmd` is Ctrl off macOS), read by craft-keymap's
 //! `Chord::parse`, so modifier and key aliases (`ctrl+opt+esc`) are stored as the app's keymap writes them and a key
 //! it doesn't know is refused. Cmd and Ctrl count as one modifier when chords are compared: off macOS they are the
-//! same key.
+//! same key. The keymap does not tell numeric keypad keys from main keys, so a keypad digit is the same chord as the
+//! main digit.
 
 use craft_keymap::{Chord, Key, Mods, Platform, text_editing_chords};
-use designcraft_doc::Styles;
+use designcraft_doc::{StyleKind, Styles};
 use serde_json::Value;
 
 use super::{Result, bad};
 
 /// `p.shortcut`: `None` when absent, `Some("")` to clear, else the chord in canonical text.
-pub(super) fn param(cmd: &str, p: &Value) -> Result<Option<String>> {
+pub(crate) fn param(cmd: &str, p: &Value) -> Result<Option<String>> {
     match p.get("shortcut") {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(String::new())),
@@ -53,44 +54,47 @@ fn folded(text: &str) -> Option<Chord> {
     Chord::parse(text).ok().map(fold)
 }
 
-/// The style other than `own` (paragraph when its flag is true) whose shortcut is `chord`, as `(paragraph, name)`.
-fn holder<'a>(styles: &'a Styles, chord: Chord, own: (bool, &str)) -> Option<(bool, &'a str)> {
-    let paragraphs = styles.paragraph.iter().map(|s| (true, s.name.as_str(), s.shortcut.as_str()));
-    let characters = styles.character.iter().map(|s| (false, s.name.as_str(), s.shortcut.as_str()));
-    paragraphs.chain(characters).find(|&(para, name, sc)| (para, name) != own && folded(sc) == Some(chord)).map(|(para, name, _)| (para, name))
+/// Every style of the four kinds that take a shortcut (object styles have none) as `(kind, name, shortcut)`.
+fn shortcuts(styles: &Styles) -> impl Iterator<Item = (StyleKind, &str, &str)> {
+    let paragraphs = styles.paragraph.iter().map(|s| (StyleKind::Paragraph, s.name.as_str(), s.shortcut.as_str()));
+    let characters = styles.character.iter().map(|s| (StyleKind::Character, s.name.as_str(), s.shortcut.as_str()));
+    let cells = styles.cell.iter().map(|s| (StyleKind::Cell, s.name.as_str(), s.shortcut.as_str()));
+    let tables = styles.table.iter().map(|s| (StyleKind::Table, s.name.as_str(), s.shortcut.as_str()));
+    paragraphs.chain(characters).chain(cells).chain(tables)
+}
+
+/// The style other than `own` whose shortcut is `chord`.
+fn holder<'a>(styles: &'a Styles, chord: Chord, own: (StyleKind, &str)) -> Option<(StyleKind, &'a str)> {
+    shortcuts(styles).find(|&(kind, name, sc)| (kind, name) != own && folded(sc) == Some(chord)).map(|(kind, name, _)| (kind, name))
 }
 
 /// Refuses `chord` (canonical text) when another style holds it, naming that style.
-pub(super) fn check_free(cmd: &str, styles: &Styles, chord: &str, own: (bool, &str)) -> Result<()> {
+pub(crate) fn check_free(cmd: &str, styles: &Styles, chord: &str, own: (StyleKind, &str)) -> Result<()> {
     let Some(wanted) = folded(chord) else { return Ok(()) };
     match holder(styles, wanted, own) {
-        Some((para, name)) => {
-            let kind = if para { "paragraph" } else { "character" };
-            Err(bad(cmd, format!("{chord} is already the shortcut of {kind} style `{name}`")))
-        }
+        Some((kind, name)) => Err(bad(cmd, format!("{chord} is already the shortcut of {} style `{name}`", kind.label()))),
         None => Ok(()),
     }
 }
 
 /// Clears the shortcut of each style in `loaded` that a style may not hold: one the keymap can't read or that
-/// `checked` refuses, or one another style already holds. Styles the document had keep theirs, and loaded styles
-/// claim chords in load order, the first keeping it. Returns a sentence for each shortcut cleared.
-pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(bool, String)]) -> Vec<String> {
-    let is_loaded = |para: bool, name: &str| loaded.iter().any(|(p, n)| *p == para && n == name);
-    let kind = |para: bool| if para { "paragraph" } else { "character" };
-    let paragraphs = styles.paragraph.iter().map(|s| (true, &s.name, &s.shortcut));
-    let characters = styles.character.iter().map(|s| (false, &s.name, &s.shortcut));
-    let mut held: Vec<(Chord, bool, String)> = paragraphs
-        .chain(characters)
-        .filter(|(para, name, _)| !is_loaded(*para, name))
-        .filter_map(|(para, name, sc)| folded(sc).map(|c| (c, para, name.clone())))
+/// `checked` refuses, or one another style of any kind already holds. Styles the document had keep theirs, and loaded
+/// styles claim chords in load order, the first keeping it. Returns a sentence for each shortcut cleared.
+pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(StyleKind, String)]) -> Vec<String> {
+    let is_loaded = |kind: StyleKind, name: &str| loaded.iter().any(|(k, n)| *k == kind && n == name);
+    let mut held: Vec<(Chord, StyleKind, String)> = shortcuts(styles)
+        .filter(|&(kind, name, _)| !is_loaded(kind, name))
+        .filter_map(|(kind, name, sc)| folded(sc).map(|c| (c, kind, name.to_string())))
         .collect();
     let mut dropped = Vec::new();
-    for (para, name) in loaded {
-        let shortcut = if *para {
-            styles.paragraph.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut)
-        } else {
-            styles.character.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut)
+    for (kind, name) in loaded {
+        let kind = *kind;
+        let shortcut = match kind {
+            StyleKind::Paragraph => styles.paragraph.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut),
+            StyleKind::Character => styles.character.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut),
+            StyleKind::Cell => styles.cell.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut),
+            StyleKind::Table => styles.table.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut),
+            StyleKind::Object => None,
         };
         let Some(sc) = shortcut else { continue };
         if sc.trim().is_empty() {
@@ -99,23 +103,44 @@ pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(bool, String)]) -> Vec<
         let chord = match checked(sc) {
             Ok(c) => fold(c),
             Err(e) => {
-                dropped.push(format!("{} style `{name}`: {e}; its shortcut was not loaded", kind(*para)));
+                dropped.push(format!("{} style `{name}`: {e}; its shortcut was not loaded", kind.label()));
                 sc.clear();
                 continue;
             }
         };
-        if let Some((_, other_para, other)) = held.iter().find(|(c, ..)| *c == chord) {
+        if let Some((_, other_kind, other)) = held.iter().find(|(c, ..)| *c == chord) {
             dropped.push(format!(
                 "{} style `{name}`: shortcut `{chord}` is already the shortcut of {} style `{other}`; its shortcut was not loaded",
-                kind(*para),
-                kind(*other_para)
+                kind.label(),
+                other_kind.label()
             ));
             sc.clear();
         } else {
-            held.push((chord, *para, name.clone()));
+            held.push((chord, kind, name.clone()));
         }
     }
     dropped
+}
+
+/// [`drop_taken`] for the paragraph and character styles a paste or a copy of objects brought in from another
+/// document, in the document's list order.
+pub(crate) fn drop_adopted_taken(d: &mut designcraft_doc::Document, adopted: &designcraft_doc::AdoptedStyles) {
+    let st = &d.styles;
+    let claiming: Vec<(StyleKind, String)> = st
+        .paragraph
+        .iter()
+        .filter(|p| !p.shortcut.trim().is_empty() && adopted.paragraph.contains(&p.name))
+        .map(|p| (StyleKind::Paragraph, p.name.clone()))
+        .chain(
+            st.character
+                .iter()
+                .filter(|c| !c.shortcut.trim().is_empty() && adopted.character.contains(&c.name))
+                .map(|c| (StyleKind::Character, c.name.clone())),
+        )
+        .collect();
+    if !claiming.is_empty() {
+        drop_taken(d.styles_mut(), &claiming);
+    }
 }
 
 #[cfg(test)]
