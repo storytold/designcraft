@@ -1,6 +1,23 @@
 use super::{DesignApp, Value, json};
 use crate::app::file_dialogs::{Bound, with_path};
 
+/// Both the native Save continuation and explicit control paths use this same result handler.
+pub(super) fn export_book_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let Some(path) = p.get("path").and_then(Value::as_str) else {
+        return app.ask_save("Book.pdf", Bound::App, |app, path| export_book_pdf(app, &json!({"path":path})));
+    };
+    let result = app.run("book.exportPdf", json!({"path":path}));
+    if let Err(error) = &result {
+        app.ui.dialog = Some(crate::dialogs::Dialog::new(
+            "alert",
+            json!({
+                "title":"Export Book to PDF…", "file":path, "message":error
+            }),
+        ));
+    }
+    result
+}
+
 /// Save in a browser: download the document in the Save documents as format, asking first when
 /// that is IDML and IDML can't keep all of it; then run `after`.
 pub(super) fn download_document(app: &mut DesignApp, after: super::run::After) -> Result<Value, String> {
@@ -75,19 +92,125 @@ pub(super) fn export_png(app: &mut DesignApp, p: &Value) -> Result<Value, String
     }
 }
 
-/// File › Export IDML…: ask for a path, export through `file.exportIdml` and write the bytes with
-/// the platform writer (a download on the web).
+/// File › Export Images…: pages or spreads as image files through `file.exportPng` or
+/// `file.exportJpeg` (`format`: "png" or "jpeg"; the other options are theirs). Without a path it
+/// asks where to save; several images become numbered files beside that name, and the files of
+/// those that already exist are replaced only once the user has agreed. With a path it writes at
+/// once.
+pub(crate) fn export_images(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let st = app.session.active().ok_or("no document")?;
+    let png = p.get("format").and_then(Value::as_str) == Some("png");
+    if p.get("path").and_then(Value::as_str).is_none() {
+        let name = format!("{}.{}", st.doc.title, if png { "png" } else { "jpg" });
+        return ask_then_export(app, &name, p.clone(), export_images_chosen);
+    }
+    write_image_files(app, p)
+}
+
+/// The images of an Export Images with `p`'s options, as the engine would number them, or why it
+/// would refuse them: what the dialog checks before it asks for a file name.
+pub(crate) fn image_labels(app: &DesignApp, p: &Value) -> Result<Vec<String>, String> {
+    use designcraft_engine::EngineError;
+    let png = p.get("format").and_then(Value::as_str) == Some("png");
+    let mut params = if p.is_object() { p.clone() } else { json!({}) };
+    if let Some(o) = params.as_object_mut() {
+        o.remove("format");
+    }
+    designcraft_engine::cmd::image_labels(&app.session, png, &params).map_err(|e| match e {
+        EngineError::BadParams { msg, .. } => msg,
+        e => e.to_string(),
+    })
+}
+
+/// The name is chosen: the numbered files that exist already are replaced only when the user says
+/// so, as the Save panel's own question covers just the name it was given.
+fn export_images_chosen(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let files = image_files(app, p);
+    let p = p.clone();
+    app.ask_replace_files(Bound::Document, &files, move |app, _| write_image_files(app, &p))
+}
+
+/// The files an Export Images of `p` (with its path) would write besides the path itself, which is the name the Save
+/// panel already asked about: the numbered files of several images. Options the engine refuses give none: they are
+/// refused again, with their message, when it writes.
+fn image_files(app: &DesignApp, p: &Value) -> Vec<String> {
+    let Some(path) = p.get("path").and_then(Value::as_str) else { return Vec::new() };
+    let Ok(labels) = image_labels(app, p) else { return Vec::new() };
+    let numbered = labels.len() > 1;
+    labels.iter().map(|label| designcraft_engine::cmd::image_file_name(path, label, numbered)).filter(|file| file != path).collect()
+}
+
+/// Writes the images of `p` at its `path`.
+fn write_image_files(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let png = p.get("format").and_then(Value::as_str) == Some("png");
+    let path = p.get("path").and_then(Value::as_str).ok_or("no file name")?.to_string();
+    let mut params = if p.is_object() { p.clone() } else { json!({}) };
+    if let Some(o) = params.as_object_mut() {
+        o.remove("format");
+        o.remove("path");
+    }
+    let cmd = if png { "file.exportPng" } else { "file.exportJpeg" };
+    let r = write_images(app, cmd, params, &path)?;
+    let files = r["files"].as_array().map_or(0, Vec::len);
+    let msg = crate::i18n::tr(&app.ui.language, "Exported {count} image file(s)").replace("{count}", &files.to_string());
+    app.status(msg);
+    show_export_warnings(app, &path, &r);
+    Ok(r)
+}
+
+/// The images `cmd` makes, written at `path` (numbered beside it when there are several). The
+/// engine writes them where there is a file system; on the web they come back as bytes and go
+/// through the download writer.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_images(app: &mut DesignApp, cmd: &str, mut params: Value, path: &str) -> Result<Value, String> {
+    params["path"] = json!(path);
+    app.run(cmd, params)
+}
+#[cfg(target_arch = "wasm32")]
+fn write_images(app: &mut DesignApp, cmd: &str, params: Value, path: &str) -> Result<Value, String> {
+    let r = app.run(cmd, params)?;
+    let images = r["images"].as_array().cloned().unwrap_or_default();
+    let numbered = images.len() > 1;
+    let mut files = Vec::new();
+    for image in &images {
+        let pages: Vec<u64> = image["pages"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+        let label = match (pages.first(), pages.last()) {
+            (Some(a), Some(b)) if a != b => format!("{a}-{b}"),
+            (Some(a), _) => a.to_string(),
+            _ => String::new(),
+        };
+        let name = designcraft_engine::cmd::image_file_name(path, &label, numbered);
+        let bytes = designcraft_engine::cmd::base64_decode(image["base64"].as_str().unwrap_or_default());
+        let w = app.services.write.as_mut().ok_or("no writer")?;
+        w(&name, &bytes)?;
+        files.push(json!({"path": name, "page": image["page"], "pages": image["pages"], "bytes": bytes.len()}));
+    }
+    Ok(json!({"files": files, "pages": r["pages"], "warnings": r["warnings"]}))
+}
+
+/// Export IDML: native paths go through the engine's checked writer; the web
+/// exports bytes through the platform download writer.
 pub(super) fn export_idml(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
         let name = format!("{}.idml", st.doc.title);
         return ask_then_export(app, &name, p.clone(), export_idml);
     };
-    let r = app.run("file.exportIdml", json!({}))?;
-    let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
-    match app.services.write.as_mut() {
-        Some(w) => w(&path, &bytes).map(|_| json!({"path": path, "bytes": bytes.len()})),
-        None => Err("no writer".into()),
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let r = app.run("file.exportIdml", json!({"path": path}))?;
+        show_export_warnings(app, &path, &r);
+        Ok(r)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let r = app.run("file.exportIdml", json!({}))?;
+        let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
+        let w = app.services.write.as_mut().ok_or("no writer")?;
+        w(&path, &bytes)?;
+        let out = json!({"path": path, "bytes": bytes.len(), "warnings": r["warnings"].as_array().cloned().unwrap_or_default()});
+        show_export_warnings(app, &path, &out);
+        Ok(out)
     }
 }
 
@@ -101,6 +224,23 @@ pub(crate) fn export_epub(app: &mut DesignApp, p: &Value) -> Result<Value, Strin
         o.entry("cover").or_insert(json!(true));
     }
     export_bytes(app, &q, "epub", "file.exportEpub")
+}
+
+/// Print Booklet's OK: `file.printBooklet` with the dialog's options, to a file the user picks. A
+/// failure after the save dialog reopens `dialog` with the reason, so its options aren't lost.
+pub(crate) fn print_booklet(app: &mut DesignApp, p: &Value, dialog: crate::dialogs::Dialog) -> Result<Value, String> {
+    if p.get("path").and_then(Value::as_str).is_some() {
+        return export_bytes(app, p, "pdf", "file.printBooklet");
+    }
+    let name = format!("{}.pdf", app.session.active().ok_or("no document")?.doc.title);
+    ask_then_export(app, &name, p.clone(), move |app, q| {
+        export_bytes(app, q, "pdf", "file.printBooklet").inspect_err(|e| {
+            let mut d = dialog;
+            d.fields.insert("status".into(), json!(e));
+            d.announce_status = true;
+            app.ui.dialog = Some(d);
+        })
+    })
 }
 
 pub(super) fn export_bytes(app: &mut DesignApp, p: &Value, ext: &str, cmd: &str) -> Result<Value, String> {
@@ -141,19 +281,34 @@ fn show_export_warnings(app: &mut DesignApp, path: &str, result: &Value) {
     app.show_warnings("Export Warnings", &file, result);
 }
 
-/// View › Separations Preview (`view.separations`): updates the plate and the ink limit and
-/// reports the plates of the spread nearest the view center.
+/// View › Separations Preview (`view.separations`): updates the plate, the hidden plates and the
+/// ink limit and reports the plates of the spread nearest the view center.
 pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    let toggle = match p.get("toggle") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(v) => return Err(format!("`toggle`: an ink name, not {v}")),
+    };
+    if toggle.is_some() && (p.get("plate").is_some() || p.get("hide").is_some() || p.get("on") == Some(&Value::Bool(false))) {
+        return Err("give `toggle` alone".into());
+    }
     let mut sep = app.ui.separations.clone().unwrap_or_default();
     let mut on = app.ui.separations.is_some();
+    // Names given are stored by the plate the current spread prints by that name (a spot named
+    // `cyan` is not process Cyan), as the panel's plate rows send them. A name the spread doesn't
+    // print, or any name with no spread separated, is stored by its PDF name, a process ink's in
+    // title case, so one ink is always stored under one name.
+    let names_given = matches!(p.get("plate"), Some(Value::String(_))) || matches!(p.get("hide"), Some(Value::Array(_)));
+    let sheet = if app.session.active().is_some() && names_given { crate::separations::current_sheet(app).ok() } else { None };
+    let plate_name = |s: &str| crate::separations::stored_name_on(sheet.as_deref(), s);
     match p.get("plate") {
         Some(Value::String(s)) if s.eq_ignore_ascii_case("all") || s.is_empty() => {
             sep.plate = None;
+            sep.hidden.clear();
             on = true;
         }
         Some(Value::String(s)) => {
-            let process = ["Cyan", "Magenta", "Yellow", "Black"].into_iter().find(|n| n.eq_ignore_ascii_case(s));
-            sep.plate = Some(process.map_or_else(|| s.clone(), str::to_string));
+            sep.plate = Some(plate_name(s));
             on = true;
         }
         Some(Value::Null) => {
@@ -162,6 +317,27 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
         }
         Some(v) => return Err(format!("`plate`: an ink name, \"all\" or null, not {v}")),
         None => {}
+    }
+    match p.get("hide") {
+        None => {}
+        Some(Value::Null) => {
+            sep.hidden.clear();
+            on = true;
+        }
+        Some(v) => {
+            let names = v
+                .as_array()
+                .and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+                .ok_or_else(|| format!("`hide`: a list of ink names, not {v}"))?;
+            sep.hidden.clear();
+            for name in names {
+                let name = plate_name(name);
+                if !sep.hidden.contains(&name) {
+                    sep.hidden.push(name);
+                }
+            }
+            on = true;
+        }
     }
     match p.get("inkLimit") {
         Some(Value::Null) => sep.ink_limit = None,
@@ -172,45 +348,75 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
         }
         None => {}
     }
-    on |= sep.ink_limit.is_some();
+    on |= sep.ink_limit.is_some() || toggle.is_some();
     if let Some(v) = p.get("on").and_then(Value::as_bool) {
         on = v;
     }
+    let mut warning = None;
+    if on && let Some(name) = &toggle {
+        if app.session.active().is_none() {
+            return Err("no document".into());
+        }
+        let sheet = crate::separations::current_sheet(app)?;
+        sep.toggle(name, &sheet);
+        if sheet.ink(name).is_none() {
+            warning = Some(format!("this spread prints no `{name}` plate"));
+        }
+    }
+    // Turned off, the preview forgets its view: on again it starts with every plate shown.
     app.ui.separations = on.then_some(sep.clone());
-    let mut out = json!({"on": on, "plate": sep.plate.as_deref().unwrap_or("all"), "inkLimit": sep.ink_limit});
+    let mut out = json!({"on": on, "plate": sep.plate.as_deref().unwrap_or("all"), "inkLimit": sep.ink_limit, "hidden": sep.hidden});
     if on && app.session.active().is_some() {
         match crate::separations::current_sheet(app) {
             Ok(sheet) => {
                 if let Some(name) = &sep.plate
-                    && sheet.ink(name).is_none()
+                    && sheet.named(name).is_none()
                 {
-                    out["warning"] = json!(format!("this spread prints no `{name}` plate"));
+                    warning = Some(format!("this spread prints no `{name}` plate"));
                 }
                 out["spread"] = json!(sheet.spread);
                 out["dpi"] = json!(sheet.plates.dpi);
                 out["inks"] = sheet.inks().into_iter().map(|(name, spot)| json!({"name": name, "spot": spot})).collect();
+                out["shown"] = json!(sep.shown(&sheet));
             }
             Err(e) => out["error"] = json!(e),
         }
+    }
+    if let Some(w) = warning {
+        out["warning"] = json!(w);
     }
     Ok(out)
 }
 
 /// File › Export PDF…: ask for a path, export through `file.exportPdf` and write the bytes with the
-/// platform writer (a download on the web).
+/// platform writer (a download on the web). The name the export writes under is the one the
+/// document's next export proposes (#2712).
 pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    export_pdf_named(app, p, true)
+}
+
+/// As [`export_pdf`], but `remember_name` says whether the name this export reads and writes is
+/// the one the document's next *Export PDF…* proposes (#2712). The interactive PDF export keeps
+/// its own naming: it neither reads nor writes that memory.
+pub(super) fn export_pdf_named(app: &mut DesignApp, p: &Value, remember_name: bool) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
-        // A supplied title names the file, as it does in the dialog; else the name the document was
-        // last exported under (#2712); else the document's own name.
-        let title = p.get("title").and_then(Value::as_str).filter(|t| !t.is_empty());
-        let stem = title.or_else(|| app.pdf_export_stem()).unwrap_or(&st.doc.title);
-        let name = format!("{}.pdf", stem);
-        return ask_then_export(app, &name, p.clone(), export_pdf);
+        // A supplied title names the file, as it does in the dialog; else the name the document's
+        // last export saved under, unchanged (#2712); else the document's own name.
+        let name = match p.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+            Some(title) => format!("{title}.pdf"),
+            None if remember_name => app.pdf_export_name().map_or_else(|| format!("{}.pdf", st.doc.title), str::to_owned),
+            None => format!("{}.pdf", st.doc.title),
+        };
+        return ask_then_export(app, &name, p.clone(), move |app, q| export_pdf_named(app, q, remember_name));
     };
     let mut params = if p.is_object() { p.clone() } else { json!({}) };
     if let Some(o) = params.as_object_mut() {
         o.remove("path");
+    }
+    // A preset or the document's stored settings supply these themselves; a default here would override them.
+    let named = params.get("preset").is_some_and(|v| !v.is_null()) || params.get("useDocumentSettings").and_then(Value::as_bool) == Some(true);
+    if let Some(o) = params.as_object_mut().filter(|_| !named) {
         o.entry("bleed").or_insert(json!(true));
         o.entry("tagged").or_insert(json!(true));
         if app.ui.pdf_export.uses_global_flatten() && !app.ui.flattener.is_empty() {
@@ -223,7 +429,9 @@ pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String
     w(&path, &bytes)?;
     // The name this export wrote under is the one the document's next export proposes (#2712); a
     // write that failed leaves the previous name in place.
-    app.remember_pdf_export_stem(&path);
+    if remember_name {
+        app.remember_pdf_export_name(&path);
+    }
     let out = json!({"path": path, "bytes": bytes.len(), "pages": r["pages"], "warnings": r["warnings"]});
     show_export_warnings(app, &path, &out);
     Ok(out)

@@ -10,6 +10,7 @@ pub use craft_svg::tree::usvg;
 pub mod colour;
 mod eps;
 mod jpeg;
+mod paths;
 mod psd;
 mod resolution;
 mod tiff_reduced;
@@ -323,6 +324,7 @@ pub fn svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
     craft_svg::tree::parse(&xml, &limits, &options).ok()
 }
 
+pub use paths::{PsdKnot, PsdSubpath, SavedPath, saved_paths};
 pub use resolution::{orientation, raster_resolution};
 
 /// Natural size of a placed graphic in points: rasters at their embedded resolution when sane
@@ -394,27 +396,37 @@ pub(crate) fn over_rgba_budget(w: u32, h: u32) -> bool {
 /// Straight (non-premultiplied) RGBA8 of a raster in display sRGB: an embedded ICC profile is
 /// applied, and CMYK goes through its own profile or the working CMYK space ([`colour`]).
 pub fn decode_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
-    use colour::{DisplayColour, Pixels, to_display_rgba};
+    decode_rgba_as(bytes, &colour::ReadAs::STORED)
+}
+
+/// [`decode_rgba`] with the source profile and intent of a placed image's Image Color Settings.
+pub fn decode_rgba_as(bytes: &[u8], read: &colour::ReadAs) -> Option<image::RgbaImage> {
+    decode_rgba_in(bytes, read, &colour::DisplayColour::active())
+}
+
+/// [`decode_rgba_as`] with the colour context `display` (an exported document's) in place of the
+/// active one.
+pub fn decode_rgba_in(bytes: &[u8], read: &colour::ReadAs, display: &colour::DisplayColour) -> Option<image::RgbaImage> {
+    use colour::Pixels;
     if too_large_to_decode(bytes) {
         return None;
     }
     if is_psd(bytes) {
-        return psd::decode(bytes);
+        return psd::decode(bytes, read, display);
     }
     // An EPS is drawn as its proxy (preview, simple PostScript or placeholder); the document
     // keeps the EPS itself.
     if is_eps(bytes) {
-        return decode_rgba(&eps_proxy(bytes)?.0);
+        return decode_rgba_in(&eps_proxy(bytes)?.0, read, display);
     }
     let decoded = craft_image_codecs::decode_with(bytes, &decode_options()).ok()?;
     if decoded.layout().is_cmyk() {
         let raster = cmyk_raster(&decoded)?;
-        return to_display_rgba(Pixels::Cmyk(raster), decoded.icc.as_deref(), &DisplayColour::active());
+        return read.display_in(Pixels::Cmyk(raster), decoded.icc.as_deref(), display);
     }
     let rgba = image::RgbaImage::from_raw(decoded.width(), decoded.height(), decoded.to_rgba8())?;
-    let Some(icc) = decoded.icc.as_deref() else { return Some(rgba) };
     let px = if decoded.layout().is_gray() { Pixels::Gray(rgba) } else { Pixels::Rgb(rgba) };
-    to_display_rgba(px, Some(icc), &DisplayColour::active())
+    read.display_in(px, decoded.icc.as_deref(), display)
 }
 
 /// Straight RGBA8 of an RGB raster decoded under the normal RGBA budget and strictly converted
@@ -577,9 +589,15 @@ pub const MAX_REDUCED_SHRINK: u8 = jpeg::MAX_SHRINK;
 /// files whose size [`pixel_size`] cannot read, JPEGs whose full size is over the full decode's
 /// limit, and TIFFs whose reduced output or strip/tile band exceeds budget.
 pub fn decode_rgba_reduced(bytes: &[u8], shrink: u8) -> Option<image::RgbaImage> {
-    use colour::{DisplayColour, Pixels, to_display_rgba};
+    decode_rgba_reduced_as(bytes, shrink, &colour::ReadAs::STORED)
+}
+
+/// [`decode_rgba_reduced`] with the source profile and intent of a placed image's Image Color
+/// Settings.
+pub fn decode_rgba_reduced_as(bytes: &[u8], shrink: u8, read: &colour::ReadAs) -> Option<image::RgbaImage> {
+    use colour::Pixels;
     if tiff_reduced::is_tiff(bytes) {
-        return tiff_reduced::decode_reduced(bytes, shrink);
+        return tiff_reduced::decode_reduced(bytes, shrink, read);
     }
     // The size check must have a size to check: a header only the JPEG decoder reads is refused.
     pixel_size(bytes)?;
@@ -587,9 +605,9 @@ pub fn decode_rgba_reduced(bytes: &[u8], shrink: u8) -> Option<image::RgbaImage>
         return None;
     }
     let (rgba, has_colour) = jpeg::decode_reduced(bytes, shrink)?;
-    let Some(icc) = embedded_icc(bytes) else { return Some(rgba) };
+    let icc = embedded_icc(bytes);
     let px = if has_colour { Pixels::Rgb(rgba) } else { Pixels::Gray(rgba) };
-    to_display_rgba(px, Some(&icc), &DisplayColour::active())
+    read.display(px, icc.as_deref())
 }
 
 /// A CMYK raster's ink values, 8 bits per ink (0 = no ink, 255 = solid), as PDF's DeviceCMYK
@@ -609,6 +627,40 @@ pub(crate) fn default_tiff_page(bytes: &[u8]) -> Option<craft_image_codecs::Tiff
     let mut info = craft_image_codecs::tiff_info(bytes).ok()?;
     let page = info.default_page()?;
     (page < info.pages.len()).then(|| info.pages.swap_remove(page))
+}
+
+/// A Photoshop document in CMYK mode: [`decode_cmyk_psd`] keeps its inks, which [`decode_rgba`]
+/// converts to RGB.
+pub fn is_cmyk_psd(bytes: &[u8]) -> bool {
+    psd::is_cmyk(bytes)
+}
+
+/// The ink values (0 = no ink) of a CMYK Photoshop document's composite, with straight alpha;
+/// `None` for other modes or a damaged file.
+pub fn decode_cmyk_psd(bytes: &[u8]) -> Option<CmykRaster> {
+    psd::decode_cmyk(bytes)
+}
+
+/// A grey or duotone Photoshop document's composite with its own grey values (its profile not
+/// applied, unlike [`decode_rgba`]) and the embedded profile; `None` for other modes or a
+/// document without a profile.
+pub fn decode_grey_psd_with_profile(bytes: &[u8]) -> Option<(image::RgbaImage, Vec<u8>)> {
+    psd::decode_grey_with_profile(bytes)
+}
+
+/// The ink values (0 = no ink) of a CMYK or YCCK JPEG; `None` for other JPEGs and anything that
+/// doesn't decode.
+pub fn decode_cmyk_jpeg(bytes: &[u8]) -> Option<CmykRaster> {
+    if !is_cmyk_jpeg(bytes) || too_large_to_decode(bytes) {
+        return None;
+    }
+    let image = craft_image_codecs::decode_with(bytes, &decode_options()).ok()?;
+    image.layout().is_cmyk().then(|| cmyk_raster(&image)).flatten()
+}
+
+/// A JPEG whose pixels are CMYK (or YCCK): four inks, which the `image` crate turns into RGB.
+pub fn is_cmyk_jpeg(bytes: &[u8]) -> bool {
+    jpeg::is_cmyk(bytes)
 }
 
 /// A TIFF whose pixels are CMYK (PhotometricInterpretation Separated, four inks).

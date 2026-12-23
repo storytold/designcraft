@@ -336,42 +336,62 @@ fn uniform_visible_table_patterns_supply_continuous_rules_below_explicit_none() 
     assert!(composed.frames[0].tables[0].strokes.is_empty(), "explicit cell None is stronger than table patterns");
 }
 
+fn row_pattern(first: usize, next: usize, heavy: f64, thin: f64) -> designcraft_doc::AltStrokes {
+    designcraft_doc::AltStrokes {
+        first: first as u32,
+        next: next as u32,
+        first_stroke: CellStroke { weight: heavy, ..Default::default() },
+        next_stroke: CellStroke { weight: thin, ..Default::default() },
+        skip_first: 0,
+        skip_last: 0,
+    }
+}
+
+/// The weight of the horizontal rule at `y` that crosses the middle of `cell`.
+fn rule_across(fragment: &TableFrag, y: f64, cell: Rect) -> Option<f64> {
+    let mid = (cell.x0 + cell.x1) / 2.0;
+    fragment.strokes.iter().find(|s| s.a.y == y && s.b.y == y && s.a.x <= mid && s.b.x >= mid).map(|s| s.stroke.weight)
+}
+
 #[test]
-fn uniform_table_patterns_leave_header_and_footer_edges_unchanged() {
-    let mut table = Table::new(77, 2, 2, 1, 1, 100.0);
-    table.options.border = CellStroke::none();
-    table.options.row_strokes = Some(uniform_pattern(0.0));
-    table.options.column_strokes = Some(uniform_pattern(0.0));
+fn row_patterns_alternate_body_lines_and_column_patterns_reach_the_header() {
+    // One header row (source row 0) and six body rows (source rows 1..=6) with native cell strokes.
+    let mut table = rule_table(6, 2, 1, 0);
+    for cell in &mut table.cells {
+        cell.strokes = std::array::from_fn(|_| CellStroke::default());
+    }
+    table.options.row_strokes = Some(designcraft_doc::AltStrokes { skip_last: 1, ..row_pattern(1, 1, 3.0, 0.5) });
+    let column = uniform_pattern(2.0);
+    let column_weight = column.first_stroke.weight;
+    table.options.column_strokes = Some(column);
+    // Body row 1 (source row 2) supplies its bottom edge in column 0.
+    let supplied = 5.0;
+    set_rule(&mut table, 2, 0, 2, supplied, 0);
     let composed = compose_table(table);
     let fragment = &composed.frames[0].tables[0];
-    let header = fragment.cell(0, 0).unwrap().rect;
-    let body = fragment.cell(1, 0).unwrap().rect;
-    let footer = fragment.cell(3, 0).unwrap().rect;
-    assert!(fragment.strokes.iter().any(|s| s.a == Point::new(header.x1, header.y0) && s.b == Point::new(header.x1, header.y1)));
-    assert!(fragment.strokes.iter().any(|s| s.a == Point::new(footer.x1, footer.y0) && s.b == Point::new(footer.x1, footer.y1)));
-    assert!(!fragment.strokes.iter().any(|s| s.a.y == body.y1 && s.b.y == body.y1));
-    assert!(!fragment.strokes.iter().any(|s| s.a == Point::new(body.x1, body.y0) && s.b == Point::new(body.x1, body.y1)));
+    let rect = |r: usize, c: usize| fragment.cell(r, c).unwrap().rect;
+    let below = |r: usize, c: usize| rule_across(fragment, rect(r, c).y1, rect(r, c)).unwrap();
+    assert!(below(1, 1) > below(2, 1), "the first run is heavier than the next");
+    assert_eq!(below(3, 1), below(1, 1), "the third body line starts the pattern again");
+    assert_eq!(below(0, 1), CellStroke::default().weight, "the header/body line keeps the cell stroke");
+    assert_eq!(below(5, 1), CellStroke::default().weight, "Skip Last 1 frees the line above the last body row");
+    assert_eq!(below(2, 0), supplied, "a cell that supplies the edge wins over the pattern");
+    let header = rect(0, 0);
+    let in_header = |s: &&StrokeSeg| s.a.x == header.x1 && s.b.x == header.x1 && s.a.y <= header.y0 && s.b.y >= header.y1;
+    assert_eq!(fragment.strokes.iter().find(in_header).map(|s| s.stroke.weight), Some(column_weight), "the column pattern draws in the header row");
     assert_no_overlapping_rules(fragment);
 }
 
 #[test]
-fn unverified_nonuniform_or_skipped_pattern_phase_keeps_native_edges() {
-    for skipped in [false, true] {
-        let mut table = Table::new(77, 2, 2, 0, 0, 100.0);
-        table.options.border = CellStroke::none();
-        let mut pattern = uniform_pattern(2.0);
-        if skipped {
-            pattern.skip_first = 1;
-        } else {
-            pattern.next_stroke.weight = 3.0;
-        }
-        table.options.row_strokes = Some(pattern.clone());
-        table.options.column_strokes = Some(pattern);
-        let composed = compose_table(table);
-        let fragment = &composed.frames[0].tables[0];
-        assert_eq!(fragment.strokes.len(), 4);
-        assert!(fragment.strokes.iter().all(|s| s.stroke.weight == 1.0));
-    }
+fn a_split_table_continues_the_alternation() {
+    // Body lines 0, 1, 2 take heavy, thin, thin; two rows fit in each frame.
+    let mut table = rule_table(4, 1, 0, 0);
+    table.options.row_strokes = Some(row_pattern(1, 2, 3.0, 0.5));
+    let composed = compose_two_fragments(table, 59.0);
+    let (first, second) = (&composed.frames[0].tables[0], &composed.frames[1].tables[0]);
+    let first_line = rule_across(first, first.cell(1, 0).unwrap().rect.y0, first.cell(1, 0).unwrap().rect).unwrap();
+    let second_line = rule_across(second, second.cell(3, 0).unwrap().rect.y0, second.cell(3, 0).unwrap().rect).unwrap();
+    assert!(second_line < first_line, "frame 2's first line is body line 2 (next run), not a restarted first run");
 }
 
 #[test]

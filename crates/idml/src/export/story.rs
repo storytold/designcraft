@@ -1,5 +1,5 @@
 use super::common::{change_type, color_percent, uid, with_props, xref_format_self};
-use super::{CHAR_BUILTINS, CharFormat, El, Ex, ListType, NO_CHAR_ID, Node, PARA_BUILTINS, ParaAttrs, ParaFormat, Story, TOC_STYLE_ID, names, st};
+use super::{CHAR_BUILTINS, CharFormat, El, Ex, ListType, NO_CHAR_ID, Node, PARA_BUILTINS, ParaAttrs, ParaFormat, Story, names, st};
 
 impl<'a> Ex<'a> {
     /// `<GraphicLayerOption>` of a placed graphic: its layer attributes and nested layer tree.
@@ -103,12 +103,8 @@ impl<'a> Ex<'a> {
     // ---------- stories ----------
 
     pub(super) fn story_el(&mut self, s: &Story) -> El {
-        let toc = self.d.toc.as_ref().is_some_and(|t| t.story == s.id);
-        let mut el = El::new("Story")
-            .attr("Self", uid(s.id.0))
-            .attr("AppliedTOCStyle", if toc { TOC_STYLE_ID } else { "n" })
-            .attr("TrackChanges", "false")
-            .attr("StoryTitle", "$ID/");
+        let toc = self.toc_styles.iter().find(|t| t.stories.contains(&s.id)).map_or("n", |t| t.self_id.as_str());
+        let mut el = El::new("Story").attr("Self", uid(s.id.0)).attr("AppliedTOCStyle", toc).attr("TrackChanges", "false").attr("StoryTitle", "$ID/");
         el.push(crate::xml::from_craft(
             craft_idml::model::StoryPreference {
                 optical_margin_alignment: s.optical_margin.on,
@@ -344,6 +340,7 @@ impl<'a> Ex<'a> {
                 }
             };
             let mut out: Vec<Node> = Vec::new();
+            self.retyped_page_markers += count_retyped_page_markers(text);
             for (ci, ch) in text.char_indices() {
                 let ace = match ch {
                     st::PAGE_NUMBER | st::NEXT_PAGE_NUMBER | st::PREV_PAGE_NUMBER => Some("18"),
@@ -367,7 +364,9 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if let Some(t) = s.para_table(pi) {
-                        out.push(Node::El(self.table_el(t)));
+                        let mut el = self.table_el(t);
+                        Self::caption_attrs(&mut el, s, t);
+                        out.push(Node::El(el));
                     }
                 } else if ch == designcraft_doc::ANCHOR_MARK {
                     flush_text(&mut cur, &mut pending);
@@ -590,6 +589,12 @@ impl<'a> Ex<'a> {
         self.char_attrs(&mut el, &mut props, &f.over);
         with_props(el, props)
     }
+}
+
+/// Next and previous page number markers in `text`; IDML has only the current page number
+/// instruction, so the export writes them as that and warns.
+fn count_retyped_page_markers(text: &str) -> usize {
+    text.chars().filter(|&c| matches!(c, st::NEXT_PAGE_NUMBER | st::PREV_PAGE_NUMBER)).count()
 }
 
 /// The left stop the composer adds for a list's Tab Position, if it adds one.

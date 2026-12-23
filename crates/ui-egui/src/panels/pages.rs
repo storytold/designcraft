@@ -1,18 +1,21 @@
 //! Pages panel: parents at the top, document spreads with live thumbnails below.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, Weak};
 
-use designcraft_doc::{SpreadId, SpreadRef};
+use designcraft_color::cms::{self, ColorSettings, active_settings};
+use designcraft_doc::{Document, PageId, PageSide, SpreadId, SpreadRef};
+use designcraft_render::{RenderOptions, Rendered};
 use egui::Color32;
 use serde_json::json;
 
 use crate::DesignApp;
 
-/// What a thumbnail shows: a document page (absolute index) or a whole parent spread.
+/// What a thumbnail shows: a document page (by its stable id, so a move, insert or delete keeps
+/// the picture with the page) or a whole parent spread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ThumbOf {
-    Page(usize),
+    Page(PageId),
     Parent(SpreadId),
 }
 
@@ -22,9 +25,137 @@ type ThumbKey = (u64, ThumbOf, u32);
 /// The newest thumbnail of each page and parent, with the document revision it shows.
 static THUMBS: Mutex<Option<HashMap<ThumbKey, Thumb>>> = Mutex::new(None);
 
-/// A rendered thumbnail: the document revision, and, when it drew images still decoding in the
-/// background, the image generation and time (s) it was rendered at.
-type Thumb = (u64, Option<(u64, f64)>, egui::TextureHandle);
+/// A rendered thumbnail: the document revision, when it drew images still decoding in the
+/// background the image generation and time (s) it was rendered at, its texture, and what it was
+/// drawn from. `None` records a spread that can't be drawn, so it isn't retried every frame.
+type Thumb = (u64, Option<(u64, f64)>, Option<egui::TextureHandle>, Source);
+
+/// Thumbnails the background worker is drawing ([`begin`] reserves a slot).
+#[cfg(not(target_arch = "wasm32"))]
+static PENDING: Mutex<Option<HashSet<ThumbKey>>> = Mutex::new(None);
+
+/// Thumbnails drawn at once; the rest wait for later frames, so scrolling never queues a whole
+/// document.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_IN_FLIGHT: usize = 4;
+
+/// The document and compositions a thumbnail was drawn from. Moving the caret or selecting gives
+/// the document a new revision without changing either, and an edit on one page leaves the
+/// others as they were: those thumbnails are still current. They are not kept alive for this.
+/// Last, the colour settings it was drawn in, `None` when they changed while it was drawn: they
+/// follow the document shown, which may no longer be the thumbnail's.
+type Source = (Weak<Document>, Weak<designcraft_compose::Cache>, Option<ColorSettings>);
+
+/// Draw a thumbnail of `doc` composed in `cache` with `draw`, and record what it was drawn from.
+fn sourced(doc: &Arc<Document>, cache: &Arc<designcraft_compose::Cache>, draw: impl FnOnce() -> Option<Drawn>) -> (Source, Option<Drawn>) {
+    let (generation, colors) = (cms::generation(), active_settings());
+    let drawn = draw();
+    let colors = (generation == cms::generation() && colors == active_settings()).then_some(colors);
+    ((Arc::downgrade(doc), Arc::downgrade(cache), colors), drawn)
+}
+
+/// Whether a thumbnail of `of` drawn from `drawn` still shows `doc` composed in `cache`, colour
+/// settings aside.
+///
+/// It does when the document is the same `Arc` in the same cache (a caret move or selection), or
+/// when the changes between the drawn document and `doc` are known (see [`changed_spreads`]) and:
+/// for a page, none is on the page's spread and the page is still at the same place; for a parent,
+/// nothing more is checked, as a change to a parent spread gives no known changes.
+///
+/// It does not when the document it was drawn from or its cache is gone, when the cache was
+/// replaced (reloaded fonts), or when the changes are not known: conditions, stroke styles, inks,
+/// document fonts, hyphenation exceptions, endnote options or alpha outlines differ, any story has
+/// endnotes or a list continues across stories, or the damage is the whole document (a parent,
+/// style, section or footnote change, or text shown from other stories).
+fn still_current(drawn: &Source, doc: &Arc<Document>, cache: &Arc<designcraft_compose::Cache>, of: ThumbOf) -> bool {
+    let (Some(old), Some(old_cache)) = (drawn.0.upgrade(), drawn.1.upgrade()) else { return false };
+    // Reloaded fonts compose the same document in a new cache.
+    if !Arc::ptr_eq(&old_cache, cache) {
+        return false;
+    }
+    if Arc::ptr_eq(&old, doc) {
+        return true;
+    }
+    let Some(spreads) = changed_spreads(&old, doc, cache) else { return false };
+    match of {
+        ThumbOf::Page(id) => {
+            let at = |d: &Document| d.pages().find(|(_, _, page)| page.id == id).map(|(abs, si, _)| (abs, si));
+            let (Some((abs, si)), Some(was)) = (at(doc), at(&old)) else { return false };
+            (abs, si) == was && !spreads.contains(&SpreadRef::Doc(si))
+        }
+        ThumbOf::Parent(_) => true,
+    }
+}
+
+/// The changes between two documents composed in a cache, shared by every thumbnail drawn from the
+/// older one: (older, newer, cache, the spreads they changed).
+type Changes = (Weak<designcraft_doc::Document>, Weak<designcraft_doc::Document>, Weak<designcraft_compose::Cache>, Option<Vec<SpreadRef>>);
+
+thread_local! {
+    /// The comparisons with the current document, so each older document is compared with it
+    /// once. Thumbnails are compared on the interface thread only; per thread, tests running in
+    /// parallel don't evict each other's comparisons.
+    static CHANGES: std::cell::RefCell<Vec<Changes>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Documents compared on this thread.
+    static THUMB_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The spreads where `doc` differs from `old`, both composed in `cache`, or None when the change
+/// can show anywhere: a parent spread changed, or a document-wide input.
+fn changed_spreads(
+    old: &Arc<designcraft_doc::Document>,
+    doc: &Arc<designcraft_doc::Document>,
+    cache: &Arc<designcraft_compose::Cache>,
+) -> Option<Vec<SpreadRef>> {
+    let (o, d, c) = (Arc::downgrade(old), Arc::downgrade(doc), Arc::downgrade(cache));
+    let found = CHANGES.with_borrow_mut(|known| {
+        let found = known.iter().find(|k| Weak::ptr_eq(&k.0, &o) && Weak::ptr_eq(&k.1, &d) && Weak::ptr_eq(&k.2, &c)).map(|k| k.3.clone());
+        if found.is_none() {
+            // Comparisons with an earlier current document are not asked for again.
+            known.retain(|k| Weak::ptr_eq(&k.1, &d));
+        }
+        found
+    });
+    if let Some(spreads) = found {
+        return spreads;
+    }
+    #[cfg(test)]
+    THUMB_COMPARISONS.with(|n| n.set(n.get() + 1));
+    let spreads = compare(old, doc, cache);
+    CHANGES.with_borrow_mut(|known| known.push((o, d, c, spreads.clone())));
+    spreads
+}
+
+/// [`changed_spreads`], computed.
+fn compare(old: &designcraft_doc::Document, doc: &designcraft_doc::Document, cache: &designcraft_compose::Cache) -> Option<Vec<SpreadRef>> {
+    // What composition and rendering read but damage doesn't compare: hidden conditions, named
+    // stroke styles, inks, document fonts, alpha contours, hyphenation exceptions and endnote options.
+    if old.conditions != doc.conditions
+        || old.stroke_styles != doc.stroke_styles
+        || old.inks != doc.inks
+        || old.font_scope != doc.font_scope
+        || old.hyphenation_exceptions != doc.hyphenation_exceptions
+        || old.endnote_options != doc.endnote_options
+        || old.alpha_outlines.len() != doc.alpha_outlines.len()
+        || old.alpha_outlines.iter().zip(&doc.alpha_outlines).any(|(a, b)| !Arc::ptr_eq(a, b))
+    {
+        return None;
+    }
+    // Endnote numbers and lists that continue across stories follow text on other pages.
+    if old.stories.values().chain(doc.stories.values()).any(|s| !s.endnotes.is_empty())
+        || doc.settings.lists.iter().any(|l| l.continue_across_stories)
+    {
+        return None;
+    }
+    // Any change to a parent spread gives no regions.
+    let mut spreads: Vec<SpreadRef> = designcraft_render::damage::damage_with(old, doc, Some(cache))?.into_iter().map(|(r, _)| r).collect();
+    spreads.dedup();
+    Some(spreads)
+}
 
 /// How soon (s) a thumbnail drawn with images still decoding is rendered again once more have
 /// finished: a page of photos decoding one after another re-renders a few times, not once each.
@@ -55,10 +186,11 @@ thread_local! {
     static THUMB_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The thumbnail of `of`, `h` points high. A thumbnail of an older revision stays on screen until
-/// the document has been unchanged for [`THUMB_QUIET_SECS`]; after that, at most
-/// [`THUMB_REFRESHES_PER_FRAME`] of them are drawn again per frame.
-fn thumb(app: &mut DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Option<egui::TextureHandle> {
+/// The thumbnail of `of`, `h` points high, or `None` until one is ready. A thumbnail of an older
+/// revision stays on screen until the document has been unchanged for [`THUMB_QUIET_SECS`]; after
+/// that, at most [`THUMB_REFRESHES_PER_FRAME`] of them are drawn again per frame, on a background
+/// thread so the panel never waits for pixels.
+fn thumb(app: &DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Option<egui::TextureHandle> {
     let st = app.session.active()?;
     let key = (st.uid, of, h.round() as u32);
     let clock_id = egui::Id::unique("pages_thumb_clock");
@@ -75,21 +207,24 @@ fn thumb(app: &mut DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Optio
     if now < clock.changed_at {
         clock.changed_at = now;
     }
+    let mut older = None;
     let mut g = THUMBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let map = g.get_or_insert_with(HashMap::new);
     if changed {
         // Drop the thumbnails of pages and parents the document no longer has.
-        let pages = st.doc.page_count();
+        let pages: HashSet<PageId> = st.doc.pages().map(|(_, _, page)| page.id).collect();
         map.retain(|k, _| {
             k.0 != st.uid
                 || match k.1 {
-                    ThumbOf::Page(abs) => abs < pages,
+                    ThumbOf::Page(id) => pages.contains(&id),
                     ThumbOf::Parent(id) => st.doc.parent_index(id).is_some(),
                 }
         });
     }
-    if let Some((rev, pending, t)) = map.get(&key) {
-        if *rev == st.revision {
+    if let Some((rev, pending, tex, drawn)) = map.get_mut(&key) {
+        // Drawn in other colour settings, it is drawn again whatever the document's revision.
+        let in_colors = drawn.2.as_ref() == Some(&active_settings());
+        if *rev == st.revision && in_colors {
             // Images it drew as decoding have finished since: draw it again, in batches.
             let stale = pending.and_then(|(images, at)| (images != designcraft_render::images::generation()).then_some(at + THUMB_IMAGES_SECS - now));
             match stale {
@@ -99,51 +234,268 @@ fn thumb(app: &mut DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Optio
                         ctx.request_repaint_after(after);
                     }
                     ctx.data_mut(|d| d.insert_temp(clock_id, clock));
-                    return Some(t.clone());
+                    return tex.clone();
                 }
             }
         }
         let wait = THUMB_QUIET_SECS - (now - clock.changed_at);
+        // Asked only once it would be drawn again, so the frames of each keystroke compare nothing.
+        if wait <= 0.0 && in_colors && *rev != st.revision && still_current(drawn, &st.doc, &app.session.cache, of) {
+            // Nothing it shows changed: it is of this revision too, and costs no render.
+            *rev = st.revision;
+            drawn.0 = Arc::downgrade(&st.doc);
+            ctx.data_mut(|d| d.insert_temp(clock_id, clock));
+            return tex.clone();
+        }
         if wait > 0.0 || clock.refreshed >= THUMB_REFRESHES_PER_FRAME {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.0)));
             ctx.data_mut(|d| d.insert_temp(clock_id, clock));
-            return Some(t.clone());
+            return tex.clone();
         }
         clock.refreshed += 1;
+        older = tex.clone();
     }
+    drop(g);
     ctx.data_mut(|d| d.insert_temp(clock_id, clock));
     #[cfg(test)]
     THUMB_RENDERS.with(|n| n.set(n.get() + 1));
-    let px = h as f64 * ctx.pixels_per_point() as f64;
-    let mut r = designcraft_render::Renderer::new();
-    r.threads = 0;
-    // Thumbnails don't wait for decodes: images still decoding are drawn when they finish.
-    let opts = designcraft_render::RenderOptions { printing_only: true, defer_images: true, ..Default::default() };
+    let px = (h as f64 * ctx.pixels_per_point() as f64).max(1.0);
     let images = designcraft_render::images::generation();
+    // Background: the panel keeps showing the previous revision instead of waiting for pixels.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !inline() {
+        if begin(key) {
+            worker::submit(
+                ctx,
+                worker::Job {
+                    key,
+                    rev: st.revision,
+                    images,
+                    at: now,
+                    doc: std::sync::Arc::clone(&st.doc),
+                    cache: std::sync::Arc::clone(&app.session.cache),
+                    px,
+                },
+            );
+        }
+        return older;
+    }
+    let (source, drawn) = sourced(&st.doc, &app.session.cache, || draw_inline(&st.doc, &app.session.cache, key.1, px));
+    store(ctx, Finished { key, rev: st.revision, images, at: now, source, drawn });
+    THUMBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|m| m.get(&key)).and_then(|(_, _, tex, _)| tex.clone())
+}
+
+/// Thumbnails are drawn on a background thread. The tests and the web build draw them inline, so
+/// a frame stays deterministic (and wasm has no threads); `DESIGNCRAFT_SYNC_RENDER` does the same
+/// in a debugging session, like the canvas.
+#[cfg(not(target_arch = "wasm32"))]
+fn inline() -> bool {
+    cfg!(any(test, target_arch = "wasm32")) || std::env::var_os("DESIGNCRAFT_SYNC_RENDER").is_some()
+}
+
+/// A drawn thumbnail: its pixels, its texture name, and whether it drew images still decoding.
+struct Drawn {
+    img: Rendered,
+    name: String,
+    images_pending: bool,
+}
+
+/// Draw thumbnail `of` at `px` device pixels high.
+fn draw(r: &mut designcraft_render::Renderer, doc: &Document, cache: &designcraft_compose::Cache, of: ThumbOf, px: f64) -> Option<Drawn> {
+    // Thumbnails don't wait for decodes: images still decoding are drawn when they finish. A
+    // linked image is drawn from its proxy, so a page of photos isn't decoded at full size.
+    let opts = RenderOptions { printing_only: true, defer_images: true, proxies: true, ..Default::default() };
     let (img, name) = match of {
-        ThumbOf::Page(abs) => {
-            let page = st.doc.page(abs)?;
-            let img = r.render_page(&st.doc, &app.session.cache, abs, px / page.height.max(1e-6), false, &opts)?;
-            (img, format!("thumb{abs}"))
+        ThumbOf::Page(id) => {
+            // The cache follows the page's id; rendering still needs where it is now.
+            let abs = doc.pages().find(|(_, _, page)| page.id == id).map(|(abs, _, _)| abs)?;
+            let page = doc.page(abs)?;
+            let img = r.render_page(doc, cache, abs, px / page.height.max(1e-6), false, &opts)?;
+            (img, format!("thumb{}", id.0))
         }
         ThumbOf::Parent(id) => {
-            let i = st.doc.parent_index(id)?;
-            let b = st.doc.parents.get(i)?.bounds();
+            let i = doc.parent_index(id)?;
+            let b = doc.parents.get(i)?.bounds();
             if !(b.width() > 0.0 && b.height() > 0.0) {
                 return None;
             }
             let scale = (px / b.height()).min(MAX_THUMB_W / b.width());
             let (w, h) = ((b.width() * scale).round().max(1.0) as u32, (b.height() * scale).round().max(1.0) as u32);
             let view = designcraft_geom::Affine::scale(scale) * designcraft_geom::Affine::translate(-b.origin().to_vec2());
-            let o = designcraft_render::RenderOptions { background: Some([255, 255, 255, 255]), ..opts };
+            let o = RenderOptions { background: Some([255, 255, 255, 255]), ..opts };
             let placed = [designcraft_render::Placed { spread: SpreadRef::Parent(i), xf: designcraft_geom::Affine::IDENTITY }];
-            (r.render(&st.doc, &app.session.cache, &placed, (w, h), view, &o), format!("thumbp{}", id.0))
+            (r.render(doc, cache, &placed, (w, h), view, &o), format!("thumbp{}", id.0))
         }
     };
-    let ci = egui::ColorImage::from_rgba_premultiplied([img.width as usize, img.height as usize], &img.pixels);
-    let tex = crate::widgets::load_texture(ctx, format!("{name}_{}", h.round()), ci, egui::TextureOptions::LINEAR);
-    map.insert(key, (st.revision, r.images_pending().then_some((images, now)), tex.clone()));
-    Some(tex)
+    Some(Drawn { img, name, images_pending: r.images_pending() })
+}
+
+thread_local! {
+    /// Drawing inline reuses one renderer (its glyph and image caches make the next thumbnail
+    /// cheap) rather than building one per thumbnail.
+    static INLINE_RENDERER: std::cell::RefCell<Option<designcraft_render::Renderer>> = const { std::cell::RefCell::new(None) };
+}
+
+fn draw_inline(doc: &Document, cache: &designcraft_compose::Cache, of: ThumbOf, px: f64) -> Option<Drawn> {
+    INLINE_RENDERER.with(|cell| {
+        let mut g = cell.borrow_mut();
+        let r = g.get_or_insert_with(|| {
+            let mut r = designcraft_render::Renderer::new();
+            r.threads = 0;
+            r
+        });
+        draw(r, doc, cache, of, px)
+    })
+}
+
+/// A thumbnail drawn for `key` at document revision `rev` from `source`, with the image generation
+/// and time it started from.
+struct Finished {
+    key: ThumbKey,
+    rev: u64,
+    images: u64,
+    at: f64,
+    source: Source,
+    drawn: Option<Drawn>,
+}
+
+/// Upload a finished thumbnail under its key (or remember that it can't be drawn).
+fn store(ctx: &egui::Context, done: Finished) {
+    let Finished { key, rev, images, at, source, drawn } = done;
+    let (tex, pending) = match drawn {
+        Some(Drawn { img, name, images_pending }) => {
+            let ci = egui::ColorImage::from_rgba_premultiplied([img.width as usize, img.height as usize], &img.pixels);
+            let tex = crate::widgets::load_texture(ctx, format!("{name}_{}", key.2), ci, egui::TextureOptions::LINEAR);
+            (Some(tex), images_pending.then_some((images, at)))
+        }
+        None => (None, None),
+    };
+    let mut g = THUMBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    g.get_or_insert_with(HashMap::new).insert(key, (rev, pending, tex, source));
+}
+
+/// Reserve a background slot for `key`: false when it is already being drawn or the slots are
+/// full (a later frame tries again).
+#[cfg(not(target_arch = "wasm32"))]
+fn begin(key: ThumbKey) -> bool {
+    let mut g = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let set = g.get_or_insert_with(HashSet::new);
+    set.len() < MAX_IN_FLIGHT && set.insert(key)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ended(key: ThumbKey) {
+    let mut g = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(set) = g.as_mut() {
+        set.remove(&key);
+    }
+}
+
+/// Background thumbnail rendering: one thread with its own renderer, so the Pages panel never
+/// blocks the interface.
+#[cfg(not(target_arch = "wasm32"))]
+mod worker {
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use super::{Document, Drawn, Finished, ThumbKey, draw, ended, sourced, store};
+
+    pub(super) struct Job {
+        pub key: ThumbKey,
+        pub rev: u64,
+        pub images: u64,
+        pub at: f64,
+        pub doc: Arc<Document>,
+        pub cache: Arc<designcraft_compose::Cache>,
+        pub px: f64,
+    }
+
+    struct Worker {
+        jobs: Sender<Job>,
+        done: Mutex<Receiver<Finished>>,
+    }
+
+    static WORKER: OnceLock<Option<Worker>> = OnceLock::new();
+
+    fn worker(ctx: &egui::Context) -> Option<&'static Worker> {
+        WORKER
+            .get_or_init(|| {
+                let (jobs, job_rx) = std::sync::mpsc::channel::<Job>();
+                let (result_tx, result_rx) = std::sync::mpsc::channel::<Finished>();
+                let ctx = ctx.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("designcraft-thumbs".into())
+                    .spawn(move || serve(job_rx, result_tx, |r, job| draw(r, &job.doc, &job.cache, job.key.1, job.px), || ctx.request_repaint()));
+                if spawned.is_err() {
+                    return None;
+                }
+                Some(Worker { jobs, done: Mutex::new(result_rx) })
+            })
+            .as_ref()
+    }
+
+    /// Draw every queued job and send each result. A panic on one row must not end this loop: its
+    /// slot would never be freed, and after four the panel would draw no thumbnail at all again.
+    /// The drawing and the wake-up are parameters so a test can drive the real loop.
+    pub(super) fn serve(
+        job_rx: Receiver<Job>,
+        result_tx: Sender<Finished>,
+        mut draw: impl FnMut(&mut designcraft_render::Renderer, &Job) -> Option<Drawn>,
+        repaint: impl Fn(),
+    ) {
+        let mut r = designcraft_render::Renderer::new();
+        r.threads = 0;
+        while let Ok(job) = job_rx.recv() {
+            let mut panicked = false;
+            let (source, drawn) = sourced(&job.doc, &job.cache, || {
+                let (drawn, failed) = contained(|| draw(&mut r, &job));
+                panicked = failed;
+                drawn
+            });
+            if panicked {
+                // Its caches may be inconsistent after a panic: start clean.
+                r = designcraft_render::Renderer::new();
+                r.threads = 0;
+            }
+            if result_tx.send(Finished { key: job.key, rev: job.rev, images: job.images, at: job.at, source, drawn }).is_err() {
+                break;
+            }
+            repaint();
+        }
+    }
+
+    /// Queue a thumbnail (the caller reserved its slot with [`begin`](super::begin)).
+    pub(super) fn submit(ctx: &egui::Context, job: Job) {
+        let Some(w) = worker(ctx) else {
+            ended(job.key);
+            return;
+        };
+        if let Err(e) = w.jobs.send(job) {
+            ended(e.0.key);
+        }
+    }
+
+    /// A draw that panics (a renderer bug on one document) is contained: the row is left undrawn
+    /// with `None`, which frees its slot, and the worker draws the next one.
+    pub(super) fn contained<T>(draw: impl FnOnce() -> Option<T>) -> (Option<T>, bool) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw)) {
+            Ok(drawn) => (drawn, false),
+            Err(_) => (None, true),
+        }
+    }
+
+    /// Upload finished thumbnails, on the interface thread.
+    pub(super) fn poll(ctx: &egui::Context) {
+        if WORKER.get().is_none() {
+            return;
+        }
+        let Some(w) = worker(ctx) else { return };
+        let done = w.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while let Ok(finished) = done.try_recv() {
+            ended(finished.key);
+            store(ctx, finished);
+        }
+    }
 }
 
 /// Thumbnail sizes of the Pages panel (Panel Options › Size), InDesign's six.
@@ -396,7 +748,10 @@ impl Plan {
         let aspect = (doc.settings.page_width / doc.settings.page_height.max(1.0)) as f32;
         // While parents are edited, the row of the parent the canvas shows is selected.
         let cur_parent = if editing_parents {
-            let layout = designcraft_tools::CanvasLayout::new(doc, true);
+            let layout = app
+                .session
+                .active()
+                .map_or_else(|| std::sync::Arc::new(designcraft_tools::CanvasLayout::new(doc, true)), |st| st.canvas_layout_for(true));
             crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i)).and_then(|s| match s.spread {
                 SpreadRef::Parent(i) => Some(i),
                 SpreadRef::Doc(_) => None,
@@ -544,7 +899,7 @@ pub(crate) fn reconcile_selection(app: &mut DesignApp) {
 /// - `Some(vec![])` when explicitly cleared (toggling off the last selected page or picking a parent),
 /// - `Some(indices)` (sorted, deduplicated) when at least one selected page still exists,
 /// - `None` when there is no selection for this document or every selected page was deleted.
-pub(super) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Document) -> Option<Vec<usize>> {
+pub(crate) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Document) -> Option<Vec<usize>> {
     let st = app.session.active()?;
     let sel = app.ui.pages_selection.as_ref().filter(|s| s.uid == st.uid && s.identity_epoch == st.identity_epoch)?;
     if sel.pages.is_empty() {
@@ -781,6 +1136,11 @@ fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, drop: Option
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     reconcile_selection(app);
     let Some(st) = app.session.active() else { return };
+    // Thumbnails the background thread finished since the last frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !inline() {
+        worker::poll(ui.ctx());
+    }
     let doc = st.doc.clone();
     let plan = Plan::new(app, ui, &doc, st.uid, st.editing_parents);
     framework::show(app, ui, &doc, &plan);
@@ -856,12 +1216,44 @@ pub(crate) fn open_layout_options(app: &mut DesignApp, doc: &designcraft_doc::Do
     ));
 }
 
-/// Parent Options… for parent `id`: prefix, name and Based on Parent.
+/// New Parent… dialog: next free prefix, Name, Based on Parent, Number of Pages and Page Size.
+pub(crate) fn open_new_parent(app: &mut DesignApp) {
+    let Some(st) = app.session.active() else { return };
+    let doc = &st.doc;
+    let units = doc.settings.horizontal_units;
+    let bases: Vec<serde_json::Value> =
+        doc.parents.iter().filter_map(|p| p.parent.as_ref().map(|i| json!([p.id.0.to_string(), i.label()]))).collect();
+    let pages = if doc.settings.facing_pages { 2 } else { 1 };
+    let mut d = crate::dialogs::Dialog::new(
+        "newParent",
+        json!({
+            "prefix": doc.next_parent_prefix(),
+            "name": "Parent",
+            "basedOn": "",
+            "bases": bases,
+            "pages": pages,
+            "units": units,
+        }),
+    );
+    d.unit = units;
+    d.document = Some((st.uid, st.identity_epoch));
+    crate::dialogs::set_exact_measure(&mut d, "width", doc.settings.page_width);
+    crate::dialogs::set_exact_measure(&mut d, "height", doc.settings.page_height);
+    app.ui.dialog = Some(d);
+}
+
+/// Parent Options… for parent `id`: prefix, name, Based on Parent, Number of Pages and Page Size.
 pub(crate) fn open_parent_options(app: &mut DesignApp, doc: &designcraft_doc::Document, id: SpreadId) {
-    let Some(info) = doc.parent_index(id).and_then(|i| doc.parents.get(i)).and_then(|p| p.parent.as_ref()) else { return };
+    let Some(sp) = doc.parent_index(id).and_then(|i| doc.parents.get(i)) else { return };
+    let Some(info) = sp.parent.as_ref() else { return };
+    let units = doc.settings.horizontal_units;
     let bases: Vec<serde_json::Value> =
         doc.parents.iter().filter(|p| p.id != id).filter_map(|p| p.parent.as_ref().map(|i| json!([p.id.0.to_string(), i.label()]))).collect();
-    app.ui.dialog = Some(crate::dialogs::Dialog::new(
+    let pages = sp.pages.len().max(1);
+    let uniform_size = sp.pages.first().and_then(|p0| {
+        sp.pages.iter().all(|p| (p.width - p0.width).abs() < 0.01 && (p.height - p0.height).abs() < 0.01).then_some((p0.width, p0.height))
+    });
+    let mut d = crate::dialogs::Dialog::new(
         "parentOptions",
         json!({
             "parent": id.0,
@@ -869,8 +1261,27 @@ pub(crate) fn open_parent_options(app: &mut DesignApp, doc: &designcraft_doc::Do
             "name": info.name,
             "basedOn": info.based_on.map(|b| b.0.to_string()).unwrap_or_default(),
             "bases": bases,
+            "pages": pages,
+            "pagesShown": pages,
+            "units": units,
         }),
-    ));
+    );
+    d.unit = units;
+    d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    if let Some((w, h)) = uniform_size {
+        crate::dialogs::set_exact_measure(&mut d, "width", w);
+        crate::dialogs::set_exact_measure(&mut d, "height", h);
+    } else {
+        d.fields.insert("width".into(), json!(""));
+        d.fields.insert("height".into(), json!(""));
+    }
+    if let Some(w) = d.fields.get("width").cloned() {
+        d.fields.insert("widthShown".into(), w);
+    }
+    if let Some(h) = d.fields.get("height").cloned() {
+        d.fields.insert("heightShown".into(), h);
+    }
+    app.ui.dialog = Some(d);
 }
 
 /// The parent selected in the parents list, when it belongs to the active document.
@@ -907,10 +1318,8 @@ pub(crate) fn target_parent(app: &DesignApp, doc: &designcraft_doc::Document) ->
     if let Some(id) = selected_parent(app).filter(|id| doc.parent_index(*id).is_some()) {
         return Some(id);
     }
-    if !app.session.active().is_some_and(|st| st.editing_parents) {
-        return None;
-    }
-    let layout = designcraft_tools::CanvasLayout::new(doc, true);
+    let st = app.session.active().filter(|st| st.editing_parents)?;
+    let layout = st.canvas_layout_for(true);
     let i = crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i)).and_then(|s| match s.spread {
         SpreadRef::Parent(i) => Some(i),
         SpreadRef::Doc(_) => None,
@@ -962,6 +1371,7 @@ impl ParentAction {
 enum Act {
     InsertPages(usize),
     MovePages(Vec<usize>),
+    MovePagesToDocument(Vec<usize>),
     DuplicateSpread {
         spreads: Vec<usize>,
         at_end: bool,
@@ -990,6 +1400,9 @@ enum Act {
         page: usize,
         si: usize,
     },
+    SplitSpread {
+        si: usize,
+    },
     PanelOptions,
 }
 
@@ -1002,6 +1415,9 @@ impl Act {
             }
             Act::MovePages(pages) => {
                 crate::dialogs::open_move_pages(app, pages);
+            }
+            Act::MovePagesToDocument(pages) => {
+                crate::dialogs::open_move_pages_to_document(app, pages);
             }
             Act::DuplicateSpread { spreads, at_end } => {
                 let params = match spreads.as_slice() {
@@ -1035,7 +1451,7 @@ impl Act {
             Act::AlternateOptions(k) => open_layout_options(app, doc, layouts, k),
             Act::ExportLayout(k) => {
                 let name = layouts.get(k).map(|l| l.name.clone());
-                crate::export_batch_dialog::open(app, name.map(|n| vec![n]));
+                crate::export_batch_dialog::open(app, name.map(|n| vec![n]), None);
             }
             Act::DeleteAlternate(k) => {
                 if app.run("layout.alternate.delete", json!({"layout": k})).is_ok() {
@@ -1059,6 +1475,9 @@ impl Act {
             }
             Act::ToPreviousSpread { page, si } => {
                 let _ = app.run("layout.pages.toSpread", json!({"page": page + 1, "spread": si.saturating_sub(1)}));
+            }
+            Act::SplitSpread { si } => {
+                let _ = app.run("layout.pages.splitSpread", json!({"spread": si}));
             }
             Act::PanelOptions => open_panel_options(app),
         }
@@ -1178,6 +1597,7 @@ fn page_entries(
     let mut entries = vec![
         MenuEntry::item(tr("Insert Pages…"), Act::InsertPages(abs)),
         MenuEntry::item(tr("Move Pages…"), Act::MovePages(target_pages.clone())),
+        MenuEntry::item(tr("Move Pages to Document…"), Act::MovePagesToDocument(target_pages.clone())).enabled(app.session.documents().len() > 1),
         MenuEntry::item(
             if multi_spreads { tr("Duplicate Spreads") } else { tr("Duplicate Spread") },
             Act::DuplicateSpread { spreads: target_spreads.clone(), at_end: false },
@@ -1226,6 +1646,17 @@ fn page_entries(
             check: None,
             hint: Some(tr("Spreads of up to 10 pages")),
             act: Act::ToPreviousSpread { page: abs, si },
+        });
+    }
+    if pages_in_spread > 1 {
+        // The command refuses a spread with a single-sided page: only facing pages can be split.
+        let splittable = doc.spreads.get(si).is_some_and(|sp| sp.pages.iter().all(|p| p.side != PageSide::Single));
+        entries.push(MenuEntry::Item {
+            label: tr("Split Spread into Single Pages"),
+            enabled: splittable,
+            check: None,
+            hint: Some(tr("Keeps facing pages and each page's side")),
+            act: Act::SplitSpread { si },
         });
     }
     entries.push(MenuEntry::Sep);

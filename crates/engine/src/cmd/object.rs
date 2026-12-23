@@ -6,17 +6,22 @@ use std::sync::Arc;
 
 use designcraft_color::BlendMode;
 use designcraft_doc::{
-    AssetId, Content, Document, Effects, Fill, Guide, GuideSel, Item, ItemId, ItemLoc, Orientation, ParaFormat, Selection, Shape, SpreadRef, Story,
-    StoryId, Stroke, TextFrame, TextFrameOptions, TextSel,
+    AssetId, Content, Document, Effects, Fill, Guide, GuideSel, Hyperlink, HyperlinkDest, HyperlinkSource, Item, ItemId, ItemLoc, Level, Orientation,
+    ParaFormat, Selection, Shape, SpreadRef, Story, StoryId, Stroke, TextFrame, TextFrameOptions, TextSel, Transparency,
+    styles::{BASIC_GRAPHICS_FRAME, BASIC_TEXT_FRAME, NO_OBJECT_STYLE},
 };
 use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
 use serde_json::{Value, json};
 
+use super::table::landing::{Copied, TableLanding};
 use super::{
-    CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, ok, point_param, rect_param, spread_param, str_param,
-    targets,
+    CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, has_text_or_selection, ok, point_param, rect_param,
+    spread_param, str_param, targets,
 };
 use crate::{Result, Session};
+
+/// The heaviest stroke an object takes, in points.
+pub(crate) const MAX_STROKE_WEIGHT: f64 = 1000.0;
 
 /// `name` must be a swatch of the document: an unknown name would paint nothing. The error names
 /// the swatch it was probably meant to be (`Paper` → `[Paper]`, a different case).
@@ -82,7 +87,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create Frame",
             [],
             None,
-            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}",
+            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}. A graphic frame takes the default graphic frame style; a text frame takes the default text frame style, with its Text Frame General Options and paragraph style",
             has_doc,
             frame_create
         ),
@@ -154,11 +159,29 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shear",
             ["Object", "Transform"],
             None,
-            "{angle (degrees), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}",
+            "{angle (degrees), axis?: horizontal|vertical (default horizontal: points slide sideways), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), origin?: [x, y] (spread coords: the point that stays, overriding ref; the Free Transform tool passes the middle of the edge across from the dragged handle, or the selection's centre with Alt held), own?: bool (the axis and origin are in each object's own space, for a turned object; without origin, ref is a point of each object's own box), ids?}",
             has_selection,
             |s, p| {
                 let a = f64_or(p, "angle", 0.0).clamp(-85.0, 85.0).to_radians().tan();
-                apply_about_ref(s, p, Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]))
+                let m = match p.get("axis") {
+                    None | Some(Value::Null) => Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]),
+                    Some(Value::String(v)) if v == "horizontal" => Affine::new([1.0, 0.0, a, 1.0, 0.0, 0.0]),
+                    Some(Value::String(v)) if v == "vertical" => Affine::new([1.0, a, 0.0, 1.0, 0.0, 0.0]),
+                    Some(Value::String(other)) => return Err(bad("transform.shear", format!("unknown axis `{other}`"))),
+                    Some(_) => return Err(bad("transform.shear", "axis is horizontal or vertical")),
+                };
+                match p.get("origin") {
+                    None | Some(Value::Null) if bool_or(p, "own", false) => apply_about_own_ref(s, p, m),
+                    None | Some(Value::Null) => apply_about_ref(s, p, m),
+                    Some(o) => {
+                        let o = serde_json::from_value::<[f64; 2]>(o.clone())
+                            .ok()
+                            .filter(|o| o.iter().all(|v| v.is_finite()))
+                            .ok_or_else(|| bad("transform.shear", "origin is [x, y]"))?;
+                        let o = Point::new(o[0], o[1]);
+                        if bool_or(p, "own", false) { apply_about_own(s, p, o, m) } else { apply_about(s, p, o, m) }
+                    }
+                }
             }
         ),
         cmd!(
@@ -166,8 +189,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Apply Attributes (Eyedropper)",
             [],
             None,
-            "{from: id, ids?} — copy fill, stroke, corners, opacity, effects, wrap",
-            has_selection,
+            "{from: id, ids?, target?: fill|stroke} — copy fill, stroke, corners, opacity, effects, wrap; with text selected, no ids or id and no objects selected, the text takes from's fill colour (its stroke colour with target stroke)",
+            has_text_or_selection,
             match_attributes
         ),
         cmd!(
@@ -344,7 +367,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     },
                 };
                 let tint = ranged("tint", 0.0, 1.0, "a tint")?.map(|t| t as f32);
-                let weight = ranged("weight", 0.0, 1000.0, "a number of points")?;
+                let weight = ranged("weight", 0.0, MAX_STROKE_WEIGHT, "a number of points")?;
                 let miter_limit = ranged("miterLimit", 1.0, 500.0, "a number")?;
                 let gap_tint = ranged("gapTint", 0.0, 1.0, "a tint")?.map(|t| t as f32);
                 let gap_overprint = match p.get("gapOverprint") {
@@ -457,37 +480,52 @@ pub fn specs() -> Vec<CommandSpec> {
                 )
             }
         ),
-        cmd!("object.opacity", "Opacity", [], None, "{opacity: 0..1, blend?: normal|multiply|…, ids?}", has_selection, |s, p| {
-            let o = f64_or(p, "opacity", 1.0).clamp(0.0, 1.0) as f32;
-            // `BlendMode::parse` takes the documented lowercase forms (`multiply`), the panel
-            // labels (`Color Burn`) and the serialized names (`Multiply`). An unknown value is
-            // an error rather than a silent no-op that still reports `changed` (#260).
-            let blend = match p.get("blend") {
-                None | Some(Value::Null) => None,
-                Some(v) => {
-                    let raw = v.as_str().ok_or_else(|| bad("object.opacity", "blend must be a string"))?;
-                    Some(BlendMode::parse(raw).ok_or_else(|| bad("object.opacity", format!("unknown blend mode `{raw}`")))?)
-                }
-            };
-            set_flag(
-                s,
-                p,
-                move |i| {
-                    i.opacity = o;
-                    if let Some(b) = blend {
-                        i.blend = b;
+        cmd!(
+            "object.opacity",
+            "Opacity",
+            [],
+            None,
+            "{opacity?: 0..1 (with neither value, 1), blend?: normal|multiply|… (alone, keeps each level's opacity), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
+            |s, p| {
+                const ID: &str = "object.opacity";
+                // `BlendMode::parse` takes the documented lowercase forms (`multiply`), the panel
+                // labels (`Color Burn`) and the serialized names (`Multiply`). An unknown value is
+                // an error rather than a silent no-op that still reports `changed` (#260).
+                let blend = match p.get("blend") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        let raw = v.as_str().ok_or_else(|| bad(ID, "blend must be a string"))?;
+                        Some(BlendMode::parse(raw).ok_or_else(|| bad(ID, format!("unknown blend mode `{raw}`")))?)
                     }
-                },
-                false,
-            )
-        }),
+                };
+                let opacity = match p.get("opacity") {
+                    Some(v) if !v.is_null() => Some(f64_or(p, "opacity", 1.0).clamp(0.0, 1.0) as f32),
+                    _ if blend.is_some() => None,
+                    _ => Some(1.0),
+                };
+                let (level, ids) = level_targets(s, p, ID)?;
+                // Locked objects too: the Properties opacity row edits a locked object's opacity.
+                let d = &s.doc()?.doc;
+                let changes = level_changes(d, &ids, level, |t| {
+                    if let Some(o) = opacity {
+                        t.opacity = o;
+                    }
+                    if let Some(b) = blend {
+                        t.blend = b;
+                    }
+                    Ok(())
+                })?;
+                write_levels(s, changes, ids.len())
+            }
+        ),
         cmd!(
             "object.dropShadow",
             "Drop Shadow",
             ["Object", "Effects"],
             Some("Cmd+Alt+M"),
-            "{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, spread? (%), color? (swatch), mode?: blend mode (multiply…), ids?}",
-            has_selection,
+            "{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, spread? (%), color? (swatch), mode?: blend mode (multiply…), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let mode = blend_param(p, "object.dropShadow")?;
                 let p2 = p.clone();
@@ -514,8 +552,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Inner Shadow",
             ["Object", "Effects"],
             None,
-            "{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, choke? (%), color?, mode?: blend mode, ids?}",
-            has_selection,
+            "{on?: bool, distance?, angle?, globalLight?: bool, opacity?, size?, choke? (%), color?, mode?: blend mode, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let mode = blend_param(p, "object.innerShadow")?;
                 let p2 = p.clone();
@@ -542,8 +580,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Outer Glow",
             ["Object", "Effects"],
             None,
-            "{on?: bool, opacity?, size?, spread? (%), color?, mode?: blend mode (screen…), ids?}",
-            has_selection,
+            "{on?: bool, opacity?, size?, spread? (%), color?, mode?: blend mode (screen…), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let mode = blend_param(p, "object.outerGlow")?;
                 let p2 = p.clone();
@@ -601,8 +639,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Inner Glow",
             ["Object", "Effects"],
             None,
-            "{on?: bool, opacity?, size?, choke? (%), center?: bool (glow from the centre), color?, ids?}",
-            has_selection,
+            "{on?: bool, opacity?, size?, choke? (%), center?: bool (glow from the centre), color?, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let p2 = p.clone();
                 set_effects(s, p, "object.innerGlow", move |fx| {
@@ -623,8 +661,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Bevel and Emboss",
             ["Object", "Effects"],
             None,
-            "{on?: bool, size?, depth? (%), angle?, globalLight?: bool, highlight?, highlightOpacity?, shadow?, shadowOpacity?, ids?}",
-            has_selection,
+            "{on?: bool, size?, depth? (%), angle?, globalLight?: bool, highlight?, highlightOpacity?, shadow?, shadowOpacity?, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let p2 = p.clone();
                 set_effects(s, p, "object.bevel", move |fx| {
@@ -650,8 +688,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Satin",
             ["Object", "Effects"],
             None,
-            "{on?: bool, opacity?, angle?, distance?, size?, invert?: bool, color?, ids?}",
-            has_selection,
+            "{on?: bool, opacity?, angle?, distance?, size?, invert?: bool, color?, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let p2 = p.clone();
                 set_effects(s, p, "object.satin", move |fx| {
@@ -673,8 +711,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Directional Feather",
             ["Object", "Effects"],
             None,
-            "{on?: bool, widths?: [top, left, bottom, right] | number, ids?}",
-            has_selection,
+            "{on?: bool, widths?: [top, left, bottom, right] | number, level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
             |s, p| {
                 let p2 = p.clone();
                 set_effects(s, p, "object.directionalFeather", move |fx| {
@@ -700,14 +738,40 @@ pub fn specs() -> Vec<CommandSpec> {
             "Effects",
             [],
             None,
-            "{effects?: {dropShadow?: {on?, color?, opacity?, angle?, globalLight?, distance?, size?, spread?}, innerShadow?, outerGlow?, innerGlow? {on?, color?, opacity?, size?, choke?, center?, mode? (blend mode: Screen, Multiply, …; Screen by default), technique?: softer|precise}, bevel?, satin?, feather? (width), featherOptions? {choke? (%), corners?: sharp|rounded|diffused}, directionalFeather?, gradientFeather?} (the fields given replace the object's, as the Effects dialog sets them), opacity?: 0..1, blend?, globalLight? (the document's global light angle, as an Angle field with Use Global Light sets it), ids?} — every effect at once, one undo step",
-            has_selection,
+            "{effects?: {dropShadow?: {on?, color?, opacity?, angle?, globalLight?, distance?, size?, spread?}, innerShadow?, outerGlow?, innerGlow? {on?, color?, opacity?, size?, choke?, center?, mode? (blend mode: Screen, Multiply, …; Screen by default), technique?: softer|precise}, bevel?, satin?, feather? (width), featherOptions? {choke? (%), corners?: sharp|rounded|diffused}, directionalFeather?, gradientFeather?} (the fields given replace the object's, as the Effects dialog sets them), opacity?: 0..1, blend?, level?: object|fill|stroke|text|graphic (the level effects, opacity and blend go to; with the Type tool and no ids: text), levels?: {object?|fill?|stroke?|text?|graphic?: {effects?, opacity?, blend?}} (several levels at once, each merged as effects, opacity and blend are; not with level or the top-level effects, opacity and blend), globalLight? (the document's global light angle, as an Angle field with Use Global Light sets it), ids?} — every effect at once, one undo step",
+            has_selection_or_text,
             effects_all
         ),
-        cmd!("object.feather", "Basic Feather", ["Object", "Effects"], None, "{width (0 = off), ids?}", has_selection, |s, p| {
-            let w = f64_or(p, "width", 9.0).max(0.0);
-            set_effects(s, p, "object.feather", move |fx| fx.feather = w)
-        }),
+        cmd!(
+            "object.clearEffects",
+            "Clear Effects",
+            ["Object", "Effects"],
+            None,
+            "{level?: object|fill|stroke|text|graphic|all (all: every level loses its effects and becomes Normal 100 %, the Effects panel's Clear All; without level or levels: all with opaque, else the object level, or text with the Type tool and no ids), levels?: [object|fill|stroke|text|graphic…] (several levels at once, one undo step; not with level; a level no target has is skipped), opaque?: bool (the level also becomes Normal 100 %), ids?} — removes a level's effects (the Effects panel's trash button, for every selected level)",
+            has_editable_selection_or_text,
+            clear_effects
+        ),
+        cmd!(
+            query "object.levels",
+            "Effects Levels",
+            [],
+            None,
+            "{content?: bool (the placed graphic, as a Direct Selection of it; default: the selection's), ids?} → {count, available: [level…] (the levels every target has, in Effects panel order), levels: [{level, opacity, blend, effects: [name…], mixed: {opacity, blend, effects}}…] (each level a target has; null where the targets differ)}",
+            has_selection_or_text,
+            levels_info
+        ),
+        cmd!(
+            "object.feather",
+            "Basic Feather",
+            ["Object", "Effects"],
+            None,
+            "{width (0 = off), level?: object|fill|stroke|text|graphic (with the Type tool and no ids: text), ids?}",
+            has_selection_or_text,
+            |s, p| {
+                let w = f64_or(p, "width", 9.0).max(0.0);
+                set_effects(s, p, "object.feather", move |fx| fx.feather = w)
+            }
+        ),
         cmd!("object.content", "Content", ["Object", "Content"], None, "{type: graphic|text|unassigned, ids?}", has_selection, content_type),
         cmd!(
             "object.textFrameOptions",
@@ -732,7 +796,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Wrap",
             ["Window"],
             Some("Cmd+Alt+W"),
-            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel, insideEdges?: bool (alphaChannel: text may enter transparent holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; default 25), ids?}; offset or contour drops an imported custom wrap boundary",
+            "{mode?: none|boundingBox|contour|jumpObject|jumpToNextColumn (boundingBox when absent, unless side, contour, contourPath, insideEdges or threshold is given; null or those: each object's own, unchanged), offset?: number|[t,l,b,r] (a null side keeps each object's own), invert?: bool, side?: bothSides|leftSide|rightSide|towardsSpine|awayFromSpine|largestArea, contour?: boundingBox|graphicFrame|sameAsClipping|alphaChannel|detectEdges|photoshopPath (Image Path: a path saved in a PSD, JPEG or TIFF image), contourPath?: string (photoshopPath: the saved path's name; empty: the image's clipping path, else its first path), insideEdges?: bool (alphaChannel, detectEdges: text may enter transparent or light holes), content?: bool (the placed graphic instead of its frame; default: whether the selection is the frame's content), threshold?: 0..254 (alphaChannel: pixels more opaque count; detectEdges: pixels darker than 255 − threshold over white count; default 25), ids?}; offset or contour drops a custom wrap boundary (imported, or a user-modified path), and so does contourPath on an Image Path wrap (other wraps keep their boundary and path name); another mode drops a user-modified path; returns {changed, warnings}: warnings say why an Image Path contour follows the frame: the linked image isn't loaded, its paths can't be read, it has no saved paths or none of that name, or the path has no closed shape or is too complex to follow",
             has_selection,
             text_wrap
         ),
@@ -741,8 +805,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fitting",
             ["Object", "Fitting"],
             None,
-            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification), ids?} — locked objects and objects on locked layers are left as they are",
-            has_selection,
+            "{mode: fillProportionally (preserves aspect ratio, covers frame, clips overflow)|fitProportionally (preserves aspect ratio, shows whole image, may leave empty space)|fitContentToFrame (stretches content to frame)|centerContent (keeps current size, positions at fitting alignment)|fitFrameToContent (resizes frame to content), axis?: both|height|width (frame-local sides Fit Frame to Content moves; default both), ref?: 0..8 (reference point 0..=8, row-major from top-left, kept fixed when fitting text frames; default follows vertical justification and the text's alignment), ids?} — a selected anchored graphic supports fitProportionally; locked objects and objects on locked layers are left as they are",
+            fit_enabled,
             fit
         ),
         cmd!(
@@ -810,7 +874,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Anchors",
             [],
             None,
-            "{id, anchors: [[subpath, index]], dx, dy, handle?: in|out} | {points: [[id, subpath, index, dx?, dy?]], dx?, dy?} (anchors of several paths, as Direct Selection drags them: one step; a point's own dx, dy win over the shared ones) — spread space",
+            "{id, anchors: [[subpath, index]], dx, dy, handle?: in|out, wrap?: bool, content?: bool} | {points: [[id, subpath, index, dx?, dy?]], dx?, dy?, wrap?: bool, content?: bool} (anchors of several paths, as Direct Selection drags them: one step; a point's own dx, dy win over the shared ones) — spread space; with wrap, the anchors of the objects' text wrap outlines (as object.textWrapPath lists them), which the first edit makes a user-modified path; content prefers a placed graphic's wrap",
             has_doc,
             path_move_anchors
         ),
@@ -828,7 +892,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Distribute",
             ["Window", "Object & Layout", "Align"],
             None,
-            "{axis: horizontal|vertical, by?: centers|spacing, spacing?: points, ids?}",
+            "{axis: horizontal|vertical, by?: centers|spacing, edge?: top|vcenter|bottom|left|hcenter|right (Distribute Objects: that line of each object; `axis` follows from it), spacing?: points (with edge, the lines this far apart; without edge, the gaps between objects), to?: selection|keyObject|margins|page|spread (default: keyObject while a key object is set), ids?} → without spacing, evenly between the outermost objects, which stay put (the key object moves like any other), or across the margins, page or spread (two objects are enough then); with spacing, from the key object (to: keyObject), which stays put, else from the first object (margins, page and spread then play no part). Locked objects count but stay put; an error when one would have to move to the margins, page or spread, or around the key object",
             has_selection,
             distribute
         ),
@@ -1075,19 +1139,27 @@ pub(crate) fn nothing_targeted(s: &Session, p: &Value) -> Result<bool> {
 
 /// Change the fill and stroke defaults new shapes are drawn with (one undo step).
 pub(crate) fn set_new_object(s: &mut Session, f: impl FnOnce(&mut designcraft_doc::NewObjectColors)) -> Result<Value> {
-    s.edit(|d, _| {
-        f(&mut d.settings.new_object);
-        let c = &d.settings.new_object;
-        Ok(json!({
-            "newObject": {
-                "fill": c.fill,
-                "fillTint": c.fill_tint,
-                "stroke": c.stroke,
-                "strokeTint": c.stroke_tint,
-                "strokeWeight": c.stroke_weight,
-            }
-        }))
-    })
+    let current = &s.doc()?.doc.settings.new_object;
+    let mut c = current.clone();
+    f(&mut c);
+    // Defaults that stay as they are record no undo step.
+    let changes = c != *current;
+    let reply = json!({
+        "newObject": {
+            "fill": c.fill,
+            "fillTint": c.fill_tint,
+            "stroke": c.stroke,
+            "strokeTint": c.stroke_tint,
+            "strokeWeight": c.stroke_weight,
+        }
+    });
+    if changes {
+        s.edit(|d, _| {
+            d.settings.new_object = c;
+            Ok(())
+        })?;
+    }
+    Ok(reply)
 }
 
 /// A new shape's fill and stroke: the document's defaults for new objects (a swatch deleted
@@ -1133,17 +1205,32 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
         };
         if content == "text" {
             let (id, sid) = d.add_text_frame(sr, rect, lid, &text, ParaFormat { style: d.styles.default_paragraph.clone(), ..Default::default() })?;
+            // The default text frame style again on the frame's own shape (its corners follow the
+            // shape), and its paragraph styles on the text, as `style.object.apply` gives them.
+            let os = d.styles.object_style(&d.styles.default_text_frame).cloned();
             if sh != Shape::Rectangle {
+                let reshape = |it: &mut Item| {
+                    it.path = path;
+                    it.shape = sh;
+                    if let Some(os) = &os {
+                        os.apply_to(it);
+                    }
+                };
                 if let Some(sp) = d.spread_mut(sr)
                     && let Some(last) = sp.items.last_mut()
                     && last.id == id
                 {
-                    let it = Arc::make_mut(last);
-                    it.path = path;
-                    it.shape = sh;
+                    reshape(Arc::make_mut(last));
                 } else if let Some(it) = d.item_mut(id) {
-                    it.path = path;
-                    it.shape = sh;
+                    reshape(it);
+                }
+            }
+            if let Some(os) = &os
+                && os.paragraph_style.is_some()
+            {
+                let styles = d.styles.clone();
+                if let Some(st) = d.story_mut(sid) {
+                    os.restyle(&styles, st);
                 }
             }
             super::text::set_story_direction(d, &[sid], vertical);
@@ -1158,8 +1245,8 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
         let mut it = Item::new(id, lid, sh, path);
         if content == "graphic" {
             it.object_style = d.styles.default_graphic_frame.clone();
-            if let Some(e) = d.styles.object_effects(&it.object_style) {
-                it.effects = e.clone();
+            if let Some(os) = d.styles.object_style(&it.object_style) {
+                os.apply_to(&mut it);
             }
         } else {
             // Shapes drawn with Rectangle/Ellipse/Polygon get the document's fill and stroke
@@ -1204,15 +1291,33 @@ fn line_create(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Deep-copy items `ids` from `src` into `dst` spread `to` (fresh ids; text frames get story copies).
+/// Deep-copy items `ids` from `src` into `dst` spread `to` (fresh ids; text frames get story copies;
+/// the styles and swatches they name that `dst` lacks come along, and their tables take the styles of `dst`).
 pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2) -> Result<Vec<ItemId>> {
-    duplicate_from_with_story_map(dst, src, ids, to, off).map(|(items, _)| items)
+    duplicate_from_across(dst, src, ids, to, off, CopyFrom::SameDocument)
+}
+
+/// [`duplicate_from`] for items `src` holds on behalf of the document `from` says: the copies' hyperlinks keep or lose
+/// their page and anchor destinations as [`CopyFrom`] says.
+pub fn duplicate_from_across(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2, from: CopyFrom) -> Result<Vec<ItemId>> {
+    duplicate_from_with_story_map(dst, src, ids, to, off, from).map(|(items, _)| items)
+}
+
+/// Where the objects of a copy come from, which decides what their hyperlinks' destinations mean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyFrom {
+    /// The document the copy lands in: a page or anchor destination still names the same page or anchor.
+    SameDocument,
+    /// Another document (a clipboard copy made in one, a placed file or a snippet). A page destination is a page
+    /// index of that document and an anchor destination an anchor id of it, so a copy keeps a link only when its
+    /// destination is a URL or an address, or an anchor that was copied with it (then pointing at the copy's anchor).
+    OtherDocument,
 }
 
 /// Deep-copy items `entries` `(id, target_spread, offset)` from `src` into `dst`, sharing one story-ID map
 /// so threaded stories and cross-references stay connected across spreads.
 pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<Vec<ItemId>> {
-    duplicate_placed_with_story_map(dst, src, entries).map(|(items, _)| items)
+    duplicate_placed_with_story_map(dst, src, entries, &mut CopiedFieldNames::default(), Links::Copy(CopyFrom::SameDocument)).map(|c| c.items)
 }
 
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
@@ -1222,19 +1327,70 @@ pub(super) fn duplicate_from_with_story_map(
     ids: &[ItemId],
     to: SpreadRef,
     off: Vec2,
+    from: CopyFrom,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
-    duplicate_placed_with_story_map(dst, src, &entries)
+    duplicate_placed_with_story_map(dst, src, &entries, &mut CopiedFieldNames::default(), Links::Copy(from)).map(|c| (c.items, c.stories))
+}
+
+/// [`duplicate_from`] for one copy operation made of several calls: `names` carries the form-field names
+/// across them, so copied fields that shared a name share their new name in every call.
+pub(super) fn duplicate_from_sharing_names(
+    dst: &mut Document,
+    src: &Document,
+    ids: &[ItemId],
+    to: SpreadRef,
+    off: Vec2,
+    names: &mut CopiedFieldNames,
+) -> Result<Vec<ItemId>> {
+    duplicate_from_sharing_names_across(dst, src, ids, to, off, names, CopyFrom::SameDocument)
+}
+
+/// [`duplicate_from_sharing_names`] for items `src` holds on behalf of the document `from` says ([`duplicate_from_across`]).
+pub(super) fn duplicate_from_sharing_names_across(
+    dst: &mut Document,
+    src: &Document,
+    ids: &[ItemId],
+    to: SpreadRef,
+    off: Vec2,
+    names: &mut CopiedFieldNames,
+    from: CopyFrom,
+) -> Result<Vec<ItemId>> {
+    let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
+    duplicate_placed_with_story_map(dst, src, &entries, names, Links::Copy(from)).map(|c| c.items)
+}
+
+/// What a copy of items made.
+pub(super) struct CopiedItems {
+    pub(super) items: Vec<ItemId>,
+    /// Each copied story of the source, with its copy.
+    pub(super) stories: HashMap<StoryId, StoryId>,
+    /// A sentence for each shortcut of a style that came with the copied tables that was not kept.
+    pub(super) dropped: Vec<String>,
+}
+
+/// What a copy does with the hyperlinks of the objects and text it copies.
+#[derive(Clone, Copy)]
+enum Links {
+    /// Leave them behind.
+    Keep,
+    /// Give the copies links of their own ([`copy_hyperlinks`]).
+    Copy(CopyFrom),
 }
 
 fn duplicate_placed_with_story_map(
     dst: &mut Document,
     src: &Document,
     entries: &[(ItemId, SpreadRef, Vec2)],
-) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+    field_names: &mut CopiedFieldNames,
+    links: Links,
+) -> Result<CopiedItems> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
+    let mut buttons = Vec::new();
+    let items = entries.iter().filter_map(|&(id, ..)| src.item(id)).collect();
+    let mut landing = TableLanding::begin(dst, src, &Copied { items, ..Default::default() });
     for &(id, to, off) in entries {
         let Some(it) = src.item(id) else { continue };
         let mut copy = it.clone();
@@ -1242,6 +1398,12 @@ fn duplicate_placed_with_story_map(
         if !renumber_in(dst, src, &mut copy, &mut story_map, 0, true, &mut item_ids) {
             return Err(designcraft_doc::DocError::Invalid(format!("{id} nests groups or tables too deeply to copy")).into());
         }
+        copy.walk(&mut |i| {
+            if let Some(b) = &i.button {
+                buttons.push((i.id, b.clone()));
+            }
+        });
+        rename_copied_fields(dst, &mut copy, field_names);
         if dst.layer(copy.layer).is_none() {
             copy.layer = dst.default_layer();
         }
@@ -1251,7 +1413,380 @@ fn duplicate_placed_with_story_map(
     }
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
-    Ok((out, story_map))
+    if let Links::Copy(from) = links {
+        copy_hyperlinks(dst, src, &item_ids, &story_map, from);
+    }
+    for new in story_map.values() {
+        if let Some(st) = dst.story(*new) {
+            story_buttons(st, &mut buttons, 0);
+        }
+    }
+    retarget_copied_buttons(dst, src, &item_ids, &story_map, buttons, &mut field_names.buttons);
+    // Objects from another document keep their named swatches (#1743) and text styles; a chord
+    // a style here holds stays with it.
+    let adopted = dst.adopt_styles_and_swatches(src, &out)?;
+    super::style::drop_adopted_taken_shortcuts(dst, &adopted);
+    let dropped = std::mem::take(&mut landing.dropped);
+    landing.settle(dst, adopted, None, story_map.values().copied());
+    Ok(CopiedItems { items: out, stories: story_map, dropped })
+}
+
+/// Give `dst` copies of the hyperlinks of `src` on the objects `items` maps and in the stories `stories` maps,
+/// each with an id of its own, the same destination, and the copy as its source. A copy from another document
+/// ([`CopyFrom::OtherDocument`]) keeps URL and email destinations, points an anchor destination at the copy of its
+/// anchor when the anchor was copied too (`stories` has the story that holds it), and is left out otherwise, as is one
+/// to a page: those name a page or anchor of the source document, not of `dst`.
+pub(crate) fn copy_hyperlinks(
+    dst: &mut Document,
+    src: &Document,
+    items: &HashMap<ItemId, ItemId>,
+    stories: &HashMap<StoryId, StoryId>,
+    from: CopyFrom,
+) {
+    let anchors = if from == CopyFrom::OtherDocument { copied_anchors(dst, src, stories) } else { HashMap::new() };
+    for h in &src.hyperlinks {
+        let dest = match (&h.dest, from) {
+            (HyperlinkDest::Page(_), CopyFrom::OtherDocument) => continue,
+            (HyperlinkDest::Anchor(a), CopyFrom::OtherDocument) => match anchors.get(a) {
+                Some(copy) => HyperlinkDest::Anchor(*copy),
+                None => continue,
+            },
+            (dest, _) => dest.clone(),
+        };
+        let source = match &h.source {
+            HyperlinkSource::Item { id } => items.get(id).map(|id| HyperlinkSource::Item { id: *id }),
+            HyperlinkSource::Text { story, start, end } => {
+                stories.get(story).map(|story| HyperlinkSource::Text { story: *story, start: *start, end: *end })
+            }
+        };
+        if let Some(source) = source {
+            let id = dst.alloc();
+            dst.hyperlinks.push(Hyperlink { id, source, dest, ..h.clone() });
+        }
+    }
+}
+
+/// Give each form field in the copy `it` (and in the groups below it) a name no field of `dst` has, so the copy
+/// is a field of its own in the exported PDF: viewers treat fields of one name as one field and fill them together.
+/// `names` holds `dst`'s names once read and gains the new ones. Copied fields that shared a name keep sharing one:
+/// the new name is chosen once per old name for the whole copy, so fields linked on purpose stay linked.
+pub(in crate::cmd) fn rename_copied_fields(dst: &Document, it: &mut Item, names: &mut CopiedFieldNames) {
+    fn has_field(it: &Item) -> bool {
+        let mut found = false;
+        it.walk(&mut |i| found |= i.form_field.is_some());
+        found
+    }
+    fn rename(it: &mut Item, taken: &mut HashSet<String>, renamed: &mut HashMap<String, String>) {
+        if let Some(f) = it.form_field.as_mut() {
+            let new = match renamed.get(&f.name) {
+                Some(new) => new.clone(),
+                None => {
+                    let new = unique_field_name(&f.name, taken);
+                    taken.insert(new.clone());
+                    renamed.insert(f.name.clone(), new.clone());
+                    new
+                }
+            };
+            f.name = new;
+        }
+        for c in it.children_mut().into_iter().flatten() {
+            rename(Arc::make_mut(c), taken, renamed);
+        }
+    }
+    if !has_field(it) {
+        return;
+    }
+    let taken = names.taken.get_or_insert_with(|| {
+        let mut names = HashSet::new();
+        for sp in dst.spreads.iter().chain(dst.parents.iter()) {
+            for item in &sp.items {
+                item.walk(&mut |i| names.extend(i.form_field.as_ref().map(|f| f.name.clone())));
+            }
+        }
+        names
+    });
+    rename(it, taken, &mut names.renamed);
+}
+
+/// What the calls of one copy operation share. The form-field names it works with: `dst`'s own names (read once,
+/// when a copy first carries a field, and gaining each new name) and the new name given to each old name. And what
+/// the copies' button actions are retargeted from ([`retarget_copied_buttons`]).
+#[derive(Default)]
+pub(in crate::cmd) struct CopiedFieldNames {
+    taken: Option<HashSet<String>>,
+    renamed: HashMap<String, String>,
+    buttons: CopiedButtons,
+}
+
+impl CopiedFieldNames {
+    /// For one copy of objects from `source`.
+    pub(in crate::cmd) fn from_source(source: CopySource) -> Self {
+        CopiedFieldNames { buttons: CopiedButtons { source, ..CopiedButtons::default() }, ..CopiedFieldNames::default() }
+    }
+
+    /// How many button actions the copies lost: across documents, those whose objects weren't copied with them,
+    /// and destinations in a source document that was never saved.
+    pub(in crate::cmd) fn dropped_actions(&self) -> usize {
+        self.buttons.dropped
+    }
+}
+
+/// `result` with `droppedActions` when the copies lost button actions.
+pub(in crate::cmd) fn with_dropped_actions(mut result: Value, copy: &CopiedFieldNames) -> Value {
+    if let Some(fields) = result.as_object_mut().filter(|_| copy.dropped_actions() > 0) {
+        fields.insert("droppedActions".into(), json!(copy.dropped_actions()));
+    }
+    result
+}
+
+/// Where copied objects come from, which decides what their button actions keep.
+#[derive(Clone, Debug, Default)]
+pub(in crate::cmd) enum CopySource {
+    /// The document they are copied into: an object or anchor an action names that wasn't copied stays named.
+    #[default]
+    SameDocument,
+    /// The document they are copied into, saved in another folder since: as [`CopySource::SameDocument`], with the
+    /// relative paths to other files, which name them from `from_dir`, rewritten as from another document.
+    SavedElsewhere { from_dir: std::path::PathBuf, to_doc: Option<String> },
+    /// Another document: an object an action names that wasn't copied is left out of the copy, and a destination
+    /// in it becomes one in `document` (the source as a Go To Destination action names it; `None` when it was
+    /// never saved), by the name `anchors` gives its anchor. A path to another file, which a relative one names from
+    /// `from_dir` (the source's folder; `None` when it was never saved), becomes the one `to_doc`, the file copied
+    /// into, stores for that file.
+    OtherDocument { document: Option<String>, anchors: HashMap<u64, String>, from_dir: Option<std::path::PathBuf>, to_doc: Option<String> },
+}
+
+/// The button side of one copy operation, gathered across its calls: a call may copy one object, and a button
+/// copied in one call can name an object a later call copies.
+#[derive(Default)]
+struct CopiedButtons {
+    source: CopySource,
+    /// Every item copied so far, original id to copy id.
+    items: HashMap<ItemId, ItemId>,
+    /// Every text anchor copied so far, original id to copy id.
+    anchors: HashMap<u64, u64>,
+    /// Each copy that is a button or form field with actions, with the button its original has.
+    copies: Vec<(ItemId, designcraft_doc::Button)>,
+    /// The actions the latest retargeting left out, over all the copies.
+    dropped: usize,
+}
+
+impl CopySource {
+    /// Objects copied from `src`, another document saved at `path` (`None`: never saved), into the document saved
+    /// at `dst_path`.
+    pub(in crate::cmd) fn other(src: &Document, path: Option<&str>, dst_path: Option<&str>) -> Self {
+        Self::other_with_anchors(anchor_names(src), path, dst_path)
+    }
+
+    /// [`CopySource::other`] for a source known by its anchors, id to name.
+    fn other_with_anchors(anchors: HashMap<u64, String>, path: Option<&str>, dst_path: Option<&str>) -> Self {
+        CopySource::OtherDocument {
+            document: path.map(|p| super::buttons::document_ref(p, dst_path)),
+            anchors,
+            from_dir: path.and_then(|p| std::path::absolute(p).ok()).and_then(|p| p.parent().map(std::path::Path::to_path_buf)),
+            to_doc: dst_path.map(str::to_string),
+        }
+    }
+}
+
+/// The text anchors of `doc`, id to name.
+pub(in crate::cmd) fn anchor_names(doc: &Document) -> HashMap<u64, String> {
+    doc.stories.values().flat_map(|story| story.anchors.iter()).map(|a| (a.id, a.name.clone())).collect()
+}
+
+/// [`duplicate_from_placed`] for objects from another document, with all the copy made. Their button actions keep only what was copied with them (see
+/// [`CopySource::OtherDocument`]). `op` is the whole operation's ([`CopiedFieldNames::from_source`]): one shared
+/// by several calls lets a button copied in one name an object a later one copies, and counts what was left out.
+pub(super) fn duplicate_from_other_with_story_map(
+    dst: &mut Document,
+    src: &Document,
+    entries: &[(ItemId, SpreadRef, Vec2)],
+    op: &mut CopiedFieldNames,
+) -> Result<CopiedItems> {
+    duplicate_placed_with_story_map(dst, src, entries, op, Links::Keep)
+}
+
+/// [`duplicate_from_other_with_story_map`] for a copy that brings the hyperlinks of its objects and text along as
+/// [`CopyFrom`] says (a placed file or a snippet); moving pages to another document leaves theirs behind.
+pub(super) fn duplicate_from_other_across(
+    dst: &mut Document,
+    src: &Document,
+    entries: &[(ItemId, SpreadRef, Vec2)],
+    op: &mut CopiedFieldNames,
+    from: CopyFrom,
+) -> Result<CopiedItems> {
+    duplicate_placed_with_story_map(dst, src, entries, op, Links::Copy(from))
+}
+
+/// Where the objects on the session's clipboard came from. Only the document a copy made in this session was made
+/// in, still open and not reverted, is [`CopySource::SameDocument`] ([`CopySource::SavedElsewhere`] after a Save As to
+/// another folder); any other, its file opened again or open twice included, is another document, as its ids may have
+/// been given to other objects. A copy made in this session names its source by the source's file and anchors as they
+/// were at the copy, also when it comes back from the system clipboard
+/// ([`ClipOrigin::is_of`](crate::clipboard::ClipOrigin::is_of)). A clipping from another process keeps its document's
+/// creation time and title, and an open document with both (the active one first: a file open twice has two) gives its
+/// file and anchors; with none, it is a document that was never saved.
+pub(in crate::cmd) fn clip_source(s: &Session) -> CopySource {
+    let to_doc = s.active().and_then(|a| a.path.as_deref());
+    let unknown = || CopySource::other_with_anchors(HashMap::new(), None, to_doc);
+    let Some(clip) = &s.clipboard else { return unknown() };
+    if let Some(origin) = s.clip_origin.as_ref().filter(|o| o.is_of(clip)) {
+        if s.active().is_some_and(|st| st.uid == origin.uid && st.identity_epoch == origin.epoch) {
+            let moved = origin.path.as_deref().zip(to_doc).and_then(|(from, to)| super::buttons::folder_left(from.as_ref(), to.as_ref()));
+            return match moved {
+                Some(from_dir) => CopySource::SavedElsewhere { from_dir, to_doc: to_doc.map(str::to_string) },
+                None => CopySource::SameDocument,
+            };
+        }
+        // The clipping's relative paths and anchors are as they were at the copy, even if the source has been saved
+        // elsewhere since.
+        return CopySource::other_with_anchors(origin.anchors.clone(), origin.path.as_deref(), to_doc);
+    }
+    let mut matching = s.docs.iter().enumerate().filter(|(_, st)| st.doc.created == clip.doc.created && st.doc.title == clip.doc.title);
+    let from = matching.clone().find(|(i, _)| Some(*i) == s.active).or_else(|| matching.next());
+    match from {
+        Some((_, st)) => CopySource::other(&st.doc, st.path.as_deref(), to_doc),
+        None => unknown(),
+    }
+}
+
+/// The buttons of the objects anchored in `st` (and in its table cells and notes, down to [`MAX_COPY_DEPTH`]
+/// levels), each with its id.
+fn story_buttons(st: &Story, out: &mut Vec<(ItemId, designcraft_doc::Button)>, depth: usize) {
+    for o in &st.objects {
+        o.item.walk(&mut |i| {
+            if let Some(b) = &i.button {
+                out.push((i.id, b.clone()));
+            }
+        });
+    }
+    if depth >= MAX_COPY_DEPTH {
+        return;
+    }
+    for t in st.tables.values() {
+        for c in &t.cells {
+            story_buttons(&c.text, out, depth + 1);
+        }
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        story_buttons(&n.text, out, depth + 1);
+    }
+}
+
+/// Point the button actions of the copies made so far in this operation at the copies of the objects and text
+/// anchors they name, after each call: `item_ids` and `stories` are this call's copies, `found` its copied buttons
+/// with their actions as the originals have them. What wasn't copied stays named within one document; from another
+/// document it is left out (and so is a Show/Hide action left with no object), and a destination becomes one in the
+/// source file. Each copy's actions are worked out again from its original's, so a later call can complete them.
+fn retarget_copied_buttons(
+    dst: &mut Document,
+    src: &Document,
+    item_ids: &HashMap<ItemId, ItemId>,
+    stories: &HashMap<StoryId, StoryId>,
+    found: Vec<(ItemId, designcraft_doc::Button)>,
+    op: &mut CopiedButtons,
+) {
+    op.items.extend(item_ids.iter().map(|(old, new)| (*old, *new)));
+    op.anchors.extend(copied_anchors(dst, src, stories));
+    op.copies.extend(found);
+    if op.copies.is_empty() {
+        return;
+    }
+    let mut dropped = 0;
+    let mut buttons: HashMap<ItemId, designcraft_doc::Button> = HashMap::new();
+    for (copy, original) in &op.copies {
+        let mut b = designcraft_doc::Button::default();
+        for e in &original.events {
+            let mut list = Vec::new();
+            for entry in &e.actions {
+                match retarget_action(&entry.action, op) {
+                    Some(action) => list.push(designcraft_doc::ActionEntry { action, enabled: entry.enabled }),
+                    None => dropped += 1,
+                }
+            }
+            b.set_actions(e.event, list);
+        }
+        buttons.insert(*copy, b);
+    }
+    op.dropped = dropped;
+    dst.update_placed_items(
+        |it| buttons.contains_key(&it.id),
+        |it| {
+            if let Some(b) = buttons.get(&it.id) {
+                it.button = Some(b.clone());
+            }
+        },
+    );
+}
+
+/// `a` as its copy holds it ([`retarget_copied_buttons`]); `None` when the copy loses it.
+fn retarget_action(a: &designcraft_doc::ButtonAction, op: &CopiedButtons) -> Option<designcraft_doc::ButtonAction> {
+    use designcraft_doc::{ButtonAction, VisibilityTarget};
+    let same_document = matches!(op.source, CopySource::SameDocument | CopySource::SavedElsewhere { .. });
+    // An object the action names: its copy, else itself within one document.
+    let object = |id: &ItemId| op.items.get(id).copied().or(same_document.then_some(*id));
+    // A path to another file, as the file copied into names that file.
+    let rebased = |path: &str| match &op.source {
+        CopySource::SameDocument => path.to_string(),
+        CopySource::OtherDocument { from_dir, to_doc, .. } => super::buttons::incoming_file_ref(path, from_dir.as_deref(), to_doc.as_deref()),
+        CopySource::SavedElsewhere { from_dir, to_doc } => super::buttons::incoming_file_ref(path, Some(from_dir), to_doc.as_deref()),
+    };
+    Some(match a {
+        ButtonAction::ShowHide { targets } => {
+            let kept: Vec<VisibilityTarget> = targets.iter().filter_map(|t| Some(VisibilityTarget { id: object(&t.id)?, show: t.show })).collect();
+            if kept.is_empty() && !targets.is_empty() {
+                return None;
+            }
+            ButtonAction::ShowHide { targets: kept }
+        }
+        ButtonAction::GoToState { object: o, state } => ButtonAction::GoToState { object: object(o)?, state: *state },
+        ButtonAction::GoToNextState { object: o, wrap } => ButtonAction::GoToNextState { object: object(o)?, wrap: *wrap },
+        ButtonAction::GoToPreviousState { object: o, wrap } => ButtonAction::GoToPreviousState { object: object(o)?, wrap: *wrap },
+        ButtonAction::GoToDestination { anchor, document, anchor_name, zoom } if document.is_empty() => {
+            if let Some(copy) = op.anchors.get(anchor) {
+                ButtonAction::GoToDestination { anchor: *copy, document: String::new(), anchor_name: anchor_name.clone(), zoom: *zoom }
+            } else {
+                match &op.source {
+                    CopySource::SameDocument | CopySource::SavedElsewhere { .. } => a.clone(),
+                    CopySource::OtherDocument { document, anchors, .. } => {
+                        let name = anchors.get(anchor).filter(|n| !n.is_empty()).or(Some(anchor_name).filter(|n| !n.is_empty()))?;
+                        ButtonAction::GoToDestination { anchor: 0, document: document.clone()?, anchor_name: name.clone(), zoom: *zoom }
+                    }
+                }
+            }
+        }
+        ButtonAction::GoToDestination { anchor, document, anchor_name, zoom } => {
+            ButtonAction::GoToDestination { anchor: *anchor, document: rebased(document), anchor_name: anchor_name.clone(), zoom: *zoom }
+        }
+        ButtonAction::OpenFile { path } => ButtonAction::OpenFile { path: rebased(path) },
+        other => other.clone(),
+    })
+}
+
+/// `name` when `taken` lacks it, else the next free name that counts on from its trailing number
+/// ("Name" → "Name 2", "text_1" → "text_2").
+pub(super) fn unique_field_name(name: &str, taken: &HashSet<String>) -> String {
+    if !taken.contains(name) {
+        return name.to_string();
+    }
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = &name[stem.len()..];
+    let plain = (format!("{} ", name.trim_end()), 2);
+    let (mut stem, mut n) = match digits.parse::<u64>().ok().filter(|_| !digits.is_empty()) {
+        Some(n) => n.checked_add(1).map_or_else(|| plain.clone(), |n| (stem.to_string(), n)),
+        None => plain.clone(),
+    };
+    loop {
+        let candidate = format!("{stem}{n}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        // A counter at u64::MAX continues as "{name} 2", "{name} 3", ...
+        (stem, n) = match n.checked_add(1) {
+            Some(next) => (stem, next),
+            None => plain.clone(),
+        };
+    }
 }
 
 /// Groups, and tables and notes in table cells, nesting deeper than this are not copied: [`renumber`] reports them.
@@ -1286,15 +1821,103 @@ pub(crate) fn reorder_copied_threads(dst: &mut Document, src: &Document, stories
     }
 }
 
-/// Renumber several copied items together so their source thread order can be restored.
-pub(crate) fn renumber_items(dst: &mut Document, src: &Document, items: &mut [Item], stories: &mut HashMap<StoryId, StoryId>) -> bool {
-    let mut ids = HashMap::new();
+/// Renumber several copied items together so their source thread order can be restored. `ids` gains each
+/// original item id with its copy's.
+pub(crate) fn renumber_items(
+    dst: &mut Document,
+    src: &Document,
+    items: &mut [Item],
+    stories: &mut HashMap<StoryId, StoryId>,
+    ids: &mut HashMap<ItemId, ItemId>,
+    from: CopyFrom,
+) -> bool {
     let mut complete = true;
     for item in items {
-        complete &= renumber_in(dst, src, item, stories, 0, true, &mut ids);
+        complete &= renumber_in(dst, src, item, stories, 0, true, ids);
     }
-    reorder_copied_threads(dst, src, stories, &ids);
+    reorder_copied_threads(dst, src, stories, ids);
+    copy_hyperlinks(dst, src, ids, stories, from);
     complete
+}
+
+/// Point the button actions of objects pasted into text at the copies of what they name, as a paste on the page
+/// does ([`retarget_copied_buttons`]). `copies` are the pasted items as [`renumber_items`] left them, now anchored
+/// in `dst`; `ids` and `stories` are its maps.
+pub(in crate::cmd) fn retarget_pasted_buttons(
+    dst: &mut Document,
+    src: &Document,
+    copies: &[Item],
+    ids: &HashMap<ItemId, ItemId>,
+    stories: &HashMap<StoryId, StoryId>,
+    op: &mut CopiedFieldNames,
+) {
+    let mut buttons = Vec::new();
+    for it in copies {
+        it.walk(&mut |i| {
+            if let Some(b) = &i.button {
+                buttons.push((i.id, b.clone()));
+            }
+        });
+    }
+    for new in stories.values() {
+        if let Some(st) = dst.story(*new) {
+            story_buttons(st, &mut buttons, 0);
+        }
+    }
+    retarget_copied_buttons(dst, src, ids, stories, buttons, &mut op.buttons);
+}
+
+/// Point the button actions of the copies one operation made within a document at the copies of what they name
+/// ([`retarget_copied_buttons`]), for an operation that gives its copies their ids itself, once after its last copy.
+/// `ids` maps every copied item to its copy (anchored objects included), `stories` every copied story, and `anchors`
+/// the copied text anchors that a story copy's anchor list doesn't pair by position (those in table cells and notes).
+pub(in crate::cmd) fn retarget_buttons_of_copies(
+    dst: &mut Document,
+    src: &Document,
+    ids: &HashMap<ItemId, ItemId>,
+    stories: &HashMap<StoryId, StoryId>,
+    anchors: &HashMap<u64, u64>,
+) {
+    let copies: HashSet<ItemId> = ids.values().copied().collect();
+    let found: Vec<_> = dst.placed_items().into_iter().filter(|i| copies.contains(&i.id)).filter_map(|i| Some((i.id, i.button.clone()?))).collect();
+    let mut op = CopiedButtons { anchors: anchors.clone(), ..CopiedButtons::default() };
+    retarget_copied_buttons(dst, src, ids, stories, found, &mut op);
+}
+
+/// Point the actions of the buttons `on` at the objects that stand in for the ones they name: `now` maps an object
+/// to the one to name instead. An object `now` lacks stays named. A Show/Hide action lists each object once (the
+/// later entry wins) and never its own button.
+pub(in crate::cmd) fn retarget_buttons(dst: &mut Document, on: &HashSet<ItemId>, now: &HashMap<ItemId, ItemId>) {
+    use designcraft_doc::{ButtonAction, VisibilityTarget};
+    let op = CopiedButtons { items: now.clone(), ..CopiedButtons::default() };
+    let stale = |it: &Item| {
+        on.contains(&it.id) && it.button.iter().flat_map(|b| &b.events).flat_map(|e| &e.actions).any(|entry| names_any(&entry.action, now))
+    };
+    dst.update_placed_items(stale, |it| {
+        let own = it.id;
+        for entry in it.button.iter_mut().flat_map(|b| &mut b.events).flat_map(|e| &mut e.actions) {
+            let Some(mut action) = names_any(&entry.action, now).then(|| retarget_action(&entry.action, &op)).flatten() else { continue };
+            if let ButtonAction::ShowHide { targets } = &mut action {
+                let mut once: Vec<VisibilityTarget> = Vec::with_capacity(targets.len());
+                for t in targets.iter().filter(|t| t.id != own) {
+                    once.retain(|o| o.id != t.id);
+                    once.push(*t);
+                }
+                *targets = once;
+            }
+            entry.action = action;
+        }
+    });
+}
+
+/// Whether `a` names one of the objects `ids` maps.
+fn names_any(a: &designcraft_doc::ButtonAction, ids: &HashMap<ItemId, ItemId>) -> bool {
+    use designcraft_doc::ButtonAction as A;
+    match a {
+        A::ShowHide { targets } => targets.iter().any(|t| ids.contains_key(&t.id)),
+        A::GoToState { object, .. } | A::GoToNextState { object, .. } | A::GoToPreviousState { object, .. } => ids.contains_key(object),
+        _ => false,
+    }
 }
 
 /// [`renumber`] for an item `depth` groups deep. `adopt` is false inside a story copy, whose asset references the copy
@@ -1429,6 +2052,7 @@ fn renumber_tables(dst: &mut Document, st: &mut Story, depth: usize) -> bool {
     }
     for pf in &mut st.paras {
         pf.table = pf.table.map(|t| tables.get(&t).copied().unwrap_or(t));
+        pf.caption_of = pf.caption_of.and_then(|t| tables.get(&t).copied());
     }
     if depth >= MAX_COPY_DEPTH {
         // The stories below keep the ids of their tables, so the copy is incomplete when they hold tables or notes.
@@ -1542,12 +2166,20 @@ fn renumber_anchored_in(
 }
 
 fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = targets(s, p)?;
+    let mut ids = targets(s, p)?;
     let (dx, dy) = (f64_or(p, "dx", 0.0), f64_or(p, "dy", 0.0));
     let copy = bool_or(p, "copy", false);
     let explicit = p.get("ids").is_some() || p.get("id").is_some();
     // Duplicating copies the frame; moving a content selection moves what the frame holds.
     let content = p.get("content").and_then(Value::as_bool).unwrap_or(!explicit && !copy && s.doc()?.selection.content);
+    if !copy {
+        // A locked object stays where it is, on its own spread; with nothing else to move there is no undo step.
+        let doc = &s.doc()?.doc;
+        ids.retain(|id| doc.item(*id).is_none_or(|it| !it.locked));
+        if ids.is_empty() {
+            return Ok(json!({"moved": 0, "ids": []}));
+        }
+    }
     if content {
         return move_content(s, &ids, Vec2::new(dx, dy));
     }
@@ -1556,9 +2188,10 @@ fn transform_move(s: &mut Session, p: &Value) -> Result<Value> {
         let ids = if copy {
             let src = d.clone();
             let mut new = Vec::new();
+            let mut names = CopiedFieldNames::default();
             for id in &ids {
                 let sr = d.find(*id).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
-                new.extend(duplicate_from(d, &src, &[*id], to.unwrap_or(sr), Vec2::ZERO)?);
+                new.extend(duplicate_from_sharing_names(d, &src, &[*id], to.unwrap_or(sr), Vec2::ZERO, &mut names)?);
             }
             *sel = Selection::items(new.clone());
             new
@@ -1705,16 +2338,22 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
                 // default) unless the frame auto-fits it.
                 let inner = it.xf.inverse() * m * it.xf;
                 bake(it, inner);
-                let r = it.inner_bounds();
-                if let Content::Graphic(g) = &mut it.content
-                    && let Some(xf) = g.fitted(r, g.auto_fit)
-                {
-                    g.xf = xf;
-                }
+                refit(it);
             }
         }
         Ok(json!({"resized": ids.len()}))
     })
+}
+
+/// Fit a frame's placed graphic to the frame again after the frame's path changed, when the frame
+/// has Auto-Fit on.
+fn refit(it: &mut Item) {
+    let r = it.inner_bounds();
+    if let Content::Graphic(g) = &mut it.content
+        && let Some(xf) = g.fitted(r, g.auto_fit)
+    {
+        g.xf = xf;
+    }
 }
 
 /// A Flex Layout container takes the new box (its objects keep their size; the layout places them),
@@ -1809,11 +2448,15 @@ fn scale_object(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bool) 
 /// leading, baseline shift, text stroke and underline weights follow the vertical scale, the
 /// horizontal scale takes the difference between the two axes, and the indents and paragraph
 /// spacing follow their own axes. False (the frame is then transformed as a whole) for a story that
-/// runs through other frames, vertical text, and a scale that flips or isn't along the frame's own
-/// axes.
+/// runs through other frames, vertical text, text on a path, and a scale that flips or isn't along
+/// the frame's own axes.
 fn scale_text_frame(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bool) -> bool {
     let Some(it) = d.item(id) else { return false };
     let Content::Text(tf) = &it.content else { return false };
+    // Path text's start and end are offsets along the path, which a scaled path would leave behind.
+    if tf.options.path.is_some() {
+        return false;
+    }
     let story = tf.story;
     let inner = it.xf.inverse() * m * it.xf;
     let [sx, b, c, sy, _, _] = inner.as_coeffs();
@@ -1830,50 +2473,53 @@ fn scale_text_frame(d: &mut Document, id: ItemId, m: Affine, k: f64, strokes: bo
     // paragraph's style). Each paragraph keeps its mark.
     let mut runs = Vec::new();
     let mut paras = Vec::new();
+    let all: Vec<_> = st.runs().collect();
     for (i, pr) in st.para_ranges().into_iter().enumerate() {
         let Some(pf) = st.paras.get(i) else { break };
         let (pp, base) = d.styles.resolve_para(pf);
         let end = pr.end.saturating_add(1).min(st.text.len());
-        for (r, f) in st.runs() {
+        // Runs ascend, so the first one reaching into the paragraph is a search away.
+        for (r, f) in &all[all.partition_point(|(r, _)| r.end <= pr.start)..] {
+            if r.start >= end {
+                break;
+            }
             let (a, z) = (r.start.max(pr.start), r.end.min(end));
             if a < z {
                 runs.push((a..z, d.styles.resolve_char(&base, f)));
             }
         }
-        paras.push((pr.start, pp));
+        paras.push((i, pp));
     }
     let h = sx / sy;
     let Some(st) = d.story_mut(story) else { return false };
-    for (r, cp) in runs {
-        st.format_chars(r, |f| {
-            let o = &mut f.over;
-            o.size = Some(cp.size * sy);
-            if let designcraft_doc::Leading::Points(v) = cp.leading {
-                o.leading = Some(designcraft_doc::Leading::Points(v * sy));
+    st.format_pieces(&runs, |f, cp| {
+        let o = &mut f.over;
+        o.size = Some(cp.size * sy);
+        if let designcraft_doc::Leading::Points(v) = cp.leading {
+            o.leading = Some(designcraft_doc::Leading::Points(v * sy));
+        }
+        if cp.baseline_shift != 0.0 {
+            o.baseline_shift = Some(cp.baseline_shift * sy);
+        }
+        if (h - 1.0).abs() > 1e-9 {
+            o.h_scale = Some(cp.h_scale * h);
+        }
+        if cp.stroke != "[None]" {
+            o.stroke_weight = Some(cp.stroke_weight * sy);
+        }
+        for (v, w) in [
+            (&mut o.underline_weight, cp.underline_weight),
+            (&mut o.underline_offset, cp.underline_offset),
+            (&mut o.strikethrough_weight, cp.strikethrough_weight),
+            (&mut o.strikethrough_offset, cp.strikethrough_offset),
+        ] {
+            if let Some(w) = w {
+                *v = Some(Some(w * sy));
             }
-            if cp.baseline_shift != 0.0 {
-                o.baseline_shift = Some(cp.baseline_shift * sy);
-            }
-            if (h - 1.0).abs() > 1e-9 {
-                o.h_scale = Some(cp.h_scale * h);
-            }
-            if cp.stroke != "[None]" {
-                o.stroke_weight = Some(cp.stroke_weight * sy);
-            }
-            for (v, w) in [
-                (&mut o.underline_weight, cp.underline_weight),
-                (&mut o.underline_offset, cp.underline_offset),
-                (&mut o.strikethrough_weight, cp.strikethrough_weight),
-                (&mut o.strikethrough_offset, cp.strikethrough_offset),
-            ] {
-                if let Some(w) = w {
-                    *v = Some(Some(w * sy));
-                }
-            }
-        });
-    }
-    for (at, pp) in paras {
-        st.format_paras(at..at, |p| {
+        }
+    });
+    for (i, pp) in paras {
+        st.format_para(i, |p| {
             let a = &mut p.para;
             for (v, w, s) in [
                 (&mut a.left_indent, pp.left_indent, sx),
@@ -1956,6 +2602,20 @@ fn apply_about_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
         }
         ok()
     })
+}
+
+/// Applies `m` (spread coordinates) to each unlocked item, in its parent's space when it sits in a
+/// transformed group.
+fn apply_in_spread(d: &mut Document, ids: &[ItemId], m: Affine) {
+    for id in ids {
+        let parent = d.find(*id).map_or(Affine::IDENTITY, |l| d.parent_xf(&l));
+        if parent.determinant().abs() < 1e-12 {
+            continue;
+        }
+        if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
+            it.xf = parent.inverse() * m * parent * it.xf;
+        }
+    }
 }
 
 fn transform_rotate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2110,12 +2770,15 @@ fn transform_set(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     let inner = it.xf.inverse() * m * it.xf;
                     bake(it, inner);
-                    // A pure move carries the placed graphic along; a resize leaves it at its size.
+                    // A pure move carries the placed graphic along; a resize leaves it at its size
+                    // unless the frame auto-fits it.
                     let c = inner.as_coeffs();
                     if let Content::Graphic(g) = &mut it.content
                         && [c[0] - 1.0, c[1], c[2], c[3] - 1.0].iter().all(|v| v.abs() < 1e-9)
                     {
                         g.xf = inner * g.xf;
+                    } else {
+                        refit(it);
                     }
                 }
             }
@@ -2656,10 +3319,12 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| bad("object.textWrap", "unknown side"))?),
         None => None,
     };
-    // Alpha contours use the document's traced image mask; other unsupported contour types are rejected.
-    let contour = match p.get("contour").map(|v| serde_json::from_value::<ContourType>(v.clone())) {
-        Some(Ok(c @ (ContourType::BoundingBox | ContourType::GraphicFrame | ContourType::SameAsClipping | ContourType::AlphaChannel))) => Some(c),
-        Some(_) => return Err(bad("object.textWrap", "unsupported contour type")),
+    let contour = match p.get("contour") {
+        Some(v) => Some(serde_json::from_value::<ContourType>(v.clone()).map_err(|_| bad("object.textWrap", "unknown contour type"))?),
+        None => None,
+    };
+    let contour_path = match p.get("contourPath") {
+        Some(v) => Some(v.as_str().ok_or_else(|| bad("object.textWrap", "contourPath must be a string"))?.to_owned()),
         None => None,
     };
     let inside_edges =
@@ -2672,7 +3337,7 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         // Null keeps each object's own mode (an edit of the offsets or Invert alone).
         Some(Value::Null) => None,
         Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| bad("object.textWrap", "unknown mode"))?),
-        None if side.is_some() || contour.is_some() || inside_edges.is_some() || threshold.is_some() => None,
+        None if side.is_some() || contour.is_some() || contour_path.is_some() || inside_edges.is_some() || threshold.is_some() => None,
         None => Some(WrapMode::BoundingBox),
     };
     // Per side [top, left, bottom, right]; a null side keeps each object's own offset there, so
@@ -2688,47 +3353,93 @@ fn text_wrap(s: &mut Session, p: &Value) -> Result<Value> {
         Some(c) => c,
         None => p.get("ids").is_none() && p.get("id").is_none() && s.doc()?.selection.content,
     };
-    set_flag(
-        s,
-        p,
-        move |i| {
-            let w = match &mut i.content {
-                Content::Graphic(g) if content => &mut g.wrap,
-                _ => &mut i.wrap,
-            };
-            if let Some(m) = mode {
-                w.mode = m;
+    // Whether the item's wrap outline may have changed: anything but Invert and Wrap To.
+    let apply = move |i: &mut Item| -> bool {
+        let plain = i.graphic().is_none();
+        let w = match &mut i.content {
+            Content::Graphic(g) if content => &mut g.wrap,
+            _ => &mut i.wrap,
+        };
+        let before = w.clone();
+        if let Some(m) = mode {
+            // An outline edited on the canvas belongs to the mode it was made in: Bounding Box
+            // after it is the plain box again. An imported boundary stays.
+            if m != w.mode && w.user_modified {
+                w.clear_path();
             }
-            if let Some(o) = off {
-                for (w, v) in w.offsets.iter_mut().zip(o) {
-                    if let Some(v) = v {
-                        *w = v;
-                    }
+            w.mode = m;
+        }
+        if let Some(o) = off {
+            for (w, v) in w.offsets.iter_mut().zip(o) {
+                if let Some(v) = v {
+                    *w = v;
                 }
             }
-            if let Some(v) = invert {
-                w.invert = v;
+        }
+        if let Some(v) = invert {
+            w.invert = v;
+        }
+        if let Some(v) = side {
+            w.side = v;
+        }
+        if let Some(c) = contour {
+            w.contour = c;
+            // Only a placed graphic's Contour wrap draws a box of its own; on any other object the
+            // Contour wrap of Bounding Box type would follow the frame's shape, so it goes back to
+            // the plain box (what an edited outline replaced).
+            if mode.is_none() && plain && c == ContourType::BoundingBox && w.mode == WrapMode::Contour {
+                w.mode = WrapMode::BoundingBox;
             }
-            if let Some(v) = side {
-                w.side = v;
+        }
+        if let Some(v) = inside_edges {
+            w.inside_edges = v;
+        }
+        if let Some(v) = threshold {
+            w.alpha_threshold = v;
+        }
+        // A path name concerns only Image Path wraps: the others keep their contour and boundary.
+        let image_path = w.contour == ContourType::PhotoshopPath;
+        if let Some(v) = &contour_path
+            && image_path
+        {
+            w.contour_path = v.as_str().into();
+        }
+        // A custom boundary has the offsets built in and replaces the contour, so setting
+        // either one rebuilds the wrap from the frame.
+        if off.is_some() || contour.is_some() || (contour_path.is_some() && image_path) {
+            w.clear_path();
+        }
+        *w != designcraft_doc::TextWrap { invert: w.invert, side: w.side, ..before }
+    };
+    let ids = targets(s, p)?;
+    s.edit(|d, sel| {
+        for id in &ids {
+            let same = super::anchors::selected_wrap_is_edited(d, *id, content, sel.content);
+            if let Some(it) = d.item_mut(*id)
+                && apply(it)
+                && same
+            {
+                // Its selected outline points were points of the outline it had.
+                sel.wrap_anchors.retain(|a| a.0 != *id);
             }
-            if let Some(c) = contour {
-                w.contour = c;
+        }
+        Ok(())
+    })?;
+    // An Image Path contour with no path to follow wraps around the frame: say so.
+    let d = &s.doc()?.doc;
+    let mut warnings: Vec<String> = Vec::new();
+    for id in &ids {
+        let Some(it) = d.item(*id) else { continue };
+        let Some(g) = it.graphic() else { continue };
+        let w = if content { &g.wrap } else { &it.wrap };
+        if let Some(f) = d.image_path_fallback(g.asset, w) {
+            let m = f.fill(f.message());
+            if !warnings.contains(&m) {
+                warnings.push(m);
             }
-            if let Some(v) = inside_edges {
-                w.inside_edges = v;
-            }
-            if let Some(v) = threshold {
-                w.alpha_threshold = v;
-            }
-            // A custom boundary has the offsets built in and replaces the contour, so setting
-            // either one rebuilds the wrap from the frame.
-            if off.is_some() || contour.is_some() {
-                w.path = None;
-            }
-        },
-        false,
-    )
+        }
+    }
+    Ok(json!({"changed": ids.len(), "warnings": warnings}))
 }
 
 fn corner_options(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2762,10 +3473,33 @@ fn corner_options(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
-/// `object.matchAttributes`: the selected objects (or `ids`) take `from`'s appearance.
+/// `object.matchAttributes`: the selected objects (or `ids`) take `from`'s appearance. With text
+/// or table cells selected and no `ids` or `id` (the Eyedropper from the Type tool), the text takes
+/// `from`'s fill colour, or its stroke colour with `target: "stroke"`.
 pub(super) fn match_attributes(s: &mut Session, p: &Value) -> Result<Value> {
-    let from = super::id_param(p, "from").ok_or_else(|| bad("object.matchAttributes", "missing from"))?;
+    const ID: &str = "object.matchAttributes";
+    let from = super::id_param(p, "from").ok_or_else(|| bad(ID, "missing from"))?;
     let src = s.doc()?.doc.item(from).cloned().ok_or(designcraft_doc::DocError::NoItem(from))?;
+    let st = s.doc()?;
+    if p.get("ids").is_none()
+        && p.get("id").is_none()
+        && st.selection.items.is_empty()
+        && (st.selection.text.is_some() || st.selection.cells.is_some())
+    {
+        let stroke = str_param(p, "target") == Some("stroke");
+        let (swatch, tint) = if stroke { (&src.stroke.swatch, src.stroke.tint) } else { (&src.fill.swatch, src.fill.tint) };
+        // A stroke of no weight shows nothing to pick up.
+        if swatch.is_empty() || (if stroke { src.stroke.is_none() } else { src.fill.is_none() }) {
+            return Err(bad(ID, if stroke { "the clicked object has no stroke colour" } else { "the clicked object has no fill colour" }));
+        }
+        // A shape can still name a deleted swatch; say so here, not as the text command's error.
+        if st.doc.swatch(swatch).is_none() {
+            let which = if stroke { "stroke" } else { "fill" };
+            return Err(bad(ID, format!("the clicked object's {which} swatch `{swatch}` is no longer in the document")));
+        }
+        let attrs = if stroke { json!({"stroke": swatch, "strokeTint": tint}) } else { json!({"fill": swatch, "fillTint": tint}) };
+        return crate::cmd::text::format_chars(s, &attrs);
+    }
     set_flag(
         s,
         p,
@@ -2779,6 +3513,11 @@ pub(super) fn match_attributes(s: &mut Session, p: &Value) -> Result<Value> {
             i.opacity = src.opacity;
             i.blend = src.blend;
             i.effects = src.effects.clone();
+            i.levels.fill = src.levels.fill.clone();
+            i.levels.stroke = src.levels.stroke.clone();
+            if i.is_text_frame() && src.is_text_frame() {
+                i.levels.text = src.levels.text.clone();
+            }
         },
         false,
     )
@@ -2870,70 +3609,386 @@ fn sanitize_effects(e: &mut designcraft_doc::Effects) -> Result<()> {
     Ok(())
 }
 
+/// One level's edit in `object.effects`: an effects patch, merged into the level's effects as the
+/// Effects dialog sets them, and the opacity and blend to give the level.
+struct LevelPatch {
+    effects: Option<Value>,
+    opacity: Option<f32>,
+    blend: Option<BlendMode>,
+}
+
+impl LevelPatch {
+    fn read(p: &Value) -> Result<LevelPatch> {
+        const ID: &str = "object.effects";
+        let effects = match p.get("effects") {
+            None | Some(Value::Null) => None,
+            Some(v @ Value::Object(_)) => Some(v.clone()),
+            Some(_) => return Err(bad(ID, "effects must be an object")),
+        };
+        let opacity = match p.get("opacity") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_f64().filter(|o| o.is_finite()).ok_or_else(|| bad(ID, "opacity must be a number"))?.clamp(0.0, 1.0) as f32),
+        };
+        let blend = match p.get("blend") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let raw = v.as_str().ok_or_else(|| bad(ID, "blend must be a string"))?;
+                Some(BlendMode::parse(raw).ok_or_else(|| bad(ID, format!("unknown blend mode `{raw}`")))?)
+            }
+        };
+        Ok(LevelPatch { effects, opacity, blend })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.effects.is_none() && self.opacity.is_none() && self.blend.is_none()
+    }
+
+    fn apply(&self, t: &mut Transparency) -> Result<()> {
+        if let Some(patch) = &self.effects {
+            t.effects = merge_effects(&t.effects, patch)?;
+        }
+        if let Some(o) = self.opacity {
+            t.opacity = o;
+        }
+        if let Some(b) = self.blend {
+            t.blend = b;
+        }
+        Ok(())
+    }
+}
+
+/// `effects` with the fields `patch` gives replaced, each value kept in its range.
+fn merge_effects(effects: &Effects, patch: &Value) -> Result<Effects> {
+    const ID: &str = "object.effects";
+    let mut cur = serde_json::to_value(effects).map_err(|e| bad(ID, e.to_string()))?;
+    // Default effects are left out of the serialized form; a patch without `mode` would then read
+    // the legacy Normal instead of the effect's current (Multiply, Screen) mode.
+    for (key, now) in [("innerShadow", serde_json::to_value(&effects.inner_shadow)), ("outerGlow", serde_json::to_value(&effects.outer_glow))] {
+        if let (Some(o), Ok(now)) = (cur.as_object_mut(), now) {
+            o.entry(key).or_insert(now);
+        }
+    }
+    merge_json(&mut cur, patch);
+    let mut fx: Effects = serde_json::from_value(cur).map_err(|e| bad(ID, format!("effects: {e}")))?;
+    sanitize_effects(&mut fx)?;
+    Ok(fx)
+}
+
 fn effects_all(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "object.effects";
-    let patch = match p.get("effects") {
-        None | Some(Value::Null) => None,
-        Some(v @ Value::Object(_)) => Some(v.clone()),
-        Some(_) => return Err(bad(ID, "effects must be an object")),
-    };
-    let opacity = match p.get("opacity") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_f64().filter(|o| o.is_finite()).ok_or_else(|| bad(ID, "opacity must be a number"))?.clamp(0.0, 1.0) as f32),
-    };
-    let blend = match p.get("blend") {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let raw = v.as_str().ok_or_else(|| bad(ID, "blend must be a string"))?;
-            Some(BlendMode::parse(raw).ok_or_else(|| bad(ID, format!("unknown blend mode `{raw}`")))?)
-        }
-    };
+    let top = LevelPatch::read(p)?;
     // The document's global light angle, changed from an Angle field with Use Global Light on.
     let global_light = match p.get("globalLight") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_f64().filter(|a| a.is_finite()).ok_or_else(|| bad(ID, "globalLight must be a number"))?),
     };
-    let ids = targets(s, p)?;
-    s.edit(|d, _| {
-        if let Some(a) = global_light {
-            d.settings.global_light = (a + 180.0).rem_euclid(360.0) - 180.0;
+    let (ids, patches) = match p.get("levels") {
+        None | Some(Value::Null) => {
+            let (level, ids) = level_targets(s, p, ID)?;
+            (ids, vec![(level, top)])
         }
-        let mut changed = 0;
-        for id in &ids {
-            let Some(it) = d.item_mut(*id) else { continue };
-            if it.locked {
-                continue;
+        Some(Value::Object(given)) => {
+            if !matches!(p.get("level"), None | Some(Value::Null)) {
+                return Err(bad(ID, "give level or levels, not both"));
             }
-            if let Some(patch) = &patch {
-                let mut cur = serde_json::to_value(&it.effects).map_err(|e| bad(ID, e.to_string()))?;
-                // Default effects are left out of the serialized form; a patch without `mode` would
-                // then read the legacy Normal instead of the effect's current (Multiply, Screen) mode.
-                for (key, now) in
-                    [("innerShadow", serde_json::to_value(&it.effects.inner_shadow)), ("outerGlow", serde_json::to_value(&it.effects.outer_glow))]
-                {
-                    if let (Some(o), Ok(now)) = (cur.as_object_mut(), now) {
-                        o.entry(key).or_insert(now);
-                    }
+            if !top.is_empty() {
+                return Err(bad(ID, "with levels, give effects, opacity and blend inside each level"));
+            }
+            let mut patches = Vec::new();
+            for (name, v) in given {
+                let level = Level::parse(name).ok_or_else(|| bad(ID, format!("unknown level `{name}`")))?;
+                // `Fill` and `fill` name one level: two patches would each start from its old value.
+                if patches.iter().any(|(l, _)| *l == level) {
+                    return Err(bad(ID, format!("level `{}` given twice", level.id())));
                 }
-                merge_json(&mut cur, patch);
-                let mut fx: designcraft_doc::Effects = serde_json::from_value(cur).map_err(|e| bad(ID, format!("effects: {e}")))?;
-                sanitize_effects(&mut fx)?;
-                it.effects = fx;
+                if !v.is_object() {
+                    return Err(bad(ID, format!("levels.{name} must be an object")));
+                }
+                patches.push((level, LevelPatch::read(v)?));
             }
-            if let Some(o) = opacity {
-                it.opacity = o;
+            let ids = level_objects(s, p, ID)?;
+            let d = &s.doc()?.doc;
+            for (level, _) in &patches {
+                with_level(d, &ids, *level, ID)?;
             }
-            if let Some(b) = blend {
-                it.blend = b;
+            (ids, patches)
+        }
+        Some(_) => return Err(bad(ID, "levels must be an object")),
+    };
+    let d = &s.doc()?.doc;
+    let light = global_light.map(|a| (a + 180.0).rem_euclid(360.0) - 180.0).filter(|a| *a != d.settings.global_light);
+    let mut changes = Vec::new();
+    let mut changed = 0;
+    for id in &ids {
+        let Some(it) = d.item(*id) else { continue };
+        if it.locked {
+            continue;
+        }
+        let mut has_level = false;
+        for (level, patch) in &patches {
+            let Some(was) = it.transparency(*level) else { continue };
+            has_level = true;
+            let mut t = was.clone();
+            patch.apply(&mut t)?;
+            if t != was {
+                changes.push((*id, *level, t));
             }
-            changed += 1;
+        }
+        changed += usize::from(has_level);
+    }
+    if changes.is_empty() && light.is_none() {
+        return Ok(json!({"changed": changed}));
+    }
+    s.edit(|d, _| {
+        if let Some(a) = light {
+            d.settings.global_light = a;
+        }
+        for (id, level, t) in changes {
+            if let Some(it) = d.item_mut(id) {
+                it.set_transparency(level, t);
+            }
         }
         Ok(json!({"changed": changed}))
     })
 }
 
+/// Whether `f` would change any of the objects `ids`.
+fn changes_any(d: &Document, ids: &[ItemId], f: impl Fn(&mut Item)) -> bool {
+    ids.iter().any(|id| {
+        d.item(*id).is_some_and(|it| {
+            let mut next = it.clone();
+            f(&mut next);
+            next != *it
+        })
+    })
+}
+
+/// The `level` a transparency command names, or None when it names none.
+fn level_param(p: &Value, cmd: &str) -> Result<Option<Level>> {
+    match p.get("level") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let raw = v.as_str().ok_or_else(|| bad(cmd, "level must be a string"))?;
+            Level::parse(raw).map(Some).ok_or_else(|| bad(cmd, format!("unknown level `{raw}`")))
+        }
+    }
+}
+
+/// A call that names no objects while the Type tool has a caret or selected text and no object is
+/// selected: transparency commands then act on the frames showing that text, on their Text level
+/// unless the call names another.
+fn from_type_tool(s: &Session, p: &Value) -> bool {
+    super::ids_param(p, "ids").is_none()
+        && super::id_param(p, "id").is_none()
+        && s.doc().is_ok_and(|st| st.selection.items.is_empty() && st.selection.text.is_some())
+}
+
+/// An error when `ids` is present but not a list of object ids, or `id` is present but not an
+/// object id: a malformed selector must not read as absent and fall back to the Type-tool target.
+/// An empty `ids` list is valid and names nothing.
+fn check_selector(p: &Value, cmd: &str) -> Result<()> {
+    if let Some(v) = p.get("ids") {
+        if !v.as_array().is_some_and(|a| a.iter().all(|x| x.as_u64().is_some())) {
+            return Err(bad(cmd, format!("ids must be a list of object ids, not {v}")));
+        }
+    } else if let Some(v) = p.get("id")
+        && v.as_u64().is_none()
+    {
+        return Err(bad(cmd, format!("id must be an object id, not {v}")));
+    }
+    Ok(())
+}
+
+/// The objects a transparency command acts on: the named or selected objects, or with the Type
+/// tool every frame that shows part of the selected text (a caret: the frame it is drawn in).
+fn level_objects(s: &Session, p: &Value, cmd: &str) -> Result<Vec<ItemId>> {
+    check_selector(p, cmd)?;
+    if from_type_tool(s, p) { Ok(text_frame_options_frames(s)) } else { targets(s, p) }
+}
+
+/// The targets among `ids` that have `level`, or the error naming the level when none has it.
+fn with_level(d: &Document, ids: &[ItemId], level: Level, cmd: &str) -> Result<Vec<ItemId>> {
+    let kept: Vec<ItemId> = ids.iter().copied().filter(|id| d.item(*id).is_some_and(|it| it.transparency(level).is_some())).collect();
+    if kept.is_empty() && !ids.is_empty() {
+        return Err(bad(cmd, format!("the selection has no {} level", level.label())));
+    }
+    Ok(kept)
+}
+
+/// The level a transparency command acts on (its `level`, else Text from the Type tool, else
+/// Object) and the targets that have it.
+fn level_targets(s: &Session, p: &Value, cmd: &str) -> Result<(Level, Vec<ItemId>)> {
+    check_selector(p, cmd)?;
+    let level = level_param(p, cmd)?.unwrap_or(if from_type_tool(s, p) { Level::Text } else { Level::Object });
+    let ids = level_objects(s, p, cmd)?;
+    let ids = with_level(&s.doc()?.doc, &ids, level, cmd)?;
+    Ok((level, ids))
+}
+
+/// The new transparency of `level` on each of `ids` that `f` changes.
+fn level_changes(
+    d: &Document,
+    ids: &[ItemId],
+    level: Level,
+    f: impl Fn(&mut Transparency) -> Result<()>,
+) -> Result<Vec<(ItemId, Level, Transparency)>> {
+    let mut changes = Vec::new();
+    for id in ids {
+        let Some(was) = d.item(*id).and_then(|it| it.transparency(level)) else { continue };
+        let mut t = was.clone();
+        f(&mut t)?;
+        if t != was {
+            changes.push((*id, level, t));
+        }
+    }
+    Ok(changes)
+}
+
+/// Writes `changes` in one edit (one undo step) and reports `changed`. With no changes nothing is
+/// written, so no undo step is made.
+fn write_levels(s: &mut Session, changes: Vec<(ItemId, Level, Transparency)>, changed: usize) -> Result<Value> {
+    if changes.is_empty() {
+        return Ok(json!({"changed": changed}));
+    }
+    s.edit(|d, _| {
+        for (id, level, t) in changes {
+            if let Some(it) = d.item_mut(id) {
+                it.set_transparency(level, t);
+            }
+        }
+        Ok(json!({"changed": changed}))
+    })
+}
+
+/// `object.clearEffects`: a level's effects go, or each listed level's with `levels`, or with
+/// `level: "all"` (or `opaque` and no level) every level's effects go and every level becomes
+/// Normal 100 %.
+fn clear_effects(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "object.clearEffects";
+    let opaque = bool_or(p, "opaque", false);
+    let listed = p.get("levels").filter(|v| !v.is_null());
+    let all = listed.is_none()
+        && match p.get("level") {
+            None | Some(Value::Null) => opaque,
+            Some(Value::String(l)) => l.eq_ignore_ascii_case("all"),
+            Some(_) => false,
+        };
+    let (levels, ids) = if all {
+        (Level::ALL.to_vec(), level_objects(s, p, ID)?)
+    } else if let Some(listed) = listed {
+        if p.get("level").is_some_and(|v| !v.is_null()) {
+            return Err(bad(ID, "give level or levels, not both"));
+        }
+        let raw = listed.as_array().ok_or_else(|| bad(ID, "levels must be an array of level names"))?;
+        let mut levels = Vec::new();
+        for v in raw {
+            let level = level_param(&json!({"level": v}), ID)?.ok_or_else(|| bad(ID, "levels must be an array of level names"))?;
+            if !levels.contains(&level) {
+                levels.push(level);
+            }
+        }
+        let first = *levels.first().ok_or_else(|| bad(ID, "levels must name at least one level"))?;
+        let ids = level_objects(s, p, ID)?;
+        let d = &s.doc()?.doc;
+        // A listed level no target has is skipped; with none of them anywhere, the first one's error.
+        if !levels.iter().any(|l| ids.iter().any(|id| d.item(*id).is_some_and(|it| it.transparency(*l).is_some()))) {
+            with_level(d, &ids, first, ID)?;
+        }
+        (levels, ids)
+    } else {
+        let (level, ids) = level_targets(s, p, ID)?;
+        (vec![level], ids)
+    };
+    let d = &s.doc()?.doc;
+    let mut changes = Vec::new();
+    let mut changed = 0;
+    for id in &ids {
+        // Locked objects, in a locked group or on a locked layer too, keep their effects, as with
+        // `object.effects`.
+        if path_editable(d, *id, ID).is_err() {
+            continue;
+        }
+        let Some(it) = d.item(*id) else { continue };
+        let before = changes.len();
+        for level in &levels {
+            let Some(was) = it.transparency(*level) else { continue };
+            let mut t = Transparency { effects: Effects::default(), ..was.clone() };
+            if all || opaque {
+                t.opacity = 1.0;
+                t.blend = BlendMode::Normal;
+            }
+            if t != was {
+                changes.push((*id, *level, t));
+            }
+        }
+        changed += usize::from(changes.len() > before);
+    }
+    write_levels(s, changes, changed)
+}
+
+/// The names of the effects turned on, as the `Effects` fields are called.
+fn effect_names(fx: &Effects) -> Vec<&'static str> {
+    [
+        ("dropShadow", fx.drop_shadow.on),
+        ("innerShadow", fx.inner_shadow.on),
+        ("outerGlow", fx.outer_glow.on),
+        ("innerGlow", fx.inner_glow.on),
+        ("bevel", fx.bevel.on),
+        ("satin", fx.satin.on),
+        ("feather", fx.feather > 0.0),
+        ("directionalFeather", fx.directional_feather.on),
+        ("gradientFeather", fx.gradient_feather.on),
+    ]
+    .into_iter()
+    .filter_map(|(name, on)| on.then_some(name))
+    .collect()
+}
+
+/// `object.levels`: each level's opacity, blend and effects across the targets, null where they
+/// differ.
+fn levels_info(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = level_objects(s, p, "object.levels")?;
+    let st = s.doc()?;
+    let content = p.get("content").and_then(Value::as_bool).unwrap_or(st.selection.content);
+    let items: Vec<&Item> = ids.iter().filter_map(|id| st.doc.item(*id)).collect();
+    let mut available: Vec<Level> = items.first().map(|it| it.levels_available(content).to_vec()).unwrap_or_default();
+    for it in &items {
+        let has = it.levels_available(content);
+        available.retain(|l| has.contains(l));
+    }
+    let levels: Vec<Value> = Level::ALL
+        .into_iter()
+        .filter_map(|level| {
+            let ts: Vec<Transparency> = items.iter().filter_map(|it| it.transparency(level)).collect();
+            let first = ts.first()?;
+            let (lo, hi) = ts.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), t| (lo.min(t.opacity), hi.max(t.opacity)));
+            // Values closer than 0.0005 count as one.
+            let opacity_mixed = hi - lo > 0.0005;
+            let blend_mixed = ts.iter().any(|t| t.blend != first.blend);
+            let names = effect_names(&first.effects);
+            let effects_mixed = ts.iter().any(|t| effect_names(&t.effects) != names);
+            let opacity = (f64::from(first.opacity) * 10_000.0).round() / 10_000.0;
+            Some(json!({
+                "level": level.id(),
+                "opacity": if opacity_mixed { Value::Null } else { json!(opacity) },
+                "blend": if blend_mixed { Value::Null } else { serde_json::to_value(first.blend).unwrap_or(Value::Null) },
+                "effects": if effects_mixed { Value::Null } else { json!(names) },
+                "mixed": {"opacity": opacity_mixed, "blend": blend_mixed, "effects": effects_mixed},
+            }))
+        })
+        .collect();
+    Ok(json!({"count": items.len(), "available": available.iter().map(|l| l.id()).collect::<Vec<_>>(), "levels": levels}))
+}
+
 fn set_flag(s: &mut Session, p: &Value, f: impl Fn(&mut Item), deselect: bool) -> Result<Value> {
     let ids = targets(s, p)?;
+    if !changes_any(&s.doc()?.doc, &ids, &f) {
+        // No undo step for values the objects already have; Lock and Hide still deselect.
+        if deselect {
+            s.doc_mut()?.selection = Selection::default();
+        }
+        return Ok(json!({"changed": ids.len()}));
+    }
     s.edit(|d, sel| {
         for id in &ids {
             if let Some(it) = d.item_mut(*id) {
@@ -2985,20 +4040,37 @@ fn has_editable_selection(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Runs `f` on each unlocked target in one edit (one undo step).
+/// [`has_editable_selection`], or with the Type tool a frame showing the text that isn't locked.
+fn has_editable_selection_or_text(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|d| d.selection.items.is_empty() && d.selection.text.is_some()) {
+        let frames = text_frame_options_frames(s);
+        if !frames.is_empty() {
+            let st = s.active().ok_or_else(|| super::NOTHING_SELECTED.to_string())?;
+            return if frames.iter().any(|id| st.doc.item(*id).is_some_and(|it| unlocked(&st.doc, it))) {
+                Ok(())
+            } else {
+                Err("the selected objects are locked".into())
+            };
+        }
+    }
+    has_editable_selection(s)
+}
+
+/// Runs `f` on each unlocked target in one edit (one undo step, or none when nothing changes).
 fn edit_unlocked(s: &mut Session, p: &Value, f: impl Fn(&mut Item)) -> Result<Value> {
-    let ids = targets(s, p)?;
+    let mut ids = targets(s, p)?;
+    let doc = &s.doc()?.doc;
+    ids.retain(|id| doc.item(*id).is_some_and(|it| unlocked(doc, it)));
+    if !changes_any(doc, &ids, &f) {
+        return Ok(json!({"changed": ids.len()}));
+    }
     s.edit(|d, _| {
-        let mut changed = 0;
         for id in &ids {
-            if d.item(*id).is_some_and(|it| unlocked(d, it))
-                && let Some(it) = d.item_mut(*id)
-            {
+            if let Some(it) = d.item_mut(*id) {
                 f(it);
-                changed += 1;
             }
         }
-        Ok(json!({"changed": changed}))
+        Ok(json!({"changed": ids.len()}))
     })
 }
 
@@ -3024,27 +4096,27 @@ fn default_fill_stroke(it: &mut Item) {
     visible_weight(&mut it.stroke);
 }
 
-/// Edits the targets' effects. A value that isn't a finite number is refused; the others are
-/// clamped to their ranges.
+/// Edits the effects of the call's level on its targets. A value that isn't a finite number is
+/// refused; the others are clamped to their ranges.
 fn set_effects(s: &mut Session, p: &Value, cmd: &'static str, f: impl Fn(&mut Effects)) -> Result<Value> {
-    let ids = targets(s, p)?;
-    s.edit(|d, _| {
-        for id in &ids {
-            if let Some(it) = d.item_mut(*id) {
-                let mut fx = it.effects.clone();
-                f(&mut fx);
-                it.effects = fx.sanitized().map_err(|m| bad(cmd, m))?;
-            }
-        }
-        Ok(json!({"changed": ids.len()}))
-    })
+    let (level, ids) = level_targets(s, p, cmd)?;
+    let d = &s.doc()?.doc;
+    let changes = level_changes(d, &ids, level, |t| {
+        f(&mut t.effects);
+        t.effects = std::mem::take(&mut t.effects).sanitized().map_err(|m| bad(cmd, m))?;
+        Ok(())
+    })?;
+    write_levels(s, changes, ids.len())
 }
 
+/// Runs `f` on every top-level object of the spreads being edited: the parent spreads while
+/// parents are edited, otherwise the document spreads (as `edit.selectAll` does).
 fn all_flag(s: &mut Session, f: impl Fn(&mut Item)) -> Result<Value> {
+    let parents = s.doc()?.editing_parents;
     s.edit(|d, _| {
-        for i in 0..d.spreads.len() {
-            let sp = Arc::make_mut(&mut d.spreads[i]);
-            for it in &mut sp.items {
+        let spreads = if parents { &mut d.parents } else { &mut d.spreads };
+        for sp in spreads {
+            for it in &mut Arc::make_mut(sp).items {
                 f(Arc::make_mut(it));
             }
         }
@@ -3076,14 +4148,47 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     if empty {
                         d.stories.remove(&tf.story);
+                        d.story_element_to_item(tf.story, *id);
                     }
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        it.levels.text = Default::default();
+                        // A text frame made a graphic frame shows the empty graphic frame's X,
+                        // unless it carries a style of its own.
+                        if t == "graphic" && takes_graphic_x(it) {
+                            it.object_style = BASIC_GRAPHICS_FRAME.into();
+                        }
+                        // Unassigned leaves the frame with no X, picked by its outline.
+                        if t == "unassigned" {
+                            it.graphic_type = false;
+                            if it.is_empty_graphic_frame() {
+                                it.object_style = NO_OBJECT_STYLE.into();
+                            }
+                        }
                     }
                 }
                 ("graphic" | "unassigned", Some(Content::Graphic(_))) if t == "unassigned" => {
                     if let Some(it) = d.item_mut(*id) {
                         it.content = Content::Unassigned;
+                        it.graphic_type = false;
+                        if it.is_empty_graphic_frame() {
+                            it.object_style = NO_OBJECT_STYLE.into();
+                        }
+                    }
+                }
+                // An empty frame's content type lives in its object style: the graphic frame's
+                // style draws the X and takes clicks across the frame, none leaves only its lines.
+                ("unassigned", Some(Content::Unassigned)) => {
+                    if let Some(it) = d.item_mut(*id) {
+                        it.graphic_type = false;
+                        if it.is_empty_graphic_frame() {
+                            it.object_style = NO_OBJECT_STYLE.into();
+                        }
+                    }
+                }
+                ("graphic", Some(Content::Unassigned)) => {
+                    if let Some(it) = d.item_mut(*id).filter(|it| takes_graphic_x(it)) {
+                        it.object_style = BASIC_GRAPHICS_FRAME.into();
                     }
                 }
                 _ => {}
@@ -3093,8 +4198,14 @@ fn content_type(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Whether Content › Graphic on an empty frame gives it the empty graphic frame's style (and its X):
+/// a closed path, picked across its area, with no style of its own.
+fn takes_graphic_x(it: &Item) -> bool {
+    it.path.is_closed() && it.path.encloses_area() && [NO_OBJECT_STYLE, BASIC_TEXT_FRAME].contains(&it.object_style.as_str())
+}
+
 /// The most columns a text frame takes.
-const MAX_FRAME_COLUMNS: u64 = 40;
+pub(crate) const MAX_FRAME_COLUMNS: u64 = 40;
 /// The frames `object.textFrameOptions` changes when the call names none: the selected objects,
 /// or with the Type tool the frame that shows the caret or every frame holding part of the
 /// selected text.
@@ -3370,7 +4481,10 @@ fn text_selection_frames(s: &Session, t: &TextSel) -> Vec<ItemId> {
     if let Some(c) = t.cell {
         let (drawn, anchor) = match c.footnote_id() {
             Some(id) => (designcraft_compose::find_note(&cs, id).map(|(fi, _)| fi), story.note_anchor(id)),
-            None => (designcraft_compose::find_cell(&cs, c.table, c.row, c.col).map(|(fi, ..)| fi), story.table_anchor(c.table)),
+            None => (
+                designcraft_compose::find_cell(&cs, c.table, c.row, c.col).map(|(fi, ..)| fi),
+                story.outer_table(c.table).and_then(|o| story.table_anchor(o)),
+            ),
         };
         return drawn
             .or_else(|| anchor.and_then(|a| designcraft_compose::caret(&cs, a)).map(|(fi, ..)| fi))
@@ -3507,6 +4621,9 @@ fn gap_move(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     let inner = it.xf.inverse() * m * it.xf;
                     bake(it, inner);
+                    if to != b {
+                        refit(it);
+                    }
                 }
                 n += 1;
             }
@@ -3756,6 +4873,13 @@ fn fit_ref_param(p: &Value) -> Result<Option<usize>> {
     Ok(Some(r))
 }
 
+fn fit_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.active().and_then(|st| st.selection.anchored).is_some_and(|anchor| super::anchored::fit_available(s, anchor)) {
+        return Ok(());
+    }
+    has_selection(s)
+}
+
 fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     let ref_pt = fit_ref_param(p)?;
     let (height, width) = match str_param(p, "axis").unwrap_or("both") {
@@ -3765,6 +4889,15 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad("object.fit", format!("unknown axis `{other}`"))),
     };
     let mode = str_param(p, "mode").unwrap_or("fitProportionally").to_string();
+    if p.get("ids").is_none_or(Value::is_null)
+        && p.get("id").is_none_or(Value::is_null)
+        && let Some(anchor) = s.doc()?.selection.anchored
+    {
+        if mode != "fitProportionally" {
+            return Err(bad("object.fit", "anchored images support Fit Content Proportionally"));
+        }
+        return super::anchored::fit_graphic(s, anchor);
+    }
     let doc = &s.doc()?.doc;
     let ids: Vec<_> =
         targets(s, p)?.into_iter().filter(|id| doc.item(*id).is_some_and(|it| !it.locked && doc.layer(it.layer).is_none_or(|l| !l.locked))).collect();
@@ -3810,7 +4943,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum FitSide {
     Start,
     Center,
@@ -3840,6 +4973,27 @@ fn fit_text_anchors(tf: &TextFrame, ref_pt: Option<usize>) -> FitAnchors {
     FitAnchors { x: FitSide::Start, y }
 }
 
+/// The side a width fit without a reference point keeps fixed: the side every line is set
+/// against, so centred or right-aligned text stays where it is and the frame closes in around it
+/// from both sides or from the left. Mixed or left-aligned text keeps the left edge, and so does a
+/// line the compositor set from the left edge of its measure because it doesn't fit there.
+fn aligned_side(d: &Document, story: &designcraft_doc::Story, lines: &[designcraft_compose::Line]) -> FitSide {
+    use designcraft_doc::Align;
+    let side = |l: &designcraft_compose::Line| {
+        let Some(pf) = story.paras.get(l.para).filter(|_| !l.pinned_to_start) else { return FitSide::Start };
+        match d.styles.resolve_para(pf).0.align {
+            Align::Center => FitSide::Center,
+            Align::CenterJustified if l.last_in_para => FitSide::Center,
+            Align::Right => FitSide::End,
+            Align::RightJustified if l.last_in_para => FitSide::End,
+            _ => FitSide::Start,
+        }
+    };
+    let mut sides = lines.iter().map(side);
+    let first = sides.next().unwrap_or(FitSide::Start);
+    if sides.all(|s| s == first) { first } else { FitSide::Start }
+}
+
 fn anchored_span(start: f64, end: f64, size: f64, side: FitSide) -> (f64, f64) {
     match side {
         FitSide::Start => (start, start + size),
@@ -3863,31 +5017,37 @@ fn rect_with_height(cur: Rect, height: f64, side: FitSide) -> Rect {
 }
 
 fn line_h_indents(d: &Document, story: &designcraft_doc::Story, para_idx: usize, first_in_para: bool) -> (f64, f64) {
+    let (l, r) = line_h_indents_raw(d, story, para_idx, first_in_para);
+    (l.max(0.0), r.max(0.0))
+}
+
+/// The line's left and right indents as composed, a negative one (a hanging first line) included.
+fn line_h_indents_raw(d: &Document, story: &designcraft_doc::Story, para_idx: usize, first_in_para: bool) -> (f64, f64) {
     let Some(pf) = story.paras.get(para_idx) else {
         return (0.0, 0.0);
     };
     let (pp, _) = d.styles.resolve_para(pf);
-    let left = if pp.left_indent.is_finite() { pp.left_indent } else { 0.0 };
-    let right = if pp.right_indent.is_finite() { pp.right_indent } else { 0.0 };
-    let first = if first_in_para && pp.first_line_indent.is_finite() { pp.first_line_indent } else { 0.0 };
-    if pp.direction == designcraft_doc::TextDirection::RightToLeft {
-        let ind_r = right + first;
-        (left.max(0.0), if ind_r.is_finite() { ind_r.max(0.0) } else { 0.0 })
-    } else {
-        let ind_l = left + first;
-        (if ind_l.is_finite() { ind_l.max(0.0) } else { 0.0 }, right.max(0.0))
-    }
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let left = finite(pp.left_indent);
+    let right = finite(pp.right_indent);
+    let first = if first_in_para { finite(pp.first_line_indent) } else { 0.0 };
+    if pp.direction == designcraft_doc::TextDirection::RightToLeft { (left, finite(right + first)) } else { (finite(left + first), right) }
+}
+
+/// Whether the paragraph's alignment centres this line.
+fn line_is_centred(d: &Document, story: &designcraft_doc::Story, l: &designcraft_compose::Line) -> bool {
+    use designcraft_doc::Align;
+    let Some(pf) = story.paras.get(l.para) else { return false };
+    let (pp, _) = d.styles.resolve_para(pf);
+    pp.align == Align::Center || pp.align == Align::CenterJustified && l.last_in_para
 }
 
 /// How far an overfull centred line hangs out left of its measure (the slot within the indents
 /// `ind_l` and `ind_r`): as far as it hangs out on the right. Zero for any other line, also one
 /// whose glyphs sit left of the slot for another reason (a negative first-line indent, optical
-/// margin alignment).
+/// margin alignment) and one set from the start of its measure.
 fn centred_overhang(d: &Document, story: &designcraft_doc::Story, l: &designcraft_compose::Line, ind_l: f64, ind_r: f64) -> f64 {
-    use designcraft_doc::Align;
-    let Some(pf) = story.paras.get(l.para) else { return 0.0 };
-    let (pp, _) = d.styles.resolve_para(pf);
-    if !(pp.align == Align::Center || pp.align == Align::CenterJustified && l.last_in_para) {
+    if l.pinned_to_start || !line_is_centred(d, story, l) {
         return 0.0;
     }
     let left = l.x0 + ind_l - l.glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min);
@@ -3898,7 +5058,7 @@ fn centred_overhang(d: &Document, story: &designcraft_doc::Story, l: &designcraf
 
 /// The inner rectangle that fits text frame `id` to its text (Fit Frame to Content): the smallest
 /// fitting height and column width (`width`, one column only), including insets, keeping `ref_pt`
-/// (or, when omitted, the vertical edge implied by vertical justification) fixed. Overset text
+/// (or, when omitted, the edges implied by vertical justification and the text's alignment) fixed. Overset text
 /// grows the frame first. None for frames that aren't horizontal text frames, have no text, or are
 /// threaded on to another frame, and for auto-size frames, which already fit their text around
 /// their reference point.
@@ -3931,6 +5091,10 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
     let inset_b = edge_inset(tf.options.inset[2]);
     let inset_r = edge_inset(tf.options.inset[3]);
     let anchors = fit_text_anchors(tf, ref_pt);
+    // Bottom and Justify keep the last line's descenders inside the frame, so the fitted frame
+    // reaches down to them where the bottom inset doesn't, and the text stays where it was set.
+    let descenders_inside =
+        matches!(tf.options.vertical_justification, designcraft_doc::VerticalJustification::Bottom | designcraft_doc::VerticalJustification::Justify);
     // Keep trial layouts out of the session cache. Search with the actual columns and frame
     // options: measuring a very tall frame collapses columns and includes vertical alignment's
     // extra space. A fitting trial must compose all the text, regardless of its justification.
@@ -3950,12 +5114,13 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
     // First fit the height at the existing width, then measure the complete text's width.
     // Recheck height after fitting width, since a small width change can change a line break.
     if height {
-        out = fit_text_height(out, id, inset_b, anchors.y, &mut compose)?;
+        out = fit_text_height(out, id, (inset_b, descenders_inside.then_some(stroke_in)), anchors.y, &mut compose)?;
     }
     if width && tf.options.columns <= 1 {
         let cs = compose(out);
         if let Some(ft) = cs.frame(id) {
-            let measure_start = !matches!(anchors.x, FitSide::Start);
+            let side_x = if ref_pt.is_some() { anchors.x } else { aligned_side(d, story, &ft.lines) };
+            let measure_start = !matches!(side_x, FitSide::Start);
             let mut lo = f64::INFINITY;
             let mut hi = f64::NEG_INFINITY;
             for l in &ft.lines {
@@ -3963,11 +5128,22 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                 // marked first_in_para; applying it here would inflate RTL table widths.
                 let first_in_para = l.first_in_para && story.para_table(l.para).is_none();
                 let (ind_l, ind_r) = line_h_indents(d, story, l.para, first_in_para);
+                // A centred line sits in its slot, which a negative indent moves off the frame's
+                // centre by half the indent. Measuring the indent as if it were as positive keeps
+                // the frame wide enough for the line to stay inside it, in place. An explicit centre
+                // reference point keeps the frame's centre whatever the alignment, so a line that
+                // isn't centred measures the indents as set.
+                let (span_l, span_r) = if side_x == FitSide::Center && (ref_pt.is_none() || line_is_centred(d, story, l)) {
+                    let (raw_l, raw_r) = line_h_indents_raw(d, story, l.para, first_in_para);
+                    (raw_l.abs(), raw_r.abs())
+                } else {
+                    (ind_l, ind_r)
+                };
                 if l.end_x.is_finite() {
                     // Measured from the frame's own edge, an overfull centred line counts what it
                     // hangs out on the left too.
                     let overhang = if measure_start { 0.0 } else { centred_overhang(d, story, l, ind_l, ind_r) };
-                    hi = hi.max(l.end_x + ind_r + overhang);
+                    hi = hi.max(l.end_x + span_r + overhang);
                 }
                 if measure_start {
                     for g in l.glyphs.iter().filter(|g| g.visible || (g.rendered_char == '\t' && g.adv > 0.0)) {
@@ -3975,7 +5151,7 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                         if pen.is_finite() && g.adv.is_finite() {
                             let edge = pen.min(pen + g.adv);
                             if edge.is_finite() {
-                                lo = lo.min(edge - ind_l);
+                                lo = lo.min(edge - span_l);
                             }
                         }
                     }
@@ -3990,18 +5166,17 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                     hi = hi.max(t.rect.x1 + ind_r);
                 }
             }
-            // Keep measuring from out.x0 when left-anchored or when `ref` is omitted so menu
-            // Fit Frame to Content does not shift right- or center-aligned text leftward.
+            // Left-anchored, the frame keeps its left edge, so the span starts there.
             let start = if measure_start && lo.is_finite() { lo - inset_l } else { out.x0 };
             if hi.is_finite() && start.is_finite() {
                 let span_w = (hi - start + inset_r + 0.001).max(1.0);
                 if span_w.is_finite() {
-                    out = rect_with_width(out, span_w, anchors.x);
+                    out = rect_with_width(out, span_w, side_x);
                 }
             }
         }
         if height {
-            out = fit_text_height(out, id, inset_b, anchors.y, &mut compose)?;
+            out = fit_text_height(out, id, (inset_b, descenders_inside.then_some(stroke_in)), anchors.y, &mut compose)?;
         }
     }
     super::finite_rect("object.fit", out).map(Some)
@@ -4010,15 +5185,28 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
 fn fit_text_height(
     rect: Rect,
     id: ItemId,
-    inset_bottom: f64,
+    (inset_bottom, descenders_inside): (f64, Option<f64>),
     anchor_y: FitSide,
     compose: &mut impl FnMut(Rect) -> Arc<designcraft_compose::ComposedStory>,
 ) -> Result<Rect> {
     let mut low = 1.0;
     let limit = 20_000.0;
+    // A frame is too small when the text is overset or, with the last line's descenders kept
+    // inside the frame (`descenders_inside`, holding the stroke's width), when they reach past it.
+    let mut too_small = |r: Rect| {
+        let cs = compose(r);
+        cs.is_overset()
+            || descenders_inside.is_some_and(|stroke| {
+                cs.frame(id).is_some_and(|ft| {
+                    let last = ft.lines.iter().map(|l| l.baseline).reduce(f64::max);
+                    let ink = last.map(|b| ft.lines.iter().filter(|l| l.baseline >= b - 1e-6).map(|l| b + l.descent.max(0.0)).fold(b, f64::max));
+                    ink.is_some_and(|ink| ink + stroke > r.y1 + 1e-6)
+                })
+            })
+    };
     let mut high = rect.height().clamp(1.0, limit);
     let mut cur = rect_with_height(rect, high, anchor_y);
-    while compose(cur).is_overset() {
+    while too_small(cur) {
         if high >= limit {
             return Err(bad("object.fit", "text does not fit within the 20,000 pt fitting limit"));
         }
@@ -4033,7 +5221,7 @@ fn fit_text_height(
         }
         let mid = low + (high - low) / 2.0;
         let candidate = rect_with_height(rect, mid, anchor_y);
-        if compose(candidate).is_overset() {
+        if too_small(candidate) {
             low = mid;
         } else {
             high = mid;
@@ -4139,57 +5327,209 @@ fn blend_param(p: &Value, cmd: &str) -> Result<Option<BlendMode>> {
 }
 
 fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
-    let ids = targets(s, p)?;
-    if ids.len() < 3 && p.get("spacing").is_none() {
-        return Err(bad("object.distribute", "select at least three objects"));
+    const ID: &str = "object.distribute";
+    let mut ids = targets(s, p)?;
+    // An object listed twice is placed once.
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|i| seen.insert(*i));
+    // `spacing` is a number of points for both modes; anything else is an error, not "even".
+    let spacing = match p.get("spacing") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(ID, "spacing must be a finite number"))?),
+    };
+    let (horizontal, how) = match p.get("edge") {
+        None | Some(Value::Null) => {
+            let horizontal = str_param(p, "axis") != Some("vertical");
+            let gaps = str_param(p, "by") == Some("spacing") || spacing.is_some();
+            (horizontal, if gaps { Spread::Gaps } else { Spread::Lines(0.5) })
+        }
+        Some(Value::String(edge)) => match edge.as_str() {
+            "left" => (true, Spread::Lines(0.0)),
+            "hcenter" => (true, Spread::Lines(0.5)),
+            "right" => (true, Spread::Lines(1.0)),
+            "top" => (false, Spread::Lines(0.0)),
+            "vcenter" => (false, Spread::Lines(0.5)),
+            "bottom" => (false, Spread::Lines(1.0)),
+            other => return Err(bad(ID, format!("unknown edge `{other}`"))),
+        },
+        Some(v) => return Err(bad(ID, format!("edge must be left, hcenter, right, top, vcenter or bottom, not {v}"))),
+    };
+    // As with align: a key object among several objects is the default target.
+    let key = s.doc()?.selection.key.filter(|k| ids.len() > 1 && ids.contains(k));
+    let to = match p.get("to") {
+        None | Some(Value::Null) if key.is_some() => "keyObject",
+        None | Some(Value::Null) => "selection",
+        Some(Value::String(to)) => match to.as_str() {
+            to @ ("selection" | "keyObject" | "margins" | "page" | "spread") => to,
+            other => return Err(bad(ID, format!("unknown target `{other}`"))),
+        },
+        Some(v) => return Err(bad(ID, format!("to must be selection, keyObject, margins, page or spread, not {v}"))),
+    };
+    let d = &s.doc()?.doc;
+    if let Some(missing) = ids.iter().find(|i| d.find(**i).is_none()) {
+        return Err(bad(ID, format!("no object {}", missing.0)));
     }
-    let horizontal = str_param(p, "axis") != Some("vertical");
-    let by_spacing = str_param(p, "by") == Some("spacing") || p.get("spacing").is_some();
-    let fixed = p.get("spacing").and_then(Value::as_f64);
+    // Margins, page or spread: without a spacing, the objects fill that range.
+    let across = matches!(to, "margins" | "page" | "spread") && spacing.is_none();
+    if ids.len() < 2 || (ids.len() < 3 && spacing.is_none() && !across) {
+        return Err(bad(ID, "select at least three objects, or two with a spacing or a margins, page or spread target"));
+    }
+    let range = if across {
+        let r = distribution_area(d, &ids, to)
+            .ok_or_else(|| bad(ID, "the objects must be on one spread to distribute across its margins, page or spread"))?;
+        Some(if horizontal { (r.x0, r.x1) } else { (r.y0, r.y1) })
+    } else {
+        None
+    };
+    // A group moves its members with it, so a group and one of its members can't both be placed.
+    let locs: Vec<_> = ids.iter().filter_map(|i| d.find(*i)).collect();
+    if locs.iter().any(|a| locs.iter().any(|b| a.spread == b.spread && a.path.len() < b.path.len() && b.path.starts_with(&a.path))) {
+        return Err(bad(ID, "a group and an object inside it can't be distributed together"));
+    }
+    let mut items: Vec<(ItemId, Span)> = ids
+        .iter()
+        .filter_map(|i| distribution_bounds(d, *i).map(|r| (*i, if horizontal { Span { lo: r.x0, hi: r.x1 } } else { Span { lo: r.y0, hi: r.y1 } })))
+        .collect();
+    let order = |sp: &Span| match how {
+        Spread::Lines(at) => sp.line(at),
+        Spread::Gaps => sp.lo,
+    };
+    items.sort_by(|a, b| order(&a.1).total_cmp(&order(&b.1)));
+    // With a spacing and Align to Key Object, the key object stays where it is.
+    let anchor = key.filter(|_| to == "keyObject" && spacing.is_some()).and_then(|k| items.iter().position(|(id, _)| *id == k));
+    let spans: Vec<Span> = items.iter().map(|(_, sp)| *sp).collect();
+    let deltas = plan_distribution(&spans, how, spacing, range, anchor);
+    let moves: Vec<(ItemId, f64)> = items.iter().map(|(id, _)| *id).zip(deltas).collect();
+    // Locked objects count in the spacing but stay where they are, as with align, so a locked object between the
+    // outermost ones keeps its place and the gaps around it are uneven. Across a range or around the key object a
+    // locked object that would have to move is refused instead.
+    if (range.is_some() || anchor.is_some()) && moves.iter().any(|(id, delta)| delta.abs() > 1e-9 && path_editable(d, *id, ID).is_err()) {
+        return Err(bad(ID, "a locked object would have to move: unlock it, or distribute within the selection"));
+    }
+    move_along(s, &moves, horizontal)
+}
+
+/// An object's extent along the distribution axis.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    lo: f64,
+    hi: f64,
+}
+
+impl Span {
+    /// The line `at` of the way across: 0 the leading edge, 0.5 the centre, 1 the trailing edge.
+    fn line(&self, at: f64) -> f64 {
+        self.lo + (self.hi - self.lo) * at
+    }
+}
+
+/// What Distribute spaces evenly: a line of each object (Distribute Objects) or the gaps between
+/// them (Distribute Spacing).
+#[derive(Clone, Copy, Debug)]
+enum Spread {
+    Lines(f64),
+    Gaps,
+}
+
+/// The displacement of each of `spans`, which are in order along the axis.
+/// - With `spacing`, the lines (or gaps) are that far apart, measured from the `anchor` span,
+///   which stays put, or else from the first.
+/// - Without one, they are even: across `range`, where the first span's leading edge and the last
+///   one's trailing edge land on its ends, or else between the first and last spans, which stay.
+fn plan_distribution(spans: &[Span], how: Spread, spacing: Option<f64>, range: Option<(f64, f64)>, anchor: Option<usize>) -> Vec<f64> {
+    let (Some(first), Some(last)) = (spans.first(), spans.last()) else { return Vec::new() };
+    let steps = (spans.len() - 1).max(1) as f64;
+    let (lo, hi) = range.unwrap_or((first.lo, last.hi));
+    let mut deltas: Vec<f64> = match how {
+        Spread::Lines(at) => {
+            let (a, b) = (first.line(at) + lo - first.lo, last.line(at) + hi - last.hi);
+            let step = spacing.unwrap_or((b - a) / steps);
+            spans.iter().enumerate().map(|(k, sp)| a + step * k as f64 - sp.line(at)).collect()
+        }
+        Spread::Gaps => {
+            let total: f64 = spans.iter().map(|sp| sp.hi - sp.lo).sum();
+            let gap = spacing.unwrap_or((hi - lo - total) / steps);
+            let mut at = lo;
+            spans
+                .iter()
+                .map(|sp| {
+                    let delta = at - sp.lo;
+                    at += sp.hi - sp.lo + gap;
+                    delta
+                })
+                .collect()
+        }
+    };
+    if let Some(fixed) = anchor.and_then(|k| deltas.get(k).copied()) {
+        for d in &mut deltas {
+            *d -= fixed;
+        }
+    }
+    deltas
+}
+
+/// The margins, page or spread (`to`) under the objects as they sit on the spread, through any groups they are in.
+/// `None` when the objects are on more than one spread: there is no one area to share.
+fn distribution_area(d: &Document, ids: &[ItemId], to: &str) -> Option<Rect> {
+    let union = ids.iter().filter_map(|i| distribution_bounds(d, *i)).reduce(|a, b| a.union(b))?;
+    let spread = d.find(*ids.first()?)?.spread;
+    if ids.iter().any(|i| d.find(*i).is_some_and(|l| l.spread != spread)) {
+        return None;
+    }
+    let sp = d.spread(spread)?;
+    let page = sp.page_at_x(union.center().x).and_then(|pi| sp.pages.get(pi));
+    match to {
+        "margins" => page.map(|p| p.margin_rect()),
+        "page" => page.map(|p| p.bounds()),
+        _ => Some(sp.bounds()),
+    }
+}
+
+/// Selected children are measured in spread space, including their container transforms.
+fn distribution_bounds(d: &Document, id: ItemId) -> Option<Rect> {
+    let location = d.find(id)?;
+    Some(d.item_at(&location)?.bounds_under(d.parent_xf(&location)).unwrap_or(Rect::ZERO))
+}
+
+/// Validate all displacements before editing. Locked objects remain references but never move;
+/// a selection with no editable displacement must not dirty the document or add an undo step.
+fn move_along(s: &mut Session, moves: &[(ItemId, f64)], horizontal: bool) -> Result<Value> {
+    if moves.iter().any(|(_, delta)| !delta.is_finite()) {
+        return Err(bad("object.distribute", "the spacing puts objects out of range"));
+    }
+    let document = &s.doc()?.doc;
+    let moves: Vec<_> = moves
+        .iter()
+        .filter_map(|(id, delta)| {
+            // Rounding leaves tiny moves when the objects are already distributed: no edit for those.
+            if delta.abs() < 1e-9 || path_editable(document, *id, "object.distribute").is_err() {
+                return None;
+            }
+            let location = document.find(*id)?;
+            let delta = if horizontal { Vec2::new(*delta, 0.0) } else { Vec2::new(0.0, *delta) };
+            let parent = document.parent_xf(&location);
+            // `linear_inverse` leaves a displacement as it is in a group scaled to nothing: that would
+            // move the object by almost none of what was asked.
+            if parent.determinant().abs() < 1e-12 {
+                return Some(Err(bad("object.distribute", "an object in a group scaled to nothing can't be moved")));
+            }
+            Some(Ok((*id, linear_inverse(parent, delta))))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if moves.is_empty() {
+        return ok();
+    }
     s.edit(|d, _| {
-        let mut items: Vec<(ItemId, Rect)> = ids.iter().filter_map(|i| d.item(*i).map(|it| (*i, it.bounds()))).collect();
-        let key = |r: &Rect| if horizontal { r.x0 } else { r.y0 };
-        items.sort_by(|a, b| key(&a.1).total_cmp(&key(&b.1)));
-        let n = items.len();
-        if n < 2 {
-            return ok();
-        }
-        let (first, last) = (items[0].1, items[n - 1].1);
-        let lo = |r: &Rect| if horizontal { r.x0 } else { r.y0 };
-        let hi = |r: &Rect| if horizontal { r.x1 } else { r.y1 };
-        let size = |r: &Rect| hi(r) - lo(r);
-        let mut targets: Vec<f64> = Vec::with_capacity(n);
-        if by_spacing {
-            let total: f64 = items.iter().map(|(_, r)| size(r)).sum();
-            let gap = fixed.unwrap_or_else(|| (hi(&last) - lo(&first) - total) / (n - 1) as f64);
-            let mut pos = lo(&first);
-            for (_, r) in &items {
-                targets.push(pos);
-                pos += size(r) + gap;
-            }
-        } else {
-            let c0 = (lo(&first) + hi(&first)) / 2.0;
-            let c1 = (lo(&last) + hi(&last)) / 2.0;
-            for (k, (_, r)) in items.iter().enumerate() {
-                targets.push(c0 + (c1 - c0) * k as f64 / (n - 1) as f64 - size(r) / 2.0);
-            }
-        }
-        for ((id, r), t) in items.iter().zip(targets) {
-            let delta = t - lo(r);
+        for (id, delta) in &moves {
             if let Some(it) = d.item_mut(*id) {
-                // Keep locked items in the spacing calculation, as align does for its reference.
-                if it.locked {
-                    continue;
-                }
-                let v = if horizontal { Vec2::new(delta, 0.0) } else { Vec2::new(0.0, delta) };
-                it.xf = Affine::translate(v) * it.xf;
+                it.xf = Affine::translate(*delta) * it.xf;
             }
         }
         ok()
     })
 }
 
-fn anchor_from(v: &Value) -> Option<designcraft_geom::Anchor> {
+pub(super) fn anchor_from(v: &Value) -> Option<designcraft_geom::Anchor> {
     let pt = |k: &str| -> Option<Point> {
         let a = v.get(k)?.as_array()?;
         Some(Point::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?))
@@ -4422,43 +5762,69 @@ fn path_move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let d0 = Vec2::new(f64_or(p, "dx", 0.0), f64_or(p, "dy", 0.0));
     let handle = str_param(p, "handle").map(str::to_string);
+    let wrap = super::wrap_path::wrap_param(p, "path.moveAnchors")?;
     s.edit(|d, _| {
         for (id, _) in &targets {
             path_editable(d, *id, "path.moveAnchors")?;
         }
         for (id, which) in &targets {
             let id = *id;
+            if let Some(content) = wrap {
+                // No anchor to move leaves the wrap as it was (not stored, not user-modified).
+                let before = d.item(id).ok_or(designcraft_doc::DocError::NoItem(id))?.clone();
+                let (path, inv) = super::wrap_path::wrap_path_mut(d, id, content, "path.moveAnchors")?;
+                let moved = move_path_anchors(path, which, inv, d0, handle.as_deref());
+                super::wrap_path::ensure_finite(path, "path.moveAnchors")?;
+                if !moved && let Some(it) = d.item_mut(id) {
+                    *it = before;
+                }
+                continue;
+            }
             let loc = d.find(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
             let m = d.parent_xf(&loc) * d.item_at(&loc).map(|i| i.xf).unwrap_or_default();
-            // Spread-space delta → inner-space delta (linear part only).
-            let inv = m.inverse();
-            let inner = |d: Vec2| (inv * Point::new(d.x, d.y)) - (inv * Point::ZERO);
             let it = d.item_mut(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
-            for (si, ai, own) in which {
-                let dv = inner(own.unwrap_or(d0));
-                let Some(a) = it.path.anchor_mut(*si, *ai) else { continue };
-                match handle.as_deref() {
-                    Some("in") => {
-                        a.h_in += dv;
-                        if a.kind == designcraft_geom::AnchorKind::Smooth {
-                            a.h_out = a.p - (a.h_in - a.p);
-                        }
-                    }
-                    Some("out") => {
-                        a.h_out += dv;
-                        if a.kind == designcraft_geom::AnchorKind::Smooth {
-                            a.h_in = a.p - (a.h_out - a.p);
-                        }
-                    }
-                    _ => a.translate(dv),
-                }
-            }
+            move_path_anchors(&mut it.path, which, m.inverse(), d0, handle.as_deref());
             if it.shape == Shape::Rectangle || it.shape == Shape::Oval || it.shape == Shape::Polygon {
                 it.shape = Shape::Path;
             }
         }
         ok()
     })
+}
+
+/// Moves anchors `which` of `path` (or their `handle`) by their own spread-space movement, else
+/// `d0`; `inv` maps the spread to the path's space. Whether any of the anchors exists.
+fn move_path_anchors(
+    path: &mut designcraft_geom::PathData,
+    which: &[(usize, usize, Option<Vec2>)],
+    inv: Affine,
+    d0: Vec2,
+    handle: Option<&str>,
+) -> bool {
+    let mut moved = false;
+    // Spread-space delta → path-space delta (linear part only).
+    let inner = |d: Vec2| (inv * Point::new(d.x, d.y)) - (inv * Point::ZERO);
+    for (si, ai, own) in which {
+        let dv = inner(own.unwrap_or(d0));
+        let Some(a) = path.anchor_mut(*si, *ai) else { continue };
+        moved = true;
+        match handle {
+            Some("in") => {
+                a.h_in += dv;
+                if a.kind == designcraft_geom::AnchorKind::Smooth {
+                    a.h_out = a.p - (a.h_in - a.p);
+                }
+            }
+            Some("out") => {
+                a.h_out += dv;
+                if a.kind == designcraft_geom::AnchorKind::Smooth {
+                    a.h_in = a.p - (a.h_out - a.p);
+                }
+            }
+            _ => a.translate(dv),
+        }
+    }
+    moved
 }
 
 const MAX_STEP_REPEAT_COPIES: u64 = 1000;
@@ -4638,9 +6004,10 @@ fn step_and_repeat(s: &mut Session, p: &Value) -> Result<Value> {
         let src = d.clone();
         let mut all = ids.clone();
         for off in offsets {
+            let mut names = CopiedFieldNames::default();
             for id in &ids {
                 let sr = src.find(*id).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
-                all.extend(duplicate_from(d, &src, &[*id], sr, off)?);
+                all.extend(duplicate_from_sharing_names(d, &src, &[*id], sr, off, &mut names)?);
             }
         }
         *sel = Selection::items(all.clone());
@@ -4794,6 +6161,208 @@ mod arrange_tests {
 #[cfg(test)]
 mod step_repeat_tests {
     use super::*;
+
+    #[test]
+    fn distribute_respects_locked_layers_and_ancestors_without_an_undo_step() {
+        for layer_lock in [false, true] {
+            for edge in [true, false] {
+                let mut s = Session::new();
+                s.execute("file.new", &json!({})).unwrap();
+                let a = s.execute("frame.create", &json!({"rect": [0, 0, 10, 10]})).unwrap()["id"].as_u64().unwrap();
+                let layer = if layer_lock {
+                    let id = s.execute("layer.new", &json!({"name": "Locked art"})).unwrap()["id"].as_u64().unwrap();
+                    s.execute("layer.activate", &json!({"id": id})).unwrap();
+                    Some(id)
+                } else {
+                    None
+                };
+                let b = s.execute("frame.create", &json!({"rect": [0, 20, 10, 30]})).unwrap()["id"].as_u64().unwrap();
+                let group = if let Some(layer) = layer {
+                    s.execute("layer.set", &json!({"id": layer, "locked": true})).unwrap();
+                    None
+                } else {
+                    let spare = s.execute("frame.create", &json!({"rect": [20, 20, 30, 30]})).unwrap()["id"].as_u64().unwrap();
+                    let group = s.execute("object.group", &json!({"ids": [b, spare]})).unwrap()["id"].as_u64().unwrap();
+                    s.execute("object.lock", &json!({"ids": [group]})).unwrap();
+                    Some(group)
+                };
+                let before = s.doc().unwrap().doc.clone();
+                let undo = s.doc().unwrap().history.undo.len();
+                let params = if edge {
+                    json!({"ids": [a, b], "edge": "top", "spacing": 50})
+                } else {
+                    json!({"ids": [a, b], "axis": "vertical", "by": "spacing", "spacing": 50})
+                };
+                s.execute("object.distribute", &params).unwrap();
+                assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc), "locked targets leave the document untouched");
+                assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+                if let Some(layer) = layer {
+                    s.execute("layer.set", &json!({"id": layer, "locked": false})).unwrap();
+                } else {
+                    s.execute("object.unlockAll", &json!({})).unwrap();
+                    assert!(!s.doc().unwrap().doc.item(ItemId(group.unwrap())).unwrap().locked);
+                }
+                s.execute("object.distribute", &params).unwrap();
+                assert_ne!(s.doc().unwrap().doc.item(ItemId(b)).unwrap().xf, before.item(ItemId(b)).unwrap().xf, "unlocking permits the move");
+            }
+        }
+    }
+
+    #[test]
+    fn distribute_edges_measure_and_move_children_in_spread_space() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [0, 0, 10, 10]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [0, 20, 10, 30]})).unwrap()["id"].as_u64().unwrap();
+        let c = s.execute("frame.create", &json!({"rect": [0, 200, 10, 210]})).unwrap()["id"].as_u64().unwrap();
+        let spare = s.execute("frame.create", &json!({"rect": [20, 20, 30, 30]})).unwrap()["id"].as_u64().unwrap();
+        let group = s.execute("object.group", &json!({"ids": [b, spare]})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            d.item_mut(ItemId(group)).unwrap().xf = Affine::new([0.0, 2.0, -1.0, 0.0, 150.0, 30.0]);
+            Ok(())
+        })
+        .unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let bounds = |s: &Session, id| {
+            let d = &s.doc().unwrap().doc;
+            let loc = d.find(ItemId(id)).unwrap();
+            d.item_at(&loc).unwrap().bounds_under(d.parent_xf(&loc)).unwrap()
+        };
+        let old = bounds(&s, b);
+        assert!(old.y0 > 0.0 && old.y0 < 100.0);
+        s.execute("object.distribute", &json!({"ids": [a, b, c], "edge": "top"})).unwrap();
+        let moved = bounds(&s, b);
+        assert!((moved.y0 - 100.0).abs() < 1e-9, "the middle top is in spread coordinates: {moved:?}");
+        assert_eq!((moved.x0, moved.x1), (old.x0, old.x1), "vertical distribution does not move it sideways");
+        let undo = s.doc().unwrap().history.undo.len();
+        s.execute("object.distribute", &json!({"ids": [a, b, c], "edge": "top"})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo, "already distributed: no undo step");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.spreads, before.spreads);
+    }
+
+    #[test]
+    fn distribute_refuses_what_it_cannot_place() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let mut frame = |x: f64| s.execute("frame.create", &json!({"rect": [x, 0, x + 10.0, 10]})).unwrap()["id"].as_u64().unwrap();
+        let (a, b, c, d) = (frame(0.0), frame(60.0), frame(300.0), frame(80.0));
+        let group = s.execute("object.group", &json!({"ids": [b, d]})).unwrap()["id"].as_u64().unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let e = s.execute("object.distribute", &json!({"ids": [a, group, b, c], "edge": "left", "spacing": 40})).expect_err("both").to_string();
+        assert!(e.contains("inside it"), "{e}");
+        // A group scaled to nothing can't carry a child to a place on the spread.
+        s.edit(|dd, _| {
+            dd.item_mut(ItemId(group)).unwrap().xf = Affine::scale(1e-9);
+            Ok(())
+        })
+        .unwrap();
+        let squashed = s.doc().unwrap().doc.clone();
+        assert!(s.execute("object.distribute", &json!({"ids": [a, b, c], "edge": "left", "spacing": 40})).is_err());
+        assert_eq!(s.doc().unwrap().doc.spreads, squashed.spreads, "nothing moved");
+        assert_ne!(before.spreads, squashed.spreads);
+    }
+
+    /// Distribute Objects by an edge: the tops evenly between the outermost ones, or a set
+    /// distance apart (two objects suffice then); a centre line works the same.
+    #[test]
+    fn distribute_objects_by_their_edges_or_a_spacing() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let ids: Vec<u64> = [(72.0, 72.0, 40.0), (200.0, 90.0, 80.0), (320.0, 300.0, 20.0)]
+            .iter()
+            .map(|(x, y, h)| s.execute("frame.create", &json!({"rect": [x, y, x + 60.0, y + h]})).unwrap()["id"].as_u64().unwrap())
+            .collect();
+        let top = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().bounds().y0;
+        let mid = |s: &Session, id: u64| {
+            let r = s.doc().unwrap().doc.item(ItemId(id)).unwrap().bounds();
+            (r.y0 + r.y1) / 2.0
+        };
+        s.execute("object.distribute", &json!({"edge": "top", "ids": ids})).unwrap();
+        assert_eq!([top(&s, ids[0]), top(&s, ids[1]), top(&s, ids[2])], [72.0, 186.0, 300.0], "the tops evenly spaced");
+        s.execute("object.distribute", &json!({"edge": "vcenter", "ids": ids})).unwrap();
+        let m = [mid(&s, ids[0]), mid(&s, ids[1]), mid(&s, ids[2])];
+        assert!((m[1] - m[0] - (m[2] - m[1])).abs() < 1e-9, "the centres evenly spaced: {m:?}");
+        s.execute("object.distribute", &json!({"edge": "top", "spacing": 50, "ids": [ids[0], ids[1]]})).unwrap();
+        assert_eq!(top(&s, ids[1]) - top(&s, ids[0]), 50.0, "Use Spacing: two objects, 50 pt apart");
+        assert!(s.execute("object.distribute", &json!({"edge": "middle", "ids": ids})).is_err());
+        let before = s.doc().unwrap().doc.clone();
+        for spacing in [json!("50"), json!(true), json!([1])] {
+            for edge in [json!("top"), Value::Null] {
+                let e = s.execute("object.distribute", &json!({"edge": edge, "spacing": spacing, "ids": ids})).unwrap_err();
+                assert!(e.to_string().contains("spacing must be a finite number"), "{e}");
+            }
+        }
+        // An edge that isn't a name, and a spacing too large to add up: errors, nothing moves.
+        for edge in [json!(42), json!(true)] {
+            assert!(s.execute("object.distribute", &json!({"edge": edge, "ids": ids})).is_err(), "{edge}");
+        }
+        for edge in [json!("top"), Value::Null] {
+            assert!(s.execute("object.distribute", &json!({"edge": edge, "spacing": f64::MAX, "ids": ids})).is_err(), "{edge}");
+        }
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing moved");
+    }
+
+    /// Distribute with Align To set to the margins: the objects fill the margin box, two are
+    /// enough, and a key object with a spacing stays put while the others are spaced from it.
+    #[test]
+    fn distribute_follows_align_to() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let ids: Vec<u64> = [(100.0, 40.0), (180.0, 20.0), (300.0, 60.0)]
+            .iter()
+            .map(|(x, w)| s.execute("frame.create", &json!({"rect": [x, 100.0, x + w, 140.0]})).unwrap()["id"].as_u64().unwrap())
+            .collect();
+        let bounds = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().bounds();
+        let margins = {
+            let d = &s.doc().unwrap().doc;
+            d.spreads[0].pages[0].margin_rect()
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+
+        // Distribute Spacing across the margins: the outer objects touch them, the gaps are equal.
+        s.execute("object.distribute", &json!({"ids": ids, "axis": "horizontal", "by": "spacing", "to": "margins"})).unwrap();
+        let b: Vec<_> = ids.iter().map(|id| bounds(&s, *id)).collect();
+        assert!(near(b[0].x0, margins.x0) && near(b[2].x1, margins.x1), "the objects span the margins: {b:?} in {margins:?}");
+        assert!(near(b[1].x0 - b[0].x1, b[2].x0 - b[1].x1), "equal gaps: {b:?}");
+
+        // Distribute Objects by left edges, two objects, to the page: no third object needed.
+        let page = s.doc().unwrap().doc.spreads[0].pages[0].bounds();
+        s.execute("object.distribute", &json!({"ids": [ids[0], ids[1]], "edge": "left", "to": "page"})).unwrap();
+        assert!(near(bounds(&s, ids[0]).x0, page.x0) && near(bounds(&s, ids[1]).x1, page.x1), "two objects span the page");
+        assert!(s.execute("object.distribute", &json!({"ids": [ids[0], ids[1]], "edge": "left"})).is_err(), "two objects need a target or spacing");
+
+        // The middle object is the key: with a 12 pt spacing it keeps its place and the gaps on
+        // both sides are 12 pt.
+        s.execute("selection.set", &json!({"ids": ids})).unwrap();
+        s.execute("selection.key", &json!({"id": ids[1]})).unwrap();
+        let key_before = bounds(&s, ids[1]);
+        s.execute("object.distribute", &json!({"axis": "horizontal", "by": "spacing", "spacing": 12})).unwrap();
+        assert_eq!(bounds(&s, ids[1]), key_before, "the key object stays put");
+        let mut b: Vec<_> = ids.iter().map(|id| bounds(&s, *id)).collect();
+        b.sort_by(|p, q| p.x0.total_cmp(&q.x0));
+        assert!(b.windows(2).all(|w| near(w[1].x0 - w[0].x1, 12.0)), "12 pt gaps, spaced from the key: {b:?}");
+        assert!(s.execute("object.distribute", &json!({"axis": "horizontal", "to": "column"})).is_err(), "an unknown target is refused");
+
+        // Bad parameters are refused, not defaulted: a `to` that is no string, an unknown id, a repeated id, no ids.
+        let before = s.doc().unwrap().doc.clone();
+        for params in [
+            json!({"ids": ids, "axis": "horizontal", "to": 5}),
+            json!({"ids": [ids[0], 99999], "edge": "left", "to": "page"}),
+            json!({"ids": [ids[0], ids[0]], "edge": "left", "to": "page"}),
+            json!({"ids": [], "edge": "left", "to": "page"}),
+            json!({"ids": [99999, ids[0]], "edge": "left", "to": "page"}),
+        ] {
+            assert!(s.execute("object.distribute", &params).is_err(), "{params} is refused");
+        }
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing moved");
+
+        // A locked object that would have to move to the margins: refused, nothing moves.
+        s.execute("object.lock", &json!({"ids": [ids[0]]})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("object.distribute", &json!({"ids": ids, "axis": "horizontal", "by": "spacing", "to": "page"})).is_err());
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing moved");
+    }
 
     /// With nothing selected, fill and stroke set the colours new shapes are drawn with, as
     /// InDesign's document defaults; frames for graphics and text keep theirs.
@@ -5977,6 +7546,35 @@ mod fitting_tests {
         assert_eq!(g.auto_fit, designcraft_doc::Fitting::FillProportionally);
     }
 
+    /// The W and H fields and a moved gap resize a frame as its handles do: with Auto-Fit on, the
+    /// picture follows the frame.
+    #[test]
+    fn auto_fit_follows_the_width_and_height_fields_and_a_moved_gap() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("frame.create", &json!({"rect": [100, 520, 700, 620]})).unwrap();
+        let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "p.png", "frame": f})).unwrap();
+        s.execute("object.fittingOptions", &json!({"ids": [f], "autoFit": true, "fitting": "fillProportionally"})).unwrap();
+        // Fill Proportionally: the picture covers the frame and meets it on one axis.
+        let fills = |s: &Session| {
+            let it = s.doc().unwrap().doc.item(ItemId(f)).unwrap().clone();
+            let g = it.graphic().unwrap();
+            let (fr, c) = (it.bounds(), it.xf.transform_rect_bbox(g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1))));
+            let covers = c.x0 <= fr.x0 + 1e-6 && c.y0 <= fr.y0 + 1e-6 && c.x1 >= fr.x1 - 1e-6 && c.y1 >= fr.y1 - 1e-6;
+            let meets = (c.width() - fr.width()).abs() < 1e-6 || (c.height() - fr.height()).abs() < 1e-6;
+            covers && meets
+        };
+        assert!(fills(&s));
+        s.execute("transform.set", &json!({"ids": [f], "width": 600, "ref": 0})).unwrap();
+        assert!(fills(&s), "after the W field");
+        s.execute("transform.set", &json!({"ids": [f], "height": 400, "ref": 0})).unwrap();
+        assert!(fills(&s), "after the H field");
+        s.execute("gap.move", &json!({"at": [400, 510], "delta": 60})).unwrap();
+        assert!(fills(&s), "after moving the gap beside it");
+    }
+
     /// Turning Auto-Fit off by itself keeps a moved picture where it is.
     #[test]
     fn auto_fit_off_alone_keeps_the_picture_position() {
@@ -6378,6 +7976,26 @@ mod type_tool_frame_options_tests {
         assert!(e.contains("no object with id 99999"), "{e}");
         assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing changed");
         assert_eq!((options(&s, a).columns, options(&s, b).columns), (1, 1));
+    }
+
+    /// With a text caret and nothing selected, a malformed `ids` or `id` on a transparency command
+    /// is an error, not the Type-tool target.
+    #[test]
+    fn malformed_selector_on_opacity_with_a_caret_is_an_error() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "Hello"})).unwrap();
+        let f = ItemId(r["id"].as_u64().unwrap());
+        assert!(s.doc().unwrap().selection.items.is_empty() && s.doc().unwrap().selection.text.is_some());
+        let before = s.doc().unwrap().doc.clone();
+        let text_level = |s: &Session| s.doc().unwrap().doc.item(f).and_then(|i| i.transparency(Level::Text));
+        let was = text_level(&s);
+        for p in [json!({"ids": "bad", "opacity": 0.4}), json!({"ids": [1, "x"], "opacity": 0.4}), json!({"id": "bad", "opacity": 0.4})] {
+            let e = s.execute("object.opacity", &p).unwrap_err().to_string();
+            assert!(e.contains("must be"), "{p}: {e}");
+        }
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing changed");
+        assert_eq!(text_level(&s), was);
     }
 
     /// An `ids` that is not a list of object ids is refused, not read as the selected frame or the
@@ -7277,6 +8895,128 @@ mod copy_ids_tests {
     }
 
     #[test]
+    fn duplicated_and_pasted_objects_and_text_keep_their_hyperlinks() {
+        use designcraft_doc::{HyperlinkSource, ItemId};
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("hyperlink.create", &json!({"ids": [a], "url": "https://example.com/a"})).unwrap();
+        let text = json!({"rect": [72, 200, 400, 300], "content": "text", "text": "Read more here"});
+        let t = s.execute("frame.create", &text).unwrap()["id"].as_u64().unwrap();
+        let sid = s.doc().unwrap().doc.item(ItemId(t)).unwrap().text_frame().unwrap().story;
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 9})).unwrap();
+        s.execute("hyperlink.create", &json!({"url": "https://example.com/more"})).unwrap();
+        s.execute("selection.set", &json!({"ids": [a, t]})).unwrap();
+
+        // Each command copies the selection, which is then the copies.
+        for commands in [&["edit.duplicate"][..], &["edit.copy", "edit.paste"][..]] {
+            let before = s.doc().unwrap().doc.hyperlinks.clone();
+            for command in commands {
+                s.execute(command, &json!({})).unwrap();
+            }
+            let st = s.doc().unwrap();
+            let d = &st.doc;
+            assert_eq!(d.hyperlinks[..before.len()], before[..], "the earlier hyperlinks are unchanged");
+            let added = &d.hyperlinks[before.len()..];
+            assert_eq!(added.len(), 2, "{commands:?}");
+            for id in &st.selection.items {
+                let source = match d.item(*id).unwrap().text_frame() {
+                    Some(tf) => HyperlinkSource::Text { story: tf.story, start: 5, end: 9 },
+                    None => HyperlinkSource::Item { id: *id },
+                };
+                let original = if matches!(source, HyperlinkSource::Item { .. }) { &before[0] } else { &before[1] };
+                assert!(added.iter().any(|h| h.source == source && h.dest == original.dest && h.id != original.id), "{commands:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hyperlinks_copied_into_another_document_keep_only_destinations_that_still_mean_something() {
+        use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, ItemId};
+        let mut s = crate::Session::new();
+        let (f, sid) = marked_frame(&mut s);
+        let anchor = s.doc().unwrap().doc.story(sid).unwrap().anchors[0].id;
+        s.execute("hyperlink.create", &json!({"ids": [f], "url": "https://example.com/f"})).unwrap();
+        s.edit(|d, _| {
+            for (name, dest) in
+                [("page", HyperlinkDest::Page(0)), ("own anchor", HyperlinkDest::Anchor(anchor)), ("other anchor", HyperlinkDest::Anchor(anchor + 1))]
+            {
+                let id = d.alloc();
+                d.hyperlinks.push(Hyperlink { id, name: name.into(), source: HyperlinkSource::Item { id: ItemId(f) }, dest, visible: true });
+            }
+            Ok(json!({}))
+        })
+        .unwrap();
+        let src = s.doc().unwrap().doc.clone();
+        let sr = designcraft_doc::SpreadRef::Doc(0);
+        let copy = |from, mut dst: designcraft_doc::Document| {
+            let new = super::duplicate_from_across(&mut dst, &src, &[ItemId(f)], sr, designcraft_geom::Vec2::ZERO, from).unwrap();
+            let copied_story = dst.item(new[0]).unwrap().text_frame().unwrap().story;
+            let copied_anchor = dst.story(copied_story).unwrap().anchors[0].id;
+            (dst.hyperlinks.iter().map(|h| (h.name.clone(), h.dest.clone())).collect::<Vec<_>>(), copied_anchor)
+        };
+
+        // The same document keeps every destination as it was.
+        let (kept, _) = copy(super::CopyFrom::SameDocument, (*src).clone());
+        let original: Vec<_> = src.hyperlinks.iter().map(|h| (h.name.clone(), h.dest.clone())).collect();
+        assert_eq!(kept.len(), 2 * original.len());
+        assert_eq!(kept[original.len()..], original[..]);
+
+        // Another document gets the link to a URL, and the link to an anchor that came with the copy, pointing at the
+        // copy's anchor; a page, or an anchor that did not come, names something of the source document.
+        let (kept, copied_anchor) = copy(super::CopyFrom::OtherDocument, designcraft_doc::Document::new(&Default::default()));
+        assert_ne!(copied_anchor, anchor);
+        let names: Vec<_> = kept.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(kept.contains(&(original[0].0.clone(), original[0].1.clone())), "the URL link is kept: {kept:?}");
+        assert!(kept.contains(&("own anchor".to_string(), HyperlinkDest::Anchor(copied_anchor))), "{kept:?}");
+    }
+
+    #[test]
+    fn paste_keeps_page_links_only_in_the_document_the_copy_was_made_in() {
+        use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, ItemId};
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let id = d.alloc();
+            d.hyperlinks.push(Hyperlink {
+                id,
+                name: "page".into(),
+                source: HyperlinkSource::Item { id: ItemId(a) },
+                dest: HyperlinkDest::Page(0),
+                visible: true,
+            });
+            Ok(json!({}))
+        })
+        .unwrap();
+        s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        let pages = |s: &crate::Session| s.doc().unwrap().doc.hyperlinks.iter().filter(|h| h.dest == HyperlinkDest::Page(0)).count();
+        s.execute("edit.paste", &json!({})).unwrap();
+        assert_eq!(pages(&s), 2, "pasted in the document it was copied in");
+        // The clipboard as another document, or another process, left it.
+        s.clipboard.as_mut().unwrap().source = None;
+        s.execute("edit.paste", &json!({})).unwrap();
+        assert_eq!(pages(&s), 2, "pasted in another document");
+    }
+
+    #[test]
+    fn duplicated_parent_spreads_keep_the_hyperlinks_of_their_objects() {
+        use designcraft_doc::HyperlinkSource;
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let parent = json!({"kind": "parent", "index": 0});
+        let a = s.execute("frame.create", &json!({"spread": parent, "rect": [72, 72, 172, 172]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("hyperlink.create", &json!({"ids": [a], "url": "https://example.com/a"})).unwrap();
+        let new = s.execute("layout.parents.duplicate", &json!({"parent": "A-Parent"})).unwrap()["id"].as_u64();
+        let d = &s.doc().unwrap().doc;
+        let copy = d.parents.iter().find(|p| Some(p.id.0) == new).unwrap().items[0].id;
+        assert_eq!(d.hyperlinks.len(), 2);
+        assert_eq!((&d.hyperlinks[1].source, &d.hyperlinks[1].dest), (&HyperlinkSource::Item { id: copy }, &d.hyperlinks[0].dest));
+    }
+
+    #[test]
     fn duplicated_spreads_get_anchors_and_tables_of_their_own() {
         let mut s = crate::Session::new();
         let (f, sid) = marked_frame(&mut s);
@@ -7697,6 +9437,53 @@ mod fit_text_frame_tests {
     }
 
     #[test]
+    fn fit_frame_to_content_closes_in_on_a_centred_title() {
+        // The menu, shortcut and buttons pass no reference point: a centred title keeps its place
+        // and the frame closes in on it from both sides, so the frame centres the visible text.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Title");
+        s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            (g.first().unwrap().x, g.last().map(|g| g.x + g.adv).unwrap())
+        };
+        let (l0, r0) = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let (l1, r1) = ink(&s);
+        assert!((l1 - l0).abs() < 0.01 && (r1 - r0).abs() < 0.01, "the title moved: {l0}..{r0} -> {l1}..{r1}");
+        assert!(b.x0 > 100.0 && b.x1 < 500.0, "closes in from both sides: {b:?}");
+        assert!(((b.x0 + b.x1) * 0.5 - (l1 + r1) * 0.5).abs() < 0.5, "centred on its text: {b:?} {l1}..{r1}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_a_centred_line_with_a_negative_first_line_indent_inside() {
+        // The line sits half the indent left of the frame's centre, so the frame has to be wide
+        // enough for it to stay inside, in place.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Title");
+        s.execute("type.para", &json!({"attrs": {"align": "center", "firstLineIndent": -12.0}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            (g.first().unwrap().x, g.last().map(|g| g.x + g.adv).unwrap())
+        };
+        let (l0, r0) = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let (l1, r1) = ink(&s);
+        assert!((l1 - l0).abs() < 0.01 && (r1 - r0).abs() < 0.01, "the title moved: {l0}..{r0} -> {l1}..{r1}");
+        assert!(b.x0 <= l1 + 0.01 && r1 <= b.x1 + 0.01, "the title sticks out of {b:?}: {l1}..{r1}");
+    }
+
+    #[test]
     fn fit_frame_to_content_counts_both_sides_of_an_overfull_centred_line() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
@@ -7707,7 +9494,8 @@ mod fit_text_frame_tests {
         let narrow = frame(&mut s, [100.0, 100.0, 130.0, 300.0], "INDESIGN");
         s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
         s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
-        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [narrow.0]})).unwrap();
+        // Left edge kept (ref 0): the frame grows right by what the word hangs out on both sides.
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ref": 0, "ids": [narrow.0]})).unwrap();
         let b = bounds(&s, narrow);
         assert!(b.x0 == 100.0 && (b.width() - word).abs() < 0.5, "{b:?} {word}");
     }
@@ -7721,7 +9509,7 @@ mod fit_text_frame_tests {
         let fitted = |s: &mut Session, attrs: Value| {
             let id = frame(s, [100.0, 100.0, 500.0, 300.0], "INDESIGN");
             s.execute("type.para", &json!({ "attrs": attrs })).unwrap();
-            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ref": 0, "ids": [id.0]})).unwrap();
             let d = s.doc().unwrap().doc.clone();
             let sid = d.item(id).unwrap().text_frame().unwrap().story;
             let end = s.cache.get(&d, sid, None).frame(id).unwrap().lines[0].end_x;
@@ -7887,7 +9675,9 @@ mod fit_text_frame_tests {
         let sid = it.text_frame().unwrap().story;
         let cs = s.cache.get(&d, sid, None);
         assert!(!cs.is_overset());
-        assert!((cs.frame(corner).unwrap().lines[0].baseline - it.text_area().y1).abs() < 1e-6);
+        // The descenders are deeper than the 8 pt bottom inset, so they end on the frame's bottom edge.
+        let line = &cs.frame(corner).unwrap().lines[0];
+        assert!(line.descent > 8.0 && (line.baseline + line.descent - cb.y1).abs() < 1e-6, "{line:?} in {cb:?}");
 
         // Center-justified without ref keeps vertical center and text baselines in place.
         let ctr = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Centered");
@@ -7912,7 +9702,7 @@ mod fit_text_frame_tests {
             assert!((fb.y0 - 100.0).abs() < 1e-9 && fb.height() < 100.0, "{vj}: {fb:?}");
         }
 
-        // Right-aligned text fitted without ref keeps its right edge (does not shift left).
+        // Right-aligned text fitted without ref keeps its right edge and place; the frame closes in from the left.
         let right = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "SHORT");
         s.execute("type.para", &json!({"attrs": {"align": "right"}})).unwrap();
         s.execute("object.textFrameOptions", &json!({"ids": [right.0], "verticalJustification": "bottom"})).unwrap();
@@ -7921,7 +9711,10 @@ mod fit_text_frame_tests {
         s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "both", "ids": [right.0]})).unwrap();
         let rb = bounds(&s, right);
         let after_x0 = s.cache.get(&s.doc().unwrap().doc, right_sid, None).frame(right).unwrap().lines[0].glyphs[0].x;
-        assert!((rb.x1 - 500.001).abs() < 1e-6 && (after_x0 - glyph_x0).abs() < 0.002, "right-aligned text moved: {rb:?}, {glyph_x0} -> {after_x0}");
+        assert!(
+            (rb.x1 - 500.0).abs() < 1e-6 && rb.width() < 200.0 && (after_x0 - glyph_x0).abs() < 0.002,
+            "right-aligned text moved: {rb:?}, {glyph_x0} -> {after_x0}"
+        );
 
         // Rotated 90° bottom-aligned frame: fitting keeps its local bottom-center pinned in spread space.
         let rot = frame(&mut s, [200.0, 100.0, 500.0, 300.0], "Rotated bottom");
@@ -7960,7 +9753,9 @@ mod fit_text_frame_tests {
         assert!((rb.x1 - 500.0).abs() < 1e-9 && (rb.y1 - 300.0).abs() < 1e-9, "{rb:?}");
         assert!(rb.width() < 200.0 && rb.height() < 60.0, "did not shrink flush around right-aligned text: {rb:?}");
         assert!((after_x0 - glyph_x0).abs() < 0.002, "right-aligned text moved: {glyph_x0} -> {after_x0}");
-        assert!((cs.frame(right).unwrap().lines[0].baseline - s.doc().unwrap().doc.item(right).unwrap().text_area().y1).abs() < 1e-6);
+        // The descenders are deeper than the 8 pt bottom inset, so they end on the frame's bottom edge.
+        let line = &cs.frame(right).unwrap().lines[0];
+        assert!(line.descent > 8.0 && (line.baseline + line.descent - rb.y1).abs() < 1e-6, "{line:?} in {rb:?}");
 
         // Width-only fit with ref=5 (right edge pinned) shrinks from the left without moving height or glyphs.
         let w_only = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "SHORT");
@@ -8067,6 +9862,130 @@ mod fit_text_frame_tests {
         for (a, b) in before.iter().zip(after.iter()) {
             assert!((a - b).abs() < 1e-6, "baseline-grid line shifted: {before:?} -> {after:?}");
         }
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_overfull_centred_and_right_aligned_content_in_place() {
+        // An overfull table at any alignment, and an overfull right-aligned word, start at the
+        // frame's left edge, so the fit keeps that edge instead of the aligned side.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let left_edge = |s: &Session, id: ItemId| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let ft = cs.frame(id).unwrap();
+            ft.tables.first().map_or_else(|| ft.lines[0].glyphs.iter().map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min), |t| t.rect.x0)
+        };
+        for (align, table, text) in
+            [("center", true, ""), ("right", true, ""), ("right", false, "PAGELAYOUT"), ("rightJustified", false, "PAGE LAYOUT")]
+        {
+            let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], text);
+            s.execute("type.para", &json!({"attrs": {"align": align}})).unwrap();
+            if table {
+                let sid = s.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().story;
+                s.execute("text.select", &json!({"story": sid.0, "anchor": 0})).unwrap();
+                s.execute("table.insert", &json!({"rows": 1, "cols": 2, "width": 100.0})).unwrap();
+            } else {
+                s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+            }
+            let before = left_edge(&s, id);
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+            let after = left_edge(&s, id);
+            assert!((after - before).abs() < 0.01, "{align} table={table}: moved from {before} to {after}, frame {:?}", bounds(&s, id));
+        }
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_an_overfull_centred_line_with_a_leading_tab_in_place() {
+        // The line hangs out on both sides of its measure, so the fit keeps its centre.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 130.0, 300.0], "\tPAGELAYOUT");
+        s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            g.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min)
+        };
+        let before = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+        let after = ink(&s);
+        assert!((after - before).abs() < 0.01, "moved from {before} to {after}, frame {:?}", bounds(&s, id));
+    }
+
+    #[test]
+    fn fit_frame_to_content_closes_in_on_right_aligned_text_with_optical_margin_alignment() {
+        // The final full stop hangs past the frame's right edge on purpose: the line fits.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "Hello.");
+        s.execute("type.para", &json!({"attrs": {"align": "right", "opticalMargin": true}})).unwrap();
+        let fit = |s: &mut Session| {
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ids": [id.0]})).unwrap();
+            bounds(s, id)
+        };
+        let first = fit(&mut s);
+        let second = fit(&mut s);
+        assert!(first.x1 == 500.0 && first.width() < 400.0, "{first:?}");
+        assert!(second.width() <= first.width() + 0.01, "{first:?} -> {second:?}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_keeps_the_right_edge_of_short_right_aligned_text_with_a_hanging_mark() {
+        // The full stop hangs out past the right edge on purpose; the line fits, so the frame
+        // closes in on its text and the glyphs stay where they are.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "SHORT.");
+        s.execute("type.para", &json!({"attrs": {"align": "right", "opticalMargin": true}})).unwrap();
+        let ink = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let cs = s.cache.get(d, sid, None);
+            let g = &cs.frame(id).unwrap().lines[0].glyphs;
+            g.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min)
+        };
+        let before = ink(&s);
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        assert!(b.width() < 300.0, "{b:?}");
+        assert!((ink(&s) - before).abs() < 0.01, "moved from {before} to {}, frame {b:?}", ink(&s));
+    }
+
+    #[test]
+    fn fit_frame_to_content_about_the_centre_keeps_a_centred_line_with_a_hanging_indent_inside() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "PAGELAYOUT");
+        s.execute("type.para", &json!({"attrs": {"align": "center", "firstLineIndent": -12.0}})).unwrap();
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ref": 4, "ids": [id.0]})).unwrap();
+        let b = bounds(&s, id);
+        let d = &s.doc().unwrap().doc;
+        let sid = d.item(id).unwrap().text_frame().unwrap().story;
+        let cs = s.cache.get(d, sid, None);
+        let left = cs.frame(id).unwrap().lines[0].glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min);
+        assert!(left >= b.x0 - 0.01, "line starts at {left}, frame {b:?}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_about_the_centre_measures_a_hanging_indent_as_set() {
+        // Left-aligned text with an explicit centre reference point: a negative first-line indent
+        // hangs the line out of the frame and adds no width.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let fitted = |s: &mut Session, attrs: Value| {
+            let id = frame(s, [100.0, 100.0, 500.0, 300.0], "PAGELAYOUT");
+            s.execute("type.para", &json!({ "attrs": attrs })).unwrap();
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "axis": "width", "ref": 4, "ids": [id.0]})).unwrap();
+            bounds(s, id)
+        };
+        let plain = fitted(&mut s, json!({}));
+        let hanging = fitted(&mut s, json!({"firstLineIndent": -12.0}));
+        assert!(hanging.width() < plain.width() + 0.5, "{hanging:?} {plain:?}");
     }
 
     #[test]
@@ -8201,6 +10120,38 @@ mod spread_target_tests {
         s.execute("frame.create", &json!({"rect": [0, 0, 100, 100]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
         s.execute("edit.pasteInPlace", &json!({})).unwrap();
+    }
+
+    #[test]
+    fn a_locked_object_is_not_moved_to_another_spread() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+        let r = s.execute("frame.create", &json!({"spread": 0, "rect": [10, 10, 90, 90]})).unwrap();
+        let locked = ItemId(r["id"].as_u64().unwrap());
+        s.execute("object.lock", &json!({"ids": [locked.0]})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let other = json!({"kind": "doc", "index": 1});
+
+        s.execute("transform.move", &json!({"ids": [locked.0], "dx": 5, "dy": 5, "toSpread": other})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc), "the document is as it was");
+        // A drag within its spread, of the object or of its content, adds no undo step either.
+        let undo = s.doc().unwrap().history.undo.len();
+        for content in [false, true] {
+            s.begin_interaction("Move").unwrap();
+            s.preview("transform.move", json!({"ids": [locked.0], "dx": 5, "dy": 5, "content": content})).unwrap();
+            s.commit_interaction().unwrap();
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo, "content: {content}");
+        }
+
+        // Moved together with an unlocked object, only that one changes spread.
+        let r = s.execute("frame.create", &json!({"spread": 0, "rect": [100, 10, 180, 90]})).unwrap();
+        let free = ItemId(r["id"].as_u64().unwrap());
+        let r = s.execute("transform.move", &json!({"ids": [locked.0, free.0], "dx": 5, "dy": 5, "toSpread": other})).unwrap();
+        assert_eq!(r, json!({"moved": 1, "ids": [free.0]}));
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.find(locked).unwrap().spread, SpreadRef::Doc(0));
+        assert_eq!(d.find(free).unwrap().spread, SpreadRef::Doc(1));
+        assert_eq!(d.item(locked), before.item(locked));
     }
 }
 
@@ -8491,6 +10442,95 @@ mod fill_tint_tests {
     }
 }
 
+/// `a` about `origin` (spread coordinates) on every target.
+fn apply_about(s: &mut Session, p: &Value, origin: Point, a: Affine) -> Result<Value> {
+    let ids = targets(s, p)?;
+    let m = Affine::translate(origin.to_vec2()) * a * Affine::translate(-origin.to_vec2());
+    s.edit(|d, _| {
+        apply_in_spread(d, &ids, m);
+        ok()
+    })
+}
+
+/// `a` about `origin`, a point in each unlocked target's own space, applied before its transform.
+fn apply_about_own(s: &mut Session, p: &Value, origin: Point, a: Affine) -> Result<Value> {
+    let ids = targets(s, p)?;
+    let m = Affine::translate(origin.to_vec2()) * a * Affine::translate(-origin.to_vec2());
+    s.edit(|d, _| {
+        for id in &ids {
+            if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
+                it.xf *= m;
+            }
+        }
+        ok()
+    })
+}
+
+/// `a` along each unlocked target's own axes, about the `ref` point (0..8, default the centre) of
+/// its own box, applied before its transform.
+fn apply_about_own_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
+    let ids = targets(s, p)?;
+    let rf = p.get("ref").and_then(Value::as_u64).unwrap_or(4).min(8) as usize;
+    s.edit(|d, _| {
+        for id in &ids {
+            if let Some(it) = d.item_mut(*id).filter(|it| !it.locked) {
+                let c = designcraft_geom::reference_point(it.local_bounds(), rf);
+                it.xf *= Affine::translate(c.to_vec2()) * a * Affine::translate(-c.to_vec2());
+            }
+        }
+        ok()
+    })
+}
+
+#[cfg(test)]
+mod shear_origin_tests {
+    use designcraft_doc::ItemId;
+    use designcraft_geom::{Affine, Point};
+    use serde_json::json;
+
+    #[test]
+    fn a_shear_about_an_origin_holds_that_point_inside_a_rotated_group() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [250, 100, 300, 150]})).unwrap()["id"].as_u64().unwrap();
+        let g = s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("transform.rotate", &json!({"ids": [g], "angle": 90})).unwrap();
+        let full = |s: &crate::Session| {
+            let d = &s.doc().unwrap().doc;
+            d.parent_xf(&d.find(ItemId(a)).unwrap()) * d.item(ItemId(a)).unwrap().xf
+        };
+        let before = full(&s);
+        assert!(before.as_coeffs()[1].abs() > 0.5, "the group turns the frame: {before:?}");
+        // The point that stays, and another, in spread coordinates.
+        let origin = before * Point::new(100.0, 150.0);
+        let other = before * Point::new(200.0, 100.0);
+        s.execute("transform.shear", &json!({"ids": [a], "angle": 20, "origin": [origin.x, origin.y]})).unwrap();
+        let after = full(&s);
+        let local = |xf: Affine, p: Point| xf.inverse() * p;
+        assert!((after * local(before, origin) - origin).hypot() < 1e-6, "the origin stays where it was");
+        let moved = after * local(before, other);
+        assert!(
+            (moved.y - other.y).abs() < 1e-6 && (moved.x - other.x).abs() > 1.0,
+            "a horizontal shear slides points sideways on the spread: {other:?} → {moved:?}"
+        );
+    }
+
+    #[test]
+    fn a_shear_about_an_origin_leaves_locked_frames_alone() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [250, 100, 300, 150]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("object.lock", &json!({"ids": [b]})).unwrap();
+        let xf = |s: &crate::Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().xf;
+        let before = (xf(&s, a), xf(&s, b));
+        s.execute("transform.shear", &json!({"ids": [a, b], "angle": 20, "origin": [100.0, 150.0]})).unwrap();
+        assert_ne!(xf(&s, a), before.0, "the unlocked frame shears");
+        assert_eq!(xf(&s, b), before.1, "the locked frame stays");
+    }
+}
+
 #[cfg(test)]
 mod frame_baseline_grid_tests {
     use super::*;
@@ -8759,3 +10799,56 @@ mod anchored_copy_tests {
         assert_reopens(&d);
     }
 }
+
+#[cfg(test)]
+mod unlock_on_parent_spread_tests {
+    use designcraft_doc::ItemId;
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn locked_frame(s: &mut Session, spread: serde_json::Value) -> ItemId {
+        let r = s.execute("frame.create", &json!({"spread": spread, "rect": [10, 10, 90, 90]})).unwrap();
+        let id = ItemId(r["id"].as_u64().unwrap());
+        s.execute("object.lock", &json!({"ids": [id.0]})).unwrap();
+        id
+    }
+
+    fn locked(s: &Session, id: ItemId) -> bool {
+        s.doc().unwrap().doc.item(id).unwrap().locked
+    }
+
+    #[test]
+    fn unlock_all_and_show_all_act_on_the_spreads_being_edited() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let on_page = locked_frame(&mut s, json!(0));
+        let on_parent = locked_frame(&mut s, json!({"kind": "parent", "index": 0}));
+        s.execute("object.hide", &json!({"ids": [on_parent.0]})).unwrap();
+
+        s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        s.execute("object.showAll", &json!({})).unwrap();
+        assert!(!locked(&s, on_parent), "a parent item unlocks while parents are edited");
+        assert!(!s.doc().unwrap().doc.item(on_parent).unwrap().hidden);
+        assert!(locked(&s, on_page), "the document pages are not the spreads being edited");
+
+        s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+        s.execute("object.unlockAll", &json!({})).unwrap();
+        assert!(!locked(&s, on_page));
+    }
+
+    #[test]
+    fn a_parent_item_unlocks_by_id() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let on_parent = locked_frame(&mut s, json!({"kind": "parent", "index": 0}));
+        assert!(locked(&s, on_parent));
+        s.execute("object.setFlags", &json!({"ids": [on_parent.0], "locked": false})).unwrap();
+        assert!(!locked(&s, on_parent));
+    }
+}
+
+#[cfg(test)]
+#[path = "object_levels_tests.rs"]
+mod levels_tests;
