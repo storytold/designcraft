@@ -662,7 +662,7 @@ mod tests {
         let rows = state.rows(&ctx, snapshot(key(1, 1)));
 
         assert_eq!(statuses(&rows), ["ok"]);
-        let checked = &state.checked[&1];
+        let checked = &state.checked[&key(1, 1).slot()];
         assert_eq!((checked.finished, checked.due), (finished, finished + took));
     }
 
@@ -740,7 +740,7 @@ mod tests {
         state.rows(&ctx, snapshot(key(1, 1)));
         assert!(!state.checking(), "a check just made is current");
 
-        state.checked.get_mut(&1).unwrap().due = Instant::now();
+        state.checked.get_mut(&key(1, 1).slot()).unwrap().due = Instant::now();
         state.rows(&ctx, snapshot(key(1, 1)));
 
         assert!(state.checking(), "an external change shows within the interval");

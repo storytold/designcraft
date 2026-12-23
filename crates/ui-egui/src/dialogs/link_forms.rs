@@ -98,10 +98,10 @@ pub(crate) fn hold_output(app: &mut DesignApp, mut d: Dialog) -> Result<Dialog, 
 const OUTPUT_CHECK_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// The active document's link rows with its files asked now, on a thread of their own (see
-/// [`crate::links_worker`] for why not on this one) inside the automation roots in force here; `None` when they don't answer within
-/// [`OUTPUT_CHECK_WAIT`].
+/// [`crate::links_worker`] for why not on this one) inside the automation roots in force here;
+/// `None` when they don't answer within [`OUTPUT_CHECK_WAIT`].
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn current_rows(app: &DesignApp) -> Option<Vec<Value>> {
+pub(crate) fn current_rows(app: &DesignApp) -> Option<Vec<Value>> {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     let st = app.session.active()?;
