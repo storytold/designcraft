@@ -3106,6 +3106,8 @@ mod height_tests {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: Default::default(),
+                transparency: Default::default(),
+                color: None,
             });
             let mut table = single_table(cell);
             table.rows[0].mode = RowHeightMode::Exactly;

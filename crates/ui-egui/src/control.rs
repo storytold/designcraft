@@ -213,6 +213,8 @@ pub fn inspect(app: &DesignApp, ctx: &egui::Context) -> Value {
         "frameworkTransform": framework_transform(app),
         // The Opacity row's rects: the field, the chevron and the slider.
         "frameworkOpacity": framework_opacity(app),
+        // The rows selected in the list panels for the active document, in pick order.
+        "listSelections": app.ui.lists.report(app.session.active()),
     })
 }
 
@@ -684,6 +686,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     d.fields.insert("doc".into(), crate::object_style_dialog::document_key(app));
                     d
                 }
+                "preferences" => crate::dialogs::preferences_dialog(app, fields),
                 _ => crate::dialogs::Dialog::new(id, fields),
             };
             let v = serde_json::to_value(&d).unwrap_or_default();
@@ -847,6 +850,18 @@ mod automation_contract_tests {
         assert_eq!(response["ok"], true, "{response}");
         let d = app.ui.dialog.as_ref().unwrap();
         assert_eq!(d.unit, designcraft_geom::Unit::Inches);
+    }
+
+    /// `ui.dialog.open` opens Preferences as the menu does: a bare number in a measure is in the unit the measures
+    /// show in, here the inch document's.
+    #[test]
+    fn preferences_opened_over_the_control_channel_use_the_document_unit() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        app.run("document.preferences", json!({"horizontalUnits": "inches"})).unwrap();
+        let response = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "preferences", "fields": {"section": "grids"}}));
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(app.ui.dialog.as_ref().unwrap().unit, designcraft_geom::Unit::Inches);
     }
 
     #[test]
@@ -1387,6 +1402,39 @@ mod deferred_clipboard_tests {
         app.run("edit.paste", json!({})).unwrap();
         assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
+
+    /// Regression: the window's ⌘V sent by a control client (`ui.key`) asks the profile question
+    /// with Ask When Pasting on, every time, as a person's ⌘V does; Cancel pastes nothing.
+    #[test]
+    fn control_paste_key_asks_the_profile_question_each_time() {
+        use designcraft_color::cms;
+        let _settings = designcraft_engine::colormgmt::lock_settings();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let other = if cms::working().cmyk == cms::GENERIC_CMYK { cms::COATED_FOGRA39 } else { cms::GENERIC_CMYK };
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.session.execute("color.assignProfiles", &json!({"cmyk": other})).unwrap();
+        let frame = app.session.execute("frame.create", &json!({"rect": [72, 72, 172, 172]})).unwrap()["id"].clone();
+        app.session.execute("object.color", &json!({"color": {"c": 60, "m": 10, "y": 0, "k": 0}, "ids": [frame]})).unwrap();
+        app.session.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+        app.session.execute("edit.copy", &json!({})).unwrap();
+        app.session.execute("file.new", &json!({})).unwrap();
+        app.session.execute("color.assignProfiles", &json!({"cmyk": "working"})).unwrap();
+        app.session.execute("color.settings", &json!({"askPasteMismatch": true})).unwrap();
+        let ctx = crate::test_window::context();
+        for paste in 0..2 {
+            let (req, _) = ControlRequest::new("ui.key", json!({"key": "V", "cmd": true}));
+            assert!(matches!(handle(&mut app, &ctx, &req), Outcome::Done(v) if v["ok"] == true));
+            for step in 0..3 {
+                let mut raw = egui::RawInput { time: Some(f64::from(paste * 3 + step) * 0.05), ..Default::default() };
+                app.raw_input_hook(&ctx, &mut raw);
+                ctx.run_ui(raw, |ui| menus::shortcuts(&mut app, ui.ctx())).textures_delta.clear();
+            }
+            assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("profileAlert"), "paste {paste} asks");
+            crate::dialogs::cancel(&mut app);
+            assert!(app.session.active().unwrap().doc.spreads[0].items.is_empty(), "paste {paste}: Cancel pastes nothing");
+        }
+    }
+
     #[test]
     fn deferred_control_widget_copy_leaves_native_clipboard_output_alone() {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());

@@ -1715,3 +1715,18 @@ fn home_shows_the_start_screen_over_an_open_document() {
     h.run_steps(2);
     assert!(!welcome(&h), "a newly opened document leaves Home");
 }
+
+/// The in-window menu bar doubles "&" for the framework, so a name keeps its ampersand.
+#[test]
+fn the_in_window_menu_bar_keeps_ampersands_in_names() {
+    let mut app = app();
+    app.run("file.new", serde_json::json!({})).unwrap();
+    let mut h = test_window::open(app, vec2(1600.0, 2000.0));
+    let bar = test_window::panel_rect(&h, "app_bar");
+    let title = h.query_all_by_label("Type").map(|n| n.rect()).find(|r| bar.contains(r.center())).expect("the Type menu title").center();
+    click_in(&mut h, title);
+    h.run_steps(3);
+    for name in ["Hyperlinks & Cross-References", "Bulleted & Numbered Lists"] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+}

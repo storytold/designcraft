@@ -86,6 +86,20 @@ pub struct Unwritten {
     ///
     /// [`Cell::unlinked`]: designcraft_doc::Cell::unlinked
     pub broken_cell_links: usize,
+    /// The document's colour profiles and intents (Edit › Assign Profiles), and images whose
+    /// Image Color Settings use the document default profile: not written, so the package opens
+    /// untagged and those images read their embedded profiles.
+    pub color_profiles: bool,
+    /// Output settings kinds stored with the document (`pdfExport`, `print`): not written at all.
+    pub output_settings: usize,
+    /// Print and density settings of inks without a spot swatch (a placed graphic's inks): IDML
+    /// keeps ink settings only on an ink definition, which these don't have.
+    pub ink_settings: usize,
+    /// Words the document's dictionary removes: not written, so they are spelled correctly again
+    /// when the package is opened.
+    pub removed_words: usize,
+    /// Compose Using is other than both lists: not written, so the package composes with both.
+    pub compose_using: bool,
 }
 
 impl Unwritten {
@@ -97,16 +111,48 @@ impl Unwritten {
 
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
 /// stories (not in table cells or footnotes), so the stories are all there is to count; the
-/// tables include those nested in cells and footnotes. Hyphenation exceptions belong to the
-/// document.
+/// tables include those nested in cells and footnotes. Hyphenation exceptions, colour profiles,
+/// stored output settings, ink settings, removed words and Compose Using belong to the document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
-    let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), ..Unwritten::default() };
+    let document_default = || {
+        d.placed_items()
+            .iter()
+            .filter_map(|it| it.graphic())
+            .chain(d.cell_graphics())
+            .any(|g| g.color.as_ref().is_some_and(|c| c.profile == designcraft_doc::ImageProfile::DocumentDefault))
+    };
+    let color_profiles = !d.color_profiles.is_empty() || document_default();
+    let output = &d.settings.output;
+    let all = Unwritten {
+        hyphenation_exceptions: d.hyphenation_exceptions.len(),
+        color_profiles,
+        output_settings: usize::from(output.pdf_export.is_some()) + usize::from(output.print.is_some()),
+        ink_settings: unwritten_ink_settings(d),
+        removed_words: d.removed_words.len(),
+        compose_using: !d.settings.compose_using.is_both(),
+        ..Unwritten::default()
+    };
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),
         broken_cell_links: u.broken_cell_links.saturating_add(broken_cell_links(&d.styles, st)),
         ..u
     })
+}
+
+/// How many ink settings the IDML writer leaves out: those of inks that are neither a process ink
+/// nor a spot swatch.
+pub(crate) fn unwritten_ink_settings(d: &designcraft_doc::Document) -> usize {
+    d.inks
+        .inks
+        .iter()
+        .filter(|i| {
+            !designcraft_doc::is_process_ink(&i.name)
+                && !d.swatch(&i.name).is_some_and(|s| {
+                    matches!(s.value, designcraft_color::swatch::SwatchValue::Color { color_type: designcraft_color::ColorType::Spot, .. })
+                })
+        })
+        .count()
 }
 
 /// The cells of `st`'s tables whose broken link a package loses: those a cell style of their table

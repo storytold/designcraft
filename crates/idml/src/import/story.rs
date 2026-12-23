@@ -116,8 +116,7 @@ impl<'r> Importer<'r> {
             link: None,
             file_link: None,
         };
-        st.fix_notes();
-        st.fix_marks();
+        st.fix_points();
         // Drop anything inconsistent (e.g. a table sharing a paragraph with another).
         if st.check().is_err() {
             st.tables.retain(|_, _| false);
