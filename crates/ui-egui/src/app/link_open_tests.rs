@@ -20,11 +20,12 @@ fn folders() -> Folders {
     std::fs::create_dir_all(outside.join("moved")).unwrap();
     let mut app = app();
     app.run("file.new", json!({})).unwrap();
-    for (name, grey) in [("near.png", 200), ("art.png", 40)] {
+    for (name, grey, x) in [("near.png", 200, 50), ("art.png", 40, 150)] {
         let png = designcraft_render::Rendered { width: 10, height: 10, pixels: vec![grey; 400] }.to_png();
         let path = outside.join(name);
         std::fs::write(&path, crate::tests::past_auto_embed(&png)).unwrap();
-        app.run("file.place", json!({"path": path.to_string_lossy()})).unwrap();
+        // At a place of its own: without one it would fill the frame just placed.
+        app.run("file.place", json!({"path": path.to_string_lossy(), "x": x, "y": 50})).unwrap();
     }
     let doc = inside.join("doc.designcraft");
     app.run("file.saveAs", json!({"path": doc.to_string_lossy()})).unwrap();

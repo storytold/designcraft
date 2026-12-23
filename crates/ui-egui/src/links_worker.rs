@@ -1029,12 +1029,13 @@ mod tests {
         let (inside, outside) = (dir.path().join("in"), dir.path().join("outside"));
         std::fs::create_dir_all(&inside).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        let png = designcraft_render::Rendered { width: 2, height: 2, pixels: vec![200; 16] }.to_png();
         let mut session = designcraft_engine::Session::new();
         session.execute("file.new", &json!({})).unwrap();
-        for path in [inside.join("a.png"), outside.join("b.png")] {
-            std::fs::write(&path, &png).unwrap();
-            session.execute("file.place", &json!({"path": path.to_string_lossy()})).unwrap();
+        for (path, grey, x) in [(inside.join("a.png"), 200, 50), (outside.join("b.png"), 40, 150)] {
+            let png = designcraft_render::Rendered { width: 2, height: 2, pixels: vec![grey; 16] }.to_png();
+            std::fs::write(&path, crate::tests::past_auto_embed(&png)).unwrap();
+            // At a place of its own: without one it would fill the frame just placed.
+            session.execute("file.place", &json!({"path": path.to_string_lossy(), "x": x, "y": 50})).unwrap();
         }
         let doc = Arc::clone(&session.doc().unwrap().doc);
         let snapshot = Snapshot { key: Key::new(1, &doc, None), doc, cache: Arc::clone(&session.cache), document: None };
