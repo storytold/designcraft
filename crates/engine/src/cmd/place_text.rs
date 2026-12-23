@@ -376,56 +376,70 @@ fn clear(d: &Document, sid: StoryId, page: usize, area: Rect) -> bool {
     d.spreads[si].items.iter().all(|it| own.contains(&it.id) || !over(it.bounds()))
 }
 
-/// Whether a parent item the renderer draws (not hidden, on a visible layer) shows behind page
-/// `pi` of spread `si` under one of the `live` rectangles. Parent items outside them, such as
-/// folios and running heads, are in no frame's way.
-fn parent_in_the_way(d: &Document, si: usize, pi: usize, live: &[Rect]) -> bool {
-    d.shown_parent_items(SpreadRef::Doc(si), pi).iter().any(|shown| {
-        let (it, b) = (shown.item, shown.item.bounds());
-        !it.hidden
-            && d.layer(it.layer).is_some_and(|l| l.visible)
-            && live.iter().any(|a| b.x0 + shown.dx < a.x1 && a.x0 < b.x1 + shown.dx && b.y0 < a.y1 && a.y0 < b.y1)
-    })
-}
+/// The first frame the list already has on each parent, or None if any page it fills
+/// hides that parent's items. A continuation on the other side of a spread must not
+/// become the reference for the next batch (or for a later update).
+type Backgrounds = std::collections::HashMap<designcraft_doc::SpreadId, Option<designcraft_doc::ItemId>>;
 
-/// The parent and Show Parent Items a page added after `from` gets ([`add_flow_pages`]): the
-/// parent of `from` and its Show Parent Items, unless a page the story already fills with that
-/// parent hides parent items (`hidden`): the pages added since take on what those pages hide
-/// only where something is in the way, and that must not make the pages after them look as if
-/// that choice were gone.
-fn added_page_parent(d: &Document, hidden: &[Option<designcraft_doc::SpreadId>], from: usize) -> Option<(Option<designcraft_doc::SpreadId>, bool)> {
-    let (si, pi) = d.page_loc(from)?;
-    let page = &d.spreads[si].pages[pi];
-    Some((page.parent, page.show_parent_items && !hidden.contains(&page.parent)))
-}
-
-/// Whether no parent item shows under the live area of `page` that the pages added after `from`
-/// wouldn't show: they take its parent and, where a page the story already fills with that
-/// parent hides parent items (`hidden`) and some would be in the way, its Show Parent Items
-/// ([`add_flow_pages`]). With the same parent, a page is clear unless that hides parent items and
-/// this page shows some under the live area: an existing page of that parent is no worse than one
-/// added, whichever side of a spread it is on, mirrored items included. Items of another parent
-/// all count. Overrides are not compared: an added page doesn't take them (see [`add_flow_pages`]).
-fn parent_clear(d: &Document, hidden: &[Option<designcraft_doc::SpreadId>], from: usize, page: usize, live: &[Rect]) -> bool {
-    let (Some((si, pi)), Some((parent, shows))) = (d.page_loc(page), added_page_parent(d, hidden, from)) else { return false };
-    (parent == d.spreads[si].pages[pi].parent && shows) || !parent_in_the_way(d, si, pi, live)
-}
-
-/// The parents whose items some page the story already fills hides (Show Parent Items off): what
-/// pages added to the list may show of each parent. Not just the page the flow started on, nor
-/// the last one: after an update the last frame can be on a page an earlier run added, which
-/// shows parent items where nothing was in its way and says nothing about a page the list
-/// began on or fills that hides them, and the pages of a list can have several parents.
-fn hidden_parents(d: &Document, sid: StoryId) -> Vec<Option<designcraft_doc::SpreadId>> {
-    let mut parents = Vec::new();
-    for f in d.story(sid).map_or(&[][..], |s| s.frames.as_slice()) {
-        let Some((si, pi)) = d.page_of_item(*f).and_then(|pg| d.page_loc(pg)) else { continue };
-        let page = &d.spreads[si].pages[pi];
-        if !page.show_parent_items && !parents.contains(&page.parent) {
-            parents.push(page.parent);
+fn backgrounds(d: &Document, sid: StoryId) -> Backgrounds {
+    let mut backgrounds = Backgrounds::new();
+    for &f in d.story(sid).map_or(&[][..], |s| s.frames.as_slice()) {
+        let Some(page) = d.page_of_item(f).and_then(|pg| d.page(pg)) else { continue };
+        let Some(parent) = page.parent else { continue };
+        if page.show_parent_items {
+            backgrounds.entry(parent).or_insert(Some(f));
+        } else {
+            backgrounds.insert(parent, None);
         }
     }
-    parents
+    backgrounds
+}
+
+/// Only a background already visible on the list is safe under another frame.
+/// Compare in page coordinates: the same parent can supply a different side,
+/// and an override can remove an individual item from either page.
+fn parent_clear(d: &Document, backgrounds: &Backgrounds, from: usize, page: usize, live: &[Rect]) -> bool {
+    let Some((si, pi)) = d.page_loc(page) else { return false };
+    let candidate = &d.spreads[si].pages[pi];
+    let Some(parent) = candidate.parent else { return true };
+    let source = d
+        .page(from)
+        .filter(|p| p.parent == Some(parent) && p.show_parent_items)
+        .and_then(|_| backgrounds.get(&parent).copied().flatten())
+        .and_then(|f| d.page_of_item(f))
+        .and_then(|pg| d.page_loc(pg));
+    let visible = |it: &designcraft_doc::Item| !it.hidden && d.layer(it.layer).is_some_and(|l| l.visible);
+    let mut shared = None;
+    d.shown_parent_items(SpreadRef::Doc(si), pi).iter().all(|shown| {
+        let it = shown.item;
+        let b = it.bounds();
+        if !visible(it) || !live.iter().any(|a| b.x0 + shown.dx < a.x1 && a.x0 < b.x1 + shown.dx && b.y0 < a.y1 && a.y0 < b.y1) {
+            return true;
+        }
+        let Some((ss, sp)) = source else { return false };
+        let start = &d.spreads[ss].pages[sp];
+        // Unfilled decorative outlines may be overridden locally or paired on
+        // opposite sides. Never infer shared text from two similar rectangles.
+        let outline = matches!(it.content, Content::Unassigned) && it.fill.is_none();
+        if outline && start.overridden.contains(&it.id) {
+            return true;
+        }
+        let items = shared.get_or_insert_with(|| d.shown_parent_items(SpreadRef::Doc(ss), sp));
+        items.iter().any(|other| {
+            let item = other.item;
+            let x = b.x0 + shown.dx - candidate.x;
+            let a = item.bounds();
+            let ox = a.x0 + other.dx - start.x;
+            visible(item)
+                && (x - ox).abs() < 0.01
+                && (item.id == it.id
+                    || (outline
+                        && matches!(item.content, Content::Unassigned)
+                        && item.fill.is_none()
+                        && (a.y0 - b.y0).abs() < 0.01
+                        && (a.y1 - b.y1).abs() < 0.01))
+        })
+    })
 }
 
 /// [`autoflow`]; with `spare`, existing columns and pages that hold anything else get no frame.
@@ -437,12 +451,13 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
     let (dir, story_vertical) = d.story(sid).map(|s| (s.direction, s.vertical)).ok_or_else(|| bad(cmd, "no such story"))?;
     // One frame per page: on the live area, its columns those of the page.
     let vertical = story_vertical || primary;
-    let hidden = hidden_parents(d, sid);
+    let backgrounds = if spare { backgrounds(d, sid) } else { Backgrounds::new() };
     // Whether following page `to` can take frames of a story that has got as far as page `from`.
     let free = |d: &Document, from: usize, to: usize| {
-        !spare || d.page(to).is_some_and(|p| clear(d, sid, to, p.bounds()) && parent_clear(d, &hidden, from, to, &flow_rects(d, dir, vertical, to)))
+        !spare
+            || d.page(to).is_some_and(|p| clear(d, sid, to, p.bounds()) && parent_clear(d, &backgrounds, from, to, &flow_rects(d, dir, vertical, to)))
     };
-    let flow = Flow { dir, vertical, primary, spare, hidden: &hidden };
+    let flow = Flow { dir, vertical, primary, spare, backgrounds: &backgrounds };
     let mut added = 0;
     let mut made = Vec::new();
     let mut new_pages = Vec::new();
@@ -642,19 +657,13 @@ struct Flow<'a> {
     vertical: bool,
     /// The frames take the page's columns.
     primary: bool,
-    /// Generated text (index, table of contents): a page added after one that hides parent items
-    /// hides them too when they would be under its frames.
+    /// Generated text uses only pages clear of other content.
     spare: bool,
-    /// The parents some page the story already fills hides items of, which the pages added after
-    /// it follow in what they hide.
-    hidden: &'a [Option<designcraft_doc::SpreadId>],
+    backgrounds: &'a Backgrounds,
 }
 
-/// Insert `pages` pages after `page`, each with the frames autoflow sets on a page, threaded
-/// after `prev` and listed in `made`. Returns the new pages. With `spare`, when a page the story
-/// already fills with the parent hides parent items and the parent would put some under a new
-/// page's frames, the new page hides them too; otherwise it shows them, so folios and running heads stay. Overrides are not carried over, as
-/// the local copies they stand for are not.
+/// Insert pages after `page` and thread their frames after `prev`. On generated
+/// pages hide parent items only when they would put a new obstacle under a frame.
 fn add_flow_pages(
     d: &mut Document,
     page: usize,
@@ -664,15 +673,15 @@ fn add_flow_pages(
     made: &mut Vec<designcraft_doc::ItemId>,
     cmd: &str,
 ) -> Result<Vec<designcraft_doc::PageId>> {
-    let Flow { dir, vertical, primary, spare, hidden } = flow;
+    let Flow { dir, vertical, primary, spare, backgrounds } = flow;
     let layer = d.item(prev).map_or_else(|| d.default_layer(), |it| it.layer);
-    let (parent, shows) = added_page_parent(d, hidden, page).unwrap_or((None, true));
+    let parent = d.page(page).and_then(|p| p.parent);
     let new = d.insert_pages(Some(page), pages, parent)?;
     for pg in page + 1..=page + pages {
         let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
         let columns = d.spreads[si].pages[pi].columns.clone();
         let rects = flow_rects(d, dir, vertical, pg);
-        if spare && !shows && parent_in_the_way(d, si, pi, &rects) {
+        if spare && !parent_clear(d, backgrounds, page, pg, &rects) {
             std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].show_parent_items = false;
         }
         for r in rects {

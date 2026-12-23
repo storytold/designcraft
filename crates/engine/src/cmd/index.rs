@@ -380,6 +380,7 @@ mod tests {
         empty_after: usize,
         /// The parent's boxes are on a hidden layer.
         hidden_layer: bool,
+        parent_text: bool,
         /// Index entries to generate.
         entries: usize,
         /// The list is a table of contents of `entries` headings, not an index.
@@ -390,7 +391,8 @@ mod tests {
         other_parent: Option<[f64; 4]>,
     }
 
-    const SINGLE: Setup = Setup { facing: false, empty_after: 6, hidden_layer: false, entries: 130, contents: false, grow: 0, other_parent: None };
+    const SINGLE: Setup =
+        Setup { facing: false, empty_after: 6, hidden_layer: false, parent_text: false, entries: 130, contents: false, grow: 0, other_parent: None };
     const FACING: Setup = Setup { facing: true, ..SINGLE };
 
     /// A chapter page, page 2 and `empty_after` empty pages after it, all of one parent with a box
@@ -419,7 +421,12 @@ mod tests {
         let below = s.doc().unwrap().doc.default_layer();
         let bg = s.execute("layer.new", &json!({"name": "Background"})).unwrap()["id"].as_u64().unwrap();
         for rect in boxes {
-            s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": rect, "content": "unassigned"})).unwrap();
+            let mut frame = json!({"spread": {"kind": "parent", "index": 0}, "rect": rect, "content": "unassigned"});
+            if setup.parent_text {
+                frame["content"] = json!("text");
+                frame["text"] = json!("Parent text");
+            }
+            s.execute("frame.create", &frame).unwrap();
         }
         if let Some(rect) = setup.other_parent {
             s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap();
@@ -583,6 +590,51 @@ mod tests {
             page_mut(d, 1).overridden.push(id);
         });
         assert!(o.added == 0 && o.used_existing, "{o:?}");
+    }
+
+    #[test]
+    fn generated_lists_avoid_parent_text_only_the_facing_side_shows() {
+        for contents in [false, true] {
+            for empty_after in [0, 6] {
+                let setup = Setup { contents, empty_after, parent_text: true, ..FACING };
+                let o = long_list_over_parent_boxes(setup, &[MIRRORED[1]], |_| {});
+                assert!(o.added > 0 && o.overlaps == 0, "{contents} {empty_after}: {o:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn generated_lists_avoid_parent_text_overridden_on_the_start_page() {
+        for contents in [false, true] {
+            let setup = Setup { contents, parent_text: true, ..SINGLE };
+            let o = long_list_over_parent_boxes(setup, &[LIVE_BOX], |d| {
+                let id = d.parents[0].items[0].id;
+                page_mut(d, 1).overridden.push(id);
+            });
+            assert!(o.added > 0 && !o.used_existing && o.overlaps == 0, "{contents}: {o:?}");
+        }
+    }
+
+    #[test]
+    fn generated_lists_distinguish_shared_parent_text_from_a_different_facing_item() {
+        let single = Setup { parent_text: true, ..SINGLE };
+        let shared = long_list_over_parent_boxes(single, &[LIVE_BOX], |_| {});
+        assert!(shared.used_existing && shared.added == 0, "{shared:?}");
+        let hidden = long_list_over_parent_boxes(single, &[LIVE_BOX], hide_parent_items_on_page_2);
+        assert!(hidden.added > 0 && !hidden.used_existing && hidden.overlaps == 0, "{hidden:?}");
+        let overridden = long_list_over_parent_boxes(single, &[LIVE_BOX], |d| {
+            hide_parent_items_on_page_2(d);
+            let id = d.parents[0].items[0].id;
+            for pg in 2..d.page_count() {
+                page_mut(d, pg).overridden.push(id);
+            }
+        });
+        assert!(overridden.used_existing && overridden.added == 0 && overridden.overlaps == 0, "{overridden:?}");
+        let facing = Setup { facing: true, ..single };
+        let margin = long_list_over_parent_boxes(facing, &[HEAD_RIGHT], |_| {});
+        assert!(margin.used_existing && margin.added == 0 && margin.overlaps == 0, "{margin:?}");
+        let different = long_list_over_parent_boxes(facing, &[HEAD, MIRRORED[1]], |_| {});
+        assert!(different.added > 0 && different.overlaps == 0, "{different:?}");
     }
 
     /// Letter pages are 612 wide: of a facing parent's two pages, the left one has a box at x 40
