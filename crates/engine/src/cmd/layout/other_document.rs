@@ -229,6 +229,10 @@ pub(super) fn copy_pages(d: &mut Document, src: &Document, pages: &[usize], at: 
     let mut roots = new;
     let copies_of_parents: HashSet<SpreadId> = copied_parents.iter().filter_map(|id| parents.get(id).copied()).collect();
     roots.extend(d.parents.iter().filter(|sp| copies_of_parents.contains(&sp.id)).flat_map(|sp| sp.items.iter().map(|it| it.id)));
+    // A caption on a page may describe an object of its parent, so both have their copies by now.
+    let mut objects = parent_items;
+    objects.extend(copied.item_ids);
+    crate::cmd::object::retarget_copied_captions(d, &roots, stories.values().copied(), &objects);
     adopt_styles(d, src, &roots, &before)?;
     let first = copies
         .first()
@@ -480,7 +484,7 @@ fn adopt_parents(d: &mut Document, src: &Document, pages: &[usize], dropped: &mu
         let ids: Vec<ItemId> = sp.items.iter().map(|it| it.id).collect();
         let entries: Vec<_> = ids.iter().map(|&id| (id, SpreadRef::Parent(at), Vec2::ZERO)).collect();
         let made = crate::cmd::object::duplicate_from_placed_with_story_map(d, src, &entries)?;
-        items.extend(ids.into_iter().zip(made.items));
+        items.extend(made.item_ids);
         stories.extend(made.stories);
         dropped.extend(made.dropped);
     }
