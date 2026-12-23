@@ -761,9 +761,9 @@ pub(crate) fn collapse_tcy(glyphs: &mut [Glyph], vertical: bool) {
 
 /// A character the "Roman Only" kerning methods leave alone: what is set upright in vertical
 /// text (ideographs, kana, Hangul, CJK symbols and punctuation, full-width forms), the half-width
-/// forms and the reference mark U+203B.
+/// forms, the kana of the supplementary plane (U+1AFF0..U+1B16F) and the reference mark U+203B.
 pub(crate) fn is_cjk_char(c: char) -> bool {
-    crate::upright_in_vertical(c) || matches!(c as u32, 0xFF61..=0xFFEF) || c == '\u{203B}'
+    crate::upright_in_vertical(c) || matches!(c as u32, 0xFF61..=0xFFEF | 0x1AFF0..=0x1B16F) || c == '\u{203B}'
 }
 
 /// `run` of `src` split where it passes between CJK and other characters, each part with whether
@@ -787,7 +787,7 @@ pub(crate) fn kerning_runs(src: &str, run: std::ops::Range<usize>, split: bool) 
 }
 
 /// A spacing combining mark (a vowel sign, U+093E): [`is_mark`] takes only the non-spacing ones.
-fn is_spacing_mark(c: char) -> bool {
+pub(crate) fn is_spacing_mark(c: char) -> bool {
     use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
     c.general_category() == GeneralCategory::SpacingMark
 }
@@ -885,7 +885,7 @@ fn features_for(p: &CharProps) -> Vec<Feature> {
     v
 }
 
-fn is_mark(c: char) -> bool {
+pub(crate) fn is_mark(c: char) -> bool {
     unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM || matches!(c, '\u{200C}' | '\u{200D}')
 }
 
@@ -1843,12 +1843,12 @@ fn joins_after_cluster(text: &str, starts: &[usize], cl: usize, end: usize) -> b
 /// `src` cut into runs set upright in vertical text (CJK, and with `rotate_roman` half-width
 /// characters too) and runs that turn with the line, as (byte range, upright); combining marks
 /// stay with the run they follow. One horizontal run when `vertical` is false.
-fn upright_runs(src: &str, vertical: bool, rotate_roman: bool) -> Vec<(std::ops::Range<usize>, bool)> {
+pub(crate) fn upright_runs(src: &str, vertical: bool, rotate_roman: bool) -> Vec<(std::ops::Range<usize>, bool)> {
     let mut runs: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
     for (i, c) in src.char_indices() {
         let up = vertical && (crate::upright_in_vertical(c) || (rotate_roman && half_width_roman(c)));
         match runs.last_mut() {
-            Some((r, u)) if *u == up || is_mark(c) => r.end = i + c.len_utf8(),
+            Some((r, u)) if *u == up || is_mark(c) || is_spacing_mark(c) => r.end = i + c.len_utf8(),
             _ => runs.push((i..i + c.len_utf8(), up)),
         }
     }

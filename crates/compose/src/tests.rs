@@ -2054,6 +2054,10 @@ fn roman_only_kerning_splits_a_run_at_cjk_characters_only() {
     for c in ['日', 'あ', 'カ', '한', '，', 'Ａ', 'ｱ', '\u{203B}', '\u{20000}'] {
         assert!(is_cjk_char(c), "{c:?}");
     }
+    // So are the kana of the supplementary plane (hentaigana, the small kana extension).
+    for c in ['\u{1AFF0}', '\u{1B000}', '\u{1B001}', '\u{1B100}', '\u{1B150}'] {
+        assert!(is_cjk_char(c), "{c:?}");
+    }
     // Letters of other scripts that sit inside the old U+2E80..U+D7FF range are not.
     for c in ['A', 'é', 'Ж', '\u{A640}', '\u{A500}', '\u{A840}', '\u{A4D0}', '\u{A722}', '\u{A7B0}'] {
         assert!(!is_cjk_char(c), "{c:?}");
@@ -2078,10 +2082,12 @@ fn roman_only_kerning_keeps_a_variation_selector_with_its_ideograph() {
     let src = "A\u{20DD}日";
     let runs = kerning_runs(src, 0..src.len(), true);
     assert_eq!(&src[runs[0].0.clone()], "A\u{20DD}");
-    // A spacing mark (U+093E, a vowel sign) too.
+    // A spacing mark (U+093E, a vowel sign) too, also where vertical text splits off its upright part.
     let src = "日\u{093E}A";
     let runs = kerning_runs(src, 0..src.len(), true);
     assert_eq!(&src[runs[0].0.clone()], "日\u{093E}", "{runs:?}");
+    let upright = crate::shape::upright_runs(src, true, false);
+    assert_eq!((&src[upright[0].0.clone()], upright[0].1), ("日\u{093E}", true), "{upright:?}");
 }
 
 /// A font that kerns 日本 as Source Sans 3 kerns AV (日 is drawn as A and 本 as V): what a CJK
@@ -2117,6 +2123,33 @@ fn roman_only_kerning_leaves_the_fonts_cjk_pairs_out() {
     // Beside it, the roman pair is kerned as Metrics kerns it, and nothing else closes up.
     let closed = none("AV日本") - roman_only("AV日本");
     assert!((closed - (none("AV") - metrics("AV"))).abs() < 1e-9, "closed up by {closed}");
+}
+
+/// Roman Only shapes a CJK bracket apart from the right-to-left text around it, so the bracket is
+/// mirrored afterwards. With a combining mark on it, it was not (noted in review).
+#[test]
+fn roman_only_kerning_mirrors_a_bracket_under_a_mark_as_metrics_does() {
+    use designcraft_doc::Kerning;
+    const FAMILY: &str = "DC Test Mirrored";
+    // Source Sans 3 glyphs under the characters of the test: a Hebrew letter, the full-width and
+    // the half-width brackets, a combining acute and an ideograph.
+    let glyphs = [('א', 'N'), ('（', '('), ('）', ')'), ('(', '('), (')', ')'), ('\u{301}', '\u{301}'), ('日', 'X')];
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(FAMILY, &glyphs).unwrap());
+    let set = |text: &str, kerning: Kerning| {
+        let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 2000.0, 200.0), para);
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(FAMILY.into());
+            f.over.kerning = Some(kerning);
+        });
+        let mut gids: Vec<u32> = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.iter().map(|g| g.gid).collect();
+        gids.sort_unstable();
+        gids
+    };
+    // A CJK bracket is a part of its own; a half-width one is, after a CJK character.
+    for text in ["א）\u{301}", "א日)\u{301}", "א）"] {
+        assert_eq!(set(text, Kerning::MetricsRomanOnly), set(text, Kerning::Metrics), "{text:?}");
+    }
 }
 
 #[test]
