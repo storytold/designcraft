@@ -3,8 +3,9 @@ use super::stroke::image_want;
 use super::types::{DisplayQuality, Frame, RenderOptions};
 use super::{
     Affine, Arc, BezPath, BlendMode, Compose, ComposedStory, Content, DcBlend, Document, Item, Mix, RenderContext, Renderer, Shape, ShownOn,
-    SpreadRef, StoryId, Vec2, blendspace, corners, fx, grid, images, kurbo, peniko,
+    SpreadRef, StoryId, Vec2, blendspace, fx, grid, images, kurbo, peniko,
 };
+use designcraft_doc::Level;
 
 /// An item's fill under its content; an overprinting fill multiplies into what is beneath.
 fn draw_body_fill(ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine) {
@@ -24,6 +25,12 @@ fn draw_body_fill(ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, x
     if op {
         ctx.pop_layer();
     }
+}
+
+/// Whether the render skips `it`: hidden itself, in the render options, or non-printing in a
+/// printing render.
+fn skipped(f: &Frame, it: &Item) -> bool {
+    it.hidden || f.opts.hidden.contains(&it.id) || f.opts.printing_only && it.nonprinting
 }
 
 /// Each item spread `sr` draws at the top level, in drawing order (layers back to front; within
@@ -67,18 +74,22 @@ pub(crate) fn wanted_images(f: &Frame, sr: SpreadRef, out: &mut Vec<images::Want
     if f.opts.quality == DisplayQuality::Fast {
         return;
     }
-    each_top_item(f.doc, sr, f.opts, |it, parent, _| wanted_in(f, it, parent, 0, out));
+    each_top_item(f.doc, sr, f.opts, |it, parent, _| wanted_in(f, it, parent, 0, 0.0, out));
 }
 
-fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, out: &mut Vec<images::Want>) {
+/// `reach`: how far (spread space) the shadows and glows of the groups around `it` extend what
+/// shows of it, as their silhouette passes draw it with the visible area widened by that.
+fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, reach: f64, out: &mut Vec<images::Want>) {
     // As deep as draw_item draws.
     if depth >= 64 || it.hidden || f.opts.hidden.contains(&it.id) || f.opts.printing_only && it.nonprinting {
         return;
     }
     let xf = parent * it.xf;
     if !it.children().is_empty() && !it.has_nested_items() {
+        let own =
+            if it.any_effects() && f.opts.quality != DisplayQuality::Fast { fx::outset_scaled(it, fx::max_scale(xf).unwrap_or(1.0)) } else { 0.0 };
         for c in it.shown_children() {
-            wanted_in(f, c, xf, depth + 1, out);
+            wanted_in(f, c, xf, depth + 1, reach + own, out);
         }
         return;
     }
@@ -86,8 +97,9 @@ fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, out: &mut Vec<i
     let scale = fx::max_scale(xf).unwrap_or(1.0);
     let stroke = it.stroke.extent() * scale;
     let vb = xf.transform_rect_bbox(it.inner_bounds()).inflate(stroke + 2.0, stroke + 2.0);
-    let fx_outset = if it.effects.any() && f.opts.quality != DisplayQuality::Fast { fx::outset_scaled(it, scale) } else { 0.0 };
-    if !rect_overlaps(vb.inflate(fx_outset, fx_outset), f.visible) {
+    let fx_outset = if it.any_effects() && f.opts.quality != DisplayQuality::Fast { fx::outset_scaled(it, scale) } else { 0.0 };
+    let outset = fx_outset.max(reach);
+    if !rect_overlaps(vb.inflate(outset, outset), f.visible) {
         return;
     }
     match &it.content {
@@ -103,7 +115,7 @@ fn wanted_in(f: &Frame, it: &Item, parent: Affine, depth: usize, out: &mut Vec<i
         }
         Content::Group { items } if it.has_nested_items() => {
             for c in items {
-                wanted_in(f, c, xf, depth + 1, out);
+                wanted_in(f, c, xf, depth + 1, reach, out);
             }
         }
         _ => {}
@@ -170,45 +182,51 @@ impl Renderer {
             return;
         }
         self.drawing_items.push(it.id);
+        // An object drawn inside a level's proxy (anchored in its text) is itself again.
+        let proxy = self.proxy.take();
         self.draw_item_inner(ctx, f, it, parent, page);
+        self.proxy = proxy;
         self.drawing_items.pop();
     }
 
     /// A group: children carry their own transforms relative to the group.
     fn draw_group(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, xf: Affine, page: ShownOn) {
-        // Isolate Blending / Knockout: the group is its own layer (blend modes stop at it).
-        let layered = it.opacity < 0.999 || it.blend != DcBlend::Normal || it.isolate || it.knockout;
+        // Opacity and blend mode: the group is one layer, shadow and glow included.
+        let layered = it.opacity < 0.999 || it.blend != DcBlend::Normal;
         if layered {
             ctx.set_transform(Affine::IDENTITY);
             ctx.push_layer(None, Some(blend_mode(it.blend)), Some(it.opacity), None, None);
         }
+        // Drop shadow and outer glow: cast by the group's objects together, unless they lie too far
+        // outside the view to reach it. Not in a layer of their own: they blend with what is behind
+        // the group, whether its objects are isolated or not.
+        let e = &it.effects;
+        let mut below = f.opts.quality != DisplayQuality::Fast && !self.bare && (e.drop_shadow.on || e.outer_glow.on);
+        if below {
+            let reach = fx::group_reach(it, xf);
+            let outset = fx::outset_scaled(it, fx::max_scale(xf).unwrap_or(1.0));
+            below = rect_overlaps(reach.inflate(outset, outset), f.visible);
+            if below {
+                let bp = it.path.to_bezpath();
+                self.draw_below(ctx, f, fx::Caster { it, bp: &bp, xf, page }, reach);
+            }
+        }
         // Gradient feather: the group's objects drawn together, then faded as one.
         let feather = it.effects.gradient_feather.on && f.opts.quality != DisplayQuality::Fast;
-        if feather {
+        // Isolate Blending / Knockout: the group's objects are their own layer (blend modes stop at
+        // it), above the group's shadow and glow. A knockout group's objects clear what is behind
+        // them there, so only their siblings, not the effect.
+        let isolated = it.isolate || it.knockout;
+        let own_layer = feather || isolated && (below || !layered);
+        if own_layer {
             ctx.set_transform(Affine::IDENTITY);
             ctx.push_layer(None, None, None, None, None);
         }
-        if it.knockout {
-            // Knockout: each object first clears its area of those behind it, so it composites
-            // with the group's backdrop rather than with its siblings.
-            for c in it.shown_children() {
-                if !c.hidden {
-                    ctx.set_transform(Affine::IDENTITY);
-                    ctx.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestOut)), None, None, None);
-                    ctx.set_transform(f.view * xf * c.xf);
-                    ctx.set_paint(peniko::Color::BLACK);
-                    ctx.fill_path(&c.path.to_bezpath());
-                    ctx.pop_layer();
-                }
-                self.draw_item(ctx, f, c, xf, page);
-            }
-        } else {
-            for c in it.shown_children() {
-                self.draw_item(ctx, f, c, xf, page);
-            }
-        }
+        self.draw_children(ctx, f, it, xf, page);
         if feather {
             fx::gradient_feather_mask(ctx, f, it, xf);
+        }
+        if own_layer {
             ctx.pop_layer();
         }
         if layered {
@@ -216,12 +234,30 @@ impl Renderer {
         }
     }
 
+    /// A group's objects in order; in a knockout group each object first clears its area of those
+    /// behind it, so it composites with the group's backdrop rather than with its siblings.
+    pub(crate) fn draw_children(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, xf: Affine, page: ShownOn) {
+        for c in it.shown_children() {
+            // An object the render skips clears nothing.
+            if it.knockout && !skipped(f, c) {
+                ctx.set_transform(Affine::IDENTITY);
+                ctx.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::DestOut)), None, None, None);
+                ctx.set_transform(f.view * xf * c.xf);
+                ctx.set_paint(peniko::Color::BLACK);
+                ctx.fill_path(&c.path.to_bezpath());
+                ctx.pop_layer();
+            }
+            self.draw_item(ctx, f, c, xf, page);
+        }
+    }
+
     fn draw_item_inner(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, parent: Affine, page: ShownOn) {
-        if it.hidden || f.opts.hidden.contains(&it.id) || f.opts.printing_only && it.nonprinting {
+        if skipped(f, it) {
             return;
         }
         let xf = parent * it.xf;
-        // The stroke and the effects' growth are drawn through `xf`, which stretches them.
+        // The stroke is drawn through `xf`, which stretches it, and the effects' growth is measured
+        // with its largest stretch.
         let scale = fx::max_scale(xf).unwrap_or(1.0);
         let stroke = it.stroke.extent() * scale;
         let vb = xf.transform_rect_bbox(it.inner_bounds()).inflate(stroke + 2.0, stroke + 2.0);
@@ -233,17 +269,19 @@ impl Renderer {
         }
         // Composed text stays inside its frame apart from glyph overhang (italics, swashes, big
         // initials), so text frames get a margin rather than being exempt from culling.
-        let margin = match it.content {
-            Content::Text(_) => 36.0 + 0.25 * vb.width().max(vb.height()),
-            _ => 0.0,
-        };
-        let effects = it.effects.any() && f.opts.quality != DisplayQuality::Fast;
-        let fx_outset = if effects { fx::outset_scaled(it, scale) } else { 0.0 };
+        let margin = fx::text_margin(it, vb);
+        let effects = it.effects.any() && f.opts.quality != DisplayQuality::Fast && !self.bare;
+        // The levels' effects reach out too.
+        let any_effects = it.any_effects() && f.opts.quality != DisplayQuality::Fast && !self.bare;
+        let fx_outset = if any_effects { fx::outset_scaled(it, scale) } else { 0.0 };
         if !rect_overlaps(vb.inflate(margin + fx_outset, margin + fx_outset), f.visible) {
             return;
         }
-        self.stats.items += 1;
-        let bp = if it.corners.is_none() { it.path.to_bezpath() } else { corners::apply(&it.path, &it.corners) };
+        // A group's silhouette passes draw its objects again: they count once.
+        if !self.bare {
+            self.stats.items += 1;
+        }
+        let bp = crate::stroke::stroked_path(it);
         let layered = it.opacity < 0.999 || it.blend != DcBlend::Normal;
         if layered {
             ctx.set_transform(Affine::IDENTITY);
@@ -251,6 +289,9 @@ impl Renderer {
         }
         if effects {
             self.draw_item_fx(ctx, f, it, &bp, xf, page);
+        } else if self.bare {
+            // In a group's silhouette its objects paint as they show: feathered, without the rest.
+            self.draw_faded(ctx, f, it, &bp, xf, page);
         } else {
             self.draw_body(ctx, f, it, &bp, xf, page);
         }
@@ -261,7 +302,7 @@ impl Renderer {
 
     /// The composed story for a frame (memoised for the current render: the cache lookup
     /// validates the whole thread each time).
-    fn story(&mut self, f: &Frame, sid: StoryId, page: ShownOn) -> Arc<ComposedStory> {
+    pub(crate) fn story(&mut self, f: &Frame, sid: StoryId, page: ShownOn) -> Arc<ComposedStory> {
         let key = (sid, page);
         if let Some(cs) = self.stories.get(&key) {
             return cs.clone();
@@ -271,37 +312,58 @@ impl Renderer {
         cs
     }
 
-    /// Fill, content and stroke of a leaf item (no opacity, blend or effects).
+    /// Fill, content and stroke of a leaf item, without the object level's opacity, blend or
+    /// effects. Each part is drawn at its level ([`Renderer::draw_level`]).
     pub(crate) fn draw_body(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
-        draw_body_fill(ctx, f, it, bp, xf);
+        let body = Body { it, bp, xf, page };
+        // With no fill there is nothing for the Fill level's effects to apply to; they stay stored.
+        if !it.fill.is_none() {
+            self.draw_level(ctx, f, body, Level::Fill, |_, ctx| draw_body_fill(ctx, f, it, bp, xf));
+        }
         // Content.
         match &it.content {
             Content::Graphic(g) => {
                 let g = &if it.media.is_some() { it.drawn_graphic(&f.doc.assets).unwrap_or_else(|| g.clone()) } else { g.clone() };
                 ctx.set_transform(f.view * xf);
                 ctx.push_clip_layer(bp);
-                let hidden = it.has_pdf_layer_override().then(|| it.pdf_hidden_layers.clone());
-                let previous = HIDDEN_LAYERS.with(|h| h.replace(hidden));
-                self.draw_graphic(ctx, f, g, xf);
-                HIDDEN_LAYERS.with(|h| h.replace(previous));
+                // The graphic level, its shadow included, stays inside the frame.
+                self.draw_level(ctx, f, body, Level::Graphic, |me, ctx| {
+                    let hidden = it.has_pdf_layer_override().then(|| it.pdf_hidden_layers.clone());
+                    let previous = HIDDEN_LAYERS.with(|h| h.replace(hidden));
+                    me.draw_graphic(ctx, f, g, xf);
+                    HIDDEN_LAYERS.with(|h| h.replace(previous));
+                });
                 ctx.pop_layer();
             }
             // Items pasted into the frame, clipped by it.
             Content::Group { items } if it.has_nested_items() => {
                 ctx.set_transform(f.view * xf);
                 ctx.push_clip_layer(bp);
+                // A frame that casts counts its pasted items' own silhouette passes one level deeper.
+                let casts = !self.bare && counts_as_caster(f, it);
+                self.casting_depth = self.casting_depth.saturating_add(u32::from(casts));
                 for c in items {
                     self.draw_item(ctx, f, c, xf, page);
                 }
+                self.casting_depth = self.casting_depth.saturating_sub(u32::from(casts));
                 ctx.pop_layer();
             }
+            // The Text level takes in all the frame's text draws: glyphs, decorations, anchored objects.
             Content::Text(tf) => {
                 let cs = self.story(f, tf.story, page);
                 if let Some(ft) = cs.frame(it.id) {
-                    match &tf.options.path {
-                        Some(pt) => self.draw_path_text(ctx, f, &cs, ft, xf, bp, pt),
-                        None => self.draw_text(ctx, f, &cs, ft, xf * f.doc.text_local(it)),
-                    }
+                    // The objects anchored in the text (also in its tables and footnotes) are drawn
+                    // inside this frame's silhouette passes like items pasted into a frame.
+                    // A Text level's proxy with inner effects draws all of this again for each of them
+                    // (`draw_coverage`): one more level.
+                    let proxy_redraws = self.proxy == Some(Level::Text) && fx::redraws_body(f.doc, it);
+                    let casts = u32::from(!self.bare && counts_as_caster(f, it)) + u32::from(!self.bare && proxy_redraws && counts_as_drawn(f));
+                    self.casting_depth = self.casting_depth.saturating_add(casts);
+                    self.draw_level(ctx, f, body, Level::Text, |me, ctx| match &tf.options.path {
+                        Some(pt) => me.draw_path_text(ctx, f, &cs, ft, xf, bp, pt),
+                        None => me.draw_text(ctx, f, &cs, ft, xf * f.doc.text_local(it)),
+                    });
+                    self.casting_depth = self.casting_depth.saturating_sub(casts);
                 }
             }
             _ => {}
@@ -328,17 +390,75 @@ impl Renderer {
                 ctx.stroke_path(&c);
             }
         }
-        // Stroke.
+        // Stroke, its gap colour and arrowheads.
         if !it.stroke.is_none() {
-            let op = overprints(f, &it.stroke.swatch, it.stroke.tint, it.stroke.overprint);
-            if op {
-                ctx.set_transform(f.view * xf);
-                ctx.push_layer(None, Some(BlendMode::new(Mix::Multiply, Compose::SrcOver)), None, None, None);
-            }
-            self.draw_stroke(ctx, f, it, bp, xf);
-            if op {
-                ctx.pop_layer();
-            }
+            self.draw_level(ctx, f, body, Level::Stroke, |me, ctx| {
+                let op = overprints(f, &it.stroke.swatch, it.stroke.tint, it.stroke.overprint);
+                if op {
+                    ctx.set_transform(f.view * xf);
+                    ctx.push_layer(None, Some(BlendMode::new(Mix::Multiply, Compose::SrcOver)), None, None, None);
+                }
+                me.draw_stroke(ctx, f, it, bp, xf);
+                if op {
+                    ctx.pop_layer();
+                }
+            });
         }
     }
+
+    /// One part of `it`'s body (`part` draws it) at its `level`. A default level draws it as it
+    /// is, with no layer. Otherwise it is a layer with the level's opacity and blend; a level with
+    /// effects is drawn through the object's effect code on the level's proxy ([`fx::level_proxy`]),
+    /// whose inner effects follow what it paints. In a group's silhouette, only the level's feathers
+    /// apply, as for the object level.
+    fn draw_level(&mut self, ctx: &mut RenderContext, f: &Frame, body: Body<'_>, level: Level, part: impl FnOnce(&mut Self, &mut RenderContext)) {
+        let Body { it, bp, xf, page } = body;
+        let Some(t) = fx::level_of(it, level).filter(|t| !t.is_default()) else {
+            part(self, ctx);
+            return;
+        };
+        let layered = t.opacity < 0.999 || t.blend != DcBlend::Normal;
+        if layered {
+            ctx.set_transform(Affine::IDENTITY);
+            ctx.push_layer(None, Some(blend_mode(t.blend)), Some(t.opacity), None, None);
+        }
+        let proxy = (t.effects.any() && f.opts.quality != DisplayQuality::Fast).then(|| fx::level_proxy(it, level)).flatten();
+        match proxy {
+            Some(p) => {
+                let was = self.proxy.replace(level);
+                if self.bare {
+                    self.draw_faded(ctx, f, &p, bp, xf, page);
+                } else {
+                    self.draw_item_fx(ctx, f, &p, bp, xf, page);
+                }
+                self.proxy = was;
+            }
+            None => part(self, ctx),
+        }
+        if layered {
+            ctx.pop_layer();
+        }
+    }
+}
+
+/// Whether `it` raises the nesting depth of the silhouette passes ([`fx::MAX_NESTED_SILHOUETTE_DEPTH`])
+/// for what is drawn inside it. The Fast display draws no shadows or glows, and neither does a
+/// silhouette drawn bare (callers skip it then), so there is nothing to count.
+fn counts_as_caster(f: &Frame, it: &Item) -> bool {
+    counts_as_drawn(f) && fx::casts(f.doc, it)
+}
+
+/// Whether effects are drawn at all: not in the Fast display.
+fn counts_as_drawn(f: &Frame) -> bool {
+    f.opts.quality != DisplayQuality::Fast
+}
+
+/// The leaf item [`Renderer::draw_level`] draws a part of: the item, its outline, the transform
+/// from its frame space and the page it is shown on.
+#[derive(Clone, Copy)]
+struct Body<'a> {
+    it: &'a Item,
+    bp: &'a BezPath,
+    xf: Affine,
+    page: ShownOn,
 }

@@ -31,7 +31,7 @@ use egui::Ui;
 use serde_json::{Value, json};
 
 /// The Color Picker: the colour space view's caption over the area and strip, the new colour over the one it replaces,
-/// every model's channels, the hex field and the eyedropper; Add CMYK Swatch under them. It opens with the focus where
+/// every model's channels, the hex field and the eyedropper; Add CMYK Swatch and Add RGB Swatch under them. It opens with the focus where
 /// the picker puts it, on its hex digits, selected, so a pasted or typed code replaces them at once.
 pub(crate) const COLOR_PICKER: Form = Form::new(color_picker).width(580.0).initial_focus(Initial::Keep);
 /// Swatch Options: the swatch's name and what its kind lets the user change.
@@ -42,12 +42,6 @@ pub(crate) const COLOR_GROUP_OPTIONS: Form = Form::new(color_group_options);
 pub(crate) const LAYER_SETTINGS: Form = Form::new(layer_settings);
 /// Color Theme: the theme's name and its colours, added to the swatches on OK.
 pub(crate) const COLOR_THEME: Form = Form::new(color_theme);
-
-/// Held by a test that changes the process-wide colour settings (`designcraft_color::cms::set_active`, Color
-/// Settings' OK) and by one that types into fields showing inks converted through them: the test threads share the
-/// settings, and a change under an open typing run moves the value the field shows, which ends the run uncommitted.
-#[cfg(test)]
-pub(crate) static COLOR_SETTINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// `s` in the interface language.
 fn tr(app: &DesignApp, s: &str) -> String {
@@ -187,9 +181,13 @@ fn take(d: &mut Dialog, color: PickedColor, hue: f32) {
     d.fields.insert("_kept".into(), json!({"model": values.model, "values": v}));
 }
 
+/// What owns the Color Picker's screen picks.
+const SCREEN_PICK_OWNER: &str = "color-picker";
+
 /// The Color Picker. Its colour is the draft's (`hex`, the kept HSB and Lab values, the inks); the area shows the
 /// component last chosen in any picker. The eyedropper, dragged onto the page and let go there, takes the colour the
-/// page shows under it.
+/// page shows under it; let go outside the app's windows, the colour on the screen there. A click on it captures the
+/// screen, where the next click takes a colour.
 fn color_picker(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let old = d.s("hex");
     d.fields.entry("old").or_insert_with(|| json!(old));
@@ -219,17 +217,26 @@ fn color_picker(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         .mode(Bind::bound(&mut mode))
         .compare(Mixed::Same(PickedColor::rgb(srgb(replaced))))
         .eyedropper(true)
+        .eyedropper_busy(crate::screen_picker::busy(app))
         .show(ui);
     if let Some(color) = edited(out.events, shown) {
         take(d, color, p.hsb[0]);
     }
-    // The eyedropper takes nothing let go over the picker itself, though a page may lie under it.
-    if let Some(ScreenPickGesture::Released { at, .. }) = out.screen_pick
-        && !out.response.rect.contains(at)
-        && let Some(rgb) = crate::canvas::color_at(app, ui.ctx(), at)
-    {
+    if let Some(gesture) = out.screen_pick {
+        // A click, or a release outside the app's windows, starts a screen capture; its colour arrives later.
+        crate::screen_picker::hold(app, ui.ctx(), d, SCREEN_PICK_OWNER, gesture);
+        // The eyedropper takes nothing let go over the picker itself, though a page may lie under it.
+        if let ScreenPickGesture::Released { at, .. } = gesture
+            && !out.response.rect.contains(at)
+            && let Some(rgb) = crate::canvas::color_at(app, ui.ctx(), at)
+        {
+            let hue = picked_of(d).hsb[0];
+            take(d, PickedColor::rgb(srgb(rgb.map(|v| f32::from(v) / 255.0))), hue);
+        }
+    }
+    if let Some(color) = crate::screen_picker::take(app, SCREEN_PICK_OWNER) {
         let hue = picked_of(d).hsb[0];
-        take(d, PickedColor::rgb(srgb(rgb.map(|v| f32::from(v) / 255.0))), hue);
+        take(d, PickedColor::rgb(color), hue);
     }
     if mode != before
         && let Some((key, _)) = AREA_MODES.iter().find(|(_, m)| *m == mode)
@@ -237,12 +244,28 @@ fn color_picker(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         d.fields.insert("component".into(), json!(key));
         app.ui.color_picker_component = (*key).to_owned();
     }
-    if Button::new(tr(app, "Add CMYK Swatch")).id_salt("color_picker_add_swatch").show(ui).clicked() {
+    // Add CMYK Swatch keeps the inks the fields show; Add RGB Swatch keeps the colour's red, green and blue unconverted
+    // (a colour sampled off the screen).
+    let added = tr(app, "Added swatch");
+    let shown = Row::new().id_salt("color_picker_add_swatches").show(ui, |ui, _| {
+        let cmyk = Button::new(tr(app, "Add CMYK Swatch")).id_salt("color_picker_add_swatch").show(ui).clicked();
+        let rgb = Button::new(tr(app, "Add RGB Swatch")).id_salt("color_picker_add_rgb_swatch").show(ui).clicked();
+        (cmyk, rgb)
+    });
+    let (cmyk, rgb) = shown.inner.unwrap_or_default();
+    let color = if rgb {
+        let [r, g, b] = picked_of(d).rgb.map(|v| f64::from(v.clamp(0.0, 1.0)));
+        Some(json!({"model": "rgb", "r": r, "g": g, "b": b}))
+    } else if cmyk {
         // The inks the fields show: as typed or given, else the colour converted.
         let inks = nums::<4>(d, "cmyk").unwrap_or_else(|| working_cmyk(picked_of(d).rgb).map(f64::from));
         let [c, m, y, k] = inks.map(f64::round);
-        let added = tr(app, "Added swatch");
-        match app.run("swatch.create", json!({"color": {"c": c, "m": m, "y": y, "k": k}})) {
+        Some(json!({"c": c, "m": m, "y": y, "k": k}))
+    } else {
+        None
+    };
+    if let Some(color) = color {
+        match app.run("swatch.create", json!({"color": color})) {
             Ok(r) => app.status(format!("{added} {}", r["name"].as_str().unwrap_or(""))),
             Err(e) => app.status(e),
         }
@@ -653,7 +676,7 @@ mod tests {
         // Harness setup: the Cyan field shows inks converted through the process-wide colour settings, which Color
         // Settings' test changes from another thread; a change between the typed "50" and the Tab moves the value the
         // field shows, the framework ends the typing run uncommitted, and the draft keeps its old inks. Hold them still.
-        let _settings = COLOR_SETTINGS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _settings = designcraft_engine::colormgmt::lock_settings();
         let mut app = app();
         let id = app.run("frame.create", json!({"rect": [72, 72, 200, 200], "shape": "rectangle"})).unwrap()["id"].as_u64().unwrap();
         app.run("object.color", json!({"color": Color::from_hex("#7c1315").unwrap(), "target": "fill"})).unwrap();

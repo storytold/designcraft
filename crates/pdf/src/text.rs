@@ -28,7 +28,7 @@ use krilla::surface::Surface;
 use krilla::tagging::{Artifact, ArtifactType, ContentTag, SpanTag};
 use krilla::text::{Font, GlyphId, KrillaGlyph};
 
-use crate::export::{Exporter, solid_fill, tf, to_path};
+use crate::export::{Exporter, ParaTag, solid_fill, tf, to_path};
 
 impl Exporter<'_> {
     /// A text run's paint: solid, or a gradient spanning the frame's box (`area`, text space),
@@ -66,7 +66,7 @@ fn paint_fill(paint: Paint) -> Fill {
 
 /// Private-use characters DesignCraft stores for markers (page numbers, section markers, breaks).
 fn is_marker(c: char) -> bool {
-    ('\u{E000}'..='\u{E1FF}').contains(&c)
+    designcraft_doc::is_story_marker(c)
 }
 
 /// Can `b` join the run `a` is in? A missing glyph (.notdef) is a run of its own.
@@ -89,12 +89,17 @@ fn run_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize) -> usize {
     j
 }
 
-/// End of the run `i..j` of `gs` (glyphs of `text`) while tagging: an anchored object's mark is a
-/// run of its own, so the story of a text frame anchored there can go between the text before
-/// and after it in the structure tree.
+/// End of the run `i..j` of `gs` (glyphs of `text`) while tagging: list labels stay in runs of
+/// their own (for `Lbl`), and an anchored object's mark is a run of its own so the story of a
+/// text frame anchored there can go between the text before and after it in the structure tree.
 fn tagged_run_end(gs: &[PlacedGlyph], i: usize, j: usize, text: &str) -> usize {
-    let mark = |k: usize| gs.get(k).and_then(|g| text.get(g.byte..)).is_some_and(|t| t.starts_with(designcraft_doc::OBJECT_MARK));
-    if mark(i) { i + 1 } else { (i + 1..j).find(|&k| mark(k)).unwrap_or(j) }
+    let Some(first) = gs.get(i) else { return j };
+    if first.list_label {
+        return (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| !g.list_label)).unwrap_or(j);
+    }
+    let mark =
+        |k: usize| gs.get(k).filter(|g| !g.list_label).and_then(|g| text.get(g.byte..)).is_some_and(|t| t.starts_with(designcraft_doc::OBJECT_MARK));
+    if mark(i) { i + 1 } else { (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| g.list_label) || mark(k)).unwrap_or(j) }
 }
 
 /// Clusters of several glyphs (a base and its marks, as in pointed Hebrew) map glyph by glyph
@@ -241,14 +246,15 @@ impl Exporter<'_> {
 
     /// A glyph run, tagged under its paragraph while a story is being tagged.
     fn tagged_run(&mut self, s: &mut Surface, cs: &ComposedStory, gs: &[PlacedGlyph], baseline: f64, story: &str) {
+        let Some(g0) = gs.first() else { return };
         match self.tag_story {
             Some(sid) => {
-                let pi = self.doc.story(sid).map_or(0, |st| st.para_at(gs[0].byte.min(st.len())));
+                let pi = self.doc.story(sid).map_or(0, |st| st.para_at(g0.byte.min(st.len())));
                 let first = gs.iter().map(|g| g.byte).min().unwrap_or(0);
                 let id = s.start_tagged(ContentTag::Span(SpanTag::empty()));
                 self.run(s, cs, gs, baseline, story);
                 s.end_tagged();
-                self.para_tags.entry((sid, pi)).or_default().push((first, id));
+                self.para_tags.entry((sid, pi)).or_default().push(ParaTag { first, id, list_label: g0.list_label });
             }
             None => self.run(s, cs, gs, baseline, story),
         }
@@ -294,21 +300,45 @@ impl Exporter<'_> {
         story: &str,
         objects: Option<(Affine, Option<usize>, designcraft_doc::StoryId)>,
     ) -> bool {
+        self.frame_text_clipped(s, cs, ft, story, objects, None)
+    }
+
+    /// [`Self::frame_text`] with the frame's tables clipped to `table_clip` (frame text space).
+    /// A cell holding nested tables passes its own rectangle, so a nested table wider than the
+    /// cell shows only the part inside it. The cell's text and objects keep their own clipping.
+    fn frame_text_clipped(
+        &mut self,
+        s: &mut Surface,
+        cs: &ComposedStory,
+        ft: &FrameText,
+        story: &str,
+        objects: Option<(Affine, Option<usize>, designcraft_doc::StoryId)>,
+        table_clip: Option<Rect>,
+    ) -> bool {
         // Paragraph shading and rules under the text.
         self.as_artifact(s, |me, s| {
             for d in ft.decos.iter().filter(|d| !d.nonprinting) {
-                if d.overprint {
-                    me.warn("overprint is not exported yet");
-                }
                 if let Some(c) = me.swatch_color(&d.color, d.tint) {
+                    let op = me.overprints(&d.color, d.tint, d.overprint);
+                    let pushed = me.push_overprint(s, op, false);
                     match &d.path {
                         Some(p) => me.fill_path(s, p, c),
                         None => me.fill_rect(s, d.rect, c),
                     }
+                    if pushed {
+                        s.pop();
+                    }
                 }
             }
             if !ft.tables.is_empty() {
+                let clip = table_clip.and_then(|r| to_path(&r.to_path(0.1)));
+                if let Some(clip) = &clip {
+                    s.push_clip_path(clip, &krilla::paint::FillRule::NonZero);
+                }
                 me.tables(s, ft);
+                if clip.is_some() {
+                    s.pop();
+                }
             }
         });
         // Anchored objects under the text (as InDesign draws them): a picture whose frame reaches
@@ -328,7 +358,12 @@ impl Exporter<'_> {
             self.as_artifact(s, |me, s| {
                 for (rule, r) in underlines {
                     if let Some(c) = me.swatch_color(&rule.color, rule.tint) {
+                        let op = me.overprints(&rule.color, rule.tint, false);
+                        let pushed = me.push_overprint(s, op, false);
                         me.fill_rect(s, r, c);
+                        if pushed {
+                            s.pop();
+                        }
                     }
                 }
             });
@@ -339,7 +374,12 @@ impl Exporter<'_> {
         self.as_artifact(s, |me, s| {
             for (rule, r) in text_rules(cs, ft, false) {
                 if let Some(c) = me.swatch_color(&rule.color, rule.tint) {
+                    let op = me.overprints(&rule.color, rule.tint, false);
+                    let pushed = me.push_overprint(s, op, false);
                     me.fill_rect(s, r, c);
+                    if pushed {
+                        s.pop();
+                    }
                 }
             }
             for n in &ft.notes {
@@ -357,19 +397,35 @@ impl Exporter<'_> {
 
     /// One table cell's graphic, or its text composed in the cell's own area.
     fn table_cell(&mut self, s: &mut Surface, c: &designcraft_compose::PlacedCell) {
+        let clip = if c.clip_contents { to_path(&c.rect.to_path(0.1)) } else { None };
+        if let Some(clip) = &clip {
+            s.push_clip_path(clip, &krilla::paint::FillRule::NonZero);
+        }
         if let Some(g) = &c.graphic {
-            if let Some(clip) = to_path(&c.clip.to_path(0.1)) {
-                s.push_clip_path(&clip, &krilla::paint::FillRule::NonZero);
-                s.push_transform(&tf(Affine::translate((c.clip.x0, c.clip.y0))));
-                self.graphic(s, g, None);
-                s.pop();
+            // With Clip Contents to Cell on, Fill Proportionally crops the image to its content box, as
+            // graphic cells always did; off, it overhangs like any other fit.
+            let crop =
+                if c.clip_contents && g.auto_fit == designcraft_doc::Fitting::FillProportionally { to_path(&c.clip.to_path(0.1)) } else { None };
+            if let Some(crop) = &crop {
+                s.push_clip_path(crop, &krilla::paint::FillRule::NonZero);
+            }
+            s.push_transform(&tf(Affine::translate((c.clip.x0, c.clip.y0))));
+            self.graphic(s, g, None);
+            s.pop();
+            if crop.is_some() {
                 s.pop();
             }
         } else if let Some(cft) = c.text.frames.first() {
-            s.push_transform(&tf(Affine::translate(c.origin.to_vec2())));
+            s.push_transform(&tf(c.text_xf()));
             let area = std::mem::replace(&mut self.text_area, lines_area(cft));
-            self.frame_text(s, &c.text, cft, &c.source, None);
+            // The cell's rectangle in its text's own space, which turned text turns: tables nested
+            // in the cell show only inside it.
+            let clip = c.text_xf().inverse().transform_rect_bbox(c.rect);
+            self.frame_text_clipped(s, &c.text, cft, &c.source, None, Some(clip));
             self.text_area = area;
+            s.pop();
+        }
+        if clip.is_some() {
             s.pop();
         }
     }
@@ -379,14 +435,26 @@ impl Exporter<'_> {
         for t in &ft.tables {
             for c in &t.cells {
                 if let Some((sw, tint)) = &c.fill {
-                    let fill = designcraft_doc::Fill { swatch: sw.clone(), tint: *tint, ..designcraft_doc::Fill::none() };
+                    // The overprint flag also picks a gradient's colour space, so it goes in the paint too.
+                    let fill = designcraft_doc::Fill {
+                        swatch: sw.clone(),
+                        tint: *tint,
+                        overprint: c.fill_overprint,
+                        gradient_angle: c.fill_angle,
+                        ..designcraft_doc::Fill::none()
+                    };
                     if let Some(paint) = self.fill_paint(&fill, t.rect)
                         && let Some(path) = to_path(&c.rect.to_path(0.1))
                     {
+                        let op = self.overprints(sw, *tint, c.fill_overprint);
+                        let pushed = self.push_overprint(s, op, false);
                         s.set_stroke(None);
                         s.set_fill(Some(paint_fill(paint)));
                         s.draw_path(&path);
                         s.set_fill(None);
+                        if pushed {
+                            s.pop();
+                        }
                     }
                 }
             }
@@ -423,6 +491,7 @@ impl Exporter<'_> {
     fn cell_stroke(&mut self, s: &mut Surface, seg: &designcraft_compose::StrokeSeg, capped: (designcraft_geom::Point, designcraft_geom::Point)) {
         let st = &seg.stroke;
         let Some(col) = self.swatch_color(&st.color, st.tint) else { return };
+        let op = self.overprints(&st.color, st.tint, st.overprint);
         let kind = self.doc.stroke_kind(&st.kind);
         let mut bp = BezPath::new();
         bp.move_to(seg.a);
@@ -439,19 +508,28 @@ impl Exporter<'_> {
             && st.gap_color != designcraft_color::swatch::NONE
             && let Some(gap) = self.swatch_color(&st.gap_color, st.gap_tint)
         {
+            let gap_op = self.overprints(&st.gap_color, st.gap_tint, st.gap_overprint);
+            let pushed = self.push_overprint(s, gap_op, gap_op);
             s.set_fill(None);
             s.set_stroke(Some(Stroke { paint: gap.into(), width: st.weight as f32, line_cap: krilla::paint::LineCap::Butt, ..Default::default() }));
             s.draw_path(&cp);
             s.set_stroke(None);
+            if pushed {
+                s.pop();
+            }
         }
         // Stripes, wavy and hash types are fills along the edge.
         if let Some(o) = kind.outline(&capped, st.weight, 0.05)
-            && let Some(op) = to_path(&o)
+            && let Some(outline) = to_path(&o)
         {
+            let pushed = self.push_overprint(s, op, op);
             s.set_stroke(None);
             s.set_fill(Some(solid_fill(col, 1.0)));
-            s.draw_path(&op);
+            s.draw_path(&outline);
             s.set_fill(None);
+            if pushed {
+                s.pop();
+            }
             return;
         }
         let len = seg.a.distance(seg.b);
@@ -473,10 +551,14 @@ impl Exporter<'_> {
             }
             None => (krilla::paint::LineCap::Square, None),
         };
+        let pushed = self.push_overprint(s, op, op);
         s.set_fill(None);
         s.set_stroke(Some(Stroke { paint: col.into(), width: st.weight as f32, line_cap: cap, dash, ..Default::default() }));
         s.draw_path(&p);
         s.set_stroke(None);
+        if pushed {
+            s.pop();
+        }
     }
 
     fn fill_rect(&self, s: &mut Surface, r: Rect, c: krilla::color::Color) {
@@ -512,10 +594,9 @@ impl Exporter<'_> {
                 let single = chars.next().filter(|_| chars.next().is_none());
                 match single {
                     Some(c) => {
-                        let mut ups = c.to_uppercase();
-                        let upper = ups.next().unwrap_or(c);
-                        let one = ups.next().is_none();
-                        if all_caps && one && upper != c {
+                        // Compose draws the first uppercase char (`ß` -> `S`), so use the same one.
+                        let upper = c.to_uppercase().next().unwrap_or(c);
+                        if all_caps && upper != c {
                             text.push(upper);
                         } else {
                             text.push_str(t);
@@ -662,7 +743,12 @@ impl Exporter<'_> {
         let start = order.first().and_then(|&i| glyphs.get(i)).map_or(0.0, |g| (g.x - g0.x) / hs);
         s.push_transform(&tf(origin));
         s.set_fill(fill.map(paint_fill));
-        s.set_stroke(stroke.map(|paint| Stroke { paint, width: stroke_weight as f32, ..Default::default() }));
+        s.set_stroke(stroke.map(|paint| Stroke {
+            paint,
+            width: stroke_weight as f32,
+            line_join: krilla::paint::LineJoin::Round,
+            ..Default::default()
+        }));
         s.draw_glyphs(Point::from_xy(start as f32, 0.0), &kg, font, &text, size as f32, false);
         s.set_fill(None);
         s.set_stroke(None);
@@ -682,7 +768,12 @@ impl Exporter<'_> {
         let Some(p) = to_path(outlines) else { return };
         s.push_transform(&tf(origin));
         s.set_fill(fill.map(paint_fill));
-        s.set_stroke(stroke.map(|paint| Stroke { paint, width: stroke_weight as f32, ..Default::default() }));
+        s.set_stroke(stroke.map(|paint| Stroke {
+            paint,
+            width: stroke_weight as f32,
+            line_join: krilla::paint::LineJoin::Round,
+            ..Default::default()
+        }));
         s.draw_path(&p);
         s.set_fill(None);
         s.set_stroke(None);

@@ -163,28 +163,116 @@ fn load_script(app: &mut DesignApp, path: &str, sel_id: egui::Id) {
     }
 }
 
-/// Book faces keep their painted captions while exposing the complete action and chapter identity.
-fn book_sdk_button(ui: &mut egui::Ui, id: egui::Id, label: &str, painted: &str, small: bool, selected: Option<bool>) -> bool {
-    use craft_theme::ControlSize;
+fn book_button(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &str) -> bool {
+    book_action(app, ui, salt, label, true)
+}
+
+/// A book-level button's id, by the book and its documents, so a press can't carry over to another book.
+fn book_button_id(app: &DesignApp, ui: &egui::Ui, salt: &'static str) -> egui::Id {
+    let target = app.session.book.as_ref().map(|book| (&book.path, &book.documents));
+    ui.scope_id().with(("book_action", salt, target))
+}
+
+fn book_action(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &str, enabled: bool) -> bool {
+    book_action_focus(app, ui, salt, label, enabled, false)
+}
+
+/// `book_action`; with `focus`, the button takes the focus in this pass through the framework's one-shot request. A bare
+/// egui focus request loses to the framework's own focus record, which still names the control that just went away.
+fn book_action_focus(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &str, enabled: bool, focus: bool) -> bool {
     use craft_ui_widgets::contract::{Props as _, Show as _};
-    let mut button = craft_ui_widgets::buttons::Button::new(label.to_owned()).painted(painted.to_owned()).id(id).tooltip(label.to_owned());
-    if small {
-        button = button.size(ControlSize::Sm);
-    }
-    if let Some(selected) = selected {
-        button = button.selected(selected);
-    }
+    let id = book_button_id(app, ui, salt);
+    let button = craft_ui_widgets::buttons::Button::new(label.to_owned()).painted(label.to_owned()).id(id).tooltip(label.to_owned()).enabled(enabled);
+    let button = if focus { button.request_focus(craft_ui_widgets::runtime::focus::FocusRequest::Take) } else { button };
     button.show(ui).clicked()
 }
 
-fn book_button(app: &DesignApp, ui: &mut egui::Ui, salt: &'static str, label: &str) -> bool {
-    let target = app.session.book.as_ref().map(|book| (&book.path, &book.documents));
-    let id = ui.scope_id().with(("book_action", salt, target));
-    book_sdk_button(ui, id, label, label, false, None)
+/// Set by Close Book: the next frame focuses Open….
+const BOOK_FOCUS_OPEN: &str = "book_focus_open";
+/// Set by Replace Document… and by a move while the list has focus: the next frame focuses the document list with that
+/// row as its lead. The list's id follows the document sequence, so the focus would otherwise stay with the old list.
+const BOOK_FOCUS_ROW: &str = "book_focus_row";
+/// The document list's lead and anchor, which the engine's selection does not hold, with the book they belong to.
+const BOOK_SELECTION_MARKS: &str = "book_selection_marks";
+/// A row's style-source toggle.
+const SOURCE_PART: craft_ui_widgets::list::TrailingPart = craft_ui_widgets::list::TrailingPart::new(0);
+/// A row's Remove button.
+const REMOVE_PART: craft_ui_widgets::list::TrailingPart = craft_ui_widgets::list::TrailingPart::new(1);
+
+fn book_stem(path: &str) -> String {
+    std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn book_row_name(language: &str, action: &str, path: &str, index: usize) -> String {
     format!("{}: {path} ({})", crate::i18n::tr(language, action), index + 1)
+}
+
+/// Update Numbering, Synchronize and Refresh Table of Contents rewrite the book's chapters, so a
+/// chapter outside the book's folder -- a book from elsewhere can name a file of the user's own --
+/// is asked about first, and the update runs with consent only once the user says so (#1597). A
+/// failure is shown, not dropped as it was.
+pub(crate) fn update_book(app: &mut DesignApp, command: &str) {
+    let outside = app
+        .run("book.outsideFolder", json!({"command": command}))
+        .ok()
+        .and_then(|r| r.get("chapters").and_then(serde_json::Value::as_array).cloned())
+        .unwrap_or_default();
+    if !outside.is_empty() {
+        let book = app.session.book.as_ref().map(|b| b.path.clone());
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("bookOutsideFolder", json!({"command": command, "chapters": outside, "book": book})));
+        return;
+    }
+    // Without consent: should a chapter be outside after all, the engine refuses and says so.
+    match app.run(command, json!({})) {
+        Ok(_) => book_updated(app, command),
+        Err(e) => app.status_error("Book", e),
+    }
+}
+
+/// What the status line says after `command` updated the book.
+pub(crate) fn book_updated(app: &mut DesignApp, command: &str) {
+    if command == "book.refreshToc" {
+        app.status(crate::i18n::tr(&app.ui.language, "Book Table of Contents refreshed.").to_string());
+    }
+}
+
+/// Whether `book.refreshToc` is enabled, and why not. Its check resolves every chapter on disk,
+/// too slow for every frame, so the answer is kept until the book or the open documents change;
+/// the command checks again when it runs.
+fn refresh_state(ctx: &egui::Context, session: &mut designcraft_engine::Session, language: &str) -> (bool, Option<String>) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    session.book.as_ref().map(|b| (&b.path, &b.documents)).hash(&mut hasher);
+    for st in session.documents() {
+        (st.uid, &st.path).hash(&mut hasher);
+    }
+    let key = hasher.finish();
+    let id = egui::Id::unique("book_refresh_toc_state");
+    if let Some((cached, enabled, reason)) = ctx.data(|d| d.get_temp::<(u64, bool, Option<String>)>(id))
+        && cached == key
+    {
+        return (enabled, reason);
+    }
+    let info = designcraft_engine::find_command("book.refreshToc").map(|c| c.info(session));
+    let (mut enabled, mut reason) = (info.as_ref().is_some_and(|c| c.enabled), info.and_then(|c| c.disabled_reason));
+    // Refresh needs the book's Entire Book table of contents; without one it could only fail.
+    if enabled {
+        // Only whether there is a table matters here; the command checks that it is fresh when it runs.
+        let state = session.execute("book.tocFreshness", &json!({"check": false})).ok();
+        if state.as_ref().is_none_or(|r| r["configured"] != json!(true)) {
+            enabled = false;
+            reason = Some(match state.as_ref().and_then(|r| r["reason"].as_str()) {
+                Some(why) => why.to_string(),
+                None => crate::i18n::tr(
+                    language,
+                    "Refresh Table of Contents needs an Entire Book table of contents: generate one in a Book document first.",
+                )
+                .to_string(),
+            });
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (key, enabled, reason.clone())));
+    (enabled, reason)
 }
 
 /// Book panel: the open book's documents with their page ranges; numbering, synchronising and
@@ -196,24 +284,93 @@ pub fn book(app: &mut DesignApp, ui: &mut egui::Ui) {
     super::interactive::bottom_inset(ui);
 }
 
-/// What the Book panel's buttons ask for.
+/// What the Book panel's buttons and document list ask for.
 enum BookAction {
     New,
     Open,
+    Save,
+    SaveAs,
+    Close,
     Add,
     Paginate,
     Sync,
     Export,
+    RefreshToc,
     StyleSource(usize),
-    OpenDocument(String),
+    /// The list changed the selection to these documents; `by_key` announces it.
+    Select {
+        documents: Vec<usize>,
+        by_key: bool,
+    },
+    OpenDocuments(Vec<usize>),
+    Move {
+        from: usize,
+        to: usize,
+    },
     Remove(usize),
+    RemoveDocuments(Vec<usize>),
+    Replace(usize),
 }
 
-/// The Book panel: New and Open, a row for each document, and the book-wide actions.
+/// The book's documents in book order, by name for type-ahead.
+struct BookRows(Vec<String>);
+
+impl craft_behavior::DisplayOrder<usize> for BookRows {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.0.len()).then_some(*key)
+    }
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        self.0.get(at).map(|text| std::borrow::Cow::Borrowed(text.as_str()))
+    }
+}
+impl craft_behavior::ItemSource<usize> for BookRows {}
+
+/// A row's range and status: `5–12 · Open, unsaved`, and the same for a screen reader: `pages 5–12, Open, unsaved`.
+fn book_row_caption(lang: &str, d: &serde_json::Value) -> (String, String) {
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+    let status = d["status"].as_str().unwrap_or("available");
+    let available = status == "available";
+    let range = if available {
+        let first = d["firstName"].as_str().unwrap_or("?");
+        match d["lastName"].as_str() {
+            Some(last) if d["pages"].as_u64() != Some(1) => format!("{first}–{last}"),
+            _ => first.to_owned(),
+        }
+    } else {
+        "?".to_owned()
+    };
+    let mut words = Vec::new();
+    match status {
+        "missing" => words.push(tr("Missing")),
+        "unreadable" => words.push(tr("Can't read")),
+        "refused" => words.push(tr("Not allowed")),
+        _ if d["open"].as_bool() == Some(true) => words.push(tr(if d["modified"].as_bool() == Some(true) { "Open, unsaved" } else { "Open" })),
+        _ => {}
+    }
+    if available && d["numberingCurrent"].as_bool() == Some(false) {
+        words.push(tr("Needs numbering update"));
+    }
+    let caption = std::iter::once(range.clone()).chain(words.iter().cloned()).collect::<Vec<_>>().join(" · ");
+    let spoken = std::iter::once(tr("pages {range}").replace("{range}", &range)).chain(words).collect::<Vec<_>>().join(", ");
+    (caption, spoken)
+}
+
+/// The Book panel: New, Open, Save, Save As and Close, the document list, and the book-wide actions.
 fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
-    use craft_ui_widgets::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft_behavior::{EditEvent, Selection};
+    use craft_ui_widgets::contract::{
+        Bind, CollectionEvent, DragScope, LeadSource, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    };
     use craft_ui_widgets::display::{Divider, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
+    use craft_ui_widgets::list::{List, ListRow, RowEvent, TrailingFace};
+    use craft_ui_widgets::primitives::IconSpec;
     use craft_ui_widgets::style::TypeRole;
 
     let lang = app.ui.language.clone();
@@ -221,16 +378,46 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     let info = app.session.execute("book.list", &json!({})).ok();
     // A changed book or chapter sequence must not retarget an in-flight row press.
     let target = app.session.book.as_ref().map(|book| (&book.path, &book.documents));
-    let book_id = ui.scope_id().with(("book_chapters", target));
+    let list_id = ui.scope_id().with(("book_chapters", target));
     let mut acts: Vec<BookAction> = Vec::new();
+    let ctx = ui.ctx().clone();
+    let refresh = if info.is_some() { refresh_state(&ctx, &mut app.session, &lang) } else { (false, None) };
+    let take = |name: &str| {
+        let id = egui::Id::unique(name);
+        ctx.data_mut(|d| {
+            let pending = d.get_temp::<usize>(id);
+            d.remove::<usize>(id);
+            pending
+        })
+    };
+    let (focus_open, focus_row) = (take(BOOK_FOCUS_OPEN).is_some(), take(BOOK_FOCUS_ROW));
+    let mut engine_selection: Vec<usize> = info
+        .as_ref()
+        .and_then(|i| i["selection"].as_array())
+        .map(|s| s.iter().filter_map(serde_json::Value::as_u64).map(|i| i as usize).collect())
+        .unwrap_or_default();
+    engine_selection.sort_unstable();
+    engine_selection.dedup();
+    let modified = info.as_ref().is_some_and(|i| i["modified"].as_bool() == Some(true));
     let app_ref: &DesignApp = app;
     Stack::new().id_salt("book").fill_width().show(ui, |ui, _| {
-        Row::new().id_salt("book_open_buttons").show(ui, |ui, _| {
+        Row::new().id_salt("book_open_buttons").wrap(true).show(ui, |ui, _| {
             if book_button(app_ref, ui, "book_new", &tr("New Book…")) {
                 acts.push(BookAction::New);
             }
-            if book_button(app_ref, ui, "book_open", &tr("Open…")) {
+            if book_action_focus(app_ref, ui, "book_open", &tr("Open…"), true, focus_open) {
                 acts.push(BookAction::Open);
+            }
+            if info.is_some() {
+                if book_button(app_ref, ui, "book_save", &tr("Save Book")) {
+                    acts.push(BookAction::Save);
+                }
+                if book_button(app_ref, ui, "book_save_as", &tr("Save Book As…")) {
+                    acts.push(BookAction::SaveAs);
+                }
+                if book_button(app_ref, ui, "book_close", &tr("Close Book")) {
+                    acts.push(BookAction::Close);
+                }
             }
         });
         let Some(info) = &info else {
@@ -238,43 +425,139 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             return;
         };
         let source = info["styleSource"].as_u64().unwrap_or(0) as usize;
+        let book_path = info["path"].as_str().unwrap_or_default();
+        let title = if modified { format!("{} · {}", book_stem(book_path), tr("Unsaved changes")) } else { book_stem(book_path) };
+        Text::new(title).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
         Divider::horizontal().show(ui);
-        for (i, d) in info["documents"].as_array().cloned().unwrap_or_default().iter().enumerate() {
-            let path = d["path"].as_str().unwrap_or("").to_string();
-            let name = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            let (first, pages) = (d["firstPage"].as_u64().unwrap_or(1), d["pages"].as_u64().unwrap_or(0));
-            Row::new().id_salt(("book_row", i)).fill_width().show(ui, |ui, _| {
-                let marked = book_sdk_button(
-                    ui,
-                    book_id.with((i, &path, "source")),
-                    &book_row_name(&lang, "Style source", &path, i),
-                    if i == source { "◆" } else { "◇" },
-                    true,
-                    Some(i == source),
-                );
-                if marked {
-                    acts.push(BookAction::StyleSource(i));
-                }
-                if book_sdk_button(ui, book_id.with((i, &path, "open")), &book_row_name(&lang, "Open", &path, i), &name, false, None) {
-                    acts.push(BookAction::OpenDocument(path.clone()));
-                }
-                Text::new(format!("{first}–{}", first + pages.saturating_sub(1)))
-                    .role(TypeRole::Caption)
-                    .shade(Shade::Muted)
-                    .sizing(Sizing::FillWidth)
-                    .show(ui);
-                if book_sdk_button(ui, book_id.with((i, &path, "remove")), &book_row_name(&lang, "Remove", &path, i), &tr("Remove"), true, None) {
-                    acts.push(BookAction::Remove(i));
-                }
-            });
+        if info["numberingNeedsUpdate"].as_bool() == Some(true) {
+            Text::new(tr("Book numbering or TOC needs updating: save the TOC, Update Numbering or Refresh Table of Contents."))
+                .role(TypeRole::Caption)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
         }
+        let documents = info["documents"].as_array().cloned().unwrap_or_default();
+        if let Some(blocked) = info["blockedBy"].as_u64().and_then(|i| documents.get(i as usize)) {
+            let name = book_stem(blocked["path"].as_str().unwrap_or_default());
+            Text::new(tr("{name} is missing or can't be read: replace or remove it before updating numbering.").replace("{name}", &name))
+                .role(TypeRole::Caption)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
+        }
+        if !documents.is_empty() {
+            Text::new(tr("Click to select; double-click to open; drag to reorder"))
+                .role(TypeRole::Caption)
+                .shade(Shade::Muted)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
+        }
+        let paths: Vec<String> = documents.iter().map(|d| d["path"].as_str().unwrap_or_default().to_string()).collect();
+        let rows = BookRows(paths.iter().map(|p| book_stem(p)).collect());
+        // The engine owns the selection; the list's lead and anchor are kept here between frames.
+        let marks_id = egui::Id::unique(BOOK_SELECTION_MARKS);
+        let marks = ctx
+            .data(|d| d.get_temp::<(String, Option<usize>, Option<usize>)>(marks_id))
+            .filter(|(book, ..)| book == book_path)
+            .map_or((None, None), |(_, lead, anchor)| (lead, anchor));
+        let in_range = |k: Option<usize>| k.filter(|k| *k < documents.len());
+        let lead = focus_row.or(marks.0);
+        let mut selection = Selection::new(engine_selection.clone(), in_range(lead), in_range(marks.1));
+        if focus_row.is_some() {
+            ui.memory_mut(|m| m.request_focus(list_id));
+        }
+        let out = List::<usize>::new(tr("Book documents"))
+            .id(list_id)
+            .select(SelectMode::Multi)
+            .natural_height(true)
+            // One empty row below the last: a click there clears the selection.
+            .min_rows(u16::try_from(documents.len() + 1).unwrap_or(u16::MAX))
+            .allow_empty(true)
+            .deletable(true)
+            .sizing(Sizing::FillWidth)
+            .reorder(ReorderRule::new())
+            // `book.move` moves one document: a drag carries the grabbed row only.
+            .drag_scope(DragScope::Grabbed)
+            .accepts_move(|mv: &craft_ui_widgets::contract::ReorderMove<usize>| mv.keys.len() == 1)
+            .selection(Bind::bound(&mut selection))
+            .show_items(ui, &rows, &mut |key, icx| {
+                let i = *key;
+                let Some(d) = documents.get(i) else { return ListRow::spacer() };
+                let path = &paths[i];
+                // Open takes the file resolved against the book's folder: a `./` name is the book's, not the working folder's.
+                let file = d["file"].as_str().unwrap_or(path).to_string();
+                let (caption, spoken) = book_row_caption(&lang, d);
+                let name = rows.0[i].clone();
+                ListRow::new(name.clone())
+                    .accessible_name(format!("{name}: {path} ({}), {spoken}", i + 1))
+                    .tooltip(file)
+                    .trailing(caption)
+                    .trailing_part(SOURCE_PART, TrailingFace::toggle(IconSpec::disc(), i == source), book_row_name(&lang, "Style source", path, i))
+                    .trailing_part(REMOVE_PART, TrailingFace::Icon(IconSpec::svg(crate::icons::id("trash"))), book_row_name(&lang, "Remove", path, i))
+                    .state(icx.row.clone())
+            });
+        ctx.data_mut(|d| d.insert_temp(marks_id, (book_path.to_string(), selection.lead, selection.anchor)));
+        let mut by_key = false;
+        for event in out.events {
+            match event {
+                CollectionEvent::Selection { by, .. } => by_key |= matches!(by, LeadSource::Keys),
+                // A double click opens the row clicked; Enter opens the selection when its lead is in it.
+                CollectionEvent::Activate(key) => {
+                    let documents = if out.activation_clicks >= 2 || !selection.items.contains(&key) {
+                        vec![key]
+                    } else {
+                        let mut picked = selection.items.clone();
+                        picked.sort_unstable();
+                        picked
+                    };
+                    acts.push(BookAction::OpenDocuments(documents));
+                }
+                CollectionEvent::Delete(keys) => acts.push(BookAction::RemoveDocuments(keys)),
+                CollectionEvent::Reorder(EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) => {
+                    if let [from] = after.keys.as_slice() {
+                        acts.push(BookAction::Move { from: *from, to: after.to });
+                    }
+                }
+                CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if part == SOURCE_PART => acts.push(BookAction::StyleSource(key)),
+                CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if part == REMOVE_PART => acts.push(BookAction::Remove(key)),
+                _ => {}
+            }
+        }
+        let mut picked = selection.items.clone();
+        picked.sort_unstable();
+        picked.dedup();
+        if picked != engine_selection {
+            acts.insert(0, BookAction::Select { documents: picked.clone(), by_key });
+        }
+        // The engine takes the list's selection at the end of the frame; the buttons act on it already, as the rows show it.
+        let selected = picked;
         Divider::horizontal().show(ui);
         Row::new().id_salt("book_actions").wrap(true).show(ui, |ui, _| {
             if book_button(app_ref, ui, "book_add", &tr("Add Document…")) {
                 acts.push(BookAction::Add);
             }
+            if book_action(app_ref, ui, "book_replace", &tr("Replace Document…"), selected.len() == 1)
+                && let [index] = selected.as_slice()
+            {
+                acts.push(BookAction::Replace(*index));
+            }
+            if book_action(app_ref, ui, "book_open_selected", &tr("Open"), !selected.is_empty()) {
+                acts.push(BookAction::OpenDocuments(selected.clone()));
+            }
+            if book_action(app_ref, ui, "book_remove_selected", &tr("Remove"), !selected.is_empty()) {
+                acts.push(BookAction::RemoveDocuments(selected.clone()));
+            }
             if book_button(app_ref, ui, "book_paginate", &tr("Update Numbering")) {
                 acts.push(BookAction::Paginate);
+            }
+            let (enabled, reason) = refresh.clone();
+            let label = tr("Refresh Table of Contents");
+            let target = app_ref.session.book.as_ref().map(|book| (&book.path, &book.documents));
+            let shown = craft_ui_widgets::buttons::Button::new(label.clone())
+                .id(ui.scope_id().with(("book_action", "book_refresh_toc", target)))
+                .enabled(enabled)
+                .tooltip(reason.unwrap_or(label))
+                .show(ui);
+            if shown.clicked() {
+                acts.push(BookAction::RefreshToc);
             }
             if book_button(app_ref, ui, "book_sync", &tr("Synchronize")) {
                 acts.push(BookAction::Sync);
@@ -287,44 +570,470 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     for act in acts {
         match act {
             BookAction::New => {
-                let asked = app.ask_save("Book.dcbook", Bound::App, |app, path| {
-                    app.run("book.new", json!({"path": path})).or_else(|e| report_err(app, "Book", e))
+                let asked = with_saved_book(app, "Save the changes to {name} first?", |app, discard| {
+                    let held = book_mark(app);
+                    app.ask_save("Book.dcbook", Bound::App, move |app, path| {
+                        // Don't Save agreed to drop the changes the question was about, not ones made since.
+                        if discard && book_mark(app) != held {
+                            return book_changed(app, "New Book…");
+                        }
+                        app.run("book.new", with_discard(json!({"path": path}), discard)).or_else(|e| report_err(app, "Book", e))
+                    })
                 });
                 report(app, "Book", asked);
             }
             BookAction::Open => {
-                let asked =
-                    app.ask_open("book", Bound::App, |app, path| app.run("book.open", json!({"path": path})).or_else(|e| report_err(app, "Book", e)));
+                let asked = with_saved_book(app, "Save the changes to {name} first?", |app, discard| {
+                    let held = book_mark(app);
+                    app.ask_open("book", Bound::App, move |app, path| {
+                        if discard && book_mark(app) != held {
+                            return book_changed(app, "Open…");
+                        }
+                        app.run("book.open", with_discard(json!({"path": path}), discard)).or_else(|e| report_err(app, "Book", e))
+                    })
+                });
+                report(app, "Book", asked);
+            }
+            BookAction::Save => {
+                let _ = save_book(app, false, None);
+            }
+            BookAction::SaveAs => {
+                let book = app.session.book.as_ref().map(|b| b.path.clone());
+                let stem = book.as_deref().map(book_stem).unwrap_or_default();
+                // The save dialog has already asked before replacing an existing file.
+                let asked = app.ask_save(&format!("{stem}.dcbook"), Bound::App, move |app, path| {
+                    if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+                        return book_changed(app, "Save Book As…");
+                    }
+                    match app.run("book.saveAs", json!({"path": path, "overwrite": true})) {
+                        Ok(result) => {
+                            book_saved(app, &result);
+                            Ok(result)
+                        }
+                        // The book's own file, changed by another session: Save Book asks before replacing it.
+                        Err(e) if e.contains("changed on disk") => save_book(app, false, None),
+                        Err(e) => report_err(app, "Book", e),
+                    }
+                });
+                report(app, "Book", asked);
+            }
+            BookAction::Close => {
+                let asked = with_saved_book(app, "Save the changes to {name} before closing?", close_book);
                 report(app, "Book", asked);
             }
             BookAction::Add => {
-                let asked = app
-                    .ask_open("document", Bound::App, |app, path| app.run("book.add", json!({"path": path})).or_else(|e| report_err(app, "Book", e)));
+                let book = app.session.book.as_ref().map(|b| b.path.clone());
+                let asked = app.ask_open_many("document", Bound::App, None, move |app, paths| {
+                    if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+                        return book_changed(app, "Add Document…");
+                    }
+                    add_documents(app, paths)
+                });
                 report(app, "Book", asked);
             }
             BookAction::Paginate => {
-                let _ = app.run("book.paginate", json!({}));
+                update_book(app, "book.paginate");
             }
             BookAction::Sync => {
-                let _ = app.run("book.syncStyles", json!({}));
+                update_book(app, "book.syncStyles");
             }
             BookAction::Export => {
-                let asked = app.ask_save("Book.pdf", Bound::App, |app, path| {
-                    app.run("book.exportPdf", json!({"path": path})).or_else(|e| report_err(app, "Book", e))
-                });
-                report(app, "Book", asked);
+                crate::dialogs::open_book_pdf_export(app);
+            }
+            BookAction::RefreshToc => update_book(app, "book.refreshToc"),
+            BookAction::Move { from, to } => {
+                if from == to {
+                    continue;
+                }
+                match app.run("book.move", json!({"from": from, "to": to})) {
+                    Ok(result) if result["moved"] == json!(false) => continue,
+                    Ok(_) => {}
+                    Err(e) => {
+                        app.status_error("Book", e);
+                        continue;
+                    }
+                }
+                if ctx.memory(|m| m.has_focus(list_id)) {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(BOOK_FOCUS_ROW), to));
+                }
+                follow_marks(&ctx, |k| Some(moved_index(k, from, to)));
+                let (path, total) =
+                    app.session.book.as_ref().map(|b| (b.documents.get(to).cloned().unwrap_or_default(), b.documents.len())).unwrap_or_default();
+                let message = crate::i18n::tr(&app.ui.language, "{name} moved to position {n} of {total}")
+                    .replace("{name}", &book_stem(&path))
+                    .replace("{n}", &(to + 1).to_string())
+                    .replace("{total}", &total.to_string());
+                craft_ui::runtime::access::announce(&ctx, message, craft_ui::runtime::access::Politeness::Polite);
             }
             BookAction::StyleSource(i) => {
                 let _ = app.run("book.styleSource", json!({"index": i}));
             }
-            BookAction::OpenDocument(path) => {
-                let _ = app.run("file.open", json!({"path": path}));
+            BookAction::Select { documents, by_key } => match app.run("book.select", json!({"documents": documents, "mode": "replace"})) {
+                Ok(result) if by_key => {
+                    let n = result["selection"].as_array().map_or(0, Vec::len);
+                    let total = app.session.book.as_ref().map_or(0, |b| b.documents.len());
+                    let message = tr("{n} of {total} documents selected").replace("{n}", &n.to_string()).replace("{total}", &total.to_string());
+                    craft_ui::runtime::access::announce(&ctx, message, craft_ui::runtime::access::Politeness::Polite);
+                }
+                Ok(_) => {}
+                Err(e) => app.status_error("Book", e),
+            },
+            BookAction::OpenDocuments(documents) => {
+                for index in documents {
+                    if let Err(e) = app.run("book.openDocument", json!({"index": index})) {
+                        app.status_error("Book", e);
+                    }
+                }
             }
             BookAction::Remove(i) => {
-                let _ = app.run("book.remove", json!({"index": i}));
+                if app.run("book.remove", json!({"index": i})).is_ok() {
+                    follow_marks(&ctx, |k| removed_index(k, &[i]));
+                }
+            }
+            BookAction::RemoveDocuments(mut documents) => match app.run("book.remove", json!({"documents": documents})) {
+                Ok(_) => {
+                    documents.sort_unstable();
+                    documents.dedup();
+                    follow_marks(&ctx, |k| removed_index(k, &documents));
+                }
+                Err(e) => app.status_error("Book", e),
+            },
+            BookAction::Replace(index) => {
+                // The answer replaces this document only while the book still lists it there.
+                let held = replace_target(app, index);
+                let asked = app.ask_open("document", Bound::App, move |app, path| {
+                    if replace_target(app, index) != held {
+                        let why =
+                            crate::i18n::tr(&app.ui.language, "The book changed while the file dialog was open. Choose Replace Document… again.")
+                                .to_string();
+                        return report_err(app, "Book", why);
+                    }
+                    replace_document(app, index, path, held)
+                });
+                report(app, "Book", asked);
             }
         }
     }
+}
+
+/// IDML and InDesign files are added as converted copies (`convertTo`). Told apart by name: the
+/// bytes of every chosen file are not read on the UI thread.
+fn is_interchange(path: &str) -> bool {
+    matches!(craft_file_formats::detect(path, &[]), Some(craft_file_formats::Format::Idml | craft_file_formats::Format::Indd))
+}
+
+/// What runs once Save Book has written the book.
+type AfterSave = Box<dyn FnOnce(&mut DesignApp) -> Result<serde_json::Value, String>>;
+
+/// Book › Save Book, then `after`. A manifest another session changed on disk is replaced only after the user agrees.
+fn save_book(app: &mut DesignApp, overwrite: bool, after: Option<AfterSave>) -> Result<serde_json::Value, String> {
+    let params = if overwrite { json!({"overwrite": true}) } else { json!({}) };
+    match app.run("book.save", params) {
+        Ok(result) => {
+            book_saved(app, &result);
+            match after {
+                Some(after) => after(app),
+                None => Ok(result),
+            }
+        }
+        Err(e) if !overwrite && e.contains("changed on disk") => {
+            let lang = app.ui.language.clone();
+            let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+            let book = app.session.book.as_ref().map(|b| b.path.clone());
+            let asked = app.ask_confirm(
+                Bound::App,
+                &tr("Replace the Book File?"),
+                &tr("The book file changed on disk since it was opened. Replace it with this session's book?"),
+                &tr("Replace"),
+                None,
+                move |app, _| {
+                    // The answer is about the book that was asked about, not one opened meanwhile.
+                    if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+                        return Ok(serde_json::Value::Null);
+                    }
+                    save_book(app, true, after)
+                },
+            );
+            report(app, "Book", asked);
+            Ok(serde_json::Value::Null)
+        }
+        Err(e) => report_err(app, "Book", e),
+    }
+}
+
+/// Runs `then` once the open book's unsaved changes are dealt with. With none it runs now, with `discard` false.
+/// Otherwise it asks Save / Don't Save / Cancel (`question` names the book as `{name}`): Save saves first, Don't Save
+/// runs `then` with `discard` true, Cancel runs nothing.
+pub(crate) fn with_saved_book(
+    app: &mut DesignApp,
+    question: &str,
+    then: impl FnOnce(&mut DesignApp, bool) -> Result<serde_json::Value, String> + 'static,
+) -> Result<serde_json::Value, String> {
+    let modified = app.session.execute("book.list", &json!({})).is_ok_and(|info| info["modified"].as_bool() == Some(true));
+    if !modified {
+        return then(app, false);
+    }
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    let held = book_mark(app);
+    let book = held.as_ref().map(|(path, _)| path.clone());
+    let name = book.as_deref().map(book_stem).unwrap_or_default();
+    let asked = question.to_string();
+    app.ask_confirm(
+        Bound::App,
+        &tr("Save Changes to the Book?"),
+        &tr(question).replace("{name}", &name),
+        &tr("Save"),
+        Some(tr("Don't Save").as_str()),
+        move |app, save| {
+            // The answer is about the book that was asked about, not one opened meanwhile.
+            if app.session.book.as_ref().map(|b| b.path.clone()) != book {
+                return Ok(serde_json::Value::Null);
+            }
+            // Don't Save drops the changes the question was about, not ones made since: ask again.
+            if !save && book_mark(app) != held {
+                return with_saved_book(app, &asked, then);
+            }
+            if save { save_book(app, false, Some(Box::new(move |app: &mut DesignApp| then(app, false)))) } else { then(app, true) }
+        },
+    )
+}
+
+/// The open book's file and its manifest as Save Book would write it: an answer given about the book holds only while
+/// this is unchanged.
+pub(crate) fn book_mark(app: &DesignApp) -> Option<(String, Vec<u8>)> {
+    app.session.book.as_ref().map(|b| (b.path.clone(), serde_json::to_vec(b).unwrap_or_default()))
+}
+
+/// The book changed while a file dialog was open, so its answer is not used; `action` is the button to choose again.
+fn book_changed(app: &mut DesignApp, action: &str) -> Result<serde_json::Value, String> {
+    book_changed_skipping(app, action, &[])
+}
+
+/// `book_changed`, also naming the files the stopped Add Document… did not add: `skipped`, each left out earlier with
+/// why, then the ones it never reached.
+fn book_changed_skipping(app: &mut DesignApp, action: &str, skipped: &[String]) -> Result<serde_json::Value, String> {
+    let lang = app.ui.language.clone();
+    let mut why = crate::i18n::tr(&lang, "The book changed while the file dialog was open. Choose {action} again.")
+        .replace("{action}", crate::i18n::tr(&lang, action));
+    if !skipped.is_empty() {
+        why = format!("{why} {}", crate::i18n::tr(&lang, "Not added: {files}").replace("{files}", &skipped.join(", ")));
+    }
+    report_err(app, "Book", why)
+}
+
+/// The list's lead and anchor follow their documents, as the engine's selection does: `to` gives a document's new
+/// index, or `None` when it is gone.
+fn follow_marks(ctx: &egui::Context, to: impl Fn(usize) -> Option<usize>) {
+    let marks_id = egui::Id::unique(BOOK_SELECTION_MARKS);
+    if let Some((book, lead, anchor)) = ctx.data(|d| d.get_temp::<(String, Option<usize>, Option<usize>)>(marks_id)) {
+        ctx.data_mut(|d| d.insert_temp(marks_id, (book, lead.and_then(&to), anchor.and_then(&to))));
+    }
+}
+
+/// Where the document at index `k` sits after the documents at the sorted indices `removed` were removed.
+fn removed_index(k: usize, removed: &[usize]) -> Option<usize> {
+    removed.binary_search(&k).is_err().then(|| k - removed.partition_point(|&r| r < k))
+}
+
+/// Where the document at index `k` sits after the document at `from` moved to final index `to`.
+fn moved_index(k: usize, from: usize, to: usize) -> usize {
+    if k == from {
+        to
+    } else if from < to && (from + 1..=to).contains(&k) {
+        k - 1
+    } else if to < from && (to..from).contains(&k) {
+        k + 1
+    } else {
+        k
+    }
+}
+
+/// `params` with `"discard": true` when `discard`.
+pub(crate) fn with_discard(mut params: serde_json::Value, discard: bool) -> serde_json::Value {
+    if discard {
+        params["discard"] = json!(true);
+    }
+    params
+}
+
+/// Close Book; `discard` drops unsaved changes. The next frame focuses Open….
+fn close_book(app: &mut DesignApp, discard: bool) -> Result<serde_json::Value, String> {
+    match app.run("book.close", with_discard(json!({}), discard)) {
+        Ok(result) => {
+            if let Some(ctx) = &app.egui_ctx {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(BOOK_FOCUS_OPEN), 0usize));
+            }
+            let message = crate::i18n::tr(&app.ui.language, "Book closed.").to_string();
+            app.status(message);
+            Ok(result)
+        }
+        Err(e) => report_err(app, "Book", e),
+    }
+}
+
+/// What the status line says after Save Book or Save Book As wrote `result`'s file.
+fn book_saved(app: &mut DesignApp, result: &serde_json::Value) {
+    let path = result["path"].as_str().unwrap_or_default();
+    let message = crate::i18n::tr(&app.ui.language, "Book saved: {path}").replace("{path}", path);
+    app.status(message);
+}
+
+/// Add Document…: the native files in one `book.add`, then each interchange file as a converted
+/// copy, asked for one at a time, in the order chosen.
+fn add_documents(app: &mut DesignApp, paths: Vec<String>) -> Result<serde_json::Value, String> {
+    let base = app.session.book.as_ref().map_or(0, |b| b.documents.len());
+    let mut natives = Vec::new();
+    // Each interchange file with the number of native files chosen before it: its place among the added files.
+    let mut converts = std::collections::VecDeque::new();
+    for path in paths {
+        if is_interchange(&path) {
+            converts.push_back((path, natives.len()));
+        } else {
+            natives.push(path);
+        }
+    }
+    let mut skipped = Vec::new();
+    if !natives.is_empty()
+        && let Err(e) = app.run("book.add", json!({"paths": natives}))
+    {
+        // None of the native files was added; the interchange files are still offered, and the summary names all.
+        let names: Vec<String> = natives.iter().map(|p| file_name(p)).collect();
+        skipped.push(format!("{} ({e})", names.join(", ")));
+        for (_, natives_before) in &mut converts {
+            *natives_before = 0;
+        }
+    }
+    convert_next(app, held_book(app), base, converts, 0, skipped)
+}
+
+/// The open book's file and document sequence: what a converted copy's insertion place was worked out against.
+fn held_book(app: &DesignApp) -> Option<(String, Vec<String>)> {
+    app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.clone()))
+}
+
+/// The file name of `path`, as the status line names a file.
+fn file_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Asks for the name of the next interchange file's converted copy and adds it at its place;
+/// Cancel skips the file. `added` converted copies are in the book so far. `book` is the book the files were chosen
+/// for, with its documents after this chain's last add: once another book is open or the documents changed otherwise,
+/// the insertion place no longer holds and the rest of the queue is dropped.
+fn convert_next(
+    app: &mut DesignApp,
+    book: Option<(String, Vec<String>)>,
+    base: usize,
+    mut queue: std::collections::VecDeque<(String, usize)>,
+    added: usize,
+    skipped: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let Some((path, natives_before)) = queue.pop_front() else {
+        if !skipped.is_empty() {
+            let message = crate::i18n::tr(&app.ui.language, "Not added: {files}").replace("{files}", &skipped.join(", "));
+            app.status(message);
+        }
+        return Ok(serde_json::Value::Null);
+    };
+    if held_book(app) != book {
+        return convert_stopped(app, skipped, &path, &queue);
+    }
+    let folder = std::path::Path::new(&path).parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
+    let name = format!("{}.designcraft", book_stem(&path));
+    let (rest, mut passed, cancelled_name, cancelled_book) = (queue.clone(), skipped.clone(), file_name(&path), book.clone());
+    app.ask_save_in(
+        &name,
+        folder,
+        Bound::App,
+        move |app, to| {
+            if held_book(app) != book {
+                return convert_stopped(app, skipped, &path, &queue);
+            }
+            // The save dialog has already asked before replacing an existing file.
+            let at = base + natives_before + added;
+            match app.run("book.add", json!({"path": path, "convertTo": to, "at": at, "overwrite": true})) {
+                Ok(_) => {
+                    let book = held_book(app);
+                    convert_next(app, book, base, queue, added + 1, skipped)
+                }
+                // The rest are still offered; the summary names this file with why it wasn't added.
+                Err(e) => {
+                    let mut skipped = skipped;
+                    skipped.push(format!("{} ({e})", file_name(&path)));
+                    convert_next(app, book, base, queue, added, skipped)
+                }
+            }
+        },
+        move |app| {
+            passed.push(cancelled_name);
+            let _ = convert_next(app, cancelled_book, base, rest, added, passed);
+        },
+    )
+}
+
+/// The book changed under the conversion chain: it stops before adding `path`, and its message names the files left
+/// out earlier, `path` and the files still `queue`d.
+fn convert_stopped(
+    app: &mut DesignApp,
+    mut skipped: Vec<String>,
+    path: &str,
+    queue: &std::collections::VecDeque<(String, usize)>,
+) -> Result<serde_json::Value, String> {
+    skipped.push(file_name(path));
+    skipped.extend(queue.iter().map(|(p, _)| file_name(p)));
+    book_changed_skipping(app, "Add Document…", &skipped)
+}
+
+/// Replace Document…: `path` takes the place of the document at `index`; an interchange file
+/// first asks for its converted copy's name.
+/// `held` is the book's file and the stored path at `index` when Replace Document… was chosen.
+fn replace_document(app: &mut DesignApp, index: usize, path: String, held: Option<(String, Option<String>)>) -> Result<serde_json::Value, String> {
+    if !is_interchange(&path) {
+        return finish_replace(app, json!({"index": index, "path": path}));
+    }
+    let source = std::path::Path::new(&path);
+    let folder = source.parent().filter(|f| !f.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
+    let name = format!("{}.designcraft", book_stem(&path));
+    app.ask_save_in(
+        &name,
+        folder,
+        Bound::App,
+        move |app, to| {
+            if replace_target(app, index) != held {
+                let why =
+                    crate::i18n::tr(&app.ui.language, "The book changed while the file dialog was open. Choose Replace Document… again.").to_string();
+                return report_err(app, "Book", why);
+            }
+            // The save dialog has already asked before replacing an existing file.
+            finish_replace(app, json!({"index": index, "path": path, "convertTo": to, "overwrite": true}))
+        },
+        |_| {},
+    )
+}
+
+/// The book's file and the stored path at `index`: Replace Document… acts only while they are unchanged.
+fn replace_target(app: &DesignApp, index: usize) -> Option<(String, Option<String>)> {
+    app.session.book.as_ref().map(|b| (b.path.clone(), b.documents.get(index).cloned()))
+}
+
+/// Runs `book.replace`, says what it did and returns the focus to the replaced row.
+fn finish_replace(app: &mut DesignApp, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let index = params["index"].as_u64().unwrap_or(0) as usize;
+    let result = match app.run("book.replace", params) {
+        Ok(result) => result,
+        Err(e) => return report_err(app, "Book", e),
+    };
+    if result["replaced"] != json!(false) {
+        let name = app.session.book.as_ref().and_then(|b| b.documents.get(index)).map(|p| book_stem(p.as_str())).unwrap_or_default();
+        let message =
+            crate::i18n::tr(&app.ui.language, "Replaced document {n} with {name}").replace("{n}", &(index + 1).to_string()).replace("{name}", &name);
+        app.status(message);
+    }
+    if let Some(ctx) = &app.egui_ctx {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(BOOK_FOCUS_ROW), index));
+    }
+    Ok(result)
 }
 
 /// Script actions retain the actual current script and document/selection identity, not an ordinal alone.
@@ -712,7 +1421,10 @@ mod book_workflow_tests {
     use crate::app::file_dialogs::testing::answer_with;
     use craft_ui_widgets::runtime::inspect::{Element, Recorded, record};
     use egui::{Event, Key, Modifiers, PointerButton, UiBuilder, vec2};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT as _, Queryable},
+    };
     use std::{collections::HashSet, sync::Arc};
 
     struct Rig {
@@ -790,12 +1502,17 @@ mod book_workflow_tests {
             key(h, Key::Tab);
         }
     }
-    fn harness(mut app: DesignApp) -> Harness<'static, Rig> {
+    fn harness(app: DesignApp) -> Harness<'static, Rig> {
+        harness_with_step_dt(app, None)
+    }
+    fn harness_with_step_dt(mut app: DesignApp, step_dt: Option<f32>) -> Harness<'static, Rig> {
         let ctx = egui::Context::default();
         app.install_framework(&ctx);
         app.raw_input_hook(&ctx, &mut egui::RawInput::default());
         let mut ready = false;
-        let mut h = Harness::builder().with_context(ctx).with_size(vec2(680.0, 540.0)).build_ui_state(
+        let builder = Harness::builder().with_context(ctx).with_size(vec2(680.0, 540.0));
+        let builder = if let Some(dt) = step_dt { builder.with_step_dt(dt) } else { builder };
+        let mut h = builder.build_ui_state(
             move |ui, state: &mut Rig| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &state.app.ui.language);
@@ -838,6 +1555,7 @@ mod book_workflow_tests {
             session.execute("book.add", &json!({"path":chapters[0]})).unwrap();
             chapters.push(chapters[0].clone());
         }
+        session.execute("book.save", &json!({})).unwrap();
         session.execute("file.new", &json!({})).unwrap();
         for rect in [[0, 0, 10, 10], [20, 0, 30, 10]] {
             session.execute("frame.create", &json!({"rect":rect})).unwrap();
@@ -852,6 +1570,63 @@ mod book_workflow_tests {
     }
     fn row(h: &Harness<'_, Rig>, action: &str, path: &str, index: usize) -> String {
         book_row_name(&h.state().app.ui.language, action, path, index)
+    }
+    /// The accessible name of document `index`'s row in the document list: its name, path, place, range and status.
+    fn list_row(h: &Harness<'_, Rig>, path: &str, index: usize) -> String {
+        let prefix = format!("{}: {path} ({}), ", book_stem(path), index + 1);
+        h.query_all_by_role(egui::accesskit::Role::ListItem)
+            .filter_map(|n| n.accesskit_node().label().map(|l| l.to_string()))
+            .find(|l| l.starts_with(&prefix))
+            .expect("the document's row")
+    }
+    fn list_row_rect(h: &Harness<'_, Rig>, name: &str) -> egui::Rect {
+        h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().as_deref() == Some(name)).rect()
+    }
+    fn row_selected(h: &Harness<'_, Rig>, name: &str) -> bool {
+        h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().as_deref() == Some(name)).accesskit_node().is_selected() == Some(true)
+    }
+    /// A primary click at `pos` with `modifiers` held.
+    fn click_at(h: &mut Harness<'_, Rig>, pos: egui::Pos2, modifiers: Modifiers) {
+        for e in [
+            Event::PointerMoved(pos),
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers },
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers },
+        ] {
+            h.input_mut().events.push(Event::ModifiersChanged(modifiers));
+            event(h, e);
+        }
+    }
+    /// The modifiers of a Ctrl-click, a Cmd-click on macOS.
+    fn toggle_modifiers() -> Modifiers {
+        Modifiers { command: true, ctrl: !cfg!(target_os = "macos"), mac_cmd: cfg!(target_os = "macos"), ..Modifiers::NONE }
+    }
+    fn selection(h: &mut Harness<'_, Rig>) -> serde_json::Value {
+        book_list(h)["selection"].clone()
+    }
+    fn book_list(h: &mut Harness<'_, Rig>) -> serde_json::Value {
+        h.state_mut().app.session.execute("book.list", &json!({})).unwrap()
+    }
+    /// The row part named `name`, a row's Style source switch or Remove button: its access node's id, written out, and its
+    /// hit target.
+    fn part(h: &Harness<'_, Rig>, name: &str) -> (String, egui::Rect) {
+        use egui::accesskit::Role;
+        let found: Vec<_> = h
+            .query_all_by(|n| matches!(n.role(), Role::Button | Role::Switch) && n.label().as_deref() == Some(name))
+            .map(|n| (format!("{:?}", n.accesskit_node().id()), n.rect()))
+            .collect();
+        assert_eq!(found.len(), 1, "one row part named {name}");
+        let (id, rect) = found.into_iter().next().unwrap();
+        assert!(rect.width() > 0.0 && rect.height() > 0.0, "a real hit target: {name}");
+        (id, rect)
+    }
+    fn part_disabled(h: &Harness<'_, Rig>, name: &str) -> bool {
+        use egui::accesskit::Role;
+        h.get_by(|n| matches!(n.role(), Role::Button | Role::Switch) && n.label().as_deref() == Some(name)).accesskit_node().is_disabled()
+    }
+    fn click_part(h: &mut Harness<'_, Rig>, name: &str) {
+        let pos = part(h, name).1.center();
+        pointer(h, pos, true);
+        pointer(h, pos, false);
     }
     fn mark(h: &Harness<'_, Rig>) -> (Arc<designcraft_doc::Document>, String, (usize, usize)) {
         let st = h.state().app.session.active().unwrap();
@@ -880,41 +1655,109 @@ mod book_workflow_tests {
         let (f, app) = fixture(true);
         let mut h = harness(app);
         let before = mark(&h);
+        let saved = std::fs::read(&f.book).unwrap();
         let source = row(&h, "Style source", &f.chapters[2], 2);
         let other = row(&h, "Style source", &f.chapters[0], 0);
-        assert_ne!(element(&h, &source).id, element(&h, &other).id);
+        assert_ne!(part(&h, &source).0, part(&h, &other).0);
         let start = h.state().app.session.journal.len();
-        tab_to(&mut h, &source);
-        key(&mut h, Key::Space);
+        click_part(&mut h, &source);
         assert_eq!(&h.state().app.session.journal[start..], &[("book.styleSource".to_owned(), json!({"index":2}))]);
         assert_eq!(h.state().app.session.book.as_ref().unwrap().style_source, 2);
-        assert_eq!(disk_book(&f.book)["styleSource"], 2);
         unchanged(&h, &before);
         let remove = row(&h, "Remove", &f.chapters[1], 1);
-        click(&mut h, &remove);
+        click_part(&mut h, &remove);
         assert_eq!(
             &h.state().app.session.journal[start..],
             &[("book.styleSource".to_owned(), json!({"index":2})), ("book.remove".to_owned(), json!({"index":1}))]
         );
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, [f.chapters[0].clone(), f.chapters[2].clone()]);
         assert_eq!(h.state().app.session.book.as_ref().unwrap().style_source, 1);
+        unchanged(&h, &before);
+        // The changes stay in the session's book until Save Book writes them.
+        assert_eq!(book_list(&mut h)["modified"], true);
+        assert_eq!(std::fs::read(&f.book).unwrap(), saved);
+        click(&mut h, "Save Book");
         assert_eq!(disk_book(&f.book)["documents"], json!([f.chapters[0], f.chapters[2]]));
+        assert_eq!(disk_book(&f.book)["styleSource"], 1);
+        assert_eq!(book_list(&mut h)["modified"], false);
         unchanged(&h, &before);
         idle(&mut h, 3);
-        assert_eq!(h.state().app.session.journal.len(), start + 2);
+        assert_eq!(h.state().app.session.journal.len(), start + 3);
+        assert_eq!(h.state().app.session.journal[start + 2], ("book.save".to_owned(), json!({})));
     }
 
     #[test]
     fn installed_book_open_row_uses_full_path_not_duplicate_basename() {
         let (f, app) = fixture(false);
         let mut h = harness(app);
-        let name = row(&h, "Open", &f.chapters[1], 1);
+        // Both chapters are named Chapter.designcraft; only their folders differ.
+        let name = list_row(&h, &f.chapters[1], 1);
+        let pos = list_row_rect(&h, &name).center();
+        click_at(&mut h, pos, Modifiers::NONE);
+        assert_eq!(selection(&mut h), json!([1]));
+        assert_ne!(h.state().app.session.active().unwrap().path.as_deref(), Some(f.chapters[1].as_str()), "a click only selects");
         let start = h.state().app.session.journal.len();
-        tab_to(&mut h, &name);
         key(&mut h, Key::Enter);
-        assert_eq!(&h.state().app.session.journal[start..], &[("file.open".to_owned(), json!({"path":f.chapters[1]}))]);
+        let opened: Vec<_> = h.state().app.session.journal[start..].iter().filter(|(id, _)| id == "book.openDocument").cloned().collect();
+        assert_eq!(opened, [("book.openDocument".to_owned(), json!({"index":1}))]);
         assert_eq!(h.state().app.session.active().unwrap().path.as_deref(), Some(f.chapters[1].as_str()));
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, f.chapters);
+    }
+
+    #[test]
+    fn installed_book_rows_select_toggle_clear_and_open_by_double_click() {
+        let (f, app) = fixture(false);
+        // Steps a sixtieth of a second apart, so two clicks can make a double-click; idle steps keep apart the clicks that must not.
+        let mut h = harness_with_step_dt(app, Some(1.0 / 60.0));
+        let (first, second) = (list_row(&h, &f.chapters[0], 0), list_row(&h, &f.chapters[1], 1));
+        let pos = list_row_rect(&h, &first).center();
+        click_at(&mut h, pos, Modifiers::NONE);
+        assert_eq!(selection(&mut h), json!([0]));
+        assert!(row_selected(&h, &first) && !row_selected(&h, &second));
+        idle(&mut h, 40);
+        let pos = list_row_rect(&h, &second).center();
+        click_at(&mut h, pos, toggle_modifiers());
+        assert_eq!(selection(&mut h), json!([0, 1]));
+        idle(&mut h, 40);
+        let pos = list_row_rect(&h, &first).center();
+        click_at(&mut h, pos, toggle_modifiers());
+        assert_eq!(selection(&mut h), json!([1]), "Ctrl-click deselects only that document");
+        assert!(!row_selected(&h, &first) && row_selected(&h, &second));
+        idle(&mut h, 40);
+        let last = list_row_rect(&h, &second);
+        click_at(&mut h, egui::pos2(last.center().x, last.bottom() + last.height() / 2.0), Modifiers::NONE);
+        assert_eq!(selection(&mut h), json!([]), "a click below the last row clears the selection");
+        assert!(!row_selected(&h, &second));
+        idle(&mut h, 40);
+        let start = h.state().app.session.journal.len();
+        let at = list_row_rect(&h, &second).center();
+        click_at(&mut h, at, Modifiers::NONE);
+        click_at(&mut h, at, Modifiers::NONE);
+        let opened: Vec<_> = h.state().app.session.journal[start..].iter().filter(|(id, _)| id == "book.openDocument").cloned().collect();
+        assert_eq!(opened, [("book.openDocument".to_owned(), json!({"index":1}))]);
+        assert_eq!(h.state().app.session.active().unwrap().path.as_deref(), Some(f.chapters[1].as_str()));
+    }
+
+    #[test]
+    fn installed_book_missing_row_reads_unknown_range_and_replace_needs_one_selected_row() {
+        let (f, app) = fixture(false);
+        std::fs::remove_file(&f.chapters[1]).unwrap();
+        let mut h = harness(app);
+        let (present, missing) = (list_row(&h, &f.chapters[0], 0), list_row(&h, &f.chapters[1], 1));
+        let tail = |name: &str| name.rsplit_once("), ").map(|(_, tail)| tail.to_owned()).unwrap_or_default();
+        assert!(tail(&missing).contains('?') && tail(&missing).contains("Missing"), "{missing}");
+        assert!(!tail(&present).contains('?') && !tail(&present).contains("Missing"), "{present}");
+        let replace_disabled = |h: &Harness<'_, Rig>| element(h, "Replace Document…").facts.as_ref().unwrap().disabled;
+        assert!(replace_disabled(&h), "nothing selected");
+        let pos = list_row_rect(&h, &missing).center();
+        click_at(&mut h, pos, Modifiers::NONE);
+        assert!(!replace_disabled(&h), "one selected");
+        let pos = list_row_rect(&h, &present).center();
+        click_at(&mut h, pos, toggle_modifiers());
+        assert!(replace_disabled(&h), "two selected");
+        let pos = list_row_rect(&h, &missing).center();
+        click_at(&mut h, pos, toggle_modifiers());
+        assert!(!replace_disabled(&h), "one selected again");
     }
 
     #[test]
@@ -922,26 +1765,33 @@ mod book_workflow_tests {
         let (f, app) = fixture(true);
         let mut h = harness(app);
         let held = row(&h, "Remove", &f.chapters[1], 1);
-        let old = element(&h, &held);
-        let pos = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(held.as_str())).rect().center();
+        let (old, rect) = part(&h, &held);
+        let pos = rect.center();
         pointer(&mut h, pos, true);
-        let first = row(&h, "Remove", &f.chapters[0], 0);
-        tab_to(&mut h, &first);
         let start = h.state().app.session.journal.len();
-        key(&mut h, Key::Space);
+        // Another ordinary command entry point removes the first chapter while this press is held.
+        h.state_mut().app.run("book.remove", json!({"index":0})).unwrap();
+        idle(&mut h, 2);
         assert_eq!(&h.state().app.session.journal[start..], &[("book.remove".to_owned(), json!({"index":0}))]);
         let fresh = row(&h, "Remove", &f.chapters[1], 0);
-        assert_ne!(element(&h, &fresh).id, old.id);
+        assert_ne!(part(&h, &fresh).0, old);
         pointer(&mut h, pos, false);
         idle(&mut h, 2);
         assert_eq!(h.state().app.session.journal.len(), start + 1, "release cannot remove the row now under the pointer");
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, [f.chapters[1].clone(), f.chapters[2].clone()]);
-        click(&mut h, &fresh);
+        click_part(&mut h, &fresh);
         assert_eq!(
             &h.state().app.session.journal[start..],
             &[("book.remove".to_owned(), json!({"index":0})), ("book.remove".to_owned(), json!({"index":0}))]
         );
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, [f.chapters[2].clone()]);
+    }
+
+    /// Export PDF… opens the options dialog; its OK asks where to save.
+    fn export_pdf(h: &mut Harness<'_, Rig>) {
+        click(h, "Export PDF…");
+        assert_eq!(h.state().app.ui.dialog.as_ref().unwrap().id, "pdfExport");
+        crate::dialogs::confirm(&mut h.state_mut().app).unwrap();
     }
 
     #[test]
@@ -953,7 +1803,11 @@ mod book_workflow_tests {
         let old_chapters: Vec<_> = f.chapters.iter().map(|p| std::fs::read(p).unwrap()).collect();
         let start = h.state().app.session.journal.len();
         for caption in ["New Book…", "Open…", "Add Document…", "Export PDF…"] {
-            click(&mut h, caption);
+            if caption == "Export PDF…" {
+                export_pdf(&mut h);
+            } else {
+                click(&mut h, caption);
+            }
             assert_eq!(h.state().app.file_dialogs.queued(), 1);
             h.state_mut().app.settle_dialogs();
             assert!(!h.state().app.file_dialogs_pending());
@@ -961,7 +1815,7 @@ mod book_workflow_tests {
         }
         assert_eq!(h.state().app.session.journal.len(), start);
         h.state_mut().app.answer_dialogs(|_| craft_dialogs::Answer::Unavailable("Book fixture unavailable".to_owned()));
-        click(&mut h, "Export PDF…");
+        export_pdf(&mut h);
         h.state_mut().app.settle_dialogs();
         assert!(h.state().app.ui.status.contains("Book fixture unavailable"));
         assert_eq!(h.state().app.session.journal.len(), start);
@@ -990,6 +1844,7 @@ mod book_workflow_tests {
         h.state_mut().app.settle_dialogs();
         idle(&mut h, 2);
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, f.chapters);
+        let saved = std::fs::read(&f.book).unwrap();
         h.state_mut().app.answer_dialogs(answer_with(Some(f.chapters[0].clone())));
         click(&mut h, "Add Document…");
         h.state_mut().app.settle_dialogs();
@@ -999,13 +1854,51 @@ mod book_workflow_tests {
             &[
                 ("book.new".to_owned(), json!({"path":created})),
                 ("book.open".to_owned(), json!({"path":f.book})),
-                ("book.add".to_owned(), json!({"path":f.chapters[0]}))
+                ("book.add".to_owned(), json!({"paths":[f.chapters[0]]}))
             ]
         );
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, [f.chapters[0].clone(), f.chapters[1].clone(), f.chapters[0].clone()]);
+        // The added document waits in the session's book for Save Book.
+        assert_eq!(book_list(&mut h)["modified"], true);
+        assert_eq!(std::fs::read(&f.book).unwrap(), saved);
         unchanged(&h, &before);
         idle(&mut h, 3);
         assert_eq!(h.state().app.session.journal.len(), start + 3);
+    }
+
+    /// A converted copy's place is worked out against the book's documents, so Add Document… stops converting when they
+    /// change while a copy's save dialog is open, whether that dialog is then answered or cancelled. Its message names
+    /// every file it did not add.
+    #[test]
+    fn add_document_stops_converting_when_the_documents_change_under_its_save_dialog() {
+        for answer in [true, false] {
+            let (f, mut app) = fixture(false);
+            let dir = f._dir.path();
+            let mut source = designcraft_engine::Session::new();
+            source.execute("file.new", &json!({})).unwrap();
+            let idml = designcraft_idml::export_idml(&source.active().unwrap().doc);
+            let sources: Vec<String> = ["First.idml", "Second.idml"].iter().map(|n| dir.join(n).to_string_lossy().into_owned()).collect();
+            for path in &sources {
+                std::fs::write(path, &idml).unwrap();
+            }
+            let copy = dir.join("First.designcraft");
+            let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+            let (counter, mut inner) = (asked.clone(), answer_with(answer.then(|| copy.to_string_lossy().into_owned())));
+            app.answer_dialogs(move |request| {
+                counter.set(counter.get() + 1);
+                inner(request)
+            });
+            add_documents(&mut app, sources).unwrap();
+            app.run("book.add", json!({"path": f.chapters[0]})).unwrap();
+            let documents = app.session.book.as_ref().unwrap().documents.clone();
+            app.settle_dialogs();
+            assert_eq!(asked.get(), 1, "no dialog for Second.idml (answered: {answer})");
+            assert_eq!(app.session.book.as_ref().unwrap().documents, documents, "nothing added (answered: {answer})");
+            assert!(!copy.exists());
+            for name in ["First.idml", "Second.idml"] {
+                assert!(app.ui.status.contains(name), "{} names {name}", app.ui.status);
+            }
+        }
     }
 
     #[test]
@@ -1022,16 +1915,71 @@ mod book_workflow_tests {
         assert!(chapter(&f.chapters[1]).styles.para("Book source").is_some());
         let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
         h.state_mut().app.answer_dialogs(answer_with(Some(pdf.clone())));
-        click(&mut h, "Export PDF…");
+        export_pdf(&mut h);
         h.state_mut().app.settle_dialogs();
         let bytes = std::fs::read(&pdf).unwrap();
         assert!(bytes.starts_with(b"%PDF-"));
         assert_eq!(designcraft_render::pdf_page_count(&bytes), Some(3));
+        let ran = &h.state().app.session.journal[start..];
+        assert_eq!(ran.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["book.paginate", "book.syncStyles", "book.exportPdf"]);
+        assert_eq!([&ran[0].1, &ran[1].1], [&json!({}), &json!({})]);
+        // The dialog's untouched options, then the file it was saved to.
         assert_eq!(
-            &h.state().app.session.journal[start..],
-            &[("book.paginate".to_owned(), json!({})), ("book.syncStyles".to_owned(), json!({})), ("book.exportPdf".to_owned(), json!({"path":pdf}))]
+            ran[2].1,
+            json!({"standard": "none", "spreads": false, "bleed": true, "tagged": false,
+                "compression": {
+                    "color": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+                    "gray": {"downsample": "bicubic", "ppi": 300.0, "abovePpi": 450.0, "compression": "auto", "quality": "maximum"},
+                    "mono": {"downsample": "bicubic", "ppi": 1200.0, "abovePpi": 1800.0, "compression": "zip"},
+                },
+                "marks": {"crop": false, "bleed": false, "pageInfo": false, "weight": 0.25, "offset": 6.0}, "flatten": false, "path": pdf})
         );
         unchanged(&h, &before);
+    }
+
+    #[test]
+    fn installed_book_export_shows_its_warnings_in_the_status_line() {
+        let (f, mut app) = fixture(false);
+        let mut chapter = designcraft_engine::Session::new();
+        chapter.execute("file.open", &json!({"path":f.chapters[1]})).unwrap();
+        chapter.execute("page.transition", &json!({"pages":[1],"kind":"wipe"})).unwrap();
+        chapter.execute("file.save", &json!({})).unwrap();
+        let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
+        app.answer_dialogs(answer_with(Some(pdf)));
+        let mut h = harness(app);
+        export_pdf(&mut h);
+        h.state_mut().app.settle_dialogs();
+        let status = &h.state().app.ui.status;
+        assert!(status.contains(&f.chapters[1]) && status.contains("transitions"), "{status}");
+    }
+
+    /// A chapter that can't be read fails the export in the status line with the Book prefix, not as the bare engine text.
+    #[test]
+    fn installed_book_export_failure_keeps_its_book_prefix() {
+        let (f, mut app) = fixture(false);
+        std::fs::write(&f.chapters[1], b"not a document").unwrap();
+        let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
+        app.answer_dialogs(answer_with(Some(pdf.clone())));
+        let mut h = harness(app);
+        export_pdf(&mut h);
+        h.state_mut().app.settle_dialogs();
+        assert!(!std::path::Path::new(&pdf).exists());
+        let status = &h.state().app.ui.status;
+        assert!(status.starts_with("Book: ") && status.contains(&f.chapters[1]), "{status}");
+    }
+
+    #[test]
+    fn installed_book_export_after_a_pdf_x_export_starts_without_a_standard() {
+        let (f, mut app) = fixture(false);
+        app.ui.pdf_export.standard = "x4".to_owned();
+        let mut h = harness(app);
+        let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
+        h.state_mut().app.answer_dialogs(answer_with(Some(pdf.clone())));
+        export_pdf(&mut h);
+        h.state_mut().app.settle_dialogs();
+        assert_eq!(designcraft_render::pdf_page_count(&std::fs::read(&pdf).unwrap()), Some(3));
+        // The document export keeps the standard it last used.
+        assert_eq!(h.state().app.ui.pdf_export.standard, "x4");
     }
 
     #[test]
@@ -1039,27 +1987,38 @@ mod book_workflow_tests {
         let (f, app) = fixture(false);
         let mut h = harness(app);
         let before = mark(&h);
+        let start = h.state().app.session.journal.len();
+        let source = row(&h, "Style source", &f.chapters[1], 1);
+        click_part(&mut h, &source);
+        assert_eq!(&h.state().app.session.journal[start..], &[("book.styleSource".to_owned(), json!({"index":1}))]);
         let backup = f._dir.path().join("Saved.dcbook");
         std::fs::rename(&f.book, &backup).unwrap();
         std::fs::create_dir(&f.book).unwrap();
         let original = std::fs::read(&backup).unwrap();
-        let start = h.state().app.session.journal.len();
-        let source = row(&h, "Style source", &f.chapters[1], 1);
         let status = h.state().app.ui.status.clone();
-        click(&mut h, &source);
+        click(&mut h, "Save Book");
+        // A Replace question, if the failed check asks one, is answered Replace: that write fails too.
+        h.state_mut().app.settle_dialogs();
+        idle(&mut h, 2);
         assert_ne!(h.state().app.ui.status, status, "a real failed book save is surfaced");
-        assert_eq!(h.state().app.session.book.as_ref().unwrap().style_source, 0);
-        let remove = row(&h, "Remove", &f.chapters[1], 1);
-        click(&mut h, &remove);
+        assert_eq!(h.state().app.session.book.as_ref().unwrap().style_source, 1, "the session keeps the unsaved change");
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, f.chapters);
+        assert_eq!(book_list(&mut h)["modified"], true);
         assert_eq!(std::fs::read(&backup).unwrap(), original);
-        assert_eq!(h.state().app.session.journal.len(), start);
+        assert!(std::fs::read_dir(&f.book).unwrap().next().is_none(), "nothing is written in the file's place");
+        assert_eq!(h.state().app.session.journal.len(), start + 1);
         unchanged(&h, &before);
         std::fs::remove_dir(&f.book).unwrap();
         std::fs::rename(&backup, &f.book).unwrap();
-        click(&mut h, &source);
-        assert_eq!(h.state().app.session.book.as_ref().unwrap().style_source, 1);
-        assert_eq!(&h.state().app.session.journal[start..], &[("book.styleSource".to_owned(), json!({"index":1}))]);
+        click(&mut h, "Save Book");
+        h.state_mut().app.settle_dialogs();
+        assert_eq!(disk_book(&f.book)["styleSource"], 1);
+        assert_eq!(book_list(&mut h)["modified"], false);
+        assert_eq!(
+            &h.state().app.session.journal[start..],
+            &[("book.styleSource".to_owned(), json!({"index":1})), ("book.save".to_owned(), json!({}))]
+        );
+        unchanged(&h, &before);
     }
 
     #[test]
@@ -1071,12 +2030,18 @@ mod book_workflow_tests {
         let start = h.state().app.session.journal.len();
         h.state_mut().enabled = false;
         idle(&mut h, 2);
-        for name in ["New Book…".to_owned(), row(&h, "Remove", &f.chapters[1], 1)] {
-            assert!(element(&h, &name).facts.as_ref().unwrap().disabled);
-            click(&mut h, &name);
-        }
+        assert!(element(&h, "New Book…").facts.as_ref().unwrap().disabled);
+        click(&mut h, "New Book…");
+        let remove = row(&h, "Remove", &f.chapters[1], 1);
+        assert!(part_disabled(&h, &remove));
+        click_part(&mut h, &remove);
+        let first = list_row(&h, &f.chapters[0], 0);
+        let pos = list_row_rect(&h, &first).center();
+        click_at(&mut h, pos, Modifiers::NONE);
         assert_eq!(h.state().app.file_dialogs.queued(), 0);
         assert_eq!(h.state().app.session.journal.len(), start);
+        assert_eq!(selection(&mut h), json!([]));
+        assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, f.chapters);
         h.state_mut().enabled = true;
         idle(&mut h, 2);
         tab_to(&mut h, "New Book…");
@@ -1099,9 +2064,12 @@ mod book_workflow_tests {
         let (f, mut app) = fixture(true);
         app.ui.language = "de".to_owned();
         let h = harness(app);
+        let pages = crate::i18n::tr("de", "pages {range}").to_string();
+        let pages = pages.split("{range}").next().unwrap_or_default().to_owned();
         for (i, path) in f.chapters.iter().enumerate() {
-            for action in ["Style source", "Open", "Remove"] {
-                element(&h, &row(&h, action, path, i));
+            assert!(list_row(&h, path, i).contains(&pages), "the row's range is read in the panel's language");
+            for action in ["Style source", "Remove"] {
+                part(&h, &row(&h, action, path, i));
             }
         }
     }
@@ -1115,33 +2083,41 @@ mod book_workflow_tests {
         for path in &f.chapters {
             other.execute("book.add", &json!({"path":path})).unwrap();
         }
+        other.execute("book.save", &json!({})).unwrap();
         let mut h = harness(app);
         let before = mark(&h);
         let bytes = std::fs::read(&f.book).unwrap();
+        let other_bytes = std::fs::read(&alternate).unwrap();
         let name = row(&h, "Remove", &f.chapters[1], 1);
-        let old = element(&h, &name);
-        let pos = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(name.as_str())).rect().center();
+        let (old, rect) = part(&h, &name);
+        let pos = rect.center();
         pointer(&mut h, pos, true);
         let start = h.state().app.session.journal.len();
         // Another ordinary command entry point opens a different real Book while this press is held.
         h.state_mut().app.run("book.open", json!({"path":alternate})).unwrap();
         idle(&mut h, 2);
-        assert_ne!(element(&h, &name).id, old.id);
+        assert_ne!(part(&h, &name).0, old);
         pointer(&mut h, pos, false);
         idle(&mut h, 2);
         assert_eq!(&h.state().app.session.journal[start..], &[("book.open".to_owned(), json!({"path":alternate}))]);
         assert_eq!(h.state().app.session.book.as_ref().unwrap().documents, f.chapters);
+        assert_eq!(book_list(&mut h)["modified"], false);
         assert_eq!(std::fs::read(&f.book).unwrap(), bytes);
+        assert_eq!(std::fs::read(&alternate).unwrap(), other_bytes);
         unchanged(&h, &before);
     }
 
     #[test]
     fn installed_book_numbering_refuses_an_open_chapter_without_partial_disk_or_document_changes() {
         let (f, app) = fixture(false);
-        let mut h = harness(app);
-        let open = row(&h, "Open", &f.chapters[0], 0);
-        click(&mut h, &open);
+        // Steps a sixtieth of a second apart, so two clicks can make a double-click.
+        let mut h = harness_with_step_dt(app, Some(1.0 / 60.0));
+        let at = list_row_rect(&h, &list_row(&h, &f.chapters[0], 0)).center();
+        click_at(&mut h, at, Modifiers::NONE);
+        click_at(&mut h, at, Modifiers::NONE);
         assert_eq!(h.state().app.session.active().unwrap().path.as_deref(), Some(f.chapters[0].as_str()));
+        // Idle steps keep the next click from joining the double-click.
+        idle(&mut h, 40);
         let before = mark(&h);
         let bytes: Vec<_> = f.chapters.iter().map(|p| std::fs::read(p).unwrap()).collect();
         let book_bytes = std::fs::read(&f.book).unwrap();
@@ -1915,5 +2891,109 @@ mod scripts_shelf_workflow_tests {
         assert_eq!(h.state().app.ui.scripts[0].1, "\t# line\n# two");
         unchanged(&h, &before);
         assert_eq!(h.state().app.session.journal.len(), start);
+    }
+}
+
+#[cfg(test)]
+mod book_update_tests {
+    use super::*;
+
+    /// A book in `book/` with one chapter beside it and one in `elsewhere/`, and the two files.
+    fn book_with_a_chapter_elsewhere(root: &std::path::Path) -> (DesignApp, std::path::PathBuf, std::path::PathBuf) {
+        let (inside, elsewhere) = (root.join("book"), root.join("elsewhere"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("book.new", json!({"path": inside.join("Guide.dcbook").to_string_lossy()})).unwrap();
+        let (beside, mine) = (inside.join("ch1.designcraft"), elsewhere.join("mine.designcraft"));
+        for path in [&beside, &mine] {
+            app.run("file.new", json!({})).unwrap();
+            app.run("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+            app.run("book.add", json!({"path": path.to_string_lossy()})).unwrap();
+            app.run("file.close", json!({})).unwrap();
+        }
+        app.run("book.save", json!({})).unwrap();
+        (app, beside, mine)
+    }
+
+    /// The panel's Update Numbering and Synchronize ask before they rewrite a chapter outside the
+    /// book's folder, and write only once the user says so (#1597; noted in review: a report that
+    /// nothing reads protects nobody).
+    #[test]
+    fn a_book_update_asks_before_it_rewrites_a_chapter_elsewhere() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, beside, mine) = book_with_a_chapter_elsewhere(root.path());
+        let files = |a: &std::path::Path, b: &std::path::Path| (std::fs::read(a).unwrap(), std::fs::read(b).unwrap());
+        let before = files(&beside, &mine);
+
+        for command in ["book.paginate", "book.syncStyles"] {
+            update_book(&mut app, command);
+            let d = app.ui.dialog.clone().expect("the update asks first");
+            assert!(crate::dialogs::framework::form(&d.id).is_some(), "the framework can show the warning");
+            assert_eq!((d.id.as_str(), d.s("command")), ("bookOutsideFolder", command.to_string()));
+            let named: Vec<String> = d.fields["chapters"].as_array().unwrap().iter().filter_map(|c| c.as_str().map(str::to_owned)).collect();
+            assert_eq!(named.len(), 1, "{named:?}");
+            assert!(named[0].ends_with("mine.designcraft"), "{named:?}");
+            assert!(files(&beside, &mine) == before, "{command}: nothing is written while it asks");
+
+            // Cancel: still nothing written.
+            crate::dialogs::cancel(&mut app);
+            assert!(app.ui.dialog.is_none());
+            assert!(files(&beside, &mine) == before, "{command}: Cancel writes nothing");
+        }
+
+        // A changed target list must be presented again before anything is written.
+        update_book(&mut app, "book.paginate");
+        app.ui.dialog.as_mut().unwrap().fields.insert("chapters".into(), json!([]));
+        assert!(crate::dialogs::confirm(&mut app).is_err());
+        assert!(files(&beside, &mine) == before, "the old consent cannot authorize changed targets");
+        assert!(app.ui.status.contains("changed"), "the refusal is shown, not dropped: {}", app.ui.status);
+
+        // Consent was given for this book: another one opened meanwhile does not inherit it.
+        update_book(&mut app, "book.paginate");
+        let other = root.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        app.run("book.new", json!({"path": other.join("Other.dcbook").to_string_lossy()})).unwrap();
+        assert!(crate::dialogs::confirm(&mut app).is_err());
+        assert!(files(&beside, &mine) == before, "the dialog's consent belongs to the book it was shown for");
+        app.run("book.open", json!({"path": root.path().join("book").join("Guide.dcbook").to_string_lossy()})).unwrap();
+
+        // OK: the update runs, the chapter elsewhere included.
+        update_book(&mut app, "book.paginate");
+        crate::dialogs::confirm(&mut app).unwrap();
+        assert_ne!(std::fs::read(&mine).unwrap(), before.1, "Update Anyway rewrote the chapter");
+
+        // The dialog runs only the two updates, whatever its fields are made to say.
+        update_book(&mut app, "book.syncStyles");
+        if let Some(d) = app.ui.dialog.as_mut() {
+            d.fields.insert("command".into(), json!("file.close"));
+        }
+        let e = crate::dialogs::confirm(&mut app).unwrap_err();
+        assert!(e.contains("not a book update"), "{e}");
+    }
+
+    /// A book whose chapters are all beside it updates at once, without a question.
+    #[test]
+    fn a_tidy_book_updates_without_asking() {
+        let root = tempfile::tempdir().unwrap();
+        let inside = root.path().join("book");
+        std::fs::create_dir_all(&inside).unwrap();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("book.new", json!({"path": inside.join("Tidy.dcbook").to_string_lossy()})).unwrap();
+        // A chapter before it, so this one has to move from page 1 to page 3: an update that changes nothing writes nothing.
+        let first = inside.join("first.designcraft");
+        app.run("file.new", json!({"pages": 2})).unwrap();
+        app.run("file.saveAs", json!({"path": first.to_string_lossy()})).unwrap();
+        app.run("book.add", json!({"path": first.to_string_lossy()})).unwrap();
+        app.run("file.close", json!({})).unwrap();
+        let only = inside.join("only.designcraft");
+        app.run("file.new", json!({})).unwrap();
+        app.run("file.saveAs", json!({"path": only.to_string_lossy()})).unwrap();
+        app.run("book.add", json!({"path": only.to_string_lossy()})).unwrap();
+        app.run("file.close", json!({})).unwrap();
+        let before = std::fs::read(&only).unwrap();
+        update_book(&mut app, "book.paginate");
+        assert!(app.ui.dialog.is_none(), "nothing to ask about");
+        assert_ne!(std::fs::read(&only).unwrap(), before, "and the update ran");
     }
 }

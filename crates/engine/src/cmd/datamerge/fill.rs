@@ -144,16 +144,32 @@ fn renumber_in(dst: &mut designcraft_doc::Document, src: &designcraft_doc::Docum
 /// the cells and notes inside those at any depth (#1522). The texts are walked with a stack, so a deeply
 /// nested file can't exhaust the call stack.
 fn renumber_anchored(dst: &mut designcraft_doc::Document, src: &designcraft_doc::Document, st: &mut Story, maps: &mut Maps) {
-    let mut texts = vec![st];
+    let mut ids = HashMap::new();
+    let mut texts = vec![&mut *st];
     while let Some(t) = texts.pop() {
         let Story { objects, tables, notes, endnotes, .. } = t;
         for o in objects.iter_mut() {
-            renumber_in(dst, src, &mut Arc::make_mut(o).item, maps, false);
+            let obj = Arc::make_mut(o);
+            let old = obj.item.id;
+            renumber_in(dst, src, &mut obj.item, maps, false);
+            ids.insert(old, obj.item.id);
         }
         for table in tables.values_mut() {
             texts.extend(Arc::make_mut(table).cells.iter_mut().map(|c| &mut c.text));
         }
         texts.extend(notes.iter_mut().chain(endnotes.iter_mut()).map(|n| &mut Arc::make_mut(n).text));
+    }
+    let mut texts = vec![st];
+    while let Some(text) = texts.pop() {
+        let Story { objects, tables, notes, endnotes, .. } = text;
+        for object in objects {
+            let object = Arc::make_mut(object);
+            object.caption_id = object.caption_id.and_then(|id| ids.get(&id).copied());
+        }
+        for table in tables.values_mut() {
+            texts.extend(Arc::make_mut(table).cells.iter_mut().map(|cell| &mut cell.text));
+        }
+        texts.extend(notes.iter_mut().chain(endnotes.iter_mut()).map(|note| &mut Arc::make_mut(note).text));
     }
 }
 
@@ -567,7 +583,7 @@ fn create_link(doc: &mut designcraft_doc::Document, anchor: PlaceholderAnchor, d
     };
     let id = doc.alloc();
     let name = dest.label();
-    doc.hyperlinks.push(Hyperlink { id, name, source, dest });
+    doc.hyperlinks.push(Hyperlink { id, name, source, dest, visible: false });
     true
 }
 
@@ -605,6 +621,11 @@ fn load_image(cell: &str, sources: &Sources) -> Option<LoadedImage> {
 fn report_missing(report: &mut FillReport, record: u32, field: &str, cell: &str) {
     report.missing.push(MissingImage { record, field: field.to_string(), path: cell.to_string() });
     report.warnings.push(format!("Record {record}, field {field}: missing image {cell}."));
+}
+
+/// The colour setting a merged image gets from the placement colour policy, as for an ordinary placement.
+fn merged_image_color(image: &LoadedImage) -> Option<designcraft_doc::ImageColor> {
+    super::super::file::policy_color(image.bytes.embedded_bytes()?)
 }
 
 /// Add `image` to the document as a new asset, linked to its file when the options say so.
@@ -658,13 +679,15 @@ fn inline_image(
         report.warnings.push(format!("Record {record}, field {field}: image {cell} exceeds finite geometry limits."));
         return None;
     }
+    let color = merged_image_color(&image);
     let asset = add_image_asset(doc, image, field, sources.options);
     let mut it = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, shapes::rectangle(rect));
     it.object_style = doc.styles.default_graphic_frame.clone();
-    if let Some(e) = doc.styles.object_effects(&it.object_style) {
-        it.effects = e.clone();
+    if let Some(os) = doc.styles.object_style(&it.object_style) {
+        os.apply_to(&mut it);
     }
     it.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (nw, nh),
@@ -675,6 +698,7 @@ fn inline_image(
         wrap: Default::default(),
         clip: None,
         fill: Default::default(),
+        color,
     });
     Some(AnchoredObject::new(it, AnchorPosition::default()))
 }
@@ -689,13 +713,16 @@ fn place_image(doc: &mut designcraft_doc::Document, item: ItemId, field: &str, c
         return;
     };
     let (nw, nh) = image.natural;
-    let Some(inner) = doc.item(item).map(|it| it.inner_bounds()) else {
+    // A graphic the placeholder already shows passes on its graphic-level transparency.
+    let Some((inner, transparency)) = doc.item(item).map(|it| (it.inner_bounds(), it.graphic().map(|g| g.transparency.clone()).unwrap_or_default()))
+    else {
         report.warnings.push(format!("Record {record}, field {field}: missing image {cell}."));
         report.missing.push(MissingImage { record, field: field.to_string(), path: cell.to_string() });
         return;
     };
     let mode = fitting_of(&options.fitting);
     let mut g = Graphic {
+        transparency,
         layer_options: None,
         asset: AssetId(0),
         size: (nw, nh),
@@ -706,6 +733,7 @@ fn place_image(doc: &mut designcraft_doc::Document, item: ItemId, field: &str, c
         wrap: Default::default(),
         clip: None,
         fill: Default::default(),
+        color: merged_image_color(&image),
     };
     if let Some(xf) = g.fitted(inner, mode) {
         g.xf = xf;
