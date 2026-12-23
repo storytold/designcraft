@@ -8654,6 +8654,71 @@ fn resolve_wrap_vj(input: WrapVjInput<'_, '_>) -> Option<(Vec<Vec<f64>>, Vec<Vec
     any_settled.then_some((top_shifts, settled))
 }
 
+const MAX_CONTOUR_SCAN_EDGES: usize = 16;
+
+fn collect_contour_edges(c: &Contour, dy: f64, col_y0: f64, col_height: f64, min_s: f64, out: &mut Vec<(f64, bool, f64)>) {
+    let y_off = if c.offset[1].is_finite() { c.offset[1] } else { 0.0 };
+    let mut push = |y: f64, ring_bottom: bool, weight: f64| {
+        let s = y + y_off + dy - col_y0;
+        if s.is_finite() && s > min_s + 1e-7 && s < col_height - 1e-7 {
+            out.push((s, ring_bottom, if weight.is_finite() { weight.max(0.0) } else { 0.0 }));
+        }
+    };
+    let mut runs: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for ring in c.rings.iter().chain(&c.clip).chain(&c.graphic_clip) {
+        runs.clear();
+        let (mut min_x, mut max_x, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &p in ring {
+            if !(p.x.is_finite() && p.y.is_finite()) {
+                continue;
+            }
+            min_x = min_x.min(p.x);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+            if let Some(last) = runs.last_mut().filter(|last| (p.y - last.0).abs() <= 1e-3 && (p.y - last.1).abs() <= 1e-3) {
+                last.0 = last.0.min(p.y);
+                last.1 = last.1.max(p.y);
+                last.2 = last.2.min(p.x);
+                last.3 = last.3.max(p.x);
+            } else {
+                runs.push((p.y, p.y, p.x, p.x));
+            }
+        }
+        if max_y.is_finite() {
+            push(max_y, true, (max_x - min_x).max(0.0));
+        }
+        if runs.len() >= 2
+            && let (Some(&first), Some(&last)) = (runs.first(), runs.last())
+            && first.1.max(last.1) - first.0.min(last.0) <= 1e-3
+        {
+            runs.pop();
+            if let Some(first_mut) = runs.first_mut() {
+                first_mut.0 = first_mut.0.min(last.0);
+                first_mut.1 = first_mut.1.max(last.1);
+                first_mut.2 = first_mut.2.min(last.2);
+                first_mut.3 = first_mut.3.max(last.3);
+            }
+        }
+        let m = runs.len();
+        if m >= 2 {
+            for i in 0..m {
+                let (Some(&(y_min, y_max, x0, x1)), Some(&prev), Some(&next)) = (runs.get(i), runs.get((i + m - 1) % m), runs.get((i + 1) % m))
+                else {
+                    continue;
+                };
+                let width = (x1 - x0).max(0.0);
+                let (cur_mid, prev_mid, next_mid) = (y_min + y_max, prev.0 + prev.1, next.0 + next.1);
+                let is_local_max = prev_mid < cur_mid && next_mid < cur_mid;
+                let is_local_min = prev_mid > cur_mid && next_mid > cur_mid;
+                if width > 1e-3 || is_local_max || is_local_min {
+                    let w = if width > 1e-3 { width } else { (prev.3.max(next.3).max(x1) - prev.2.min(next.2).min(x0)).max(0.0) };
+                    push(y_max, false, w);
+                }
+            }
+        }
+    }
+}
+
 fn find_max_wrap_vj_shift(
     ctx: &EvalCtx<'_, '_>,
     top_shifts: &mut [Vec<f64>],
@@ -8697,6 +8762,7 @@ fn find_max_wrap_vj_shift(
     if !found_top && !clear_below(best_s) {
         let steps = if f.outline.is_some() || f.exclusions.iter().any(|e| e.contour.is_some()) { 16 } else { 8 };
         let mut scan: Vec<f64> = (0..=steps).map(|j| col_height * (j as f64 / steps as f64)).collect();
+        let mut contour_edges: Vec<(f64, bool, f64)> = Vec::new();
         for (e, dy) in f
             .exclusions
             .iter()
@@ -8709,6 +8775,32 @@ fn find_max_wrap_vj_shift(
                 scan.push((bottom + 1e-3).clamp(0.0, col_height));
                 if ascent_pad > 0.0 && ascent_pad.is_finite() {
                     scan.push((bottom + ascent_pad + 1e-3).clamp(0.0, col_height));
+                }
+            }
+            if let Some(c) = &e.contour {
+                collect_contour_edges(c, dy, col_y0, col_height, best_s, &mut contour_edges);
+            }
+        }
+        if !contour_edges.is_empty() {
+            contour_edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut dedup: Vec<(f64, bool, f64)> = Vec::with_capacity(contour_edges.len());
+            for (s, ring_bottom, w) in contour_edges {
+                if let Some(last) = dedup.last_mut().filter(|last| (s - last.0).abs() <= 1e-3) {
+                    last.0 = last.0.max(s);
+                    last.1 |= ring_bottom;
+                    last.2 = last.2.max(w);
+                } else {
+                    dedup.push((s, ring_bottom, w));
+                }
+            }
+            if dedup.len() > MAX_CONTOUR_SCAN_EDGES {
+                dedup.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.total_cmp(&a.2)).then_with(|| b.0.total_cmp(&a.0)));
+                dedup.truncate(MAX_CONTOUR_SCAN_EDGES);
+            }
+            for (s, _, _) in dedup {
+                scan.push((s + 1e-3).clamp(0.0, col_height));
+                if ascent_pad > 0.0 && ascent_pad.is_finite() {
+                    scan.push((s + ascent_pad + 1e-3).clamp(0.0, col_height));
                 }
             }
         }

@@ -1966,6 +1966,70 @@ fn wrap_vj_reflows_late_frame_in_long_story() {
     );
 }
 
+/// Regression for PR #4127: the reduced 16-step contour scan (25 pt stride in a 400 pt frame)
+/// straddles the internal gap at y=110..130 for a 10 pt table when only `e.rect.y1` (400) is
+/// probed. Both a compound two-ring contour and a single-ring concave C-shape contour must still
+/// place the table inside the lower gap near y=120..130.
+#[test]
+fn wrap_vj_bottom_finds_internal_contour_gap() {
+    use designcraft_doc::{RowHeightMode, StartParagraph, VerticalJustification::Bottom};
+    use designcraft_geom::path::{PathData, SubPath};
+
+    let compound = PathData::new(vec![
+        SubPath::polyline(&[Point::new(0.0, 40.0), Point::new(180.0, 40.0), Point::new(180.0, 110.0), Point::new(0.0, 110.0)], true),
+        SubPath::polyline(&[Point::new(0.0, 130.0), Point::new(180.0, 130.0), Point::new(180.0, 400.0), Point::new(0.0, 400.0)], true),
+    ]);
+    let concave = PathData::single(SubPath::polyline(
+        &[
+            Point::new(0.0, 40.0),
+            Point::new(180.0, 40.0),
+            Point::new(180.0, 400.0),
+            Point::new(0.0, 400.0),
+            Point::new(0.0, 130.0),
+            Point::new(170.0, 130.0),
+            Point::new(170.0, 110.0),
+            Point::new(0.0, 110.0),
+        ],
+        true,
+    ));
+
+    for (label, path) in [("compound", compound), ("concave", concave)] {
+        let frame0 = Rect::new(0.0, 0.0, 180.0, 400.0);
+        let (mut d, sid, fid0) = doc_with("\nAfter", frame0, ParaAttrs::default());
+        d.item_mut(fid0).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+        let lid = d.default_layer();
+        let (fid1, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(220.0, 0.0, 400.0, 400.0), lid, "", ParaFormat::default()).unwrap();
+        d.thread(fid0, fid1).unwrap();
+
+        let mut table = designcraft_doc::Table::new(77, 1, 1, 0, 0, 140.0);
+        table.rows[0].mode = RowHeightMode::Exactly;
+        table.rows[0].height = 10.0;
+        table.options.space_before = 0.0;
+        table.options.space_after = 0.0;
+        let st = d.story_mut(sid).unwrap();
+        st.insert_table(0, table);
+        st.paras[1].para.start_paragraph = Some(StartParagraph::NextFrame);
+
+        let mut wrap = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Polygon, path);
+        wrap.wrap.mode = WrapMode::Contour;
+        wrap.wrap.side = WrapSide::BothSides;
+        d.insert_item(SpreadRef::Doc(0), wrap, None).unwrap();
+
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset(), "{label}: story went overset");
+        let f0 = cs.frame(fid0).unwrap();
+        let f1 = cs.frame(fid1).unwrap();
+        assert!(f1.lines.first().is_some_and(|l| l.para == 1), "{label}: paragraph 1 did not stay in frame 1: {:?}", f1.lines);
+        let tb = f0.tables.first().expect("table placed in frame 0");
+        assert!(
+            tb.rect.y0 >= 110.0 - 1e-3 && tb.rect.y1 <= 130.0 + 1e-3 && tb.rect.y1 > 125.0,
+            "{label}: expected table in lower gap y=120..130, got y={}..{}",
+            tb.rect.y0,
+            tb.rect.y1
+        );
+    }
+}
+
 /// An Alpha Channel contour counts only where the graphic's clipping path shows the image: here
 /// the visible pixels are in the right half and the clipping path shows the left half, so the
 /// image wraps nothing; inverted, the clipping path shows the right half and the image wraps.
