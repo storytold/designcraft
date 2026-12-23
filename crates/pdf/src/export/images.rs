@@ -299,12 +299,22 @@ fn cmyk_inks(r: designcraft_images::CmykRaster, mode: RasterMode, c: &Compressio
     cmyk_image(r, None, Some(&plan), quality, conv.as_deref(), mode, false).map(OrientedImage::upright)
 }
 
+/// A CMYK JPEG without an APP14 marker: its samples are the inks themselves. The PDF writer
+/// inverts every CMYK JPEG it is handed, so passing this one through would print its negative.
+fn unmarked_cmyk_jpeg(data: &[u8]) -> bool {
+    craft_image_codecs::jpeg_probe::probe_jpeg(data).is_ok_and(|p| p.components == 4 && !p.invert_cmyk)
+}
+
 /// A CMYK JPEG: passed through (its inks as they are) unless it is downsampled or converted into
 /// another CMYK destination, from its own CMYK profile or else working CMYK; then decoded and
 /// written again, at the colour class's quality or lossless. Inks that aren't converted keep the
 /// JPEG's own CMYK profile.
+///
+/// A JPEG without an APP14 marker is never passed through ([`unmarked_cmyk_jpeg`]): it is
+/// decoded, and kept lossless unless downsampled or converted.
 fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<OrientedImage> {
-    let pass = || passed_jpeg(data, mode);
+    let unmarked = unmarked_cmyk_jpeg(data);
+    let pass = || if unmarked { None } else { passed_jpeg(data, mode) };
     let own = embedded_icc(data).filter(|p| is_cmyk_icc(p));
     let conv = c.to_cmyk.as_deref().and_then(|v| v.cmyk_transform(own.as_deref()));
     let Some(px) = designcraft_images::pixel_size(data) else {
@@ -312,7 +322,8 @@ fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<O
         return pass();
     };
     let plan = c.plan(Class::Color, px, true);
-    if plan.target().is_none() && conv.is_none() {
+    let unchanged = plan.target().is_none() && conv.is_none();
+    if unchanged && !unmarked {
         return pass();
     }
     let decoded = if designcraft_images::too_large_to_decode(data) { None } else { designcraft_images::decode_cmyk_jpeg(data) };
@@ -321,7 +332,8 @@ fn cmyk_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode, c: &Compression) -> Option<O
         return pass();
     };
     let icc = if conv.is_none() { own } else { None };
-    cmyk_image(r, icc, Some(&plan), class_quality(&c.settings.color, false, true), conv.as_deref(), mode, false).map(OrientedImage::upright)
+    let quality = if unchanged { None } else { class_quality(&c.settings.color, false, true) };
+    cmyk_image(r, icc, Some(&plan), quality, conv.as_deref(), mode, false).map(OrientedImage::upright)
 }
 
 /// Ink values (working CMYK, or the CMYK profile `icc` when given) as a CMYK image: resampled per
@@ -995,7 +1007,7 @@ pub(super) fn with_own_profile(
     let is_jpeg = craft_image_codecs::detect(data) == Some(craft_image_codecs::Format::Jpeg);
     // A JPEG that Compression leaves at its size, passed through tagged with `icc`.
     let passed = |class: Class, icc: Option<Vec<u8>>| {
-        if !jpeg_at_its_size(data, class, c) {
+        if !jpeg_at_its_size(data, class, c) || unmarked_cmyk_jpeg(data) {
             return None;
         }
         own_jpeg(data, icc, mode).map(|image| OrientedImage { image, orientation: designcraft_images::orientation(data) })
@@ -1019,7 +1031,9 @@ pub(super) fn with_own_profile(
             let Some(r) = r else { return (None, false) };
             let plan = c.plan(Class::Color, (r.width, r.height), is_jpeg);
             // As the stored path writes inks: the legacy `compress_images` alone never makes them JPEG.
-            let quality = class_quality(&c.settings.color, false, is_jpeg);
+            // An unmarked JPEG that isn't resampled or converted was not passed through above.
+            let kept = unmarked_cmyk_jpeg(data) && plan.target().is_none() && !converted;
+            let quality = if kept { None } else { class_quality(&c.settings.color, false, is_jpeg) };
             (cmyk_image(r, keep, Some(&plan), quality, conv.as_deref(), mode, true).map(OrientedImage::upright), converted)
         }
         Some(ImageKind::Gray) => {
