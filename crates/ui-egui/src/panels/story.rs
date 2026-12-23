@@ -673,17 +673,19 @@ mod optical_margin_sdk_tests {
     }
 
     #[test]
-    fn ui_story_optical_margin_natural_tab_space_enter_preserves_focus_and_independent_history_for_repeated_toggles() {
+    fn ui_story_optical_margin_space_preserves_focus_and_independent_history_and_enter_changes_nothing() {
         let (app, made) = fixture();
         let mut h = harness(app, 460.0);
         let before_focus = quiet(&h.state().app);
         tab_to(&mut h);
         assert_quiet(&h.state().app, &before_focus);
         let owner = control(&h).id;
-        for (key_code, on) in [(Key::Space, true), (Key::Space, false), (Key::Enter, true), (Key::Enter, false)] {
+        for on in [true, false, true, false] {
             focused(&h);
             let before = quiet(&h.state().app);
-            key(&mut h, key_code);
+            key(&mut h, Key::Enter);
+            assert_quiet(&h.state().app, &before);
+            key(&mut h, Key::Space);
             assert_one_edit(&h.state().app, &before, &[made.stories[0]], on);
             assert_eq!(control(&h).id, owner, "a value or revision change is not a new story owner");
             focused(&h);
