@@ -217,8 +217,11 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             Text::new(tr(&status)).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
         }
     });
-    // Any edit other than picking a preset means the settings are no longer that preset.
-    if !preset_clicked && d.fields != before {
+    // Any edit of a setting means the settings are no longer that preset. The pages to export are no setting of a preset.
+    let settings = |fields: &serde_json::Map<String, Value>| {
+        fields.iter().filter(|(key, _)| *key != "pages").map(|(key, value)| (key.clone(), value.clone())).collect::<Vec<_>>()
+    };
+    if !preset_clicked && settings(&d.fields) != settings(&before) {
         d.fields.insert("preset".into(), json!("Custom"));
     }
     // A refusal goes on an edit, except the note about a destination (below) and a refusal of the Compression fields,
@@ -617,6 +620,9 @@ mod tests {
         kit::pick(&mut h, "Preset:", "PDF/X-4");
         let d = kit::draft(&h);
         assert_eq!((d.s("preset"), d.s("standard"), d.b("marksCrop")), ("PDF/X-4".to_owned(), "x4".to_owned(), true));
+        kit::type_and_commit(&mut h, "Page Range:", 0, "1");
+        let d = kit::draft(&h);
+        assert_eq!((d.s("pages"), d.s("preset")), ("1".to_owned(), "PDF/X-4".to_owned()), "which pages go in leaves the preset");
         kit::click(&mut h, CHECK, "Tagged PDF", 0);
         assert_eq!(kit::draft(&h).s("preset"), "Custom", "an edit leaves the preset");
         assert_eq!(kit::draft(&h).s("standard"), "x4");
