@@ -443,3 +443,125 @@ fn fixed_pages_without_a_language_use_the_package_language() {
         }
     }
 }
+
+const LABEL: &str = "Ausführliches deutsches Kapitel";
+
+/// A story reading "Intro" in English, in a German paragraph numbered with a long German label.
+fn add_labelled(doc: &mut Document, y: f64) -> StoryId {
+    doc.styles_mut().paragraph.iter_mut().for_each(|p| p.chars.language = Some("German: 2006 Reform".into()));
+    let (_, id) = add(doc, y, "Intro", "English: USA");
+    let para = &mut doc.story_mut(id).unwrap().paras[0].para;
+    para.list_type = Some(designcraft_doc::ListType::Numbers);
+    para.number_expression = Some(format!("{LABEL} ^#."));
+    id
+}
+
+#[test]
+fn a_list_label_written_as_text_counts_in_the_paragraph_language() {
+    let mut doc = Document::new(&NewDocument::default());
+    add_labelled(&mut doc, 36.0);
+    let epub = export_epub(&doc, &EpubOptions::default()).unwrap();
+    let body = entry(epub.clone(), "OEBPS/content.xhtml");
+    assert!(body.contains(LABEL), "{body}");
+    assert!(package(epub).contains(">de"));
+}
+
+#[test]
+fn only_a_label_the_browser_does_not_draw_counts() {
+    for (tag, language) in [(None, ">en"), (Some("p"), ">de")] {
+        let mut doc = Document::new(&NewDocument::default());
+        doc.styles_mut().paragraph.iter_mut().for_each(|p| p.chars.language = Some("German: 2006 Reform".into()));
+        // The default label "1." and its tab are longer than the text.
+        let (_, id) = add(&mut doc, 36.0, "a", "English: USA");
+        let para = &mut doc.story_mut(id).unwrap().paras[0];
+        para.para.list_type = Some(designcraft_doc::ListType::Numbers);
+        let style = para.style.clone();
+        if let Some(tag) = tag {
+            doc.styles_mut().export_tags.insert(format!("p:{style}"), ExportTag { tag: tag.into(), ..Default::default() });
+        }
+        let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
+        assert!(opf.contains(language), "tag={tag:?}: {opf}");
+    }
+}
+
+#[test]
+fn a_label_past_the_export_budget_does_not_count() {
+    let mut doc = Document::new(&NewDocument::default());
+    let text = "x".repeat(designcraft_doc::generated::MAX_GENERATED_BYTES);
+    doc.text_variables.push(TextVariable { name: "big".into(), kind: VarKind::Custom { text }, before: String::new(), after: String::new() });
+    let marker = var_char(doc.variable("big").unwrap()).unwrap().to_string();
+    add(&mut doc, 36.0, &marker, "[No Language]");
+    add_labelled(&mut doc, 120.0);
+    let epub = export_epub(&doc, &EpubOptions::default()).unwrap();
+    assert!(!entry(epub.clone(), "OEBPS/content.xhtml").contains(LABEL), "the writer left the label out");
+    assert!(package(epub).contains(">en"));
+}
+
+/// Characters no export writes: a private-use marker, a control character and a noncharacter.
+const LEFT_OUT: [char; 3] = ['\u{E150}', '\u{1}', '\u{FFFE}'];
+
+#[test]
+fn characters_left_out_of_a_variable_value_do_not_count() {
+    for c in LEFT_OUT {
+        let mut doc = Document::new(&NewDocument::default());
+        add(&mut doc, 36.0, ENGLISH, "English: USA");
+        let text = format!("Nein{}", c.to_string().repeat(100));
+        doc.text_variables.push(TextVariable { name: "v".into(), kind: VarKind::Custom { text }, before: String::new(), after: String::new() });
+        let marker = var_char(doc.variable("v").unwrap()).unwrap().to_string();
+        add(&mut doc, 120.0, &marker, "German: 2006 Reform");
+        let epub = export_epub(&doc, &EpubOptions::default()).unwrap();
+        let body = entry(epub.clone(), "OEBPS/content.xhtml");
+        assert!(body.contains("Nein") && !body.contains(c), "{c:?}: {body}");
+        assert!(package(epub).contains(">en"), "{c:?}");
+    }
+}
+
+#[test]
+fn characters_left_out_of_a_shown_cross_reference_do_not_count() {
+    for c in LEFT_OUT {
+        let mut doc = Document::new(&NewDocument::default());
+        add(&mut doc, 36.0, ENGLISH, "English: USA");
+        let (_, id) = add(&mut doc, 120.0, "", "German: 2006 Reform");
+        let text = format!("Nein{}", c.to_string().repeat(100));
+        let story = doc.story_mut(id).unwrap();
+        story.insert_xref(0, CrossRef { target: 0, format: String::new(), text: Some(text), page: None });
+        story.format_chars(0..story.len(), |f| f.over.language = Some("German: 2006 Reform".into()));
+        let epub = export_epub(&doc, &EpubOptions::default()).unwrap();
+        let body = entry(epub.clone(), "OEBPS/content.xhtml");
+        assert!(body.contains("Nein") && !body.contains(c), "{c:?}: {body}");
+        assert!(package(epub).contains(">en"), "{c:?}");
+    }
+}
+
+#[test]
+fn a_contents_entry_counts_its_list_label() {
+    let mut doc = Document::new(&NewDocument::default());
+    // Enough English that the book stays English with the German label counted.
+    add(&mut doc, 36.0, &ENGLISH.repeat(4), "English: USA");
+    doc.styles_mut().paragraph.push(ParagraphStyle {
+        name: "Chapter".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    doc.styles_mut().export_tags.insert("p:Chapter".into(), ExportTag { tag: "h1".into(), ..Default::default() });
+    let id = add_labelled(&mut doc, 120.0);
+    doc.story_mut(id).unwrap().paras[0].style = "Chapter".into();
+    let epub = export_epub(&doc, &EpubOptions::default()).unwrap();
+    assert!(package(epub.clone()).contains(">en"));
+    let nav = entry(epub, "OEBPS/nav.xhtml");
+    assert!(inherited(&nav, "Ausführliches").starts_with("de"), "{nav}");
+}
+
+#[test]
+fn characters_left_out_of_a_reference_do_not_set_a_contents_entry_language() {
+    let mut doc = Document::new(&NewDocument::default());
+    let (_, id) = add(&mut doc, 36.0, "Title", "English: USA");
+    let story = doc.story_mut(id).unwrap();
+    story.insert_xref(5, CrossRef { target: 0, format: String::new(), text: Some("\u{1}".repeat(100)), page: None });
+    story.format_chars(5..story.len(), |f| f.over.language = Some("German: 2006 Reform".into()));
+    let nav = entry(export_epub(&doc, &EpubOptions::default()).unwrap(), "OEBPS/nav.xhtml");
+    assert!(inherited(&nav, "Title").starts_with("en"), "{nav}");
+}

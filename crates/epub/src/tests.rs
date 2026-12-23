@@ -1187,3 +1187,45 @@ fn used_assets_finds_anchored_graphics_and_skips_hidden_ones() {
         assert!(!used.contains(&excluded), "unexpected excluded asset {excluded:?} in {used:?}");
     }
 }
+
+/// Navigation markup as craft-epub writes it, in a French package.
+const NAV_MARKUP: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"fr\" lang=\"fr\">\
+<head><title>Book</title></head><body><nav><h1>Contents</h1><ol><li><a href=\"content.xhtml#s0\">One</a></li></ol></nav></body></html>";
+
+/// `nav` as the file `name` of an archive, its languages put in.
+fn tag_navigation(name: &str, nav: &str) -> Result<String, EpubError> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut zip, nav.as_bytes()).unwrap();
+    let links = BTreeMap::from([("content.xhtml#s0".to_string(), "de".to_string())]);
+    let tagged = crate::nav::tag_languages(zip.finish().unwrap().into_inner(), "fr", "en", "de", &links)?;
+    let mut out = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(tagged)).unwrap().by_name(name).unwrap().read_to_string(&mut out).unwrap();
+    Ok(out)
+}
+
+#[test]
+fn navigation_languages_mark_the_root_heading_and_links() {
+    let nav = tag_navigation("OEBPS/nav.xhtml", NAV_MARKUP).unwrap();
+    for marked in ["xml:lang=\"en\" lang=\"en\"><head>", "<h1 lang=\"de\" xml:lang=\"de\">", "content.xhtml#s0\" lang=\"de\" xml:lang=\"de\">"] {
+        assert!(nav.contains(marked), "{marked}: {nav}");
+    }
+}
+
+#[test]
+fn navigation_languages_fail_when_the_markup_does_not_match() {
+    let root = " xml:lang=\"fr\" lang=\"fr\"";
+    let cases = [
+        ("root", "OEBPS/nav.xhtml", NAV_MARKUP.replace(root, " lang=\"fr\" xml:lang=\"fr\"")),
+        ("root", "OEBPS/nav.xhtml", NAV_MARKUP.replace(root, "").replace("<nav>", &format!("<nav{root}>"))),
+        ("heading", "OEBPS/nav.xhtml", NAV_MARKUP.replace("<h1>", "<h1 class=\"x\">")),
+        ("content.xhtml#s0", "OEBPS/nav.xhtml", NAV_MARKUP.replace("#s0", "#s1")),
+        ("nav.xhtml", "OEBPS/toc.xhtml", NAV_MARKUP.to_string()),
+    ];
+    for (part, name, nav) in cases {
+        match tag_navigation(name, &nav) {
+            Ok(tagged) => panic!("{part}: accepted {tagged}"),
+            Err(e) => assert!(e.0.contains(part), "{part}: {}", e.0),
+        }
+    }
+}

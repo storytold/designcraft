@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use super::css::{export_mapping, para_classes};
 use super::html::Block;
+use super::markup::is_written;
 #[cfg(test)]
 use super::markup::xml_text;
 use super::*;
@@ -142,11 +143,12 @@ pub(crate) fn toc_entries(
             if label(&text).is_empty() {
                 continue;
             }
-            let text = label(&(number.unwrap_or_default() + &text));
+            let number = number.unwrap_or_default();
+            let text = label(&format!("{number}{text}"));
             // The same expansions the label shows, from the same budget, counted by language.
             let language = || {
                 let mut left = budget;
-                paragraph_language(doc, st, &ranges, &runs, pi, root, &mut |pos| xrefs.shown(&targets, pos, &|| &starts, &mut left))
+                paragraph_language(doc, st, (r, pf), &number, &runs, root, &mut |pos| xrefs.shown(&targets, pos, &|| &starts, &mut left))
             };
             if first {
                 let target = format!("s{k}");
@@ -168,22 +170,27 @@ pub(crate) fn toc_entries(
     if headings.is_empty() { firsts } else { headings }
 }
 
-/// The language most of the shown text of `st`'s paragraph `pi` is in; `paras` and `runs` are
-/// the story's. `shown` gives what the cross-reference marked at a byte offset shows, which counts
+/// The language most of the shown text of `st`'s paragraph `para` is in, its list label `number`
+/// included; `runs` are the story's. `shown` gives what the cross-reference marked at a byte offset shows, which counts
 /// in the language of its run.
 fn paragraph_language(
     doc: &Document,
     st: &Story,
-    paras: &[Range<usize>],
+    (para, format): (&Range<usize>, &story::ParaFormat),
+    number: &str,
     runs: &[(Range<usize>, &story::CharFormat)],
-    pi: usize,
     root: Option<&str>,
     shown: &mut dyn FnMut(usize) -> String,
 ) -> Option<String> {
-    let para = paras.get(pi)?;
-    let base = doc.styles.resolve_para(st.paras.get(pi)?).1;
+    let base = doc.styles.resolve_para(format).1;
     let outer = designcraft_doc::language_tag(&base.language).or(root);
     let mut chars = BTreeMap::new();
+    let n = number.chars().filter(|c| is_written(*c)).count();
+    if n > 0
+        && let Some(tag) = outer
+    {
+        chars.insert(tag, n);
+    }
     let first = runs.partition_point(|(r, _)| r.end <= para.start);
     for (r, f) in runs.iter().skip(first).take_while(|(r, _)| r.start < para.end) {
         let (start, end) = (r.start.max(para.start), r.end.min(para.end));
@@ -194,8 +201,8 @@ fn paragraph_language(
             let mut n = 0;
             for (i, c) in st.text.get(start..end).unwrap_or_default().char_indices() {
                 if c == XREF_MARK {
-                    n += shown(start + i).chars().filter(|c| !is_marker(*c)).count();
-                } else if !is_marker(c) {
+                    n += shown(start + i).chars().filter(|c| is_written(*c)).count();
+                } else if is_written(c) {
                     n += 1;
                 }
             }

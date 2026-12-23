@@ -93,6 +93,21 @@ fn list_form<'l>(tag: &str, list_type: ListType, label: Option<&'l str>) -> (Opt
     (list_tag, as_text, number)
 }
 
+/// [`list_form`] for a paragraph in `style` showing `label`, and the element it is written as: an
+/// untagged paragraph with a label is a list item.
+pub(crate) fn para_form<'t, 'l>(
+    styles: &Styles,
+    style: &str,
+    tag: &'t str,
+    list_type: ListType,
+    label: Option<&'l str>,
+) -> (&'t str, Option<&'static str>, Option<&'l str>, Option<u32>) {
+    let untagged = styles.export_tag(style, false).is_none_or(|e| e.tag.is_empty());
+    let tag = if untagged && label.is_some() { "li" } else { tag };
+    let (list_tag, as_text, number) = list_form(tag, list_type, label);
+    (tag, list_tag, as_text, number)
+}
+
 /// Writes stories with their tables and notes, numbering notes across the stories of one export.
 pub(crate) struct StoryWriter<'a, 'f> {
     doc: &'a Document,
@@ -250,9 +265,8 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 // Export Tagging: the style's element and class.
                 let (tag, class) = export_mapping(&doc.styles, &pf.style, false, &self.pc);
                 let label = label.map(|l| within(l, &mut self.generated_bytes)).filter(|l| !l.is_empty());
-                let untagged = doc.styles.export_tag(&pf.style, false).is_none_or(|e| e.tag.is_empty());
-                let tag = if untagged && label.is_some() { "li" } else { tag };
                 let props = doc.styles.resolve_para(pf).0;
+                let (tag, list_tag, as_text, number) = para_form(&doc.styles, &pf.style, tag, props.list_type, label.as_deref());
                 let rtl = props.direction == designcraft_doc::TextDirection::RightToLeft;
                 // A caption is inside its table's element and inherits its direction.
                 let inherited = match cap_table {
@@ -270,7 +284,6 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 if !continues_pre && pre.take().is_some() {
                     out.push_str("</pre>\n");
                 }
-                let (list_tag, as_text, number) = list_form(tag, props.list_type, label.as_deref());
                 if list != list_tag {
                     close_list(&mut list, out);
                     if let Some(l) = list_tag {

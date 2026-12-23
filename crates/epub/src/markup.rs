@@ -7,6 +7,12 @@ pub(crate) fn valid_xml_char(c: char) -> bool {
     matches!(c, '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
 }
 
+/// Whether `c` reaches the written markup: private-use markers and characters XML forbids are
+/// left out.
+pub(crate) fn is_written(c: char) -> bool {
+    !('\u{E000}'..='\u{E1FF}').contains(&c) && valid_xml_char(c)
+}
+
 fn escape_markup(s: &str, attr: bool, story_breaks: bool) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -16,10 +22,9 @@ fn escape_markup(s: &str, attr: bool, story_breaks: bool) -> String {
             '>' => o.push_str("&gt;"),
             '"' => o.push_str("&quot;"),
             '\'' if attr => o.push_str("&apos;"),
-            '\u{E000}'..='\u{E1FF}' => {}
             '\u{2028}' if story_breaks => o.push_str("<br/>"),
             '\u{AD}' => o.push_str("&#173;"),
-            c if valid_xml_char(c) => o.push(c),
+            c if is_written(c) => o.push(c),
             _ => {}
         }
     }

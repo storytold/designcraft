@@ -3,10 +3,16 @@
 
 use std::io::{Cursor, Read, Write};
 
+use std::collections::BTreeSet;
+
 use super::BTreeMap;
 use super::markup::EpubError;
 
 const NAV: &str = "OEBPS/nav.xhtml";
+
+fn missing(what: &str) -> EpubError {
+    EpubError(format!("EPUB navigation: {what} not found"))
+}
 
 fn lang_attrs(tag: &str) -> String {
     format!(" lang=\"{tag}\" xml:lang=\"{tag}\"")
@@ -27,6 +33,9 @@ pub(crate) fn tag_languages(
     let fail = |e: zip::result::ZipError| EpubError(e.to_string());
     let io = |e: std::io::Error| EpubError(e.to_string());
     let mut source = zip::ZipArchive::new(Cursor::new(epub)).map_err(fail)?;
+    if source.index_for_name(NAV).is_none() {
+        return Err(missing("nav.xhtml"));
+    }
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..source.len() {
         if source.index_for_name(NAV) == Some(index) {
@@ -34,7 +43,7 @@ pub(crate) fn tag_languages(
             source.by_index(index).map_err(fail)?.read_to_string(&mut nav).map_err(io)?;
             let options = zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
             out.start_file(NAV, options).map_err(fail)?;
-            out.write_all(tagged(&nav, package, content, heading, links).as_bytes()).map_err(io)?;
+            out.write_all(tagged(&nav, package, content, heading, links)?.as_bytes()).map_err(io)?;
         } else {
             out.raw_copy_file(source.by_index_raw(index).map_err(fail)?).map_err(fail)?;
         }
@@ -42,19 +51,35 @@ pub(crate) fn tag_languages(
     Ok(out.finish().map_err(fail)?.into_inner())
 }
 
-fn tagged(nav: &str, package: &str, content: &str, heading: &str, links: &BTreeMap<String, String>) -> String {
+fn tagged(nav: &str, package: &str, content: &str, heading: &str, links: &BTreeMap<String, String>) -> Result<String, EpubError> {
     // craft-epub writes a tag it doesn't accept as `und`.
     let package = if craft_epub::valid_language_tag(package) { package } else { "und" };
-    let mut nav = nav.replacen(&format!("xml:lang=\"{package}\" lang=\"{package}\""), &format!("xml:lang=\"{content}\" lang=\"{content}\""), 1);
+    let root = || missing("the root element's language");
+    let (prolog, rest) = nav.split_once("<html").ok_or_else(root)?;
+    let (attrs, body) = rest.split_once('>').ok_or_else(root)?;
+    let stated = format!(" xml:lang=\"{package}\" lang=\"{package}\"");
+    if !attrs.contains(&stated) {
+        return Err(root());
+    }
+    let attrs = attrs.replacen(&stated, &format!(" xml:lang=\"{content}\" lang=\"{content}\""), 1);
+    if !body.contains("<h1>") {
+        return Err(missing("the heading"));
+    }
+    let mut nav = format!("{prolog}<html{attrs}>{body}");
     if heading != content {
         nav = nav.replacen("<h1>", &format!("<h1{}>", lang_attrs(heading)), 1);
     }
     // Labels are escaped, so only links start with this.
     let mut parts = nav.split("<a href=\"");
     let mut out = parts.next().unwrap_or_default().to_owned();
+    let mut seen = BTreeSet::new();
     for part in parts {
         out.push_str("<a href=\"");
-        match part.split_once("\">").and_then(|(href, rest)| links.get(href).filter(|tag| *tag != content).map(|tag| (href, tag, rest))) {
+        let link = part.split_once("\">").and_then(|(href, rest)| links.get(href).map(|tag| (href, tag, rest)));
+        if let Some((href, ..)) = link {
+            seen.insert(href);
+        }
+        match link.filter(|(_, tag, _)| *tag != content) {
             Some((href, tag, rest)) => {
                 out.push_str(href);
                 out.push('"');
@@ -65,5 +90,8 @@ fn tagged(nav: &str, package: &str, content: &str, heading: &str, links: &BTreeM
             None => out.push_str(part),
         }
     }
-    out
+    match links.keys().find(|href| !seen.contains(href.as_str())) {
+        Some(href) => Err(missing(&format!("the link to {href}"))),
+        None => Ok(out),
+    }
 }

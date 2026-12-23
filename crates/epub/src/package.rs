@@ -1,12 +1,12 @@
 use std::borrow::Cow;
 
-use super::chapters::{chapter_file, is_marker, link_across_chapters, split_chapters};
-use super::css::stylesheet_with;
+use super::chapters::{chapter_file, link_across_chapters, split_chapters};
+use super::css::{export_element, stylesheet_with};
 use super::fonts::font_file;
 use super::html::{Body, body_html};
-use super::markup::{EpubError, language_tag, story_markup, xml_attr, xml_text};
+use super::markup::{EpubError, is_written, language_tag, story_markup, xml_attr, xml_text};
 use super::nav::tag_languages;
-use super::story_writer::{MAX_DEPTH, expand_variables, visible_table, visit_table_cells};
+use super::story_writer::{MAX_DEPTH, expand_variables, para_form, visible_table, visit_table_cells};
 use super::{BTreeMap, Block, Document, EpubOptions, reading_order};
 use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets, within};
 use designcraft_doc::numbering::{ListCounters, NumberStarts};
@@ -74,7 +74,7 @@ fn count_languages(
     let (feet, ends) = (marks(FOOTNOTE_REF), marks(ENDNOTE_REF));
     for (pi, (para, format)) in ranges.into_iter().zip(&story.paras).enumerate() {
         let label = labels.next(pi, &para, true, &starts);
-        let base = doc.styles.resolve_para(format).1;
+        let (props, base) = doc.styles.resolve_para(format);
         let text = story.text.get(para.clone()).unwrap_or_default();
         let table = visible_table(doc, story, format, &base, &para, text);
         // The writer leaves out a paragraph that only holds a table's anchor and spaces.
@@ -83,7 +83,13 @@ fn count_languages(
         if (!only_table || (note_lead && pi == 0))
             && let Some(label) = label
         {
-            within(label, left);
+            let label = within(label, left);
+            let tag = export_element(&doc.styles, &format.style, false);
+            let shown = Some(label.as_str()).filter(|l| !l.is_empty());
+            // A label written as text is in the paragraph's language, outside any run.
+            if let (_, _, Some(label), _) = para_form(&doc.styles, &format.style, tag, props.list_type, shown) {
+                count_text(label, designcraft_doc::language_tag(&base.language), chars);
+            }
         }
         let first = runs.partition_point(|(r, _)| r.end <= para.start);
         for (r, f) in runs.iter().skip(first).take_while(|(r, _)| !only_table && r.start < para.end) {
@@ -134,7 +140,7 @@ fn tally(doc: &Document, text: &str, tag: Option<&'static str>, chars: &mut BTre
 }
 
 fn count_text(text: &str, tag: Option<&'static str>, chars: &mut BTreeMap<&'static str, usize>) {
-    let n = text.chars().filter(|c| !is_marker(*c)).count();
+    let n = text.chars().filter(|c| is_written(*c)).count();
     if n > 0
         && let Some(tag) = tag
     {
