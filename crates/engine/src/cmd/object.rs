@@ -1306,7 +1306,8 @@ pub fn duplicate_from_across(dst: &mut Document, src: &Document, ids: &[ItemId],
 /// Where the objects of a copy come from, which decides what their hyperlinks' destinations mean.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyFrom {
-    /// The document the copy lands in: a page or anchor destination still names the same page or anchor.
+    /// The document the copy lands in: a page or anchor destination still names the same page or anchor, and a link to an
+    /// anchor that was copied with it points at the copy's anchor.
     SameDocument,
     /// Another document (a clipboard copy made in one, a placed file or a snippet). A page destination is a page
     /// index of that document and an anchor destination an anchor id of it, so a copy keeps a link only when its
@@ -1414,7 +1415,8 @@ fn duplicate_placed_with_story_map(
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
     if let Links::Copy(from) = links {
-        copy_hyperlinks(dst, src, &item_ids, &story_map, from);
+        let anchors = copied_anchors(dst, src, &story_map);
+        copy_hyperlinks(dst, src, &item_ids, &story_map, &anchors, from);
     }
     for new in story_map.values() {
         if let Some(st) = dst.story(*new) {
@@ -1432,24 +1434,25 @@ fn duplicate_placed_with_story_map(
 }
 
 /// Give `dst` copies of the hyperlinks of `src` on the objects `items` maps and in the stories `stories` maps,
-/// each with an id of its own, the same destination, and the copy as its source. A copy from another document
-/// ([`CopyFrom::OtherDocument`]) keeps URL and email destinations, points an anchor destination at the copy of its
-/// anchor when the anchor was copied too (`stories` has the story that holds it), and is left out otherwise, as is one
-/// to a page: those name a page or anchor of the source document, not of `dst`.
+/// each with an id of its own and the copy as its source. A destination at an anchor that was copied too (`anchors`
+/// gives each such anchor's new id) points at the copy's anchor; other destinations stay. A copy from another document
+/// ([`CopyFrom::OtherDocument`]) leaves out a link to a page, or to an anchor that was not copied: those name a page or
+/// anchor of the source document, not of `dst`.
 pub(crate) fn copy_hyperlinks(
     dst: &mut Document,
     src: &Document,
     items: &HashMap<ItemId, ItemId>,
     stories: &HashMap<StoryId, StoryId>,
+    anchors: &HashMap<u64, u64>,
     from: CopyFrom,
 ) {
-    let anchors = if from == CopyFrom::OtherDocument { copied_anchors(dst, src, stories) } else { HashMap::new() };
     for h in &src.hyperlinks {
         let dest = match (&h.dest, from) {
             (HyperlinkDest::Page(_), CopyFrom::OtherDocument) => continue,
-            (HyperlinkDest::Anchor(a), CopyFrom::OtherDocument) => match anchors.get(a) {
+            (HyperlinkDest::Anchor(a), _) => match anchors.get(a) {
                 Some(copy) => HyperlinkDest::Anchor(*copy),
-                None => continue,
+                None if from == CopyFrom::OtherDocument => continue,
+                None => h.dest.clone(),
             },
             (dest, _) => dest.clone(),
         };
@@ -1836,7 +1839,8 @@ pub(crate) fn renumber_items(
         complete &= renumber_in(dst, src, item, stories, 0, true, ids);
     }
     reorder_copied_threads(dst, src, stories, ids);
-    copy_hyperlinks(dst, src, ids, stories, from);
+    let anchors = copied_anchors(dst, src, stories);
+    copy_hyperlinks(dst, src, ids, stories, &anchors, from);
     complete
 }
 
@@ -8931,6 +8935,28 @@ mod copy_ids_tests {
     }
 
     #[test]
+    fn a_duplicated_link_to_a_copied_anchor_points_at_the_copy() {
+        use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, ItemId};
+        let mut s = crate::Session::new();
+        let (f, sid) = marked_frame(&mut s);
+        let anchor = s.doc().unwrap().doc.story(sid).unwrap().anchors[0].id;
+        s.edit(|d, _| {
+            let id = d.alloc();
+            let source = HyperlinkSource::Item { id: ItemId(f) };
+            d.hyperlinks.push(Hyperlink { id, name: "own anchor".into(), source, dest: HyperlinkDest::Anchor(anchor), visible: true });
+            Ok(json!({}))
+        })
+        .unwrap();
+        let copy = s.execute("edit.duplicate", &json!({})).unwrap()["ids"][0].as_u64().unwrap();
+        let d = &s.doc().unwrap().doc;
+        let copied_story = d.item(ItemId(copy)).unwrap().text_frame().unwrap().story;
+        let copied_anchor = d.story(copied_story).unwrap().anchors[0].id;
+        assert_ne!(copied_anchor, anchor);
+        let dests: Vec<_> = d.hyperlinks.iter().map(|h| h.dest.clone()).collect();
+        assert_eq!(dests, [HyperlinkDest::Anchor(anchor), HyperlinkDest::Anchor(copied_anchor)]);
+    }
+
+    #[test]
     fn hyperlinks_copied_into_another_document_keep_only_destinations_that_still_mean_something() {
         use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, ItemId};
         let mut s = crate::Session::new();
@@ -8956,11 +8982,18 @@ mod copy_ids_tests {
             (dst.hyperlinks.iter().map(|h| (h.name.clone(), h.dest.clone())).collect::<Vec<_>>(), copied_anchor)
         };
 
-        // The same document keeps every destination as it was.
-        let (kept, _) = copy(super::CopyFrom::SameDocument, (*src).clone());
+        // The same document keeps every destination, but for the anchor that came with the copy.
+        let (kept, copied_anchor) = copy(super::CopyFrom::SameDocument, (*src).clone());
         let original: Vec<_> = src.hyperlinks.iter().map(|h| (h.name.clone(), h.dest.clone())).collect();
+        let mut expected = original.clone();
+        for (name, dest) in &mut expected {
+            if name == "own anchor" {
+                *dest = HyperlinkDest::Anchor(copied_anchor);
+            }
+        }
         assert_eq!(kept.len(), 2 * original.len());
-        assert_eq!(kept[original.len()..], original[..]);
+        assert_eq!(kept[..original.len()], original[..]);
+        assert_eq!(kept[original.len()..], expected[..]);
 
         // Another document gets the link to a URL, and the link to an anchor that came with the copy, pointing at the
         // copy's anchor; a page, or an anchor that did not come, names something of the source document.
