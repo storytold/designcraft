@@ -22,6 +22,9 @@ pub(crate) type Then = Box<dyn FnOnce(&mut DesignApp, String) -> Result<Value, S
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type ThenMany = Box<dyn FnOnce(&mut DesignApp, Vec<String>) -> Result<Value, String>>;
 
+/// What runs when a save dialog is cancelled, for an asker that goes on without the file.
+pub(crate) type Cancelled = Box<dyn FnOnce(&mut DesignApp)>;
+
 /// Whether an answer still needs the document that was active when the dialog was asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bound {
@@ -73,10 +76,13 @@ enum Step {
     /// Open several: run `then` with the files chosen.
     OpenMany(ThenMany),
     /// Save: `ext` is added to a name typed without it, then `then` runs, after the replace-file
-    /// question when the added extension names a file that exists.
-    Save { ext: Option<String>, then: Then },
-    /// The replace-file question about `path`: Yes runs `then` with it.
-    Replace { path: String, then: Then },
+    /// question when the added extension names a file that exists. `cancelled` runs on Cancel.
+    Save { ext: Option<String>, then: Then, cancelled: Option<Cancelled> },
+    /// The replace-file question about `path`: Yes runs `then` with it, No runs `cancelled`.
+    Replace { path: String, then: Then, cancelled: Option<Cancelled> },
+    /// A question with an `accept` button, an optional `discard` button and Cancel: `accept` runs `then` with
+    /// `"accept"`, `discard` with `"discard"`.
+    Confirm { accept: String, discard: Option<String>, then: Then },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -182,8 +188,9 @@ impl DesignApp {
         None
     }
 
-    /// Ask for a folder, the dialog titled `title` (File › Export Layouts and Versions). `then`
-    /// runs with its path on a later frame; Cancel runs nothing.
+    /// Ask for a folder, the dialog titled `title` (File › Export Layouts and Versions), starting
+    /// in the active document's folder. `then` runs with its path on a later frame; Cancel runs
+    /// nothing.
     #[track_caller]
     pub(crate) fn ask_folder(
         &mut self,
@@ -192,19 +199,86 @@ impl DesignApp {
         then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
+        let directory = self.session.active().and_then(|d| d.path.as_deref()).and_then(folder_of);
+        #[cfg(target_arch = "wasm32")]
+        let directory = None;
+        self.ask_folder_at(title, bound, directory, then)
+    }
+
+    /// [`Self::ask_folder`] starting in `directory` when given (else where the system picker
+    /// chooses).
+    #[track_caller]
+    pub(crate) fn ask_folder_at(
+        &mut self,
+        title: &str,
+        bound: Bound,
+        directory: Option<PathBuf>,
+        then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let mut dialog = craft_dialogs::FileDialog::folder().title(title);
-            if let Some(folder) = self.session.active().and_then(|d| d.path.as_deref()).and_then(folder_of) {
-                dialog = dialog.directory(folder);
+            if let Some(directory) = directory {
+                dialog = dialog.directory(directory);
             }
             self.ask_file(dialog, bound, Step::Open(Box::new(then)));
             Ok(Value::Null)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (title, bound, then);
+            let _ = (title, bound, directory, then);
             Err(NO_PICKER.into())
         }
+    }
+
+    /// Where a relink picker for the graphic `asset` starts (Relink…, Relink to Folder…, Locate,
+    /// Relink File Extension), by Preferences › File Handling › Default Relink Folder. Original:
+    /// the folder of the graphic's stored link when that folder exists, else the document's
+    /// folder. Recent: the last relink pick's folder, else as Original. Document: the document's
+    /// folder, else as Original. `None` leaves the start to the system picker.
+    pub(crate) fn relink_start_folder(&self, asset: Option<u64>) -> Option<PathBuf> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use designcraft_engine::RelinkFolder;
+            let original = || {
+                let st = self.session.active();
+                let link = asset.and_then(|a| st?.doc.assets.get(&designcraft_doc::AssetId(a))?.link.as_deref());
+                // A stored link may be relative to the document.
+                let document = st.and_then(|st| st.path.as_deref()).map(std::path::Path::new);
+                let resolved = link.and_then(|link| designcraft_engine::io::document_path(link, document).ok());
+                resolved
+                    .and_then(|path| folder_of(&path.to_string_lossy()))
+                    .filter(|folder| designcraft_engine::io::is_dir(folder))
+                    .or_else(|| self.open_dialog_document_folder())
+            };
+            match self.session.prefs.relink_folder {
+                RelinkFolder::Original => original(),
+                RelinkFolder::Recent => {
+                    self.ui.last_relink_folder.as_deref().map(PathBuf::from).filter(|folder| designcraft_engine::io::is_dir(folder)).or_else(original)
+                }
+                RelinkFolder::Document => self.open_dialog_document_folder().or_else(original),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = asset;
+            None
+        }
+    }
+
+    /// Keeps the folder of a relink pick (a file's folder, or a picked folder itself) as
+    /// [`crate::state::UiState::last_relink_folder`].
+    pub(crate) fn remember_relink_pick(&mut self, path: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let picked = std::path::Path::new(path);
+            let folder = if picked.is_dir() { Some(picked.to_path_buf()) } else { folder_of(path) };
+            if let Some(folder) = folder {
+                self.ui.last_relink_folder = Some(folder.to_string_lossy().into_owned());
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = path;
     }
 
     /// Ask where to save `name`: beside the active document once it has been saved, else in the
@@ -217,12 +291,42 @@ impl DesignApp {
         bound: Bound,
         then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
+        self.ask_save_with(name, None, bound, Box::new(then), None)
+    }
+
+    /// As [`DesignApp::ask_save`], starting in `folder`, and running `cancelled` when the dialog is
+    /// cancelled or replacing an existing file is declined: for an asker that goes on without the
+    /// file (the Book panel asks for one converted copy after another).
+    #[track_caller]
+    pub(crate) fn ask_save_in(
+        &mut self,
+        name: &str,
+        folder: Option<PathBuf>,
+        bound: Bound,
+        then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
+        cancelled: impl FnOnce(&mut DesignApp) + 'static,
+    ) -> Result<Value, String> {
+        self.ask_save_with(name, folder, bound, Box::new(then), Some(Box::new(cancelled)))
+    }
+
+    #[track_caller]
+    fn ask_save_with(
+        &mut self,
+        name: &str,
+        folder: Option<PathBuf>,
+        bound: Bound,
+        then: Box<dyn FnOnce(&mut DesignApp, String) -> Result<Value, String>>,
+        cancelled: Option<Cancelled>,
+    ) -> Result<Value, String> {
         if self.services.download.is_some() {
             return then(self, name.to_string());
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let suggested = self.suggested_save_path(name);
+            let suggested = match folder {
+                Some(folder) => folder.join(name).to_string_lossy().to_string(),
+                None => self.suggested_save_path(name),
+            };
             let (folder, name) = save_dialog_start(&suggested);
             let ext = suggested_extension(&name).map(str::to_string);
             let mut dialog = craft_dialogs::FileDialog::save().file_name(name.as_str());
@@ -232,12 +336,60 @@ impl DesignApp {
             if let Some(ext) = &ext {
                 dialog = dialog.filter(ext.to_ascii_uppercase(), &[ext.as_str()]);
             }
-            self.ask_file(dialog, bound, Step::Save { ext, then: Box::new(then) });
+            self.ask_file(dialog, bound, Step::Save { ext, then, cancelled });
             Ok(Value::Null)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (bound, then);
+            let _ = (folder, bound, then, cancelled);
+            Err(NO_PICKER.into())
+        }
+    }
+
+    /// Asks `title` with `description` in a message box with an `accept` button, a `discard` button when given, and
+    /// Cancel. On a later frame `accept` runs `then` with `true` and `discard` with `false`; Cancel and Esc run nothing.
+    #[track_caller]
+    pub(crate) fn ask_confirm(
+        &mut self,
+        bound: Bound,
+        title: &str,
+        description: &str,
+        accept: &str,
+        discard: Option<&str>,
+        then: impl FnOnce(&mut DesignApp, bool) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let cancel = crate::i18n::tr(&self.ui.language, "Cancel").to_string();
+            let buttons = match discard {
+                Some(discard) => craft_dialogs::MessageButtons::YesNoCancelCustom(accept.to_string(), discard.to_string(), cancel),
+                None => craft_dialogs::MessageButtons::OkCancelCustom(accept.to_string(), cancel),
+            };
+            let message = craft_dialogs::Message {
+                level: craft_dialogs::MessageLevel::Warning,
+                title: title.to_string(),
+                description: description.to_string(),
+                buttons,
+            };
+            let key = AskKey {
+                request: craft_dialogs::Request::Message(message.clone()),
+                doc: self.bound_doc(bound),
+                origin: std::panic::Location::caller(),
+            };
+            if self.asked.contains(&key) {
+                self.file_dialogs.raise();
+                return Ok(Value::Null);
+            }
+            self.asked.push(key.clone());
+            let dialog = self.ui.dialog.as_ref().map(|d| d.id.clone());
+            let then: Then = Box::new(move |app, choice| then(app, choice == "accept"));
+            let step = Step::Confirm { accept: accept.to_string(), discard: discard.map(str::to_string), then };
+            self.file_dialogs.ask_message(message, Asked { key, dialog, step });
+            Ok(Value::Null)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (bound, title, description, accept, discard, then);
             Err(NO_PICKER.into())
         }
     }
@@ -391,7 +543,13 @@ impl DesignApp {
             }
             let doc = key.doc;
             match (step, answer) {
-                (_, Answer::Unavailable(why)) => self.status_error(DIALOG_UNAVAILABLE, why),
+                (step, Answer::Unavailable(why)) => {
+                    self.status_error(DIALOG_UNAVAILABLE, why);
+                    // A queue of saves waiting on this answer still moves on.
+                    if let Step::Save { cancelled: Some(cancelled), .. } | Step::Replace { cancelled: Some(cancelled), .. } = step {
+                        cancelled(self);
+                    }
+                }
                 (Step::Open(then), Answer::Paths(paths)) => {
                     if let Some(path) = paths.into_iter().next() {
                         self.continue_in(Held { doc, dialog, then, path: path.to_string_lossy().to_string() });
@@ -407,27 +565,49 @@ impl DesignApp {
                     }
                 }
                 // A Save panel answers `Saved`; `Paths` is what a dialog answered by an override may still give.
-                (Step::Save { ext, then }, answer @ (Answer::Saved { .. } | Answer::Paths(_))) => {
+                (Step::Save { ext, then, cancelled }, answer @ (Answer::Saved { .. } | Answer::Paths(_))) => {
                     let picked = match answer {
                         Answer::Saved { path, .. } => Some(path),
                         Answer::Paths(paths) => paths.into_iter().next(),
                         _ => None,
                     };
-                    let Some(picked) = picked else { continue };
+                    let Some(picked) = picked else {
+                        if let Some(cancelled) = cancelled {
+                            cancelled(self);
+                        }
+                        continue;
+                    };
                     // The engine takes its paths as text. A path that isn't Unicode would be changed on the way, to a
                     // file the dialog never asked about: nothing is written.
                     if picked.to_str().is_none() {
                         self.status(crate::i18n::tr(&self.ui.language, SAVE_PATH_NOT_UNICODE));
+                        if let Some(cancelled) = cancelled {
+                            cancelled(self);
+                        }
                         continue;
                     }
                     let path = picked_save_path(picked.clone(), ext.as_deref());
                     if path != picked && path.exists() {
-                        self.ask_replace(key, dialog, path, then);
+                        self.ask_replace(key, dialog, path, then, cancelled);
                     } else {
                         self.saved_to(Held { doc, dialog, then, path: path.to_string_lossy().to_string() });
                     }
                 }
-                (Step::Replace { path, then }, Answer::Message(MessageResult::Yes)) => self.saved_to(Held { doc, dialog, then, path }),
+                (Step::Replace { path, then, .. }, Answer::Message(MessageResult::Yes)) => self.saved_to(Held { doc, dialog, then, path }),
+                // A native box answers a custom button with its label, or as OK; a test's override answers Yes.
+                (Step::Confirm { accept, discard, then }, Answer::Message(result)) => {
+                    let choice = match result {
+                        MessageResult::Ok | MessageResult::Yes => Some("accept"),
+                        MessageResult::No if discard.is_some() => Some("discard"),
+                        MessageResult::Custom(label) if label == accept => Some("accept"),
+                        MessageResult::Custom(label) if discard.as_ref() == Some(&label) => Some("discard"),
+                        _ => None,
+                    };
+                    if let Some(choice) = choice {
+                        self.continue_in(Held { doc, dialog, then, path: choice.to_string() });
+                    }
+                }
+                (Step::Save { cancelled: Some(cancelled), .. } | Step::Replace { cancelled: Some(cancelled), .. }, _) => cancelled(self),
                 // Cancel, or No to replacing the file: nothing happens.
                 _ => {}
             }
@@ -437,7 +617,7 @@ impl DesignApp {
     /// The extension added to the name typed names another file than the one the dialog checked,
     /// so replacing an existing one asks again.
     #[cfg(not(target_arch = "wasm32"))]
-    fn ask_replace(&mut self, key: AskKey, dialog: Option<String>, path: std::path::PathBuf, then: Then) {
+    fn ask_replace(&mut self, key: AskKey, dialog: Option<String>, path: std::path::PathBuf, then: Then, cancelled: Option<Cancelled>) {
         let lang = &self.ui.language;
         let file = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let message = craft_dialogs::Message {
@@ -449,7 +629,7 @@ impl DesignApp {
         let key = AskKey { request: craft_dialogs::Request::Message(message.clone()), ..key };
         self.asked.push(key.clone());
         let path = path.to_string_lossy().to_string();
-        self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path, then } });
+        self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path, then, cancelled } });
     }
 
     /// Asks once before a save replaces those of the `files` it is about to write that exist, files
@@ -499,7 +679,8 @@ impl DesignApp {
             }
             self.asked.push(key.clone());
             let dialog = self.ui.dialog.as_ref().map(|d| d.id.clone());
-            self.file_dialogs.ask_message(message, Asked { key, dialog, step: Step::Replace { path: first.clone(), then: Box::new(then) } });
+            self.file_dialogs
+                .ask_message(message, Asked { key, dialog, step: Step::Replace { path: first.clone(), then: Box::new(then), cancelled: None } });
             Ok(Value::Null)
         }
         #[cfg(target_arch = "wasm32")]
@@ -588,6 +769,12 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
         "swatches" => &[OpenFilter { name: "Swatch Exchange (ASE)", extensions: &["ase"] }],
         "script" => &[OpenFilter { name: "Script", extensions: &["dcscript", "txt", "json"] }],
         "shortcuts" => &[OpenFilter { name: "Shortcut set (JSON, InDesign text)", extensions: &["json", "txt"] }],
+        // A preset file, or a document whose embedded presets Import… takes: every extension
+        // `craft_file_formats` gives a DesignCraft document.
+        "presets" => &[
+            OpenFilter { name: "DesignCraft presets", extensions: &["json", "designcraft", "dcdoc"] },
+            OpenFilter { name: "All files", extensions: &[ALL_FILES] },
+        ],
         "icc" => &[OpenFilter { name: "ICC profile", extensions: &["icc", "icm"] }],
         "coverImage" => &[OpenFilter { name: "Cover image (PNG, JPEG)", extensions: &["png", "jpg", "jpeg"] }],
         "book" => &[OpenFilter { name: "Book", extensions: &["dcbook"] }],
