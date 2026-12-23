@@ -18027,8 +18027,8 @@ fn a_kept_table_that_takes_its_heading_along_can_leave_a_later_table_no_room() {
         let end = st.len();
         st.insert_table(end, second);
         let j = st.paras.iter().rposition(|p| p.table.is_some()).unwrap();
-        for p in 1..i {
-            st.paras[p].para.keep_with_next = Some(1);
+        for para in &mut st.paras[1..i] {
+            para.para.keep_with_next = Some(1);
         }
         st.paras[i].para.keep_all_lines = Some(true);
         st.paras[j].para.keep_all_lines = Some(true);
