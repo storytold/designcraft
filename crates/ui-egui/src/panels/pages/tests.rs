@@ -984,6 +984,32 @@ mod framework_path {
         }
     }
 
+    /// Alternate layouts stand side by side in an area that scrolls both ways: when all fit, the wheel moves it neither
+    /// down nor sideways.
+    #[test]
+    fn alternate_layouts_that_fit_do_not_scroll() {
+        let mut app = app_with(1, false);
+        app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
+        let mut h = open(app, vec2(600.0, 520.0));
+        let first = |h: &Installed| h.query_all_by_label("Page 1").map(|page| page.rect()).min_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        let before = first(&h).expect("page 1 shows");
+        event(&mut h, Event::PointerMoved(before.center()), Modifiers::NONE);
+        for delta in [vec2(0.0, -40.0), vec2(-40.0, 0.0)] {
+            for _ in 0..5 {
+                let wheel = Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                };
+                event(&mut h, wheel, Modifiers::NONE);
+            }
+            steps(&mut h, 10);
+            assert_eq!(first(&h), Some(before), "wheel {delta:?}");
+        }
+    }
+
     /// The area follows the current page: going to a page far down brings its spread into view, once.
     #[test]
     fn the_pages_area_follows_the_current_page() {
