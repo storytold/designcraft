@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::render::screen_options;
+use super::render::{DisplayKey, display_key, screen_options};
 use super::{Affine, CanvasLayout, Color32, DesignApp, Document, Overlay, Rect, Xf};
 
 #[derive(Clone, PartialEq)]
@@ -8,6 +8,11 @@ struct Key {
     document: u64,
     revision: u64,
     images: u64,
+    links: u64,
+    color_management: u64,
+    display: DisplayKey,
+    scale_strokes: bool,
+    background: Color32,
     view: Affine,
     size: (u32, u32),
     graphic: Overlay,
@@ -42,10 +47,21 @@ pub(super) fn paint(
     let size = ((f64::from(rect.width()) * scale).ceil() as u32, (f64::from(rect.height()) * scale).ceil() as u32);
     let view = xf.affine(scale, rect.min);
     let Some(state) = app.session.active() else { return };
-    let key =
-        Key { document: state.uid, revision: state.revision, images: designcraft_render::images::generation(), view, size, graphic: overlay.clone() };
+    let key = Key {
+        document: state.uid,
+        revision: state.revision,
+        images: designcraft_render::images::generation(),
+        links: designcraft_doc::asset_data::link_generation(),
+        color_management: designcraft_color::cms::generation(),
+        display: display_key(app),
+        scale_strokes: app.session.prefs.scale_strokes,
+        background,
+        view,
+        size,
+        graphic: overlay.clone(),
+    };
     let ctx = painter.ctx();
-    let cache_id = egui::Id::unique(("anchored-resize-preview", app.pane, key.document));
+    let cache_id = egui::Id::unique(("anchored-resize-preview", ctx.viewport_id(), app.pane));
     let cached = ctx.data(|data| data.get_temp::<(Key, egui::TextureHandle)>(cache_id));
     let texture = if let Some((_, texture)) = cached.as_ref().filter(|(old, _)| old == &key) {
         texture.clone()
