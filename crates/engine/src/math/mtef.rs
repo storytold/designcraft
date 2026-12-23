@@ -1136,20 +1136,6 @@ mod tests {
 
     #[test]
     fn place_and_convert_mathtype_graphics_with_fallback() {
-        fn b64(bytes: &[u8]) -> String {
-            const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-            let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-            for chunk in bytes.chunks(3) {
-                let b0 = chunk[0] as usize;
-                let b1 = *chunk.get(1).unwrap_or(&0) as usize;
-                let b2 = *chunk.get(2).unwrap_or(&0) as usize;
-                out.push(T[b0 >> 2] as char);
-                out.push(T[((b0 & 3) << 4) | (b1 >> 4)] as char);
-                out.push(if chunk.len() > 1 { T[((b1 & 0xF) << 2) | (b2 >> 6)] as char } else { '=' });
-                out.push(if chunk.len() > 2 { T[b2 & 0x3F] as char } else { '=' });
-            }
-            out
-        }
         let mtef = sample_fraction_mtef();
         let comment = encode_mathtype_text(&mtef);
         let eps = format!("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 60 24\n{comment}%%EOF\n");
@@ -1437,6 +1423,117 @@ mod tests {
                 mutated[i] = val;
                 let _ = mtef_to_latex(&mutated);
             }
+        }
+    }
+
+    fn b64(bytes: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as usize;
+            let b1 = *chunk.get(1).unwrap_or(&0) as usize;
+            let b2 = *chunk.get(2).unwrap_or(&0) as usize;
+            out.push(T[b0 >> 2] as char);
+            out.push(T[((b0 & 3) << 4) | (b1 >> 4)] as char);
+            out.push(if chunk.len() > 1 { T[((b1 & 0xF) << 2) | (b2 >> 6)] as char } else { '=' });
+            out.push(if chunk.len() > 2 { T[b2 & 0x3F] as char } else { '=' });
+        }
+        out
+    }
+
+    /// A one-page PDF whose content is an MTEF comment, with `catalog` added to its catalog.
+    fn mathtype_pdf(catalog: &str) -> Vec<u8> {
+        let comment = encode_mathtype_text(&sample_fraction_mtef());
+        let objects = [
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] /Contents 4 0 R >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{comment}\nendstream", comment.len() + 1),
+            "<< /Type /OCG /Name (Math) >>".to_string(),
+        ];
+        let mut pdf = String::from("%PDF-1.5\n");
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", i + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1));
+        for off in offsets {
+            pdf.push_str(&format!("{off:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1));
+        pdf.into_bytes()
+    }
+
+    fn place_pdf(s: &mut crate::Session, bytes: &[u8], extra: serde_json::Value) -> serde_json::Value {
+        let mut p = serde_json::json!({"name": "eq.pdf", "base64": b64(bytes), "x": 72, "y": 72});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        s.execute("file.place", &p).unwrap()
+    }
+
+    const OFF_LAYER: &str = "/OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >>";
+    const ON_LAYER: &str = "/OCProperties << /OCGs [5 0 R] /D << >> >>";
+
+    #[test]
+    fn a_pdf_with_layers_never_becomes_an_equation() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        // Control: without layers the same file opens as an equation.
+        assert_eq!(place_pdf(&mut s, &mathtype_pdf(""), serde_json::json!({"equation": true}))["equation"], true);
+        for layers in [OFF_LAYER, ON_LAYER] {
+            let direct = place_pdf(&mut s, &mathtype_pdf(layers), serde_json::json!({"equation": true}));
+            assert!(direct.get("equation").is_none(), "place: {layers}");
+            let id = designcraft_doc::ItemId(direct["id"].as_u64().unwrap());
+            assert_eq!(crate::math::equation(&s.doc().unwrap().doc, id), None, "dialog: {layers}");
+            let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+            assert_eq!(conv["converted"], serde_json::json!([]), "convert: {layers}");
+        }
+    }
+
+    #[test]
+    fn a_placement_with_a_layer_choice_or_clipping_crop_is_not_converted() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        let placed = |s: &mut crate::Session, extra| {
+            let r = place_pdf(s, &mathtype_pdf(""), extra);
+            designcraft_doc::ItemId(r["id"].as_u64().unwrap())
+        };
+        let converts = |s: &crate::Session, id| crate::math::equation(&s.doc().unwrap().doc, id).is_some();
+
+        let hidden = placed(&mut s, serde_json::json!({}));
+        assert!(converts(&s, hidden));
+        s.edit(|d, _| {
+            d.item_mut(hidden).unwrap().pdf_hidden_layers = vec!["Math".into()];
+            Ok(serde_json::Value::Null)
+        })
+        .unwrap();
+        assert!(!converts(&s, hidden), "Object Layer Options");
+
+        let imported = placed(&mut s, serde_json::json!({}));
+        s.edit(|d, _| {
+            let layer = [("Name".to_string(), "Math".to_string()), ("CurrentVisibility".to_string(), "false".to_string())];
+            let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(imported).unwrap().content else { panic!("graphic") };
+            g.layer_options = Some(Box::new(designcraft_doc::GraphicLayerOptions { layers: vec![layer.into()], ..Default::default() }));
+            Ok(serde_json::Value::Null)
+        })
+        .unwrap();
+        assert!(!converts(&s, imported), "imported layer options");
+
+        let trimmed = placed(&mut s, serde_json::json!({"pdfCrop": "trim"}));
+        assert!(!converts(&s, trimmed), "clipping crop");
+    }
+
+    #[test]
+    fn placing_with_another_pdf_box_keeps_the_graphic() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        let pdf = mathtype_pdf("");
+        let default = place_pdf(&mut s, &pdf, serde_json::json!({"equation": true, "pdfCrop": "crop"}));
+        assert_eq!(default["equation"], true);
+        for crop in ["art", "trim", "bleed", "media", "contentVisible", "contentAll"] {
+            let r = place_pdf(&mut s, &pdf, serde_json::json!({"equation": true, "pdfCrop": crop}));
+            assert!(r.get("equation").is_none(), "{crop}");
         }
     }
 }

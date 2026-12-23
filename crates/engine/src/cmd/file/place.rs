@@ -145,6 +145,8 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     if open_as_equation
         && target_frame.is_none()
         && !load_cursor_param
+        // Another page box asks for that region of the graphic, which an equation can't show.
+        && pdf_crop == PdfCrop::Crop
         && let Some(res) = try_place_equation(s, (&mime, &bytes, pdf_page as usize), (want_w, nw, nh), (spread, lid, px, py))?
     {
         return Ok(res);
@@ -258,6 +260,10 @@ fn try_place_equation(
     (want_w, nw, nh): (Option<f64>, f64, f64),
     (spread, lid, px, py): (designcraft_doc::SpreadRef, designcraft_doc::LayerId, Option<f64>, Option<f64>),
 ) -> Result<Option<Value>> {
+    // Optional content may hide what the MathType data describes.
+    if mime == "application/pdf" && designcraft_render::pdf_may_hide_content(bytes) {
+        return Ok(None);
+    }
     let Some(latex) = crate::math::mtef::graphic_to_latex(mime, bytes, pdf_page) else {
         return Ok(None);
     };

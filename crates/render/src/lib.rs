@@ -31,7 +31,7 @@ mod grid;
 mod pdf_bounds;
 mod pdf_layers;
 pub mod proxy;
-pub use pdf_layers::{pdf_hide_layers, pdf_layers};
+pub use pdf_layers::{pdf_hide_layers, pdf_layers, pdf_may_hide_content};
 
 mod color;
 mod decode;

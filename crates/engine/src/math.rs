@@ -958,8 +958,10 @@ pub fn to_svg(latex: &str, size: f64) -> (Vec<u8>, (f64, f64)) {
 
 /// The LaTeX and point size of an equation placed by `math.insert` (an SVG graphic named
 /// `math.svg` whose alt text is the LaTeX), or a placed EPS, PDF, or SVG graphic carrying
-/// MathType (MTEF) data, so it can be edited. `None` for any other item.
+/// MathType (MTEF) data, so it can be edited. `None` for any other item, and for a PDF whose
+/// layers or page box may show only part of what that data describes.
 pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) -> Option<(String, f64)> {
+    use designcraft_doc::PdfCrop;
     let it = doc.item(id)?;
     let g = it.graphic()?;
     let asset = doc.assets.get(&g.asset)?;
@@ -967,6 +969,13 @@ pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) ->
         it.alt_text.clone()
     } else if matches!(asset.mime.as_str(), "application/postscript" | "application/pdf" | "image/svg+xml") {
         let bytes = asset.data.load().ok()?;
+        // MathType data is read without regard to layers or page boxes.
+        let layer_choice = !it.pdf_hidden_layers.is_empty()
+            || (!it.has_pdf_layer_override() && g.layer_options.as_ref().is_some_and(|o| o.has_visibility_overrides()));
+        let clipping_box = matches!(asset.pdf_crop, PdfCrop::Art | PdfCrop::Trim | PdfCrop::Bleed);
+        if asset.mime == "application/pdf" && (layer_choice || clipping_box || designcraft_render::pdf_may_hide_content(&bytes)) {
+            return None;
+        }
         mtef::graphic_to_latex(&asset.mime, &bytes, asset.page as usize)?
     } else {
         return None;
