@@ -155,9 +155,11 @@ pub fn print_color(doc: &Document, opts: &PdfOptions) -> bool {
             || opts.output.conversion != crate::ColorConversion::None)
 }
 
-/// Like [`export_pdf`], also returning warnings about approximated or dropped features.
+/// Like [`export_pdf`], also returning warnings about approximated or dropped features. Colours
+/// are written in `doc`'s own colour context (its profiles and intents over the working settings),
+/// whichever document is shown.
 pub fn export_pdf_with_report(doc: &Document, cache: &Cache, opts: &PdfOptions) -> Result<ExportReport> {
-    write::guard(|| export_pdf_with_report_inner(doc, cache, opts, &designcraft_color::cms::active()))
+    write::guard(|| export_pdf_with_report_inner(doc, cache, opts, &designcraft_color::cms::for_document(&doc.color_profiles)))
 }
 
 /// [`export_pdf_with_report`] with the colour settings of `cms` for the print output, rather than
@@ -173,27 +175,39 @@ pub(crate) fn form_fields_exported(standard: Standard) -> bool {
     !matches!(standard, Standard::PdfX4 | Standard::PdfX1a | Standard::PdfA2b)
 }
 
+/// Whether buttons carry their actions as push-button fields with event actions: an interactive
+/// PDF of a standard that takes form fields. Otherwise a button keeps one link annotation.
+pub(crate) fn buttons_interactive(opts: &PdfOptions) -> bool {
+    opts.media && form_fields_exported(opts.standard)
+}
+
 /// Form fields (Buttons and Forms) and, for interactive PDF, video and sound; not in PDF/X
 /// or PDF/A: this update comes after krilla's validator ran, and its NeedAppearances fields and
 /// Screen annotations aren't allowed in PDF/A.
 ///
-/// `hide_field_text`: the export left the field frames' text out for their widgets. On the second
-/// pass it is false, so the text is drawn; then no field widget is added, or the widget would sit
-/// over text that can still be extracted (#3659). Media is still added.
+/// `hide_field_text`: the export left the field frames' text out for their widgets, and wrote
+/// buttons without links where they become push-button fields ([`buttons_interactive`]). On the
+/// second pass it is false: the text is drawn and buttons are links, so no field or button widget is
+/// added, or it would sit over text that can still be extracted (#3659). Media is still added.
 ///
 /// False when fields were left out because the written file's structure couldn't be read, so the
-/// frames whose text stood in for their widgets must be drawn again.
+/// frames whose text stood in for their widgets must be drawn again, and buttons written as links.
 fn add_form_fields(
     bytes: &mut Vec<u8>,
     warnings: &mut Vec<String>,
     doc: &Document,
+    cache: &Cache,
     sheets: &[Sheet],
     opts: &PdfOptions,
     hide_field_text: bool,
 ) -> bool {
     let fields = crate::forms::collect(doc, sheets);
     let media = if opts.media { crate::forms::collect_media(doc, sheets) } else { Vec::new() };
-    if fields.is_empty() && media.is_empty() {
+    let interactive = buttons_interactive(opts) && hide_field_text;
+    let buttons = interactive && crate::forms::actions::any(doc, sheets);
+    // The button pass also hides the widgets of form fields that start hidden.
+    let actions = buttons || (interactive && crate::forms::actions::any_hidden_field(doc, sheets));
+    if fields.is_empty() && media.is_empty() && !buttons {
         return true;
     }
     if !form_fields_exported(opts.standard) {
@@ -208,18 +222,34 @@ fn add_form_fields(
         }
         Vec::new()
     };
-    if fields.is_empty() && media.is_empty() {
+    if fields.is_empty() && media.is_empty() && !buttons {
         return true;
     }
     match crate::forms::add_fields(&*bytes, &fields, &media) {
-        Some(b) => {
+        Some((b, widgets)) => {
             *bytes = b;
+            if actions {
+                let placed: Vec<_> = crate::forms::field_ids(doc, sheets)
+                    .into_iter()
+                    .zip(&fields)
+                    .zip(widgets)
+                    .filter_map(|((id, f), w)| Some((id, f.0, w?)))
+                    .collect();
+                match crate::forms::actions::add(bytes, doc, cache, sheets, &placed) {
+                    Some(b) => *bytes = b,
+                    // The pages drew buttons with no link and their targets behind optional content:
+                    // the export is redone with links, and that pass warns.
+                    None => return false,
+                }
+            }
             true
         }
         None => {
-            warnings.push("form fields and media couldn't be added to this PDF".into());
-            // Media alone leaves no frame text behind, so only fields need the export redone.
-            fields.is_empty()
+            let what = if buttons { "form fields, media and button actions" } else { "form fields and media" };
+            warnings.push(format!("{what} couldn't be added to this PDF"));
+            // Media alone leaves no frame text behind, so only fields need the export redone; so do
+            // buttons, which got no link and whose hidden targets sit behind optional content.
+            fields.is_empty() && !buttons
         }
     }
 }
@@ -228,8 +258,94 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
     export_with_form_fields(doc, cache, opts, cms, true)
 }
 
+/// The optional content groups of the items buttons show or hide, made before the pages draw them,
+/// and every text anchor as a named destination, so jumps from other files resolve; where names
+/// repeat, the earliest page wins.
+fn add_button_targets(
+    pdf: &mut krilla::Document,
+    doc: &Document,
+    cache: &Cache,
+    sheets: &[Sheet],
+) -> HashMap<designcraft_doc::ItemId, krilla::optional_content::OcgId> {
+    let mut groups = HashMap::new();
+    for (id, visible) in crate::forms::actions::show_groups(doc, sheets) {
+        groups.insert(id, pdf.add_optional_content_group(crate::forms::actions::show_group_name(id), visible));
+    }
+    let index = cache.xref_index(doc);
+    let mut anchors: Vec<(usize, &str)> = doc
+        .stories
+        .values()
+        .flat_map(|st| st.anchors.iter())
+        .filter(|a| !a.name.is_empty())
+        .filter_map(|a| Some((crate::links::sheet_of_page(doc, sheets, index.page_index(a.id)?)?, a.name.as_str())))
+        .collect();
+    anchors.sort_by_key(|(i, _)| *i);
+    for (i, name) in anchors {
+        let dest = krilla::destination::XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0));
+        // A repeated name keeps its first destination.
+        let _ = pdf.register_named_destination(krilla::destination::NamedDestination::new(name.to_string(), dest));
+    }
+    groups
+}
+
+/// One warning per item of the exported pages that starts hidden until triggered with no action in
+/// an interactive PDF able to show it.
+fn never_shown_warnings(doc: &Document, sheets: &[Sheet]) -> Vec<String> {
+    crate::forms::actions::never_shown(doc, sheets)
+        .into_iter()
+        .map(|it| {
+            let name = if it.name.is_empty() { format!("Object {}", it.id.0) } else { it.name.clone() };
+            format!("\"{name}\" is hidden until triggered, but no action in this PDF shows it")
+        })
+        .collect()
+}
+
+/// One warning per item that starts hidden until triggered but that an interactive PDF draws
+/// visible: each item [`Exporter::visit_drawn`] visits on `sheets` that starts hidden and is drawn
+/// neither in a show/hide group of its own nor inside an item whose group starts off. Groups are
+/// made only for the spreads' own items, so this is an item on a parent page, anchored in text or
+/// in a state a frame draws with the rest.
+fn never_hidden_warnings(ex: &mut Exporter, doc: &Document, sheets: &[Sheet]) -> Vec<String> {
+    let starts_off: std::collections::HashSet<designcraft_doc::ItemId> =
+        crate::forms::actions::show_groups(doc, sheets).into_iter().filter(|&(_, visible)| !visible).map(|(id, _)| id).collect();
+    let views: Vec<(usize, Rect)> = sheets.iter().map(|sh| (sh.spread, sh.bleed)).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    ex.visit_drawn(&views, &mut |it, _, outer| {
+        if crate::forms::actions::starts_hidden(it)
+            && !starts_off.contains(&it.id)
+            && !outer.iter().any(|id| starts_off.contains(id))
+            && seen.insert(it.id)
+        {
+            let name = if it.name.is_empty() { format!("Object {}", it.id.0) } else { it.name.clone() };
+            out.push(format!("\"{name}\" is hidden until triggered, but this PDF can't hide it where it is drawn, so it shows"));
+        }
+    });
+    out
+}
+
+/// The warning for the button actions a PDF without push-button fields leaves out, if any.
+/// `failed`: the PDF was to be interactive, but its fields couldn't be added.
+fn left_out_warning(doc: &Document, sheets: &[Sheet], opts: &PdfOptions, failed: bool) -> Option<String> {
+    let n = crate::forms::actions::left_out(doc, sheets);
+    if failed {
+        return crate::forms::actions::any(doc, sheets).then(|| {
+            let lost = if n > 0 { format!(", and {n} button actions were left out") } else { String::new() };
+            format!("button actions couldn't be added to this PDF: each button keeps at most one link{lost}")
+        });
+    }
+    (n > 0).then(|| {
+        if form_fields_exported(opts.standard) {
+            format!("{n} button actions were left out: only an interactive PDF carries them")
+        } else {
+            format!("{}: {n} button actions were left out", opts.standard.label())
+        }
+    })
+}
+
 /// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
-/// instead when the fields can't be added (the export is redone once without this).
+/// instead when the fields can't be added (the export is redone once without this). The redo
+/// also writes buttons as links, without push-button fields or show/hide groups.
 fn export_with_form_fields(
     doc: &Document,
     cache: &Cache,
@@ -324,6 +440,7 @@ fn export_with_form_fields(
         variants: HashMap::new(),
         kept_layers: HashMap::new(),
         has_optional_content: false,
+        show_groups: HashMap::new(),
         #[cfg(test)]
         pdf_preparations: 0,
         layer_error: None,
@@ -336,9 +453,11 @@ fn export_with_form_fields(
         srgb: srgb && crate::rgb_output(opts),
         to_cmyk,
         x1a_process,
+        cms: std::sync::Arc::new(cms.clone()),
         tags: Vec::new(),
         story_tags: HashMap::new(),
         tag_story: None,
+        tag_through: false,
         tag_anchor: None,
         anchored_tags: std::collections::BTreeMap::new(),
         text_area: None,
@@ -351,6 +470,11 @@ fn export_with_form_fields(
     }
     if let Some(o) = crate::links::outline(doc, &sheets) {
         pdf.set_outline(o);
+    }
+    // The redo after the fields couldn't be added writes buttons as links.
+    let interactive = buttons_interactive(opts) && hide_field_text;
+    if interactive {
+        ex.show_groups = add_button_targets(pdf, doc, cache, &sheets);
     }
     // Link annotations on tagged text by (story, paragraph), for the structure tree.
     let mut link_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>> = HashMap::new();
@@ -385,7 +509,7 @@ fn export_with_form_fields(
         }
         s.pop();
         s.finish();
-        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx);
+        let (plain, linked) = crate::links::annotations(doc, cache, &sheets, sheet_idx, interactive);
         for a in plain {
             page.add_annotation(a);
         }
@@ -401,6 +525,11 @@ fn export_with_form_fields(
     if opts.tagged {
         pdf.set_tag_tree(ex.tag_tree(link_tags));
     }
+    let button_warnings: Vec<String> = if interactive {
+        never_shown_warnings(doc, &sheets).into_iter().chain(never_hidden_warnings(&mut ex, doc, &sheets)).collect()
+    } else {
+        left_out_warning(doc, &sheets, opts, buttons_interactive(opts)).into_iter().collect()
+    };
     ex.check_placed_versions()?;
     if let Some(error) = ex.layer_error {
         return Err(error);
@@ -410,7 +539,8 @@ fn export_with_form_fields(
     if ex.has_optional_content {
         bytes = crate::optional_content::register(&bytes)?;
     }
-    let added = add_form_fields(&mut bytes, &mut warnings, doc, &sheets, opts, hide_field_text);
+    let added = add_form_fields(&mut bytes, &mut warnings, doc, cache, &sheets, opts, hide_field_text);
+    warnings.extend(button_warnings);
     if !added && hide_field_text {
         // The field frames' text was left out for widgets that never arrived: export again with it
         // drawn, so the page shows the text rather than nothing (#2810).
@@ -423,7 +553,7 @@ fn export_with_form_fields(
             None => warnings.push("PDF/X-4: the XMP metadata date couldn't be added".into()),
         }
     }
-    bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), opts.standard, &mut warnings)?;
+    bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), cms, opts.standard, &mut warnings)?;
     if opts.standard == Standard::PdfX4 {
         for issue in crate::pdfx::check_pdfx4(&bytes) {
             warnings.push(format!("PDF/X-4: {issue}"));
@@ -561,6 +691,7 @@ mod second_pass_tests {
         let mid = ItemId(d.alloc());
         let mut media = Item::new(mid, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(36.0, 300.0, 200.0, 380.0)));
         media.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (164.0, 80.0),
@@ -571,6 +702,7 @@ mod second_pass_tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         media.media = Some(MediaOptions::default());
         d.insert_item(SpreadRef::Doc(0), media, None).unwrap();

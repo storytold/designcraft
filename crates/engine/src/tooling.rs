@@ -515,6 +515,7 @@ impl Session {
             && let Some(it) = st.interaction.take()
         {
             // Nothing changed: the document goes back to the state and revision it began with.
+            st.doc.keep_ids_taken();
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
@@ -534,6 +535,7 @@ impl Session {
         } else if let Some(st) = self.docs.iter_mut().find(|st| st.uid == uid)
             && let Some(it) = st.interaction.take()
         {
+            st.doc.keep_ids_taken();
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
