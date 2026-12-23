@@ -34,6 +34,17 @@ fn idml_path_brackets(pt: &designcraft_doc::PathType, path: &PathData) -> (f64, 
             }
             (s_idml, e_idml)
         }
+    } else if warp.is_closed()
+        && len.is_finite()
+        && len >= IDML_STEP
+        && quant(u_start) >= quant(len)
+        && (quant(u_end) >= quant(len) || quant(u_end) == 0.0)
+        && span < IDML_STEP
+    {
+        // An unflipped closed-path terminal empty span at `len` can round upward past the
+        // measured perimeter in IDML; emit `0, 0` so re-import keeps a zero span instead of
+        // wrapping across the seam.
+        (0.0, 0.0)
     } else {
         let mut s_idml = u_start;
         let mut e_idml = u_end;

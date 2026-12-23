@@ -68,7 +68,8 @@ fn idml_path_type(tp: &craft_idml::model::TextPath, path: &PathData) -> designcr
             .filter(|e| *e < end_limit && !(seam_start && *e <= 0.0));
         (start, end)
     } else {
-        let start = tp.start_bracket().filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
+        let raw_start = tp.start_bracket().filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
+        let start = if len.is_finite() && len > 0.0 { raw_start.min(len) } else { raw_start };
         // At (or past) the path's length it is the path's end: no end bracket.
         let end = tp.end_bracket().filter(|e| e.is_finite() && *e >= 0.0).filter(|e| *e < end_limit);
         (start, end)

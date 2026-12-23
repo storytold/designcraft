@@ -108,8 +108,9 @@ enum Drag {
         start: Point,
     },
     /// Dragging a type-on-a-path bracket along its path (`end`: the end bracket).
-    /// On a closed path, `closed` holds `(prev, span, other, fixed_at_seam)` so dragging
-    /// wraps smoothly across the seam while stopping at the other bracket.
+    /// On a closed path, `closed` holds `(prev_raw, raw_span, other, fixed_at_seam)` where
+    /// `prev_raw` and `raw_span` track unwrapped pointer movement before clamping, so dragging
+    /// wraps smoothly across the seam while staying stopped at the other bracket.
     Bracket {
         id: ItemId,
         end: bool,
@@ -1417,10 +1418,11 @@ impl SelectionTool {
         }
         let raw = warp.nearest(xf.inverse() * p);
         let len = warp.length();
-        let s = if let Some((prev, span, other, fixed_at_seam)) = closed
+        let s = if let Some((prev, raw_span, other, fixed_at_seam)) = closed
             && warp.is_closed()
             && len.is_finite()
             && len > 0.0
+            && raw.is_finite()
         {
             let mut delta = raw - prev;
             if delta > len * 0.5 {
@@ -1429,15 +1431,16 @@ impl SelectionTool {
                 delta += len;
             }
             let max_span = if fixed_at_seam { len } else { (len - 1e-3).max(0.0) };
-            let new_span = if end { (span + delta).clamp(0.0, max_span) } else { (span - delta).clamp(0.0, max_span) };
+            let next_raw_span = if end { raw_span + delta } else { raw_span - delta };
+            let clamped = next_raw_span.clamp(0.0, max_span);
             let s = if end {
-                let raw_s = other + new_span;
+                let raw_s = other + clamped;
                 if raw_s > len { raw_s - len } else { raw_s }
             } else {
-                let raw_s = other - new_span;
+                let raw_s = other - clamped;
                 if raw_s < 0.0 { raw_s + len } else { raw_s }
             };
-            self.drag = Drag::Bracket { id, end, closed: Some((s, new_span, other, fixed_at_seam)) };
+            self.drag = Drag::Bracket { id, end, closed: Some((raw, next_raw_span, other, fixed_at_seam)) };
             s
         } else {
             raw

@@ -2782,6 +2782,54 @@ fn closed_path_bracket_drag_clamps_and_wraps() {
     let a = t.pointer(&cx, &ev(PointerKind::Drag, at(90.0, 20.0)));
     let [Action::Preview(_, p)] = a.as_slice() else { panic!("{a:?}") };
     assert!((p["end"].as_f64().unwrap() - 10.0).abs() < 1e-6, "wrapped past seam to 10: {p}");
+
+    // Continuing to drag end backward past start=135 keeps it clamped at 135 (no seam-wrap jump to 240),
+    // and moving back forward reopens the span only after crossing back past 135.
+    let mut t = create("selection");
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Down, at(80.0, 0.0))), vec![Action::Begin("Move Bracket".into())]);
+    for (pt, want) in [
+        (at(40.0, 0.0), 160.0),
+        (at(10.0, 0.0), 135.0),
+        (at(0.0, 20.0), 135.0),
+        (at(40.0, 20.0), 135.0),
+        (at(80.0, 20.0), 135.0),
+        (at(100.0, 20.0), 135.0),
+        (at(40.0, 20.0), 135.0),
+        (at(0.0, 0.0), 135.0),
+        (at(30.0, 0.0), 150.0),
+    ] {
+        let a = t.pointer(&cx, &ev(PointerKind::Drag, pt));
+        let [Action::Preview(_, p)] = a.as_slice() else { panic!("{a:?}") };
+        assert!((p["end"].as_f64().unwrap() - want).abs() < 1e-6, "pt={pt:?}, want={want}: {p}");
+    }
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Up, at(30.0, 0.0))), vec![Action::Commit]);
+
+    // Dragging start forward past end=200 and across the seam stays clamped at 200.
+    let mut t = create("selection");
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Down, at(15.0, 0.0))), vec![Action::Begin("Move Bracket".into())]);
+    for (pt, want) in [(at(50.0, 0.0), 170.0), (at(90.0, 0.0), 200.0), (at(100.0, 10.0), 200.0), (at(80.0, 20.0), 200.0), (at(10.0, 20.0), 200.0)] {
+        let a = t.pointer(&cx, &ev(PointerKind::Drag, pt));
+        let [Action::Preview(_, p)] = a.as_slice() else { panic!("{a:?}") };
+        assert!((p["start"].as_f64().unwrap() - want).abs() < 1e-6, "pt={pt:?}, want={want}: {p}");
+    }
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Up, at(10.0, 20.0))), vec![Action::Commit]);
+
+    // Dragging end forward past max_span stays clamped at 135 - 1e-3 without wrapping or reopening.
+    let mut t = create("selection");
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Down, at(80.0, 0.0))), vec![Action::Begin("Move Bracket".into())]);
+    for (pt, want) in [
+        (at(100.0, 15.0), 235.0),
+        (at(60.0, 20.0), 40.0),
+        (at(0.0, 10.0), 110.0),
+        (at(20.0, 0.0), 135.0 - 1e-3),
+        (at(80.0, 0.0), 135.0 - 1e-3),
+        (at(70.0, 20.0), 135.0 - 1e-3),
+    ] {
+        let a = t.pointer(&cx, &ev(PointerKind::Drag, pt));
+        let [Action::Preview(_, p)] = a.as_slice() else { panic!("{a:?}") };
+        assert!((p["end"].as_f64().unwrap() - want).abs() < 1e-6, "pt={pt:?}, want={want}: {p}");
+    }
+    assert_eq!(t.pointer(&cx, &ev(PointerKind::Up, at(70.0, 20.0))), vec![Action::Commit]);
 }
 
 #[test]

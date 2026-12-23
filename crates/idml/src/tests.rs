@@ -5737,6 +5737,79 @@ fn flipped_closed_path_seam_spans_round_trip() {
     assert_eq!(pt.end, None);
 }
 
+#[test]
+fn unflipped_closed_path_terminal_empty_span_survives_upward_perimeter_rounding() {
+    let tri = designcraft_geom::PathData::single(designcraft_geom::SubPath::polyline(
+        &[designcraft_geom::Point::new(0.0, 0.0), designcraft_geom::Point::new(100.0, 0.0), designcraft_geom::Point::new(0.0, 50.0)],
+        true,
+    ));
+    let warp = designcraft_geom::warp::PathWarp::new(&tri.to_bezpath(), false);
+    let len = warp.length();
+    assert!((len * 1e9).round() * 1e-9 > len, "triangle perimeter must round upward at IDML 1e-9 precision: {len}");
+
+    let round_trip = |start: f64, end: Option<f64>, flip: bool| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let id = designcraft_doc::ItemId(d.alloc());
+        let mut it = designcraft_doc::Item::new(id, lid, Shape::Polygon, tri.clone());
+        let sid = designcraft_doc::StoryId(d.alloc());
+        let mut tf = designcraft_doc::TextFrame { story: sid, options: Default::default() };
+        tf.options.path = Some(designcraft_doc::PathType { start, end, flip, align: designcraft_doc::PathAlign::Baseline });
+        it.content = designcraft_doc::Content::Text(tf);
+        let mut story = designcraft_doc::Story::with_text(sid, "Tri", Default::default());
+        story.frames = vec![id];
+        d.stories.insert(sid, std::sync::Arc::new(story));
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+        let bytes = export_idml(&d);
+        let spread_xml = zip_text(&bytes, "Spreads/");
+        let back = import_idml(&bytes).unwrap();
+        let pt = back.spreads[0].items[0].text_frame().unwrap().options.path.clone().unwrap();
+        (spread_xml, pt)
+    };
+
+    for end in [None, Some(0.0)] {
+        let (spread_xml, pt) = round_trip(len, end, false);
+        assert!(spread_xml.contains(r#"StartBracket="0""#), "expected StartBracket=\"0\" for end={end:?}: {spread_xml}");
+        assert!(spread_xml.contains(r#"EndBracket="0""#), "expected EndBracket=\"0\" for end={end:?}: {spread_xml}");
+        assert_eq!(warp.span(pt.start, pt.end), 0.0, "end={end:?}: {pt:?}");
+    }
+
+    let (_, full) = round_trip(0.0, None, false);
+    assert!((warp.span(full.start, full.end) - len).abs() < 1e-6, "full loop preserved: {full:?}");
+
+    let (_, flipped_empty) = round_trip(len, None, true);
+    assert_eq!(warp.span(flipped_empty.start, flipped_empty.end), 0.0, "flipped empty preserved: {flipped_empty:?}");
+
+    // Raw external IDML with upward-rounded unflipped terminal brackets also stays empty on import.
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_s1.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <Polygon Self="tri_empty">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="100 0"/><PathPointType Anchor="0 50"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp1" ParentStory="s1" StartBracket="261.803398875" EndBracket="261.803398875"/>
+    </Polygon>
+  </Spread>
+</idPkg:Spread>"#;
+    let story = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="s1"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Empty</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let raw = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread), ("Stories/Story_s1.xml", story)])).unwrap();
+    let pt = raw.spreads[0].items[0].text_frame().unwrap().options.path.clone().unwrap();
+    assert_eq!(warp.span(pt.start, pt.end), 0.0, "raw upward-rounded unflipped empty span: {pt:?}");
+}
+
 /// A `.indd` whose text-on-path the converter writes as a `TextFrame` item (its own
 /// `ParentStory` an empty story) with the real text in a nested `TextPath` child: the text
 /// must survive import, not be dropped with the empty `ParentStory` (#3522).
