@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::table_levels::{region_style, regions_at};
 use super::{BASIC_TABLE, CellChain, NO_TABLE_STYLE, Styles, TableStyle, restyle_cell, restyle_table};
 use crate::story::Story;
-use crate::table::{Cell, Table};
+use crate::table::{Cell, RowKind, Table};
 
 /// How the tables anchored in copied text itself land. Tables nested in their cells, and in the
 /// text's notes, always land as [`CopiedTables::Whole`].
@@ -15,7 +15,7 @@ pub enum CopiedTables<'a> {
     /// Copied as they are: a cell's region styles are those of its place in the table.
     Whole,
     /// One table cut out of another, whose cells had these region style names there, row by row
-    /// ([`Styles::region_names`]).
+    /// ([`Styles::region_names`]). Header or footer rows cut out alone land as body rows.
     CutOut(&'a [Vec<String>]),
     /// Only carriers of cells that go into another table: the caller settles those cells where
     /// they end ([`Styles::copied_chains`]).
@@ -117,8 +117,9 @@ impl Styles {
     /// without one takes the winning region style of its place. Table options move the same way
     /// ([`restyle_table`]). Unlinked cells stay as they are. So does the look of a table or cell
     /// whose style is in `from` and not here: nothing here could give it back. `top` says how the
-    /// tables anchored in `st` itself were copied. True when something changed; text that needs no
-    /// change is not touched.
+    /// tables anchored in `st` itself were copied; one cut out without a body row lands with its
+    /// rows as body rows of the same look. True when something changed; text that needs no change
+    /// is not touched.
     pub fn land_copied_tables(&self, st: &mut Story, from: &Styles, top: CopiedTables) -> bool {
         // The same catalog: only cells cut out of their table can be in other regions than before.
         if std::ptr::eq(self, from) && !matches!(top, CopiedTables::CutOut(_)) {
@@ -127,7 +128,7 @@ impl Styles {
         let needs = |t: &Table| self.moves_table(t, from, None);
         let top_needs = |t: &Table| match top {
             CopiedTables::Whole => needs(t),
-            CopiedTables::CutOut(regions) => self.moves_table(t, from, Some(regions)),
+            CopiedTables::CutOut(regions) => t.body_rows().is_empty() || self.moves_table(t, from, Some(regions)),
             CopiedTables::Cells => false,
         };
         let mut changed = false;
@@ -141,6 +142,10 @@ impl Styles {
             if own {
                 let regions = if let CopiedTables::CutOut(regions) = top { Some(regions) } else { None };
                 changed |= self.move_table(t, from, regions);
+                if regions.is_some() && t.body_rows().is_empty() {
+                    self.make_all_rows_body(t);
+                    changed = true;
+                }
             }
             if nested {
                 for c in &mut t.cells {
@@ -181,6 +186,38 @@ impl Styles {
             changed |= !m.new.is_style_of(cell) && m.new.set_style_of(cell);
         }
         changed
+    }
+
+    /// Makes every row of `t`, which has header or footer rows alone, a body row that looks as it
+    /// did. A linked cell without a direct style takes the header or footer style it had as one,
+    /// and its values stay. The alternating row fills and strokes, which leave header and footer
+    /// rows alone, skip the header rows from the start and the footer rows from the end, so rows
+    /// added next to them on the body's side follow the pattern. A cell with a direct style keeps
+    /// it, and what its region style gave it stays as its own values where the body region's style
+    /// gives another. Start Row and Keep with Next Row, which layout ignores on header and footer
+    /// rows, are cleared.
+    fn make_all_rows_body(&self, t: &mut Table) {
+        let ts = self.table_style_of(t);
+        let was = RegionSlots::of(&ts, t);
+        let [header, footer] = [t.header_rows(), t.footer_rows()].map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+        for row in &mut t.rows {
+            row.kind = RowKind::Body;
+            row.start = crate::StartParagraph::Anywhere;
+            row.keep_with_next = false;
+        }
+        let now = RegionSlots::of(&ts, t);
+        for (k, cell) in t.cells.iter_mut().enumerate().filter(|(_, cell)| region_derived(cell)) {
+            let [was, now] = [&was, &now].map(|slots| region_style(&self.cell, slots.names(slots.at.get(k).copied().flatten())));
+            cell.set_style(if was.is_empty() { now } else { was }, was != now && !was.is_empty());
+        }
+        if let Some(fills) = &mut t.options.alt_rows {
+            fills.skip_first = fills.skip_first.saturating_add(header);
+            fills.skip_last = fills.skip_last.saturating_add(footer);
+        }
+        if let Some(strokes) = &mut t.options.row_strokes {
+            strokes.skip_first = strokes.skip_first.saturating_add(header);
+            strokes.skip_last = strokes.skip_last.saturating_add(footer);
+        }
     }
 
     /// The moves of the cells of `t` from the regions `was` (`regions` instead, when given one

@@ -120,8 +120,18 @@ fn style_numbering(style_id: &str, doc: &craft_wordmodel::Document) -> Option<Nu
 
 #[derive(Clone, Default)]
 struct NumberingState {
-    counters: HashMap<String, [Option<u32>; 9]>,
+    /// Per abstract list: all its instances count together.
+    counters: HashMap<u32, [LevelCount; 9]>,
+    /// The (instance, level) pairs used so far: a start override applies on first use only.
+    used: HashSet<(u32, usize)>,
     model_counter: ListCounter,
+}
+
+#[derive(Clone, Copy, Default)]
+struct LevelCount {
+    value: Option<u32>,
+    /// The number the level takes next, when a start override sets it.
+    next: Option<u32>,
 }
 
 impl NumberingState {
@@ -137,16 +147,17 @@ impl NumberingState {
         if def.text.is_empty() && def.format != NumFormat::Bullet && def.format != NumFormat::None {
             return None;
         }
-        let own = !num.start_overrides.is_empty();
-        let key = if own { format!("n:{}", num.id) } else { format!("a:{}", abs.id) };
-        let start = |k: usize| {
-            let o = if own { num.start_overrides.iter().find(|(l, _)| *l as usize == k).map(|(_, s)| *s) } else { None };
-            o.or_else(|| level(k).map(|l| l.start)).unwrap_or(1)
-        };
-        let counters = self.counters.entry(key).or_default();
-        let n = counters.get(lv).copied().flatten().map_or_else(|| start(lv), |v| v.saturating_add(1));
+        let start_override = |k: usize| num.start_overrides.iter().find(|(l, _)| *l as usize == k).map(|(_, s)| *s);
+        let level_start = |k: usize| level(k).map_or(1, |l| l.start);
+        let counters = self.counters.entry(abs.id).or_default();
+        let first_use = self.used.insert((num.id, lv));
+        let mut count = counters.get(lv).copied().unwrap_or_default();
+        if first_use && let Some(s) = start_override(lv) {
+            count = LevelCount { value: None, next: Some(s) };
+        }
+        let n = count.value.map_or_else(|| count.next.unwrap_or_else(|| level_start(lv)), |v| v.saturating_add(1));
         if let Some(c) = counters.get_mut(lv) {
-            *c = Some(n);
+            *c = LevelCount { value: Some(n), next: None };
         }
         for (m, c) in counters.iter_mut().enumerate().skip(lv + 1) {
             let restart = match level(m) {
@@ -163,12 +174,27 @@ impl NumberingState {
                 }
             };
             if restart {
-                *c = None;
+                // The level restarts at this instance's override, else at the start of its own
+                // definition of the level, whichever instance counts it next.
+                *c = LevelCount { value: None, next: Some(start_override(m).unwrap_or_else(|| level_start(m))) };
+            }
+        }
+        // A level above that has not counted yet counts its first number here, so its next item
+        // goes on from it: this instance's pending override, else the level's restart value or start.
+        for (k, c) in counters.iter_mut().enumerate().take(lv) {
+            if c.value.is_none() {
+                let first_use = self.used.insert((num.id, k));
+                let pending = start_override(k).filter(|_| first_use);
+                *c = LevelCount { value: Some(pending.or(c.next).unwrap_or_else(|| level_start(k))), next: None };
             }
         }
 
+        let used = &self.used;
         let parent = |k: usize| -> String {
-            let v = counters.get(k).copied().flatten().unwrap_or_else(|| start(k));
+            // Only a level below this one is still uncounted here.
+            let count = counters.get(k).copied().unwrap_or_default();
+            let pending = || start_override(k).filter(|_| !used.contains(&(num.id, k)));
+            let v = count.value.or_else(pending).or(count.next).unwrap_or_else(|| level_start(k));
             match level(k).map(|l| l.format) {
                 Some(fmt) if !def.legal => number_style(fmt).map_or_else(String::new, |s| s.format(v)),
                 Some(_) => v.to_string(),
@@ -497,10 +523,14 @@ fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
 }
 
 /// Note the link targets in `p`: its text comes in, but stories have no place for them yet. A
-/// link inside the file itself (a table of contents) is not one to report.
+/// link inside a Word file itself (a table of contents) is not one to report; in copied HTML a
+/// `#` link points into the page it came from, which the paste does not bring, so it is.
 fn note_links(ctx: &mut ImportContext<'_>, p: &Paragraph) {
-    ctx.lost_links |=
-        p.runs.iter().any(|r| r.len > 0 && r.props.del.is_none() && r.props.link.as_deref().is_some_and(|l| !l.is_empty() && !l.starts_with('#')));
+    let html = ctx.source == Source::Html;
+    ctx.lost_links |= p
+        .runs
+        .iter()
+        .any(|r| r.len > 0 && r.props.del.is_none() && r.props.link.as_deref().is_some_and(|l| !l.is_empty() && (html || !l.starts_with('#'))));
 }
 
 /// [`note_links`] for every paragraph of `blocks`, which come in as plain text.
@@ -889,7 +919,7 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
         add_warning(&mut ctx.warnings, message.into());
     }
     // Markdown reports its links itself (`markdown::import`).
-    if ctx.lost_links && ctx.source == Source::Word {
+    if ctx.lost_links && ctx.source != Source::Markdown {
         add_warning(&mut ctx.warnings, "Links came in as their text: their addresses were not imported.".into());
     }
     // Styles used in the body and in its footnotes, and on the footnotes' number marks.

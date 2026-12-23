@@ -10,7 +10,7 @@ pub(crate) fn valid_xml_char(c: char) -> bool {
 /// Whether `c` reaches the written markup: private-use markers and characters XML forbids are
 /// left out.
 pub(crate) fn is_written(c: char) -> bool {
-    !('\u{E000}'..='\u{E1FF}').contains(&c) && valid_xml_char(c)
+    !designcraft_doc::is_story_marker(c) && valid_xml_char(c)
 }
 
 fn escape_markup(s: &str, attr: bool, story_breaks: bool) -> String {

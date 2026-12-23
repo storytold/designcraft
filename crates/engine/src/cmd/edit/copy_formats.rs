@@ -203,6 +203,9 @@ fn cropped(clip: &Document) -> Option<Document> {
     let spread = designcraft_doc::Spread { pages: vec![page], items: items.into(), parent: None, ..(**first).clone() };
     let mut d = clip.clone();
     d.spreads = vec![Arc::new(spread)];
+    // A page destination counts pages of the document the copy came from, and the cropped page is the only page here:
+    // the link would go to the cropped page itself. An anchor destination resolves on it, as the anchor's text is on it.
+    d.hyperlinks.retain(|h| !matches!(h.dest, designcraft_doc::HyperlinkDest::Page(_)));
     Some(d)
 }
 
@@ -295,6 +298,32 @@ mod tests {
         assert!(content.contains(" re") || content.contains(" l"), "{content}");
         assert!(content.contains('f'), "{content}");
         assert!(!content.contains(" Do"), "no image is drawn: {content}");
+    }
+
+    #[test]
+    fn the_pdf_keeps_web_links_but_not_page_links_of_the_document_the_copy_came_from() {
+        use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, ItemId};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2})).unwrap();
+        let id = black_square(&mut s, json!([100, 150, 140, 210]));
+        s.execute("hyperlink.create", &json!({"ids": [id], "url": "https://example.com/a"})).unwrap();
+        let item = ItemId(id.as_u64().unwrap());
+        s.edit(|d, _| {
+            let hid = d.alloc();
+            d.hyperlinks.push(Hyperlink {
+                id: hid,
+                name: "page".into(),
+                source: HyperlinkSource::Item { id: item },
+                dest: HyperlinkDest::Page(0),
+                visible: true,
+            });
+            Ok(json!({}))
+        })
+        .unwrap();
+        let snap = copy(&mut s, &id);
+        let clip = cropped(&snap.snapshot().doc).expect("a cropped page");
+        assert_eq!(clip.hyperlinks.len(), 1);
+        assert!(matches!(clip.hyperlinks[0].dest, HyperlinkDest::Url(_)));
     }
 
     #[test]

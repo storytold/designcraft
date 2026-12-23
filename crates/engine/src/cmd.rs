@@ -10,6 +10,8 @@ pub(crate) mod captions;
 pub(crate) mod changes;
 mod color_theme;
 mod colorsettings;
+pub(crate) mod imagecolor;
+pub use imagecolor::selection_has_raster;
 mod conditions;
 mod datamerge;
 mod edit;
@@ -18,7 +20,10 @@ mod endnotes;
 mod export;
 pub use export::booklet_spread_is_landscape;
 pub(crate) use export::print_pdf;
-pub use export::{image_file_name, image_labels};
+pub use export::{
+    Unknown as UnknownOutputSetting, check_export_pdf, from_params as output_settings_from_params, image_file_name, image_labels, pdf_preset,
+    pdf_presets,
+};
 pub mod export_batch;
 mod file;
 mod file_info;
@@ -39,10 +44,14 @@ pub mod library;
 mod linked;
 mod links;
 pub mod native_links;
-pub use links::{LinkListChecks, list_document_links, preview_document_links, remember_link_files};
+pub use links::{
+    FILES_PER_ROOT, LinkListChecks, MissingLink, MissingSearch, default_search_roots, list_document_links, preview_document_links,
+    remember_link_files, search_missing,
+};
 mod liquid;
 mod lists;
 mod load_styles;
+mod marks;
 mod mathexpr;
 mod media;
 mod notes;
@@ -60,8 +69,9 @@ pub(crate) mod paths;
 mod pdflayers;
 mod place_text;
 pub mod preflight;
-mod prefs;
+pub mod prefs;
 mod prepress;
+mod presets;
 mod print;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print::job_options as print_job_options;
@@ -218,6 +228,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(interchange::specs());
         v.extend(export::specs());
         v.extend(export_batch::specs());
+        v.extend(presets::specs());
         v.extend(edit::specs());
         v.extend(history::specs());
         v.extend(paste_image::specs());
@@ -234,6 +245,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(buttons::specs());
         v.extend(captions::specs());
         v.extend(colorsettings::specs());
+        v.extend(imagecolor::specs());
         v.extend(color_theme::specs());
         v.extend(changes::specs());
         v.extend(conditions::specs());
@@ -241,6 +253,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(lists::specs());
         v.extend(linked::specs());
         v.extend(native_links::specs());
+        v.extend(marks::specs());
         v.extend(mathexpr::specs());
         v.extend(media::specs());
         v.extend(pdflayers::specs());

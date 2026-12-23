@@ -732,3 +732,41 @@ fn a_turned_cells_text_is_clipped_to_the_cell() {
         }
     }
 }
+
+/// Striped strokes keep their arrowheads, and an inside- or outside-aligned one has no gap
+/// colour, as on screen.
+#[test]
+fn striped_strokes_export_arrowheads_and_aligned_gaps_as_on_screen() {
+    use designcraft_doc::{Arrowhead, StrokeAlign, StrokeType};
+    let striped = |b: &mut Item| {
+        b.stroke.swatch = "C=100 M=0 Y=0 K=0".into();
+        b.stroke.weight = 8.0;
+        b.stroke.kind = StrokeType::Stripes { bands: vec![(0.0, 0.25), (0.75, 0.25)] };
+    };
+    // Fill operators in the uncompressed file.
+    let fills = |end: Arrowhead| {
+        let d = one_box(designcraft_color::swatch::NONE, |b| {
+            striped(b);
+            b.path = designcraft_geom::shapes::line(designcraft_geom::Point::new(36.0, 36.0), designcraft_geom::Point::new(236.0, 36.0));
+            b.shape = designcraft_doc::Shape::GraphicLine;
+            b.stroke.end = end;
+        });
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..PdfOptions::default() }).unwrap();
+        String::from_utf8_lossy(&bytes).lines().filter(|l| l.trim() == "f").count()
+    };
+    assert_eq!(fills(Arrowhead::Triangle), fills(Arrowhead::None) + 1, "the head is filled");
+
+    // Only the gap overprints, so an overprint state means the gap colour was painted.
+    let gap = |align: StrokeAlign| {
+        let d = one_box(designcraft_color::swatch::NONE, |b| {
+            striped(b);
+            b.stroke.align = align;
+            b.stroke.gap_swatch = "C=0 M=0 Y=100 K=0".into();
+            b.stroke.gap_overprint = true;
+        });
+        overprint_states(&exported(&d)).len()
+    };
+    assert_eq!(gap(StrokeAlign::Center), 1);
+    assert_eq!(gap(StrokeAlign::Inside), 0);
+    assert_eq!(gap(StrokeAlign::Outside), 0);
+}

@@ -432,9 +432,9 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     // Where the pointer moved on to another of the app's windows, this window's last pointer
     // position is stale: no hover feedback or tool cursor there.
     let elsewhere = pointer_elsewhere(app, ui.ctx());
+    let hover = ui.ctx().pointer_hover_pos().filter(|p| screen.contains(*p) && !elsewhere).map(|p| xf.to_canvas(p));
     if !preview {
         // Content grabbers: the selected frame's and the hovered one's (Selection tool).
-        let hover = ui.ctx().pointer_hover_pos().filter(|p| screen.contains(*p) && !elsewhere).map(|p| xf.to_canvas(p));
         let vi = app.view_info();
         for c in app.session.content_grabbers(hover, vi) {
             let c = xf.to_screen(c);
@@ -443,7 +443,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
         draw_link_badges(app, ui.ctx(), &painter, &doc, &layout, &xf);
     }
-    draw_tool_overlays(app, &painter, &xf);
+    draw_tool_overlays(app, &painter, &xf, hover.is_some());
     ime_canvas_pass(app, ui.ctx(), &xf);
     if rulers {
         draw_rulers(app, ui, full, rect, &xf, &doc, &layout, &t);
