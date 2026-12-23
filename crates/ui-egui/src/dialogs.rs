@@ -4366,9 +4366,15 @@ pub(crate) fn delete_style_dialog(app: &DesignApp, id: &str, fields: Value) -> D
     d
 }
 
-/// The replacement style name for a Delete Style dialog: an explicit non-empty string, else `default`.
-pub(crate) fn delete_style_replacement<'a>(d: &'a Dialog, default: &'a str) -> &'a str {
-    d.fields.get("replaceWith").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(default)
+/// The replacement style name for a Delete Style dialog: missing, `null`, or empty uses `default`;
+/// any other explicit value is preserved verbatim for display and engine validation.
+pub(crate) fn delete_style_replacement(d: &Dialog, default: &str) -> String {
+    match d.fields.get("replaceWith") {
+        None | Some(Value::Null) => default.to_owned(),
+        Some(Value::String(s)) if s.is_empty() => default.to_owned(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
 }
 
 /// Refuse confirming a delete-style dialog if the active document changed after it opened.

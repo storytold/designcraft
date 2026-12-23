@@ -645,11 +645,11 @@ fn delete_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, paragraph: boo
         )
     };
     let default = if paragraph { designcraft_doc::BASIC_PARAGRAPH } else { designcraft_doc::NO_CHAR_STYLE };
-    if editable && d.fields.get("replaceWith").and_then(Value::as_str).is_none_or(str::is_empty) {
+    if editable && d.fields.get("replaceWith").is_none_or(|v| v.is_null() || v.as_str().is_some_and(str::is_empty)) {
         d.fields.insert("replaceWith".into(), json!(default));
     }
     let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
-    let replace = crate::dialogs::delete_style_replacement(d, default).to_owned();
+    let replace = crate::dialogs::delete_style_replacement(d, default);
     let prompt =
         crate::i18n::tr(&lang, if in_use { "This style is in use. Text using it will be reassigned to:" } else { "Replace with:" }).to_string();
     Stack::new().id_salt(("delete_style", kind)).fill_width().show(ui, |ui, _| {
@@ -690,11 +690,11 @@ fn delete_object_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
     };
     let in_use = st.doc.placed_items().iter().any(|it| it.object_style == name);
     let names: Vec<String> = st.doc.styles.object.iter().map(|o| o.name.clone()).filter(|n| *n != name).collect();
-    if editable && d.fields.get("replaceWith").and_then(Value::as_str).is_none_or(str::is_empty) {
+    if editable && d.fields.get("replaceWith").is_none_or(|v| v.is_null() || v.as_str().is_some_and(str::is_empty)) {
         d.fields.insert("replaceWith".into(), json!(designcraft_doc::NO_OBJECT_STYLE));
     }
     let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
-    let replace = crate::dialogs::delete_style_replacement(d, designcraft_doc::NO_OBJECT_STYLE).to_owned();
+    let replace = crate::dialogs::delete_style_replacement(d, designcraft_doc::NO_OBJECT_STYLE);
     let prompt = crate::i18n::tr(&lang, "This style is in use. Objects using it will be reassigned to:").to_string();
     Stack::new().id_salt("delete_style_object").fill_width().show(ui, |ui, _| {
         line(ui, &question);
@@ -1113,12 +1113,27 @@ pub(crate) mod tests {
 
     #[test]
     fn delete_style_dialogs_normalize_null_replacement_to_default() {
-        for (id, create_cmd, draft_params, keep_params, default) in [
-            ("deleteParagraphStyle", "style.paragraph.create", json!({"name": "Draft"}), json!({"name": "Keep"}), designcraft_doc::BASIC_PARAGRAPH),
-            ("deleteCharacterStyle", "style.character.create", json!({"name": "Draft"}), json!({"name": "Keep"}), designcraft_doc::NO_CHAR_STYLE),
+        for (id, create_cmd, delete_cmd, draft_params, keep_params, default) in [
+            (
+                "deleteParagraphStyle",
+                "style.paragraph.create",
+                "style.paragraph.delete",
+                json!({"name": "Draft"}),
+                json!({"name": "Keep"}),
+                designcraft_doc::BASIC_PARAGRAPH,
+            ),
+            (
+                "deleteCharacterStyle",
+                "style.character.create",
+                "style.character.delete",
+                json!({"name": "Draft"}),
+                json!({"name": "Keep"}),
+                designcraft_doc::NO_CHAR_STYLE,
+            ),
             (
                 "deleteObjectStyle",
                 "style.object.create",
+                "style.object.delete",
                 json!({"name": "Draft", "fromSelection": false}),
                 json!({"name": "Keep", "fromSelection": false}),
                 designcraft_doc::NO_OBJECT_STYLE,
@@ -1148,6 +1163,7 @@ pub(crate) mod tests {
             click(&mut h, Role::Button, "OK");
             assert!(h.state().ui.dialog.is_none(), "{id}: OK closes dialog");
             assert!(!has_style(h.state(), "Draft"), "{id}: Draft deleted with default replacement");
+            assert_eq!(journal(&h, delete_cmd), vec![json!({"name": "Draft", "replaceWith": default})], "{id}: case A sent default");
 
             // Case B: direct confirmation without rendering the form also uses default for null.
             let mut app = app_of();
@@ -1155,10 +1171,12 @@ pub(crate) mod tests {
             open_dialog(&mut app, Value::Null);
             crate::dialogs::confirm(&mut app).unwrap();
             assert!(!has_style(&app, "Draft"), "{id}: direct confirm deletes Draft with default replacement");
+            let sent: Vec<Value> = app.session.journal.iter().filter(|(cmd, _)| cmd == delete_cmd).map(|(_, p)| p.clone()).collect();
+            assert_eq!(sent, vec![json!({"name": "Draft", "replaceWith": default})], "{id}: case B sent default");
 
-            // Case C: explicit string replacement is preserved.
+            // Case C: explicit string replacement is preserved and sent on confirmation.
             let mut app = app_of();
-            app.run(create_cmd, draft_params).unwrap();
+            app.run(create_cmd, draft_params.clone()).unwrap();
             app.run(create_cmd, keep_params).unwrap();
             open_dialog(&mut app, json!("Keep"));
             let mut h = open(app);
@@ -1166,6 +1184,16 @@ pub(crate) mod tests {
             click(&mut h, Role::Button, "OK");
             assert!(h.state().ui.dialog.is_none(), "{id}: OK closes dialog");
             assert!(!has_style(h.state(), "Draft"), "{id}: Draft deleted with explicit replacement");
+            assert_eq!(journal(&h, delete_cmd), vec![json!({"name": "Draft", "replaceWith": "Keep"})], "{id}: case C sent Keep");
+
+            // Case D: non-null non-string replacement is preserved verbatim and rejected by the engine.
+            let mut app = app_of();
+            app.run(create_cmd, draft_params).unwrap();
+            open_dialog(&mut app, json!(true));
+            let mut h = open(app);
+            assert_eq!(dialog(&h).fields.get("replaceWith"), Some(&json!(true)), "{id}: invalid value not overwritten with default");
+            assert!(crate::dialogs::confirm(h.state_mut()).is_err(), "{id}: invalid non-string replacement is refused");
+            assert!(has_style(h.state(), "Draft"), "{id}: Draft remains intact on refused replacement");
         }
     }
 
