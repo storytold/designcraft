@@ -1971,6 +1971,15 @@ fn type_tool_alt_arrows_follow_the_story_direction() {
     assert_eq!(t.key(&cx, ToolKey::Down, alt), exec("type.kernStep", "steps", 1.0));
     assert_eq!(t.key(&cx, ToolKey::Left, alt), exec("type.leadingStep", "amount", 2.0));
     assert_eq!(t.key(&cx, ToolKey::Right, alt), exec("type.leadingStep", "amount", -2.0));
+    // Type on a path is not set vertically, even in a vertical story.
+    let mut on_path = d.clone();
+    let frame = on_path.story(sid).unwrap().frames[0];
+    let designcraft_doc::Content::Text(tf) = &mut on_path.item_mut(frame).unwrap().content else { panic!("not a text frame") };
+    tf.options.path = Some(designcraft_doc::PathType::default());
+    let (c, l) = (Cache::new(), CanvasLayout::new(&on_path, false));
+    let cx = ctx(&on_path, &s, &c, &l);
+    assert_eq!(t.key(&cx, ToolKey::Up, alt), exec("type.leadingStep", "amount", -2.0));
+    assert_eq!(t.key(&cx, ToolKey::Left, alt), exec("type.kernStep", "steps", -1.0));
     // Table cell and footnote text stays horizontal in a vertical story.
     let (mut d, id) = table_frame(0.0);
     let sid = d.item(id).unwrap().text_frame().unwrap().story;

@@ -953,10 +953,14 @@ impl Tool for TypeTool {
         };
         // A table cell's text, not a footnote's (which is addressed as a cell too).
         let in_cell = cx.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none()));
-        // In a vertical story the lines run along the other axis: Alt+Up/Down kern and track, and
-        // Alt+Left/Right step the leading (the next line lies to the left, so Left widens it). Table
-        // cell and footnote text is set horizontally even there.
-        let vertical = cx.selection.text.filter(|t| t.cell.is_none()).and_then(|t| cx.doc.story(t.story)).is_some_and(|s| s.vertical);
+        // In a vertical frame the lines run along the other axis: Alt+Up/Down kern and track, and
+        // Alt+Left/Right step the leading (the next line lies to the left, so Left widens it). The
+        // direction is that of the composed frame holding the caret, as for the plain arrows: type on
+        // a path, table cells and footnotes are set horizontally even in a vertical story.
+        let vertical = cx.selection.text.filter(|t| t.cell.is_none()).is_some_and(|t| {
+            let cs = cx.cache.get(cx.doc, t.story, None);
+            compose::caret(&cs, t.focus).and_then(|(fi, ..)| cs.frames.get(fi)).is_some_and(|f| f.vertical)
+        });
         // Jumps inside a table; ahead of the arms below so Alt+Home/End is not a word-wise line move.
         let to_cell = |to: &str| vec![Action::Exec("table.moveToCell".into(), json!({"to": to}))];
         let plain = !(mods.shift || mods.alt || mods.cmd || mods.ctrl);
