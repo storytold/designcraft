@@ -49,7 +49,8 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, sel| {
         let entries: Vec<_> = ids.iter().map(|&id| (id, sr, off)).collect();
         let mut op = crate::cmd::object::CopiedFieldNames::from_source(source);
-        let copied = crate::cmd::object::duplicate_from_other_with_story_map(d, &src, &entries, &mut op)?;
+        let from = crate::cmd::object::CopyFrom::OtherDocument;
+        let copied = crate::cmd::object::duplicate_from_other_across(d, &src, &entries, &mut op, from)?;
         let new = copied.items;
         add_missing_styles_and_swatches(d, &src, copied.swatches);
         *sel = Selection::items(new.clone());

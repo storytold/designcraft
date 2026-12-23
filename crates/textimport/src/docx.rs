@@ -523,10 +523,14 @@ fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
 }
 
 /// Note the link targets in `p`: its text comes in, but stories have no place for them yet. A
-/// link inside the file itself (a table of contents) is not one to report.
+/// link inside a Word file itself (a table of contents) is not one to report; in copied HTML a
+/// `#` link points into the page it came from, which the paste does not bring, so it is.
 fn note_links(ctx: &mut ImportContext<'_>, p: &Paragraph) {
-    ctx.lost_links |=
-        p.runs.iter().any(|r| r.len > 0 && r.props.del.is_none() && r.props.link.as_deref().is_some_and(|l| !l.is_empty() && !l.starts_with('#')));
+    let html = ctx.source == Source::Html;
+    ctx.lost_links |= p
+        .runs
+        .iter()
+        .any(|r| r.len > 0 && r.props.del.is_none() && r.props.link.as_deref().is_some_and(|l| !l.is_empty() && (html || !l.starts_with('#'))));
 }
 
 /// [`note_links`] for every paragraph of `blocks`, which come in as plain text.
@@ -915,7 +919,7 @@ pub(crate) fn import_document_from(doc: &craft_wordmodel::Document, source: Sour
         add_warning(&mut ctx.warnings, message.into());
     }
     // Markdown reports its links itself (`markdown::import`).
-    if ctx.lost_links && ctx.source == Source::Word {
+    if ctx.lost_links && ctx.source != Source::Markdown {
         add_warning(&mut ctx.warnings, "Links came in as their text: their addresses were not imported.".into());
     }
     // Styles used in the body and in its footnotes, and on the footnotes' number marks.

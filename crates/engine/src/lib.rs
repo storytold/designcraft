@@ -101,6 +101,16 @@ pub struct Interaction {
     pub id: u64,
     /// A tool's gesture opened it, not a dialog's preview.
     pub tool: bool,
+    /// The selection a cancel puts back when it is not `selection`: the one at the press, which a
+    /// tool may have changed (selecting what was pressed) before its gesture began.
+    pub cancel_selection: Option<Selection>,
+}
+
+impl Interaction {
+    /// The selection a cancel restores.
+    fn cancel_selection(&self) -> &Selection {
+        self.cancel_selection.as_ref().unwrap_or(&self.selection)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -917,6 +927,12 @@ pub struct Session {
     pub(crate) refused_gesture: bool,
     /// The selection tool (`selection` or `directSelection`) chosen last: the one Cmd borrows.
     pub(crate) last_selection_tool: &'static str,
+    /// The active document's selection (by its uid) when the pointer last went down, until the
+    /// release: a tool gesture that begins during the press cancels back to it.
+    pub(crate) press_selection: Option<(u64, Selection)>,
+    /// The document (by its uid) the tool's last gesture began in: a tool's Cancel ends the
+    /// gesture there, also when another document has become active since.
+    pub(crate) gesture_doc: Option<u64>,
     pub journal: Vec<(String, Value)>,
     /// A document read ahead of `file.open` ([`Session::stage_open`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -955,6 +971,9 @@ pub struct Session {
     /// Again), with the selection they were applied to and whether the last one came from a
     /// tool interaction (its previews replace each other).
     pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>, bool),
+    /// The document (by its uid) whose interaction recorded the last of `transforms` while it was
+    /// live: only that document's cancel takes it back out.
+    pub(crate) transforms_doc: Option<u64>,
     /// Drag and drop text editing: the press landed in the selected text.
     pub(crate) text_drag: bool,
     /// The word, line, paragraph or story the last `text.selectAt` selected: a drag that follows a
@@ -1036,6 +1055,8 @@ impl Session {
             refused_gesture: false,
             committed_table_gesture: None,
             last_selection_tool: "selection",
+            press_selection: None,
+            gesture_doc: None,
             journal: vec![],
             #[cfg(not(target_arch = "wasm32"))]
             staged_open: None,
@@ -1057,6 +1078,7 @@ impl Session {
             loaded: None,
             loaded_queue: Default::default(),
             transforms: Default::default(),
+            transforms_doc: None,
             text_drag: false,
             text_unit: None,
             typing_format: None,
@@ -1388,6 +1410,19 @@ impl Session {
             && self.check_enabled(c, id, params).is_ok()
         {
             self.settle_selection_gesture();
+        }
+        // A command that changes the document while a tool's drag is open (its own arrow-key nudge,
+        // a menu command) would run on the drag's preview with no undo step of its own, and
+        // Escape would put the drag's snapshot back over it: the drag ends first, as it would on
+        // release, and the command is a step of its own.
+        if id != "file.recovery.save"
+            && self.guard_history.is_empty()
+            && let Some(c) = spec
+            && c.undoable
+            && self.has_tool_gesture()
+            && self.check_enabled(c, id, params).is_ok()
+        {
+            self.settle_tool_gesture()?;
         }
         self.guarded(id, |s| s.execute_unguarded(id, params, spec))
     }
@@ -1771,6 +1806,7 @@ impl Session {
         let Some(st) = self.active() else { return };
         let sel = st.selection.items.clone();
         let live = st.interaction.is_some();
+        let uid = st.uid;
         let mut p = params.clone();
         if let Some(o) = p.as_object_mut() {
             o.remove("ids");
@@ -1791,6 +1827,7 @@ impl Session {
         }
         list.push((id.to_string(), p));
         *was_live = live;
+        self.transforms_doc = live.then_some(uid);
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {

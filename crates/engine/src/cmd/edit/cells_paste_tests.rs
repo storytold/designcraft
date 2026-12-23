@@ -62,6 +62,40 @@ fn tabbed_text_over_one_cell_fills_right_and_down_and_keeps_cell_formatting() {
     s.doc().unwrap().doc.check().unwrap();
 }
 
+/// #4901: Paste without Formatting put all the text into the first cell, with the cells selected or
+/// with the caret in that cell.
+#[test]
+fn paste_without_formatting_fills_each_cell() {
+    for selected in [true, false] {
+        let (mut s, sid, tid) = table(2, 2);
+        s.execute("table.select", &json!({"rows": [0, 1], "cols": [0, 1]})).unwrap();
+        if !selected {
+            s.active_mut().unwrap().selection.cells = None;
+        }
+        s.execute("edit.pasteWithoutFormatting", &json!({"text": "a\tb\nc\td"})).unwrap();
+        assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]], "cells selected: {selected}");
+        s.doc().unwrap().doc.check().unwrap();
+    }
+}
+
+/// A table copied by selecting its anchor alone still fills cells when no text is given.
+#[test]
+fn a_table_copied_by_its_anchor_pastes_without_formatting_into_cells() {
+    let (mut s, sid, tid) = table(2, 2);
+    for (r, c, text) in [(0, 0, "a"), (0, 1, "b"), (1, 0, "c"), (1, 1, "d")] {
+        s.execute("table.setCell", &json!({"table": tid, "row": r, "col": c, "text": text})).unwrap();
+    }
+    let anchor = s.doc().unwrap().doc.story(sid).unwrap().table_anchor(tid).unwrap();
+    let end = anchor + designcraft_doc::TABLE_ANCHOR.len_utf8();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": anchor, "focus": end})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.setCell", &json!({"table": tid, "rows": [0, 1], "cols": [0, 1], "text": "old"})).unwrap();
+    s.execute("table.select", &json!({"table": tid, "rows": [0, 1], "cols": [0, 1]})).unwrap();
+    s.execute("edit.pasteWithoutFormatting", &json!({})).unwrap();
+    assert_eq!(texts(&tbl(&s, sid, tid)), [["a", "b"], ["c", "d"]]);
+    s.doc().unwrap().doc.check().unwrap();
+}
+
 #[test]
 fn a_grid_that_does_not_fit_changes_nothing() {
     let (mut s, sid, tid) = table(3, 3);
@@ -285,6 +319,24 @@ fn text_only_paste_ignores_the_html_flavour() {
     };
     assert_eq!(tables_after_paste("textOnly"), (0, true), "the plain text, no table");
     assert_eq!(tables_after_paste("formatted"), (1, false), "the HTML's table; its text is in the cells");
+}
+
+#[test]
+fn pasted_html_says_its_link_addresses_were_left_out() {
+    let paste = |html: &str| {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        let r = s.execute("edit.paste", &json!({"text": "see site", "html": html})).unwrap();
+        (s.doc().unwrap().doc.story(sid).unwrap().clone(), r["warnings"].to_string().contains("addresses were not imported"))
+    };
+    let (story, warned) = paste(r#"<p>see <a href="https://example.com/">site</a></p>"#);
+    assert_eq!(story.text, "see site");
+    assert!(warned, "without a table the text pastes, and the lost address is said");
+    let (story, warned) = paste(r#"<table><tr><td>see <a href="https://example.com/">site</a></td></tr></table>"#);
+    assert!(!story.tables.is_empty() && warned, "a link in a table's cell is said too");
+    assert!(!paste("<p>see site</p>").1, "nothing was lost");
 }
 
 /// Copied cells pasted at an insertion point in the story, outside every table, make a table of

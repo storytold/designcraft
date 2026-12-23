@@ -286,6 +286,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
     }
     let clip = s.text_clipboard.clone();
     let own = formatted && clip.is_none() && s.clipboard.is_some() && text.is_none();
+    let from = copy_from(s);
     if own
         && t.cell.is_none_or(|c| c.footnote_id().is_none())
         && let Some(items) = s.clipboard.as_ref().map(|c| c.doc.clone())
@@ -321,7 +322,7 @@ fn paste_text(s: &mut Session, p: &Value, text: Option<String>, formatted: bool)
                 let mut ids = std::collections::HashMap::new();
                 let landing = TableLanding::begin(d, &items, &Copied { items: list.iter().collect(), ..Default::default() });
                 let mut fresh = list.clone();
-                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories, &mut ids) {
+                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories, &mut ids, from) {
                     return Err(designcraft_doc::DocError::Invalid("items nest too deeply to copy".into()).into());
                 }
                 for item in &mut fresh {
@@ -453,7 +454,9 @@ fn paste_slice(
 
 /// Paste at the insertion point with another application's HTML flavour beside the text: markup
 /// holding a table pastes as formatted text (tables, merged cells, emphasis); other markup leaves
-/// the plain text to paste as [`paste_text`] does. Markup that can't be imported (its tables hold
+/// the plain text to paste as [`paste_text`] does, with a warning for the link addresses and the
+/// `data:` images the markup held that plain text leaves out (images it only points to are dropped
+/// by the HTML reader without a trace). Markup that can't be imported (its tables hold
 /// more cells than one import builds) leaves the plain text too, with a warning. The HTML is not
 /// read in a table cell, for the text copied here (it pastes as copied) or with Clipboard Handling
 /// set to text only.
@@ -471,16 +474,14 @@ fn paste_text_or_html(s: &mut Session, p: &Value, text: Option<&str>, html: Opti
             if r.is_null() {
                 r = json!({});
             }
-            if let Some(o) = r.as_object_mut()
-                && let Some(w) = o.entry("warnings").or_insert_with(|| json!([])).as_array_mut()
-            {
-                w.push(json!(format!("the copied formatting could not be read ({reason}); pasted as text")));
-            }
+            add_warnings(&mut r, &[format!("the copied formatting could not be read ({reason}); pasted as text")]);
             return Ok(r);
         }
     };
     if imp.story.tables.is_empty() {
-        return paste_text(s, p, text.map(str::to_string), true);
+        let mut r = paste_text(s, p, text.map(str::to_string), true)?;
+        add_warnings(&mut r, &imp.warnings);
+        return Ok(r);
     }
     paste_imported(s, t, imp)
 }
@@ -517,14 +518,18 @@ fn paste_imported(s: &mut Session, t: TextSel, imp: designcraft_textimport::Impo
         }
     }
     let mut r = paste_slice(s, t, imp.story, &source, CopiedTables::Whole)?;
-    if !imp.warnings.is_empty()
-        && let Some(o) = r.as_object_mut()
-    {
-        let mut warnings = o.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
-        warnings.extend(imp.warnings.iter().map(|w| json!(w)));
-        o.insert("warnings".into(), Value::Array(warnings));
-    }
+    add_warnings(&mut r, &imp.warnings);
     Ok(r)
+}
+
+/// Add `new` to the warnings of a paste's result; a paste that did nothing (null) takes none.
+fn add_warnings(result: &mut Value, new: &[String]) {
+    if !new.is_empty()
+        && let Some(o) = result.as_object_mut()
+        && let Some(warnings) = o.entry("warnings").or_insert_with(|| json!([])).as_array_mut()
+    {
+        warnings.extend(new.iter().map(|w| json!(w)));
+    }
 }
 
 /// Refuse a paste of `slice` into story `story` or its cell `cell` that would nest a table deeper
@@ -1056,16 +1061,22 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste without Formatting",
             ["Edit"],
             Some("Cmd+Shift+V"),
-            "{text?} — plain text at the insertion point, in the format there",
+            "{text?} — plain text at the insertion point, in the format there; fills table cells as edit.paste with plainText does",
             super::has_text,
-            |s, p| paste_text(s, p, super::str_param(p, "text").map(str::to_string), false)
+            |s, p| {
+                let text = super::str_param(p, "text");
+                if let Some(r) = cells::paste_cells(s, text, false)? {
+                    return Ok(r);
+                }
+                paste_text(s, p, text.map(str::to_string), false)
+            }
         ),
         cmd!(
             "edit.paste",
             "Paste",
             ["Edit"],
             Some("Cmd+V"),
-            "{inPlace?: bool, spread?: index (0), text?: clipboard text (formatted when it is the text copied here), plainText?: bool (false; true uses destination formatting for supplied text and ignores html), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes, with a warning when the markup's tables hold more than 250,000 cells together; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coordinates of a new text frame's center), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}}. The desktop app can supply system clipboard text. If the engine receives no text, it pastes from the session clipboard according to the selection. With plainText false, null or an empty string supplies no text. With plainText true, supplied text must be a nonempty string. With no insertion point, text becomes a new text frame. Copied objects and formatted text whose colour profiles differ from this document's follow the colour policy or `profiles`; with askProfiles and Ask When Pasting on, nothing is pasted and the result is {profileQuestion: {rgb?, cmyk?: {from, to}}}. With cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table or copied cells are nested in that cell as a table (tables nest at most 8 deep). With plainText true and text supplied, copied cells or a copied table paste as that text. Result for a cell paste: {cells, rows, cols, skipped, warnings?}; for objects: {ids, droppedActions?: button actions the copies lost because what they act on stayed in the other document}",
+            "{inPlace?: bool, spread?: index (0), text?: clipboard text (formatted when it is the text copied here), plainText?: bool (false; true uses destination formatting for supplied text and ignores html), html?: the system clipboard's HTML (another application's copy; at an insertion point outside table cells, markup holding a table pastes as formatted text with that table, else `text` pastes, with a warning when the markup's tables hold more than 250,000 cells together; links paste as their text, with a warning; images embedded in the markup as data: addresses are left out, with a warning, and images it only points to are left out without one; ignored with clipboardPaste textOnly and with cells selected), at?: [x, y] (spread coordinates of a new text frame's center), askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert}}. The desktop app can supply system clipboard text. If the engine receives no text, it pastes from the session clipboard according to the selection. With plainText false, null or an empty string supplies no text. With plainText true, supplied text must be a nonempty string. With no insertion point, text becomes a new text frame. Copied objects and formatted text whose colour profiles differ from this document's follow the colour policy or `profiles`; with askProfiles and Ask When Pasting on, nothing is pasted and the result is {profileQuestion: {rgb?, cmyk?: {from, to}}}. With cells selected, tab-separated text or copied cells fill the cells from the top-left selected cell; refused when the table is too small. Text fills rows by lines and columns by TABs, each cell keeping its formatting; an insertion point in a cell counts as that cell selected when the text holds a TAB. Cells or a table copied here replace the selected cells from the top-left one, with their fill, strokes and cell style; the target's merges stay. With an insertion point in a cell and no cells selected, a copied table or copied cells are nested in that cell as a table (tables nest at most 8 deep). With plainText true and text supplied, copied cells or a copied table paste as that text. Result for a cell paste: {cells, rows, cols, skipped, warnings?}; for objects: {ids, droppedActions?: button actions the copies lost because what they act on stayed in the other document}",
             // The system clipboard may hold text from another app, so Paste is always available.
             has_doc,
             |s, p| {
@@ -1109,11 +1120,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 let off = if bool_or(p, "inPlace", false) { 0.0 } else { 12.0 };
                 let to = super::spread_param(p, "edit.paste")?;
                 let ids: Vec<ItemId> = clip.spreads.first().map(|sp| sp.items.iter().map(|i| i.id).collect()).unwrap_or_default();
+                let copied_from = copy_from(s);
                 let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s));
                 s.edit(|d, sel| {
                     // The same place on another spread is the same distance from its spine or left edge.
                     let dx = d.spread(to).map_or(0.0, |sp| paste_origin(sp) - from);
-                    let new = super::object::duplicate_from_sharing_names(d, &clip, &ids, to, designcraft_geom::Vec2::new(dx + off, off), &mut copy)?;
+                    let at = designcraft_geom::Vec2::new(dx + off, off);
+                    let new = super::object::duplicate_from_sharing_names_across(d, &clip, &ids, to, at, &mut copy, copied_from)?;
                     *sel = Selection::items(new.clone());
                     Ok(super::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &copy))
                 })
@@ -1297,11 +1310,22 @@ fn copy_items(s: &mut Session) -> Result<()> {
     let st = s.doc()?;
     let spread = st.selection.items.iter().find_map(|id| st.doc.find(*id)).and_then(|loc| st.doc.spread(loc.spread));
     let origin = spread.map_or(0.0, paste_origin);
+    let source = Some((st.uid, st.identity_epoch));
     let clip = Arc::new(clip);
     let copy = crate::clipboard::new_copy_mark();
     s.clip_origin = Some(crate::clipboard::ClipOrigin::new(&clip, copy, st, super::object::anchor_names(&st.doc)));
-    s.clipboard = Some(crate::clipboard::ClipSnapshot { doc: clip, origin, copy: Some(copy) });
+    s.clipboard = Some(crate::clipboard::ClipSnapshot { doc: clip, origin, source, copy: Some(copy) });
     Ok(())
+}
+
+/// Where the objects on the clipboard come from, for the document Paste is in: the document they were copied in keeps
+/// their hyperlinks' page and anchor destinations, another one (or a copy read from the system clipboard) does not.
+fn copy_from(s: &Session) -> super::object::CopyFrom {
+    let here = s.active().map(|st| (st.uid, st.identity_epoch));
+    match s.clipboard.as_ref().and_then(|c| c.source) {
+        Some(source) if Some(source) == here => super::object::CopyFrom::SameDocument,
+        _ => super::object::CopyFrom::OtherDocument,
+    }
 }
 
 /// The x a pasted object keeps its distance from: the spine, or the left edge of single-sided
@@ -1414,7 +1438,18 @@ pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
     // the ICC bytes of the colour profiles the clipping keeps for Paste's colour policy.
     let assets = d.used_assets();
     d.assets.retain(|k, _| assets.contains(k));
-    d.hyperlinks.clear();
+    // The hyperlinks of the copied objects and text come along; a paste copies them with their sources.
+    let mut copied = std::collections::HashSet::new();
+    for it in d.spreads.iter().flat_map(|sp| sp.items.iter()) {
+        it.walk(&mut |i| {
+            copied.insert(i.id);
+        });
+    }
+    copied.extend(d.anchored_items().iter().map(|(_, it)| it.id));
+    d.hyperlinks.retain(|h| match &h.source {
+        designcraft_doc::HyperlinkSource::Item { id } => copied.contains(id),
+        designcraft_doc::HyperlinkSource::Text { story, .. } => d.stories.contains_key(story),
+    });
     d.bookmarks.clear();
     Ok(d)
 }
@@ -1475,6 +1510,7 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(clip) => clip,
         Err(question) => return Ok(question),
     };
+    let copied_from = copy_from(s);
     let mut copy = super::object::CopiedFieldNames::from_source(super::object::clip_source(s));
     s.edit(|d, sel| {
         let loc = d.find(target).ok_or(designcraft_doc::DocError::NoItem(target))?;
@@ -1484,7 +1520,8 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let world = d.parent_xf(&loc) * frame.xf;
         // Copies on the frame's spread (stories and images come along), then nested in the frame.
-        let new = super::object::duplicate_from_sharing_names(d, &clip, &ids, loc.spread, designcraft_geom::Vec2::ZERO, &mut copy)?;
+        let at = designcraft_geom::Vec2::ZERO;
+        let new = super::object::duplicate_from_sharing_names_across(d, &clip, &ids, loc.spread, at, &mut copy, copied_from)?;
         let mut kids = Vec::new();
         for id in &new {
             kids.push(d.remove_item_keep_story(*id)?);

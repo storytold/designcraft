@@ -370,7 +370,8 @@ pub(crate) fn change_document_tables(d: &mut Document, pred: impl Fn(&Table) -> 
 }
 
 /// What a change of the style catalogs does to the uses of a deleted style: `Some(replacement)`
-/// moves them to it, `None` leaves them to the command.
+/// moves them to it, `None` leaves them to the command, but for the cells that lose the deleted
+/// style's look and have a region style left: those move to it.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Follow<'a> {
     /// A deleted cell style and what happens to the cells holding it as their `style`.
@@ -397,8 +398,8 @@ impl Follow<'_> {
         }
     }
 
-    /// Whether the cells holding `style` are left to the command.
-    fn leaves_cell(&self, style: &str) -> bool {
+    /// Whether `style` is a deleted cell style that nothing replaces.
+    fn drops(&self, style: &str) -> bool {
         matches!(self.cell, Some((gone, None)) if gone == style)
     }
 
@@ -460,7 +461,12 @@ fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles,
     if cells_changed || old_ts != new_ts {
         // Covered cells too: merging keeps their formatting for an unmerge to show.
         for (r, c) in t.positions() {
-            let Some(cell) = t.cell(r, c).filter(|cell| !cell.unlinked && !f.leaves_cell(&cell.style)) else { continue };
+            let Some(cell) = t.cell(r, c).filter(|cell| !cell.unlinked) else { continue };
+            // A cell on a style nothing replaces is left to the command when it keeps its look or
+            // no region style takes over.
+            if f.drops(&cell.style) && (f.keep_cell_look || new_ts.region_styles(t, r, c).is_empty()) {
+                continue;
+            }
             let mut old = CellChain::build(&pinned.cell, &old_ts, t, r, c, cell.direct_style(), false);
             // A pinned style below the deleted style shows its real old look there, so what the
             // replacement sets reaches the cell as it would without the pinning.
@@ -472,7 +478,7 @@ fn table_move(before: &designcraft_doc::Styles, after: &designcraft_doc::Styles,
                     *layer = real;
                 }
             }
-            let direct = old.direct.as_deref().map(|d| f.cell_after(d));
+            let direct = old.direct.as_deref().filter(|d| !f.drops(d)).map(|d| f.cell_after(d));
             let new = CellChain::build(&after.cell, &new_ts, t, r, c, direct.as_deref(), false);
             if old != new {
                 let (restyle, keep_paragraphs) = (!f.keeps_look(&old), f.keeps_paragraphs(&old));
@@ -502,7 +508,11 @@ pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, 
                 if let Some(cell) = t.cell_mut(cm.at.0, cm.at.1) {
                     if cm.restyle {
                         let paragraphs: Vec<String> = cell.text.paras.iter().map(|p| p.style.clone()).collect();
-                        designcraft_doc::restyle_cell(cell, &cm.old, &cm.new, true);
+                        if f.drops(&cell.style) {
+                            restyle_stripped_cell(cell, &cm.old, &cm.new);
+                        } else {
+                            designcraft_doc::restyle_cell(cell, &cm.old, &cm.new, true);
+                        }
                         if cm.keep_paragraphs {
                             for (p, style) in cell.text.paras.iter_mut().zip(paragraphs) {
                                 p.style = style;
@@ -514,6 +524,30 @@ pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, 
             }
         },
     );
+}
+
+/// [`designcraft_doc::restyle_cell`] for a cell that loses its deleted style's formatting to a
+/// region style. As in [`strip_cell_styles`], a fill set by hand keeps both its colour and tint, and
+/// an edge that goes back to a new cell's stroke loses its drawing priority.
+fn restyle_stripped_cell(cell: &mut designcraft_doc::Cell, old: &designcraft_doc::CellChain, new: &designcraft_doc::CellChain) {
+    // The same test as `reset_chain`'s: a tint within the tolerance of the style's is not a hand-set one.
+    let overridden = old.overrides(cell);
+    let fill = [designcraft_doc::CellAttr::Fill, designcraft_doc::CellAttr::FillTint]
+        .iter()
+        .any(|a| overridden.contains(a))
+        .then(|| (cell.fill.clone(), cell.fill_tint));
+    let (strokes, defined, overrides) = (cell.strokes.clone(), cell.stroke_defined, cell.border_overrides);
+    designcraft_doc::restyle_cell(cell, old, new, true);
+    if let Some((color, tint)) = fill {
+        (cell.fill, cell.fill_tint) = (color, tint);
+    }
+    let blank = designcraft_doc::Cell::default();
+    for (i, stroke) in strokes.iter().enumerate() {
+        let moved = *stroke != cell.strokes[i] || defined[i] != cell.stroke_defined[i] || overrides[i] != cell.border_overrides[i];
+        if moved && cell.strokes[i] == blank.strokes[i] && !cell.stroke_defined[i] && !cell.border_overrides[i] {
+            cell.stroke_priorities[i] = blank.stroke_priorities[i];
+        }
+    }
 }
 
 /// The `rename` of a style edit: the new name when it differs, checked. Built-in styles keep
@@ -1017,9 +1051,10 @@ pub(super) fn table_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Delete cell style `name`: the cells using it, the table styles naming it and the styles based
-/// on it take `repl`. [None] keeps the cells' look unless `strip` (Preserve Formatting off). The
-/// styles based on it, and a replacement based on it, keep their look ([`pin_cell_style`]), and
-/// the cells on them stay as they are ([`with_pinned`]).
+/// on it take `repl`. [None] keeps the cells' look unless `strip` (Preserve Formatting off): the
+/// cells then take the region styles their table style still gives them. The styles based on it,
+/// and a replacement based on it, keep their look ([`pin_cell_style`]), and the cells on them stay
+/// as they are ([`with_pinned`]).
 pub(crate) fn delete_cell_style(d: &mut Document, name: &str, repl: &str, strip: bool) -> std::result::Result<(), String> {
     let parent = d.styles.cell.iter().find(|c| c.name == name).ok_or_else(|| format!("no cell style `{name}`"))?.based_on.clone();
     if !d.styles.cell.iter().any(|c| c.name == repl) {

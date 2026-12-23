@@ -329,6 +329,14 @@ mod tests {
     }
 
     #[test]
+    fn html_links_into_the_copied_page_are_reported_as_lost() {
+        let lost = |html: &str| import_html(html).unwrap().warnings.iter().any(|w| w.contains("addresses were not imported"));
+        assert!(lost("<p>see <a href=\"#section\">below</a></p>"));
+        assert!(lost("<table><tr><td><a href=\"#section\">below</a></td></tr></table>"));
+        assert!(!lost("<p><a id=\"top\"></a>no link</p>"));
+    }
+
+    #[test]
     fn oversized_or_malformed_html_tables_import_without_panic() {
         let nested = format!("{}deep", "<table><tr><td>".repeat(500));
         let wide = format!("<table><tr>{}</tr></table>", "<td>x".repeat(5_000));
