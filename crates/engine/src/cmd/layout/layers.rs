@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use designcraft_doc::{Guide, Hyperlink, HyperlinkSource, Item, ItemId, SpreadRef, Story, StoryId};
+use designcraft_doc::{Guide, Item, ItemId, SpreadRef, Story, StoryId};
 
 use super::{LAYER_COLORS, Layer, LayerId, Result, Session, Value, bad, json, ok};
 
@@ -161,22 +161,10 @@ pub(super) fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
                 remap_xrefs(st, &anchors);
             }
         }
-        // The hyperlinks of copied objects and copied text get copies with ids of their own and the same destinations.
-        let links: Vec<_> = src
-            .hyperlinks
-            .iter()
-            .filter_map(|h| {
-                let source = match &h.source {
-                    HyperlinkSource::Item { id } => HyperlinkSource::Item { id: *ids.get(id)? },
-                    HyperlinkSource::Text { story, start, end } => HyperlinkSource::Text { story: *stories.get(story)?, start: *start, end: *end },
-                };
-                Some((h, source))
-            })
-            .collect();
-        for (h, source) in links {
-            let id = d.alloc();
-            d.hyperlinks.push(Hyperlink { id, source, ..h.clone() });
-        }
+        // With every copy and copied anchor given its id, copied button actions act on the copies of what they name.
+        super::super::object::retarget_buttons_of_copies(d, &src, &ids, &stories, &anchors);
+        // The hyperlinks of copied objects and copied text get copies too.
+        super::super::object::copy_hyperlinks(d, &src, &ids, &stories, super::super::object::CopyFrom::SameDocument);
         // A page, document or parent, hides a parent item's copy where it hides the parent item, and its ruler guides on
         // the layer get copies on the new layer.
         let hidden = |pg: &designcraft_doc::Page| -> Vec<ItemId> { pg.overridden.iter().filter_map(|o| ids.get(o).copied()).collect() };
@@ -287,6 +275,7 @@ fn renumber_tables(d: &mut designcraft_doc::Document, st: &mut Story) {
     }
     for pf in &mut st.paras {
         pf.table = pf.table.and_then(|t| tables.get(&t).copied());
+        pf.caption_of = pf.caption_of.and_then(|t| tables.get(&t).copied());
     }
     for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
         renumber_tables(d, &mut Arc::make_mut(n).text);
