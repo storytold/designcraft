@@ -552,6 +552,15 @@ pub fn specs() -> Vec<CommandSpec> {
                             })
                             .collect()
                     };
+                    // Pages whose objects a liquid rule re-flows, so their guides move with them.
+                    let liquid_pages: std::collections::HashSet<designcraft_doc::PageId> = d
+                        .spreads
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(si, sp)| sp.pages.iter().enumerate().map(move |(pi, pg)| (designcraft_doc::SpreadRef::Doc(si), pi, pg.id)))
+                        .filter(|&(sr, pi, _)| crate::cmd::liquid::effective_rule(d, sr, pi) != designcraft_doc::LiquidRule::Off)
+                        .map(|(_, _, id)| id)
+                        .collect();
                     if w.is_some() || h.is_some() {
                         d.settings.page_width = w.unwrap_or(d.settings.page_width);
                         d.settings.page_height = h.unwrap_or(d.settings.page_height);
@@ -565,11 +574,17 @@ pub fn specs() -> Vec<CommandSpec> {
                                     pg.height = h;
                                 }
                             }
-                            if !adjust && sp.parent.is_some() {
-                                // Without Adjust Layout, parent items stay in spread coordinates.
-                                sp.relayout_page_bounds();
-                            } else {
+                            if adjust {
                                 sp.relayout();
+                                continue;
+                            }
+                            // Without Adjust Layout, items stay in spread coordinates, so guides do too.
+                            let old_x: Vec<f64> = sp.pages.iter().map(|pg| pg.x).collect();
+                            sp.relayout_page_bounds();
+                            for (pg, old) in sp.pages.iter_mut().zip(old_x).filter(|(pg, _)| liquid_pages.contains(&pg.id)) {
+                                let new = pg.x;
+                                pg.x = old;
+                                pg.move_to(new);
                             }
                         }
                     }
