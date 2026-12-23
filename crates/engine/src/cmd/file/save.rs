@@ -31,6 +31,10 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let linked = crate::cmd::native_links::for_destination(&st.doc, from, destination);
     let links_changed = linked.is_some();
     let mut saved = linked.unwrap_or_else(|| (*st.doc).clone());
+    let left = from.and_then(|from| crate::cmd::buttons::folder_left(from, destination));
+    let refs = left.as_deref().and_then(|dir| crate::cmd::buttons::rebase_files(&saved, dir, Some(&path)));
+    let refs_changed = refs.is_some();
+    saved = refs.unwrap_or(saved);
     let title_changed = title_from_path(destination).is_some_and(|title| {
         if saved.title != title {
             saved.title = title;
@@ -45,7 +49,7 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let proxied = crate::cmd::native_links::with_proxies(&saved, || false);
     let proxies_made = proxied.is_some();
     let saved = proxied.unwrap_or(saved);
-    let changed = links_changed || proxies_made || title_changed || saved.data_merge != st.doc.data_merge;
+    let changed = links_changed || refs_changed || proxies_made || title_changed || saved.data_merge != st.doc.data_merge;
     let saved = if changed { Arc::new(saved) } else { st.doc.clone() };
     let mut warnings = crate::cmd::native_links::web_save_warnings(&saved);
     let allow_loss = p.get("allowLoss").and_then(Value::as_bool).unwrap_or(false);
@@ -63,6 +67,9 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     if !Arc::ptr_eq(&doc, &st.doc) {
         st.doc = doc;
         st.bump_revision();
+    }
+    if let Some(dir) = &left {
+        crate::cmd::buttons::rebase_history(st, dir, &path);
     }
     st.path = Some(path.clone());
     st.saved_revision = st.revision;
@@ -96,6 +103,11 @@ pub(super) fn file_save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let destination = std::path::Path::new(&path);
     let from = st.path.as_deref().map(std::path::Path::new);
     let mut copy = crate::cmd::native_links::for_destination(&st.doc, from, destination).unwrap_or_else(|| (*st.doc).clone());
+    if let Some(dir) = from.and_then(|from| crate::cmd::buttons::folder_left(from, destination))
+        && let Some(refs) = crate::cmd::buttons::rebase_files(&copy, &dir, Some(&path))
+    {
+        copy = refs;
+    }
     if let Some(title) = title_from_path(destination) {
         copy.title = title;
     }
@@ -189,6 +201,8 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         fresh.disk_version = Some(disk_version);
         fresh.fonts = fonts;
         fresh.uid = uid;
+        // The file's ids may be below those this session handed out since it was saved.
+        fresh.doc.id_floor.raise(s.doc()?.doc.id_base());
         crate::cmd::native_links::start(&mut fresh, links);
         // A new state has a revision no state had before, so caches don't show the old document.
         crate::recovery::discard_document(s, index, recovery_dir.as_deref());

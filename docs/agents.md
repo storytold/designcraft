@@ -134,6 +134,30 @@ appended pages to the template, is an error). It uses the linked source, or inli
 echo 'data.merge {"path": "people.csv", "records": "range", "range": "1-20"}' | designcraft-cli script - --in template.designcraft --save merged.designcraft
 ```
 
+## Structure and tags
+
+Tags name what page items are: the preset tags `Story`, `Figure`, `Artifact`, `Article`, `Cell`,
+`P`, `H` and `H1`–`H6` have a meaning in tagged PDF; any other valid XML name is a custom tag.
+`xml.tags` lists the document's tags and the presets (`presets: [{name, color, role, used}]`).
+
+- `xml.tag {tag, ids?}` tags frames (`tag: null` untags). A text frame's tag goes to every frame
+  of its story. With `element` instead of `ids`, it retags a structure element that holds others.
+- `xml.addUntagged` tags untagged text frames `Story` and graphics, groups and objects with alt
+  text `Figure`, in layout order, after the existing structure → `{stories, figures}`.
+- `xml.newElement {tag?, parent?, index?, wrap?}` adds a structural element (default `Article`).
+  With `wrap: [{item: 12}, {element: 3}]` it takes the place of the first wrapped node and holds
+  them all.
+- `xml.moveElement {node, parent?, index}` reorders the structure; `parent: null` is the root.
+- `xml.deleteElement {node}` removes a structural element (its children take its place) or
+  untags a story or frame.
+- `xml.setAttribute {node, name, value}` sets an attribute (`value: null` removes it).
+
+A `node` is `{"element": id}` or `{"item": id}` (a frame, or for a text frame its story).
+`xml.structure` reads the result back: `tree` lists every node in pre-order with its `element`,
+`tag`, `role`, `depth`, `kind` (`story`, `item`, `element`, or `text` for paragraphs and inline
+runs that come from the tags in the text), `frame` and `attrs`. `file.exportXml` and tagged PDF
+follow the same order.
+
 ## The running app
 
 ```sh
@@ -153,3 +177,33 @@ parent's shared artwork and clears its assignments from document pages and other
 Local override copies remain as ordinary editable objects; document pages and their own content
 remain. Undo restores the parent and its relationships in one step. Deleting the last parent
 returns the canvas to document pages. Parent navigation is a separate operation.
+
+## Find/Change codes
+
+`find.find`, `find.next` and `find.change` read the Text tab's `^` codes, or with `grep: true` the
+same letters after `~` in a regular expression. Codes marked "find" are refused in `change`.
+
+| Code | Finds or inserts |
+|---|---|
+| `^p` `^b` `^n` `^t` | paragraph return, standard return, forced line break, tab (GREP: `\r`, `~b`, `\n`, `\t`) |
+| `^s` `^S` `^(` | nonbreaking space, fixed-width nonbreaking space, ideographic space |
+| `"` `'` | any double or single quote; `^"` `^'` (GREP `~"` `~'`, `\"`) only the straight one |
+| `^9` `^$` `^?` `^w` | find, Text tab: a digit, a letter, any character but a paragraph end, one space or tab |
+| `^5` | Japanese bullet |
+| `^#` | any page number; change: a current page number marker |
+| `^K` | find: any kanji |
+| `^F` `^I` `^a` | find: footnote reference, index marker, anchored object |
+| `^v` | find: any text variable; `^Y` `^Z` `^u` `^T` `^H` `^l` `^O` `^o` `^D` one kind |
+| `^c` `^C` | change: the clipboard with or without its formatting (`clipboard` passes the system clipboard's text) |
+| `\u` `\l` `\U` `\L` `\E` | change, GREP: uppercase or lowercase the next character, or the text up to `\E` |
+
+`find.change` does not change a table as text: a match that is only a table (its anchor, or an edge
+of its paragraph) is skipped and counted in `tablesSkipped`, and a match whose return gives a table
+its own paragraph stays and is counted in `returnsKept`, as is one where a copied table (`^c`)
+would part a table from its caption. A Change that only formats takes both.
+
+`scope: "allDocuments"` searches every open document; each match carries `document`.
+`glyph: {family, style, char|unicode|gid}` finds one character in one font, and `changeGlyph` with
+`find.change` replaces it. Object search (`find.objects`, `find.nextObject`, `find.changeObjects`)
+takes `attrs` (dotted paths such as `"stroke.weight"` or `"effects.dropShadow.distance"`),
+`effectsOn` and `objectStyle`.
