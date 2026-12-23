@@ -625,6 +625,16 @@ impl Document {
         }
     }
 
+    /// Bring from `src` every swatch this document lacks. A tint or gradient among them follows
+    /// the renames in `renamed` (name there → name here), and a hidden swatch it is built from
+    /// that this document has with another value comes under a free name, added to `renamed`.
+    pub fn adopt_missing_swatches(&mut self, src: &Document, renamed: &mut std::collections::BTreeMap<String, String>) {
+        let missing = src.swatches.iter().filter(|w| self.swatch(&w.name).is_none()).map(|w| w.name.clone()).collect();
+        if self.take_swatches(src, missing, renamed) > 0 {
+            self.refresh_gradient_stops();
+        }
+    }
+
     /// Copy from `src` the swatches in `used`, with the swatches they are built from (a tint's
     /// base, a gradient's stop swatches), in `src`'s order so they line up in the Swatches panel
     /// as they did there. One this document lacks comes as it is. A hidden one this document has

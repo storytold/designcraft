@@ -63,14 +63,14 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
 /// dropping taken shortcuts); the styles added here follow the same rules. `renamed` is what that
 /// copy brought under new names (the source's hidden swatch → its name here), so a style added
 /// here follows the swatch the copied objects use rather than getting another copy of it.
-pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, renamed: std::collections::BTreeMap<String, String>) {
+pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, mut renamed: std::collections::BTreeMap<String, String>) {
     let missing_p: Vec<_> = src.styles.paragraph.iter().filter(|ps| d.styles.para(&ps.name).is_none()).cloned().collect();
     let missing_c: Vec<_> = src.styles.character.iter().filter(|cs| d.styles.char_style(&cs.name).is_none()).cloned().collect();
     if !missing_p.is_empty() || !missing_c.is_empty() {
         let mut adopted = AdoptedStyles {
             paragraph: missing_p.iter().map(|ps| ps.name.clone()).collect(),
             character: missing_c.iter().map(|cs| cs.name.clone()).collect(),
-            swatches: renamed,
+            swatches: std::mem::take(&mut renamed),
         };
         let before = d.styles.clone();
         let st = d.styles_mut();
@@ -78,13 +78,10 @@ pub(super) fn add_missing_styles_and_swatches(d: &mut Document, src: &Document, 
         st.character.extend(missing_c);
         d.adopt_swatches_of_styles_since(src, &before, &mut adopted);
         crate::cmd::style::drop_adopted_taken_shortcuts(d, &adopted);
+        renamed = adopted.swatches;
     }
-    // After the styles: a tint or gradient they use has to follow the renamed swatches it is built from.
-    for sw in &src.swatches {
-        if d.swatch(&sw.name).is_none() {
-            d.swatches.push(sw.clone());
-        }
-    }
+    // After the styles: the remaining tints and gradients follow the renamed swatches they are built from.
+    d.adopt_missing_swatches(src, &mut renamed);
 }
 
 #[cfg(test)]
@@ -124,6 +121,9 @@ mod tests {
             .edit(|d, _| {
                 let value = SwatchValue::Tint { base: "Unnamed".into(), tint: 0.5 };
                 d.swatches.push(Swatch { name: "Half".into(), value, locked: false, named: true, hidden: false });
+                // A tint no style or object uses.
+                let value = SwatchValue::Tint { base: "Unnamed".into(), tint: 0.25 };
+                d.swatches.push(Swatch { name: "Loose".into(), value, locked: false, named: true, hidden: false });
                 Ok(())
             })
             .unwrap();
@@ -148,6 +148,7 @@ mod tests {
             let fill = |name: &str| d.styles.para(name).and_then(|p| p.chars.fill.clone());
             assert_eq!(fill("Used"), fill("Spare"), "{id}");
             assert_ne!(fill("Used"), Some("Unnamed".to_string()), "{id}");
+            assert_eq!(d.resolve_color("Loose", 1.0), source.doc().unwrap().doc.resolve_color("Loose", 1.0), "{id}");
             for (name, mine) in [("Used", "First"), ("Spare", "Second"), ("Tinted", "Third")] {
                 let arrived = d.styles.para(name).unwrap();
                 assert_eq!(arrived.shortcut, "", "{id} {name}");
