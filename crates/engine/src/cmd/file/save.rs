@@ -196,6 +196,7 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         // The Book TOC this document held was confirmed for the edits just discarded.
         crate::cmd::book::discard_pending_toc(s, old.uid);
         s.guard_save_removed_history(old.uid, old.history);
+        s.sync_tool_doc();
         Ok(json!({"path": path}))
     }
     #[cfg(target_arch = "wasm32")]
@@ -298,6 +299,41 @@ mod save_tests {
         assert!(e.to_string().contains("not a finite number"), "{e}");
         assert_eq!(std::fs::read(&path).unwrap(), before, "the saved file is untouched");
         assert!(s.doc().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revert_clears_active_export_area_drag() {
+        use designcraft_geom::Point;
+        use designcraft_tools::{Mods, PointerEvent, PointerKind};
+
+        let dir = std::env::temp_dir().join(format!("dc-revert-export-area-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc.designcraft");
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "width": 200, "height": 120})).unwrap();
+        s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("frame.create", &json!({"rect": [10, 10, 50, 50]})).unwrap();
+
+        let (uid, epoch) = {
+            let st = s.doc().unwrap();
+            (st.uid, st.identity_epoch)
+        };
+        let view = crate::tooling::ViewInfo::default();
+        s.set_tool("exportArea");
+        s.pointer(&PointerEvent { kind: PointerKind::Down, pos: Point::new(10.0, 10.0), mods: Mods::default(), clicks: 1 }, view).unwrap();
+        assert!(s.tool.busy(), "press starts exportArea drag");
+
+        s.execute("file.revert", &json!({})).unwrap();
+        let after = s.doc().unwrap();
+        assert_eq!(after.uid, uid);
+        assert_ne!(after.identity_epoch, epoch);
+        assert!(!s.tool.busy(), "revert clears active exportArea drag immediately");
+
+        s.pointer(&PointerEvent { kind: PointerKind::Up, pos: Point::new(90.0, 70.0), mods: Mods::default(), clicks: 1 }, view).unwrap();
+        assert!(s.ui_requests.is_empty(), "pre-revert press must not emit exportImages on release");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

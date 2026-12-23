@@ -576,8 +576,8 @@ pub struct Session {
     pub prefs: Prefs,
     pub cache: Arc<Cache>,
     pub(crate) tool: Box<dyn designcraft_tools::Tool>,
-    /// UID of the active document when the current tool gesture/state was established.
-    pub(crate) tool_doc: Option<u64>,
+    /// `(uid, identity_epoch)` of the active document when the current tool gesture/state was established.
+    pub(crate) tool_doc: Option<(u64, u64)>,
     /// The selection tool a Cmd-held press borrows for one gesture while another tool stays
     /// chosen (#919). Dropped on release.
     pub(crate) temp_tool: Option<Box<dyn designcraft_tools::Tool>>,

@@ -2096,14 +2096,33 @@ pub(crate) fn has_image_export_selection(app: &DesignApp) -> bool {
     app.session.active().is_some_and(|st| !st.selection.items.is_empty() || st.selection.text.is_some() || st.selection.anchored.is_some())
 }
 
-fn spread_ref_json(sr: designcraft_doc::SpreadRef) -> Value {
+pub(crate) type SpreadSnapshot = (bool, Vec<(designcraft_doc::PageId, designcraft_geom::Rect)>);
+
+pub(crate) fn spread_snapshot(doc: &designcraft_doc::Document, sr: designcraft_doc::SpreadRef) -> Option<SpreadSnapshot> {
+    let sp = doc.spread(sr)?;
+    (!sp.pages.is_empty()).then(|| (matches!(sr, designcraft_doc::SpreadRef::Parent(_)), sp.pages.iter().map(|p| (p.id, p.bounds())).collect()))
+}
+
+pub(crate) fn resolve_spread_snapshot(doc: &designcraft_doc::Document, snap: &SpreadSnapshot) -> Option<designcraft_doc::SpreadRef> {
+    let (is_parent, want) = snap;
+    let matches = |sp: &std::sync::Arc<designcraft_doc::Spread>| {
+        !want.is_empty() && sp.pages.len() == want.len() && sp.pages.iter().zip(want).all(|(p, (pid, r))| p.id == *pid && p.bounds() == *r)
+    };
+    if *is_parent {
+        doc.parents.iter().position(matches).map(designcraft_doc::SpreadRef::Parent)
+    } else {
+        doc.spreads.iter().position(matches).map(designcraft_doc::SpreadRef::Doc)
+    }
+}
+
+pub(crate) fn spread_ref_json(sr: designcraft_doc::SpreadRef) -> Value {
     match sr {
         designcraft_doc::SpreadRef::Doc(i) => json!(i),
         designcraft_doc::SpreadRef::Parent(i) => json!({"kind": "parent", "index": i}),
     }
 }
 
-fn parse_spread_ref(v: &Value) -> Option<designcraft_doc::SpreadRef> {
+pub(crate) fn parse_spread_ref(v: &Value) -> Option<designcraft_doc::SpreadRef> {
     if let Some(i) = v.as_u64().and_then(|n| usize::try_from(n).ok()) {
         return Some(designcraft_doc::SpreadRef::Doc(i));
     }
@@ -2237,16 +2256,7 @@ pub fn reopen_image_export_from_draft(app: &mut DesignApp) {
     let unit = st.doc.settings.horizontal_units;
     let mut d = if same_doc {
         let mut fields = stashed.fields;
-        let matches = |want: &[(designcraft_doc::PageId, designcraft_geom::Rect)], sp: &designcraft_doc::Spread| {
-            !want.is_empty() && sp.pages.len() == want.len() && sp.pages.iter().zip(want).all(|(p, (pid, r))| p.id == *pid && p.bounds() == *r)
-        };
-        let resolved = stashed.spread.as_ref().and_then(|(is_parent, pages)| {
-            if *is_parent {
-                st.doc.parents.iter().position(|sp| matches(pages, sp)).map(designcraft_doc::SpreadRef::Parent)
-            } else {
-                st.doc.spreads.iter().position(|sp| matches(pages, sp)).map(designcraft_doc::SpreadRef::Doc)
-            }
-        });
+        let resolved = stashed.spread.as_ref().and_then(|snap| resolve_spread_snapshot(&st.doc, snap));
         if let Some(sr) = resolved {
             fields.insert("spread".into(), spread_ref_json(sr));
         } else {
@@ -2284,11 +2294,7 @@ pub(crate) fn begin_export_area_from_dialog(app: &mut DesignApp, d: &Dialog) {
     fields.remove("status");
     let (doc, spread) = match app.session.active() {
         Some(st) => {
-            let spread = d.fields.get("spread").and_then(parse_spread_ref).and_then(|sr| {
-                let sp = st.doc.spread(sr)?;
-                (!sp.pages.is_empty())
-                    .then(|| (matches!(sr, designcraft_doc::SpreadRef::Parent(_)), sp.pages.iter().map(|p| (p.id, p.bounds())).collect()))
-            });
+            let spread = d.fields.get("spread").and_then(parse_spread_ref).and_then(|sr| spread_snapshot(&st.doc, sr));
             (Some((st.uid, st.identity_epoch)), spread)
         }
         None => (None, None),

@@ -102,9 +102,40 @@ pub(crate) fn export_images(app: &mut DesignApp, p: &Value) -> Result<Value, Str
     let png = p.get("format").and_then(Value::as_str) == Some("png");
     if p.get("path").and_then(Value::as_str).is_none() {
         let name = format!("{}.{}", st.doc.title, if png { "png" } else { "jpg" });
-        return ask_then_export(app, &name, p.clone(), export_images_chosen);
+        let expected_doc = (st.uid, st.identity_epoch);
+        let area_spread = if p.get("area").is_some() {
+            let sr = p
+                .get("spread")
+                .filter(|v| !v.is_null())
+                .and_then(crate::dialogs::parse_spread_ref)
+                .or_else(|| p.get("pages").is_none().then_some(designcraft_doc::SpreadRef::Doc(0)));
+            sr.and_then(|sr| crate::dialogs::spread_snapshot(&st.doc, sr))
+        } else {
+            None
+        };
+        return ask_then_export(app, &name, p.clone(), move |app, q| export_images_chosen(app, q, expected_doc, area_spread));
     }
     write_image_files(app, p)
+}
+
+/// Ensures a deferred Save/Replace continuation still targets the same document instance and, for
+/// Custom Area exports, the same spread pages and geometry (updating positional `spread` if needed).
+fn validate_pending_image_export(
+    app: &DesignApp,
+    p: &mut Value,
+    expected_doc: (u64, u64),
+    area_spread: Option<&crate::dialogs::SpreadSnapshot>,
+) -> Result<(), String> {
+    let Some(st) = app.session.active().filter(|st| (st.uid, st.identity_epoch) == expected_doc) else {
+        return Err(crate::i18n::tr(&app.ui.language, "Export cancelled: the document changed while waiting for confirmation.").to_string());
+    };
+    if let Some(snap) = area_spread {
+        let Some(sr) = crate::dialogs::resolve_spread_snapshot(&st.doc, snap) else {
+            return Err(crate::i18n::tr(&app.ui.language, "Export cancelled: the target spread changed while waiting for confirmation.").to_string());
+        };
+        p["spread"] = crate::dialogs::spread_ref_json(sr);
+    }
+    Ok(())
 }
 
 /// The images of an Export Images with `p`'s options, as the engine would number them, or why it
@@ -124,13 +155,20 @@ pub(crate) fn image_labels(app: &DesignApp, p: &Value) -> Result<Vec<String>, St
 
 /// The name is chosen: the numbered files that exist already are replaced only when the user says
 /// so, as the Save panel's own question covers just the name it was given.
-fn export_images_chosen(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
-    let files = image_files(app, p);
-    let p = p.clone();
+fn export_images_chosen(
+    app: &mut DesignApp,
+    p: &Value,
+    expected_doc: (u64, u64),
+    area_spread: Option<crate::dialogs::SpreadSnapshot>,
+) -> Result<Value, String> {
+    let mut p = p.clone();
+    validate_pending_image_export(app, &mut p, expected_doc, area_spread.as_ref())?;
+    let files = image_files(app, &p);
     #[cfg(not(target_arch = "wasm32"))]
     let (is_selection, initial_files, approved_existing) =
         (p.get("selection").and_then(Value::as_bool) == Some(true), files.clone(), crate::app::file_dialogs::existing_files(&files));
     app.ask_replace_files(Bound::Document, &files, move |app, _| {
+        validate_pending_image_export(app, &mut p, expected_doc, area_spread.as_ref())?;
         #[cfg(not(target_arch = "wasm32"))]
         {
             let current = image_files(app, &p);

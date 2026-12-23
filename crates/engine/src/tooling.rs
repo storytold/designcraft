@@ -76,7 +76,7 @@ impl Session {
         }
         self.settle_selection_gesture();
         self.tool = designcraft_tools::create(id);
-        self.tool_doc = self.active().map(|d| d.uid);
+        self.tool_doc = self.active().map(|d| (d.uid, d.identity_epoch));
         self.temp_tool = None;
         self.refused_gesture = false;
         if matches!(self.tool.id(), "selection" | "directSelection") {
@@ -112,10 +112,10 @@ impl Session {
     /// `Tool::clear_document_gesture` drop stale document-local press/drag state without
     /// disturbing open document-mutating interactions or IME compositions.
     pub(crate) fn sync_tool_doc(&mut self) {
-        let uid = self.active().map(|d| d.uid);
-        if self.tool_doc != uid {
+        let doc_id = self.active().map(|d| (d.uid, d.identity_epoch));
+        if self.tool_doc != doc_id {
             let prev = self.tool_doc;
-            self.tool_doc = uid;
+            self.tool_doc = doc_id;
             self.text_drag = false;
             if self.tool.id() == "freeTransform" {
                 self.free_transform_frame();
@@ -124,10 +124,10 @@ impl Session {
             if let Some(t) = self.temp_tool.as_deref_mut() {
                 settle |= t.clear_document_gesture();
             }
-            if let Some(prev_uid) = prev {
-                let had_sel = self.docs.iter().any(|d| d.uid == prev_uid && is_selection_interaction(d));
+            if let Some(prev_doc) = prev {
+                let had_sel = self.docs.iter().any(|d| d.uid == prev_doc.0 && d.identity_epoch == prev_doc.1 && is_selection_interaction(d));
                 if settle || had_sel {
-                    self.settle_selection_interaction_of(prev_uid);
+                    self.settle_selection_interaction_of(prev_doc);
                     self.refused_gesture = false;
                 }
             } else if settle {
@@ -145,8 +145,8 @@ impl Session {
         self.text_selection_to_frame();
     }
 
-    fn settle_selection_interaction_of(&mut self, uid: u64) {
-        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
+    fn settle_selection_interaction_of(&mut self, doc_id: (u64, u64)) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == doc_id.0 && d.identity_epoch == doc_id.1)
             && is_selection_interaction(st)
             && let Some(it) = st.interaction.take()
             && let Some((c, p)) = it.preview
@@ -163,14 +163,14 @@ impl Session {
     /// the document or selection, or before a new press/tool switch starts, clearing tool-local
     /// gesture state so later Drag/Escape events cannot revert edits or suppress undo.
     pub(crate) fn settle_selection_gesture(&mut self) {
-        let Some(uid) = self.active().filter(|st| is_selection_interaction(st)).map(|st| st.uid) else {
+        let Some(doc_id) = self.active().filter(|st| is_selection_interaction(st)).map(|st| (st.uid, st.identity_epoch)) else {
             return;
         };
         self.tool.clear_document_gesture();
         if let Some(t) = self.temp_tool.as_deref_mut() {
             t.clear_document_gesture();
         }
-        self.settle_selection_interaction_of(uid);
+        self.settle_selection_interaction_of(doc_id);
         self.refused_gesture = false;
     }
 

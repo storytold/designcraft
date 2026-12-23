@@ -2590,6 +2590,61 @@ fn native_selection_export_cancels_when_targets_change_before_replace_confirm() 
     assert!(app.ui.status.contains("changed"), "expected cancellation status, got: {:?}", app.ui.status);
 }
 
+/// Native Custom Area export cancels instead of writing from a reverted document instance (same
+/// UID, new epoch) or a spread whose geometry changed while the Save dialog was pending.
+#[test]
+fn native_area_export_cancels_when_document_reverts_or_spread_changes_during_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc_path = dir.path().join("doc.designcraft");
+    let out_revert = dir.path().join("area-revert.png");
+    let out_changed = dir.path().join("area-changed.png");
+
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 120, "height": 80})).unwrap();
+    app.session.execute("file.saveAs", &json!({"path": doc_path.to_string_lossy()})).unwrap();
+    app.session.execute("frame.create", &json!({"spread": 1, "rect": [10, 10, 50, 40]})).unwrap();
+
+    // Part 1: Reverting under the same UID cancels the pending Custom Area Save.
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(out_revert.to_string_lossy().into_owned())));
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("format".into(), json!("png"));
+    d.fields.insert("scope".into(), json!("area"));
+    d.fields.insert("spread".into(), json!(1));
+    d.fields.insert("areaX".into(), json!("10 pt"));
+    d.fields.insert("areaY".into(), json!("10 pt"));
+    d.fields.insert("areaW".into(), json!("40 pt"));
+    d.fields.insert("areaH".into(), json!("30 pt"));
+    d.fields.insert("ppi".into(), json!("72"));
+    confirm(&mut app).unwrap();
+
+    app.session.execute("file.revert", &json!({})).unwrap();
+    app.show_file_dialogs(None::<&crate::app::file_dialogs::testing::NoWindow>);
+    app.handle_file_dialog_answers();
+    assert!(!out_revert.exists(), "reverted document must not write pending Custom Area export");
+    assert!(app.ui.status.contains("changed"), "expected cancellation status, got: {:?}", app.ui.status);
+
+    // Part 2: Resizing the target spread while Save is pending cancels instead of exporting changed geometry.
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(out_changed.to_string_lossy().into_owned())));
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("format".into(), json!("png"));
+    d.fields.insert("scope".into(), json!("area"));
+    d.fields.insert("spread".into(), json!(1));
+    d.fields.insert("areaX".into(), json!("10 pt"));
+    d.fields.insert("areaY".into(), json!("10 pt"));
+    d.fields.insert("areaW".into(), json!("40 pt"));
+    d.fields.insert("areaH".into(), json!("30 pt"));
+    d.fields.insert("ppi".into(), json!("72"));
+    confirm(&mut app).unwrap();
+
+    app.session.execute("layout.pageSize", &json!({"pages": [2], "width": 200, "height": 60})).unwrap();
+    app.show_file_dialogs(None::<&crate::app::file_dialogs::testing::NoWindow>);
+    app.handle_file_dialog_answers();
+    assert!(!out_changed.exists(), "resized spread must not write pending Custom Area export");
+    assert!(app.ui.status.contains("changed"), "expected cancellation status, got: {:?}", app.ui.status);
+}
+
 fn make_checker_png_b64(side: u32) -> String {
     let mut pixels = Vec::with_capacity((side * side * 4) as usize);
     for y in 0..side {
