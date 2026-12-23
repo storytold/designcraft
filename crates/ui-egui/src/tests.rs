@@ -3150,3 +3150,16 @@ fn every_ui_size_keeps_one_zoom_from_frame_to_frame() {
         assert!(zooms.iter().all(|zoom| (zoom - scale).abs() < 1e-3), "UI Size {scale}: the zoom per frame was {zooms:?}");
     }
 }
+
+/// Select All takes the objects of the spread in view, not those on spreads out of sight.
+#[test]
+fn select_all_selects_on_the_spread_in_view() {
+    let (mut app, frame, ..) = app_with_drop_frame();
+    app.run("layout.pages.insert", json!({"count": 2, "after": 1})).unwrap();
+    let far = app.run("frame.create", json!({"spread": 1, "rect": [72, 72, 200, 200]})).unwrap()["id"].as_u64().unwrap();
+    for (page, there) in [(1, far), (0, frame)] {
+        crate::canvas::go_to_page(&mut app, page);
+        app.run("edit.selectAll", json!({})).unwrap();
+        assert_eq!(app.session.doc().unwrap().selection.items, [designcraft_doc::ItemId(there)], "page {}", page + 1);
+    }
+}

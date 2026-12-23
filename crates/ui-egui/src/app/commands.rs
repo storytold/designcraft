@@ -40,8 +40,8 @@ impl DesignApp {
             Err(done) => return done,
         };
         let id = self.svg_paste(id, &mut params, use_svg);
-        // Copied objects paste on the spread in view.
-        if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteSvg")
+        // Copied objects paste on the spread in view, and Select All takes that spread's objects.
+        if matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteSvg" | "edit.selectAll")
             && let Some(spread) = canvas::current_spread(self)
             && let Some(p) = params.as_object_mut()
         {
