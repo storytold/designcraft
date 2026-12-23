@@ -201,8 +201,8 @@ config works across the suite) keep the agent to the folders you give it:
 
 - Every file a command reads must lie inside a **read root**: `open_document`, `file.open`,
   `file.openIdml`, `place_image` and `file.place` / `place.load` / `media.options` with a `path`,
-  `links.relink`, `links.relinkFolder`, `color.loadProfile`, `swatch.load`, `library.open`,
-  `book.open`, `data.source.select`, `data.merge` and `file.importXml` / `xml.loadDtd` with a `path`,
+  `links.relink`, `links.relinkFolder`, `links.findMissing` with `dirs` (and every file its search reads), `color.loadProfile`, `swatch.load`, `library.open`,
+  `book.open`, `book.replace`, `data.source.select`, `data.merge` and `file.importXml` / `xml.loadDtd` with a `path`,
   and `file.recovery.list` / `file.recovery.open` with a `dir`. A DesignCraft document names more
   files than the agent does: linked images, data sources, book chapters, the `Document Fonts` folder
   beside a document, an IDML package's linked images and the files an image cell of a merge names.
@@ -212,7 +212,8 @@ config works across the suite) keep the agent to the folders you give it:
   `render_page` with a `path`, `file.save`, `file.saveAs`, `file.saveACopy`, `file.exportPdf`,
   `file.exportPng`, `file.exportJpeg`, `file.exportEpub`, `file.exportFixedEpub`, `file.exportHtml`, `file.exportText`, `file.exportXml`,
   `file.exportIdml`, `file.printBooklet`, `snippet.export`, `swatch.save`, `library.new` and the
-  library's saves, `book.new`, `book.add`, `book.paginate`, `book.syncStyles`, `book.exportPdf`,
+  library's saves, `book.new`, `book.add` and `book.replace` with `convertTo`, `book.save`,
+  `book.saveAs`, `book.paginate`, `book.syncStyles`, `book.exportPdf`,
   `file.package`, `links.copyTo` and `file.recovery.save` / `file.recovery.open` with a `dir`
   (reopening removes the entries it read). `file.package` and `links.copyTo` check their folder
   before they create anything.
@@ -221,6 +222,9 @@ config works across the suite) keep the agent to the folders you give it:
   resolved), unless given `{"allowOutside": true}`. `book.outsideFolder` lists those chapters to
   ask about first (#1597). Consent only allows chapters outside the book's folder: a chapter outside every write root is
   still refused. The chapters are listed by the file an update would write (links resolved).
+- Book changes (`book.add`, `book.remove`, `book.move`, `book.replace`, `book.styleSource`, `book.syncOptions`)
+  stay in the session until `book.save` writes the book file, and `book.close`, `book.open` and `book.new` refuse
+  unsaved changes unless given `{"discard": true}`.
 - Each flag may be given more than once (#1552): a path inside any of the read roots may be read,
   one inside any of the write roots written, so one session can read a project folder and a shared
   assets folder, or write to an output folder and a scratch folder, without widening a root to
@@ -274,7 +278,7 @@ files it was given rather than guarding against other software on the computer.
 | Engine | In-process `designcraft_engine::Session`, starts with an empty Letter document (`--sample` opens the sample magazine) | The app's session, through its loopback control channel ([control-protocol.md](control-protocol.md)) |
 | Rendering | `designcraft-render` (CPU) | The app's renderer |
 | Window tools (`screenshot`, `click`, `drag`, `menu_list`, `ui_inspect`, `ui_set`, `dialog_*`) | Return an error explaining how to connect | Work |
-| UI-only commands via `execute` (`view.*`, `window.*`, `help.*`, `edit.dynamicSpelling`, and `app.*` except `app.links`) | Error | Work |
+| UI-only commands via `execute` (`view.*`, `window.*`, `help.*`, `edit.dynamicSpelling`, `links.findMissingDialog`, `links.relinkExtensionDialog`, `links.searchChosenFolder`, and `app.*` except `app.links`) | Error | Work |
 
 In connected mode every tool maps to a control-channel method (`engine.execute`, `ui.render`, `ui.pointer`, …), so
 what the agent does shows up live in the window. A failed request is not resent: the operation may have completed,
@@ -299,11 +303,14 @@ see `ui_inspect` → `canvasRect`).
 
 Positions in a story's text are **UTF-8 byte offsets**, not character counts: `anchor` / `focus` of `text.select`,
 `start` / `end` of `story.replaceRange` and of `find.find` matches, the `pos` that `text.placeCaret`, `text.insert`
-and `text.move` return, a story's `length` in `get_story` and `inspect_document`, and its `overset` position in
-`get_story`. A character outside ASCII takes 2 to 4 bytes (é 2, — and は 3), so the story `はただ商店` has length 15
+and `text.move` return, a story's `length` in `get_story` and `inspect_document`, its `overset` position in
+`get_story`, and `from` / `to` of `story.marks` and the `pos`, `start` and `end` it returns.
+A character outside ASCII takes 2 to 4 bytes (é 2, — and は 3), so the story `はただ商店` has length 15
 and its second character starts at 3. An offset inside a character snaps back to the start of that character, except
-in `story.replaceRange`: there an offset inside a character, an `end` past the end of the story or a `start` after `end`
-is an error that gives the story length in bytes, and the story is left unchanged. A `find.find` or `find.next` match
+in `story.replaceRange` and `story.marks`. In `story.replaceRange` an offset inside a character, an `end` past the end of the story or a `start` after `end`
+is an error that gives the story length in bytes, and the story is left unchanged. With `cell` (`{table, row, col}`),
+`story.replaceRange` offsets are bytes of that table cell's text. In `story.marks`, `from` and `to`
+select the characters that start at or after `from` and before `to`. A `find.find` or `find.next` match
 that has a `cell` (`{table, row, col}`) is in that table cell's text, and its `start` / `end` count from the start of
 the cell.
 
@@ -318,6 +325,19 @@ Table menu items stay disabled while nothing in a table is selected.
 `table.get` returns the table model. `table.layout` returns where the table is drawn: each row and cell placed in a
 frame, with its page, its rect on that page, the fill and edge strokes as drawn, whether a cell's content doesn't fit,
 and the rows that didn't fit in any frame.
+
+## Linked files
+
+Every link action runs headless through `execute`: `links.list`, `links.summary` (the missing and modified links, and
+how many are still being checked, the facts the window's warnings show), `links.relink` with `asset`, `item` (one placed
+graphic, an id from `links.list`'s `uses`) or `story` and optional `findOthers`, `links.relinkFolder` (also with
+`extension`), `links.findMissing {dirs?}`, `links.update`, `links.unlink`, `links.embed` and `links.unembed`. Exports never
+ask about links headless; their results keep their `warnings`. Details: [linked-artwork.md](linked-artwork.md).
+
+```text
+execute          {"command": "links.summary", "params": {}}
+execute          {"command": "links.findMissing", "params": {"dirs": ["/work/project/art"]}}
+```
 
 ## Text and image fitting
 

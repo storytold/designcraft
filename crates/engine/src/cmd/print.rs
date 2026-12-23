@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}",
+            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions; cannot be combined with `spreads`), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", pageNumbering?: absolute|section (as file.exportPdf; the Print dialog sends section unless absolute page numbers are on), layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), preset?: name (a built-in PDF preset, as file.exportPdf), useDocumentSettings?: bool (the print settings stored with the document, see document.outputSettings, under the keys given here; not with preset), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}",
             has_doc,
             print
         ),
@@ -94,7 +94,7 @@ impl PageSequence {
     }
 }
 
-struct PageOrder {
+pub(crate) struct PageOrder {
     sequence: PageSequence,
     reverse_order: bool,
 }
@@ -118,21 +118,21 @@ fn craft_print_accepts_driver_option(base_args: &[String], key: &str, value: &st
 }
 
 impl PageOrder {
-    fn parse(p: &Value, spreads: bool) -> Result<Self> {
+    pub(crate) fn parse(id: &str, p: &Value, spreads: bool) -> Result<Self> {
         let sequence = match p.get("sequence") {
             None | Some(Value::Null) => PageSequence::All,
             Some(Value::String(s)) => match s.as_str() {
                 "all" => PageSequence::All,
                 "odd" => PageSequence::Odd,
                 "even" => PageSequence::Even,
-                _ => return Err(bad("file.print", format!("unknown `sequence` `{s}` (all, odd, even)"))),
+                _ => return Err(bad(id, format!("unknown `sequence` `{s}` (all, odd, even)"))),
             },
-            Some(_) => return Err(bad("file.print", "`sequence` must be a string (all, odd, even)")),
+            Some(_) => return Err(bad(id, "`sequence` must be a string (all, odd, even)")),
         };
         if spreads && sequence != PageSequence::All {
-            return Err(bad("file.print", format!("`sequence` \"{}\" cannot be combined with `spreads`", sequence.label())));
+            return Err(bad(id, format!("`sequence` \"{}\" cannot be combined with `spreads`", sequence.label())));
         }
-        let reverse_order = bool_opt("file.print", p, "reverseOrder", false)?;
+        let reverse_order = bool_opt(id, p, "reverseOrder", false)?;
         Ok(Self { sequence, reverse_order })
     }
 
@@ -155,8 +155,15 @@ impl PageOrder {
 }
 
 /// The job `p` asks for, as `id` (`file.print` or `file.printBooklet`) was asked.
-pub(super) fn build_job(id: &str, p: &Value, title: String, backend: Option<craft_print::Backend>) -> Result<craft_print::Job> {
-    let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1).clamp(1, 999) as u32;
+pub(crate) fn build_job(id: &str, p: &Value, title: String, backend: Option<craft_print::Backend>) -> Result<craft_print::Job> {
+    let copies = match p.get("copies") {
+        None | Some(Value::Null) => 1,
+        Some(v) => v
+            .as_u64()
+            .or_else(|| v.as_f64().filter(|n| n.fract() == 0.0 && *n >= 0.0).map(|n| n as u64))
+            .ok_or_else(|| bad(id, format!("`copies` must be a whole number, not {v}")))?
+            .clamp(1, 999) as u32,
+    };
     let collate = bool_opt(id, p, "collate", true)?;
     // The booklet's `duplex` takes `auto` too; it has been made a concrete value by now, so only the list says so.
     let duplex_values = if id == "file.printBooklet" { "default, auto, off, longEdge, shortEdge" } else { "default, off, longEdge, shortEdge" };
@@ -237,9 +244,10 @@ pub fn job_options(p: &Value) -> Result<craft_print::Job> {
 fn print(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(target_arch = "wasm32")]
     {
+        let p = &super::export::effective_params(s, "file.print", designcraft_doc::OutputKind::Print, p)?;
         let page_count = s.doc()?.doc.page_count();
         let opts = super::export::options(p, page_count)?;
-        let order = PageOrder::parse(p, opts.spreads)?;
+        let order = PageOrder::parse("file.print", p, opts.spreads)?;
         order.apply(opts.pages.as_deref(), page_count)?;
         let _ = build_job("file.print", p, String::new(), craft_print::backend())?;
         Err(bad("file.print", "printing isn't available on the web: export a PDF and print it"))
@@ -278,10 +286,12 @@ fn print_with_backend(
 ) -> Result<Value> {
     #[cfg(windows)]
     let driver_settings = s.active_mut().and_then(|active| active.staged_print_driver_settings.0.take());
+    // After the staged settings are taken, so a refused `preset` consumes them too.
+    let p = &super::export::effective_params(s, "file.print", designcraft_doc::OutputKind::Print, p)?;
     let d = &s.doc()?.doc;
     let page_count = d.page_count();
     let opts = super::export::options(p, page_count)?;
-    let order = PageOrder::parse(p, opts.spreads)?;
+    let order = PageOrder::parse("file.print", p, opts.spreads)?;
     let base_job = build_job("file.print", p, d.title.clone(), backend)?;
     #[cfg(unix)]
     if let Some((_, requested)) = base_job.options.iter().find(|(key, _)| key == "media")
@@ -613,25 +623,19 @@ mod tests {
         let id = s.execute("frame.create", &json!({"rect": [72, 72, 200, 200]})).unwrap()["id"].clone();
         s.execute("object.fill", &json!({"ids": [id], "swatch": "C=100 M=0 Y=0 K=0"})).unwrap();
         s.execute("object.dropShadow", &json!({"ids": [id], "on": true, "distance": 8, "size": 6})).unwrap();
-        let params = json!({"standard": "x4"});
-        // The creation date is in whole seconds: an attempt can straddle a second boundary.
-        let mut matched = false;
-        for _ in 0..3 {
-            let exported = s.execute("file.exportPdf", &params).unwrap();
-            let mut printed = Vec::new();
-            let r = print_with(&mut s, &params, |pdf, _| {
-                printed = pdf.to_vec();
-                Ok("request id is Office-1".into())
-            })
-            .unwrap();
-            assert_eq!(r["warnings"], exported["warnings"]);
-            assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("soft effects")), "{r}");
-            if printed == super::super::file::base64_decode(exported["base64"].as_str().unwrap()) {
-                matched = true;
-                break;
-            }
-        }
-        assert!(matched, "File › Print spools Export PDF's bytes");
+        // A fixed creation date: each export would otherwise take the clock's second.
+        let params = json!({"standard": "x4", "created": 0});
+        let exported = s.execute("file.exportPdf", &params).unwrap();
+        let mut printed = Vec::new();
+        let r = print_with(&mut s, &params, |pdf, _| {
+            printed = pdf.to_vec();
+            Ok("request id is Office-1".into())
+        })
+        .unwrap();
+        assert_eq!(r["warnings"], exported["warnings"]);
+        assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("soft effects")), "{r}");
+        let exported = super::super::file::base64_decode(exported["base64"].as_str().unwrap());
+        assert!(printed == exported, "File › Print spools Export PDF's bytes");
     }
 
     #[cfg(windows)]

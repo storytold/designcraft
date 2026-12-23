@@ -11,8 +11,10 @@ pub mod asset_io;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod atomic;
 pub mod autosize;
+pub mod button_runtime;
 pub mod clipboard;
 pub mod cmd;
+pub mod colormgmt;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk_version;
 pub mod dtd;
@@ -22,6 +24,7 @@ pub mod guard;
 pub mod io;
 pub mod links;
 pub mod math;
+pub mod presets;
 pub mod profile;
 pub mod recovery;
 pub mod sample;
@@ -98,6 +101,16 @@ pub struct Interaction {
     pub id: u64,
     /// A tool's gesture opened it, not a dialog's preview.
     pub tool: bool,
+    /// The selection a cancel puts back when it is not `selection`: the one at the press, which a
+    /// tool may have changed (selecting what was pressed) before its gesture began.
+    pub cancel_selection: Option<Selection>,
+}
+
+impl Interaction {
+    /// The selection a cancel restores.
+    fn cancel_selection(&self) -> &Selection {
+        self.cancel_selection.as_ref().unwrap_or(&self.selection)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -139,6 +152,8 @@ pub struct DocState {
     pub preview_stash: Option<Arc<Document>>,
     /// 1-based record currently previewed.
     pub preview_record: Option<u32>,
+    /// The button preview (`button.press`): pages, visibility and states it changed. Never saved.
+    pub button_runtime: Option<button_runtime::ButtonRuntime>,
     /// The fonts the document brought (`doc.font_scope`), found while it is open.
     pub fonts: Option<Arc<FontScope>>,
     /// What the open found for its linked files, and their background check.
@@ -156,6 +171,8 @@ pub struct DocState {
     pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
     /// Incremented whenever [`Self::pasteboard_bounds`] changes, so canvas caches re-render.
     pub pasteboard_revision: u64,
+    /// The canvas layouts last computed from this state (see [`Self::canvas_layout_for`]).
+    layouts: LayoutCache,
     /// Ephemeral print options travel with a desktop worker's document snapshot.
     #[cfg(windows)]
     staged_print_driver_settings: StagedPrintDriverSettings,
@@ -169,6 +186,42 @@ struct StagedPrintDriverSettings(Option<craft_print::DriverSettings>);
 impl std::fmt::Debug for StagedPrintDriverSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StagedPrintDriverSettings").field("configured", &self.0.is_some()).finish_non_exhaustive()
+    }
+}
+
+/// The canvas layout for document spreads and the one for parent spreads, each with the document
+/// and pasteboard extents it was computed from. The layout depends on nothing else, and an entry
+/// is used only while both are the same allocations: the `Weak`s keep a freed allocation from
+/// coming back at the same address, and stop `Arc::get_mut` and make `Arc::make_mut` move the value
+/// to a new allocation, so a document changed in place never matches an old entry.
+#[derive(Default)]
+struct LayoutCache(std::sync::Mutex<[Option<CachedLayout>; 2]>);
+
+struct CachedLayout {
+    doc: std::sync::Weak<Document>,
+    pasteboards: std::sync::Weak<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
+    layout: Arc<designcraft_tools::CanvasLayout>,
+}
+
+impl LayoutCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, [Option<CachedLayout>; 2]> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Clone for LayoutCache {
+    fn clone(&self) -> Self {
+        let entries = self.lock();
+        let copy = |e: &Option<CachedLayout>| {
+            e.as_ref().map(|c| CachedLayout { doc: c.doc.clone(), pasteboards: c.pasteboards.clone(), layout: Arc::clone(&c.layout) })
+        };
+        LayoutCache(std::sync::Mutex::new([copy(&entries[0]), copy(&entries[1])]))
+    }
+}
+
+impl std::fmt::Debug for LayoutCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayoutCache").finish_non_exhaustive()
     }
 }
 
@@ -211,6 +264,9 @@ impl Drop for FontScope {
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// The next [`designcraft_doc::UserDictionaries::generation`]: unique across sessions, so a
+/// composition cached for one set of user dictionaries is never taken for another.
+static NEXT_DICTIONARY_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -252,6 +308,7 @@ impl DocState {
             reflow_holds: Vec::new(),
             preview_stash: None,
             preview_record: None,
+            button_runtime: None,
             fonts: None,
             links: Default::default(),
             page_removal_seq: 0,
@@ -259,6 +316,7 @@ impl DocState {
             page_removed_at: Arc::new(std::collections::HashMap::new()),
             pasteboard_bounds,
             pasteboard_revision: 0,
+            layouts: LayoutCache::default(),
             #[cfg(windows)]
             staged_print_driver_settings: Default::default(),
         }
@@ -266,13 +324,26 @@ impl DocState {
 
     /// Canvas layout for the currently shown spreads (document or parent) using the snapshotted
     /// pasteboard extents.
-    pub fn canvas_layout(&self) -> designcraft_tools::CanvasLayout {
+    pub fn canvas_layout(&self) -> Arc<designcraft_tools::CanvasLayout> {
         self.canvas_layout_for(self.editing_parents)
     }
 
-    /// Canvas layout for either parent spreads (`parents == true`) or document spreads.
-    pub fn canvas_layout_for(&self, parents: bool) -> designcraft_tools::CanvasLayout {
-        designcraft_tools::CanvasLayout::with_extents(&self.doc, parents, Some(&self.pasteboard_bounds))
+    /// Canvas layout for either parent spreads (`parents == true`) or document spreads. Computed
+    /// once per document and pasteboard state: the canvas, rulers and panels ask for it many times
+    /// a frame, and laying out every spread of a long document each time showed in the frame time.
+    pub fn canvas_layout_for(&self, parents: bool) -> Arc<designcraft_tools::CanvasLayout> {
+        let mut entries = self.layouts.lock();
+        let entry = &mut entries[usize::from(parents)];
+        if let Some(c) = entry
+            && std::ptr::eq(c.doc.as_ptr(), Arc::as_ptr(&self.doc))
+            && std::ptr::eq(c.pasteboards.as_ptr(), Arc::as_ptr(&self.pasteboard_bounds))
+        {
+            return Arc::clone(&c.layout);
+        }
+        let layout = Arc::new(designcraft_tools::CanvasLayout::with_extents(&self.doc, parents, Some(&self.pasteboard_bounds)));
+        *entry =
+            Some(CachedLayout { doc: Arc::downgrade(&self.doc), pasteboards: Arc::downgrade(&self.pasteboard_bounds), layout: Arc::clone(&layout) });
+        layout
     }
 
     /// Recompute each spread's pasteboard extent from the document's committed items (called when
@@ -292,7 +363,7 @@ impl DocState {
 
     /// [`Self::refresh_pasteboards`], giving the canvas layout from before when it changed.
     pub fn refresh_pasteboards_shifting(&mut self) -> Option<designcraft_tools::CanvasLayout> {
-        let before = self.canvas_layout();
+        let before = Arc::unwrap_or_clone(self.canvas_layout());
         self.refresh_pasteboards().then_some(before)
     }
 
@@ -399,6 +470,7 @@ impl DocState {
             reflow_holds: self.reflow_holds.clone(),
             preview_stash: self.preview_stash.clone(),
             preview_record: self.preview_record,
+            button_runtime: self.button_runtime.clone(),
             fonts: self.fonts.clone(),
             links: self.links.clone(),
             page_removal_seq: self.page_removal_seq,
@@ -406,6 +478,7 @@ impl DocState {
             page_removed_at: Arc::clone(&self.page_removed_at),
             pasteboard_bounds: Arc::clone(&self.pasteboard_bounds),
             pasteboard_revision: self.pasteboard_revision,
+            layouts: self.layouts.clone(),
             #[cfg(windows)]
             staged_print_driver_settings: self.staged_print_driver_settings.clone(),
         }
@@ -528,13 +601,25 @@ pub struct Prefs {
     pub show_note_anchors: bool,
     /// Preferences › File Handling: minutes between document recovery saves.
     pub recovery_minutes: f64,
-    /// File › New › Document › Save Document Preset: saved document presets, by name (`title`).
+    /// Document presets as builds before the preset store kept them, by name (`title`).
+    /// [`presets::migrate_legacy`] copies them into the store once (the store records that it
+    /// did); nothing writes them since, and they stay so an older build still finds its presets.
     pub document_presets: Vec<designcraft_doc::build::NewDocument>,
-    /// File › Export Layouts and Versions › Save Preset: saved export jobs, by name.
+    /// Export presets as builds before the preset store kept them; as `document_presets`.
     pub export_presets: Vec<cmd::export_batch::ExportPreset>,
-    /// Preferences › File Handling › Create Links When Placing Text Files: placed text files are
+    /// Preferences › File Handling › Create Links When Placing Text and Spreadsheet Files: placed text files are
     /// linked (Links panel) unless `file.place` says otherwise.
     pub link_text_files: bool,
+    /// Preferences › File Handling › Relink Preserves Image Dimensions: a relinked graphic keeps
+    /// the old one's box (fitted inside it with a uniform scale) instead of its scale percentage.
+    pub relink_preserves_dimensions: bool,
+    /// Preferences › File Handling › Default Relink Folder: where the relink file pickers start.
+    pub relink_folder: RelinkFolder,
+    /// Preferences › File Handling › Find Missing Links When Opening.
+    pub find_missing_links: FindMissingLinks,
+    /// Preferences › File Handling › Check Links When Opening Documents: missing and modified
+    /// links are reported when a document opens.
+    pub check_links_on_open: bool,
     /// File › Open Recent: documents opened or saved, most recent first.
     pub recent_files: Vec<String>,
     /// Preferences › File Handling › Number of Recent Items to Display (0 keeps no list).
@@ -545,6 +630,27 @@ pub struct Prefs {
     /// Preferences › Units & Increments set with no document open: what new documents start
     /// with, as InDesign's application defaults. A document keeps its own once made.
     pub default_units: DefaultUnits,
+    /// Preferences › Clipboard Handling › When Pasting from Other Applications: whether another
+    /// application's formatted text, tables and HTML pasted at an insertion point keep their
+    /// formatting or paste as the clipboard's plain text. Objects pasted on the page and
+    /// DesignCraft's own copies are unaffected.
+    #[serde(rename = "clipboardPaste")]
+    pub paste_from_other_apps: PasteFrom,
+    /// The rest of Preferences set with no document open (grids, guide colours, pasteboard,
+    /// Advanced Type, Appearance of Black, glyph fallback): what new documents start with, in
+    /// `document.preferences` keys (`cmd::prefs::DOCUMENT_DEFAULT_KEYS`) and value shapes. Only
+    /// keys that differ from the factory settings are kept.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty", deserialize_with = "object_or_empty")]
+    pub document_defaults: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A JSON object as it is, anything else as an empty map: a `documentDefaults` in `prefs.json` that isn't an object
+/// loses only itself (`Prefs::sanitize` drops bad entries inside one).
+fn object_or_empty<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<serde_json::Map<String, serde_json::Value>, D::Error> {
+    Ok(match <serde_json::Value as serde::Deserialize>::deserialize(d)? {
+        serde_json::Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    })
 }
 
 /// Units & Increments for new documents (Preferences with no document open), in the keys
@@ -613,6 +719,30 @@ impl Prefs {
         self.trim_recent_files();
     }
 
+    /// Gives a new document the defaults set with no document open: the units
+    /// (`DefaultUnits::apply`), then each of `document_defaults`. A preset sets page geometry
+    /// only, so the document defaults apply to its documents too. An entry the settings refuse
+    /// is skipped.
+    pub fn apply_new_document(&self, settings: &mut designcraft_doc::DocSettings, preset: bool) {
+        self.default_units.apply(settings, preset);
+        for (k, v) in &self.document_defaults {
+            let entry = serde_json::Map::from_iter([(k.clone(), v.clone())]);
+            if let Ok(st) = cmd::prefs::merged_settings(settings, &entry) {
+                *settings = st;
+            }
+        }
+    }
+
+    /// Drops the `document_defaults` entries that aren't new-document defaults or that the
+    /// settings refuse, so one bad entry in `prefs.json` loses only itself.
+    pub fn sanitize(&mut self) {
+        let factory = designcraft_doc::DocSettings::default();
+        self.document_defaults.retain(|k, v| {
+            let entry = serde_json::Map::from_iter([(k.clone(), v.clone())]);
+            cmd::prefs::merged_settings(&factory, &entry).is_ok()
+        });
+    }
+
     /// Drop the entries beyond `recent_files_max` (capped at `MAX_RECENT_FILES`).
     pub fn trim_recent_files(&mut self) {
         self.recent_files_max = self.recent_files_max.min(MAX_RECENT_FILES);
@@ -645,6 +775,46 @@ impl SaveFormat {
         let idml = std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("idml"));
         if idml { SaveFormat::Idml } else { SaveFormat::Designcraft }
     }
+}
+
+/// How content from other applications pastes (Preferences › Clipboard Handling).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PasteFrom {
+    /// Text and Formatting: another application's formatted text, tables and HTML pasted at an
+    /// insertion point keep their formatting.
+    #[default]
+    Formatted,
+    /// Text Only: at an insertion point, another application's content pastes as the clipboard's
+    /// plain text. Objects pasted on the page are unaffected.
+    TextOnly,
+}
+
+/// Where the relink file pickers start (Preferences › File Handling › Default Relink Folder).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RelinkFolder {
+    /// The folder of the chosen link's stored path when it exists, else the document's folder.
+    #[default]
+    Original,
+    /// The folder of the last relink pick, else as `Original`.
+    Recent,
+    /// The document's folder, else as `Original`.
+    Document,
+}
+
+/// What opening a document with missing links does (Preferences › File Handling › Find Missing
+/// Links When Opening).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FindMissingLinks {
+    /// Search near the document and relink what is found.
+    #[default]
+    Auto,
+    /// Ask before searching.
+    Ask,
+    /// Don't search.
+    Off,
 }
 
 /// A starter autocorrect list (common English typing slips).
@@ -698,12 +868,24 @@ impl Default for Prefs {
             show_note_anchors: true,
             recovery_minutes: 0.5,
             link_text_files: false,
+            relink_preserves_dimensions: true,
+            relink_folder: RelinkFolder::Original,
+            find_missing_links: FindMissingLinks::Auto,
+            check_links_on_open: true,
             recent_files: Vec::new(),
             recent_files_max: 20,
             save_format: SaveFormat::Designcraft,
             default_units: DefaultUnits::default(),
+            paste_from_other_apps: PasteFrom::Formatted,
+            document_defaults: serde_json::Map::new(),
         }
     }
+}
+
+/// Journaled commands that run on the button preview (`button_runtime`), beside the document: they
+/// change neither the document nor its selection.
+fn runs_beside_document(id: &str) -> bool {
+    matches!(id, "button.press" | "button.resetPreview")
 }
 
 pub struct Session {
@@ -711,11 +893,25 @@ pub struct Session {
     active: Option<usize>,
     /// An undoable command is running: the commands it runs are part of its undo step.
     in_undo_step: bool,
+    /// The undo step label the running command asks for in place of its own (a break character
+    /// typed in a table cell records a Start Row change, not typing). Only the outermost
+    /// command's choice is kept.
+    pub(crate) step_label: Option<&'static str>,
     /// Scripts running one inside another, and the steps the outermost may still run
     /// ([`script::MAX_SCRIPT_DEPTH`], [`script::MAX_SCRIPT_STEPS`]).
     pub(crate) script_depth: usize,
     pub(crate) script_steps: usize,
     pub prefs: Prefs,
+    /// Where user presets are kept ([`Session::set_preset_place`]).
+    pub(crate) preset_place: presets::Place,
+    /// Each preset kind's default preset (`preset.setDefault`), as the place keeps them.
+    pub(crate) preset_defaults: presets::Defaults,
+    /// Bumped by every change to presets, so callers rebuild what they show from the store only
+    /// when it changes.
+    pub presets_revision: u64,
+    /// The user presets read from [`Session::preset_place`], shared by every reader until
+    /// `presets_revision` changes.
+    pub(crate) preset_cache: presets::Cache,
     pub cache: Arc<Cache>,
     pub(crate) tool: Box<dyn designcraft_tools::Tool>,
     /// UID of the active document when the current tool gesture/state was established.
@@ -725,16 +921,27 @@ pub struct Session {
     pub(crate) temp_tool: Option<Box<dyn designcraft_tools::Tool>>,
     /// The tool's gesture began while another interaction (a dialog's preview) was open, so its
     /// Begin was refused: its previews, commit and cancel are dropped until it ends.
+    /// What the table gesture committed last changed (rows or columns added or removed, the table resized), for the
+    /// canvas to announce: set when an interaction commits, from its final preview.
+    pub committed_table_gesture: Option<cmd::table::TableGesture>,
     pub(crate) refused_gesture: bool,
     /// The selection tool (`selection` or `directSelection`) chosen last: the one Cmd borrows.
     pub(crate) last_selection_tool: &'static str,
+    /// The active document's selection (by its uid) when the pointer last went down, until the
+    /// release: a tool gesture that begins during the press cancels back to it.
+    pub(crate) press_selection: Option<(u64, Selection)>,
+    /// The document (by its uid) the tool's last gesture began in: a tool's Cancel ends the
+    /// gesture there, also when another document has become active since.
+    pub(crate) gesture_doc: Option<u64>,
     pub journal: Vec<(String, Value)>,
     /// A document read ahead of `file.open` ([`Session::stage_open`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) staged_open: Option<cmd::ReadDocument>,
     pub(crate) find_context: Option<cmd::find::FindContext>,
-    /// The objects copied last, or pasted last from another process's copy.
+    /// The objects copied last, or, with no copy made here, pasted last from another process's copy.
     pub clipboard: Option<clipboard::ClipSnapshot>,
+    /// Where the objects copied last in this session came from; it tells whether `clipboard` holds that copy.
+    pub(crate) clip_origin: Option<clipboard::ClipOrigin>,
     /// Crash-recovery folder (the app sets it; saving or closing a document removes its entry).
     pub recovery_dir: Option<std::path::PathBuf>,
     /// This session's number for the background recovery writer, which returns each result to
@@ -747,6 +954,8 @@ pub struct Session {
     pub text_clipboard: Option<clipboard::TextClip>,
     /// The last text copy, when it was exactly one table: other apps get the table as objects.
     pub(crate) copied_table: Option<clipboard::TableCopy>,
+    /// The last copy, when it was whole rows or columns of a table (Table › Paste Before/After).
+    pub copied_tracks: Option<clipboard::TrackCopy>,
     /// Requests for the UI (dialogs, view changes) produced by tools/commands.
     pub ui_requests: Vec<UiRequest>,
     /// Document uid and the canvas layout it had before a document switch or close refreshed its
@@ -762,6 +971,9 @@ pub struct Session {
     /// Again), with the selection they were applied to and whether the last one came from a
     /// tool interaction (its previews replace each other).
     pub(crate) transforms: (Vec<(String, Value)>, Vec<designcraft_doc::ItemId>, bool),
+    /// The document (by its uid) whose interaction recorded the last of `transforms` while it was
+    /// live: only that document's cancel takes it back out.
+    pub(crate) transforms_doc: Option<u64>,
     /// Drag and drop text editing: the press landed in the selected text.
     pub(crate) text_drag: bool,
     /// The word, line, paragraph or story the last `text.selectAt` selected: a drag that follows a
@@ -773,12 +985,19 @@ pub struct Session {
     /// (which is also the start of the next line): the caret, and the document revision after the
     /// move. Any other move, selection change or edit makes it stale.
     pub(crate) line_end_caret: Option<(designcraft_doc::TextSel, u64)>,
+    /// The focus cell (row, column) of the cell range the last `table.extendSelection` made, with
+    /// that range and the document revision after it. Any other selection change makes it stale.
+    pub(crate) cell_focus: Option<(designcraft_doc::TableSel, u64, (usize, usize))>,
     /// The open Object Library (File › New / Open Library).
     pub library: Option<cmd::library::Library>,
     /// The open book (File › Open Book).
     pub book: Option<cmd::book::Book>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pending_book_toc: Option<cmd::book::PendingToc>,
+    /// What `book.list` read from each member of the open book, by canonical path; a file is read again only when
+    /// its length or modified time changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) book_members: std::collections::HashMap<std::path::PathBuf, cmd::book::MemberInfo>,
     /// Content Collector conveyor: collected objects as snippets (name, bytes).
     pub conveyor: Vec<(String, Vec<u8>)>,
     /// New Document's Preview: the preview document's uid and the uid of the document that was
@@ -795,6 +1014,11 @@ pub struct Session {
     outline_images: u64,
     /// A refresh skipped a document with an open interaction; the next call retries.
     outlines_deferred: bool,
+    /// Document profiles registered from their assets, and the status lines about missing ones.
+    pub(crate) color: colormgmt::ColorState,
+    /// The user dictionaries and ignored words every open document uses
+    /// ([`Document::dictionaries`]); see [`Session::set_user_dictionaries`].
+    user_dictionaries: Arc<designcraft_doc::UserDictionaries>,
 }
 
 impl Default for Session {
@@ -816,44 +1040,124 @@ impl Session {
             docs: vec![],
             active: None,
             in_undo_step: false,
+            step_label: None,
             script_depth: 0,
             script_steps: 0,
             prefs: Prefs::default(),
+            preset_place: presets::Place::default(),
+            preset_defaults: presets::Defaults::new(),
+            presets_revision: 0,
+            preset_cache: presets::Cache::default(),
             cache: Arc::new(Cache::new()),
             tool: designcraft_tools::create("selection"),
             tool_doc: None,
             temp_tool: None,
             refused_gesture: false,
+            committed_table_gesture: None,
             last_selection_tool: "selection",
+            press_selection: None,
+            gesture_doc: None,
             journal: vec![],
             #[cfg(not(target_arch = "wasm32"))]
             staged_open: None,
             find_context: None,
             clipboard: None,
+            clip_origin: None,
             recovery_dir: None,
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
             copied_table: None,
+            copied_tracks: None,
             link_checks: Default::default(),
             guard_history: Vec::new(),
             outline_images: 0,
             outlines_deferred: false,
+            color: Default::default(),
             ui_requests: vec![],
             view_shifts: Vec::new(),
             loaded: None,
             loaded_queue: Default::default(),
             transforms: Default::default(),
+            transforms_doc: None,
             text_drag: false,
             text_unit: None,
             typing_format: None,
             line_end_caret: None,
+            cell_focus: None,
             library: None,
             conveyor: Vec::new(),
             book: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending_book_toc: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            book_members: Default::default(),
             untitled: 0,
             new_document_preview: None,
+            user_dictionaries: Arc::default(),
+        }
+    }
+
+    /// The user dictionaries and ignored words every open document uses.
+    pub fn user_dictionaries(&self) -> &Arc<designcraft_doc::UserDictionaries> {
+        &self.user_dictionaries
+    }
+
+    /// Replace the user dictionaries and ignored words the session composes and checks with.
+    /// Every open document gets them at once, outside its undo history, and so does every
+    /// document opened or created later; text they hyphenate recomposes.
+    pub fn set_user_dictionaries(&mut self, mut dictionaries: designcraft_doc::UserDictionaries) {
+        dictionaries.generation = NEXT_DICTIONARY_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.user_dictionaries = Arc::new(dictionaries);
+        self.sync_user_dictionaries();
+    }
+
+    /// Give every open document that lacks them the session's user dictionaries. Not an edit: a
+    /// document that was saved stays saved.
+    pub(crate) fn sync_user_dictionaries(&mut self) {
+        let user = &self.user_dictionaries;
+        for st in self.docs.iter_mut() {
+            // The document, a data-merge preview's unfilled template (ending the preview puts it
+            // back) and an open interaction's snapshot (a preview or cancel puts it back) all get
+            // them. Several of these and the saved document may be one document, and stay one:
+            // each document replaced is kept here with its replacement until all are done.
+            let mut replaced: Vec<(Arc<Document>, Arc<Document>)> = Vec::new();
+            let mut replace = |held: &mut Arc<Document>| {
+                if held.dictionaries.generation == user.generation {
+                    return false;
+                }
+                let known = replaced.iter().find(|(old, _)| Arc::ptr_eq(old, held)).map(|(_, new)| new.clone());
+                let new = known.unwrap_or_else(|| {
+                    let mut doc = (**held).clone();
+                    doc.dictionaries = user.clone();
+                    let new = Arc::new(doc);
+                    replaced.push((held.clone(), new.clone()));
+                    new
+                });
+                *held = new;
+                true
+            };
+            let began_here = st.interaction.as_ref().is_some_and(|it| Arc::ptr_eq(&it.doc, &st.doc));
+            if let Some(stash) = st.preview_stash.as_mut() {
+                replace(stash);
+            }
+            if replace(&mut st.doc) {
+                st.revision = next_revision();
+            }
+            if let Some(it) = st.interaction.as_mut()
+                && replace(&mut it.doc)
+            {
+                it.revision = if began_here { st.revision } else { next_revision() };
+            }
+            // A saved document that is none of these is left as it is: it only says that the
+            // document has changed since.
+            if let Some((_, new)) = replaced.iter().find(|(old, _)| Arc::ptr_eq(old, &st.saved_doc)) {
+                st.saved_doc = new.clone();
+                st.saved_revision = match &st.interaction {
+                    _ if Arc::ptr_eq(new, &st.doc) => st.revision,
+                    Some(it) if Arc::ptr_eq(new, &it.doc) => it.revision,
+                    _ => next_revision(),
+                };
+            }
         }
     }
 
@@ -871,22 +1175,14 @@ impl Session {
         }
     }
 
-    /// The page a typed page reference means: `+n` is always absolute; otherwise a section page
-    /// name (section numbering) or a position (absolute numbering, or no page has that name).
+    /// The page a typed page reference means, as one reference of a page range reads: `+n` is
+    /// always the n-th page; with section numbering, `Prefix:N`, a page name or a section (its first
+    /// page) before a position; with the absolute-numbers preference, positions only.
     pub fn resolve_page(&self, s: &str) -> Option<usize> {
+        use designcraft_doc::page_range::{PageNumbering, resolve_page_reference};
         let d = self.active()?;
-        let n = d.doc.page_count();
-        let s = s.trim();
-        let pos = |t: &str| t.parse::<usize>().ok().filter(|k| (1..=n).contains(k)).map(|k| k - 1);
-        if let Some(t) = s.strip_prefix('+') {
-            return pos(t);
-        }
-        if !self.prefs.absolute_page_numbers
-            && let Some(i) = (0..n).find(|i| d.doc.page_name(*i).eq_ignore_ascii_case(s))
-        {
-            return Some(i);
-        }
-        pos(s)
+        let numbering = if self.prefs.absolute_page_numbers { PageNumbering::Absolute } else { PageNumbering::Section };
+        resolve_page_reference(Some(&d.doc), s, d.doc.page_count(), numbering).ok().map(|pages| *pages.start())
     }
 
     pub fn active(&self) -> Option<&DocState> {
@@ -950,7 +1246,21 @@ impl Session {
             self.active = Some(i);
             self.refresh_pasteboards_of(i);
             self.sync_tool_doc();
+            self.sync_color();
         }
+    }
+    /// Run `f` with document `i` active and make the document that was active active again after,
+    /// with the find scope it had. For a command's own edits in another document: none of
+    /// [`Session::set_active`]'s changes to the session (the IME composition, the place cursor,
+    /// the data preview, the find scope, the tool and colour state) are made. A find scope that
+    /// `f`'s edits leave behind the document's revision is dropped as usual afterwards.
+    pub(crate) fn in_document<T>(&mut self, i: usize, f: impl FnOnce(&mut Session) -> T) -> T {
+        let active = self.active.replace(i);
+        let find = self.find_context.clone();
+        let out = f(self);
+        self.active = active;
+        self.find_context = find;
+        out
     }
     pub fn add_document(&mut self, mut d: DocState) -> usize {
         if let Err(e) = self.end_composition() {
@@ -969,6 +1279,8 @@ impl Session {
         self.docs.push(d);
         self.active = Some(self.docs.len() - 1);
         self.sync_tool_doc();
+        self.sync_color();
+        self.sync_user_dictionaries();
         self.docs.len() - 1
     }
     /// Put the unfilled template back. Preview is session state and must not be saved.
@@ -976,6 +1288,7 @@ impl Session {
         let Some(st) = self.active_mut() else { return };
         st.preview_record = None;
         let Some(stash) = st.preview_stash.take() else { return };
+        st.doc.keep_ids_taken();
         st.doc = stash;
         st.bump_revision();
     }
@@ -1011,13 +1324,46 @@ impl Session {
                 // own it, but must not repopulate the idle session's cache after closing.
                 self.cache = Arc::new(Cache::new());
             }
+            self.sync_color();
         }
+    }
+
+    /// Make the active colour context (`cms::active`, which the canvas draws with) that of the
+    /// document shown: the working settings with its profiles and intents applied, or the working
+    /// settings alone without a document. Profile bytes the document keeps are registered first.
+    /// Leaves the context alone when it is already equal, so switching between documents with the
+    /// same effective settings rebuilds no colour caches. Runs after every command, and when
+    /// documents are added, switched or closed; the window calls it after changing the working
+    /// settings itself.
+    pub fn sync_color(&mut self) {
+        let colour = designcraft_color::cms::generation();
+        colormgmt::sync(self);
+        // Detect Edges outlines traced under the context it replaced are out of date.
+        if designcraft_color::cms::generation() != colour {
+            self.refresh_outlines();
+        }
+    }
+
+    /// The status lines not shown yet about document profiles that aren't available ("Profile
+    /// <name> isn't available; using <working name>"), each once per document and session.
+    pub fn take_profile_notices(&mut self) -> Vec<String> {
+        colormgmt::take_notices(self)
     }
 
     /// Run a command by id. Edits push one undo step (unless inside an interaction).
     /// Run command `id`. A panic inside it becomes [`EngineError::Internal`] and leaves the
     /// document as it was (see [`guard`]).
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        let r = self.execute_command(id, params);
+        // Undo, redo, Assign Profiles, opening and Color Settings all change the colour context.
+        self.sync_color();
+        // A document the command opened, built or brought back (Revert, Undo) uses the session's
+        // user dictionaries too.
+        self.sync_user_dictionaries();
+        r
+    }
+
+    fn execute_command(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id);
         if let Some(spec) = spec
             && let cmd::SuccessPasses::IfDocumentChanged(unchanged) = spec.success_passes
@@ -1048,20 +1394,35 @@ impl Session {
         }
         // A command from outside the IME ends its composition first, keeping the marked text as
         // typed: Undo then takes back that typing, and nothing runs on top of the preview the
-        // composition would drop. Queries and recovery saves leave it alone.
-        if self.tool.composing() && id != "file.recovery.save" && spec.is_some_and(|c| c.journal || c.undoable) {
+        // composition would drop. Queries, recovery saves and the button preview, which changes
+        // neither the document nor its selection, leave it alone.
+        if self.tool.composing() && id != "file.recovery.save" && !runs_beside_document(id) && spec.is_some_and(|c| c.journal || c.undoable) {
             self.end_composition()?;
         }
         // A command that changes the document or selection settles an active selection-only tool
         // gesture first so its open interaction neither suppresses undo nor lets a later Drag or
         // Escape restore the press-time document over the edit.
         if id != "file.recovery.save"
+            && !runs_beside_document(id)
             && let Some(c) = spec
             && (c.journal || c.undoable)
             && self.has_selection_interaction()
             && self.check_enabled(c, id, params).is_ok()
         {
             self.settle_selection_gesture();
+        }
+        // A command that changes the document while a tool's drag is open (its own arrow-key nudge,
+        // a menu command) would run on the drag's preview with no undo step of its own, and
+        // Escape would put the drag's snapshot back over it: the drag ends first, as it would on
+        // release, and the command is a step of its own.
+        if id != "file.recovery.save"
+            && self.guard_history.is_empty()
+            && let Some(c) = spec
+            && c.undoable
+            && self.has_tool_gesture()
+            && self.check_enabled(c, id, params).is_ok()
+        {
+            self.settle_tool_gesture()?;
         }
         self.guarded(id, |s| s.execute_unguarded(id, params, spec))
     }
@@ -1077,8 +1438,9 @@ impl Session {
         cmd::history::requested_state(self, id, params)?;
         // Preview is temporary. Save, merge, and every other edit restore the template first.
         // Queries stay read-only so the panel can poll fields during a preview. `data.preview`
-        // itself is the one command that fills the live document.
-        if id != "data.preview" && (spec.undoable || spec.journal) {
+        // itself is the one command that fills the live document. The button preview runs on
+        // session state beside the document, so it leaves a record preview showing.
+        if id != "data.preview" && !runs_beside_document(id) && (spec.undoable || spec.journal) {
             self.stop_data_preview();
         }
         // Preview restoration can replace the document before a Find handler resolves bounds.
@@ -1091,8 +1453,12 @@ impl Session {
         // What an undoable command runs is part of its undo step.
         let nested = self.in_undo_step;
         self.in_undo_step = nested || spec.undoable;
+        let outer_label = self.step_label.take();
         let ran = (spec.run)(self, params);
         self.in_undo_step = nested;
+        if nested {
+            self.step_label = outer_label;
+        }
         let r = match ran {
             Ok(r) => r,
             Err(e) => {
@@ -1141,6 +1507,7 @@ impl Session {
                 && let (Some((_, old, selection)), Some(st)) = (before.as_ref(), self.active_mut())
                 && let Err(e) = cmd::toc::validate_book_layout(id, old, &st.doc, listed)
             {
+                st.doc.keep_ids_taken();
                 st.doc = old.clone();
                 st.selection = selection.clone();
                 if let Some(revision) = before_revision {
@@ -1194,8 +1561,20 @@ impl Session {
             {
                 let story = cmd::table_story(params, id)?;
                 let st = self.doc()?;
-                if !st.doc.stories.iter().any(|(sid, x)| story.is_none_or(|n| sid.0 == n) && x.tables.contains_key(&table)) {
+                if !st.doc.stories.iter().any(|(sid, x)| story.is_none_or(|n| sid.0 == n) && x.find_table(table).is_some()) {
                     return Err(EngineError::Disabled(id.into(), format!("no table {table}")));
+                }
+                return Ok(());
+            }
+            // `story` alone names that story's first table.
+            if cmd::has_doc(self).is_ok()
+                && cmd::takes_table(spec)
+                && params.get("table").is_none()
+                && let Some(story) = cmd::table_story(params, id)?
+            {
+                let st = self.doc()?;
+                if !st.doc.story(StoryId(story)).is_some_and(|x| x.paras.iter().any(|p| p.table.is_some())) {
+                    return Err(EngineError::Disabled(id.into(), format!("no table in story {story}")));
                 }
                 return Ok(());
             }
@@ -1205,7 +1584,9 @@ impl Session {
             let named = if cmd::selection_reason(&e) { cmd::named_targets(spec, params) } else { None };
             let Some(ids) = named else { return Err(EngineError::Disabled(id.into(), e)) };
             let st = self.doc()?;
-            if let Some(gone) = ids.iter().find(|i| st.doc.item(**i).is_none()) {
+            // Button commands also act on objects anchored in text; other handlers look up spreads only.
+            let anchored = id.starts_with("button.");
+            if let Some(gone) = ids.iter().find(|i| st.doc.item(**i).is_none() && !(anchored && st.doc.anchored_item(**i).is_some())) {
                 return Err(EngineError::Disabled(id.into(), format!("no object with id {}", gone.0)));
             }
         }
@@ -1288,6 +1669,7 @@ impl Session {
         before_pb: Option<Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>>,
         nested: bool,
     ) {
+        let label = if nested { None } else { self.step_label.take() };
         if let (Some((uid, old, selection)), Some(st)) = (before, self.active())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
@@ -1296,7 +1678,7 @@ impl Session {
             && !nested
         {
             let pasteboard_bounds = before_pb.unwrap_or_else(|| st.pasteboard_bounds.clone());
-            let entry = HistoryEntry { label: spec.label.to_string(), doc: old, selection, pasteboard_bounds };
+            let entry = HistoryEntry { label: label.unwrap_or(spec.label).to_string(), doc: old, selection, pasteboard_bounds };
             self.record_undo_entry(entry);
         }
     }
@@ -1424,6 +1806,7 @@ impl Session {
         let Some(st) = self.active() else { return };
         let sel = st.selection.items.clone();
         let live = st.interaction.is_some();
+        let uid = st.uid;
         let mut p = params.clone();
         if let Some(o) = p.as_object_mut() {
             o.remove("ids");
@@ -1444,6 +1827,7 @@ impl Session {
         }
         list.push((id.to_string(), p));
         *was_live = live;
+        self.transforms_doc = live.then_some(uid);
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {
@@ -1497,7 +1881,7 @@ impl Session {
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
         let anchored = sel.anchored;
-        let anchored_id = anchored.and_then(|a| doc.story(a.story)?.objects.get(a.index)).map(|o| o.item.id);
+        let anchored_id = anchored.and_then(|a| a.object(&doc)).map(|o| o.item.id);
         let r = f(&mut doc, &mut sel)?;
         // An anchored selection names its object by place in the story: an edit that inserts or
         // removes objects before it would leave it naming another. Follow the object instead (a
@@ -1534,11 +1918,11 @@ impl Session {
     }
 }
 
-/// Where the anchored object `a` named before an edit is now: the object of its story with item
-/// `id`, the one nearest its old place when copies share the id (pasted text); `None` when it is
-/// gone.
+/// Where the anchored object `a` named before an edit is now: the object of its story (or cell
+/// story) with item `id`, the one nearest its old place when copies share the id (pasted text);
+/// `None` when it is gone.
 fn follow_anchored(doc: &Document, a: designcraft_doc::AnchoredSel, id: designcraft_doc::ItemId) -> Option<designcraft_doc::AnchoredSel> {
-    let objects = &doc.story(a.story)?.objects;
+    let objects = &doc.text_story(a.story, a.cell)?.objects;
     if objects.get(a.index).is_some_and(|o| o.item.id == id) {
         return Some(a);
     }

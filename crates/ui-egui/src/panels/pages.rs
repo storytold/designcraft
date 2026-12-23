@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
+use designcraft_color::cms::{self, ColorSettings, active_settings};
 use designcraft_doc::{Document, PageId, PageSide, SpreadId, SpreadRef};
 use designcraft_render::{RenderOptions, Rendered};
 use egui::Color32;
@@ -41,9 +42,20 @@ const MAX_IN_FLIGHT: usize = 4;
 /// The document and compositions a thumbnail was drawn from. Moving the caret or selecting gives
 /// the document a new revision without changing either, and an edit on one page leaves the
 /// others as they were: those thumbnails are still current. They are not kept alive for this.
-type Source = (Weak<Document>, Weak<designcraft_compose::Cache>);
+/// Last, the colour settings it was drawn in, `None` when they changed while it was drawn: they
+/// follow the document shown, which may no longer be the thumbnail's.
+type Source = (Weak<Document>, Weak<designcraft_compose::Cache>, Option<ColorSettings>);
 
-/// Whether a thumbnail of `of` drawn from `drawn` still shows `doc` composed in `cache`.
+/// Draw a thumbnail of `doc` composed in `cache` with `draw`, and record what it was drawn from.
+fn sourced(doc: &Arc<Document>, cache: &Arc<designcraft_compose::Cache>, draw: impl FnOnce() -> Option<Drawn>) -> (Source, Option<Drawn>) {
+    let (generation, colors) = (cms::generation(), active_settings());
+    let drawn = draw();
+    let colors = (generation == cms::generation() && colors == active_settings()).then_some(colors);
+    ((Arc::downgrade(doc), Arc::downgrade(cache), colors), drawn)
+}
+
+/// Whether a thumbnail of `of` drawn from `drawn` still shows `doc` composed in `cache`, colour
+/// settings aside.
 ///
 /// It does when the document is the same `Arc` in the same cache (a caret move or selection), or
 /// when the changes between the drawn document and `doc` are known (see [`changed_spreads`]) and:
@@ -210,7 +222,9 @@ fn thumb(app: &DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Option<eg
         });
     }
     if let Some((rev, pending, tex, drawn)) = map.get_mut(&key) {
-        if *rev == st.revision {
+        // Drawn in other colour settings, it is drawn again whatever the document's revision.
+        let in_colors = drawn.2.as_ref() == Some(&active_settings());
+        if *rev == st.revision && in_colors {
             // Images it drew as decoding have finished since: draw it again, in batches.
             let stale = pending.and_then(|(images, at)| (images != designcraft_render::images::generation()).then_some(at + THUMB_IMAGES_SECS - now));
             match stale {
@@ -226,7 +240,7 @@ fn thumb(app: &DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Option<eg
         }
         let wait = THUMB_QUIET_SECS - (now - clock.changed_at);
         // Asked only once it would be drawn again, so the frames of each keystroke compare nothing.
-        if wait <= 0.0 && *rev != st.revision && still_current(drawn, &st.doc, &app.session.cache, of) {
+        if wait <= 0.0 && in_colors && *rev != st.revision && still_current(drawn, &st.doc, &app.session.cache, of) {
             // Nothing it shows changed: it is of this revision too, and costs no render.
             *rev = st.revision;
             drawn.0 = Arc::downgrade(&st.doc);
@@ -266,8 +280,8 @@ fn thumb(app: &DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Option<eg
         }
         return older;
     }
-    let source = (Arc::downgrade(&st.doc), Arc::downgrade(&app.session.cache));
-    store(ctx, Finished { key, rev: st.revision, images, at: now, source, drawn: draw_inline(&st.doc, &app.session.cache, key.1, px) });
+    let (source, drawn) = sourced(&st.doc, &app.session.cache, || draw_inline(&st.doc, &app.session.cache, key.1, px));
+    store(ctx, Finished { key, rev: st.revision, images, at: now, source, drawn });
     THUMBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|m| m.get(&key)).and_then(|(_, _, tex, _)| tex.clone())
 }
 
@@ -384,7 +398,7 @@ mod worker {
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Arc, Mutex, OnceLock};
 
-    use super::{Document, Drawn, Finished, ThumbKey, draw, ended, store};
+    use super::{Document, Drawn, Finished, ThumbKey, draw, ended, sourced, store};
 
     pub(super) struct Job {
         pub key: ThumbKey,
@@ -432,13 +446,17 @@ mod worker {
         let mut r = designcraft_render::Renderer::new();
         r.threads = 0;
         while let Ok(job) = job_rx.recv() {
-            let (drawn, panicked) = contained(|| draw(&mut r, &job));
+            let mut panicked = false;
+            let (source, drawn) = sourced(&job.doc, &job.cache, || {
+                let (drawn, failed) = contained(|| draw(&mut r, &job));
+                panicked = failed;
+                drawn
+            });
             if panicked {
                 // Its caches may be inconsistent after a panic: start clean.
                 r = designcraft_render::Renderer::new();
                 r.threads = 0;
             }
-            let source = (Arc::downgrade(&job.doc), Arc::downgrade(&job.cache));
             if result_tx.send(Finished { key: job.key, rev: job.rev, images: job.images, at: job.at, source, drawn }).is_err() {
                 break;
             }
@@ -730,7 +748,10 @@ impl Plan {
         let aspect = (doc.settings.page_width / doc.settings.page_height.max(1.0)) as f32;
         // While parents are edited, the row of the parent the canvas shows is selected.
         let cur_parent = if editing_parents {
-            let layout = app.session.active().map_or_else(|| designcraft_tools::CanvasLayout::new(doc, true), |st| st.canvas_layout_for(true));
+            let layout = app
+                .session
+                .active()
+                .map_or_else(|| std::sync::Arc::new(designcraft_tools::CanvasLayout::new(doc, true)), |st| st.canvas_layout_for(true));
             crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i)).and_then(|s| match s.spread {
                 SpreadRef::Parent(i) => Some(i),
                 SpreadRef::Doc(_) => None,
@@ -1430,7 +1451,7 @@ impl Act {
             Act::AlternateOptions(k) => open_layout_options(app, doc, layouts, k),
             Act::ExportLayout(k) => {
                 let name = layouts.get(k).map(|l| l.name.clone());
-                crate::export_batch_dialog::open(app, name.map(|n| vec![n]));
+                crate::export_batch_dialog::open(app, name.map(|n| vec![n]), None);
             }
             Act::DeleteAlternate(k) => {
                 if app.run("layout.alternate.delete", json!({"layout": k})).is_ok() {

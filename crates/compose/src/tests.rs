@@ -5,6 +5,7 @@ use designcraft_geom::Rect;
 use super::*;
 
 mod framegrid;
+mod hyphen_ranks;
 
 #[test]
 fn long_wrapped_paragraph_rechecks_width_after_estimated_slots_end() {
@@ -1243,6 +1244,7 @@ fn an_alpha_channel_contour_stops_at_the_clipping_path() {
         let mut clip = designcraft_doc::ClippingPath::new(designcraft_doc::ClippingKind::DetectEdges, rect(0.0, 75.0));
         clip.invert = invert;
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset,
             size: (150.0, 200.0),
@@ -1253,6 +1255,7 @@ fn an_alpha_channel_contour_stops_at_the_clipping_path() {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         it.wrap.mode = WrapMode::Contour;
         it.wrap.side = WrapSide::LeftSide;
@@ -1335,6 +1338,7 @@ fn same_as_clipping_wrap_follows_the_clipping_path() {
     );
     let triangle = PathData::single(SubPath::polyline(&[Point::new(75.0, 0.0), Point::new(150.0, 200.0), Point::new(0.0, 200.0)], true));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (150.0, 200.0),
@@ -1345,6 +1349,7 @@ fn same_as_clipping_wrap_follows_the_clipping_path() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.wrap.mode = WrapMode::Contour;
     it.wrap.side = WrapSide::LeftSide;
@@ -1524,6 +1529,7 @@ fn an_image_contour_stops_at_its_frame() {
     let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Polygon, frame);
     // The image overhangs the frame on every side.
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(d.alloc()),
         size: (300.0, 250.0),
@@ -1534,6 +1540,7 @@ fn an_image_contour_stops_at_its_frame() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.wrap.mode = WrapMode::Contour;
     it.wrap.side = WrapSide::RightSide;
@@ -1564,6 +1571,7 @@ fn a_graphic_contour_keeps_the_offset_alone_inside_a_thickly_stroked_frame() {
         designcraft_geom::shapes::rectangle(Rect::new(0.0, 50.0, 150.0, 150.0)),
     );
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(d.alloc()),
         size: (200.0, 200.0),
@@ -1574,6 +1582,7 @@ fn a_graphic_contour_keeps_the_offset_alone_inside_a_thickly_stroked_frame() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.stroke = designcraft_doc::Stroke { swatch: "Black".into(), weight: 10.0, align: designcraft_doc::StrokeAlign::Center, ..Default::default() };
     it.wrap.mode = WrapMode::Contour;
@@ -1607,6 +1616,7 @@ fn a_clipping_path_contour_stops_at_its_frame() {
         true,
     ));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (150.0, 200.0),
@@ -1617,6 +1627,7 @@ fn a_clipping_path_contour_stops_at_its_frame() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.wrap.mode = WrapMode::Contour;
     it.wrap.side = WrapSide::LeftSide;
@@ -3342,6 +3353,122 @@ fn table_rows_break_across_frames_with_header_repeat() {
     t.insert_rows(5, 30);
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(cs.is_overset());
+}
+
+/// Body rows of a two-frame table, per frame (a 9-row body under one header row; the second
+/// frame holds all of them).
+fn rows_per_frame(edit: impl Fn(&mut designcraft_doc::Table)) -> (Vec<usize>, Vec<usize>) {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 150.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 300.0, 600.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    let mut t = filled(9, 2, 1, 300.0);
+    edit(&mut t);
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let body = |fi: usize| -> Vec<usize> {
+        cs.frames[fi].tables.iter().flat_map(|t| t.cells.iter()).filter(|c| c.row > 0 && c.col == 0 && !c.repeated).map(|c| c.row).collect()
+    };
+    (body(0), body(1))
+}
+
+#[test]
+fn table_rows_keep_with_next_row_and_start_in_the_next_frame() {
+    let (a, b) = rows_per_frame(|_| {});
+    let split = *b.first().unwrap();
+    assert!(split > 3, "the first frame holds more than three body rows: {a:?} {b:?}");
+    // Keep with Next Row on rows 2 up to the one before `split` (the second frame's first row
+    // unkept): the run is rows 2 to `split`, and it moves on together.
+    let (a2, b2) = rows_per_frame(|t| {
+        for row in &mut t.rows[2..split] {
+            row.keep_with_next = true;
+        }
+    });
+    assert_eq!(a2, (1..2).collect::<Vec<_>>(), "{b2:?}");
+    assert_eq!(b2.first(), Some(&2));
+    // Start Row in Next Frame on row 2, though it fits.
+    let (a3, b3) = rows_per_frame(|t| t.rows[2].start = designcraft_doc::StartParagraph::NextFrame);
+    assert_eq!(a3, vec![1]);
+    assert_eq!(b3.first(), Some(&2));
+    // A kept run that doesn't fit the rest of the first frame, but fits the second, moves there whole.
+    let (a6, b6) = rows_per_frame(|t| t.rows[2..].iter_mut().for_each(|r| r.keep_with_next = true));
+    assert_eq!(a6, vec![1], "{b6:?}");
+    assert_eq!(b6, (2..10).collect::<Vec<_>>());
+    // A kept run taller than the empty frame it starts in breaks as if not kept, all of it (as
+    // InDesign does): it fills that frame rather than moving its later rows on.
+    let (a4, b4) = rows_per_frame(|t| t.rows.iter_mut().for_each(|r| r.keep_with_next = true));
+    assert_eq!((a4, b4), (a, b));
+    // A row that starts in the next frame ends the kept run before it.
+    let (a5, b5) = rows_per_frame(|t| {
+        (1..3).for_each(|r| t.rows[r].keep_with_next = true);
+        t.rows[2].start = designcraft_doc::StartParagraph::NextFrame;
+    });
+    assert_eq!((a5, b5.first()), (vec![1], Some(&2)));
+}
+
+#[test]
+fn a_row_starting_in_the_next_frame_leaves_a_later_column() {
+    // A table at the top of the second column of a frame (after a column break): a first row
+    // that asks for the next frame still moves on to the second frame (the top of a column isn't
+    // the next frame), and one that asks for the next column stays.
+    let compose = |start: designcraft_doc::StartParagraph| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let text = format!("Intro{}", designcraft_doc::story::COLUMN_BREAK);
+        let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 200.0), lid, &text, ParaFormat::default()).unwrap();
+        let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 300.0, 300.0, 500.0), lid, "", ParaFormat::default()).unwrap();
+        d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        d.thread(f1, f2).unwrap();
+        let mut t = filled(2, 1, 0, 100.0);
+        t.rows[0].start = start;
+        let st = d.story_mut(sid).unwrap();
+        let end = st.len();
+        st.insert(
+            end, "
+",
+        );
+        let end = st.len();
+        st.insert_table(end, t);
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        cs.frames.iter().map(|f| f.tables.iter().map(|t| t.column).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    assert_eq!(compose(designcraft_doc::StartParagraph::Anywhere), vec![vec![1], vec![]]);
+    assert_eq!(compose(designcraft_doc::StartParagraph::NextColumn), vec![vec![1], vec![]]);
+    assert_eq!(compose(designcraft_doc::StartParagraph::NextFrame), vec![vec![], vec![0]]);
+}
+
+/// A row that moves to the next even page but doesn't fit there goes on to the next even page,
+/// not to the odd page after it.
+#[test]
+fn a_row_too_tall_for_its_even_page_moves_on_to_the_next_even_page() {
+    let mut d = Document::new(&NewDocument { pages: 4, facing_pages: false, ..Default::default() });
+    let lid = d.default_layer();
+    // Page 2 is too short for the second row; pages 3 and 4 have room.
+    let frames: Vec<_> = [100.0, 40.0, 100.0, 100.0]
+        .iter()
+        .enumerate()
+        .map(|(page, h)| d.add_text_frame(SpreadRef::Doc(page), Rect::new(36.0, 36.0, 300.0, 36.0 + h), lid, "", ParaFormat::default()).unwrap())
+        .collect();
+    for w in frames.windows(2) {
+        d.thread(w[0].0, w[1].0).unwrap();
+    }
+    let mut t = filled(2, 1, 0, 100.0);
+    for (r, h) in [(0, 20.0), (1, 50.0)] {
+        t.rows[r].height = h;
+        t.rows[r].mode = designcraft_doc::RowHeightMode::Exactly;
+    }
+    t.rows[1].start = designcraft_doc::StartParagraph::NextEvenPage;
+    d.story_mut(frames[0].1).unwrap().insert_table(0, t);
+    let cs = compose_story(&d, frames[0].1, &ComposeOptions::default());
+    // Frame i is on page i + 1.
+    let page_of = |row: usize| cs.frames.iter().position(|f| f.tables.iter().any(|t| t.rows.iter().any(|r| r.0 == row))).map(|fi| fi + 1);
+    assert_eq!(page_of(0), Some(1));
+    assert!(page_of(1).is_some_and(|p| p % 2 == 0 && p > 2), "row 1 on page {:?}", page_of(1));
 }
 
 #[test]
@@ -12353,6 +12480,7 @@ fn anchored_graphic_wrap_wraps_another_storys_text() {
     let wrap = designcraft_doc::TextWrap { mode: WrapMode::BoundingBox, ..Default::default() };
     let obj = std::sync::Arc::make_mut(&mut d.story_mut(a).unwrap().objects[0]);
     obj.item.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (100.0, 60.0),
@@ -12363,6 +12491,7 @@ fn anchored_graphic_wrap_wraps_another_storys_text() {
         crop: [0.0; 4],
         wrap,
         fill: Default::default(),
+        color: None,
     });
     let cs = compose_story(&d, b, &ComposeOptions::default());
     let band = lines_in_band(&cs, 100.0, 160.0);
@@ -14959,6 +15088,24 @@ fn a_spanning_heading_stays_above_a_kept_table_that_is_still_in_its_frame() {
 }
 
 #[test]
+fn a_kept_row_run_taller_than_a_column_below_a_spanning_paragraph_breaks_there() {
+    // The columns below the spanning paragraph start under it, so the top of each is an empty
+    // column for the run: it breaks there instead of running out of columns.
+    let frames = [Rect::new(0.0, 0.0, 600.0, 200.0)];
+    let (mut d, sid, ids, i) = kept_table_story(&frames, 0, true, 11, 180.0);
+    d.item_mut(ids[0]).unwrap().text_frame_mut().unwrap().options.columns = 3;
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.span_columns = Some(SpanColumns::Span(0));
+    st.paras[i - 1].para.keep_with_next = None;
+    st.paras[i].para.keep_all_lines = None;
+    st.table_mut(77).unwrap().rows.iter_mut().for_each(|r| r.keep_with_next = true);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let columns: std::collections::BTreeSet<u32> = cs.frames[0].tables.iter().map(|t| t.column).collect();
+    assert!(columns.len() > 1, "the run breaks across the columns below the paragraph: {columns:?}");
+}
+
+#[test]
 fn a_moved_kept_table_is_aligned_in_the_column_it_lands_in() {
     let table_x = |align: Align, from: f64, to: f64, width: f64| {
         let frames = [Rect::new(0.0, 0.0, from, 130.0), Rect::new(0.0, 160.0, to, 460.0)];
@@ -16540,6 +16687,26 @@ fn cached_cell_and_footnote_file_name_variables_update_on_rename() {
 }
 
 #[test]
+fn a_variable_added_to_a_cached_cell_follows_renames() {
+    // The cache remembers which variables a story shows. A variable typed into a cell of a story
+    // it already composed without one must still make a rename recompose the story.
+    let glyphs = |cs: &ComposedStory| -> usize {
+        cs.frames.iter().flat_map(|f| f.lines.iter()).map(|l| l.glyphs.iter().filter(|g| g.visible && g.adv > 0.0).count()).sum()
+    };
+    let (mut d, sid, _) = table_doc(Rect::new(0.0, 0.0, 400.0, 400.0), designcraft_doc::Table::new(77, 1, 1, 0, 0, 300.0));
+    d.title = "Short".into();
+    let cache = Cache::new();
+    cache.get(&d, sid, None);
+    let var = designcraft_doc::vars::var_char(d.variable("File Name").unwrap()).unwrap().to_string();
+    Arc::make_mut(d.story_mut(sid).unwrap().tables.values_mut().next().unwrap()).cell_mut(0, 0).unwrap().text.insert(0, &var);
+    let before = glyphs(&cache.get(&d, sid, None).frames[0].tables[0].cells[0].text);
+    d.title = "CatalogEdition".into();
+    let fresh = glyphs(&compose_story(&d, sid, &ComposeOptions::default()).frames[0].tables[0].cells[0].text);
+    assert!(fresh > before, "rename lengthens the cell text: {before} -> {fresh}");
+    assert_eq!(glyphs(&cache.get(&d, sid, None).frames[0].tables[0].cells[0].text), fresh);
+}
+
+#[test]
 fn many_stories_in_continuing_lists_compose_quickly() {
     // Regression: each story's cache lookup searched the whole item tree per story and per list
     // to order the stories by page, so a 677-story book took 69 s to compose and a second per
@@ -16910,6 +17077,7 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
     let asset = AssetId(d.alloc());
     let mut frame = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(20.0, 20.0, 120.0, 120.0)));
     frame.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (200.0, 200.0),
@@ -16920,6 +17088,7 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
         crop: [0.0; 4],
         wrap: designcraft_doc::TextWrap { mode: WrapMode::BoundingBox, offsets: [4.0, 6.0, 8.0, 10.0], ..Default::default() },
         fill: Default::default(),
+        color: None,
     });
     let g_rings = graphic_wrap_outline(&d, &frame, Affine::IDENTITY);
     assert_eq!(ring_bounds(&g_rings).unwrap(), Rect::new(14.0, 16.0, 130.0, 128.0));
@@ -17294,4 +17463,703 @@ fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
     open.wrap.mode = WrapMode::Contour;
     let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
     assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
+}
+
+#[test]
+fn stroke_order_decides_which_segment_draws_last_at_a_crossing() {
+    use designcraft_doc::StrokeOrder;
+    // A 2 × 2 table whose middle row line is heavy and whose middle column line stays thin.
+    let mut t = filled(2, 2, 0, 200.0);
+    for c in 0..2 {
+        for (r, side) in [(0, 2), (1, 0)] {
+            let cell = t.cell_mut(r, c).unwrap();
+            cell.strokes[side].weight = 4.0;
+            cell.stroke_defined[side] = true;
+        }
+    }
+    // Whether the heavy row segment draws after (on top of) the thin column segment at the crossing.
+    let row_on_top = |t: &designcraft_doc::Table| {
+        let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 400.0, 1000.0), t.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let strokes = &cs.frames[0].tables[0].strokes;
+        let vertical = |s: &StrokeSeg| s.a.x == s.b.x;
+        let xs: Vec<f64> = strokes.iter().filter(|&s| vertical(s)).map(|s| s.a.x).collect();
+        let (lo, hi) = xs.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        let row = strokes.iter().position(|s| !vertical(s) && s.stroke.weight > 3.0).expect("the heavy row segment");
+        let column = strokes.iter().position(|s| vertical(s) && s.a.x > lo && s.a.x < hi).expect("the middle column segment");
+        row > column
+    };
+    let with = |order: StrokeOrder| {
+        let mut t = t.clone();
+        t.options.stroke_order = order;
+        row_on_top(&t)
+    };
+    assert!(with(StrokeOrder::BestJoins), "best joins: the heavier stroke on top");
+    assert!(with(StrokeOrder::RowsInFront));
+    assert!(!with(StrokeOrder::ColumnsInFront));
+    // A table saved before the option existed draws columns in front, as it always did.
+    let mut saved = serde_json::to_value(&t.options).unwrap();
+    saved.as_object_mut().unwrap().remove("strokeOrder");
+    let mut old = t.clone();
+    old.options = serde_json::from_value(saved).unwrap();
+    assert!(!row_on_top(&old), "an old table keeps columns in front");
+}
+
+/// A repeated header row is locked: only the repeated hit finds it, while its source cell in the
+/// first frame stays an ordinary hit.
+#[test]
+fn a_repeated_cell_is_hit_only_by_the_repeated_hit() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 150.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 300.0, 350.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    d.story_mut(sid).unwrap().insert_table(0, filled(9, 2, 1, 300.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let repeat = cs.frames[1].tables[0].cell(0, 0).unwrap();
+    assert!(repeat.repeated, "the header repeats in the second frame");
+    let at = repeat.rect.center();
+    assert!(hit_cell(&cs, 1, at).is_none(), "the repeated cell takes no caret");
+    assert_eq!(table::hit_repeated_cell(&cs, 1, at), Some((77, 0, 0)));
+    let source = cs.frames[0].tables[0].cell(0, 0).unwrap();
+    assert!(!source.repeated);
+    assert_eq!(hit_cell(&cs, 0, source.rect.center()).map(|(t, r, c, _)| (t, r, c)), Some((77, 0, 0)));
+    assert!(table::hit_repeated_cell(&cs, 0, source.rect.center()).is_none());
+}
+
+#[test]
+fn headers_repeat_where_the_break_mode_and_skip_flags_say() {
+    use designcraft_doc::{Break, RowHeightMode, TableOptions};
+    // Frame 1 has two columns and frame 2 one: the table runs over three fragments, two of them
+    // in frame 1. Rows: one header, 24 body, one footer.
+    fn layout(edit: impl Fn(&mut TableOptions)) -> Vec<TableFrag> {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 190.0), lid, "", ParaFormat::default()).unwrap();
+        let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 600.0, 760.0), lid, "", ParaFormat::default()).unwrap();
+        d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        d.thread(f1, f2).unwrap();
+        let mut t = designcraft_doc::Table::new(77, 24, 1, 1, 1, 100.0);
+        for row in &mut t.rows {
+            row.height = 30.0;
+            row.mode = RowHeightMode::Exactly;
+        }
+        edit(&mut t.options);
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+        let frags: Vec<(usize, TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t.clone()))).collect();
+        assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 0, 1]);
+        frags.into_iter().map(|f| f.1).collect()
+    }
+    let footer = 25;
+    let shows = |frags: &[TableFrag], row: usize| frags.iter().map(|f| f.cell(row, 0).is_some()).collect::<Vec<_>>();
+    let editable = |frags: &[TableFrag], row: usize| frags.iter().map(|f| f.cell(row, 0).is_some_and(|c| !c.repeated)).collect::<Vec<_>>();
+    let count = |v: Vec<bool>| v.into_iter().filter(|&b| b).count();
+
+    let every = layout(|_| {});
+    let per_frame = layout(|o| {
+        o.header_break = Break::OncePerFrame;
+        o.footer_break = Break::OncePerFrame;
+    });
+    // Once per frame shows the header in fewer fragments, and the fragment that starts frame 2 has it.
+    assert!(count(shows(&per_frame, 0)) < count(shows(&every, 0)));
+    assert!(shows(&per_frame, 0)[2]);
+    // The footer likewise; the fragment that ends frame 1 has it, which only the look at the next
+    // column can tell.
+    assert!(count(shows(&per_frame, footer)) < count(shows(&every, footer)));
+    assert!(shows(&per_frame, footer)[1]);
+
+    let skipped = layout(|o| {
+        o.skip_first_header = true;
+        o.skip_last_footer = true;
+    });
+    assert_eq!(shows(&skipped, 0), [false, true, true]);
+    assert_eq!(editable(&skipped, 0), [false, true, false], "the first shown header is the one to edit");
+    assert_eq!(shows(&skipped, footer), [true, true, false]);
+    assert_eq!(editable(&skipped, footer), [false, true, false], "the last shown footer is the one to edit");
+}
+
+/// Footer rows go by where the table really continues: a Start Row option that moves the next
+/// row to another frame shows the footer at the end of the column it leaves, and a kept run that
+/// ends the body is measured with the last footer Skip Last leaves out, and without a header Skip
+/// First leaves out.
+#[test]
+fn footer_rows_follow_where_the_table_continues() {
+    use designcraft_doc::{Break, RowHeightMode, StartParagraph};
+    fn table(body: usize, edit: impl Fn(&mut designcraft_doc::Table)) -> designcraft_doc::Table {
+        let mut t = designcraft_doc::Table::new(77, body, 1, 0, 1, 100.0);
+        for row in &mut t.rows {
+            row.height = 30.0;
+            row.mode = RowHeightMode::Exactly;
+        }
+        edit(&mut t);
+        t
+    }
+    // Frame 1 has two columns; the third body row starts in the next frame.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 600.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+    d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.thread(f1, f2).unwrap();
+    d.story_mut(sid).unwrap().insert_table(
+        0,
+        table(4, |t| {
+            t.options.footer_break = Break::OncePerFrame;
+            t.rows[2].start = StartParagraph::NextFrame;
+        }),
+    );
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let frags: Vec<(usize, &TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t))).collect();
+    assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "the row starts in the next frame");
+    assert!(frags[0].1.cell(4, 0).is_some(), "the column it leaves ends with the footer");
+
+    // A row too tall for frame 1's second column goes on to frame 2, so frame 1's one fragment
+    // ends with the footer.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 80.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 600.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+    d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.thread(f1, f2).unwrap();
+    d.story_mut(sid).unwrap().insert_table(
+        0,
+        table(2, |t| {
+            for (row, h) in t.rows.iter_mut().zip([30.0, 100.0, 10.0]) {
+                row.height = h;
+            }
+            t.options.footer_break = Break::OncePerFrame;
+        }),
+    );
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let frags: Vec<(usize, &TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t))).collect();
+    assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "the tall row skips the second column");
+    assert!(frags[0].1.cell(2, 0).is_some(), "frame 1 ends with the footer");
+
+    // Two 50 pt body rows kept together and an 80 pt footer in a 125 pt frame: with Skip Last
+    // the run fits whole, with no footer under it.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 125.0), lid, "", ParaFormat::default()).unwrap();
+    d.story_mut(sid).unwrap().insert_table(
+        0,
+        table(2, |t| {
+            for (row, h) in t.rows.iter_mut().zip([50.0, 50.0, 80.0]) {
+                row.height = h;
+            }
+            t.rows[0].keep_with_next = true;
+            t.options.skip_last_footer = true;
+        }),
+    );
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frag = &cs.frames[0].tables[0];
+    assert!(frag.cell(1, 0).is_some() && frag.cell(2, 0).is_none(), "both body rows and no footer");
+
+    // The same with a 40 pt header row Skip First leaves out: the run is judged without it and still fits.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 125.0), lid, "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(77, 2, 1, 1, 1, 100.0);
+    for (row, h) in t.rows.iter_mut().zip([40.0, 50.0, 50.0, 80.0]) {
+        row.height = h;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.rows[1].keep_with_next = true;
+    t.options.skip_first_header = true;
+    t.options.skip_last_footer = true;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frag = &cs.frames[0].tables[0];
+    assert!(frag.cell(0, 0).is_none() && frag.cell(2, 0).is_some(), "no header, both body rows");
+
+    // Headers and footers once per frame, two 100 pt columns: the 80 pt row goes on in the
+    // second column, which shows no header and holds the row and the last footer, so the first
+    // column ends with no footer.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let mut t = designcraft_doc::Table::new(77, 2, 1, 1, 1, 100.0);
+    for (row, h) in t.rows.iter_mut().zip([30.0, 30.0, 80.0, 20.0]) {
+        row.height = h;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.options.header_break = Break::OncePerFrame;
+    t.options.footer_break = Break::OncePerFrame;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frags = &cs.frames[0].tables;
+    assert_eq!(frags.len(), 2, "one fragment per column");
+    assert!(frags[0].cell(3, 0).is_none(), "the first column ends with no footer");
+    assert!(frags[1].cell(0, 0).is_none() && frags[1].cell(3, 0).is_some(), "the second column: no header, the footer");
+
+    // The same with a 30 pt footer and a second frame: the second column can't hold the 80 pt
+    // row with the last footer under it, so the table goes on in frame 2 and frame 1's one
+    // fragment ends with the footer.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 600.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+    d.item_mut(f1).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.thread(f1, f2).unwrap();
+    let mut t = designcraft_doc::Table::new(77, 2, 1, 1, 1, 100.0);
+    for (row, h) in t.rows.iter_mut().zip([30.0, 30.0, 80.0, 30.0]) {
+        row.height = h;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.options.header_break = Break::OncePerFrame;
+    t.options.footer_break = Break::OncePerFrame;
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frags: Vec<(usize, &TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t))).collect();
+    assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "the 80 pt row goes on in frame 2");
+    assert!(frags[0].1.cell(3, 0).is_some(), "frame 1 ends with the footer");
+}
+
+#[test]
+fn table_numbers_count_up_through_the_story_and_repeat_with_the_header() {
+    use designcraft_doc::{NumberedList, RowHeightMode};
+    // A named list numbers a caption paragraph and each table's header cell.
+    let attrs = ParaAttrs { list_name: Some("Tables".into()), ..numbered(designcraft_doc::NumberStyle::Arabic, "^#.") };
+    let (mut d, sid, f1) = doc_with("Caption", Rect::new(0.0, 0.0, 300.0, 300.0), attrs.clone());
+    d.settings.lists.push(NumberedList { name: "Tables".into(), continue_across_stories: false });
+    let lid = d.default_layer();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 0.0, 600.0, 500.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    for (id, rows) in [(77, 2), (78, 2), (79, 10)] {
+        let mut t = filled(rows, 1, 1, 100.0);
+        t.id = id;
+        for row in &mut t.rows {
+            row.height = 30.0;
+            row.mode = RowHeightMode::Exactly;
+        }
+        t.cell_mut(0, 0).unwrap().text.paras[0].para = attrs.clone();
+        let st = d.story_mut(sid).unwrap();
+        let end = st.len();
+        st.insert_table(end, t);
+    }
+    // The anchor paragraphs are plain: a numbered one takes a number of its own.
+    for p in d.story_mut(sid).unwrap().paras.iter_mut().filter(|p| p.table.is_some()) {
+        p.para = ParaAttrs::default();
+    }
+    // Story order: the caption, then the three tables, so the numbers rise in that order.
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let caption: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(caption, ["1."], "the caption comes before every table");
+    let headers: Vec<(u64, bool, Vec<String>)> = cs
+        .frames
+        .iter()
+        .flat_map(|f| &f.tables)
+        .map(|frag| {
+            let cell = frag.cell(0, 0).expect("each fragment shows the header");
+            (frag.table, cell.repeated, list_labels(&cell.text, LABEL_CHARS))
+        })
+        .collect();
+    let want = |t, repeated, n: &str| (t, repeated, vec![n.to_string()]);
+    assert_eq!(headers, [want(77, false, "2."), want(78, false, "3."), want(79, false, "4."), want(79, true, "4.")]);
+}
+
+#[test]
+fn a_table_skips_a_path_frame_in_its_thread() {
+    let (mut d, sid, on_path) = doc_with("After", Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+    let it = d.item_mut(on_path).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::line(designcraft_geom::Point::ZERO, designcraft_geom::Point::new(200.0, 0.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 0.0, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline });
+    let lid = d.default_layer();
+    let (boxed, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 300.0, 500.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(on_path, boxed).unwrap();
+    // One short row: it would fit the line along the path.
+    let mut table = designcraft_doc::Table::new(77, 1, 2, 0, 0, 100.0);
+    table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    table.rows[0].height = 10.0;
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let path_index = cs.frames.iter().position(|f| f.frame == on_path).unwrap();
+    let with_table: Vec<usize> = cs.frames.iter().enumerate().filter(|(_, f)| !f.tables.is_empty()).map(|(k, _)| k).collect();
+    assert!(!with_table.is_empty(), "the table is set");
+    assert!(with_table.iter().all(|&k| k > path_index), "no table fragment on the path: {with_table:?}");
+}
+
+/// A row that asks for the next even page, where the thread's frame is on a path, starts on the
+/// next even page with a frame that can hold it, not on the odd page after the path frame.
+#[test]
+fn a_row_starting_on_an_even_page_skips_a_path_frame_there_and_keeps_parity() {
+    let mut d = Document::new(&NewDocument { pages: 4, facing_pages: false, ..Default::default() });
+    let lid = d.default_layer();
+    let frames: Vec<_> = (0..4)
+        .map(|page| d.add_text_frame(SpreadRef::Doc(page), Rect::new(36.0, 36.0, 300.0, 136.0), lid, "", ParaFormat::default()).unwrap())
+        .collect();
+    for w in frames.windows(2) {
+        d.thread(w[0].0, w[1].0).unwrap();
+    }
+    // Page 2's frame is a line with type on it.
+    let it = d.item_mut(frames[1].0).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::line(designcraft_geom::Point::new(36.0, 36.0), designcraft_geom::Point::new(300.0, 36.0));
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 0.0, end: None, flip: false, align: designcraft_doc::PathAlign::Baseline });
+    let mut t = filled(2, 1, 0, 100.0);
+    for row in &mut t.rows {
+        row.height = 20.0;
+        row.mode = designcraft_doc::RowHeightMode::Exactly;
+    }
+    t.rows[1].start = designcraft_doc::StartParagraph::NextEvenPage;
+    d.story_mut(frames[0].1).unwrap().insert_table(0, t);
+    let cs = compose_story(&d, frames[0].1, &ComposeOptions::default());
+    // Frame i is on page i + 1.
+    let page_of = |row: usize| cs.frames.iter().position(|f| f.tables.iter().any(|t| t.rows.iter().any(|r| r.0 == row))).map(|fi| fi + 1);
+    assert_eq!(page_of(0), Some(1));
+    assert!(page_of(1).is_some_and(|p| p % 2 == 0 && p > 2), "row 1 on page {:?}", page_of(1));
+}
+
+/// A story in 8 pt type on 11 pt leading (first baseline 10 pt below each frame's top) threaded
+/// through frames of `heights`, ending in a table whose rows are exactly `rows` high, with no
+/// space around it. Returns the frames in thread order and the table's paragraph.
+fn text_then_table(text: &str, heights: &[f64], rows: &[f64]) -> (Document, StoryId, Vec<ItemId>, usize) {
+    let (mut d, sid, first) = baseline_fit_doc(text, heights[0]);
+    let options = d.item(first).unwrap().text_frame().unwrap().options.clone();
+    let lid = d.default_layer();
+    let mut ids = vec![first];
+    for (k, h) in heights.iter().enumerate().skip(1) {
+        let y = 130.0 * k as f64;
+        let (next, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, y, 200.0, y + h), lid, "", ParaFormat::default()).unwrap();
+        d.item_mut(next).unwrap().text_frame_mut().unwrap().options = options.clone();
+        d.thread(*ids.last().unwrap(), next).unwrap();
+        ids.push(next);
+    }
+    let mut table = designcraft_doc::Table::new(77, rows.len(), 2, 0, 0, 150.0);
+    table.options.space_before = 0.0;
+    table.options.space_after = 0.0;
+    for (row, h) in table.rows.iter_mut().zip(rows) {
+        row.mode = designcraft_doc::RowHeightMode::Exactly;
+        row.height = *h;
+    }
+    let st = d.story_mut(sid).unwrap();
+    let end = st.len();
+    st.insert_table(end, table);
+    let i = st.paras.iter().position(|p| p.table.is_some()).unwrap();
+    (d, sid, ids, i)
+}
+
+/// Index in the composed frames of the frame holding the table's first fragment.
+fn first_fragment_frame(cs: &ComposedStory) -> usize {
+    cs.frames.iter().position(|f| f.tables.iter().any(|t| t.first)).unwrap()
+}
+
+/// Index in the composed frames of the frame holding paragraph `pi`'s last line.
+fn last_line_frame(cs: &ComposedStory, pi: usize) -> usize {
+    cs.frames.iter().rposition(|f| f.lines.iter().any(|l| l.para == pi)).unwrap()
+}
+
+#[test]
+fn a_kept_heading_moves_with_the_first_row_of_a_split_table() {
+    // Frame 1 has no room for a 25 pt row below the last line; frame 2 holds the heading and the
+    // first rows, frame 3 the rest.
+    let (frames, rows) = ([48.0, 69.0, 120.0], [25.0; 4]);
+    let (mut d, sid, _, i) = text_then_table("One\u{2028}Two\nHeading", &frames, &rows);
+    d.story_mut(sid).unwrap().paras[i - 1].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let fi = first_fragment_frame(&cs);
+    assert!(cs.frames.iter().flat_map(|f| &f.tables).any(|t| !t.first), "the table splits");
+    assert_eq!(last_line_frame(&cs, i - 1), fi, "the heading goes on with the first row");
+    let heading = cs.frames[fi].lines.iter().rfind(|l| l.para == i - 1).unwrap();
+    let first = cs.frames[fi].tables.iter().find(|t| t.first).unwrap();
+    assert!(heading.baseline <= first.rect.y0 + 1e-6, "the heading is above the table");
+
+    // A heading and a short bridge paragraph, both kept with the next, go on together.
+    let (mut d, sid, _, i) = text_then_table("One\nHeading\nBridge", &frames, &rows);
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 2].para.keep_with_next = Some(1);
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let fi = first_fragment_frame(&cs);
+    assert_eq!(last_line_frame(&cs, i - 2), fi, "the heading goes on");
+    assert_eq!(last_line_frame(&cs, i - 1), fi, "the bridge goes on");
+
+    // The second frame holds the first row alone, not below the heading; the third holds both.
+    // Sending the heading on to the third would leave the second empty: it stays.
+    let (mut d, sid, _, i) = text_then_table("One\u{2028}Two\nHeading", &[48.0, 26.0, 45.0, 100.0], &rows);
+    d.story_mut(sid).unwrap().paras[i - 1].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let heading = last_line_frame(&cs, i - 1);
+    assert_eq!(first_fragment_frame(&cs), heading + 1, "the first row starts in the next frame, which is not left empty");
+    assert!(cs.frames[heading].lines.iter().filter(|l| l.para == i - 1).all(|l| l.keep_violation), "the broken keep is flagged");
+}
+
+#[test]
+fn a_kept_heading_moves_with_a_first_row_that_starts_in_the_next_column() {
+    // The first frame has room for a row below the heading, but the row starts in the next column.
+    let (mut d, sid, _, i) = text_then_table("One\u{2028}Two\nHeading", &[80.0, 69.0, 120.0], &[25.0; 4]);
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.table_mut(77).unwrap().rows[0].start = StartParagraph::NextColumn;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let fi = first_fragment_frame(&cs);
+    assert!(fi > 0, "the first row starts past the first frame");
+    assert_eq!(last_line_frame(&cs, i - 1), fi, "the heading goes on with the first row");
+    let heading = cs.frames[fi].lines.iter().rfind(|l| l.para == i - 1).unwrap();
+    let first = cs.frames[fi].tables.iter().find(|t| t.first).unwrap();
+    assert!(heading.baseline <= first.rect.y0 + 1e-6, "the heading is above the table");
+}
+
+/// The heading stands with the first row whether or not the table's paragraph keeps its lines
+/// together, where a frame holds the heading and the whole table.
+#[test]
+fn a_kept_heading_stands_where_the_first_row_of_a_kept_table_does() {
+    let started = StartParagraph::NextFrame;
+    // (text, frame heights, header rows, first body row's start, whether heading and first row meet)
+    for (text, heights, header, start, together) in [
+        ("One\nHeading", &[90.0, 69.0, 120.0][..], 0, started, true),
+        ("One\nHeading", &[90.0, 69.0, 120.0], 1, started, true),
+        // The heading starts in the first frame, and only its last lines go on.
+        ("One\nA\u{2028}B\u{2028}C\u{2028}Heading", &[23.0, 90.0, 69.0, 120.0], 0, started, true),
+        // The first frame would be left empty.
+        ("Heading", &[90.0, 69.0, 120.0], 0, started, false),
+        // No frame holds the heading and a row.
+        ("One\nHeading", &[90.0, 30.0, 30.0, 30.0], 0, started, false),
+    ] {
+        let layout = |kept: bool| {
+            let (mut d, sid, _, i) = text_then_table(text, heights, &[25.0; 2]);
+            let st = d.story_mut(sid).unwrap();
+            st.paras[i - 1].para.keep_with_next = Some(1);
+            st.paras[i].para.keep_all_lines = Some(kept);
+            let t = st.table_mut(77).unwrap();
+            t.set_header_footer(header, 0);
+            t.rows[header].start = start;
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            assert!(!cs.is_overset(), "{text:?} {heights:?}");
+            (last_line_frame(&cs, i - 1), first_fragment_frame(&cs))
+        };
+        let (heading, first) = layout(true);
+        assert_eq!(heading == first, together, "{text:?} {heights:?} header {header}: heading in {heading}, first row in {first}");
+        assert_eq!((heading, first), layout(false), "{text:?} {heights:?} header {header}: as without Keep All Lines");
+    }
+}
+
+/// The same where the first row starts on a page: the next one, or the next odd or even one.
+#[test]
+fn a_kept_heading_stands_on_the_page_where_the_first_row_of_a_kept_table_starts() {
+    for (start, page) in [(StartParagraph::NextPage, 1), (StartParagraph::NextEvenPage, 1), (StartParagraph::NextOddPage, 2)] {
+        for kept in [true, false] {
+            let mut d = Document::new(&NewDocument { pages: 4, facing_pages: false, ..Default::default() });
+            let lid = d.default_layer();
+            let frame = |d: &mut Document, page, text| {
+                d.add_text_frame(SpreadRef::Doc(page), Rect::new(0.0, 0.0, 200.0, 100.0), lid, text, ParaFormat::default()).unwrap()
+            };
+            let (mut last, sid) = frame(&mut d, 0, "One\nHeading");
+            for page in 1..4 {
+                let (next, _) = frame(&mut d, page, "");
+                d.thread(last, next).unwrap();
+                last = next;
+            }
+            let st = d.story_mut(sid).unwrap();
+            let end = st.len();
+            st.insert_table(end, designcraft_doc::Table::new(77, 2, 2, 0, 0, 150.0));
+            st.table_mut(77).unwrap().rows[0].start = start;
+            let i = st.paras.iter().position(|p| p.table.is_some()).unwrap();
+            st.paras[i - 1].para.keep_with_next = Some(1);
+            st.paras[i].para.keep_all_lines = Some(kept);
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (page, page), "{start:?}, kept whole: {kept}");
+        }
+    }
+}
+
+/// A table after the kept one matters to the heading only while every paragraph up to it is kept
+/// with the next.
+#[test]
+fn a_table_that_is_not_in_the_kept_chain_leaves_the_heading_with_its_table() {
+    // (the kept table's own Keep with Next, that of the two paragraphs after it, Keep with Previous
+    // on the first of them, whether heading and table meet)
+    for (table, after, previous, together) in [
+        (true, [false, false], false, true),
+        (true, [true, false], false, true),
+        (false, [false, false], true, true),
+        (true, [true, true], false, false),
+        (false, [true, true], true, false),
+    ] {
+        let (mut d, sid, _, i) = text_then_table("One\nHeading", &[90.0, 69.0, 120.0, 120.0], &[25.0; 2]);
+        let st = d.story_mut(sid).unwrap();
+        st.insert(st.len(), "Body\nBody\n");
+        let end = st.len();
+        st.insert_table(end, designcraft_doc::Table::new(78, 1, 2, 0, 0, 150.0));
+        assert_eq!(st.paras.iter().rposition(|p| p.table.is_some()), Some(i + 3));
+        for (p, kept) in [(i - 1, true), (i, table), (i + 1, after[0]), (i + 2, after[1])] {
+            st.paras[p].para.keep_with_next = Some(u32::from(kept));
+        }
+        st.paras[i + 1].para.keep_with_previous = Some(previous);
+        st.paras[i].para.keep_all_lines = Some(true);
+        st.table_mut(77).unwrap().rows[0].start = StartParagraph::NextFrame;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let heading = last_line_frame(&cs, i - 1);
+        assert_eq!((heading == 1, first_fragment_frame(&cs)), (together, 1), "table {table}, after {after:?}, previous {previous}: {heading}");
+    }
+}
+
+/// A table that tracked changes delete takes no room, so it doesn't part the heading from the
+/// table after it.
+#[test]
+fn a_deleted_table_leaves_a_kept_heading_with_the_table_after_it() {
+    let (mut d, sid, _, i) = text_then_table("One\nHeading", &[90.0, 69.0, 120.0], &[25.0; 2]);
+    let st = d.story_mut(sid).unwrap();
+    let at = st.para_ranges()[i].start;
+    st.insert_table(at, designcraft_doc::Table::new(78, 1, 2, 0, 0, 150.0));
+    let ranges = st.para_ranges();
+    assert!(st.para_table(i).is_some_and(|t| t.id == 78) && st.para_table(i + 1).is_some_and(|t| t.id == 77));
+    st.format_chars(ranges[i].start..ranges[i + 1].start, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    assert!(st.deleted_paras(&ranges)[i]);
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.paras[i + 1].para.keep_all_lines = Some(true);
+    st.table_mut(77).unwrap().rows[0].start = StartParagraph::NextFrame;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (1, 1));
+}
+
+/// A heading and its kept table go on together past a frame that holds only the table, whether the
+/// first row's start option or a lack of room moves the table. A second table can then no longer fit.
+#[test]
+fn a_kept_table_that_takes_its_heading_along_can_leave_a_later_table_no_room() {
+    let layout = |first_frame: f64, start: StartParagraph| {
+        let (mut d, sid, _, i) = text_then_table("Text\nOne\nTwo\nHeading", &[first_frame, 50.0, 70.0], &[20.0]);
+        let st = d.story_mut(sid).unwrap();
+        let mut second = designcraft_doc::Table::new(78, 2, 2, 0, 0, 90.0);
+        for row in &mut second.rows {
+            row.mode = designcraft_doc::RowHeightMode::Exactly;
+            row.height = 20.0;
+        }
+        let end = st.len();
+        st.insert_table(end, second);
+        let j = st.paras.iter().rposition(|p| p.table.is_some()).unwrap();
+        for para in &mut st.paras[1..i] {
+            para.para.keep_with_next = Some(1);
+        }
+        st.paras[i].para.keep_all_lines = Some(true);
+        st.paras[j].para.keep_all_lines = Some(true);
+        st.table_mut(77).unwrap().rows[0].start = start;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let second_placed = cs.frames.iter().any(|f| f.tables.iter().any(|t| t.table == 78));
+        (last_line_frame(&cs, 0), last_line_frame(&cs, i - 1), first_fragment_frame(&cs), second_placed, cs.is_overset())
+    };
+    let moved = layout(130.0, StartParagraph::NextColumn);
+    assert_eq!(moved, (0, 2, 2, false, true));
+    assert_eq!(moved, layout(60.0, StartParagraph::Anywhere), "as when the first frame has no room for the table");
+}
+
+/// A heading that spans the columns goes on from the top of its frame with a table kept whole,
+/// which stands below it in a later column of the same frame.
+#[test]
+fn a_spanning_heading_at_the_top_of_a_frame_moves_with_a_kept_table() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[50.0, 130.0, 200.0], &[16.0; 8]);
+    for id in ids {
+        d.item_mut(id).unwrap().text_frame_mut().unwrap().options.columns = 3;
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.paras[i - 1].para.span_columns = Some(SpanColumns::Span(0));
+    st.paras[i].para.keep_all_lines = Some(true);
+    let t = st.table_mut(77).unwrap();
+    for column in &mut t.columns {
+        column.width = 25.0;
+    }
+    t.set_header_footer(1, 0);
+    t.rows[1].start = StartParagraph::NextColumn;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (2, 2));
+    assert_eq!(cs.frames[2].tables[0].rows.len(), 8, "the table is whole");
+}
+
+/// Balancing the columns doesn't split a kept table that its first row's start option moved to the
+/// column after the heading.
+#[test]
+fn a_kept_table_that_starts_in_the_next_balanced_column_stays_whole() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[130.0, 50.0, 200.0], &[16.0; 4]);
+    for id in ids {
+        let options = &mut d.item_mut(id).unwrap().text_frame_mut().unwrap().options;
+        options.columns = 3;
+        options.balance_columns = true;
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.paras[i].para.keep_all_lines = Some(true);
+    let t = st.table_mut(77).unwrap();
+    for column in &mut t.columns {
+        column.width = 25.0;
+    }
+    t.rows[0].start = StartParagraph::NextColumn;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (0, 0));
+    let first = &cs.frames[0].tables[0];
+    assert_eq!((first.column, first.rows.len()), (1, 4), "whole, in the column after the heading");
+}
+
+/// Two tables kept with a heading, each kept whole and with a start option: the first stands in the
+/// heading's frame, and the second one's start doesn't take it from there.
+#[test]
+fn a_heading_before_two_kept_tables_stays_with_the_first() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[50.0, 50.0, 50.0, 200.0], &[16.0; 2]);
+    for id in ids {
+        d.item_mut(id).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    let st = d.story_mut(sid).unwrap();
+    let end = st.len();
+    st.insert_table(end, designcraft_doc::Table::new(78, 2, 2, 0, 0, 90.0));
+    let j = st.paras.iter().rposition(|p| p.table.is_some()).unwrap();
+    for (p, table) in [(i, 77), (j, 78)] {
+        st.paras[p - 1].para.keep_with_next = Some(1);
+        st.paras[p].para.keep_all_lines = Some(true);
+        st.table_mut(table).unwrap().rows[0].start = StartParagraph::NextColumn;
+    }
+    st.paras[i].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (0, 0));
+}
+
+/// Frames of 48, 48 and 48 pt and a last one that only takes the empty paragraph after the table:
+/// a 45 pt row fits a frame alone, never below a heading moved to its top.
+const NO_ROOM_FOR_HEADING_AND_ROW: [f64; 4] = [48.0, 48.0, 48.0, 20.0];
+
+#[test]
+fn moving_a_heading_never_oversets_a_table_that_fitted() {
+    let (mut d, sid, ids, i) = text_then_table("One\u{2028}Two\nHeading", &NO_ROOM_FOR_HEADING_AND_ROW, &[45.0, 45.0]);
+    d.story_mut(sid).unwrap().paras[i - 1].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "the table is set, as without the keep");
+    assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the heading stays in the first frame");
+    assert_eq!(first_fragment_frame(&cs), 1, "the first row starts in the next frame, which is not left empty");
+    assert!(cs.frames[0].lines.iter().filter(|l| l.para == i - 1).all(|l| l.keep_violation), "the broken keep is flagged");
+}
+
+#[test]
+fn a_chain_at_a_frame_top_is_not_moved() {
+    // The second frame would hold the heading and the first row.
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[48.0, 69.0, 48.0, 20.0], &[45.0, 45.0]);
+    d.story_mut(sid).unwrap().paras[i - 1].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the first frame is not left empty");
+    assert!(first_fragment_frame(&cs) > 0);
+}
+
+#[test]
+fn a_tracked_deleted_paragraph_does_not_pull_the_heading_forward() {
+    let (mut d, sid, _, i) = text_then_table("One\nL1\u{2028}L2\nGone", &NO_ROOM_FOR_HEADING_AND_ROW, &[45.0, 45.0]);
+    let st = d.story_mut(sid).unwrap();
+    let gone = st.para_ranges()[i - 1].clone();
+    st.format_chars(gone.start..gone.end + 1, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    st.paras[i - 2].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
 }
