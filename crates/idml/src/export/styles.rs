@@ -1,7 +1,9 @@
+use designcraft_doc::StyleKind;
+
 use super::common::{bool_s, color_percent, p, pkg_root, tint_value, with_props};
 use super::item::text_frame_pref;
 use super::story::with_list_tab;
-use super::{CHAR_BUILTINS, El, Ex, NO_PARA_ID, OBJECT_BUILTINS, PARA_BUILTINS, Rule, TOC_STYLE_ID, TOC_STYLE_NAME, document, names, num, st};
+use super::{CHAR_BUILTINS, El, Ex, NO_PARA_ID, Node, OBJECT_BUILTINS, PARA_BUILTINS, Rule, TOC_STYLE_ID, TOC_STYLE_NAME, document, names, num, st};
 
 impl<'a> Ex<'a> {
     // ---------- Styles.xml ----------
@@ -32,7 +34,7 @@ impl<'a> Ex<'a> {
             }
             cg.insert(&cs.name, crate::xml::to_craft(&el));
         }
-        root.push(crate::xml::from_craft(cg.to_el()));
+        push_style_groups(&mut root, cg, &styles, StyleKind::Character);
 
         // Paragraph styles.
         let mut pg = craft_idml::model::StyleGroupWriter::new(craft_idml::model::StyleKind::Paragraph, self.fresh());
@@ -75,7 +77,7 @@ impl<'a> Ex<'a> {
             }
             pg.insert(&ps.name, crate::xml::to_craft(&el));
         }
-        root.push(crate::xml::from_craft(pg.to_el()));
+        push_style_groups(&mut root, pg, &styles, StyleKind::Paragraph);
 
         self.append_cell_styles(&mut root, &styles);
         self.append_table_styles(&mut root, &styles);
@@ -155,7 +157,7 @@ impl<'a> Ex<'a> {
             el.push(crate::xml::from_craft(craft_idml::model::object_style_effects_category_settings(has_fx, has_fx)));
             og.insert(&os.name, crate::xml::to_craft(&el));
         }
-        root.push(crate::xml::from_craft(og.to_el()));
+        push_style_groups(&mut root, og, &styles, StyleKind::Object);
         for i in 0..self.toc_styles.len() {
             let el = self.toc_style_el(i);
             root.push(el);
@@ -253,9 +255,9 @@ impl<'a> Ex<'a> {
     }
 
     fn append_cell_styles(&mut self, root: &mut El, styles: &designcraft_doc::Styles) {
-        let mut cells = El::new("RootCellStyleGroup")
-            .attr("Self", self.fresh())
-            .child(El::new("CellStyle").attr("Self", "CellStyle/$ID/[None]").attr("AppliedParagraphStyle", NO_PARA_ID).attr("Name", "$ID/[None]"));
+        let mut cells = craft_idml::model::StyleGroupWriter::new(craft_idml::model::StyleKind::Cell, self.fresh());
+        let none = El::new("CellStyle").attr("Self", "CellStyle/$ID/[None]").attr("AppliedParagraphStyle", NO_PARA_ID).attr("Name", "$ID/[None]");
+        cells.insert(designcraft_doc::NO_CELL_STYLE, crate::xml::to_craft(&none));
         for cs in styles.cell.iter().filter(|c| c.name != designcraft_doc::NO_CELL_STYLE) {
             let mut insets = cs.insets.map_or([None; 4], |i| i.map(Some));
             for (slot, value) in insets.iter_mut().zip(cs.inset_overrides) {
@@ -295,21 +297,23 @@ impl<'a> Ex<'a> {
             for (attrs, side) in cs.strokes.iter().zip(["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"]) {
                 set_stroke_overprints(&mut el, side, cs.stroke.as_ref(), attrs);
             }
-            cells = cells.child(el);
+            cells.insert(&cs.name, crate::xml::to_craft(&el));
         }
-        root.push(cells);
+        push_style_groups(root, cells, styles, StyleKind::Cell);
     }
 
     fn append_table_styles(&mut self, root: &mut El, styles: &designcraft_doc::Styles) {
-        let mut tables = El::new("RootTableStyleGroup").attr("Self", self.fresh());
+        let mut tables = craft_idml::model::StyleGroupWriter::new(craft_idml::model::StyleKind::Table, self.fresh());
         if !styles.table.iter().any(|s| s.name == designcraft_doc::NO_TABLE_STYLE) {
-            tables.push(El::new("TableStyle").attr("Self", "TableStyle/$ID/[No table style]").attr("Name", "$ID/[No table style]"));
+            let el = El::new("TableStyle").attr("Self", "TableStyle/$ID/[No table style]").attr("Name", "$ID/[No table style]");
+            tables.insert(designcraft_doc::NO_TABLE_STYLE, crate::xml::to_craft(&el));
         }
         if !styles.table.iter().any(|s| s.name == designcraft_doc::BASIC_TABLE) {
-            tables.push(with_props(
+            let el = with_props(
                 El::new("TableStyle").attr("Self", "TableStyle/$ID/[Basic Table]").attr("Name", "$ID/[Basic Table]"),
                 vec![p("BasedOn", "string", "$ID/[No table style]")],
-            ));
+            );
+            tables.insert(designcraft_doc::BASIC_TABLE, crate::xml::to_craft(&el));
         }
         for ts in &styles.table {
             let cell_ref = |opt: &Option<String>| opt.as_deref().map(|n| names::style_self("CellStyle", names::CELL_BUILTINS, n));
@@ -382,9 +386,9 @@ impl<'a> Ex<'a> {
                 set_stroke_overprints(&mut el, &format!("Start{kind}"), None, &strokes.first_stroke);
                 set_stroke_overprints(&mut el, &format!("End{kind}"), None, &strokes.next_stroke);
             }
-            tables = tables.child(el);
+            tables.insert(&ts.name, crate::xml::to_craft(&el));
         }
-        root.push(tables);
+        push_style_groups(root, tables, styles, StyleKind::Table);
     }
 
     /// The `i`th TOC style to write; the stories generated from it name it in `AppliedTOCStyle`.
@@ -476,6 +480,90 @@ impl<'a> Ex<'a> {
         el.set("OverprintStroke", bool_s(s.overprint));
         el.set("OverprintGap", bool_s(s.gap_overprint));
     }
+}
+
+/// craft-idml's kind for ours.
+fn idml_kind(kind: StyleKind) -> craft_idml::model::StyleKind {
+    match kind {
+        StyleKind::Paragraph => craft_idml::model::StyleKind::Paragraph,
+        StyleKind::Character => craft_idml::model::StyleKind::Character,
+        StyleKind::Object => craft_idml::model::StyleKind::Object,
+        StyleKind::Cell => craft_idml::model::StyleKind::Cell,
+        StyleKind::Table => craft_idml::model::StyleKind::Table,
+    }
+}
+
+/// Appends to `root` the root style group `writer` holds, with an empty group element for each stored group of
+/// `kind` that no style is in: the writer only makes the groups its styles are in. Ids and names follow the
+/// writer's (`ParagraphStyleGroup/A%3aB`, `Name="B"`), so a later group of the same path is the same element.
+fn push_style_groups(root: &mut El, writer: craft_idml::model::StyleGroupWriter, styles: &designcraft_doc::Styles, kind: StyleKind) {
+    fn self_ids(el: &El, out: &mut std::collections::HashSet<String>) {
+        out.extend(el.get("Self").map(str::to_string));
+        for c in &el.children {
+            if let Node::El(e) = c {
+                self_ids(e, out);
+            }
+        }
+    }
+    /// Gives each group element under `el` whose `Self` an earlier one took the first free suffixed id. Styles don't
+    /// name their group's `Self`, so renaming it changes no reference.
+    fn unique_group_ids(el: &mut El, group: &str, seen: &mut std::collections::HashSet<String>) {
+        for c in &mut el.children {
+            let Node::El(e) = c else { continue };
+            if e.local() == group
+                && let Some(base) = e.get("Self").map(str::to_string)
+            {
+                let (mut id, mut n) = (base.clone(), 1);
+                while seen.contains(&id) {
+                    n += 1;
+                    id = format!("{base}_{n}");
+                }
+                if id != base {
+                    e.set("Self", &id);
+                }
+                seen.insert(id);
+            }
+            unique_group_ids(e, group, seen);
+        }
+    }
+    let group = idml_kind(kind).group();
+    let mut out = crate::xml::from_craft(writer.to_el());
+    // `:` joins the segments, so `A:B` and `A/B` would share an id: a taken one gets a suffix, for the groups the
+    // writer made from style names and for the empty ones added below.
+    unique_group_ids(&mut out, group, &mut std::collections::HashSet::new());
+    let mut taken = std::collections::HashSet::new();
+    self_ids(&out, &mut taken);
+    for path in styles.groups.of(kind) {
+        if designcraft_doc::check_group_path(path).is_err() {
+            continue;
+        }
+        let mut el = &mut out;
+        let mut full = String::new();
+        for segment in path.split('/').take(designcraft_doc::MAX_GROUP_DEPTH) {
+            if !full.is_empty() {
+                full.push(':');
+            }
+            full.push_str(segment);
+            let found = el.children.iter().position(|c| matches!(c, Node::El(e) if e.local() == group && e.get("Name") == Some(segment)));
+            let at = match found {
+                Some(at) => at,
+                None => {
+                    let base = format!("{group}/{}", names::escape_id(&full));
+                    let (mut id, mut n) = (base.clone(), 1);
+                    while taken.contains(&id) {
+                        n += 1;
+                        id = format!("{base}_{n}");
+                    }
+                    taken.insert(id.clone());
+                    el.push(El::new(group).attr("Self", id).attr("Name", segment));
+                    el.children.len() - 1
+                }
+            };
+            let Some(Node::El(next)) = el.children.get_mut(at) else { break };
+            el = next;
+        }
+    }
+    root.push(out);
 }
 
 /// A TOC style element to write and the stories generated from it.

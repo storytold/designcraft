@@ -560,6 +560,7 @@ impl Session {
             let uid = st.uid;
             // Nothing changed: the document goes back to the state and revision it began with.
             st.selection = it.cancel_selection().clone();
+            st.doc.keep_ids_taken();
             st.doc = it.doc;
             st.revision = it.revision;
             st.restore_pasteboards(&it.pasteboard_bounds);
@@ -586,6 +587,7 @@ impl Session {
             && let Some(it) = st.interaction.take()
         {
             st.selection = it.cancel_selection().clone();
+            st.doc.keep_ids_taken();
             st.doc = it.doc;
             st.revision = it.revision;
             st.restore_pasteboards(&it.pasteboard_bounds);
