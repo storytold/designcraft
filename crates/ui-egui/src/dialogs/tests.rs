@@ -2498,10 +2498,41 @@ fn draw_area_esc_after_same_doc_spread_edit_re_derives_spread() {
         ("12 pt", "14 pt", "80 pt", "60 pt")
     );
 
+    // Appending a page regenerates spread IDs but leaves spread 1's page ID and rect intact.
+    begin_export_area_from_dialog(&mut app, &snapshot);
+    app.ui.dialog = None;
+    app.session.execute("layout.pages.insert", &json!({"count": 1, "after": 1})).unwrap();
+
+    let view = app.view_info();
+    app.session.tool_key(designcraft_tools::ToolKey::Escape, designcraft_tools::Mods::default(), view).unwrap();
+    app.after_engine();
+
+    let repaginated = app.ui.dialog.as_ref().expect("Esc reopens Export Images");
+    assert_eq!(repaginated.fields.get("spread"), Some(&json!(1)));
+    assert_eq!(
+        (repaginated.s("areaX").as_str(), repaginated.s("areaY").as_str(), repaginated.s("areaW").as_str(), repaginated.s("areaH").as_str(),),
+        ("12 pt", "14 pt", "80 pt", "60 pt")
+    );
+
+    // Resizing the stashed spread's page invalidates stale area coordinates even with the same page ID.
+    begin_export_area_from_dialog(&mut app, &snapshot);
+    app.ui.dialog = None;
+    app.session.execute("layout.pageSize", &json!({"pages": [2], "width": 300, "height": 100})).unwrap();
+
+    let view = app.view_info();
+    app.session.tool_key(designcraft_tools::ToolKey::Escape, designcraft_tools::Mods::default(), view).unwrap();
+    app.after_engine();
+
+    let resized = app.ui.dialog.as_ref().expect("Esc reopens Export Images");
+    assert_eq!((resized.s("format").as_str(), resized.s("width").as_str()), ("png", "240"));
+    for key in ["areaX", "areaY", "areaW", "areaH"] {
+        assert_eq!(resized.s(key), "", "{key} must be cleared when the stashed spread's page rect changed");
+    }
+
     // Deleting the stashed spread re-derives spread to the active default and clears stale area fields.
     begin_export_area_from_dialog(&mut app, &snapshot);
     app.ui.dialog = None;
-    app.session.execute("layout.pages.delete", &json!({"pages": [1]})).unwrap();
+    app.session.execute("layout.pages.delete", &json!({"pages": [1, 2]})).unwrap();
 
     let view = app.view_info();
     app.session.tool_key(designcraft_tools::ToolKey::Escape, designcraft_tools::Mods::default(), view).unwrap();

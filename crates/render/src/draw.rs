@@ -305,7 +305,7 @@ pub(crate) fn item_visual_bounds(
                 }
                 None => {
                     let text_xf = xf * doc.text_local(it);
-                    if let Some(tb) = crate::text::frame_ink_bounds(doc, cache, &cs, ft, text_xf, opts, depth + 1) {
+                    if let Some(tb) = crate::text::frame_ink_bounds(doc, cache, &cs, ft, text_xf, opts, (depth, 0)) {
                         acc = Some(acc.map_or(tb, |have| have.union(tb)));
                     }
                 }

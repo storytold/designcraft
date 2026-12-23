@@ -251,7 +251,8 @@ fn build(cs: &ComposedStory, ft: &FrameText) -> FrameGlyphs {
 
 /// Spread-space ink bounds of a composed text frame: glyph outlines, underlines, strikethroughs,
 /// paragraph decorations, tables, footnotes, and anchored objects (including their strokes and
-/// effects) at every recursive text level.
+/// effects) at every recursive text level. `depth` is `(item_depth, text_depth)` so anchored items
+/// and nested cell/note text track separate nesting limits.
 pub(crate) fn frame_ink_bounds(
     doc: &designcraft_doc::Document,
     cache: &crate::Cache,
@@ -259,7 +260,7 @@ pub(crate) fn frame_ink_bounds(
     ft: &FrameText,
     xf: Affine,
     opts: &crate::RenderOptions,
-    depth: usize,
+    (item_depth, text_depth): (usize, usize),
 ) -> Option<Rect> {
     let db = FontDb::global();
     let mut acc: Option<Rect> = None;
@@ -270,6 +271,9 @@ pub(crate) fn frame_ink_bounds(
     }
     for d in &ft.decos {
         if d.nonprinting && opts.printing_only {
+            continue;
+        }
+        if doc.resolve_color(&d.color, d.tint).is_none() {
             continue;
         }
         let b = match &d.path {
@@ -283,9 +287,15 @@ pub(crate) fn frame_ink_bounds(
         acc = union(acc, b);
     }
     for o in &ft.objects {
-        if let Some(ob) =
-            crate::draw::item_visual_bounds(doc, cache, &o.object.item, xf * Affine::translate(o.origin.to_vec2()), ShownOn::Own, opts, depth + 1)
-        {
+        if let Some(ob) = crate::draw::item_visual_bounds(
+            doc,
+            cache,
+            &o.object.item,
+            xf * Affine::translate(o.origin.to_vec2()),
+            ShownOn::Own,
+            opts,
+            item_depth + 1,
+        ) {
             acc = union(acc, ob);
         }
     }
@@ -293,18 +303,20 @@ pub(crate) fn frame_ink_bounds(
         let sw = t.strokes.iter().map(|s| s.stroke.weight * 0.5).fold(0.0_f64, f64::max);
         acc = union(acc, xf.transform_rect_bbox(t.rect.inflate(sw, sw)));
         for c in &t.cells {
-            if depth < 64
+            if text_depth < 64
                 && let Some(cft) = c.text.frames.first()
-                && let Some(cb) = frame_ink_bounds(doc, cache, &c.text, cft, xf * Affine::translate(c.origin.to_vec2()), opts, depth + 1)
+                && let Some(cb) =
+                    frame_ink_bounds(doc, cache, &c.text, cft, xf * Affine::translate(c.origin.to_vec2()), opts, (item_depth, text_depth + 1))
             {
                 acc = union(acc, cb);
             }
         }
     }
     for n in &ft.notes {
-        if depth < 64
+        if text_depth < 64
             && let Some(nft) = n.text.frames.first()
-            && let Some(nb) = frame_ink_bounds(doc, cache, &n.text, nft, xf * Affine::translate(n.origin.to_vec2()), opts, depth + 1)
+            && let Some(nb) =
+                frame_ink_bounds(doc, cache, &n.text, nft, xf * Affine::translate(n.origin.to_vec2()), opts, (item_depth, text_depth + 1))
         {
             acc = union(acc, nb);
         }
@@ -980,7 +992,7 @@ mod rule_tests {
     fn frame_ink_bounds_keeps_own_ink_at_depth_64() {
         let mut doc = designcraft_doc::Document::new(&Default::default());
         let layer = doc.default_layer();
-        let (_, sid) = doc
+        let (fid, sid) = doc
             .add_text_frame(
                 designcraft_doc::SpreadRef::Doc(0),
                 Rect::new(36.0, 36.0, 200.0, 120.0),
@@ -989,12 +1001,67 @@ mod rule_tests {
                 designcraft_doc::ParaFormat::default(),
             )
             .unwrap();
+        let badge = designcraft_doc::Item::new(
+            designcraft_doc::ItemId(doc.alloc()),
+            layer,
+            designcraft_doc::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 260.0, 40.0)),
+        );
+        doc.story_mut(sid)
+            .unwrap()
+            .insert_object(1, designcraft_doc::AnchoredObject::new(badge, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 }));
         let cache = crate::Cache::new();
         let cs = cache.get(&doc, sid, None);
         let opts = crate::RenderOptions::default();
-        let expected = frame_ink_bounds(&doc, &cache, &cs, &cs.frames[0], Affine::IDENTITY, &opts, 0);
-        let at_limit = frame_ink_bounds(&doc, &cache, &cs, &cs.frames[0], Affine::IDENTITY, &opts, 64);
-        assert!(expected.is_some());
-        assert_eq!(at_limit, expected);
+        let frame_item = doc.item(fid).unwrap();
+
+        let with_obj = frame_ink_bounds(&doc, &cache, &cs, &cs.frames[0], Affine::IDENTITY, &opts, (0, 0)).unwrap();
+        let at_62 = frame_ink_bounds(&doc, &cache, &cs, &cs.frames[0], Affine::IDENTITY, &opts, (62, 0)).unwrap();
+        let at_63 = frame_ink_bounds(&doc, &cache, &cs, &cs.frames[0], Affine::IDENTITY, &opts, (63, 0)).unwrap();
+        let at_text_limit = frame_ink_bounds(&doc, &cache, &cs, &cs.frames[0], Affine::IDENTITY, &opts, (63, 64)).unwrap();
+        assert_eq!(at_62, with_obj, "item depth 62 enters anchored object at depth 63");
+        assert!(at_62.x1 > at_63.x1 + 10.0, "item depth 63 skips anchored object at depth 64");
+        assert_eq!(at_text_limit, at_63, "own text ink stays at text recursion limit 64");
+
+        let item_0 = crate::draw::item_visual_bounds(&doc, &cache, frame_item, Affine::IDENTITY, ShownOn::Own, &opts, 0).unwrap();
+        let item_62 = crate::draw::item_visual_bounds(&doc, &cache, frame_item, Affine::IDENTITY, ShownOn::Own, &opts, 62).unwrap();
+        let item_63 = crate::draw::item_visual_bounds(&doc, &cache, frame_item, Affine::IDENTITY, ShownOn::Own, &opts, 63).unwrap();
+        assert_eq!(item_62, item_0, "item_visual_bounds counts anchored item depth once");
+        assert!(item_62.x1 > item_63.x1 + 10.0);
+    }
+
+    #[test]
+    fn frame_ink_bounds_skips_unresolved_decorations() {
+        let bounds_for = |para: designcraft_doc::ParaFormat| {
+            let mut doc = designcraft_doc::Document::new(&Default::default());
+            let layer = doc.default_layer();
+            let (_, sid) = doc.add_text_frame(designcraft_doc::SpreadRef::Doc(0), Rect::new(36.0, 36.0, 200.0, 120.0), layer, "Hello", para).unwrap();
+            let cache = crate::Cache::new();
+            let cs = cache.get(&doc, sid, None);
+            frame_ink_bounds(&doc, &cache, &cs, &cs.frames[0], Affine::IDENTITY, &crate::RenderOptions::default(), (0, 0)).unwrap()
+        };
+        let plain = bounds_for(designcraft_doc::ParaFormat::default());
+        let uncolored = bounds_for(designcraft_doc::ParaFormat {
+            para: designcraft_doc::ParaAttrs {
+                shading_on: Some(true),
+                shading_color: Some(designcraft_color::swatch::NONE.into()),
+                shading_offsets: Some([40.0; 4]),
+                shading_clip: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let colored = bounds_for(designcraft_doc::ParaFormat {
+            para: designcraft_doc::ParaAttrs {
+                shading_on: Some(true),
+                shading_color: Some("[Black]".into()),
+                shading_offsets: Some([40.0; 4]),
+                shading_clip: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(uncolored, plain);
+        assert!(colored.x0 < plain.x0 - 10.0, "resolved shading still expands bounds: {colored:?} vs {plain:?}");
     }
 }
