@@ -364,6 +364,7 @@ pub struct GrepOptions {
 #[derive(Debug, Clone)]
 pub struct Grep {
     re: fancy_regex::Regex,
+    empty_boundary: Option<regex::Regex>,
 }
 
 impl Grep {
@@ -376,14 +377,25 @@ impl Grep {
         if text.len() > MAX_PATTERN {
             return Err(err(format!("search text longer than {MAX_PATTERN} bytes")));
         }
-        Grep::build(regex::escape(text), opts)
+        let pat = regex::escape(text);
+        if opts.whole_word {
+            // The word/non-word status of literal endpoints is known in advance. Keep the
+            // original boundary checks on word characters; non-word endpoints cannot split
+            // a word. In particular, ordinary text searches need no lookaround alternatives.
+            let word = regex::Regex::new(r"\w").map_err(|e| err(format!("bad GREP: {e}")))?;
+            let is_word = |c: char| word.is_match(c.encode_utf8(&mut [0; 4]));
+            let start = if text.chars().next().is_none_or(is_word) { r"\b" } else { "" };
+            let end = if text.chars().next_back().is_none_or(is_word) { r"\b" } else { "" };
+            return Grep::build(format!("{start}(?:{pat}){end}"), GrepOptions { whole_word: false, ..opts });
+        }
+        Grep::build(pat, opts)
     }
 
     fn build(mut pat: String, opts: GrepOptions) -> Result<Grep, GrepError> {
         if opts.whole_word {
             // A match must not split a word, but a punctuation or space endpoint need not
             // have a word character on its other side to qualify as a whole-word match.
-            pat = format!(r"(?:\b|(?<!\w))(?:{pat})(?:\b|(?!\w))");
+            pat = format!(r"(?:\b|\b{{start-half}})(?:{pat})(?:\b|\b{{end-half}})");
         }
         let flags = match (opts.case_insensitive, opts.multi_line) {
             (true, true) => "(?im)",
@@ -403,20 +415,53 @@ impl Grep {
             .delegate_dfa_size_limit(SIZE_LIMIT)
             .build()
             .map_err(|e| err(format!("bad GREP: {e}")))?;
-        Ok(Grep { re })
+        // The relaxed endpoints are for non-empty matches only. Empty matches must still
+        // occur at an actual word boundary, as before.
+        let empty_boundary = opts.whole_word.then(|| regex::Regex::new(r"\b")).transpose().map_err(|e| err(format!("bad GREP: {e}")))?;
+        Ok(Grep { re, empty_boundary })
+    }
+
+    fn accepts_range(&self, text: &str, range: &Range<usize>) -> bool {
+        let Some(boundary) = &self.empty_boundary else { return true };
+        if !range.is_empty() {
+            return true;
+        }
+        // Only the neighboring Unicode scalars affect a word boundary. Restrict the check to
+        // this tiny window, rather than searching the remaining story for every empty match.
+        let pos = range.start;
+        let left = text[..pos].char_indices().next_back().map_or(pos, |(i, _)| i);
+        let right = text[pos..].chars().next().map_or(pos, |c| pos + c.len_utf8());
+        boundary.find_at(&text[left..right], pos - left).is_some_and(|m| m.start() == pos - left)
     }
 
     /// The first match starting at or after byte `start`.
-    pub fn find_at(&self, text: &str, start: usize) -> Result<Option<Range<usize>>, GrepError> {
+    pub fn find_at(&self, text: &str, mut start: usize) -> Result<Option<Range<usize>>, GrepError> {
         if start > text.len() || !text.is_char_boundary(start) {
             return Ok(None);
         }
-        self.re.find_from_pos(text, start).map(|m| m.map(|m| m.range())).map_err(run_err)
+        while let Some(m) = self.re.find_from_pos(text, start).map_err(run_err)? {
+            let range = m.range();
+            if self.accepts_range(text, &range) {
+                return Ok(Some(range));
+            }
+            let Some(c) = text[range.start..].chars().next() else { break };
+            start = range.start + c.len_utf8();
+        }
+        Ok(None)
     }
 
     /// The first `limit` non-overlapping matches in `text`.
     pub fn find_all(&self, text: &str, limit: usize) -> Result<Vec<Range<usize>>, GrepError> {
-        self.re.find_iter(text).take(limit).map(|m| m.map(|m| m.range()).map_err(run_err)).collect()
+        let mut matches = self.re.find_iter(text);
+        let mut out = Vec::new();
+        while out.len() < limit {
+            let Some(m) = matches.next() else { break };
+            let range = m.map_err(run_err)?.range();
+            if self.accepts_range(text, &range) {
+                out.push(range);
+            }
+        }
+        Ok(out)
     }
 
     /// The first match starting at or after byte `start`, with its replacement: `template`
@@ -425,10 +470,18 @@ impl Grep {
         if start > text.len() || !text.is_char_boundary(start) {
             return Ok(None);
         }
-        let Some(caps) = self.re.captures_from_pos(text, start).map_err(run_err)? else { return Ok(None) };
-        let Some(m) = caps.get(0) else { return Ok(None) };
-        let expanded = expand_within(&fancy_regex::Expander::default(), template, &caps, max_bytes, max_bytes)?;
-        Ok(Some((m.range(), expanded)))
+        let mut start = start;
+        while let Some(caps) = self.re.captures_from_pos(text, start).map_err(run_err)? {
+            let Some(m) = caps.get(0) else { break };
+            let range = m.range();
+            if self.accepts_range(text, &range) {
+                let expanded = expand_within(&fancy_regex::Expander::default(), template, &caps, max_bytes, max_bytes)?;
+                return Ok(Some((range, expanded)));
+            }
+            let Some(c) = text[range.start..].chars().next() else { break };
+            start = range.start + c.len_utf8();
+        }
+        Ok(None)
     }
 
     /// Non-empty matches in `text`, at most `limit` of them: an empty match styles nothing, so it
@@ -472,7 +525,7 @@ impl Grep {
         for caps in self.re.captures_iter(text) {
             let caps = caps.map_err(run_err)?;
             let Some(m) = caps.get(0) else { continue };
-            if !keep(&m.range()) {
+            if !self.accepts_range(text, &m.range()) || !keep(&m.range()) {
                 continue;
             }
             // Written into a buffer that refuses bytes past the budget, so an oversized
@@ -611,7 +664,9 @@ mod tests {
         let g = Grep::literal("(x)", opts).unwrap();
         assert_eq!(g.find_all("(x) a(x)b (x)", usize::MAX).unwrap(), [0..3, 5..8, 10..13]);
         let g = Grep::literal("^F", opts).unwrap();
-        assert_eq!(g.find_all("^F ^Foo", usize::MAX).unwrap(), [0..2]);
+        let matches = g.find_all("^F ^Foo", usize::MAX).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0], 0..2);
         let g = Grep::literal("x)", opts).unwrap();
         assert_eq!(g.find_all("x) ax) x)y", usize::MAX).unwrap(), [0..2, 7..9]);
         let g = Grep::literal("x", opts).unwrap();
@@ -622,6 +677,17 @@ mod tests {
         let g = Grep::new(r"\((x)\)", opts).unwrap();
         assert_eq!(g.find_at("A (x) B", 1).unwrap(), Some(2..5));
         assert_eq!(g.replacements("A (x) B", "$1", false, usize::MAX, |_| true).unwrap(), [(2..5, "x".to_string())]);
+    }
+
+    #[test]
+    fn whole_word_empty_matches_still_require_a_word_boundary() {
+        let g = Grep::new(r"x*", GrepOptions { whole_word: true, ..Default::default() }).unwrap();
+        let text = "a  b";
+        let expected = [0..0, 1..1, 3..3, 4..4];
+        assert_eq!(g.find_all(text, usize::MAX).unwrap(), expected);
+        assert_eq!(g.find_at(text, 2).unwrap(), Some(3..3));
+        assert_eq!(g.replacement_at(text, 2, "!", usize::MAX).unwrap(), Some((3..3, "!".to_string())));
+        assert_eq!(g.replacements(text, "!", false, usize::MAX, |_| true).unwrap().into_iter().map(|(r, _)| r).collect::<Vec<_>>(), expected);
     }
 
     #[test]
