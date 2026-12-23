@@ -1223,28 +1223,6 @@ impl Document {
         Margins { top: clean(m.top), bottom: clean(m.bottom), inside: clean(m.inside), outside: clean(m.outside) }
     }
 
-    /// Scale a pair of opposite margins to fit inside `new_dim` when their sum exceeds it.
-    fn fit_margin_axis(a: &mut f64, b: &mut f64, old_dim: f64, new_dim: f64) {
-        if !new_dim.is_finite() || new_dim <= 0.0 {
-            return;
-        }
-        let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
-        let (ca, cb) = (clean(*a), clean(*b));
-        let sum = ca + cb;
-        if !a.is_finite() || !b.is_finite() || sum >= new_dim - 1e-6 {
-            let ratio = if old_dim.is_finite() && old_dim > 1e-6 { new_dim / old_dim } else { 0.0 };
-            let factor = if sum <= 1e-6 {
-                0.0
-            } else if ratio > 0.0 && sum * ratio < new_dim - 1e-6 {
-                ratio
-            } else {
-                ((new_dim - 1e-6).max(0.0) * 0.5) / sum
-            };
-            *a = ca * factor;
-            *b = cb * factor;
-        }
-    }
-
     /// Pick the source page for legacy document defaults: prefer page 0 if its margins fit the
     /// document dimensions, else A-Parent's first page if its margins fit, else page 0 or A-Parent.
     fn legacy_default_source(&self) -> Option<&Page> {
@@ -1266,13 +1244,11 @@ impl Document {
 
     /// Derive default margins from legacy page/parent values, fitted to the document size.
     fn derived_default_margins(&self) -> Margins {
-        let (mut m, src_w, src_h) = self
+        let (m, src_w, src_h) = self
             .legacy_default_source()
             .map(|p| (Self::clean_margins(p.margins), p.width, p.height))
             .unwrap_or_else(|| (Margins::uniform(36.0), 0.0, 0.0));
-        Self::fit_margin_axis(&mut m.inside, &mut m.outside, src_w, self.settings.page_width);
-        Self::fit_margin_axis(&mut m.top, &mut m.bottom, src_h, self.settings.page_height);
-        m
+        m.fitted_to(src_w, src_h, self.settings.page_width, self.settings.page_height)
     }
 
     /// Derive default columns from legacy page/parent values, oriented for right/single pages and
@@ -1313,8 +1289,24 @@ impl Document {
     /// Populate document default margins and columns on documents loaded without them (saved
     /// before `DocSettings` stored them), so later parent edits do not rewrite document defaults.
     pub fn init_default_margins(&mut self) {
-        if self.settings.margins.is_none() {
-            self.settings.margins = Some(self.derived_default_margins());
+        match self.settings.margins {
+            None => self.settings.margins = Some(self.derived_default_margins()),
+            Some(m)
+                if [m.top, m.bottom, m.inside, m.outside].iter().all(|v| v.is_finite() && *v >= 0.0)
+                    && self.settings.page_width > 1e-6
+                    && self.settings.page_height > 1e-6
+                    && !m.fits(self.settings.page_width, self.settings.page_height) =>
+            {
+                let dm = self.derived_default_margins();
+                self.settings.margins = Some(dm);
+                let doc_mw = (self.settings.page_width - dm.inside - dm.outside).max(0.0);
+                if let Some(c) = self.settings.columns.as_mut()
+                    && c.valid_positions(doc_mw).is_none()
+                {
+                    c.positions = None;
+                }
+            }
+            Some(_) => {}
         }
         if self.settings.columns.is_none() {
             let dm = self.default_margins();
@@ -2628,5 +2620,33 @@ mod tests {
         invalid.settings.columns = None;
         invalid.init_default_margins();
         assert_eq!(invalid.default_columns().positions, None);
+    }
+
+    #[test]
+    fn persisted_oversized_default_margins_reconcile_on_init_while_negative_still_fails_check() {
+        let mut d = Document::new(&NewDocument {
+            pages: 1,
+            width: 612.0,
+            height: 792.0,
+            margins: Margins::uniform(36.0),
+            facing_pages: false,
+            ..Default::default()
+        });
+        d.settings.margins = Some(Margins { top: 36.0, bottom: 36.0, inside: 400.0, outside: 400.0 });
+        d.init_default_margins();
+        assert_eq!(d.default_margins(), Margins::uniform(36.0));
+        assert!(d.check().is_ok());
+
+        let mut negative = Document::new(&NewDocument {
+            pages: 1,
+            width: 612.0,
+            height: 792.0,
+            margins: Margins::uniform(36.0),
+            facing_pages: false,
+            ..Default::default()
+        });
+        negative.settings.margins = Some(Margins { top: -1.0, bottom: 36.0, inside: 36.0, outside: 36.0 });
+        negative.init_default_margins();
+        assert!(negative.check().is_err());
     }
 }

@@ -909,13 +909,21 @@ impl<'r> Importer<'r> {
         self.settings.lists = std::mem::take(&mut self.lists);
         if let Some((m, mut c)) = self.default_margins.take() {
             let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 36.0 };
-            self.settings.margins =
-                Some(designcraft_doc::Margins { top: clean(m.top), bottom: clean(m.bottom), inside: clean(m.inside), outside: clean(m.outside) });
-            c.count = c.count.clamp(1, designcraft_doc::MAX_COLUMNS);
-            if !c.gutter.is_finite() || c.gutter < 0.0 {
-                c.gutter = designcraft_doc::Columns::default().gutter;
+            let cleaned = designcraft_doc::Margins { top: clean(m.top), bottom: clean(m.bottom), inside: clean(m.inside), outside: clean(m.outside) };
+            if cleaned.fits(self.settings.page_width, self.settings.page_height) {
+                self.settings.margins = Some(cleaned);
+                c.count = c.count.clamp(1, designcraft_doc::MAX_COLUMNS);
+                if !c.gutter.is_finite() || c.gutter < 0.0 {
+                    c.gutter = designcraft_doc::Columns::default().gutter;
+                }
+                let doc_mw = (self.settings.page_width - cleaned.inside - cleaned.outside).max(0.0);
+                if c.valid_positions(doc_mw).is_none() {
+                    c.positions = None;
+                }
+                self.settings.columns = Some(c);
+            } else {
+                self.warnings.push("document MarginPreference does not fit page size; derived fitting defaults from document pages".into());
             }
-            self.settings.columns = Some(c);
         }
         self.clear_inherited_drop_cap_styles();
         // Make sure built-in paragraph styles exist and are first.

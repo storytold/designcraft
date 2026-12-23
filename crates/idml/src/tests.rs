@@ -7368,3 +7368,33 @@ fn legacy_native_doc_with_wide_first_page_exports_fitting_idml_default_margins()
     assert!(back.default_margins().fits(612.0, 792.0));
     assert_eq!(back.default_margins(), designcraft_doc::Margins::uniform(36.0));
 }
+
+#[test]
+fn idml_oversized_margin_preference_falls_back_to_fitting_defaults_and_exports_usable_margins() {
+    let mut doc = designcraft_doc::Document::new(&designcraft_doc::build::NewDocument {
+        pages: 1,
+        width: 612.0,
+        height: 792.0,
+        facing_pages: false,
+        margins: designcraft_doc::Margins::uniform(36.0),
+        ..Default::default()
+    });
+    let bytes = export_idml(&doc);
+    let patched =
+        rewrite_part(&bytes, "Resources/Preferences.xml", |xml| xml.replace("Left=\"36\"", "Left=\"400\"").replace("Right=\"36\"", "Right=\"400\""));
+    let imported = crate::import_idml_report(&patched, &|_| None).unwrap();
+    assert!(
+        imported.warnings.iter().any(|w| w.contains("MarginPreference")),
+        "expected warning for oversized MarginPreference, got: {:?}",
+        imported.warnings
+    );
+    assert!(imported.document.default_margins().fits(612.0, 792.0));
+    assert_eq!(imported.document.default_margins(), designcraft_doc::Margins::uniform(36.0));
+
+    // Defense-in-depth on export when an in-memory document holds oversized defaults.
+    doc.settings.margins = Some(designcraft_doc::Margins { top: 36.0, bottom: 36.0, inside: 400.0, outside: 400.0 });
+    let reexported = export_idml(&doc);
+    let back = import_idml(&reexported).unwrap();
+    assert!(back.default_margins().fits(612.0, 792.0));
+    assert_eq!(back.default_margins(), designcraft_doc::Margins::uniform(36.0));
+}

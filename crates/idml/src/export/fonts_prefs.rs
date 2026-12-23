@@ -88,7 +88,18 @@ impl<'a> Ex<'a> {
             document_preference.set(&key, value);
         }
         root.push(document_preference);
-        let default_margins = d.default_margins();
+        let raw_margins = d.default_margins();
+        let default_margins = if raw_margins.fits(s.page_width, s.page_height) {
+            raw_margins
+        } else {
+            d.parents
+                .first()
+                .and_then(|p| p.pages.first())
+                .map(|p| p.margins)
+                .filter(|m| m.fits(s.page_width, s.page_height))
+                .or_else(|| d.page(0).map(|p| p.margins).filter(|m| m.fits(s.page_width, s.page_height)))
+                .unwrap_or_else(|| raw_margins.fitted_to(0.0, 0.0, s.page_width, s.page_height))
+        };
         let default_columns = d.default_columns();
         let margin_width = (s.page_width - default_margins.inside - default_margins.outside).max(0.0);
         root.push(margin_el_for(default_margins, &default_columns, margin_width));

@@ -141,7 +141,7 @@ pub(super) fn new_parent(s: &mut crate::Session, p: &Value) -> Result<Value> {
         }
         let count = pages.unwrap_or(if d.settings.facing_pages { 2 } else { 1 });
         let base_spread = base.and_then(|b| d.parent_index(b)).and_then(|i| d.parents.get(i)).cloned();
-        let default_margins = d.default_margins();
+        let default_margins = d.default_margins().fitted_to(d.settings.page_width, d.settings.page_height, w, h);
         let default_columns = d.default_columns();
         let id = d.add_parent_with_pages(&prefix, &name, count, (w, h), default_columns.clone(), default_margins);
         if let Some(sp) = d.parents.iter_mut().find(|x| x.id == id) {
@@ -1455,5 +1455,35 @@ mod parent_base_tests {
                 assert!((got - want).abs() < 1e-6, "{label}: got {got_pos:?}, want {expected_resized:?}");
             }
         }
+    }
+
+    #[test]
+    fn new_unbased_narrow_custom_parent_fits_default_margins() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"width": 612.0, "height": 792.0, "pages": 1, "facingPages": false, "margins": 36.0})).unwrap();
+        let created = s.execute("layout.parents.new", &json!({"prefix": "B", "name": "Spine", "width": 50.0, "height": 792.0})).unwrap();
+        let pid = created["id"].as_u64().unwrap();
+        let d = &s.doc().unwrap().doc;
+        let b_parent = d.parents.iter().find(|p| p.id.0 == pid).unwrap();
+        let pg = &b_parent.pages[0];
+        assert!(pg.margins.fits(50.0, 792.0), "narrow parent margins must fit: {:?}", pg.margins);
+        assert!(pg.margin_rect().width() > 0.0);
+        assert_eq!((pg.margins.top, pg.margins.bottom), (36.0, 36.0));
+    }
+
+    #[test]
+    fn document_setup_refuses_explicit_margins_exceeding_page_size() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"width": 612.0, "height": 792.0, "pages": 1, "facingPages": false, "margins": 36.0})).unwrap();
+        assert!(
+            s.execute("layout.documentSetup", &json!({"margins": {"top": 36.0, "bottom": 36.0, "inside": 400.0, "outside": 400.0}})).is_err(),
+            "oversized explicit margins must be rejected"
+        );
+        assert!(
+            s.execute("layout.documentSetup", &json!({"width": 100.0, "margins": 60.0})).is_err(),
+            "margins exceeding new width must be rejected"
+        );
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.default_margins(), designcraft_doc::Margins::uniform(36.0));
     }
 }

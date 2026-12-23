@@ -29,6 +29,39 @@ impl Margins {
             && self.top + self.bottom < height - 1e-6
             && self.inside + self.outside < width - 1e-6
     }
+
+    /// Scale one opposite margin pair to fit strictly inside `new_dim` when non-finite or overflowing.
+    pub fn fit_axis(a: &mut f64, b: &mut f64, old_dim: f64, new_dim: f64) {
+        let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let (ca, cb) = (clean(*a), clean(*b));
+        if !new_dim.is_finite() || new_dim <= 0.0 {
+            *a = ca;
+            *b = cb;
+            return;
+        }
+        let sum = ca + cb;
+        if !a.is_finite() || !b.is_finite() || sum >= new_dim - 1e-6 {
+            let ratio = if old_dim.is_finite() && old_dim > 1e-6 { new_dim / old_dim } else { 0.0 };
+            let factor = if sum <= 1e-6 {
+                0.0
+            } else if ratio > 0.0 && sum * ratio < new_dim - 1e-6 {
+                ratio
+            } else {
+                ((new_dim - 1e-6).max(0.0) * 0.5) / sum
+            };
+            *a = ca * factor;
+            *b = cb * factor;
+        }
+    }
+
+    /// Return a copy of `self` with any overflowing axis scaled to fit inside `new_w × new_h`
+    /// (preserving ratio to `old_w × old_h` when possible). Axes that already fit are unchanged.
+    pub fn fitted_to(&self, old_w: f64, old_h: f64, new_w: f64, new_h: f64) -> Self {
+        let mut m = *self;
+        Self::fit_axis(&mut m.inside, &mut m.outside, old_w, new_w);
+        Self::fit_axis(&mut m.top, &mut m.bottom, old_h, new_h);
+        m
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

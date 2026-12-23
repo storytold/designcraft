@@ -472,6 +472,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 let pages = p.get("pages").and_then(Value::as_u64).map(|n| n.clamp(1, 9999) as usize);
                 let adjust = p.get("adjustLayout").and_then(Value::as_bool).unwrap_or(false);
                 s.edit(|d, _| {
+                    if let Some(m) = margins {
+                        let new_w = w.unwrap_or(d.settings.page_width);
+                        let new_h = h.unwrap_or(d.settings.page_height);
+                        if !m.fits(new_w, new_h) {
+                            return Err(bad(ID, "margins must fit within the page size"));
+                        }
+                    }
                     let before_state = adjust.then(|| {
                         let before = margin_boxes(d);
                         let assigned = assign_items(d, &before);
@@ -1256,28 +1263,11 @@ fn reconcile_default_margins(
     } else {
         current_dm
     };
-    let fit_axis = |a: &mut f64, b: &mut f64, old_dim: f64, new_dim: f64| {
-        let clean = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
-        let (ca, cb) = (clean(*a), clean(*b));
-        let sum = ca + cb;
-        if !a.is_finite() || !b.is_finite() || sum >= new_dim - 1e-6 {
-            let ratio = if old_dim > 1e-6 { new_dim / old_dim } else { 0.0 };
-            let factor = if sum <= 1e-6 {
-                0.0
-            } else if ratio > 0.0 && sum * ratio < new_dim - 1e-6 {
-                ratio
-            } else {
-                ((new_dim - 1e-6).max(0.0) * 0.5) / sum
-            };
-            *a = ca * factor;
-            *b = cb * factor;
-        }
-    };
     if width_changed {
-        fit_axis(&mut dm.inside, &mut dm.outside, old_w, new_w);
+        Margins::fit_axis(&mut dm.inside, &mut dm.outside, old_w, new_w);
     }
     if height_changed {
-        fit_axis(&mut dm.top, &mut dm.bottom, old_h, new_h);
+        Margins::fit_axis(&mut dm.top, &mut dm.bottom, old_h, new_h);
     }
     if scale_margins || dm != current_dm {
         d.settings.margins = Some(dm);
