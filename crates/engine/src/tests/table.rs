@@ -173,11 +173,10 @@ fn table_edit_after_anchor_removal_floors_parent_caret() {
         assert_eq!((selected.anchor, selected.focus), (a, b));
         assert_eq!(selected.frame, Some(doc::ItemId(frame["id"].as_u64().unwrap())));
         assert_eq!(selected.cell, Some(doc::CellAddr { table: tid, row: 0, col: 0 }));
-        // Explicit parent replacement removes its anchor, leaving the child address stale.
-        assert_eq!(
-            s.execute("find.change", &json!({"story": sid, "find": doc::TABLE_ANCHOR.to_string(), "change": replacement})).unwrap()["count"],
-            1
-        );
+        // Explicit parent replacement removes its anchor, leaving the child address stale. The return
+        // after it is matched too: a match of the anchor alone is passed over.
+        let (find, change) = (format!("{}^p", doc::TABLE_ANCHOR), format!("{replacement}^p"));
+        assert_eq!(s.execute("find.change", &json!({"story": sid, "find": find, "change": change})).unwrap()["count"], 1);
         let parent = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap();
         assert_eq!(parent.text, format!("{replacement}\n"));
         assert!(!parent.tables.contains_key(&tid));
@@ -3704,6 +3703,172 @@ fn text_on_a_path_threads_into_a_frame_whose_table_stays_in_that_frame() {
     assert!(!cs.is_overset());
     let with_table: Vec<usize> = cs.frames.iter().enumerate().filter(|(_, f)| !f.tables.is_empty()).map(|(i, _)| i).collect();
     assert_eq!(with_table, [1], "the table is set in the frame, not on the path");
+}
+
+#[test]
+fn a_frame_pasted_at_a_cell_caret_is_anchored_in_that_cell() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [400, 36, 460, 156]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    caret_in_cell(&mut s, sid, tid, 1, 0);
+    s.execute("edit.paste", &json!({})).unwrap();
+    check(&s);
+    let list = s.execute("anchored.list", &json!({"story": sid})).unwrap();
+    let objects = list.as_array().unwrap();
+    assert_eq!(objects.len(), 1);
+    assert_eq!((objects[0]["table"].as_u64(), objects[0]["row"].as_u64(), objects[0]["col"].as_u64()), (Some(tid), Some(1), Some(0)));
+    let height = objects[0]["size"][1].as_f64().unwrap();
+    // The row grows to the object's height.
+    let st = s.doc().unwrap();
+    let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+    let tf = &cs.frames[0].tables[0];
+    assert!(tf.cell(1, 0).unwrap().rect.height() >= height);
+    // The caret follows the objects, in the same cell.
+    let caret = st.selection.text.unwrap();
+    assert_eq!(caret.cell, Some(doc::CellAddr { table: tid, row: 1, col: 0 }));
+    assert!(caret.focus > 0);
+}
+
+#[test]
+fn a_frame_pasted_into_a_selected_cell_leaves_a_caret() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [400, 36, 460, 156]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("table.select", &json!({"story": sid, "table": tid, "row": 1, "col": 0})).unwrap();
+    assert!(s.doc().unwrap().selection.cells.is_some());
+    s.execute("edit.paste", &json!({})).unwrap();
+    // A cell selection left behind would make the next Delete clear the whole cell.
+    let sel = &s.doc().unwrap().selection;
+    assert!(sel.cells.is_none());
+    assert_eq!(sel.text.unwrap().cell, Some(doc::CellAddr { table: tid, row: 1, col: 0 }));
+}
+
+#[test]
+fn an_object_in_a_cell_of_an_anchored_frame_in_a_locked_frame_is_left_alone() {
+    let (mut s, outer, frame) = session_with_frame();
+    // A text frame holding a table, with an object anchored in a cell, anchored in turn in the outer story.
+    let r = s.execute("frame.create", &json!({"rect": [400, 200, 560, 400], "content": "text", "text": ""})).unwrap();
+    let (inner_frame, inner) = (r["id"].as_u64().unwrap(), r["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": inner, "anchor": 0})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    paste_frame_in_cell(&mut s, inner, tid, 0, 0);
+    s.execute("anchored.insert", &json!({"ids": [inner_frame], "story": outer, "pos": 0})).unwrap();
+    let object = json!({"story": inner, "index": 0, "table": tid, "row": 0, "col": 0});
+    s.execute("anchored.select", &object).unwrap();
+    s.edit(|d, _| {
+        d.item_mut(doc::ItemId(frame)).unwrap().locked = true;
+        Ok(Value::Null)
+    })
+    .unwrap();
+    assert!(s.execute("anchored.select", &object).is_err());
+}
+
+/// Paste a copied frame at the start of cell `(row, col)` of table `tid` in story `sid`, as an
+/// anchored object.
+fn paste_frame_in_cell(s: &mut Session, sid: u64, tid: u64, row: usize, col: usize) {
+    let frame = s.execute("frame.create", &json!({"rect": [400, 36, 460, 156]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [frame]})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    caret_in_cell(s, sid, tid, row, col);
+    s.execute("edit.paste", &json!({})).unwrap();
+}
+
+/// Each anchored object `anchored.list` lists in story `sid`: its cell (`None` in the story's own
+/// text) and its item id.
+fn anchored_items(s: &mut Session, sid: u64) -> Vec<(Option<doc::CellAddr>, u64)> {
+    let list = s.execute("anchored.list", &json!({"story": sid})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|o| {
+            let cell = o["table"].as_u64().map(|table| doc::CellAddr {
+                table,
+                row: o["row"].as_u64().unwrap() as usize,
+                col: o["col"].as_u64().unwrap() as usize,
+            });
+            let st = d.text_story(doc::StoryId(sid), cell).unwrap();
+            (cell, st.objects[o["index"].as_u64().unwrap() as usize].item.id.0)
+        })
+        .collect()
+}
+
+#[test]
+fn merging_cells_keeps_their_anchored_objects() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    // The caret is in cell (0, 0), so the owner of the merge has text of its own.
+    s.execute("text.insert", &json!({"text": "A1"})).unwrap();
+    paste_frame_in_cell(&mut s, sid, tid, 0, 1);
+    let before = anchored_items(&mut s, sid);
+    assert_eq!(before.len(), 1);
+    s.execute("table.merge", &json!({"story": sid, "table": tid, "row": 0, "cols": [0, 1]})).unwrap();
+    check(&s);
+    let after = anchored_items(&mut s, sid);
+    assert_eq!(after.len(), 1, "the merged-away cell's object is still listed");
+    assert_eq!(after[0].0, Some(doc::CellAddr { table: tid, row: 0, col: 0 }), "in the merged cell");
+    assert_eq!(after[0].1, before[0].1, "as the same item");
+}
+
+#[test]
+fn converting_a_table_to_text_keeps_its_anchored_objects() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "A1"})).unwrap();
+    paste_frame_in_cell(&mut s, sid, tid, 0, 1);
+    let before = anchored_items(&mut s, sid);
+    assert_eq!(before.len(), 1);
+    s.execute("table.convertToText", &json!({"table": tid})).unwrap();
+    check(&s);
+    let after = anchored_items(&mut s, sid);
+    assert_eq!(after.len(), 1, "the cell's object is still listed");
+    assert_eq!(after[0].0, None, "in the story's own text");
+    assert_eq!(after[0].1, before[0].1, "as the same item");
+}
+
+/// An image whose caption is an object anchored in a table caption keeps that caption when the
+/// table caption moves to the other side of the table.
+#[test]
+fn an_image_keeps_its_caption_object_when_the_table_caption_moves() {
+    let (mut s, sid, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"paragraphs": 1, "position": "after"}})).unwrap();
+    let (image, caption) = s
+        .edit(|d, _| {
+            let lid = d.default_layer();
+            // The caption: an anchored text frame in the table caption's paragraph.
+            let rect = designcraft_geom::Rect::new(0.0, 0.0, 60.0, 20.0);
+            let (caption, _) = d.add_text_frame(doc::SpreadRef::Doc(0), rect, lid, "Figure", doc::ParaFormat::default())?;
+            let cap = d.item(caption).cloned().ok_or(doc::DocError::Invalid("no caption frame".into()))?;
+            if let Some(sp) = d.spread_mut(doc::SpreadRef::Doc(0)) {
+                sp.items.retain(|i| i.id != caption);
+            }
+            // The image, anchored before the table, captioned by that frame.
+            let image = doc::ItemId(d.alloc());
+            let mut img = doc::Item::new(image, lid, doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
+            img.content = doc::Content::Graphic(crate::cmd::table::cell_graphic(
+                doc::AssetId(999),
+                (60.0, 20.0),
+                designcraft_geom::Affine::IDENTITY,
+                doc::Fitting::FitProportionally,
+            ));
+            let st = d.story_mut(doc::StoryId(sid)).ok_or(doc::DocError::NoStory(doc::StoryId(sid)))?;
+            let at = st.para_ranges()[st.caption_paras(tid)[0]].start;
+            st.insert_object(at, doc::AnchoredObject { item: cap, position: Default::default(), caption_id: None });
+            st.insert_object(0, doc::AnchoredObject { item: img, position: Default::default(), caption_id: Some(caption) });
+            Ok((image, caption))
+        })
+        .unwrap();
+    check(&s);
+    s.execute("table.options", &json!({"story": sid, "table": tid, "caption": {"position": "before"}})).unwrap();
+    check(&s);
+    let st = s.doc().unwrap().doc.story(doc::StoryId(sid)).unwrap().clone();
+    let img = st.objects.iter().find(|o| o.item.id == image).expect("the image is still anchored");
+    assert_eq!(img.caption_id, Some(caption), "the image keeps its caption object");
 }
 
 /// A story that runs along a path and through a frame takes a table wherever the caret is, and

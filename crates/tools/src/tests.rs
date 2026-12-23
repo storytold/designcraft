@@ -28,6 +28,7 @@ fn color_theme_tool_requests_a_palette_without_editing_the_image() {
     let mut d = Document::new(&NewDocument::default());
     let id = add_rect(&mut d, Rect::new(100.0, 100.0, 200.0, 200.0));
     d.item_mut(id).unwrap().content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (100.0, 100.0),
@@ -38,6 +39,7 @@ fn color_theme_tool_requests_a_palette_without_editing_the_image() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
     let off = l.xf(SpreadRef::Doc(0)).translation();
@@ -1392,7 +1394,7 @@ fn escape_unloads_and_keeps_the_selection() {
     let cx = td.cx();
     let mut t = create("selection");
     click(&mut t, &cx, td.port(td.a, true), Mods::default());
-    assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Cancel]);
+    assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Handled]);
     assert_eq!(t.cursor(&cx, td.at(500.0, 700.0), Mods::default()), Cursor::Arrow);
     // An ordinary click on empty space deselects again.
     let p = td.at(500.0, 700.0);
@@ -1567,6 +1569,7 @@ fn graphic_frame(doc: &mut Document) -> ItemId {
     let id = ItemId(doc.alloc());
     let mut item = Item::new(id, doc.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
     item.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (200.0, 100.0),
@@ -1577,6 +1580,7 @@ fn graphic_frame(doc: &mut Document) -> ItemId {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     doc.insert_item(SpreadRef::Doc(0), item, None).unwrap();
     id
@@ -1991,6 +1995,112 @@ fn table_frame(degrees: f64) -> (Document, ItemId) {
     (d, id)
 }
 
+/// [`table_frame`] with a `w` × `h` object anchored by `position` in cell (1, 1), which `set`
+/// sets up.
+fn cell_object(w: f64, h: f64, position: designcraft_doc::AnchorPosition, set: impl FnOnce(&mut designcraft_doc::Cell)) -> (Document, ItemId) {
+    let (mut d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let tid = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    let item = Item::new(ItemId(d.alloc()), d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, w, h)));
+    let cell = d.story_mut(sid).unwrap().find_table_mut(tid).unwrap().cell_mut(1, 1).unwrap();
+    set(cell);
+    cell.text.insert_object(0, designcraft_doc::AnchoredObject::new(item, position));
+    (d, id)
+}
+
+/// An object in a cell whose text is turned is selected where it is drawn: turned with the text,
+/// so its handles don't resize it.
+#[test]
+fn an_object_in_a_turned_cell_is_picked_where_it_is_drawn() {
+    let (d, id) = cell_object(30.0, 10.0, Default::default(), |c| c.rotation = 90.0);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let placed = crate::anchored::placed(&d, &c, &l, None);
+    let [p] = placed.as_slice() else { panic!("{placed:?}") };
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let cs = c.get(&d, sid, None);
+    let cell = p.sel.cell.unwrap();
+    let f = designcraft_compose::find_cell_placed(&cs, cell.table, cell.row, cell.col).unwrap();
+    let o = &f.cell.text.frames[0].objects[0];
+    let frame = d.parent_xf(&d.find(id).unwrap()) * d.text_xf(d.item(id).unwrap());
+    let drawn = o.object.item.bounds_under(frame * f.text_xf() * designcraft_geom::Affine::translate(o.origin.to_vec2())).unwrap();
+    assert!(drawn.height() > drawn.width(), "the turned text turns the 30 × 10 object: {drawn:?}");
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let r = p.spread_rect;
+    assert!(close(r.x0, drawn.x0) && close(r.y0, drawn.y0) && close(r.x1, drawn.x1) && close(r.y1, drawn.y1), "placed at {r:?}, drawn at {drawn:?}");
+    assert!(p.turned, "its handles don't resize a turned object");
+}
+
+/// An object in a header cell of a table split across two frames is picked only at its own
+/// placement, not at the header's repeat in the second frame.
+#[test]
+fn an_object_in_a_repeated_header_cell_is_picked_only_at_its_own_placement() {
+    let mut d = Document::new(&NewDocument::default());
+    let layer = d.default_layer();
+    let (a, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 400.0, 250.0), layer, "", ParaFormat::default()).unwrap();
+    let (b, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 300.0, 400.0, 450.0), layer, "", ParaFormat::default()).unwrap();
+    d.thread(a, b).unwrap();
+    let tid = d.alloc();
+    d.story_mut(sid).unwrap().insert_table(0, designcraft_doc::Table::new(tid, 40, 2, 1, 0, 240.0));
+    let item = Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 5.0)));
+    let cell = d.story_mut(sid).unwrap().find_table_mut(tid).unwrap().cell_mut(0, 0).unwrap();
+    cell.text.insert_object(0, designcraft_doc::AnchoredObject::new(item, Default::default()));
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cs = c.get(&d, sid, None);
+    assert!(cs.frames.get(1).is_some_and(|f| f.tables.iter().any(|t| t.cells.iter().any(|c| c.repeated))), "the header repeats in the second frame");
+    let placed = crate::anchored::placed(&d, &c, &l, None);
+    let [p] = placed.as_slice() else { panic!("{placed:?}") };
+    assert_eq!(p.frame, a, "picked where the header is editable");
+}
+
+/// A click on the part of a cell's object outside the cell selects it only when the cell lets
+/// its contents overhang; with Clip Contents to Cell that part isn't drawn.
+#[test]
+fn a_cell_that_clips_its_contents_hides_its_objects_overhang_from_clicks() {
+    use designcraft_doc::anchored::AnchorRelative;
+    let past_the_cell = designcraft_doc::AnchorPosition::Custom {
+        x_relative: AnchorRelative::TextFrame,
+        y_relative: AnchorRelative::TextFrame,
+        x_offset: 60.0,
+        y_offset: 0.0,
+        object_point: 0,
+        ref_point: 0,
+        keep_within_column: false,
+        spine_relative: false,
+    };
+    for clip in [false, true] {
+        let (d, _) = cell_object(40.0, 10.0, past_the_cell.clone(), |c| c.clip_text = clip);
+        let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+        let placed = crate::anchored::placed(&d, &c, &l, None);
+        let [p] = placed.as_slice() else { panic!("clip {clip}: {placed:?}") };
+        assert_eq!(p.hit_rect.width() < p.canvas_rect.width() - 1.0, clip, "clip {clip}: {p:?}");
+    }
+}
+
+/// A place-cursor click on a cell of a table nested in turned cell text places into that cell.
+#[test]
+fn a_place_click_on_a_cell_nested_in_turned_text_places_into_it() {
+    let (mut d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let tid = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    let inner = d.alloc();
+    let cell = d.story_mut(sid).unwrap().find_table_mut(tid).unwrap().cell_mut(1, 1).unwrap();
+    cell.rotation = 90.0;
+    cell.text.insert_table(0, designcraft_doc::Table::new(inner, 1, 1, 0, 0, 40.0));
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let mut cx = ctx(&d, &s, &c, &l);
+    cx.loaded = Some((40.0, 20.0));
+    let at = {
+        let cs = c.get(&d, sid, None);
+        let f = designcraft_compose::find_cell_placed(&cs, inner, 0, 0).expect("the nested table is composed");
+        cx.item_canvas_xf(id).unwrap() * d.text_xf(d.item(id).unwrap()) * f.rect().center()
+    };
+    let mut t = create("placeGun");
+    let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, at.x, at.y));
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, at.x, at.y));
+    let [Action::Exec(cmd, p)] = a.as_slice() else { panic!("{a:?}") };
+    assert_eq!((cmd.as_str(), p["table"].as_u64(), p["row"].as_u64(), p["col"].as_u64()), ("place.drop", Some(inner), Some(0), Some(0)));
+}
+
 /// In a table cell Shift+Tab goes back a cell and Esc toggles cell selection, as InDesign; out of
 /// a table Tab types a tab and Esc leaves the text.
 #[test]
@@ -2365,6 +2475,7 @@ fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
     let photo = ItemId(d.alloc());
     let mut it = Item::new(photo, lid, Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (100.0, 100.0),
@@ -2375,6 +2486,7 @@ fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.assets.insert(
         designcraft_doc::AssetId(1),
@@ -2394,6 +2506,7 @@ fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
             pdf_crop: Default::default(),
             pdf_box: None,
             pdf_recorded_box: None,
+            auto_embedded: false,
         }),
     );
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
@@ -2938,6 +3051,7 @@ fn eyedropper_ignores_inactive_states_of_a_multi_state_object() {
     let raster = {
         let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(area));
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(1),
             size: (100.0, 100.0),
@@ -2948,6 +3062,7 @@ fn eyedropper_ignores_inactive_states_of_a_multi_state_object() {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         it
     };
@@ -3052,7 +3167,7 @@ fn selection_tool_selects_an_inline_object_and_resizes_it_by_a_handle() {
     assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, c0.x + 30.0, c0.y)).is_empty());
     // Selected, its left handle drags an outline (the object stays as it is while dragging, as in
     // InDesign); on release it resizes in its own space and the text places it again.
-    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
     let cx = ctx(&d, &s, &c, &l);
     let mut t = create("selection");
     let left = Point::new(r.x0, r.center().y);
@@ -3128,7 +3243,7 @@ fn an_item_above_the_text_frame_keeps_a_click_on_an_anchored_object() {
 fn keys_act_on_a_selected_anchored_object() {
     let (d, sid) = inline_box_doc();
     let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
-    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
     let cx = ctx(&d, &s, &c, &l);
     let mut t = create("selection");
     for key in [ToolKey::Delete, ToolKey::Backspace] {
@@ -3165,7 +3280,7 @@ fn shift_on_an_anchored_handle_resizes_proportionally() {
     let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
     let r = crate::anchored::placed(&d, &c, &l, None)[0].canvas_rect;
     let shift = Mods { shift: true, ..Default::default() };
-    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0, cell: None }), ..Default::default() };
     let cx = ctx(&d, &s, &c, &l);
     let mut t = create("selection");
     // The bottom-right corner, dragged 12 to the right with Shift: 24 × 40 becomes 36 × 60.

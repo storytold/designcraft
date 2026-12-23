@@ -482,7 +482,8 @@ mod tests {
         let mut s = designcraft_engine::Session::new();
         s.execute("file.new", &serde_json::json!({})).unwrap();
         let doc = s.doc().unwrap().doc.clone();
-        let copy = || OwnCopy::Objects(Arc::new(designcraft_engine::clipboard::ClipSnapshot { doc: doc.clone(), origin: 0.0 }));
+        let copy =
+            || OwnCopy::Objects(Arc::new(designcraft_engine::clipboard::ClipSnapshot { doc: doc.clone(), origin: 0.0, source: None, copy: None }));
         let text = |t: &str| ClipboardFormats { text: Some(t.into()), ..Default::default() };
         let backend = Flaky::default();
         let clip = SystemClip::over(backend.clone());
