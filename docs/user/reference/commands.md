@@ -293,7 +293,7 @@ How to read an entry:
 **Open Book Document**
 
 ```text
-{index, askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert|discard}} — open the chapter at this zero-based Book index, resolving its path relative to the Book file; the colour profile params as file.open takes them
+{index, askProfiles?: bool, profiles?: {rgb?, cmyk?: keep|convert|discard}} — open the chapter at this zero-based Book index, resolving its path relative to the Book file; the colour profile params as file.open takes them. A chapter that is already open is switched to instead → {index}
 ```
 
 ### `book.outsideFolder`
