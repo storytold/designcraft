@@ -99,6 +99,46 @@ pub(super) fn rects_overlap(a: Rect, b: Rect) -> bool {
     a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
 }
 
+/// How far past the page's edge a clip that reaches it stops, in points. A viewer crops the page
+/// at its edge itself, to whole pixels, and paints the paper under it the same way; a clip exactly
+/// at the edge is drawn smoothed, so where the edge falls inside a pixel (the right edge of a
+/// landscape page shown full screen) the paper shows through it as a light line.
+pub(super) const EDGE_OUTSET: f64 = 6.0;
+
+/// `bp` as an upright rectangle, if it is one: one closed run of straight sides, horizontal and
+/// vertical in turn, through the corners of its bounds.
+pub(super) fn upright_rect(bp: &BezPath) -> Option<Rect> {
+    let bounds = bp.bounding_box();
+    let at_corner = |p: designcraft_geom::kurbo::Point| {
+        ((p.x - bounds.x0).abs() < 1e-6 || (p.x - bounds.x1).abs() < 1e-6) && ((p.y - bounds.y0).abs() < 1e-6 || (p.y - bounds.y1).abs() < 1e-6)
+    };
+    let (mut first, mut last, mut sides) = (None, None, 0usize);
+    let mut level = None;
+    for el in bp.elements() {
+        match *el {
+            PathEl::MoveTo(p) if first.is_none() => {
+                first = Some(p);
+                last = Some(p);
+            }
+            PathEl::LineTo(p) => {
+                let q = last?;
+                let (across, along) = ((p.x - q.x).abs() > 1e-6, (p.y - q.y).abs() > 1e-6);
+                // A side after one of the same direction goes back over it.
+                if !at_corner(p) || (across && along) || ((across || along) && level.replace(across) == Some(across)) {
+                    return None;
+                }
+                last = Some(p);
+                sides += usize::from(across || along);
+            }
+            PathEl::ClosePath => {}
+            _ => return None,
+        }
+    }
+    let (first, last) = (first?, last?);
+    let closes = (first.x - last.x).abs() < 1e-6 || (first.y - last.y).abs() < 1e-6;
+    (at_corner(first) && closes && (3..=4).contains(&sides) && bounds.width() > 0.0 && bounds.height() > 0.0).then_some(bounds)
+}
+
 pub(crate) fn solid_fill(c: krilla::color::Color, opacity: f32) -> Fill {
     Fill { paint: c.into(), opacity: norm(opacity), rule: FillRule::NonZero }
 }
@@ -192,5 +232,29 @@ impl Exporter<'_> {
             return device(&Color::cmyk(c, m, y, k), self.color_out());
         }
         device(c, self.color_out())
+    }
+}
+
+#[cfg(test)]
+mod upright_rect_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_outline_around_its_bounds_is_an_upright_rectangle() {
+        let path = |points: &[(f64, f64)], close: bool| {
+            let mut bp = BezPath::new();
+            bp.move_to(points[0]);
+            points[1..].iter().for_each(|p| bp.line_to(*p));
+            if close {
+                bp.close_path();
+            }
+            upright_rect(&bp)
+        };
+        let whole = Some(Rect::new(0.0, 0.0, 100.0, 50.0));
+        assert_eq!(path(&[(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (0.0, 50.0)], true), whole);
+        assert_eq!(path(&[(0.0, 0.0), (0.0, 50.0), (100.0, 50.0), (100.0, 0.0), (0.0, 0.0)], true), whole, "the other way round, closed by a side");
+        assert_eq!(path(&[(0.0, 0.0), (100.0, 0.0), (0.0, 0.0), (0.0, 50.0), (0.0, 0.0)], true), None, "there and back twice");
+        assert_eq!(path(&[(0.0, 0.0), (100.0, 0.0), (100.0, 50.0)], true), None, "a triangle");
+        assert_eq!(path(&[(0.0, 0.0), (60.0, 0.0), (60.0, 20.0), (100.0, 20.0), (100.0, 50.0), (0.0, 50.0)], true), None, "a step");
     }
 }

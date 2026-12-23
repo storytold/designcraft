@@ -3156,3 +3156,112 @@ fn converting_exports_warn_about_placed_vectors_and_convert_the_media_placeholde
     let s = uncompressed(&d, PdfOptions { output: to_dest, ..Default::default() });
     assert!(!rgb(&s), "no RGB left:\n{}", s.chars().take(2500).collect::<String>());
 }
+
+/// A page (A3 landscape, its width not a whole number of points) with 3 mm bleed: a black
+/// background over the page and the bleed, a picture over both too, and a smaller picture inside
+/// the page.
+fn full_bleed_page() -> Document {
+    use designcraft_doc::{Asset, AssetData, Content, Graphic, Shape};
+    let bleed = 8.504;
+    let mut d =
+        Document::new(&NewDocument { width: 1190.551, height: 841.89, pages: 1, facing_pages: false, bleed: [bleed; 4], ..NewDocument::default() });
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(8, 6, image::Rgb([40, 50, 90])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let asset = designcraft_doc::AssetId(d.alloc());
+    d.add_asset(Asset {
+        id: asset,
+        name: "photo.png".into(),
+        mime: "image/png".into(),
+        data: AssetData::embedded(png),
+        pixels: Some((8, 6)),
+        ..Default::default()
+    });
+    let lid = d.default_layer();
+    let whole = Rect::new(-bleed, -bleed, 1190.551 + bleed, 841.89 + bleed);
+    let mut background = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(whole));
+    background.fill = Fill::swatch("[Black]");
+    d.insert_item(SpreadRef::Doc(0), background, None).unwrap();
+    for r in [whole, Rect::new(100.0, 100.0, 300.0, 250.0)] {
+        let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+        it.content = Content::Graphic(Graphic {
+            asset,
+            size: (r.width(), r.height()),
+            xf: designcraft_geom::Affine::translate((r.x0, r.y0)),
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+            layer_options: None,
+        });
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    }
+    d
+}
+
+/// The bounds of every clip a PDF's first page sets and of every path it fills, in its own space
+/// (y up), and its MediaBox.
+fn clip_bounds(bytes: &[u8]) -> (Vec<kurbo::Rect>, Vec<kurbo::Rect>, kurbo::Rect) {
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+    use kurbo::Shape as _;
+    #[derive(Default)]
+    struct Rec(Vec<kurbo::Rect>, Vec<kurbo::Rect>);
+    impl Device<'_> for Rec {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, p: &kurbo::BezPath, xf: kurbo::Affine, _: &Paint<'_>, m: &PathDrawMode) {
+            if matches!(m, PathDrawMode::Fill(_)) {
+                self.1.push((xf * p.clone()).bounding_box());
+            }
+        }
+        fn push_clip_path(&mut self, c: &ClipPath) {
+            self.0.push(c.path.bounding_box());
+        }
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, _: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
+        fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
+        fn pop_clip_path(&mut self) {}
+        fn pop_transparency_group(&mut self) {}
+    }
+    let pdf = craft_pdf::syntax::Pdf::new(bytes.to_vec()).expect("parse");
+    let cache = InterpreterCache::new();
+    let page = &pdf.pages()[0];
+    let mut ctx = Context::new(kurbo::Affine::IDENTITY, kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut rec = Rec::default();
+    interpret_page(page, &mut ctx, &mut rec);
+    let media = page.media_box();
+    (rec.0, rec.1, kurbo::Rect::new(media.x0, media.y0, media.x1, media.y1))
+}
+
+/// A picture or a background over the page and its bleed ends past the PDF page's edges (its frame's
+/// clip, its fill, the sheet's clip), as an edge drawn smoothed exactly there lets the paper through.
+/// A frame inside the page keeps its outline as its clip; with printer's marks, the content still
+/// stops at the bleed.
+#[test]
+fn clips_reaching_the_page_edge_stop_past_it() {
+    let d = full_bleed_page();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { bleed: true, ..Default::default() }).unwrap();
+    let (clips, fills, media) = clip_bounds(&bytes);
+    assert!(!fills.is_empty(), "the background is filled");
+    for c in clips.iter().chain(&fills) {
+        let at_edge = [c.x0 <= media.x0 + 0.01, c.y0 <= media.y0 + 0.01, c.x1 >= media.x1 - 0.01, c.y1 >= media.y1 - 0.01];
+        let past = [c.x0 < media.x0 - 1.0, c.y0 < media.y0 - 1.0, c.x1 > media.x1 + 1.0, c.y1 > media.y1 + 1.0];
+        assert!(at_edge.iter().zip(past).all(|(at, past)| !at || past), "an edge drawn at the page's edge: {c:?} in {media:?}");
+    }
+    let inside = clips.iter().filter(|c| c.x0 > media.x0 && c.x1 < media.x1).count();
+    assert!(inside >= 1, "the frame inside the page is cut by its outline: {clips:?}");
+
+    let marks = PdfOptions { bleed: true, marks: Marks { crop: true, ..Marks::NONE }, ..Default::default() };
+    let bytes = export_pdf(&d, &Cache::new(), &marks).unwrap();
+    let (clips, _, media) = clip_bounds(&bytes);
+    let middle = media.center();
+    let right = clips.iter().filter(|c| c.contains(middle)).map(|c| c.x1).fold(f64::INFINITY, f64::min);
+    // The marks take their offset and their length outside the bleed.
+    let bleed = media.x1 - (crate::export::MARK_LEN + 6.0);
+    assert!((right - bleed).abs() < 0.01, "with marks the picture stops at the bleed: {clips:?} in {media:?}");
+}
