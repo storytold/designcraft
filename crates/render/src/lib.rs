@@ -198,6 +198,18 @@ pub struct Renderer {
     kept: fx::KeptEffects,
     /// Drawing a group's silhouette for its drop shadow or outer glow: objects without effects.
     bare: bool,
+    /// Frames with pasted-in items or anchored objects and a drop shadow or outer glow that casts,
+    /// around the item being drawn; a text frame counts once for its object level and once for its
+    /// Text level (see [`fx::MAX_NESTED_SILHOUETTE_DEPTH`]).
+    casting_depth: u32,
+    /// Silhouette passes of frames with pasted-in items or text that kept those objects' effects in the
+    /// current render (tests).
+    #[cfg(test)]
+    nested_silhouette_passes: u32,
+    /// Redraws of a text frame's body for its Text level's inner effects that kept the anchored
+    /// objects' effects in the current render (tests).
+    #[cfg(test)]
+    coverage_redraws: u32,
     /// Drawing the proxy of this level's effects ([`level_proxy`]): its inner effects follow what
     /// it paints, not the frame's path.
     proxy: Option<designcraft_doc::Level>,
