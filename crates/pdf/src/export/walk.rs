@@ -1,4 +1,4 @@
-use super::common::{TagEntry, blend, norm, rects_overlap, solid_fill, tf, to_path};
+use super::common::{EDGE_OUTSET, TagEntry, blend, norm, rects_overlap, solid_fill, tf, to_path, upright_rect};
 use super::graphics::draw_coverage;
 use super::pipeline::{drawn_children, item_exported, layer_exported, shown_parent_items};
 use super::*;
@@ -339,13 +339,14 @@ impl Exporter<'_> {
             && let Some(p) = &path
             && let Some(paint) = self.fill_paint(&it.fill, bp.bounding_box())
         {
-            self.fill_item_path(s, &it.fill, paint, p);
+            let edged = self.past_page_edge(&bp, xf);
+            self.fill_item_path(s, &it.fill, paint, edged.as_ref().unwrap_or(p));
         }
         s.pop();
         // The clip in page space, so the children keep their absolute transforms.
         let mut page_bp = bp.clone();
         page_bp.apply_affine(xf);
-        let clip = to_path(&page_bp);
+        let clip = self.past_page_edge(&page_bp, Affine::IDENTITY).or_else(|| to_path(&page_bp));
         if let Some(c) = &clip {
             s.push_clip_path(c, &FillRule::NonZero);
         }
@@ -390,7 +391,8 @@ impl Exporter<'_> {
             && let Some(p) = path
             && let Some(paint) = self.fill_paint(&it.fill, bp.bounding_box())
         {
-            self.fill_item_path(s, &it.fill, paint, p);
+            let edged = self.past_page_edge(bp, xf);
+            self.fill_item_path(s, &it.fill, paint, edged.as_ref().unwrap_or(p));
         }
         if frame_art {
             s.end_tagged();
@@ -437,6 +439,28 @@ impl Exporter<'_> {
         }
     }
 
+    /// An upright rectangular frame's outline (`bp`, drawn through `xf`) with the sides that reach the
+    /// sheet's edge or pass it [`EDGE_OUTSET`] past the edge: its fill and the clip of what it holds
+    /// then end where the viewer has already cropped the page. `None` when no side reaches the edge,
+    /// or the frame is turned or isn't a rectangle.
+    fn past_page_edge(&self, bp: &BezPath, xf: Affine) -> Option<Path> {
+        let [a, b, c, d, _, _] = xf.as_coeffs();
+        if b.abs() > 1e-9 || c.abs() > 1e-9 || a.abs() < 1e-9 || d.abs() < 1e-9 {
+            return None;
+        }
+        let (r, sheet, reach) = (xf.transform_rect_bbox(upright_rect(bp)?), self.clip, 0.01);
+        let out = Rect::new(
+            if r.x0 <= sheet.x0 + reach { r.x0.min(sheet.x0 - EDGE_OUTSET) } else { r.x0 },
+            if r.y0 <= sheet.y0 + reach { r.y0.min(sheet.y0 - EDGE_OUTSET) } else { r.y0 },
+            if r.x1 >= sheet.x1 - reach { r.x1.max(sheet.x1 + EDGE_OUTSET) } else { r.x1 },
+            if r.y1 >= sheet.y1 - reach { r.y1.max(sheet.y1 + EDGE_OUTSET) } else { r.y1 },
+        );
+        if out == r {
+            return None;
+        }
+        to_path(&xf.inverse().transform_rect_bbox(out).to_path(0.1))
+    }
+
     /// The item's content; returns whether a text frame's anchored objects were drawn with it.
     fn draw_leaf_content(&mut self, s: &mut Surface, it: &Item, xf: Affine, bp: &BezPath, path: Option<&Path>, page: Option<usize>) -> bool {
         let doc = self.doc;
@@ -445,7 +469,8 @@ impl Exporter<'_> {
             Content::Graphic(g) => {
                 let g = &drawn_graphic(it, g, self.doc);
                 if let Some(p) = path {
-                    s.push_clip_path(p, &FillRule::NonZero);
+                    let edged = self.past_page_edge(bp, xf);
+                    s.push_clip_path(edged.as_ref().unwrap_or(p), &FillRule::NonZero);
                     // An explicit all-on choice is `Some(&[])`, not the file's defaults: passing
                     // `None` would embed the source's default-hidden layers and skip the rewrite
                     // error that a stale choice must raise.

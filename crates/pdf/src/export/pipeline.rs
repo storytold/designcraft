@@ -20,6 +20,15 @@ pub(crate) struct Sheet {
 
 pub(crate) const MARK_LEN: f64 = 18.0;
 
+/// What a sheet's content is clipped to: its bleed (the page when it has none), and
+/// [`super::common::EDGE_OUTSET`] past it where the bleed is the edge of the PDF page (no marks
+/// or slug beyond it), as the viewer crops the page there itself.
+fn sheet_clip(sh: &Sheet) -> Rect {
+    let (b, m, by) = (sh.bleed, sh.media, super::common::EDGE_OUTSET);
+    let past = |edge: f64, media: f64, out: f64| if (edge - media).abs() < 0.01 { edge + out } else { edge };
+    Rect::new(past(b.x0, m.x0, -by), past(b.y0, m.y0, -by), past(b.x1, m.x1, by), past(b.y1, m.y1, by))
+}
+
 /// Whether a layer's items go into the PDF.
 pub fn layer_exported(layer: &designcraft_doc::Layer) -> bool {
     layer.visible && layer.printable
@@ -371,7 +380,7 @@ fn export_with_form_fields(
         unwind_tests::inject(&mut s);
         s.push_transform(&tf(Affine::translate(-sh.media.origin().to_vec2())));
         ex.clip = sh.bleed;
-        if let Some(clip) = to_path(&sh.bleed.to_path(0.1)) {
+        if let Some(clip) = to_path(&sheet_clip(sh).to_path(0.1)) {
             s.push_clip_path(&clip, &FillRule::NonZero);
             ex.spread(&mut s, sh.spread);
             s.pop();
