@@ -489,6 +489,8 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            transparency: Default::default(),
+            color: None,
         });
         let copied = Table::new(2, 1, 2, 0, 0, 20.0);
         assert_eq!(t.insert_track_table(false, 1, 0, &copied, false), Ok(1));

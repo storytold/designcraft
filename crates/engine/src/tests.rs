@@ -1469,6 +1469,37 @@ fn object_style_effects_reach_grouped_and_anchored_items() {
     assert_eq!(back.doc().unwrap().doc.styles.object_style("Photo").unwrap().effects.as_ref().unwrap().drop_shadow.opacity, 1.0);
 }
 
+/// `png` (a PNG file's bytes) made larger than the auto-embed limit for small bitmaps (48 KiB) by
+/// a private ancillary chunk of noise before `IEND`, which decoders skip: placed or relinked from
+/// disk, it links instead of being kept in the document. Its pixels stay as they were, so two
+/// files of one length stay of one length.
+pub(crate) fn past_auto_embed(png: &[u8]) -> Vec<u8> {
+    const PAD: u32 = 64 * 1024;
+    let iend = png.len().checked_sub(12).filter(|&at| png.starts_with(b"\x89PNG\r\n\x1a\n") && &png[at + 4..at + 8] == b"IEND");
+    let at = iend.expect("a PNG ending in IEND");
+    let crc32 = |bytes: &[u8]| {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    };
+    // Ancillary, private, safe to copy; xorshift bytes, which don't compress.
+    let mut body = b"dcPd".to_vec();
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    body.extend((0..PAD).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()[0]
+    }));
+    let crc = crc32(&body);
+    [&png[..at], &PAD.to_be_bytes()[..], &body[..], &crc.to_be_bytes()[..], &png[at..]].concat()
+}
+
 /// Unicode text per page, through hayro's interpreter (ToUnicode / ActualText).
 pub(crate) fn pdf_text(bytes: &[u8]) -> Vec<String> {
     use hayro_interpret::font::Glyph;

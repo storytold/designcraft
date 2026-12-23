@@ -70,6 +70,8 @@ fn ink_plate_button(
     let view = app.ui.separations.as_ref().map(|sep| (sep.plate.as_deref(), sep.ink_limit.map(f32::to_bits)));
     let id = ui.make_persistent_id(("separations-plate", owner, spread, std::sync::Arc::as_ptr(sheet) as usize, plate, name, selected, view));
     let enabled = app.session.active().is_some_and(|st| spread < st.doc.spreads.len()) && app.ui.separations.is_some();
+    // A hidden plate's name reads muted.
+    let muted = plate.zip(app.ui.separations.as_ref()).is_some_and(|(i, sep)| sheet.shown(sep.plate.as_deref(), &sep.hidden).get(i) == Some(&false));
     // The composite action and a real spot ink named “All Inks” must not share an action name.
     let label = if plate.is_some() { format!("{}: {name}", tr(&app.ui.language, "Plate")) } else { name.to_owned() };
     use craft_ui_widgets::contract::{Props as _, Show as _};
@@ -80,13 +82,37 @@ fn ink_plate_button(
         .selected(selected)
         .size(craft_theme::ControlSize::Sm)
         .variant(craft_ui_widgets::style::Variant::GHOST)
+        .ink(if muted { craft_ui_widgets::style::TextInk::Muted } else { craft_ui_widgets::style::TextInk::Normal })
         .show(ui)
         .clicked()
 }
 // SEPARATIONS_PLATE_ADAPTER_END
 
-/// The panel on the framework: the mode buttons, the ink limit field, and a row for each plate (its swatch, its button and
-/// the percentage under the pointer).
+/// A plate's eye: pressed while the plate is shown, an open eye then and a crossed-out one while
+/// hidden, so the shape carries the state. True when it was clicked.
+fn plate_eye(app: &DesignApp, ui: &mut egui::Ui, spread: usize, name: &str, shown: bool) -> bool {
+    use craft_behavior::IconId;
+    use craft_ui_widgets::buttons::ToggleButton;
+    use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
+
+    let lang = &app.ui.language;
+    let owner = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    // Not keyed by the view, so the focus stays on the eye when its press changes the view.
+    let id = ui.make_persistent_id(("separations-eye", owner, spread, name));
+    ToggleButton::new(format!("{}: {name}", tr(lang, "Show plate")), Bind::given(shown))
+        .id(id)
+        .icon(IconId::new("eye_off"))
+        .on_icon(IconId::new("eye"))
+        .icon_only()
+        .tooltip(tr(lang, "Show or hide this plate").to_owned())
+        .show(ui)
+        .events
+        .committed()
+        .is_some()
+}
+
+/// The panel on the framework: the mode buttons, the ink limit field, and a row for each plate (its eye, its swatch, its
+/// button and the percentage under the pointer).
 fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
     use craft_ui_widgets::display::{Divider, Picture, Shade, Text};
@@ -98,6 +124,17 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
 
     let lang = app.ui.language.clone();
     let sep = app.ui.separations.clone();
+    let note = |ui: &mut egui::Ui, text: String| {
+        Text::new(text).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+    };
+    let spread = match crate::canvas::current_spread(app) {
+        Some(designcraft_doc::SpreadRef::Doc(si)) => Some(si),
+        _ => None,
+    };
+    let none_shown = sep
+        .as_ref()
+        .zip(spread.and_then(|si| app.canvas.separations.sheet(si)))
+        .is_some_and(|(sep, sheet)| sheet.as_ref().is_ok_and(|sheet| !sheet.plates.inks.is_empty() && sep.shown(sheet).is_empty()));
     let mut run: Option<serde_json::Value> = None;
     Stack::new().id_salt("separations").fill_width().show(ui, |ui, _| {
         if let Some(p) = mode_actions(ui, &lang, sep.is_some(), sep.as_ref().and_then(|s| s.ink_limit)) {
@@ -117,6 +154,9 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 }
             });
         }
+        if none_shown {
+            note(ui, tr(&lang, "No plates shown").to_owned());
+        }
     });
     if let Some(p) = run.take() {
         if let Err(e) = app.run("view.separations", p) {
@@ -124,9 +164,6 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
         return;
     }
-    let note = |ui: &mut egui::Ui, text: String| {
-        Text::new(text).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
-    };
     let Some(sep) = sep else {
         Stack::new()
             .id_salt("separations_empty")
@@ -134,7 +171,7 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             .show(ui, |ui, _| note(ui, tr(&lang, "Shows the plates the exported PDF prints.").to_owned()));
         return;
     };
-    let Some(designcraft_doc::SpreadRef::Doc(si)) = crate::canvas::current_spread(app) else { return };
+    let Some(si) = spread else { return };
     let sheet = match app.canvas.separations.sheet(si) {
         None => {
             Stack::new().id_salt("separations_wait").fill_width().show(ui, |ui, _| note(ui, tr(&lang, "Separating…").to_owned()));
@@ -154,32 +191,45 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
         (x >= 0.0 && y >= 0.0).then(|| sheet.plates.coverage_at(x as u32, y as u32, &[])).flatten()
     });
     let pct = |v: Option<f32>| v.map_or_else(String::new, |v| format!("{v:.0}%"));
+    let shown = sheet.shown(sep.plate.as_deref(), &sep.hidden);
     let app_ref: &DesignApp = app;
-    let row = |ui: &mut egui::Ui, selected: bool, color: Option<egui::Color32>, plate: Option<usize>, name: &str, value: String| -> bool {
-        let mut clicked = false;
-        Row::new().id_salt(("separations_row", plate)).fill_width().show(ui, |ui, _| {
-            Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| {
-                if let Some(c) = color {
-                    cx.painter.rect_filled(egui::Rect::from_center_size(rect.center(), egui::vec2(12.0, 12.0)), 1.0, c);
+    // A plate row: its eye (`Some(shown)`; the All Inks row has none), swatch, button and the percentage under the
+    // pointer, muted while the plate is hidden. Returns whether the eye and the button were clicked.
+    let row =
+        |ui: &mut egui::Ui, eye: Option<bool>, selected: bool, color: Option<egui::Color32>, plate: Option<usize>, name: &str, value: String| {
+            let (mut toggled, mut clicked) = (false, false);
+            let muted = eye == Some(false);
+            Row::new().id_salt(("separations_row", plate)).fill_width().show(ui, |ui, _| {
+                if let Some(on) = eye {
+                    toggled |= plate_eye(app_ref, ui, si, name, on);
                 }
-            })
-            .id_salt(("separations_swatch", plate))
-            .show(ui);
-            clicked |= ink_plate_button(app_ref, ui, &sheet, si, plate, name, selected);
-            Text::new(value.clone()).role(TypeRole::Caption).show(ui);
-        });
-        clicked
-    };
+                Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| {
+                    if let Some(c) = color {
+                        cx.painter.rect_filled(egui::Rect::from_center_size(rect.center(), egui::vec2(12.0, 12.0)), 1.0, c);
+                    }
+                })
+                .id_salt(("separations_swatch", plate))
+                .show(ui);
+                clicked |= ink_plate_button(app_ref, ui, &sheet, si, plate, name, selected);
+                Text::new(value.clone()).role(TypeRole::Caption).shade(if muted { Shade::Muted } else { Shade::Normal }).show(ui);
+            });
+            (toggled, clicked)
+        };
     let mut pick: Option<serde_json::Value> = None;
     Stack::new().id_salt("separations_plates").fill_width().show(ui, |ui, _| {
         Divider::horizontal().show(ui);
-        if row(ui, sep.plate.is_none(), None, None, tr(&lang, "All Inks"), pct(coverage.as_ref().map(|c| c.total))) {
+        let all = sep.plate.is_none() && shown.iter().all(|on| *on);
+        if row(ui, None, all, None, None, tr(&lang, "All Inks"), pct(coverage.as_ref().map(|c| c.total))).1 {
             pick = Some(json!({"plate": "all"}));
         }
         for (id, ink) in sheet.plates.inks.iter() {
-            let selected = sep.plate.as_deref().and_then(|n| sheet.ink(n)) == Some(id);
+            let selected = sep.plate.as_deref().and_then(|n| sheet.named(n)) == Some(id);
+            let on = shown.get(id.index()).copied().unwrap_or(true);
             let value = pct(coverage.as_ref().and_then(|c| c.inks.get(id.index()).copied()));
-            if row(ui, selected, Some(ink_color(ink)), Some(id.index()), ink.name(), value) {
+            let (toggled, clicked) = row(ui, Some(on), selected, Some(ink_color(ink)), Some(id.index()), ink.name(), value);
+            if toggled {
+                pick = Some(json!({"toggle": ink.name()}));
+            } else if clicked {
                 pick = Some(json!({"plate": if selected { "all" } else { ink.name() }}));
             }
         }
@@ -299,11 +349,11 @@ mod tests {
         click(&mut h, "Off");
         assert!(h.state().requests.is_empty());
         click(&mut h, "Separations");
-        assert_eq!(h.state().app.ui.separations, Some(crate::separations::Separations { plate: None, ink_limit: None }));
+        assert_eq!(h.state().app.ui.separations, Some(crate::separations::Separations { plate: None, ink_limit: None, hidden: Vec::new() }));
         click(&mut h, "Separations");
         assert_eq!(h.state().requests.len(), 1);
         click(&mut h, "Ink Limit");
-        assert_eq!(h.state().app.ui.separations, Some(crate::separations::Separations { plate: None, ink_limit: Some(300.0) }));
+        assert_eq!(h.state().app.ui.separations, Some(crate::separations::Separations { plate: None, ink_limit: Some(300.0), hidden: Vec::new() }));
         click(&mut h, "Ink Limit");
         assert_eq!(h.state().requests.len(), 2);
         click(&mut h, "Off");
@@ -635,6 +685,40 @@ mod plate_action_tests {
         assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Plate: All Inks").count(), 1);
         idle(&mut h, 3);
         assert_quiet(h.state(), &before);
+    }
+    /// PRE-005: a plate's eye takes the keyboard, and hiding a plate is view state only.
+    #[test]
+    fn ui_separations_eye_by_tab_and_space_hides_its_plate_without_editing_the_document() {
+        use egui::accesskit::{Role, Toggled};
+        let mut h = harness(fixture());
+        let before = quiet(h.state());
+        let view = h.state().ui.separations.clone();
+        let prefix = format!("{}: ", tr(&h.state().ui.language, "Show plate"));
+        let eyes = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(&prefix))).count();
+        assert_eq!(eyes, real_sheet(h.state()).plates.inks.len(), "one eye per plate and none on the All Inks row");
+        let eye = format!("{prefix}Gold");
+        let toggled = |h: &Harness<'_, DesignApp>| h.get_by_role_and_label(Role::Button, &eye).accesskit_node().toggled();
+        assert_eq!(toggled(&h), Some(Toggled::True));
+        tab_to(&mut h, Role::Button, &eye);
+        key(&mut h, Key::Space);
+        let now = h.state().ui.separations.clone().expect("preview remains on");
+        assert_ne!(Some(&now), view.as_ref(), "the view the canvas texture is keyed by changed");
+        let sheet = real_sheet(h.state());
+        assert!(!now.shows("Gold", Some(&sheet)) && now.shows("Cyan", Some(&sheet)) && now.shows(SPOT, Some(&sheet)), "{now:?}");
+        assert_eq!(toggled(&h), Some(Toggled::False));
+        assert!(h.get_by_role_and_label(Role::Button, &eye).is_focused(), "focus stays on the eye");
+        assert_quiet(h.state(), &before);
+
+        // Gold picked, then an eye pressed on a spread that prints no Gold: that spread showed every
+        // plate, and the press hides the one plate it names.
+        let app = h.state_mut();
+        app.run("view.separations", json!({"plate": "Gold"})).unwrap();
+        app.run("view.nextPage", json!({})).unwrap();
+        app.run("view.separations", json!({"toggle": "Cyan"})).unwrap();
+        let other = crate::separations::current_sheet(app).unwrap();
+        assert!(other.ink("Gold").is_none(), "{:?}", other.inks());
+        let now = app.ui.separations.clone().expect("preview remains on");
+        assert!(now.plate.is_none() && !now.shows("Cyan", Some(&other)) && now.shows("Magenta", Some(&other)), "{now:?}");
     }
     #[test]
     fn ui_separations_plate_natural_tab_space_enter_uses_full_names_and_preserves_actual_ink_limit() {

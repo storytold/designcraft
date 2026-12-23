@@ -926,6 +926,40 @@ fn color_and_tint_export_preserves_decimal_values_and_round_trips() {
     }
 }
 
+#[test]
+fn ink_density_and_print_flag_round_trip() {
+    let inks = r#"<Ink Self="Ink/Brand" Name="Brand" NeutralDensity="0.9" PrintInk="false"/>
+<Ink Self="Ink/$ID/Process Cyan" Name="$ID/Process Cyan" NeutralDensity="0.610" PrintInk="true"/>
+<Ink Self="Ink/$ID/Process Black" Name="$ID/Process Black" NeutralDensity="1.2"/>
+<Ink Self="Ink/Unlisted" Name="Unlisted" NeutralDensity="2.5"/>"#;
+    let graphic = GRAPHIC.replace("</idPkg:Graphic>", &format!("{inks}</idPkg:Graphic>"));
+    let input = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", &graphic),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let original = import_idml_with(&input, &|_| None).unwrap();
+    let check = |d: &Document| {
+        let brand = d.inks.settings("Brand").unwrap();
+        assert_eq!((brand.neutral_density, brand.print), (Some(0.9), false));
+        assert_eq!(d.inks.settings("Black").unwrap().neutral_density, Some(1.2));
+        assert!(d.inks.settings("Cyan").is_none(), "a density equal to the default is not stored");
+    };
+    check(&original);
+    assert_eq!(original.inks.settings("Unlisted").unwrap().neutral_density, Some(2.5));
+    let (output, warnings) = export_idml_report(&original, &ExportOptions::default());
+    let graphics = zip_text(&output, "Resources/Graphic.xml");
+    assert!(graphics.contains(r#"NeutralDensity="0.9""#) && graphics.contains(r#"NeutralDensity="1.2""#), "{graphics}");
+    assert_eq!(graphics.matches(r#"PrintInk="false""#).count(), 1);
+    assert!(!graphics.contains("Unlisted"));
+    assert!(warnings.iter().any(|w| w.starts_with("1 ink setting(s) for inks without a swatch")), "{warnings:?}");
+    check(&import_idml_with(&output, &|_| None).unwrap());
+}
+
 fn assert_fixture_settings_and_pages(d: &Document) {
     assert_eq!(d.title, "Fixture");
     assert!(d.settings.facing_pages);
@@ -6129,6 +6163,89 @@ fn object_style_effects_round_trip() {
     assert_eq!(frames[1].effects, Effects::default());
 }
 
+/// Transparency per level (FND-FX-S17): the stroke, fill and text levels, the graphic level and a
+/// group's Isolate Blending and Knockout Group come back from an IDML round trip. The tinted,
+/// half-transparent text-frame background is the case from #3124 (matthewyang204).
+#[test]
+fn transparency_levels_and_knockout_groups_round_trip() {
+    use designcraft_color::BlendMode;
+    use designcraft_doc::{Content, DropShadow, Effects, GradientFeather, Graphic, Item, ItemId, Transparency};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (text, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 110.0, 50.0), lid, "H", ParaFormat::default()).unwrap();
+    let feathered = Effects { gradient_feather: GradientFeather { on: true, ..Default::default() }, ..Default::default() };
+    {
+        let it = d.item_mut(text).unwrap();
+        it.fill = Fill { tint: 0.5, ..Fill::swatch(designcraft_color::swatch::BLACK) };
+        it.effects = feathered.clone();
+        it.levels.fill = Transparency { opacity: 0.5, blend: BlendMode::Multiply, effects: feathered.clone() };
+        it.levels.stroke = Transparency { opacity: 0.3, ..Default::default() };
+        it.levels.text = Transparency {
+            effects: Effects { drop_shadow: DropShadow { on: true, ..Default::default() }, ..Default::default() },
+            ..Default::default()
+        };
+    }
+    let asset = designcraft_doc::AssetId(d.alloc());
+    let asset = d.add_asset(designcraft_doc::Asset {
+        id: asset,
+        name: "tick.png".into(),
+        mime: "image/png".into(),
+        data: designcraft_doc::AssetData::embedded(vec![1, 2, 3]),
+        ..Default::default()
+    });
+    let mut photo = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(200.0, 10.0, 300.0, 110.0)));
+    photo.content = Content::Graphic(Graphic {
+        transparency: Box::new(Transparency { opacity: 0.4, blend: BlendMode::Screen, ..Default::default() }),
+        layer_options: None,
+        asset,
+        size: (100.0, 100.0),
+        xf: designcraft_geom::Affine::IDENTITY,
+        clip: None,
+        auto_fit: Default::default(),
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Default::default(),
+        color: None,
+    });
+    d.insert_item(SpreadRef::Doc(0), photo, None).unwrap();
+    let square = |d: &mut Document, x: f64| {
+        let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(x, 200.0, x + 50.0, 250.0)));
+        it.fill = Fill::swatch(designcraft_color::swatch::BLACK);
+        std::sync::Arc::new(it)
+    };
+    let items = vec![square(&mut d, 10.0), square(&mut d, 40.0)];
+    let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, Default::default());
+    group.content = Content::Group { items };
+    group.knockout = true;
+    group.isolate = true;
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+
+    let bytes = export_idml(&d);
+    // The object and fill levels' gradient feather stops keep ids of their own.
+    let spreads = zip_text(&bytes, "Spreads/");
+    let stops: Vec<&str> = spreads.split("<OpacityGradientStop Self=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+    assert!(stops.len() >= 4, "{spreads}");
+    assert!(stops.iter().enumerate().all(|(i, s)| !stops[..i].contains(s)), "{stops:?}");
+
+    let back = import_idml(&bytes).unwrap();
+    let items = &back.spreads[0].items;
+    let before = d.item(text).unwrap();
+    let after = items.iter().find(|i| i.is_text_frame()).unwrap();
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    assert!(near(after.levels.fill.opacity, before.levels.fill.opacity) && after.levels.fill.blend == before.levels.fill.blend, "{:?}", after.levels);
+    assert!(after.levels.fill.effects.gradient_feather.on && after.effects.gradient_feather.on, "{:?}", after.levels);
+    assert!(near(after.levels.stroke.opacity, before.levels.stroke.opacity), "{:?}", after.levels);
+    assert!(after.levels.text.effects.drop_shadow.on && near(after.levels.text.opacity, 1.0), "{:?}", after.levels);
+    // The fill level's opacity stays apart from the fill's tint and the object's opacity.
+    assert!(near(after.fill.tint, before.fill.tint) && near(after.opacity, before.opacity), "{after:?}");
+    let graphic = items.iter().find_map(|i| i.graphic()).unwrap();
+    assert!(near(graphic.transparency.opacity, 0.4) && graphic.transparency.blend == BlendMode::Screen, "{:?}", graphic.transparency);
+    let group = items.iter().find(|i| i.is_group()).unwrap();
+    assert!(group.knockout && group.isolate, "{group:?}");
+    assert!(group.children().iter().all(|c| !c.knockout && !c.isolate));
+}
+
 #[test]
 fn object_style_effects_import_by_category_and_based_on() {
     let styles = r#"
@@ -7106,6 +7223,7 @@ fn exports_graphic_in_table_cell() {
     });
     let mut t = designcraft_doc::Table::new(d.alloc(), 2, 2, 0, 0, 200.0);
     t.cell_mut(1, 0).unwrap().graphic = Some(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: id,
         size: (24.0, 24.0),
@@ -7116,6 +7234,7 @@ fn exports_graphic_in_table_cell() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.story_mut(sid).unwrap().insert_table(5, t);
     let story = zip_text(&export_idml(&d), "Stories/");

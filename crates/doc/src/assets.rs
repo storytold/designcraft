@@ -8,8 +8,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
+use designcraft_geom::Rect;
+
 use crate::story::Story;
-use crate::{Asset, AssetId, Content, Document, Fingerprint, Item};
+use crate::{Asset, AssetId, Cell, Column, Content, Document, Fingerprint, Graphic, Item, Row, RowHeightMode};
 
 /// Nesting limit for groups, anchored objects, table cells and notes. A document nested deeper
 /// is treated as using every asset, so nothing it references is merged away or pruned.
@@ -91,12 +93,17 @@ impl Asset {
     }
 
     /// Whether `other` holds the same file: the same type, PDF page and crop (with the crop's
-    /// recorded box), link and bytes. Files at different paths stay apart even with identical
-    /// bytes, since each can be updated or relinked on its own. Files without a link stay apart
-    /// when their names differ: the name is all that tells them apart. Assets without bytes (a
-    /// link that couldn't be read) are the same only when they link to the same path.
+    /// recorded box), link, bytes and following of the file ([`Asset::auto_embedded`]). Files at
+    /// different paths stay apart even with identical bytes, since each can be updated or
+    /// relinked on its own; so do a graphic that follows its file and one embedded by choice.
+    /// Files without a link stay apart when their names differ: the name is all that tells them
+    /// apart. Assets without bytes (a link that couldn't be read) are the same only when they link
+    /// to the same path.
     pub fn same_file(&self, other: &Asset) -> bool {
         if self.mime != other.mime || self.page != other.page || self.pdf_crop != other.pdf_crop {
+            return false;
+        }
+        if self.auto_embedded != other.auto_embedded {
             return false;
         }
         // Each placement was sized against its own recorded box: one asset per box.
@@ -326,50 +333,94 @@ fn remap_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, depth: usize) {
     }
 }
 
-/// Drops the layer options of the graphics of `aid` in `it`, copying only the shared items that change.
-fn drop_layer_options_item(it: &mut Arc<Item>, map: &HashMap<AssetId, AssetId>, depth: usize) {
+/// Calls `f` with each graphic of `map`'s keys in `it` and its children, copying only the shared
+/// items that change.
+fn graphics_item(it: &mut Arc<Item>, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox), depth: usize) {
     if depth > MAX_DEPTH || !item_uses(it, map) {
         return;
     }
-    drop_layer_options_in(Arc::make_mut(it), map, depth);
+    graphics_in(Arc::make_mut(it), map, f, depth);
 }
 
-fn drop_layer_options_in(it: &mut Item, map: &HashMap<AssetId, AssetId>, depth: usize) {
+fn graphics_in(it: &mut Item, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox), depth: usize) {
+    let frame = it.inner_bounds();
     if let Content::Graphic(g) = &mut it.content
         && map.contains_key(&g.asset)
     {
-        g.layer_options = None;
+        f(g, GraphicBox::Fixed(frame));
     }
     if let Some(kids) = it.children_mut() {
         for k in kids {
-            drop_layer_options_item(k, map, depth + 1);
+            graphics_item(k, map, f, depth + 1);
         }
     }
 }
 
-fn drop_layer_options_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, depth: usize) {
+fn graphics_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox), depth: usize) {
     if depth > MAX_DEPTH {
         return;
     }
     for o in &mut st.objects {
         if item_uses(&o.item, map) {
-            drop_layer_options_in(&mut Arc::make_mut(o).item, map, depth + 1);
+            graphics_in(&mut Arc::make_mut(o).item, map, f, depth + 1);
         }
     }
     for t in st.tables.values_mut() {
         if !t.cells.iter().any(|c| c.graphic.as_ref().is_some_and(|g| map.contains_key(&g.asset)) || story_uses(&c.text, map)) {
             continue;
         }
-        for c in &mut Arc::make_mut(t).cells {
-            if let Some(g) = c.graphic.as_mut().filter(|g| map.contains_key(&g.asset)) {
-                g.layer_options = None;
+        let t = Arc::make_mut(t);
+        let (rows, columns) = (&t.rows, &t.columns);
+        let ncols = columns.len().max(1);
+        for (k, c) in t.cells.iter_mut().enumerate() {
+            if c.graphic.as_ref().is_some_and(|g| map.contains_key(&g.asset)) {
+                let area = cell_box(rows, columns, k / ncols, k % ncols, c);
+                if let Some(g) = c.graphic.as_mut() {
+                    f(g, area);
+                }
             }
-            drop_layer_options_story(&mut c.text, map, depth + 1);
+            graphics_story(&mut c.text, map, f, depth + 1);
         }
     }
     for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
         if story_uses(&n.text, map) {
-            drop_layer_options_story(&mut Arc::make_mut(n).text, map, depth + 1);
+            graphics_story(&mut Arc::make_mut(n).text, map, f, depth + 1);
+        }
+    }
+}
+
+/// The content box of the cell at row `r`, column `c`, in its graphic's space: the columns it
+/// spans less its graphic insets, from the origin, as Table › Place Graphic fits it. Rows that all
+/// grow (At Least) take the picture's depth; otherwise the box is as deep as the rows it spans.
+fn cell_box(rows: &[Row], columns: &[Column], r: usize, c: usize, cell: &Cell) -> GraphicBox {
+    let w: f64 = columns.iter().skip(c).take(cell.col_span.max(1) as usize).map(|x| x.width).sum();
+    let spanned = || rows.iter().skip(r).take(cell.row_span.max(1) as usize);
+    let [top, left, bottom, right] = cell.graphic_box_insets();
+    let width = (w - left - right).max(1.0);
+    if spanned().all(|x| x.mode == RowHeightMode::AtLeast) {
+        return GraphicBox::Grows { width };
+    }
+    let h: f64 = spanned().map(|x| x.height).sum();
+    GraphicBox::Fixed(Rect::new(0.0, 0.0, width, (h - top - bottom).max(1.0)))
+}
+
+/// The box a placement's transform maps into, as [`Document::graphics_of_mut`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GraphicBox {
+    /// A frame's inner bounds, or a graphic cell's content box in rows of set height.
+    Fixed(Rect),
+    /// A graphic cell's content box in rows that all grow (At Least): `width` wide, and as deep
+    /// as the picture scaled to that width, since the rows grow to it.
+    Grows { width: f64 },
+}
+
+impl GraphicBox {
+    /// The box a picture of natural size `natural` fits: for rows that grow, the content width by
+    /// the depth the picture takes at that width, so every fit scales it to the width.
+    pub fn for_natural(self, (nw, nh): (f64, f64)) -> Rect {
+        match self {
+            Self::Fixed(r) => r,
+            Self::Grows { width } => Rect::new(0.0, 0.0, width, if nw > 0.0 { nh * width / nw } else { 0.0 }),
         }
     }
 }
@@ -405,7 +456,26 @@ impl Document {
         for st in self.stories.values() {
             complete &= story_refs(st, f, 0);
         }
+        // ICC bytes of the document's profiles.
+        for p in [&self.color_profiles.rgb, &self.color_profiles.cmyk].into_iter().flatten() {
+            if let Some(a) = p.asset {
+                f(AssetId(a));
+            }
+        }
         complete
+    }
+
+    /// Number of references to one asset across page items, media posters, anchored/inline
+    /// objects, table cells and notes. `None` when a hostile/deep document exceeds the traversal
+    /// budget, so callers can conservatively avoid assuming the asset has a single owner.
+    pub fn asset_ref_count(&self, target: AssetId) -> Option<usize> {
+        let mut count = 0;
+        self.asset_refs(&mut |a| {
+            if a == target {
+                count += 1;
+            }
+        })
+        .then_some(count)
     }
 
     /// The assets something in the document references. When the document nests deeper than
@@ -437,13 +507,19 @@ impl Document {
                 remap_story(Arc::make_mut(st), map, 0);
             }
         }
+        let profiles = &mut self.color_profiles;
+        for p in [&mut profiles.rgb, &mut profiles.cmyk].into_iter().flatten() {
+            if let Some(to) = p.asset.and_then(|a| map.get(&AssetId(a))) {
+                p.asset = Some(to.0);
+            }
+        }
     }
 
-    /// Drop the layer options (InDesign's Object Layer Options) of every graphic of `aids`, on
-    /// spreads, in anchored objects, table cells and notes: for files with no layers to choose.
-    /// False, changing nothing, when a graphic of `aids` nests deeper than the traversal limit
-    /// and couldn't be reached. Nesting that holds none of them doesn't matter.
-    pub fn drop_layer_options(&mut self, aids: &BTreeSet<AssetId>) -> bool {
+    /// Calls `f` with every placement of `aids`, on spreads, in anchored objects, table cells and
+    /// notes, and the box its transform maps into: its frame's inner bounds, or a graphic cell's
+    /// content box. False, changing nothing, when a graphic of `aids` nests deeper than the
+    /// traversal limit and couldn't be reached. Nesting that holds none of them doesn't matter.
+    pub fn graphics_of_mut(&mut self, aids: &BTreeSet<AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox)) -> bool {
         if aids.is_empty() {
             return true;
         }
@@ -454,16 +530,22 @@ impl Document {
         for sp in self.spreads.iter_mut().chain(self.parents.iter_mut()) {
             if sp.items.iter().any(|it| item_uses(it, &map)) {
                 for it in &mut Arc::make_mut(sp).items {
-                    drop_layer_options_item(it, &map, 0);
+                    graphics_item(it, &map, f, 0);
                 }
             }
         }
         for st in self.stories.values_mut() {
             if story_uses(st, &map) {
-                drop_layer_options_story(Arc::make_mut(st), &map, 0);
+                graphics_story(Arc::make_mut(st), &map, f, 0);
             }
         }
         true
+    }
+
+    /// Drop the layer options (InDesign's Object Layer Options) of every graphic of `aids`: for
+    /// files with no layers to choose. False, changing nothing, as [`Self::graphics_of_mut`].
+    pub fn drop_layer_options(&mut self, aids: &BTreeSet<AssetId>) -> bool {
+        self.graphics_of_mut(aids, &mut |g, _| g.layer_options = None)
     }
 
     /// Whether a graphic or poster of `aids` sits where the depth-limited traversal doesn't
@@ -626,6 +708,7 @@ mod tests {
     fn graphic_item(id: u64, asset: u64, crop: f64) -> Item {
         let mut it = Item::new(ItemId(id), LayerId(1), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(asset),
             size: (10.0, 10.0),
@@ -636,6 +719,7 @@ mod tests {
             crop: [crop; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         it
     }
