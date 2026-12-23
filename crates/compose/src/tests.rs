@@ -9663,18 +9663,38 @@ fn upright_glyphs_hang_on_the_line_centre() {
     assert!((ink.x0 - l.glyphs[0].x - 2.4).abs() < 1e-6, "{ink:?} {}", l.glyphs[0].x);
 }
 
-/// The kana of the supplementary plane (hentaigana, the small kana extension) stand upright in
-/// vertical text, as other kana do. They were turned on their side.
+/// The kana of the supplementary plane (hentaigana, the small kana extension) are set as other
+/// kana are: upright in vertical text, and a line may break between two of them. They were
+/// turned on their side, and a row of them was kept together as a roman word is.
 #[test]
-fn supplementary_kana_stand_upright_in_vertical_text() {
+fn supplementary_kana_stand_upright_and_break_as_kana_do() {
     const FAMILY: &str = "DC Test Supplementary Kana";
     let kana = ['あ', '\u{1AFF0}', '\u{1B001}', '\u{1B100}', '\u{1B150}'];
-    let glyphs: Vec<(char, char)> = kana.iter().map(|&c| (c, 'o')).collect();
+    let glyphs: Vec<(char, char)> = kana.iter().chain(&['A']).map(|&c| (c, 'o')).collect();
     designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(FAMILY, &glyphs).unwrap());
     let text: String = kana.iter().collect();
     let (l, _) = vertical_line(FAMILY, &text, |_| {});
     let upright: Vec<(char, bool)> = l.glyphs.iter().filter(|g| g.len > 0).map(|g| (text[g.byte..].chars().next().unwrap(), g.upright)).collect();
     assert!(upright.len() == kana.len() && upright.iter().all(|&(_, up)| up), "{upright:?}");
+
+    // Three あ and then five of one character, all as wide, in a frame that holds five: how many
+    // the first line takes.
+    let first_line = |tail: char, composer: Composer| {
+        let text = format!("あああ{}", tail.to_string().repeat(5));
+        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 36.0, 200.0), ParaAttrs { composer: Some(composer), ..Default::default() });
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(FAMILY.into());
+            f.over.size = Some(12.0);
+        });
+        all_lines(&compose_story(&d, sid, &ComposeOptions::default()))[0].glyphs.iter().filter(|g| g.len > 0).count()
+    };
+    for composer in [Composer::Japanese, Composer::Paragraph, Composer::SingleLine] {
+        // A roman word goes to the next line whole; kana fill the line.
+        assert!(first_line('A', composer) < first_line('あ', composer), "{composer:?}");
+        for &c in &kana[1..] {
+            assert_eq!(first_line(c, composer), first_line('あ', composer), "{composer:?} {c:?}");
+        }
+    }
 }
 
 #[test]
