@@ -326,7 +326,7 @@ impl Renderer {
                 ctx.set_transform(f.view * xf);
                 ctx.push_clip_layer(bp);
                 // A frame that casts counts its pasted items' own silhouette passes one level deeper.
-                let casts = it.effects.drop_shadow.on || it.effects.outer_glow.on;
+                let casts = fx::casts(f.doc, it);
                 self.casting_depth = self.casting_depth.saturating_add(u32::from(casts));
                 for c in items {
                     self.draw_item(ctx, f, c, xf, page);
@@ -337,10 +337,15 @@ impl Renderer {
             Content::Text(tf) => {
                 let cs = self.story(f, tf.story, page);
                 if let Some(ft) = cs.frame(it.id) {
+                    // The objects anchored in the text (also in its tables and footnotes) are drawn
+                    // inside this frame's silhouette passes like items pasted into a frame.
+                    let casts = u32::from(fx::casts(f.doc, it));
+                    self.casting_depth = self.casting_depth.saturating_add(casts);
                     match &tf.options.path {
                         Some(pt) => self.draw_path_text(ctx, f, &cs, ft, xf, bp, pt),
                         None => self.draw_text(ctx, f, &cs, ft, xf * f.doc.text_local(it)),
                     }
+                    self.casting_depth = self.casting_depth.saturating_sub(casts);
                 }
             }
             _ => {}

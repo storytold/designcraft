@@ -195,10 +195,10 @@ pub struct Renderer {
     kept: fx::KeptEffects,
     /// Drawing a group's silhouette for its drop shadow or outer glow: objects without effects.
     bare: bool,
-    /// Frames with pasted-in items and a drop shadow or outer glow around the item being drawn
-    /// (see [`fx::MAX_NESTED_SILHOUETTE_DEPTH`]).
+    /// Frames with pasted-in items or anchored objects and a drop shadow or outer glow that casts,
+    /// around the item being drawn (see [`fx::MAX_NESTED_SILHOUETTE_DEPTH`]).
     casting_depth: u32,
-    /// Silhouette passes of frames with pasted-in items that kept those items' effects in the
+    /// Silhouette passes of frames with pasted-in items or text that kept those objects' effects in the
     /// current render (tests).
     #[cfg(test)]
     nested_silhouette_passes: u32,

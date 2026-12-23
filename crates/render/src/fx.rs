@@ -170,12 +170,22 @@ fn split(size: f64, pct: f64) -> (f64, f64) {
 /// finite size would overflow to infinity there and never finish.
 const MAX_SIGMA: f64 = 1.0e6;
 
-/// How many enclosing frames with pasted-in items and a drop shadow or outer glow a frame can have
-/// and still cast its silhouettes with its pasted-in items' own effects (see
-/// [`Renderer::draw_silhouette`]). It counts the item's own ancestors, not the passes drawn so
-/// far, so a frame is cast the same in a full render, a cropped repaint and each ink pass of a
-/// CMYK render. A page that is not built to multiply passes nests a few levels at most.
+/// How many enclosing frames (with items pasted into them or objects anchored in their text) that
+/// cast a drop shadow or outer glow a frame casts its silhouettes with its pasted-in or anchored
+/// objects' own effects: a frame with fewer than this many such ancestors keeps them, one with
+/// this many or more casts without them (see [`Renderer::draw_silhouette`]). It counts the item's own
+/// ancestors, not the passes drawn so far, so a frame is cast the same in a full render, a cropped
+/// repaint and each ink pass of a CMYK render. A page that is not built to multiply passes nests
+/// a few levels at most.
 pub(crate) const MAX_NESTED_SILHOUETTE_DEPTH: u32 = 4;
+
+/// Whether `it` casts a silhouette below it: a drop shadow or outer glow that is on and whose
+/// colour resolves (`draw_below` draws nothing for one that does not).
+pub(crate) fn casts(doc: &Document, it: &Item) -> bool {
+    let e = &it.effects;
+    e.outer_glow.on && doc.resolve_color(&e.outer_glow.color, 1.0).is_some()
+        || e.drop_shadow.on && doc.resolve_color(&e.drop_shadow.color, 1.0).is_some()
+}
 
 /// Largest effect extent (size, distance, feather width) used for geometry, in points: twice the
 /// largest blur, so a size of any finite value, or infinity, cannot overflow later arithmetic
@@ -316,11 +326,12 @@ impl Renderer {
             let was = std::mem::replace(&mut self.bare, true);
             self.draw_children(c, fr, it, xf, page);
             self.bare = was;
-        } else if it.has_nested_items() {
-            // A frame with items pasted into it draws them, effects and all, in every one of its
-            // own effect passes and again in its body, and each of them does the same for what is
-            // pasted into it: the work multiplies with every level of nesting. A frame inside
-            // MAX_NESTED_SILHOUETTE_DEPTH casting frames keeps the pasted items' effects; deeper
+        } else if it.has_nested_items() || it.text_frame().is_some() {
+            // A frame with items pasted into it, or a text frame with objects anchored in it, draws
+            // them, effects and all, in every one of its own effect passes and again in its body,
+            // and each of them does the same for what is pasted or anchored in it: the work
+            // multiplies with every level of nesting. A frame with fewer than
+            // MAX_NESTED_SILHOUETTE_DEPTH casting ancestors keeps those objects' effects; deeper
             // ones cast the silhouettes without them, which costs a pass what its subtree costs
             // and not a multiple of it. Only the frame's place in the document decides, never
             // what was drawn before it, so every render of a frame agrees.
@@ -1424,12 +1435,14 @@ mod tests {
     use super::*;
 
     /// A chain of `levels` frames pasted into each other, each with a drop shadow, all over
-    /// a 40 by 4 rectangle with its top edge at `y`.
-    fn shadowed_chain(doc: &mut Document, levels: usize, y: f64) -> Item {
+    /// a 40 by 4 rectangle with its top edge at `y`. The innermost one is painted black, so its
+    /// shadow shows in the silhouettes of the frames around it. The outermost `blank` frames have
+    /// a shadow colour that does not resolve: they cast nothing.
+    fn shadowed_chain(doc: &mut Document, levels: usize, blank: usize, y: f64) -> Item {
         use designcraft_doc::Content;
         let layer = doc.default_layer();
         let mut inner: Option<Item> = None;
-        for _ in 0..levels {
+        for level in 0..levels {
             let mut it = Item::new(
                 ItemId(doc.alloc()),
                 layer,
@@ -1439,8 +1452,12 @@ mod tests {
             it.effects.drop_shadow.on = true;
             it.effects.drop_shadow.size = 1.0;
             it.effects.drop_shadow.distance = 1.0;
-            if let Some(child) = inner.take() {
-                it.content = Content::Group { items: vec![Arc::new(child)] };
+            if level + blank >= levels {
+                it.effects.drop_shadow.color = "No Such Swatch".into();
+            }
+            match inner.take() {
+                Some(child) => it.content = Content::Group { items: vec![Arc::new(child)] },
+                None => it.fill = designcraft_doc::Fill::swatch(designcraft_color::swatch::BLACK),
             }
             inner = Some(it);
         }
@@ -1454,7 +1471,7 @@ mod tests {
         use designcraft_doc::SpreadRef;
         use designcraft_doc::build::NewDocument;
         let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
-        let top = shadowed_chain(&mut doc, 14, 10.0);
+        let top = shadowed_chain(&mut doc, 14, 0, 10.0);
         doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
         let mut renderer = Renderer::new();
         renderer.threads = 0;
@@ -1473,6 +1490,69 @@ mod tests {
         assert!(kept <= 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
     }
 
+    /// Frames whose shadow casts nothing are no casting ancestors: a frame with a real shadow
+    /// inside four of them still casts with the effects of what is pasted into it.
+    #[test]
+    fn frames_that_cast_nothing_do_not_count_as_nested_casters() {
+        use designcraft_doc::SpreadRef;
+        use designcraft_doc::build::NewDocument;
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        // Six levels: four that cast nothing around a frame with items pasted into it, its shadow
+        // and a painted leaf.
+        let top = shadowed_chain(&mut doc, 6, 4, 10.0);
+        assert!(!casts(&doc, &top));
+        doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        assert_eq!(renderer.nested_silhouette_passes, 1);
+    }
+
+    /// Text frames with a shadow, each with the next anchored in its text: their silhouettes
+    /// redraw the anchored frames, so the passes are capped like those of pasted-in frames.
+    #[test]
+    fn anchored_text_frames_with_shadows_cast_a_bounded_number_of_nested_silhouettes() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{AnchoredObject, ParaFormat, SpreadRef};
+        let mut doc = Document::new(&NewDocument { width: 200.0, height: 200.0, facing_pages: false, ..Default::default() });
+        let layer = doc.default_layer();
+        let mut frames = vec![];
+        for i in 0..14 {
+            let rect = if i == 0 { Rect::new(10.0, 10.0, 190.0, 190.0) } else { Rect::new(0.0, 0.0, 60.0, 20.0) };
+            let (fid, sid) = doc.add_text_frame(SpreadRef::Doc(0), rect, layer, "", ParaFormat::default()).unwrap();
+            let it = doc.item_mut(fid).unwrap();
+            it.effects.drop_shadow.on = true;
+            it.effects.drop_shadow.size = 1.0;
+            it.effects.drop_shadow.distance = 1.0;
+            frames.push((fid, sid));
+        }
+        for pair in frames.windows(2) {
+            let inner = doc.item(pair[1].0).unwrap().clone();
+            doc.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != pair[1].0);
+            doc.story_mut(pair[0].1).unwrap().insert_object(0, AnchoredObject::new(inner, Default::default()));
+        }
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        renderer.render(
+            &doc,
+            &designcraft_compose::Cache::new(),
+            &[crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+            (64, 64),
+            Affine::scale(0.3),
+            &RenderOptions::default(),
+        );
+        let kept = renderer.nested_silhouette_passes;
+        assert!(kept > 1, "the anchored frames are cast too: {kept}");
+        assert!(kept <= 3u32.pow(MAX_NESTED_SILHOUETTE_DEPTH), "{kept}");
+    }
+
     /// A frame is cast the same wherever it is drawn from: the whole page and a cropped repaint
     /// showing only the last of many shadowed frames paint the same pixels there, however many
     /// silhouette passes the page drew before it.
@@ -1482,7 +1562,7 @@ mod tests {
         use designcraft_doc::build::NewDocument;
         let mut doc = Document::new(&NewDocument { width: 100.0, height: 1000.0, facing_pages: false, ..Default::default() });
         for i in 0..150 {
-            let top = shadowed_chain(&mut doc, 2, 6.0 * i as f64);
+            let top = shadowed_chain(&mut doc, 2, 0, 6.0 * i as f64);
             doc.insert_item(SpreadRef::Doc(0), top, None).unwrap();
         }
         let placed = [crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
@@ -1496,6 +1576,10 @@ mod tests {
         let part = crop.render(&doc, &cache, &placed, (100, 40), Affine::translate((0.0, -870.0)), &opts);
         let row = 100 * 4;
         assert_eq!(part.pixels[..], all.pixels[870 * row..910 * row]);
+        // The compared rows hold the painted leaves and their shadows, not just paper.
+        let paper = part.pixels[..4].to_vec();
+        let inked = part.pixels.chunks(4).filter(|p| **p != paper[..]).count();
+        assert!(inked > 100, "{inked}");
         // Every frame's passes keep their pasted item's effects: 150 frames, one pass each.
         assert_eq!(full.nested_silhouette_passes, 150);
     }
