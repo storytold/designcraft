@@ -24,7 +24,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use designcraft_doc::{Asset, AssetId, DocSettings, Document, InkManager, Item, ItemId, Layer, StrokeStyleDef};
+use designcraft_doc::{
+    Asset, AssetId, Content, DocSettings, Document, Effects, Fill, InkManager, Item, ItemId, Layer, Level, Levels, Stroke, StrokeStyleDef,
+    Transparency,
+};
 use designcraft_geom::{Affine, BezPath, PathEl, Point, Rect, Shape, Vec2};
 use vello_common::filter_effects::{EdgeMode, Filter, FilterPrimitive};
 use vello_cpu::peniko::{self, BlendMode, Compose, Mix};
@@ -49,7 +52,18 @@ pub(crate) fn outset(it: &Item) -> f64 {
 /// shadow's distance are spread lengths, but the spread's growth is a distance on the device grid
 /// (see [`Renderer::draw_below`]) and grows with the item's transform.
 pub(crate) fn outset_scaled(it: &Item, scale: f64) -> f64 {
-    let e = &it.effects;
+    effects_outset(&it.effects, scale) + levels_outset(it, scale)
+}
+
+/// How far the shadows and glows of the fill, stroke, text and graphic levels reach outside the
+/// geometry. The object's own shadow and glow are cast by what the levels paint, so they reach this
+/// much further again.
+fn levels_outset(it: &Item, scale: f64) -> f64 {
+    PART_LEVELS.into_iter().filter_map(|l| level_of(it, l)).map(|t| effects_outset(&t.effects, scale)).fold(0.0, f64::max)
+}
+
+/// [`outset_scaled`] for one set of effects.
+fn effects_outset(e: &Effects, scale: f64) -> f64 {
     let extra = |size: f64, pct: f64| split(size, pct).1 * (scale - 1.0).max(0.0);
     let mut o: f64 = 0.0;
     if e.drop_shadow.on {
@@ -61,6 +75,57 @@ pub(crate) fn outset_scaled(it: &Item, scale: f64) -> f64 {
         o = o.max(bound(g.size).abs() * 1.6 + 1.0 + extra(g.size, g.spread));
     }
     o
+}
+
+/// The levels inside the object level, each drawn as its own layer round its part of the body.
+pub(crate) const PART_LEVELS: [Level; 4] = [Level::Fill, Level::Stroke, Level::Text, Level::Graphic];
+
+/// The transparency of one of `it`'s part levels, or None where `it` has no such level (as
+/// [`Item::transparency`], without copying it). The object level is not a part level.
+pub(crate) fn level_of(it: &Item, level: Level) -> Option<&Transparency> {
+    match level {
+        Level::Fill if !it.is_group() => Some(&it.levels.fill),
+        Level::Stroke if !it.is_group() => Some(&it.levels.stroke),
+        Level::Text if it.is_text_frame() => Some(&it.levels.text),
+        Level::Graphic => it.graphic().map(|g| &*g.transparency),
+        _ => None,
+    }
+}
+
+/// The item a level's effects are drawn on: a clone of `it` with that level's opacity, blend and
+/// effects as its object level, default levels, and only the part the level covers (fill level:
+/// the fill; stroke level: the stroke; text and graphic levels: the content). Form fields belong to
+/// no level. The object level's proxy is `it` itself. None when `it` has no such level. Every
+/// drawing of level effects goes through this one definition, the flattener's images included.
+pub fn level_proxy(it: &Item, level: Level) -> Option<Item> {
+    let t = it.transparency(level)?;
+    let mut p = it.clone();
+    if level == Level::Object {
+        return Some(p);
+    }
+    p.opacity = t.opacity;
+    p.blend = t.blend;
+    p.effects = t.effects;
+    *p.levels = Levels::default();
+    p.form_field = None;
+    match level {
+        Level::Fill => {
+            p.stroke = Stroke::none();
+            p.content = Content::Unassigned;
+        }
+        Level::Stroke => {
+            p.fill = Fill::none();
+            p.content = Content::Unassigned;
+        }
+        Level::Text | Level::Graphic | Level::Object => {
+            p.fill = Fill::none();
+            p.stroke = Stroke::none();
+        }
+    }
+    if let Content::Graphic(g) = &mut p.content {
+        *g.transparency = Transparency::default();
+    }
+    Some(p)
 }
 
 /// The largest factor `m` stretches a length by (its linear part's largest singular value), or
@@ -214,8 +279,11 @@ pub(crate) fn gradient_feather_mask(ctx: &mut RenderContext, f: &Frame, it: &Ite
 /// The spread-space box of what the object paints: its shape and stroke.
 fn painted_reach(it: &Item, bp: &BezPath, xf: Affine) -> Rect {
     // The stroke is drawn through `xf`, which stretches it.
-    let sw = if it.stroke.is_none() { 0.0 } else { it.stroke.extent() * max_scale(xf).unwrap_or(1.0) };
-    xf.transform_rect_bbox(bp.bounding_box()).inflate(sw + 1.0, sw + 1.0)
+    let scale = max_scale(xf).unwrap_or(1.0);
+    let sw = if it.stroke.is_none() { 0.0 } else { it.stroke.extent() * scale };
+    // The levels' shadows and glows are painted too.
+    let pad = sw + 1.0 + levels_outset(it, scale);
+    xf.transform_rect_bbox(bp.bounding_box()).inflate(pad, pad)
 }
 
 /// What casts an effect below it: the object, its shape, its transform to the spread and the page
@@ -370,6 +438,12 @@ impl Renderer {
         }
     }
 
+    /// Whether the item being drawn is a Stroke or Text level's proxy, whose inner effects are
+    /// limited to what it paints (the stroke's band, the glyphs) rather than to its path.
+    fn proxy_paints_coverage(&self) -> bool {
+        matches!(self.proxy, Some(Level::Stroke | Level::Text))
+    }
+
     /// Draw an item with soft effects: below-effects, the (feathered) body, inner shadow.
     pub(crate) fn draw_item_fx(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
         let doc = f.doc;
@@ -381,15 +455,22 @@ impl Renderer {
         self.draw_below(ctx, f, Caster { it, bp, xf, page }, reach.inflate(margin, margin));
         let fading = fades(it);
         self.draw_faded(ctx, f, it, bp, xf, page);
-        if !it.path.is_closed() {
+        // The inner effects of an open path's own shape have no inside; a Stroke or Text level's
+        // follow what it paints, which an open path has too.
+        if !it.path.is_closed() && !self.proxy_paints_coverage() {
             return;
         }
         // The feathers fade the inner effects with the object: each one is faded in its own
         // layer before it blends with what is behind.
         let fade = fading.then_some(it);
         // An image's edge is where it is opaque, not the frame: inner shadows, glows and bevels
-        // follow what is painted when the frame holds a graphic.
-        let painted = matches!(it.content, designcraft_doc::Content::Graphic(_)).then_some((it, page));
+        // follow what is painted when the frame holds a graphic. On the Stroke and Text levels'
+        // proxies they follow what that level paints: the band of the stroke, the glyphs. The
+        // Fill level's edge is the path, as the object level's is, so its choke applies.
+        let painted = (self.proxy_paints_coverage() || matches!(it.content, Content::Graphic(_))).then_some((it, page));
+        // What is painted includes the glyphs' overhang past the frame, as for the below-effects.
+        // Effects clipped to the path stay inside the path's box.
+        let reach = if painted.is_some() { reach.inflate(margin, margin) } else { reach };
         // Inner shadow, clipped to the shape.
         if e.inner_shadow.on
             && let Some(c) = doc.resolve_color(&e.inner_shadow.color, 1.0)
@@ -670,7 +751,10 @@ impl Renderer {
             ctx.set_transform(Affine::IDENTITY);
             ctx.push_layer(None, Some(BlendMode::new(mix, Compose::SrcOver)), None, None, None);
         }
-        self.with_filters(ctx, f, reach, sigma, Some(clip), draw);
+        // The Stroke and Text levels' proxies keep their inner effects where they paint, which a
+        // stroke or glyphs do past the frame's path too. Every other inner effect draws shapes
+        // that reach outside the path and needs its clip.
+        self.with_filters(ctx, f, reach, sigma, (!self.proxy_paints_coverage()).then_some(clip), draw);
         if let Some(it) = fade {
             self.fade(ctx, f, it, clip.0, clip.1, reach);
         }
@@ -833,7 +917,7 @@ impl Renderer {
         let (linear, anchor) = ([a, b, c, d, va, vb, vc, vd], Vec2::new(e, g));
         let plate = crate::PLATE.with(std::cell::Cell::get);
         let rich_black = crate::color::RICH_BLACK.with(std::cell::Cell::get);
-        let key = (it.id, page, look.slot, plate);
+        let key = (it.id, self.proxy, page, look.slot, plate);
         let tick = self.kept.tick;
         if let Some(k) = self.kept.entries.get_mut(&key)
             && k.look == look
@@ -917,6 +1001,10 @@ const KEEP_BUDGET: usize = 32 << 20;
 /// Renders an image no render has placed is kept for.
 const KEEP_RENDERS: u64 = 256;
 
+/// What a kept image is of: the object, the level whose proxy cast it (None: the object level),
+/// the page it shows on, the effect and the ink plate.
+type KeptKey = (ItemId, Option<Level>, ShownOn, Slot, Option<u8>);
+
 /// The effect below an object a kept image is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Slot {
@@ -984,7 +1072,7 @@ impl Deps {
         self.colors == designcraft_color::cms::active_settings()
             && self.swatches == doc.swatches
             && self.settings == doc.settings
-            && self.inks == doc.inks
+            && self.inks.same_output_colors(&doc.inks)
             && self.stroke_styles == doc.stroke_styles
             && self.layers == doc.layers
             && self.assets.len() == doc.assets.len()
@@ -998,7 +1086,7 @@ impl Deps {
 #[derive(Default)]
 pub(crate) struct KeptEffects {
     deps: Option<Deps>,
-    entries: HashMap<(ItemId, ShownOn, Slot, Option<u8>), Kept>,
+    entries: HashMap<KeptKey, Kept>,
     pixels: usize,
     tick: u64,
     /// Effect images drawn for keeping (tests).
@@ -1026,7 +1114,7 @@ impl KeptEffects {
         self.pixels = 0;
         self.deps = None;
     }
-    fn insert(&mut self, doc: &Document, key: (ItemId, ShownOn, Slot, Option<u8>), kept: Kept) {
+    fn insert(&mut self, doc: &Document, key: KeptKey, kept: Kept) {
         if self.deps.is_none() {
             self.deps = Some(Deps::of(doc));
         }
@@ -1787,6 +1875,7 @@ mod tests {
             designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 300.0, 300.0)),
         );
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (200.0, 200.0),
@@ -1797,6 +1886,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         (d, it)
     }
@@ -1839,6 +1929,7 @@ mod tests {
         let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 160.0, 120.0)));
         it.xf = Affine::translate((100.0, 100.0));
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (160.0, 120.0),
@@ -1849,6 +1940,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         let s = &mut it.effects.drop_shadow;
         (s.on, s.color, s.opacity, s.size, s.distance) = (true, "[Black]".into(), 0.75, 12.0, 9.0);
@@ -2088,6 +2180,7 @@ mod tests {
                     }),
                 );
                 it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+                    transparency: Default::default(),
                     layer_options: None,
                     asset: aid,
                     size: (200.0, 200.0),
@@ -2098,6 +2191,7 @@ mod tests {
                     crop: [0.0; 4],
                     wrap: Default::default(),
                     fill: Default::default(),
+                    color: None,
                 });
             } else {
                 it.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
