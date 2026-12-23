@@ -62,8 +62,7 @@ mod framework {
                     crate::object_style_dialog::open_new(app);
                 }
                 Act::Delete(dialog, name) => {
-                    let doc = crate::object_style_dialog::document_key(app);
-                    app.ui.dialog = Some(crate::dialogs::Dialog::new(dialog, json!({"name": name, "doc": doc})));
+                    app.ui.dialog = Some(crate::dialogs::delete_style_dialog(app, dialog, json!({"name": name})));
                 }
             }
         }
@@ -253,6 +252,7 @@ mod framework {
             let b = Button::new(row_label.clone())
                 .id_salt(("style_row", para, n.to_owned()))
                 .variant(if is_selected { CURRENT } else { Variant::GHOST })
+                .selected(is_selected)
                 .align(HAlign::Start)
                 .sizing(Sizing::FillWidth);
             match shortcut {
@@ -605,8 +605,7 @@ mod tests {
         app.run("file.new", json!({})).unwrap();
         app.run("style.object.create", json!({"name": "Framed", "fromSelection": false})).unwrap();
         let first = app.session.active().unwrap().uid;
-        let doc = crate::object_style_dialog::document_key(&app);
-        app.ui.dialog = Some(crate::dialogs::Dialog::new("deleteObjectStyle", json!({"name": "Framed", "doc": doc})));
+        app.ui.dialog = Some(crate::dialogs::delete_style_dialog(&app, "deleteObjectStyle", json!({"name": "Framed"})));
         app.run("file.new", json!({})).unwrap();
         app.run("style.object.create", json!({"name": "Framed", "fromSelection": false})).unwrap();
         assert_ne!(app.session.active().unwrap().uid, first);
@@ -1186,20 +1185,28 @@ mod tests {
 
             let trash_disabled =
                 |h: &Harness<'_, DesignApp>| h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Style").accesskit_node().is_disabled();
+            let row_toggled =
+                |h: &Harness<'_, DesignApp>, label: &str| h.get_by_role_and_label(egui::accesskit::Role::Button, label).accesskit_node().toggled();
             assert!(trash_disabled(&h), "disabled until a deletable style is picked");
+            assert_eq!(row_toggled(&h, "Unused"), Some(egui::accesskit::Toggled::False));
 
             // Picking a built-in style does not apply or error and keeps Delete Style disabled.
             text_style_click(&mut h, builtin);
+            assert_eq!(row_toggled(&h, builtin), Some(egui::accesskit::Toggled::True));
+            assert_eq!(row_toggled(&h, "Unused"), Some(egui::accesskit::Toggled::False));
             assert!(trash_disabled(&h), "built-in styles cannot be deleted");
             assert!(h.state().ui.status.is_empty(), "clicking without text selected must not fail apply");
 
             // Picking a custom unused style enables Delete Style, but only for this document.
             text_style_click(&mut h, "Unused");
+            assert_eq!(row_toggled(&h, "Unused"), Some(egui::accesskit::Toggled::True));
+            assert_eq!(row_toggled(&h, builtin), Some(egui::accesskit::Toggled::False));
             assert!(!trash_disabled(&h));
             assert!(h.state().ui.status.is_empty());
 
             h.state_mut().run("file.activate", json!({"index": 1})).unwrap();
             text_style_steps(&mut h, 3);
+            assert_eq!(row_toggled(&h, "Unused"), Some(egui::accesskit::Toggled::False), "a pick on doc 0 must not leak to doc 1");
             assert!(trash_disabled(&h), "a pick on doc 0 must not leak to doc 1");
 
             // Open the delete dialog on doc 0, switch to doc 1, and verify confirmation is refused.

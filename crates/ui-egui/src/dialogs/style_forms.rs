@@ -621,8 +621,14 @@ fn delete_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, paragraph: boo
     let question =
         crate::i18n::tr(&lang, if paragraph { "Delete the paragraph style \"{name}\"?" } else { "Delete the character style \"{name}\"?" })
             .replace("{name}", crate::i18n::style_name(&lang, &name));
-    let Some(st) = app.session.active() else {
-        status_line(ui, d, &lang);
+    let active_id = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    let editable = d.document.is_some() && active_id == d.document;
+    let bound = d.document.and_then(|(uid, epoch)| app.session.documents().iter().find(|st| st.uid == uid && st.identity_epoch == epoch));
+    let Some(st) = bound else {
+        Stack::new().id_salt(("delete_style", kind)).fill_width().show(ui, |ui, _| {
+            line(ui, &question);
+            status_line(ui, d, &lang);
+        });
         return None;
     };
     let (in_use, names): (bool, Vec<String>) = if paragraph {
@@ -639,17 +645,19 @@ fn delete_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, paragraph: boo
         )
     };
     let default = if paragraph { designcraft_doc::BASIC_PARAGRAPH } else { designcraft_doc::NO_CHAR_STYLE };
-    if !d.fields.contains_key("replaceWith") {
+    if editable && !d.fields.contains_key("replaceWith") {
         d.fields.insert("replaceWith".into(), json!(default));
     }
     let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
-    let replace = d.s("replaceWith");
+    let replace = d.fields.get("replaceWith").and_then(Value::as_str).unwrap_or(default).to_owned();
     let prompt =
         crate::i18n::tr(&lang, if in_use { "This style is in use. Text using it will be reassigned to:" } else { "Replace with:" }).to_string();
     Stack::new().id_salt(("delete_style", kind)).fill_width().show(ui, |ui, _| {
         line(ui, &question);
         message(ui, &prompt, false);
-        if let Some(next) = pick(ui, &format!("delete_{kind}_replace"), &prompt, &replace, &entries, true) {
+        if let Some(next) = pick(ui, &format!("delete_{kind}_replace"), &prompt, &replace, &entries, editable)
+            && editable
+        {
             d.fields.insert("replaceWith".into(), json!(next));
         }
         status_line(ui, d, &lang);
@@ -670,23 +678,31 @@ fn delete_object_style(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
     let name = d.s("name");
     let lang = app.ui.language.clone();
     let question = crate::i18n::tr(&lang, "Delete the object style \"{name}\"?").replace("{name}", crate::i18n::style_name(&lang, &name));
-    let Some(st) = app.session.active() else {
-        status_line(ui, d, &lang);
+    let active_id = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    let editable = d.document.is_some() && active_id == d.document;
+    let bound = d.document.and_then(|(uid, epoch)| app.session.documents().iter().find(|st| st.uid == uid && st.identity_epoch == epoch));
+    let Some(st) = bound else {
+        Stack::new().id_salt("delete_style_object").fill_width().show(ui, |ui, _| {
+            line(ui, &question);
+            status_line(ui, d, &lang);
+        });
         return None;
     };
     let in_use = st.doc.placed_items().iter().any(|it| it.object_style == name);
     let names: Vec<String> = st.doc.styles.object.iter().map(|o| o.name.clone()).filter(|n| *n != name).collect();
-    if !d.fields.contains_key("replaceWith") {
+    if editable && !d.fields.contains_key("replaceWith") {
         d.fields.insert("replaceWith".into(), json!(designcraft_doc::NO_OBJECT_STYLE));
     }
     let entries: Vec<(String, String)> = names.iter().map(|n| (n.clone(), crate::i18n::style_name(&lang, n).to_string())).collect();
-    let replace = d.s("replaceWith");
+    let replace = d.fields.get("replaceWith").and_then(Value::as_str).unwrap_or(designcraft_doc::NO_OBJECT_STYLE).to_owned();
     let prompt = crate::i18n::tr(&lang, "This style is in use. Objects using it will be reassigned to:").to_string();
     Stack::new().id_salt("delete_style_object").fill_width().show(ui, |ui, _| {
         line(ui, &question);
         if in_use {
             message(ui, &prompt, false);
-            if let Some(next) = pick(ui, "delete_object_replace", &prompt, &replace, &entries, true) {
+            if let Some(next) = pick(ui, "delete_object_replace", &prompt, &replace, &entries, editable)
+                && editable
+            {
                 d.fields.insert("replaceWith".into(), json!(next));
             }
         }
@@ -800,7 +816,10 @@ fn load_styles(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
 pub(crate) mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
 
     pub(crate) type Window = Harness<'static, DesignApp>;
 
@@ -965,8 +984,7 @@ pub(crate) mod tests {
         let setup = || {
             let mut app = with_body_style();
             app.run("style.paragraph.create", json!({"name": "Other"})).unwrap();
-            let doc = crate::object_style_dialog::document_key(&app);
-            app.ui.dialog = Some(Dialog::new("deleteParagraphStyle", json!({"name": "Body", "doc": doc})));
+            app.ui.dialog = Some(crate::dialogs::delete_style_dialog(&app, "deleteParagraphStyle", json!({"name": "Body"})));
             app
         };
         let story_style = |h: &Window| h.state().session.active().unwrap().doc.stories.values().next().unwrap().paras[0].style.clone();
@@ -993,8 +1011,7 @@ pub(crate) mod tests {
             let mut app = app_of();
             app.run("style.character.create", json!({"name": "Key Term"})).unwrap();
             app.run("style.character.create", json!({"name": "Plain"})).unwrap();
-            let doc = crate::object_style_dialog::document_key(&app);
-            app.ui.dialog = Some(Dialog::new("deleteCharacterStyle", json!({"name": "Key Term", "doc": doc})));
+            app.ui.dialog = Some(crate::dialogs::delete_style_dialog(&app, "deleteCharacterStyle", json!({"name": "Key Term"})));
             app
         };
         let mut h = open(setup());
@@ -1013,10 +1030,31 @@ pub(crate) mod tests {
 
     #[test]
     fn delete_style_dialogs_bind_control_open_and_show_document_change_refusal() {
-        for (id, title, create_cmd, create_params) in [
-            ("deleteParagraphStyle", "Delete Paragraph Style", "style.paragraph.create", json!({"name": "Draft"})),
-            ("deleteCharacterStyle", "Delete Character Style", "style.character.create", json!({"name": "Draft"})),
-            ("deleteObjectStyle", "Delete Object Style", "style.object.create", json!({"name": "Draft", "fromSelection": false})),
+        for (id, title, create_cmd, draft_params, doc1_only_params, replace_prompt) in [
+            (
+                "deleteParagraphStyle",
+                "Delete Paragraph Style",
+                "style.paragraph.create",
+                json!({"name": "Draft"}),
+                json!({"name": "Doc1Only"}),
+                "Replace with:",
+            ),
+            (
+                "deleteCharacterStyle",
+                "Delete Character Style",
+                "style.character.create",
+                json!({"name": "Draft"}),
+                json!({"name": "Doc1Only"}),
+                "Replace with:",
+            ),
+            (
+                "deleteObjectStyle",
+                "Delete Object Style",
+                "style.object.create",
+                json!({"name": "Draft", "fromSelection": false}),
+                json!({"name": "Doc1Only", "fromSelection": false}),
+                "This style is in use. Objects using it will be reassigned to:",
+            ),
         ] {
             let has_style = |app: &DesignApp| {
                 let styles = &app.session.active().unwrap().doc.styles;
@@ -1027,18 +1065,33 @@ pub(crate) mod tests {
                 }
             };
             let mut app = app_of();
-            app.run(create_cmd, create_params.clone()).unwrap();
+            app.run(create_cmd, draft_params.clone()).unwrap();
+            if id == "deleteObjectStyle" {
+                app.run("frame.create", json!({"rect": [36, 36, 120, 80]})).unwrap();
+                app.run("style.object.apply", json!({"name": "Draft"})).unwrap();
+            }
             app.run("file.new", json!({})).unwrap();
-            app.run(create_cmd, create_params).unwrap();
+            app.run(create_cmd, draft_params).unwrap();
+            app.run(create_cmd, doc1_only_params).unwrap();
             app.run("file.activate", json!({"index": 0})).unwrap();
 
             let ctx = egui::Context::default();
             let (req, _) = crate::control::ControlRequest::new("ui.dialog.open", json!({"id": id, "fields": {"name": "Draft"}}));
             crate::control::handle(&mut app, &ctx, &req);
             app.run("file.activate", json!({"index": 1})).unwrap();
+            let (spoof, _) = crate::control::ControlRequest::new(
+                "ui.dialog.set",
+                json!({"field": "doc", "value": crate::object_style_dialog::document_key(&app)}),
+            );
+            crate::control::handle(&mut app, &ctx, &spoof);
 
             let expected = format!("the active document changed after {title} opened");
             let mut h = open(app);
+            assert!(
+                h.get_by_role_and_label(Role::ComboBox, replace_prompt).accesskit_node().is_disabled(),
+                "{id}: replacement picker is disabled while another document is active"
+            );
+            assert!(!shows(&h, "Doc1Only"), "{id}: newly active document styles never appear");
             click(&mut h, Role::Button, "OK");
             assert!(has_style(h.state()), "{id}: doc 1 style must stay intact");
             assert_eq!(dialog(&h).s("status"), expected);
@@ -1048,6 +1101,10 @@ pub(crate) mod tests {
 
             h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
             steps(&mut h, 3);
+            assert!(
+                !h.get_by_role_and_label(Role::ComboBox, replace_prompt).accesskit_node().is_disabled(),
+                "{id}: replacement picker re-enables on opening document"
+            );
             click(&mut h, Role::Button, "OK");
             assert!(h.state().ui.dialog.is_none(), "{id}: confirm on original document closes dialog");
             assert!(!has_style(h.state()), "{id}: original document style deleted");
@@ -1218,7 +1275,7 @@ pub(crate) mod tests {
             }),
             Box::new(|| {
                 let mut app = with_body_style();
-                app.ui.dialog = Some(Dialog::new("deleteParagraphStyle", json!({"name": "Body"})));
+                app.ui.dialog = Some(crate::dialogs::delete_style_dialog(&app, "deleteParagraphStyle", json!({"name": "Body"})));
                 app
             }),
             Box::new(load_dialog),

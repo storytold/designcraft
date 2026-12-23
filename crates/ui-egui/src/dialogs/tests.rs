@@ -1568,8 +1568,7 @@ fn delete_paragraph_style_dialog_removes_the_style_and_reassigns_text() {
     app.session.execute("text.insert", &json!({"text": "Hello"})).unwrap();
     app.session.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
     app.session.execute("style.paragraph.apply", &json!({"name": name})).unwrap();
-    let doc = crate::object_style_dialog::document_key(&app);
-    app.ui.dialog = Some(Dialog::new("deleteParagraphStyle", json!({"name": name, "replaceWith": designcraft_doc::BASIC_PARAGRAPH, "doc": doc})));
+    app.ui.dialog = Some(delete_style_dialog(&app, "deleteParagraphStyle", json!({"name": name, "replaceWith": designcraft_doc::BASIC_PARAGRAPH})));
     confirm(&mut app).expect("OK deletes the style");
     let st = app.session.active().unwrap();
     assert!(st.doc.styles.para(&name).is_none(), "style removed");
@@ -1582,8 +1581,7 @@ fn delete_paragraph_style_dialog_defaults_replacement_to_basic_paragraph() {
     let mut app = test_app();
     let name = app.session.execute("style.paragraph.create", &json!({"name": "Caption"})).unwrap()["name"].as_str().unwrap().to_string();
     // No `replaceWith` set — the dialog's default field.
-    let doc = crate::object_style_dialog::document_key(&app);
-    app.ui.dialog = Some(Dialog::new("deleteParagraphStyle", json!({"name": name, "doc": doc})));
+    app.ui.dialog = Some(delete_style_dialog(&app, "deleteParagraphStyle", json!({"name": name})));
     confirm(&mut app).expect("OK deletes the style with the default replacement");
     let st = app.session.active().unwrap();
     assert!(st.doc.styles.para(&name).is_none());
@@ -1627,8 +1625,7 @@ fn delete_character_style_dialog_removes_the_style_and_reassigns_text() {
     app.session.execute("text.insert", &json!({"text": "Hello"})).unwrap();
     app.session.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 5})).unwrap();
     app.session.execute("style.character.apply", &json!({"name": name})).unwrap();
-    let doc = crate::object_style_dialog::document_key(&app);
-    app.ui.dialog = Some(Dialog::new("deleteCharacterStyle", json!({"name": name, "replaceWith": designcraft_doc::NO_CHAR_STYLE, "doc": doc})));
+    app.ui.dialog = Some(delete_style_dialog(&app, "deleteCharacterStyle", json!({"name": name, "replaceWith": designcraft_doc::NO_CHAR_STYLE})));
     confirm(&mut app).expect("OK deletes the style");
     let st = app.session.active().unwrap();
     assert!(st.doc.styles.char_style(&name).is_none(), "style removed");
@@ -1641,8 +1638,7 @@ fn delete_character_style_dialog_defaults_replacement_to_none() {
     let mut app = test_app();
     let name = app.session.execute("style.character.create", &json!({"name": "Key Term"})).unwrap()["name"].as_str().unwrap().to_string();
     // No `replaceWith` set — the dialog's default field.
-    let doc = crate::object_style_dialog::document_key(&app);
-    app.ui.dialog = Some(Dialog::new("deleteCharacterStyle", json!({"name": name, "doc": doc})));
+    app.ui.dialog = Some(delete_style_dialog(&app, "deleteCharacterStyle", json!({"name": name})));
     confirm(&mut app).expect("OK deletes the style with the default replacement");
     let st = app.session.active().unwrap();
     assert!(st.doc.styles.char_style(&name).is_none());

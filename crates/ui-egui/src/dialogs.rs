@@ -4359,9 +4359,17 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     }
 }
 
+/// A Delete Style dialog bound to the document active when it opened.
+pub(crate) fn delete_style_dialog(app: &DesignApp, id: &str, fields: Value) -> Dialog {
+    let mut d = Dialog::new(id, fields);
+    d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    d
+}
+
 /// Refuse confirming a delete-style dialog if the active document changed after it opened.
 fn check_delete_style_doc(app: &mut DesignApp, d: &Dialog, title: &str) -> Result<(), String> {
-    if app.session.active().is_none_or(|st| d.fields.get("doc") != Some(&json!([st.uid, st.identity_epoch]))) {
+    let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    if active.is_none() || active != d.document {
         let message = format!("the active document changed after {title} opened");
         let mut d = d.clone();
         d.fields.insert("status".into(), json!(message));
