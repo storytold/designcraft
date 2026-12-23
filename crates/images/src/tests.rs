@@ -1086,6 +1086,34 @@ fn reduced_jpegs_decode_at_a_half_quarter_or_eighth_rounded_up() {
     assert!(decode_rgba_reduced(&jpeg, 4).is_none());
 }
 
+/// A phone stores a photo's pixels on their side and says so in its EXIF orientation. The reduced
+/// decode (the proxy saved with a linked image, the screen's smaller levels) gives the picture the
+/// full decode does, for each of the eight orientations.
+#[test]
+fn a_reduced_jpeg_is_turned_upright_as_the_full_decode_is() {
+    let plain = gradient_jpeg(160, 96, false);
+    for o in 1u16..=8 {
+        let mut jpeg = plain[..2].to_vec();
+        jpeg.extend_from_slice(&exif_app(&tiff_bytes_with_orientation((72, 1), (72, 1), 2, o)));
+        jpeg.extend_from_slice(&plain[2..]);
+        let full = decode_rgba(&jpeg).unwrap();
+        let img = decode_rgba_reduced(&jpeg, 1).unwrap();
+        assert_eq!(img.dimensions(), if o >= 5 { (48, 80) } else { (80, 48) }, "orientation {o}");
+        assert_eq!(full.dimensions(), (img.width() * 2, img.height() * 2), "orientation {o}");
+        let est = reduced_estimate(&jpeg, 1).unwrap();
+        assert_eq!((est.0, est.1), img.dimensions(), "orientation {o}");
+        let (mut total, mut n) = (0u64, 0u64);
+        for y in 0..img.height() {
+            for x in 0..img.width() {
+                let (p, q) = (img.get_pixel(x, y).0, full.get_pixel(x * 2 + 1, y * 2 + 1).0);
+                total += (0..3).map(|c| u64::from(p[c].abs_diff(q[c]))).sum::<u64>();
+                n += 3;
+            }
+        }
+        assert!(total / n <= 3, "orientation {o}: mean difference {}", total / n);
+    }
+}
+
 #[test]
 fn a_thin_reduced_jpeg_keeps_its_long_side_at_the_requested_reduction() {
     // The short side rounds up to 1 at every reduction, so it cannot pick the scale.
