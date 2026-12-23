@@ -2285,7 +2285,7 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     let first_row_replay = replayed.filter(|&h| force_to.get(h).copied().flatten().is_some_and(ForceTo::first_row));
     // The first row of a table sent on with its chain went to that column, so its start option is
     // met there. A kept table's row counts so only when nothing else decides where the chain goes.
-    let alone = |h: usize| leads_to_this_table_alone(story, span_paras, h, paragraph, props.keep_with_next);
+    let alone = |h: usize| leads_to_this_table_alone(doc, story, deleted, span_paras, h, paragraph, props.keep_with_next);
     let row_met =
         first_row_replay.or_else(|| replayed.filter(|&h| alone(h))).and_then(|h| force_to.get(h).copied().flatten()).and_then(ForceTo::dest);
     let placed = if split_here {
@@ -2332,8 +2332,8 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
             && !(span_paras.get(head).copied().unwrap_or(false) && dest.0 == start_at.0)
             && match state {
                 None if straddles => straddle_cap.is_some(),
-                // A head at the top of its column stays when the first row's start option moves the
-                // table on: the column would be left empty.
+                // A head at the top of its column stays when the first row has a start option: the
+                // table goes on anyway, and the column would be left empty.
                 None => !force_col.get(head).copied().unwrap_or(true) && !(info[head].at_top && first_body_row_starts(table) && alone(head)),
                 Some(ForceTo::Column(d, _) | ForceTo::Tail(d, _)) => dest > d,
                 Some(ForceTo::Stay) => false,
@@ -5399,13 +5399,33 @@ fn first_body_row_starts(table: &designcraft_doc::Table) -> bool {
     table.rows.iter().find(|row| row.kind == designcraft_doc::RowKind::Body).is_some_and(|row| row.start != StartParagraph::Anywhere)
 }
 
-/// Whether the Keep with Next chain from `head` leads to the table in `paragraph` and nothing but
-/// that table decides where it goes: no paragraph of it spans columns, and it holds no other table
-/// before this one or, when this one is kept with the next paragraph (`kept_on`), after it.
-fn leads_to_this_table_alone(story: &Story, span_paras: &[bool], head: usize, paragraph: usize, kept_on: u32) -> bool {
+/// Whether nothing but the table in `paragraph` decides where the Keep with Next chain from `head`
+/// goes: no paragraph between them spans columns, and the chain holds no other table, before this
+/// one or, following the chain on from it (`kept_on`: this one is kept with the next paragraph),
+/// after it. Paragraphs tracked changes delete don't count.
+fn leads_to_this_table_alone(
+    doc: &Document,
+    story: &Story,
+    deleted: &[bool],
+    span_paras: &[bool],
+    head: usize,
+    paragraph: usize,
+    kept_on: u32,
+) -> bool {
+    let is = |flags: &[bool], p: usize| flags.get(p).copied().unwrap_or(false);
     let table = |p: usize| story.para_table(p).is_some();
-    !(head..paragraph).any(|p| table(p) || span_paras.get(p).copied().unwrap_or(false))
-        && !(kept_on > 0 && (paragraph + 1..story.paras.len()).any(table))
+    if (head..paragraph).any(|p| !is(deleted, p) && (table(p) || is(span_paras, p))) {
+        return false;
+    }
+    let (mut p, mut kept) = (paragraph, kept_on > 0);
+    while kept && let Some(next) = next_visible_paragraph(story, deleted, p) {
+        if table(next) {
+            return false;
+        }
+        p = next;
+        kept = keep_with_next(doc, story, deleted, p, &doc.styles.resolve_para(&story.paras[p]).0) > 0;
+    }
+    true
 }
 
 /// What a table decided for the Keep with Next chain that leads to it, by the chain's head.
