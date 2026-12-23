@@ -455,18 +455,76 @@ fn fitted_includes_neighbour_anchored_wrap_exclusions() {
     let mut d = (*s.doc().unwrap().doc).clone();
     d.set_story_text(sid, LONG).unwrap();
     // Neighbour story places a wrapping anchored object overlapping `id`'s top area.
-    let mut wrap_item = designcraft_doc::Item::new(
-        ItemId(9998),
-        designcraft_doc::LayerId(0),
-        designcraft_doc::Shape::Rectangle,
-        designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 140.0, 40.0)),
-    );
-    wrap_item.wrap = designcraft_doc::TextWrap { mode: designcraft_doc::WrapMode::BoundingBox, ..Default::default() };
-    let st = d.story_mut(n_sid).unwrap();
-    st.text = "\u{FFFC}".into();
-    st.objects.push(std::sync::Arc::new(designcraft_doc::AnchoredObject::new(wrap_item, designcraft_doc::AnchorPosition::default())));
+    anchor_wrap(&mut d, n_sid, Rect::new(0.0, 0.0, 140.0, 40.0));
     assert!(designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
     assert!(crate::autosize::grow_overset(&mut d));
     assert!(!designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset(), "fitted must account for neighbour wrap");
     assert!(d.item(id).unwrap().inner_bounds().height() > 60.0);
+}
+
+/// A wrapping rectangle of `rect`, anchored as the whole text of story `sid`.
+fn anchor_wrap(d: &mut designcraft_doc::Document, sid: StoryId, rect: Rect) {
+    let mut item = designcraft_doc::Item::new(
+        ItemId(9998),
+        designcraft_doc::LayerId(0),
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(rect),
+    );
+    item.wrap = designcraft_doc::TextWrap { mode: designcraft_doc::WrapMode::BoundingBox, ..Default::default() };
+    d.story_mut(sid).unwrap().insert_object(0, designcraft_doc::AnchoredObject::new(item, designcraft_doc::AnchorPosition::default()));
+}
+
+/// The stored frame doesn't reach the wrapping page item below it, the grown one does: the frame
+/// is measured again with that wrap, not given back its stored size as incurably overset.
+#[test]
+fn grow_overset_measures_again_when_the_grown_frame_meets_page_item_wrap() {
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [30.0, 30.0, 180.0, 70.0], json!({"autoSize": "heightOnly", "autoSizeReference": "topLeft"}));
+    let w = s.execute("frame.create", &json!({"rect": [0.0, 90.0, 220.0, 140.0], "content": "unassigned"})).unwrap()["id"].clone();
+    s.execute("object.textWrap", &json!({"ids": [w], "mode": "boundingBox"})).unwrap();
+    let mut d = (*s.doc().unwrap().doc).clone();
+    d.set_story_text(sid, &LONG.repeat(2)).unwrap();
+    assert!(crate::autosize::grow_overset(&mut d));
+    assert!(!designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
+    assert!(d.item(id).unwrap().inner_bounds().y1 > 140.0, "{:?}", d.item(id).unwrap().inner_bounds());
+}
+
+/// Growing a frame with text wrap must not push a neighbouring story that fitted into overset.
+#[test]
+fn grow_overset_keeps_the_frame_when_its_wrap_would_overset_a_neighbour() {
+    let mut s = session();
+    let (a, a_sid) = frame(&mut s, [30.0, 30.0, 80.0, 70.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+    let (b, b_sid) = frame(&mut s, [100.0, 30.0, 180.0, 50.0], json!({}));
+    let mut d = (*s.doc().unwrap().doc).clone();
+    d.set_story_text(a_sid, "A single long line that is wider than 50 points").unwrap();
+    d.set_story_text(b_sid, "Short").unwrap();
+    d.item_mut(a).unwrap().wrap.mode = designcraft_doc::WrapMode::BoundingBox;
+    let overset = |d: &designcraft_doc::Document, sid| designcraft_compose::compose_story(d, sid, &Default::default()).is_overset();
+    assert!(overset(&d, a_sid) && !overset(&d, b_sid));
+    let (before_a, before_b) = (d.item(a).unwrap().inner_bounds(), d.item(b).unwrap().inner_bounds());
+    assert!(!crate::autosize::grow_overset(&mut d));
+    assert!(!overset(&d, b_sid), "the neighbour still fits");
+    assert_eq!((d.item(a).unwrap().inner_bounds(), d.item(b).unwrap().inner_bounds()), (before_a, before_b));
+}
+
+/// A neighbour's wrapping object further right than the text needs doesn't widen the frame, and
+/// one in the way widens it only as far as the text needs.
+#[test]
+fn width_fitting_does_not_count_the_room_right_of_a_wrap() {
+    let width = |wrap_x: f64| {
+        let mut s = session();
+        let (id, sid) =
+            frame(&mut s, [30.0, 30.0, 80.0, 70.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+        let (_, n_sid) = frame(&mut s, [30.0 + wrap_x, 30.0, 130.0 + wrap_x, 130.0], json!({}));
+        let mut d = (*s.doc().unwrap().doc).clone();
+        d.set_story_text(sid, "A single long line wider than the frame").unwrap();
+        anchor_wrap(&mut d, n_sid, Rect::new(0.0, 0.0, 40.0, 40.0));
+        assert!(crate::autosize::grow_overset(&mut d), "wrap at {wrap_x}");
+        assert!(!designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
+        d.item(id).unwrap().inner_bounds().width()
+    };
+    let far = width(400.0);
+    assert!(far < 300.0, "{far}");
+    let near = width(100.0);
+    assert!(near > far + 20.0 && near < far + 100.0, "{near} vs {far}");
 }

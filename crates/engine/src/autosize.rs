@@ -43,13 +43,14 @@ pub fn apply(d: &mut Document, before: Option<&Document>) -> bool {
 /// InDesign grows such a frame when it opens the file. Opening still leaves every frame whose text
 /// fits at the size the file gives it (see the module comment), so only a frame whose story is
 /// overset is fitted, and never narrower or shorter. If resizing cannot cure the overset, the frame
-/// keeps its original size. The reference point, the minimum dimensions and the other options apply
-/// as in [`fitted`]. Returns whether any frame grew.
+/// keeps its original size, as it does if growing it would leave a neighbouring story that fitted
+/// overset. The reference point, the minimum dimensions and the other options apply as in
+/// [`fitted`]. Returns whether any frame grew.
 pub fn grow_overset(d: &mut Document) -> bool {
     let todo: Vec<(ItemId, StoryId)> = candidates(d, None)
         .into_iter()
         .filter(|&(fid, sid)| d.story(sid).is_some_and(|st| st.frames.last() == Some(&fid)))
-        .filter(|&(_, sid)| designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset())
+        .filter(|&(_, sid)| is_overset(d, sid))
         .collect();
     let mut changed = false;
     // Growing a frame can change text wrap on neighbouring frames, so the frames are refitted from
@@ -59,23 +60,31 @@ pub fn grow_overset(d: &mut Document) -> bool {
         for &(fid, sid) in &todo {
             let Some(item) = d.item(fid) else { continue };
             let Some(tf) = item.text_frame() else { continue };
-            let old = item.inner_bounds();
             let rp = tf.options.auto_size_ref;
-            let Some(r) = fitted(d, fid, sid) else { continue };
-            let (nw, nh) = (r.width().max(old.width()), r.height().max(old.height()));
-            if nw <= old.width() + EPS && nh <= old.height() + EPS {
+            let old_path = item.path.clone();
+            let fitting = fitting_neighbours(d, fid, sid);
+            let (mut resized, mut cured) = (false, false);
+            // The grown frame can reach wrap the stored one didn't: measure again with it.
+            for _ in 0..3 {
+                let Some(old) = d.item(fid).map(Item::inner_bounds) else { break };
+                let Some(r) = fitted(d, fid, sid) else { break };
+                let (nw, nh) = (r.width().max(old.width()), r.height().max(old.height()));
+                if (nw <= old.width() + EPS && nh <= old.height() + EPS) || !resize(d, fid, anchor_rect(old, nw, nh, rp)) {
+                    break;
+                }
+                resized = true;
+                cured = !is_overset(d, sid);
+                if cured {
+                    break;
+                }
+            }
+            if !resized {
                 continue;
             }
-            let target = anchor_rect(old, nw, nh, rp);
-            let old_path = item.path.clone();
-            if resize(d, fid, target) {
-                if designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset() {
-                    if let Some(it) = d.item_mut(fid) {
-                        it.path = old_path;
-                    }
-                } else {
-                    grew = true;
-                }
+            if cured && !fitting.iter().any(|&other| is_overset(d, other)) {
+                grew = true;
+            } else if let Some(it) = d.item_mut(fid) {
+                it.path = old_path;
             }
         }
         changed |= grew;
@@ -84,6 +93,30 @@ pub fn grow_overset(d: &mut Document) -> bool {
         }
     }
     changed
+}
+
+fn is_overset(d: &Document, sid: StoryId) -> bool {
+    designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset()
+}
+
+/// The stories that fit now and that resizing frame `fid` of story `sid` could push into overset:
+/// those with a frame on its spread, when its top-level item holds text wrap or `sid` anchors
+/// wrapping objects. None otherwise.
+fn fitting_neighbours(d: &Document, fid: ItemId, sid: StoryId) -> Vec<StoryId> {
+    let Some(loc) = d.find(fid) else { return Vec::new() };
+    let mut wraps = d.story(sid).is_some_and(wrap::has_wrapping_objects);
+    if let Some(top) = loc.path.first().and_then(|&i| d.spread(loc.spread)?.items.get(i)) {
+        top.walk(&mut |it| wraps |= it.has_wrap());
+    }
+    if !wraps {
+        return Vec::new();
+    }
+    d.stories
+        .iter()
+        .filter(|(id, st)| **id != sid && st.frames.iter().any(|&f| d.find(f).is_some_and(|l| l.spread == loc.spread)))
+        .map(|(id, _)| *id)
+        .filter(|&id| !is_overset(d, id))
+        .collect()
 }
 
 /// Resize the frames `todo` to fit their text. Measuring is exact, so the second pass only
@@ -153,6 +186,8 @@ struct Measure {
     height: f64,
     width: f64,
     fits: bool,
+    /// Baselines the lines stand on: a line split by wrap counts once.
+    baselines: usize,
 }
 
 /// The frame's new inner bounds, if auto-size applies and they differ from the current ones.
@@ -179,13 +214,17 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
     let neighbours = wrap::neighbour_compositions(d, sid);
     let columns = o.columns.max(1);
     let gutter = if o.gutter.is_finite() { o.gutter.clamp(0.0, MAX_SIDE) } else { 0.0 };
-    // Compose with the frame's text area set to `aw` × `ah`.
-    let measure = |aw: f64, ah: f64| -> Option<Measure> {
+    // Compose with the frame's text area set to `aw` × `ah`, with or without text wrap.
+    let compose = |aw: f64, ah: f64, wrapped: bool| -> Option<Measure> {
         let mut specs: Vec<FrameSpec> = specs.clone();
         let s = specs.get_mut(idx)?;
         let a = s.area;
         let area = Rect::new(a.x0, a.y0, a.x0 + aw.clamp(0.0, MAX_SIDE), a.y0 + ah.clamp(0.0, MAX_SIDE));
         s.area = area;
+        if !wrapped {
+            s.opts.ignore_wrap = true;
+            s.exclusions.clear();
+        }
         let cs: ComposedStory = wrap::compose_specs_among(d, story, &specs, &ComposeOptions::default(), &neighbours);
         let ft = cs.frame(fid)?;
         let width = ft
@@ -209,8 +248,12 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
             .fold(0.0, f64::max);
         let width = columns as f64 * width + (columns - 1) as f64 * gutter;
         let height = if ft.lines.is_empty() { 0.0 } else { ft.content_height };
-        Some(Measure { height, width, fits: cs.overset_at.is_none() })
+        let mut baselines: Vec<(u64, u64)> = ft.lines.iter().map(|l| (u64::from(l.column), l.baseline.to_bits())).collect();
+        baselines.sort_unstable();
+        baselines.dedup();
+        Some(Measure { height, width, fits: cs.overset_at.is_none(), baselines: baselines.len() })
     };
+    let measure = |aw: f64, ah: f64| compose(aw, ah, true);
     // Height of the text set `aw` wide (a multi-column frame by bisection: its text spreads over the
     // columns).
     let text_height = |aw: f64| -> Option<f64> {
@@ -229,7 +272,25 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
         Some(hi)
     };
     // Width of the longest line set without breaks (plus a hair, so it doesn't break when set).
-    let unbroken_width = || -> Option<f64> { measure(MAX_SIDE, MAX_SIDE).map(|m| m.width + EPS) };
+    // It is measured without wrap, whose cut would otherwise count the whole unused column, and
+    // widened only if wrap breaks the text at that width.
+    let unbroken_width = || -> Option<f64> {
+        let clear = compose(MAX_SIDE, MAX_SIDE, false)?;
+        let width = clear.width + EPS;
+        let sets = |aw: f64| measure(aw, MAX_SIDE).is_some_and(|m| m.fits && m.baselines <= clear.baselines);
+        if sets(width) || !sets(MAX_SIDE) {
+            return Some(width);
+        }
+        let (mut lo, mut hi) = (width, MAX_SIDE);
+        for _ in 0..STEPS {
+            if hi - lo < EPS {
+                break;
+            }
+            let mid = (lo + hi) / 2.0;
+            if sets(mid) { hi = mid } else { lo = mid }
+        }
+        Some(hi)
+    };
     let minimum = |on: bool, v: f64| if on && v.is_finite() { v.clamp(0.0, MAX_SIDE) } else { 0.0 };
     let min_h = minimum(o.auto_size_use_min_height, o.auto_size_min_height);
     let min_w = minimum(o.auto_size_use_min_width, o.auto_size_min_width);

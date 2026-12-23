@@ -733,6 +733,27 @@ mod tests {
         assert!(!overset(&s, story));
     }
 
+    /// Opening an IDML grows overset auto-size frames against the image's alpha contour, not the
+    /// frame that stands in for it until the outline is traced.
+    #[test]
+    fn opening_traces_the_contour_before_growing_overset_frames() {
+        let (mut s, image, story) = page(&png(|x, _| (8..20).contains(&x) || (44..56).contains(&x)), [150.0, 120.0, 178.0, 170.0]);
+        s.execute("object.textWrap", &json!({"ids": [image], "contour": "alphaChannel"})).unwrap();
+        let fid = s.doc().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().frames[0];
+        s.edit(|d, _| {
+            d.item_mut(fid).and_then(Item::text_frame_mut).unwrap().options.auto_size = designcraft_doc::AutoSize::HeightOnly;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!overset(&s, story), "the caption fits in the gap");
+        let idml = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].clone();
+        s.execute("file.openIdml", &json!({"base64": idml, "name": "cut.idml"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let st = d.stories.values().find(|st| st.text == "Hi").unwrap();
+        let height = d.item(st.frames[0]).unwrap().inner_bounds().height();
+        assert!((height - 50.0).abs() < 1e-3, "{height}");
+    }
+
     /// Detect Edges follows the dark parts of an opaque image on a white background, where Alpha
     /// Channel sees one opaque rectangle; the two outlines are kept apart.
     #[test]
