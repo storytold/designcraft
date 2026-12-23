@@ -716,3 +716,22 @@ fn a_header_or_footer_row_copied_alone_keeps_its_kind_and_look() {
         assert_eq!(t.cell(1, 0).unwrap().text.text, "Name");
     }
 }
+
+/// Cells of a pasted HTML table take what the HTML leaves unset from the cell style [Basic Table]
+/// gives them, rather than keeping the built-in values as overrides.
+#[test]
+fn a_pasted_html_table_takes_the_basic_table_cell_style() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 8})).unwrap();
+    s.execute("style.table.edit", &json!({"name": "[Basic Table]", "body": "Body"})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 500], "content": "text"})).unwrap();
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("edit.paste", &json!({"text": "a\tb", "html": "<table><tr><td>a</td><td>b</td></tr></table>"})).unwrap();
+    let st = s.doc().unwrap().doc.story(sid).unwrap();
+    let t = st.tables.values().next().unwrap();
+    for c in &t.cells {
+        assert_eq!((c.style.as_str(), c.fill.as_str(), c.insets), ("Body", "[Black]", [8.0; 4]));
+    }
+}

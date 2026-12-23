@@ -12,7 +12,7 @@ const ID: &str = "ink.separations";
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "ink.separations", "Separations Preview", [], None,
-        "{page?: 1-based page position (default 1; its spread is separated), dpi?: 9–300 (default 72; lowered to fit 4 megapixels and 8192 pixels a side per plate, as for an A5 page or larger at 300; `dpi` then gives the value used, and a warning says so when it is more than 0.1 dpi lower), inkLimit?: percent, standard?: none|x4|a2b, compressImages?: bool, flatten?: high|medium|low|ppi (as file.exportPdf)} — the spread exported as Export PDF prints it and separated → {spread, dpi, width, height, conversion, inks: [{name, spot, max, mean, area} (percent)], unseparated: [spot names past 32], maxTotal, maxTotalAt?: [x, y] (pt, spread), overLimit?: {limit, pixels, regions: [{x, y, width, height}] (pt, spread)}, warnings}",
+        "{page?: 1-based page position (default 1; its spread is separated), dpi?: 9–300 (default 72; lowered to fit 4 megapixels and 8192 pixels a side per plate, as for an A5 page or larger at 300; `dpi` then gives the value used, and a warning says so when it is more than 0.1 dpi lower), inkLimit?: percent, standard?: none|x4|a2b, compressImages?: bool, flatten?: high|medium|low|ppi (as file.exportPdf), show?: [ink names] (only these count as shown; statistics and the ink limit still cover every ink)} — the spread exported as Export PDF prints it and separated → {spread, dpi, width, height, conversion, inks: [{name, spot, print (the Ink Manager's print setting, which separated output will honour; this preview still shows and measures the plate), max, mean, area} (percent)], shown?: [names of the plates `show` shows], unseparated: [spot names past 32], maxTotal, maxTotalAt?: [x, y] (pt, spread), overLimit?: {limit, pixels, regions: [{x, y, width, height}] (pt, spread)}, warnings}",
         has_doc, separations),
         cmd!(query "file.flattenerPreview", "Flattener Preview", [], None,
         "{flatten?: high|medium|low|ppi (as file.exportPdf; default medium), page?: 1-based page position (default: every spread)} — what Export PDF's transparency flattener rasterises → {ppi, spreads: [{spread, whole (every page an image, for transparent parent items), regions: [{x, y, width, height}] (pt, spread), transparent: [ids], affected: [ids] (drawn into the regions)}]}; parent items are listed by their ids on the parent; an object on a layer that doesn't print makes no region (export's image of it doesn't print), though export's warning counts it",
@@ -87,6 +87,14 @@ fn separations(s: &mut Session, p: &Value) -> Result<Value> {
         compress_images: p.get("compressImages").and_then(Value::as_bool).unwrap_or(false),
         flatten: super::export::flatten_ppi(ID, p)?,
     };
+    let show: Option<Vec<&str>> = match p.get("show") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_array()
+                .and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+                .ok_or_else(|| bad(ID, format!("`show`: a list of ink names, not {v}")))?,
+        ),
+    };
     let sheet = crate::separations::separate(d, &s.cache, si, dpi, &print)?;
     let pl = &sheet.plates;
     let stats = pl.stats(&[]);
@@ -94,8 +102,18 @@ fn separations(s: &mut Session, p: &Value) -> Result<Value> {
         .inks
         .iter()
         .zip(&stats.inks)
-        .map(|((_, ink), st)| json!({"name": ink.name(), "spot": ink.is_spot(), "max": st.max, "mean": st.mean, "area": st.area}))
+        .map(|((_, ink), st)| {
+            json!({"name": ink.name(), "spot": ink.is_spot(), "print": designcraft_pdf::inks::prints(d, ink.name()), "max": st.max, "mean": st.mean, "area": st.area})
+        })
         .collect();
+    let mut warnings = sheet.warnings.clone();
+    let shown = show.map(|names| {
+        for name in names.iter().filter(|n| sheet.ink(n).is_none()) {
+            warnings.push(format!("this spread prints no `{name}` plate"));
+        }
+        let ids: Vec<_> = names.iter().filter_map(|n| sheet.ink(n)).collect();
+        pl.inks.iter().filter(|(id, _)| ids.contains(id)).map(|(_, ink)| ink.name().to_string()).collect::<Vec<_>>()
+    });
     let conversion = match &pl.conversion {
         craft_prepress::Conversion::OutputIntent { profile, .. } => format!("output intent: {profile}"),
         craft_prepress::Conversion::Fallback { profile } => profile.clone(),
@@ -117,8 +135,11 @@ fn separations(s: &mut Session, p: &Value) -> Result<Value> {
         "unseparated": pl.unseparated,
         "maxTotal": stats.max_total,
         "maxTotalAt": stats.max_total_at.map(|(x, y)| pt(x, y)),
-        "warnings": sheet.warnings,
+        "warnings": warnings,
     });
+    if let Some(shown) = shown {
+        out["shown"] = json!(shown);
+    }
     if let Some(limit) = limit {
         let above = pl.above(limit, &[]);
         let k = 72.0 / f64::from(pl.dpi.max(f32::MIN_POSITIVE));

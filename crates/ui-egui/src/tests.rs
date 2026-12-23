@@ -3052,13 +3052,44 @@ fn the_eyedropper_samples_an_image_still_decoding() {
     assert_eq!(canvas::color_at(&mut app, &ctx, at), Some([255, 0, 0]));
 }
 
+/// `png` (a PNG file's bytes) made larger than the auto-embed limit for small bitmaps (48 KiB) by
+/// a private ancillary chunk of noise before `IEND`, which decoders skip: placed or relinked from
+/// disk, it links instead of being kept in the document. Its pixels stay as they were, so two
+/// files of one length stay of one length.
+pub(crate) fn past_auto_embed(png: &[u8]) -> Vec<u8> {
+    const PAD: u32 = 64 * 1024;
+    let iend = png.len().checked_sub(12).filter(|&at| png.starts_with(b"\x89PNG\r\n\x1a\n") && &png[at + 4..at + 8] == b"IEND");
+    let at = iend.expect("a PNG ending in IEND");
+    let crc32 = |bytes: &[u8]| {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    };
+    // Ancillary, private, safe to copy; xorshift bytes, which don't compress.
+    let mut body = b"dcPd".to_vec();
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    body.extend((0..PAD).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()[0]
+    }));
+    let crc = crc32(&body);
+    [&png[..at], &PAD.to_be_bytes()[..], &body[..], &crc.to_be_bytes()[..], &png[at..]].concat()
+}
+
 /// A save asked for while the open-time checks of linked files run waits for them (the status
 /// line counts them), then writes; Esc writes at once.
 #[test]
 fn a_save_waits_for_the_checks_of_linked_files() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("art.png");
-    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    std::fs::write(&image, past_auto_embed(&designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png())).unwrap();
     let doc = dir.path().join("doc.designcraft");
     let mut first = DesignApp::new(Session::new(), Services::default());
     first.run("file.new", json!({})).unwrap();
@@ -3103,7 +3134,7 @@ fn a_save_waits_for_the_checks_of_linked_files() {
 fn link_checks_wait_for_an_ime_composition() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("art.png");
-    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    std::fs::write(&image, past_auto_embed(&designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png())).unwrap();
     let doc = dir.path().join("doc.designcraft");
     let mut first = DesignApp::new(Session::new(), Services::default());
     first.run("file.new", json!({})).unwrap();

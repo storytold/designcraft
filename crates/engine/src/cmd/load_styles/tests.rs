@@ -174,7 +174,7 @@ fn a_style_that_is_the_same_in_both_is_no_conflict() {
     for conflicts in ["redefine", "autoRename"] {
         let r = s.execute("style.load", &json!({"base64": file, "conflicts": conflicts})).unwrap();
         let none = json!({"added": [], "replaced": [], "renamed": {}});
-        assert_eq!(r, json!({"paragraph": none, "character": none, "cell": none, "table": none, "swatches": []}), "{conflicts}");
+        assert_eq!(r, json!({"paragraph": none, "character": none, "object": none, "cell": none, "table": none, "swatches": []}), "{conflicts}");
     }
     assert_eq!(styles(&s), loaded);
     // Loading nothing leaves no undo step: one Undo takes back the first load.

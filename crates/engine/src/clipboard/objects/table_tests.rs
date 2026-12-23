@@ -167,7 +167,7 @@ fn a_copied_text_frame_writes_its_table_in_the_text_flow_and_outlines_it() {
         .add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 436.0, 436.0), layer, "Before the table.\nAfter the table.", ParaFormat::default())
         .unwrap();
     d.story_mut(sid).unwrap().insert_table(before.len(), table(false));
-    let snap = crate::clipboard::ClipSnapshot { doc: Arc::new(d), origin: 0.0, source: None };
+    let snap = crate::clipboard::ClipSnapshot { doc: Arc::new(d), origin: 0.0, source: None, copy: None };
     let payload = super::to_objects(&snap, &designcraft_compose::Cache::new());
     let bytes = bundle::encode(&payload, &Limits::DEFAULT).expect("encodes");
     let p = bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes").payload;
@@ -226,7 +226,7 @@ fn the_outline_fallback_clips_a_nested_table_to_its_cell() {
     assert!(!outer.cell(0, 0).unwrap().clip_text);
     outer.cell_mut(0, 0).unwrap().text.insert_table(0, inner);
     d.story_mut(sid).unwrap().insert_table(0, outer);
-    let snap = crate::clipboard::ClipSnapshot { doc: Arc::new(d), origin: 0.0, source: None };
+    let snap = crate::clipboard::ClipSnapshot { doc: Arc::new(d), origin: 0.0, source: None, copy: None };
     let p = super::to_objects(&snap, &designcraft_compose::Cache::new());
     let mut all = Vec::new();
     walk(&p.nodes, &mut all);
