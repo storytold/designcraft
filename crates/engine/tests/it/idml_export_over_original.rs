@@ -245,7 +245,9 @@ fn anchored_images(images: &[std::path::PathBuf]) -> (Vec<u8>, Vec<u8>) {
         let placed = s.execute("file.place", &json!({"path": image, "x": 0, "y": 500, "width": 72})).unwrap();
         s.execute("anchored.insert", &json!({"ids": [placed["id"]], "story": frame["story"], "pos": n * 4})).unwrap();
     }
-    let package = |embed_images| designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images });
+    let package = |embed_images| {
+        designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images, ..Default::default() })
+    };
     (package(true), package(false))
 }
 
@@ -291,7 +293,9 @@ fn an_embedded_and_a_linked_copy_of_one_file_inside_a_story_stay_as_opened() {
         let placed = s.execute("file.place", &json!({"path": image, "x": 0, "y": 500, "width": 72})).unwrap();
         s.execute("anchored.insert", &json!({"ids": [placed["id"]], "story": frame["story"], "pos": 0})).unwrap();
 
-        let package = |embed_images| designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images });
+        let package = |embed_images| {
+            designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images, ..Default::default() })
+        };
         let (full, linked) = (package(true), package(false));
         let contents = contents(&full);
         let mut copies = [None; 2];

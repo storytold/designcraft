@@ -176,19 +176,6 @@ fn text_can_be_added_to_an_empty_paragraph_and_an_empty_story() {
 }
 
 #[test]
-fn text_typed_into_a_last_empty_paragraph_takes_that_paragraphs_range() {
-    let xml = part(concat!(
-        "<ParagraphStyleRange Justification=\"LeftAlign\"><CharacterStyleRange PointSize=\"7\"><Content>a</Content><Br /></CharacterStyleRange></ParagraphStyleRange>",
-        "<ParagraphStyleRange Justification=\"CenterAlign\"><CharacterStyleRange PointSize=\"9\"></CharacterStyleRange></ParagraphStyleRange>",
-    ));
-    let out = patch_story(&xml, &[edit(2, 2, "X")]).unwrap();
-    let (old, new) = (import(&xml), import(&out));
-    assert_eq!(new.text, "a\nX");
-    assert_eq!(new.paras, old.paras);
-    assert_ne!(char_formats(&new)[2], char_formats(&old)[0]);
-}
-
-#[test]
 fn paragraphs_that_differ_only_in_attribute_order_are_joined() {
     let xml = part(concat!(
         "<ParagraphStyleRange AppliedParagraphStyle=\"ParagraphStyle/A\" Justification=\"CenterAlign\"><CharacterStyleRange><Content>a</Content><Br /></CharacterStyleRange></ParagraphStyleRange>",

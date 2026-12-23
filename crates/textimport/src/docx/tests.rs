@@ -512,10 +512,10 @@ fn nested_levels_and_restarts() {
     ];
     let st = lists_docx(&numbering, "", &body).story;
     let start: Vec<Option<Option<u32>>> = st.paras.iter().map(|p| p.para.start_at).collect();
-    // Word's numbers: 1, a, b, 1.b.I, 2, –, 3, 1 (own counter), 4 (shares numId 1's). The
-    // model numbers each level on its own and carries on past the plain paragraph, as
-    // composition does, so only the restart and the return to numId 1's count need Start At.
-    assert_eq!(start, [None, None, None, None, None, None, None, Some(Some(1)), Some(Some(4))]);
+    // Expected numbers: 1, a, b, 1.b.I, 2, –, 3, 1 (restarted), 2 (the three nums of one list count together).
+    // The model numbers each level on its own and carries on past the plain paragraph, as
+    // composition does, so only the restart needs Start At.
+    assert_eq!(start, [None, None, None, None, None, None, None, Some(Some(1)), None]);
     let levels: Vec<Option<u32>> = st.paras.iter().map(|p| p.para.list_level).collect();
     assert_eq!(levels, [Some(1), Some(2), Some(2), Some(3), Some(1), None, Some(1), Some(1), Some(1)]);
     assert_eq!(label(&st, 1), "a) ");
@@ -523,9 +523,71 @@ fn nested_levels_and_restarts() {
     assert_eq!(st.paras[3].para.number_expression.as_deref(), Some("^1.^2.^#^t"));
     assert_eq!(label(&st, 3), "1.b.I\t");
     let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
-    assert_eq!(labels, ["1.\t", "a) ", "b) ", "1.b.I\t", "2.\t", "", "3.\t", "1.\t", "4.\t"]);
+    assert_eq!(labels, ["1.\t", "a) ", "b) ", "1.b.I\t", "2.\t", "", "3.\t", "1.\t", "2.\t"]);
     assert_eq!(st.paras[1].para.left_indent, Some(72.0));
     assert_eq!(st.paras[1].para.first_line_indent, Some(-18.0));
+}
+
+/// Regression (#4844): an instance with a start override counts with its abstract list, and
+/// the override restarts only its own level.
+#[test]
+fn a_start_override_instance_counts_with_its_list() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="1">
+                <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+                <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/><w:lvlRestart w:val="0"/></w:lvl>
+              </w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+              <w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="1"><w:startOverride w:val="5"/></w:lvlOverride></w:num>
+            </w:numbering>"#
+    );
+    let body = [list_p("1", Some("0"), "a"), list_p("2", Some("1"), "b"), list_p("2", Some("0"), "c"), list_p("2", Some("1"), "d")];
+    let st = lists_docx(&numbering, "", &body).story;
+    let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
+    assert_eq!(labels, ["1.\t", "5.\t", "2.\t", "6.\t"]);
+}
+
+/// A level an instance's paragraph restarts goes on from that instance's own start of it, even
+/// when another instance of the list takes the next number.
+#[test]
+fn a_restarted_level_takes_the_restarting_instances_start() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="1">
+                <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+                <w:lvl w:ilvl="1"><w:start w:val="5"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/></w:lvl>
+              </w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="1"><w:startOverride w:val="2"/></w:lvlOverride></w:num>
+              <w:num w:numId="2"><w:abstractNumId w:val="1"/>
+                <w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>
+                <w:lvlOverride w:ilvl="1"><w:lvl w:ilvl="1"><w:start w:val="3"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/></w:lvl></w:lvlOverride>
+              </w:num>
+            </w:numbering>"#
+    );
+    let body = [list_p("1", Some("1"), "a"), list_p("2", Some("0"), "b"), list_p("1", Some("1"), "c")];
+    let st = lists_docx(&numbering, "", &body).story;
+    let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
+    assert_eq!(labels, ["2.\t", "1.\t", "3.\t"]);
+}
+
+/// A level above that a deeper item counted first keeps the number its label showed, so its
+/// next item counts on from it.
+#[test]
+fn an_ancestor_level_keeps_the_number_a_deeper_label_showed() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="1">
+                <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+                <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>
+              </w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="3"/></w:lvlOverride></w:num>
+            </w:numbering>"#
+    );
+    let body = [list_p("1", Some("1"), "a"), list_p("1", Some("0"), "b")];
+    let st = lists_docx(&numbering, "", &body).story;
+    let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
+    assert_eq!(labels, ["3.1\t", "4.\t"]);
 }
 
 /// Parent numbers the model's levels can't give are written as text: a list that starts at
@@ -545,7 +607,8 @@ fn parent_numbers_the_model_lacks_are_text() {
     let body = [list_p("1", Some("1"), "A"), list_p("1", Some("0"), "B"), list_p("1", Some("1"), "C"), list_p("1", Some("2"), "D")];
     let st = lists_docx(&numbering, "", &body).story;
     let labels: Vec<String> = (0..st.paras.len()).map(|i| label(&st, i)).collect();
-    assert_eq!(labels, ["I.1\t", "I.\t", "I.1\t", "1.1.1\t"]);
+    // Level 0 never counted before the first level-1 item, which showed I; its next item is II.
+    assert_eq!(labels, ["I.1\t", "II.\t", "II.1\t", "2.1.1\t"]);
     assert_eq!(st.paras[0].para.number_expression.as_deref(), Some("I.^#^t"));
     assert_eq!(st.paras[2].para.number_expression.as_deref(), Some("^1.^#^t"));
 }
@@ -845,4 +908,37 @@ fn a_reference_inside_a_footnote_is_left_out_quietly() {
         assert!(i.story.notes.iter().all(|n| n.text.notes.is_empty()), "footnotes don't nest: {order:?}");
         assert!(!i.warnings.iter().any(|w| w.contains("referenced more than once")), "{order:?}: {:?}", i.warnings);
     }
+}
+
+/// Stories have no place for a link's address yet, so the import says once that it left some out,
+/// wherever they were (#77). A link inside the file, as in a table of contents, is not reported.
+#[test]
+fn link_addresses_left_out_are_reported() {
+    const RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>"#;
+    let warnings = |body: &str| {
+        let document = format!(
+            r#"<w:document {W} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}</w:body></w:document>"#
+        );
+        let i = import(&docx_parts(&[("word/document.xml", &document), ("word/_rels/document.xml.rels", RELS)])).unwrap();
+        i.warnings
+    };
+    let link = r#"<w:p><w:hyperlink r:id="rId9"><w:r><w:t>the site</w:t></w:r></w:hyperlink></w:p>"#;
+    let said = warnings(&link.repeat(3));
+    assert!(said.len() == 1 && said[0].contains("addresses were not imported"), "{said:?}");
+    assert_eq!(warnings(&format!("<w:tbl><w:tr><w:tc>{link}</w:tc></w:tr></w:tbl>")), said);
+    // A footnote holding a table comes in as plain text.
+    let document =
+        format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>Text</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:body></w:document>"#);
+    let notes = format!(
+        r#"<w:footnotes {W} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:footnote w:id="2">{link}<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:footnote></w:footnotes>"#
+    );
+    let i =
+        import(&docx_parts(&[("word/document.xml", &document), ("word/footnotes.xml", &notes), ("word/_rels/footnotes.xml.rels", RELS)])).unwrap();
+    assert!(i.story.notes[0].text.text.contains("the site"), "{:?}", i.story.notes);
+    assert_eq!(i.warnings, said);
+    let inside = r#"<w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Chapter 1</w:t></w:r></w:hyperlink></w:p>"#;
+    assert!(warnings(inside).is_empty(), "{:?}", warnings(inside));
+    // Markdown has a warning of its own, and gets no second one.
+    let markdown = crate::import("a.md", b"[the site](https://example.com/)").unwrap();
+    assert_eq!(markdown.warnings.len(), 1, "{:?}", markdown.warnings);
 }

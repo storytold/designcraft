@@ -172,6 +172,8 @@ fn comparable(doc: &Document) -> Document {
     d.title = String::new();
     d.next_id = 0;
     d.font_scope = 0;
+    // User dictionaries and ignored words belong to the session, not the package.
+    d.dictionaries = Default::default();
     d.alpha_outlines = Vec::new();
     for asset in d.assets.values_mut() {
         let linked = asset.data.linked_source().and_then(same_bytes);
@@ -226,7 +228,9 @@ fn differences(a: &Document, b: &Document) -> String {
         xml,
         articles,
         stroke_styles,
+        presets,
         inks,
+        color_profiles,
         endnote_options,
         endnote_story,
         conditions,
@@ -237,6 +241,8 @@ fn differences(a: &Document, b: &Document) -> String {
         data_merge,
         bookmarks,
         user_words,
+        removed_words,
+        dictionaries: _,
         hyphenation_exceptions,
         tocs,
         toc_styles,
@@ -247,6 +253,8 @@ fn differences(a: &Document, b: &Document) -> String {
         created,
         modified,
         next_id: _,
+        id_floor: _,
+        cell_style_direct,
         font_scope: _,
     } = a;
     let mut out: Vec<String> = [
@@ -261,6 +269,9 @@ fn differences(a: &Document, b: &Document) -> String {
         (*xml != b.xml, "XML tags"),
         (*articles != b.articles, "articles"),
         (*stroke_styles != b.stroke_styles, "stroke styles"),
+        (*presets != b.presets, "document presets"),
+        (*color_profiles != b.color_profiles, "colour profiles"),
+        (*cell_style_direct != b.cell_style_direct, "cell style settings"),
         (*inks != b.inks, "ink settings"),
         (*endnote_options != b.endnote_options || *endnote_story != b.endnote_story, "endnote settings"),
         (*conditions != b.conditions, "conditions"),
@@ -269,7 +280,7 @@ fn differences(a: &Document, b: &Document) -> String {
         (*hyperlinks != b.hyperlinks, "hyperlinks"),
         (*data_merge != b.data_merge, "data merge"),
         (*bookmarks != b.bookmarks, "bookmarks"),
-        (*user_words != b.user_words, "user dictionary words"),
+        (*user_words != b.user_words || *removed_words != b.removed_words, "user dictionary words"),
         (*hyphenation_exceptions != b.hyphenation_exceptions, "hyphenation exceptions"),
         (*tocs != b.tocs, "table of contents"),
         (*toc_styles != b.toc_styles, "table of contents styles"),

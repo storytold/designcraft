@@ -1,5 +1,5 @@
 use super::bar::{Pick, row_label};
-use super::state::{checked, menu_enabled, shortcut_label};
+use super::state::{checked, menu_item_enabled, shortcut_label};
 use super::tables::{MENUS, WORKSPACES};
 use super::ui_commands::shown;
 use super::{DesignApp, Item, Value, cmd_item, json};
@@ -51,10 +51,16 @@ pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
             out.push(Item::Sub(APPEARANCE.into(), appearance_items()));
         } else {
             let (_, id) = e.split_once(':').unwrap_or(("cmd", e));
-            // `id|Label|{params}`: a fixed-parameter variant of a command.
+            // `id|Label|{params}`: a fixed-parameter variant of a command; `id|Label`: the command
+            // under a menu label of its own.
             let mut parts = id.splitn(3, '|');
             let id = parts.next().unwrap_or(id);
-            match (parts.next(), parts.next().and_then(|j| serde_json::from_str::<Value>(j).ok())) {
+            let label = parts.next();
+            let params = match parts.next() {
+                Some(j) => serde_json::from_str::<Value>(j).ok(),
+                None => label.map(|_| Value::Null),
+            };
+            match (label, params) {
                 (Some(label), Some(params)) => {
                     let mut it = cmd_item(id, params);
                     if let Item::Cmd { label: l, .. } = &mut it {
@@ -119,7 +125,17 @@ pub fn appearance_items() -> Vec<Item> {
 
 /// The whole menu tree (InDesign order).
 pub fn menu_tree() -> Vec<(&'static str, Vec<Item>)> {
-    MENUS.iter().map(|(m, e)| (*m, parse_entries(e))).collect()
+    shared_menu_tree().to_vec()
+}
+
+/// [`menu_tree`], parsed once for the whole run, for the menus drawn every frame. The tree comes only
+/// from static tables: labels are translated, enabled and checked states read and the rows that
+/// change (Open Recent, the current workspace) added where the rows are shown (`menu_items`), so it
+/// holds for every language, document and preference.
+pub(crate) fn shared_menu_tree() -> &'static [(&'static str, Vec<Item>)] {
+    static TREE: std::sync::LazyLock<Vec<(&'static str, Vec<Item>)>> =
+        std::sync::LazyLock::new(|| MENUS.iter().map(|(m, e)| (*m, parse_entries(e))).collect());
+    &TREE
 }
 
 /// A row of the macOS application menu (the menu named after the app).
@@ -280,7 +296,7 @@ fn command_row(app: &DesignApp, ui: &mut egui::Ui, label: &str, id: &str, params
         "window.resetWorkspace" => format!("{} {}", crate::i18n::tr(lang, "Reset"), crate::i18n::workspace_name(lang, &app.ui.workspace)),
         _ => crate::i18n::tr(lang, label).to_owned(),
     };
-    let mut row = MenuItem::new(row_label(&label)).enabled(menu_enabled(app, id));
+    let mut row = MenuItem::new(row_label(&label)).enabled(menu_item_enabled(app, id, params));
     if let Some(on) = checked(app, id, params) {
         // The Appearance rows are one choice, shown as radio rows as in the suite's other apps.
         row = if matches!(id, "window.theme" | "window.appearanceMode") { row.radio_mark(on) } else { row.check(on) };
@@ -356,8 +372,8 @@ pub fn all_menu_items() -> Vec<(String, String)> {
         }
     }
     let mut out = Vec::new();
-    for (menu, entries) in menu_tree() {
-        walk(&entries, menu, &mut out);
+    for (menu, entries) in shared_menu_tree() {
+        walk(entries, menu, &mut out);
     }
     out
 }

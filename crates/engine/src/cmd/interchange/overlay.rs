@@ -201,6 +201,7 @@ pub fn export_idml_overlay(doc: &Document, source: &OpenedPackage) -> Result<(Ve
         // Glyph bullets are read in the document's fonts, as opening it read them.
         let glyph = |family: &str, style: &str, gid: u32| glyph_char_in(source.opened.font_scope, family, style, gid);
         let mut imported = designcraft_idml::import_idml_linked(bytes, &read, &source.previews, &glyph, &name_file).map_err(|e| e.to_string())?;
+        super::drop_default_densities(&mut imported.document);
         merge_as_opened(&mut imported.document, &source.opened);
         Ok(imported)
     };

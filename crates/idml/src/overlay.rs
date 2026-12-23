@@ -812,15 +812,9 @@ fn site(old: &Scan, start: usize, end: usize) -> Result<(Site, usize), Refusal> 
         let Some((range, at)) = last else { return Err(Refusal::Edit("the empty story has no character range to type into")) };
         Some((Site::Between(at), range))
     } else {
-        // A last paragraph with no text takes it in its own character range, if it has one.
-        let ends = next.is_none() && previous.is_some_and(|p| p.ch == '\n');
-        let own = old.paragraphs.last().copied().flatten().filter(|_| ends).and_then(|paragraph| {
-            let ranges = old.ranges.iter().enumerate().rev();
-            ranges.filter(|(_, r)| !r.held && r.paragraph == paragraph).find_map(|(i, r)| Some((Site::Between(r.close?), i)))
-        });
-        // Else after the previous character, unless a paragraph begins here.
+        // After the previous character, unless a paragraph begins here.
         let after = previous.filter(|p| p.ch != '\n').and_then(|p| beside(p, true));
-        own.or(after).or_else(|| match next {
+        after.or_else(|| match next {
             Some(t) => beside(t, false),
             None => previous.and_then(|p| beside(p, true)),
         })
