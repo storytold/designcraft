@@ -2465,6 +2465,56 @@ fn draw_area_esc_after_document_switch_drops_doc_local_fields() {
     }
 }
 
+/// Same-document spread edits during Draw Area re-derive the stashed spread on Esc and clear stale
+/// area coordinates when the stashed spread no longer matches; unchanged spreads keep both.
+#[test]
+fn draw_area_esc_after_same_doc_spread_edit_re_derives_spread() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 200, "height": 100})).unwrap();
+
+    // Unchanged same document keeps the stashed spread and area coordinates.
+    app.run("app.exportImages", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("format".into(), json!("png"));
+    d.fields.insert("width".into(), json!("240"));
+    d.fields.insert("scope".into(), json!("area"));
+    d.fields.insert("spread".into(), json!(1));
+    d.fields.insert("areaX".into(), json!("12 pt"));
+    d.fields.insert("areaY".into(), json!("14 pt"));
+    d.fields.insert("areaW".into(), json!("80 pt"));
+    d.fields.insert("areaH".into(), json!("60 pt"));
+    let snapshot = d.clone();
+    begin_export_area_from_dialog(&mut app, &snapshot);
+    app.ui.dialog = None;
+
+    let view = app.view_info();
+    app.session.tool_key(designcraft_tools::ToolKey::Escape, designcraft_tools::Mods::default(), view).unwrap();
+    app.after_engine();
+
+    let kept = app.ui.dialog.as_ref().expect("Esc reopens Export Images");
+    assert_eq!(kept.fields.get("spread"), Some(&json!(1)));
+    assert_eq!(
+        (kept.s("areaX").as_str(), kept.s("areaY").as_str(), kept.s("areaW").as_str(), kept.s("areaH").as_str()),
+        ("12 pt", "14 pt", "80 pt", "60 pt")
+    );
+
+    // Deleting the stashed spread re-derives spread to the active default and clears stale area fields.
+    begin_export_area_from_dialog(&mut app, &snapshot);
+    app.ui.dialog = None;
+    app.session.execute("layout.pages.delete", &json!({"pages": [1]})).unwrap();
+
+    let view = app.view_info();
+    app.session.tool_key(designcraft_tools::ToolKey::Escape, designcraft_tools::Mods::default(), view).unwrap();
+    app.after_engine();
+
+    let restored = app.ui.dialog.as_ref().expect("Esc reopens Export Images");
+    assert_eq!((restored.s("format").as_str(), restored.s("width").as_str()), ("png", "240"));
+    assert_eq!(restored.fields.get("spread"), Some(&json!(0)), "spread re-derives to the remaining default spread");
+    for key in ["areaX", "areaY", "areaW", "areaH"] {
+        assert_eq!(restored.s(key), "", "{key} must be cleared when the stashed spread was deleted");
+    }
+}
+
 /// Native Selection export cancels instead of replacing an unapproved file when selection changes
 /// between the Save panel answer and the Replace Files confirmation.
 #[test]

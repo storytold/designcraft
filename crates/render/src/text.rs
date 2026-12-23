@@ -261,9 +261,6 @@ pub(crate) fn frame_ink_bounds(
     opts: &crate::RenderOptions,
     depth: usize,
 ) -> Option<Rect> {
-    if depth >= 64 {
-        return None;
-    }
     let db = FontDb::global();
     let mut acc: Option<Rect> = None;
     for l in &ft.lines {
@@ -296,7 +293,8 @@ pub(crate) fn frame_ink_bounds(
         let sw = t.strokes.iter().map(|s| s.stroke.weight * 0.5).fold(0.0_f64, f64::max);
         acc = union(acc, xf.transform_rect_bbox(t.rect.inflate(sw, sw)));
         for c in &t.cells {
-            if let Some(cft) = c.text.frames.first()
+            if depth < 64
+                && let Some(cft) = c.text.frames.first()
                 && let Some(cb) = frame_ink_bounds(doc, cache, &c.text, cft, xf * Affine::translate(c.origin.to_vec2()), opts, depth + 1)
             {
                 acc = union(acc, cb);
@@ -304,7 +302,8 @@ pub(crate) fn frame_ink_bounds(
         }
     }
     for n in &ft.notes {
-        if let Some(nft) = n.text.frames.first()
+        if depth < 64
+            && let Some(nft) = n.text.frames.first()
             && let Some(nb) = frame_ink_bounds(doc, cache, &n.text, nft, xf * Affine::translate(n.origin.to_vec2()), opts, depth + 1)
         {
             acc = union(acc, nb);
@@ -975,5 +974,27 @@ mod rule_tests {
         let bar = bars[0].2;
         assert!(bar.x0 <= tab.x + 0.5, "the bar starts at the text, not at the tab: {bar:?}");
         assert!(bar.x1 >= tab.x + tab.adv - 0.5, "the bar covers the tab's width: {bar:?}, tab {} + {}", tab.x, tab.adv);
+    }
+
+    #[test]
+    fn frame_ink_bounds_keeps_own_ink_at_depth_64() {
+        let mut doc = designcraft_doc::Document::new(&Default::default());
+        let layer = doc.default_layer();
+        let (_, sid) = doc
+            .add_text_frame(
+                designcraft_doc::SpreadRef::Doc(0),
+                Rect::new(36.0, 36.0, 200.0, 120.0),
+                layer,
+                "Hello",
+                designcraft_doc::ParaFormat::default(),
+            )
+            .unwrap();
+        let cache = crate::Cache::new();
+        let cs = cache.get(&doc, sid, None);
+        let opts = crate::RenderOptions::default();
+        let expected = frame_ink_bounds(&doc, &cache, &cs, &cs.frames[0], Affine::IDENTITY, &opts, 0);
+        let at_limit = frame_ink_bounds(&doc, &cache, &cs, &cs.frames[0], Affine::IDENTITY, &opts, 64);
+        assert!(expected.is_some());
+        assert_eq!(at_limit, expected);
     }
 }

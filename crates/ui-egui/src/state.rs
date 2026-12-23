@@ -384,10 +384,11 @@ impl FlattenerHighlight {
 }
 
 /// Export Images dialog fields preserved while the user drags a custom area on the canvas,
-/// tagged with the originating document `(uid, identity_epoch)`.
+/// tagged with the originating document `(uid, identity_epoch)` and stashed spread identity.
 #[derive(Clone, Debug)]
 pub struct ImageExportDraft {
     pub doc: Option<(u64, u64)>,
+    pub spread: Option<(designcraft_doc::SpreadId, Vec<designcraft_doc::PageId>)>,
     pub fields: serde_json::Map<String, serde_json::Value>,
 }
 

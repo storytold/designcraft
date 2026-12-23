@@ -2236,7 +2236,32 @@ pub fn reopen_image_export_from_draft(app: &mut DesignApp) {
     let same_doc = stashed.doc == Some((st.uid, st.identity_epoch));
     let unit = st.doc.settings.horizontal_units;
     let mut d = if same_doc {
-        Dialog::new("exportImages", Value::Object(stashed.fields))
+        let mut fields = stashed.fields;
+        let matches = |want: &(designcraft_doc::SpreadId, Vec<designcraft_doc::PageId>), sp: &designcraft_doc::Spread| {
+            sp.id == want.0 && sp.pages.len() == want.1.len() && sp.pages.iter().zip(&want.1).all(|(p, pid)| p.id == *pid)
+        };
+        let resolved = stashed.spread.as_ref().and_then(|want| {
+            st.doc
+                .spreads
+                .iter()
+                .position(|sp| matches(want, sp))
+                .map(designcraft_doc::SpreadRef::Doc)
+                .or_else(|| st.doc.parents.iter().position(|sp| matches(want, sp)).map(designcraft_doc::SpreadRef::Parent))
+        });
+        if let Some(sr) = resolved {
+            fields.insert("spread".into(), spread_ref_json(sr));
+        } else {
+            fields.remove("spread");
+            if stashed.spread.is_some() {
+                for key in ["areaX", "areaY", "areaW", "areaH"] {
+                    fields.remove(key);
+                }
+            }
+            if let Some(sr) = default_image_export_spread(app) {
+                fields.insert("spread".into(), spread_ref_json(sr));
+            }
+        }
+        Dialog::new("exportImages", Value::Object(fields))
     } else {
         let mut d = Dialog::new("exportImages", json!({}));
         for key in IMAGE_EXPORT_DRAFT_SETTINGS {
@@ -2258,8 +2283,19 @@ pub fn reopen_image_export_from_draft(app: &mut DesignApp) {
 pub(crate) fn begin_export_area_from_dialog(app: &mut DesignApp, d: &Dialog) {
     let mut fields = d.fields.clone();
     fields.remove("status");
-    let doc = app.session.active().map(|st| (st.uid, st.identity_epoch));
-    app.ui.image_export_draft = Some(crate::state::ImageExportDraft { doc, fields });
+    let (doc, spread) = match app.session.active() {
+        Some(st) => {
+            let spread = d
+                .fields
+                .get("spread")
+                .and_then(parse_spread_ref)
+                .and_then(|sr| st.doc.spread(sr))
+                .map(|sp| (sp.id, sp.pages.iter().map(|p| p.id).collect()));
+            (Some((st.uid, st.identity_epoch)), spread)
+        }
+        None => (None, None),
+    };
+    app.ui.image_export_draft = Some(crate::state::ImageExportDraft { doc, spread, fields });
     app.select_tool("exportArea");
     app.status(crate::i18n::tr(&app.ui.language, EXPORT_AREA_HINT).to_string());
 }
