@@ -558,3 +558,22 @@ fn grow_overset_leaves_room_for_the_stroke() {
     assert!(crate::autosize::grow_overset(&mut d));
     assert!(!designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
 }
+
+/// A neighbour that was already overset must not lose more of its visible text either.
+#[test]
+fn grow_overset_keeps_the_frame_when_its_wrap_would_hide_more_of_an_overset_neighbour() {
+    let mut s = session();
+    let (a, a_sid) = frame(&mut s, [30.0, 30.0, 80.0, 70.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+    let (_, b_sid) = frame(&mut s, [100.0, 30.0, 180.0, 50.0], json!({}));
+    let mut d = (*s.doc().unwrap().doc).clone();
+    d.set_story_text(a_sid, "A single long line that is wider than 50 points").unwrap();
+    d.set_story_text(b_sid, LONG).unwrap();
+    d.item_mut(a).unwrap().wrap.mode = designcraft_doc::WrapMode::BoundingBox;
+    let visible = |d: &designcraft_doc::Document| designcraft_compose::compose_story(d, b_sid, &Default::default()).overset_at;
+    let shown = visible(&d);
+    assert!(shown.is_some_and(|n| n > 0), "the neighbour shows part of its text: {shown:?}");
+    let before = d.item(a).unwrap().inner_bounds();
+    assert!(!crate::autosize::grow_overset(&mut d));
+    assert_eq!(visible(&d), shown);
+    assert_eq!(d.item(a).unwrap().inner_bounds(), before);
+}

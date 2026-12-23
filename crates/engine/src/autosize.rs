@@ -43,8 +43,8 @@ pub fn apply(d: &mut Document, before: Option<&Document>) -> bool {
 /// InDesign grows such a frame when it opens the file. Opening still leaves every frame whose text
 /// fits at the size the file gives it (see the module comment), so only a frame whose story is
 /// overset is fitted, and never narrower or shorter. If resizing cannot cure the overset, the frame
-/// keeps its original size, as it does if growing it would leave a neighbouring story that fitted
-/// overset. The reference point, the minimum dimensions and the other options apply as in
+/// keeps its original size, as it does if growing it would hide any of a neighbouring story's
+/// text. The reference point, the minimum dimensions and the other options apply as in
 /// [`fitted`]. Returns whether any frame grew.
 pub fn grow_overset(d: &mut Document) -> bool {
     let todo: Vec<(ItemId, StoryId)> = candidates(d, None)
@@ -62,7 +62,7 @@ pub fn grow_overset(d: &mut Document) -> bool {
             let Some(tf) = item.text_frame() else { continue };
             let rp = tf.options.auto_size_ref;
             let old_path = item.path.clone();
-            let fitting = fitting_neighbours(d, fid, sid);
+            let neighbours = neighbour_extents(d, fid, sid);
             let (mut resized, mut cured) = (false, false);
             // The grown frame can reach wrap the stored one didn't: measure again with it.
             for _ in 0..3 {
@@ -81,7 +81,7 @@ pub fn grow_overset(d: &mut Document) -> bool {
             if !resized {
                 continue;
             }
-            if cured && !fitting.iter().any(|&other| is_overset(d, other)) {
+            if cured && neighbours.iter().all(|&(other, shown)| shown_extent(d, other) >= shown) {
                 grew = true;
             } else if let Some(it) = d.item_mut(fid) {
                 it.path = old_path;
@@ -99,10 +99,15 @@ fn is_overset(d: &Document, sid: StoryId) -> bool {
     designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset()
 }
 
-/// The stories that fit now and that resizing frame `fid` of story `sid` could push into overset:
-/// those with a frame on its spread, when its top-level item holds text wrap or `sid` anchors
+/// How far story `sid`'s text shows: the first overset byte, or [`usize::MAX`] if it all fits.
+fn shown_extent(d: &Document, sid: StoryId) -> usize {
+    designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).overset_at.unwrap_or(usize::MAX)
+}
+
+/// The stories that resizing frame `fid` of story `sid` could hide text of, with how far each shows
+/// now: those with a frame on its spread, when its top-level item holds text wrap or `sid` anchors
 /// wrapping objects. None otherwise.
-fn fitting_neighbours(d: &Document, fid: ItemId, sid: StoryId) -> Vec<StoryId> {
+fn neighbour_extents(d: &Document, fid: ItemId, sid: StoryId) -> Vec<(StoryId, usize)> {
     let Some(loc) = d.find(fid) else { return Vec::new() };
     let mut wraps = d.story(sid).is_some_and(wrap::has_wrapping_objects);
     if let Some(top) = loc.path.first().and_then(|&i| d.spread(loc.spread)?.items.get(i)) {
@@ -114,8 +119,7 @@ fn fitting_neighbours(d: &Document, fid: ItemId, sid: StoryId) -> Vec<StoryId> {
     d.stories
         .iter()
         .filter(|(id, st)| **id != sid && st.frames.iter().any(|&f| d.find(f).is_some_and(|l| l.spread == loc.spread)))
-        .map(|(id, _)| *id)
-        .filter(|&id| !is_overset(d, id))
+        .map(|(&id, _)| (id, shown_extent(d, id)))
         .collect()
 }
 
