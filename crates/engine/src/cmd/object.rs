@@ -1286,12 +1286,16 @@ pub(super) fn duplicate_from_sharing_names(
 }
 
 /// `ids` that exist in `d`, each once, with descendants of another selected item omitted, in
-/// back-to-front drawing order (top-level layer rank, parent spreads before document spreads, then
-/// tree path), so copy/paste and duplication preserve front/back arrangement without duplicating
-/// group members twice.
+/// back-to-front drawing order (top-level layer rank, parent spreads in inheritance order before
+/// document spreads, then tree path), so copy/paste and duplication preserve front/back arrangement
+/// without duplicating group members twice.
 pub(super) fn stacking_order(d: &Document, ids: &[ItemId]) -> Vec<(ItemId, ItemLoc)> {
+    let spread_key = |r: SpreadRef| match r {
+        SpreadRef::Parent(i) => (0u8, d.parent_chain(i).len(), i),
+        SpreadRef::Doc(i) => (1u8, 0, i),
+    };
     let mut seen = HashSet::new();
-    let mut out: Vec<(ItemId, ItemLoc, usize)> = Vec::new();
+    let mut out: Vec<(ItemId, ItemLoc, usize, (u8, usize, usize))> = Vec::new();
     for &id in ids {
         if !seen.insert(id) {
             continue;
@@ -1300,15 +1304,12 @@ pub(super) fn stacking_order(d: &Document, ids: &[ItemId]) -> Vec<(ItemId, ItemL
         let Some(top) = d.spread(loc.spread).and_then(|sp| loc.path.first().and_then(|&i| sp.items.get(i))) else {
             continue;
         };
-        out.push((id, loc, d.layer_rank(top.layer)));
+        let key = spread_key(loc.spread);
+        out.push((id, loc, d.layer_rank(top.layer), key));
     }
-    let spread_key = |r: SpreadRef| match r {
-        SpreadRef::Parent(i) => (0u8, i),
-        SpreadRef::Doc(i) => (1u8, i),
-    };
-    out.sort_by(|a, b| (a.2, spread_key(a.1.spread), &a.1.path).cmp(&(b.2, spread_key(b.1.spread), &b.1.path)));
+    out.sort_by(|a, b| (a.2, a.3, &a.1.path).cmp(&(b.2, b.3, &b.1.path)));
     let mut roots: Vec<(ItemId, ItemLoc)> = Vec::with_capacity(out.len());
-    for (id, loc, _) in out {
+    for (id, loc, _, _) in out {
         if roots.last().is_some_and(|(_, prev)| prev.spread == loc.spread && loc.path.starts_with(&prev.path)) {
             continue;
         }
@@ -5433,13 +5434,21 @@ mod arrange_tests {
         let bottom_layer = s.doc().unwrap().doc.default_layer();
         let top_layer = designcraft_doc::LayerId(s.execute("layer.new", &json!({"name": "Top"})).unwrap()["id"].as_u64().unwrap());
 
+        s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap();
+        s.execute("layout.parents.options", &json!({"parent": "A", "basedOn": "B"})).unwrap();
         let page_item = ItemId(s.execute("frame.create", &json!({"rect": [10, 10, 60, 60]})).unwrap()["id"].as_u64().unwrap());
         let parent_item = ItemId(
             s.execute("frame.create", &json!({"rect": [10, 10, 60, 60], "spread": {"kind": "parent", "index": 0}})).unwrap()["id"].as_u64().unwrap(),
         );
+        let parent_b_item = ItemId(
+            s.execute("frame.create", &json!({"rect": [10, 10, 60, 60], "spread": {"kind": "parent", "index": 1}})).unwrap()["id"].as_u64().unwrap(),
+        );
         assert_eq!(s.doc().unwrap().doc.find(parent_item).unwrap().spread, SpreadRef::Parent(0));
-        let ordered: Vec<ItemId> = stacking_order(&s.doc().unwrap().doc, &[page_item, parent_item]).into_iter().map(|(id, _)| id).collect();
-        assert_eq!(ordered, vec![parent_item, page_item], "parent items draw behind document items on the same layer");
+        assert_eq!(s.doc().unwrap().doc.find(parent_b_item).unwrap().spread, SpreadRef::Parent(1));
+        assert_eq!(s.doc().unwrap().doc.parent_chain(0), vec![1, 0]);
+        let ordered: Vec<ItemId> =
+            stacking_order(&s.doc().unwrap().doc, &[page_item, parent_item, parent_b_item]).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ordered, vec![parent_b_item, parent_item, page_item], "base parent draws behind dependent parent and document items");
 
         // Group on bottom_layer containing a member whose stale layer is top_layer draws behind an item on top_layer.
         let g_back = s.execute("frame.create", &json!({"rect": [100, 10, 150, 60]})).unwrap()["id"].as_u64().unwrap();
