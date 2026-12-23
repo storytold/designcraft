@@ -528,3 +528,20 @@ fn width_fitting_does_not_count_the_room_right_of_a_wrap() {
     let near = width(100.0);
     assert!(near > far + 20.0 && near < far + 100.0, "{near} vs {far}");
 }
+
+/// Wrap over the left of a width-only frame pushes a short line down at narrow widths. The frame
+/// grows until the line sits beside the wrap: its height can't take the line below it.
+#[test]
+fn width_fitting_widens_past_a_wrap_over_the_left_of_the_frame() {
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [30.0, 30.0, 80.0, 70.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+    let w = s.execute("frame.create", &json!({"rect": [0.0, 0.0, 90.0, 130.0], "content": "unassigned"})).unwrap()["id"].clone();
+    s.execute("object.textWrap", &json!({"ids": [w], "mode": "boundingBox"})).unwrap();
+    let mut d = (*s.doc().unwrap().doc).clone();
+    d.set_story_text(sid, "Hi").unwrap();
+    assert!(designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
+    assert!(crate::autosize::grow_overset(&mut d));
+    assert!(!designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
+    let b = d.item(id).unwrap().inner_bounds();
+    assert!(b.x1 > 90.0 && b.x1 < 130.0 && (b.height() - 40.0).abs() < 1e-3, "{b:?}");
+}

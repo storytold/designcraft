@@ -188,6 +188,8 @@ struct Measure {
     fits: bool,
     /// Baselines the lines stand on: a line split by wrap counts once.
     baselines: usize,
+    /// The lowest of those baselines: wrap can push the text down.
+    lowest: f64,
 }
 
 /// The frame's new inner bounds, if auto-size applies and they differ from the current ones.
@@ -251,7 +253,8 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
         let mut baselines: Vec<(u64, u64)> = ft.lines.iter().map(|l| (u64::from(l.column), l.baseline.to_bits())).collect();
         baselines.sort_unstable();
         baselines.dedup();
-        Some(Measure { height, width, fits: cs.overset_at.is_none(), baselines: baselines.len() })
+        let lowest = ft.lines.iter().map(|l| l.baseline).fold(0.0, f64::max);
+        Some(Measure { height, width, fits: cs.overset_at.is_none(), baselines: baselines.len(), lowest })
     };
     let measure = |aw: f64, ah: f64| compose(aw, ah, true);
     // Height of the text set `aw` wide (a multi-column frame by bisection: its text spreads over the
@@ -273,12 +276,16 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
     };
     // Width of the longest line set without breaks (plus a hair, so it doesn't break when set).
     // It is measured without wrap, whose cut would otherwise count the whole unused column, and
-    // widened only if wrap breaks the text at that width.
+    // widened only if wrap, at that width, breaks the text or pushes it lower than in the widest.
     let unbroken_width = || -> Option<f64> {
         let clear = compose(MAX_SIDE, MAX_SIDE, false)?;
         let width = clear.width + EPS;
-        let sets = |aw: f64| measure(aw, MAX_SIDE).is_some_and(|m| m.fits && m.baselines <= clear.baselines);
-        if sets(width) || !sets(MAX_SIDE) {
+        let widest = measure(MAX_SIDE, MAX_SIDE)?;
+        if !widest.fits || widest.baselines > clear.baselines {
+            return Some(width);
+        }
+        let sets = |aw: f64| measure(aw, MAX_SIDE).is_some_and(|m| m.fits && m.baselines <= clear.baselines && m.lowest <= widest.lowest + EPS);
+        if sets(width) {
             return Some(width);
         }
         let (mut lo, mut hi) = (width, MAX_SIDE);
