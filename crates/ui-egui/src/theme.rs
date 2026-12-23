@@ -63,6 +63,9 @@ pub struct Tokens {
     pub accent_strong: Color32,
     pub row_selected: Color32,
     pub pasteboard: Color32,
+    /// Line bounding each spread's own pasteboard, set apart from the pasteboard colour (darker, or
+    /// lighter in High Contrast).
+    pub pasteboard_border: Color32,
     pub ruler: Color32,
     pub ruler_tick: Color32,
     pub button: Color32,
@@ -114,6 +117,7 @@ impl Tokens {
         let high = contrast == craft_theme::Contrast::High;
         let text = c(C::TextNormal);
         let well = c(C::AccentSoft);
+        let pasteboard = c(C::SurfaceCanvas);
         Tokens {
             dark,
             app_bar: c(C::SurfaceChrome),
@@ -130,10 +134,11 @@ impl Tokens {
             icon: c(C::TextMuted),
             hover: c(C::StateHover),
             tool_active: c(C::StatePressed),
-            accent: c(C::AccentSolid),
-            accent_strong: c(C::AccentStrong),
+            accent: c(C::AccentIndicator),
+            accent_strong: c(C::AccentFill),
             row_selected: c(C::StateSelected),
-            pasteboard: c(C::SurfaceCanvas),
+            pasteboard,
+            pasteboard_border: if high { c(C::LineBorder) } else { pasteboard.lerp_to_gamma(Color32::BLACK, 0.35) },
             ruler: color(ruler),
             ruler_tick: c(C::LineMark),
             button: c(C::SurfaceControl),

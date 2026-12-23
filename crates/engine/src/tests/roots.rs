@@ -155,7 +155,7 @@ fn a_book_writes_its_chapters_only_inside_the_write_root() {
             let e = r.unwrap_err().to_string();
             assert!(e.contains("outside the write root"), "{command}: {e}");
         }
-        let e = s.execute("book.new", &json!({"path": p(&base.join("outside/b.dcbook"))})).unwrap_err().to_string();
+        let e = s.execute("book.new", &json!({"path": p(&base.join("outside/b.dcbook")), "discard": true})).unwrap_err().to_string();
         assert!(e.contains("outside the write root"), "{e}");
     });
     assert_eq!((std::fs::read(&chapter).unwrap(), std::fs::read(&second).unwrap()), before, "no chapter was rewritten");
