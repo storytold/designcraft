@@ -296,10 +296,8 @@ fn system_ui_fonts(craft: &'static [designcraft_fonts::CraftFont]) -> Option<Vec
     if cfg!(test) {
         // Tests install controlled faces in the process-wide database (`testing::font_with`),
         // so the set cannot be cached across them; a cached empty first call would otherwise
-        // hide every face a later test adds. Cataloging here is a no-op once it is done (the
-        // web has no system fonts).
-        #[cfg(not(target_arch = "wasm32"))]
-        let _ = db.load_system_fonts();
+        // hide every face a later test adds. The first family lookup catalogs the installed fonts,
+        // once per process: no scan here, it would run again for every window a test opens.
         return Some(installed_ui_fonts(db, craft));
     }
     if let Some(faces) = SYSTEM_FACES.get() {
