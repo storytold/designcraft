@@ -3339,3 +3339,24 @@ fn a_fill_level_gets_its_own_group_and_the_stroke_stays_opaque() {
     let strokes: Vec<f32> = ops.iter().filter(|(op, _)| op == "stroke path").map(|(_, a)| *a).collect();
     assert!(!strokes.is_empty() && strokes.iter().all(|a| *a > 0.999), "the stroke stays opaque: {ops:?}");
 }
+
+#[test]
+fn gradient_paragraph_shading_exports_a_shading() {
+    let mut d = Document::new(&NewDocument::default());
+    let mut gradient = designcraft_color::Gradient::default();
+    gradient.stops[0].color = designcraft_color::Color::rgb(1.0, 0.0, 0.0);
+    gradient.stops[1].color = designcraft_color::Color::rgb(0.0, 0.0, 1.0);
+    d.swatches.push(designcraft_color::Swatch {
+        name: "RedBlue".into(),
+        value: designcraft_color::SwatchValue::Gradient { gradient },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+    let para =
+        designcraft_doc::ParaAttrs { shading_on: Some(true), shading_color: Some("RedBlue".into()), shading_tint: Some(1.0), ..Default::default() };
+    let lid = d.default_layer();
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "Heading", ParaFormat { para, ..Default::default() }).unwrap();
+    let pdf = uncompressed(&d, PdfOptions::default());
+    assert!(pdf.contains("/ShadingType 2") || pdf.contains("/ShadingType2"), "paragraph shading must export a linear gradient");
+}

@@ -340,6 +340,21 @@ pub struct FrameText {
     pub objects: Vec<PlacedObject>,
 }
 
+impl FrameText {
+    /// The box a gradient on decoration `d` spans: its own, joined by the pieces of the same box
+    /// that touch it, so the separate edges of a border share one gradient.
+    pub fn deco_span(&self, d: &Deco) -> Rect {
+        let r = d.rect;
+        self.decos
+            .iter()
+            .filter(|o| d.paras.is_some() && d.role == DecoRole::Box && o.role == d.role && o.paras == d.paras)
+            .filter(|o| o.color == d.color && o.tint == d.tint)
+            .map(|o| o.rect)
+            .filter(|o| o.x0 <= r.x1 && r.x0 <= o.x1 && o.y0 <= r.y1 && r.y0 <= o.y1)
+            .fold(r, |a, b| a.union(b))
+    }
+}
+
 /// An anchored object placed in the text.
 #[derive(Clone, Debug)]
 pub struct PlacedObject {

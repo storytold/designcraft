@@ -11662,6 +11662,15 @@ fn rounded_border_corners_are_curves_and_dotted_borders_paint_their_gap_first() 
     assert_eq!(colors, ["[Paper]", "[Black]"]);
 }
 
+#[test]
+fn the_edges_of_a_border_share_one_gradient_box() {
+    let cs = bordered("Boxed text", Rect::new(0.0, 0.0, 300.0, 200.0), ParaAttrs::default());
+    let ft = &cs.frames[0];
+    let outer = ft.decos.iter().map(|dc| dc.rect).reduce(|a, b| a.union(b)).unwrap();
+    assert_eq!(ft.decos.len(), 4, "an edge a side");
+    assert!(ft.decos.iter().all(|dc| dc.rect != outer && ft.deco_span(dc) == outer), "every edge spans the whole border");
+}
+
 /// The width of the widest border edge (the top and bottom edges span the box).
 fn border_width(cs: &ComposedStory) -> f64 {
     cs.frames[0].decos.iter().filter(|dc| dc.color == "[Black]").map(|dc| dc.rect.width()).fold(0.0, f64::max)
