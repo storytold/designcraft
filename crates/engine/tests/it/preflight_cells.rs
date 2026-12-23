@@ -1,0 +1,100 @@
+//! Preflight and export warnings name a table cell whose fixed row height cuts what it holds.
+use designcraft_engine::Session;
+use serde_json::{Value, json};
+
+/// Two pages; a one-cell table holding `text` in a frame on page 1, its row exactly `height` high.
+fn session(text: &str, height: f64) -> (Session, u64, u64) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false})).unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [20, 20, 280, 180], "content": "text", "text": ""})).unwrap();
+    let sid = frame["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.setCell", &json!({"story": sid, "table": tid, "row": 0, "col": 0, "text": text})).unwrap();
+    s.execute("table.setRowHeight", &json!({"story": sid, "table": tid, "row": 0, "height": height, "mode": "exactly"})).unwrap();
+    (s, sid, tid)
+}
+
+fn overset(s: &mut Session) -> Vec<Value> {
+    let report = s.execute("preflight.run", &json!({})).unwrap();
+    report["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "overset").cloned().collect()
+}
+
+fn warnings(s: &mut Session, params: Value) -> Vec<String> {
+    let out = s.execute("file.exportPdf", &params).unwrap();
+    out["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str().map(str::to_string)).collect()
+}
+
+#[test]
+fn a_cut_table_cell_is_reported_until_its_row_holds_it() {
+    let (mut s, sid, tid) = session("First line\nSecond line\nThird line\nFourth line", 24.0);
+    let cell = format!("cell 0,0 of table {tid}");
+
+    let issues = overset(&mut s);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0]["severity"], "error");
+    assert_eq!(issues[0]["page"], 0);
+    let message = issues[0]["message"].as_str().unwrap();
+    assert!(message.contains(&cell) && message.contains("character"), "{message}");
+
+    let w = warnings(&mut s, json!({}));
+    assert!(w.iter().any(|w| w.starts_with("page 1:") && w.contains(&cell)), "{w:?}");
+    // The cell is on page 1, so an export of page 2 alone is missing nothing.
+    let w = warnings(&mut s, json!({"pages": "2"}));
+    assert!(!w.iter().any(|w| w.contains(&cell)), "{w:?}");
+
+    s.execute("table.setRowHeight", &json!({"story": sid, "table": tid, "row": 0, "height": 100.0, "mode": "exactly"})).unwrap();
+    assert!(overset(&mut s).is_empty());
+    let w = warnings(&mut s, json!({}));
+    assert!(!w.iter().any(|w| w.contains(&cell)), "{w:?}");
+}
+
+/// The cell's own text fits; only its footnote is left out.
+#[test]
+fn a_cut_footnote_in_a_table_cell_is_reported() {
+    let (mut s, sid, tid) = session("Reference.", 24.0);
+    assert!(overset(&mut s).is_empty());
+    s.edit(|d, _| {
+        let story = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+        let cell = story.find_table_mut(tid).unwrap().cell_mut(0, 0).unwrap();
+        cell.text.insert_note(5, "A footnote with more text than the row has room for.", Default::default());
+        Ok(())
+    })
+    .unwrap();
+
+    let issues = overset(&mut s);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    let message = issues[0]["message"].as_str().unwrap();
+    assert!(message.contains(&format!("cell 0,0 of table {tid}")) && message.contains("footnote"), "{message}");
+    assert!(!message.contains("character"), "{message}");
+    let w = warnings(&mut s, json!({}));
+    assert!(w.iter().any(|w| w.contains("footnote")), "{w:?}");
+}
+
+/// Only the empty last paragraph is cut. The footnote's reference is hidden, so no row height shows it.
+#[test]
+fn a_hidden_footnote_in_a_low_cell_is_not_reported() {
+    let (mut s, sid, tid) = session("Reference.\n", 24.0);
+    s.edit(|d, _| {
+        d.conditions.push(designcraft_doc::Condition { name: "Hidden".into(), color: [0, 0, 0], visible: false });
+        let story = d.story_mut(designcraft_doc::StoryId(sid)).unwrap();
+        let cell = story.find_table_mut(tid).unwrap().cell_mut(0, 0).unwrap();
+        cell.text.insert_note(5, "A hidden footnote.", Default::default());
+        let end = 5 + designcraft_doc::FOOTNOTE_REF.len_utf8();
+        cell.text.format_chars(5..end, |f| f.over.conditions = Some(vec!["Hidden".into()]));
+        Ok(())
+    })
+    .unwrap();
+    assert!(overset(&mut s).is_empty());
+    let w = warnings(&mut s, json!({}));
+    assert!(!w.iter().any(|w| w.contains("footnote")), "{w:?}");
+}
+
+/// A row too low for any line loses nothing when its cell is empty.
+#[test]
+fn an_empty_cell_in_a_low_row_is_not_reported() {
+    let (mut s, _, _) = session("", 3.0);
+    assert!(overset(&mut s).is_empty());
+    let w = warnings(&mut s, json!({}));
+    assert!(!w.iter().any(|w| w.contains("cell")), "{w:?}");
+}
