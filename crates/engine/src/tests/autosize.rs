@@ -545,3 +545,16 @@ fn width_fitting_widens_past_a_wrap_over_the_left_of_the_frame() {
     let b = d.item(id).unwrap().inner_bounds();
     assert!(b.x1 > 90.0 && b.x1 < 130.0 && (b.height() - 40.0).abs() < 1e-3, "{b:?}");
 }
+
+/// The part of a stroke inside the frame takes room from the text, so the fitted frame pads for it.
+#[test]
+fn grow_overset_leaves_room_for_the_stroke() {
+    let mut s = session();
+    let (id, sid) = frame(&mut s, [30.0, 30.0, 180.0, 70.0], json!({"autoSize": "heightOnly", "autoSizeReference": "topLeft"}));
+    let mut d = (*s.doc().unwrap().doc).clone();
+    d.set_story_text(sid, &LONG.repeat(2)).unwrap();
+    d.item_mut(id).unwrap().stroke = designcraft_doc::Stroke { swatch: "[Black]".into(), weight: 20.0, ..Default::default() };
+    assert!(d.item(id).unwrap().stroke_inside() > 0.0);
+    assert!(crate::autosize::grow_overset(&mut d));
+    assert!(!designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
+}

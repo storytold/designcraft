@@ -210,7 +210,9 @@ pub fn fitted(d: &Document, fid: ItemId, sid: StoryId) -> Option<Rect> {
         return None;
     }
     let inset = o.inset.map(|v| if v.is_finite() { v.clamp(0.0, MAX_SIDE) } else { 0.0 });
-    let (pad_w, pad_h) = (inset[1] + inset[3], inset[0] + inset[2]);
+    // The text area also loses the part of a visible stroke inside the frame, on each edge.
+    let stroke = item.stroke_inside().clamp(0.0, MAX_SIDE);
+    let (pad_w, pad_h) = (inset[1] + inset[3] + 2.0 * stroke, inset[0] + inset[2] + 2.0 * stroke);
     let specs = frame_specs(d, sid);
     let idx = specs.iter().position(|s| s.id == fid)?;
     let neighbours = wrap::neighbour_compositions(d, sid);
