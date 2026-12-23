@@ -91,7 +91,7 @@ fn links_to_other_computers_never_reach_the_file_system() {
     s.execute("book.open", &json!({"path": book.to_string_lossy()})).unwrap();
     let (list, seen) = crate::io::touched(|| s.execute("book.list", &json!({})).unwrap());
     assert!(seen.is_empty(), "{seen:?}");
-    assert_eq!(list["documents"][0]["pages"], 0);
+    assert_eq!(list["documents"][0]["status"], "refused");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

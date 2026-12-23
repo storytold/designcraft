@@ -52,7 +52,13 @@ pub const MAC_CONTENT_LEFT: f32 = MAC_LIGHTS_LEFT + 2.0 * MAC_LIGHT_PITCH + MAC_
 
 impl DesignApp {
     fn session_home(&mut self) {
+        self.home_over = self.session.active().map(|d| d.uid);
         self.ui.status = crate::i18n::tr(&self.ui.language, "Home").into();
+    }
+
+    /// Whether the start screen shows although a document is open (Home was pressed and nothing was opened since).
+    pub(crate) fn home_visible(&self) -> bool {
+        self.home_over.is_some() && self.home_over == self.session.active().map(|d| d.uid)
     }
 }
 

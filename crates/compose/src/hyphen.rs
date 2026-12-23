@@ -30,7 +30,8 @@
 //! English lookup order for each word:
 //! 1. the **dictionary** ([`Dictionary::en_us`]) — the public-domain Moby Hyphenator II word list
 //!    by Grady Ward (~160k words), stored compactly in `assets/hyphenation/en-us.dic`; simple
-//!    inflections (`'s`, `-s`, `-es`, `-ed`, `-d`) inherit the breaks of their stem;
+//!    inflections (`'s`, `-s`, `-es`, `-ed`, `-d`, `-ing`) inherit the breaks of their stem, and
+//!    `-ing` and `-ed` after t or d break off it;
 //! 2. **Liang patterns** ([`Patterns::en_us`]) for words not in the dictionary — our own pattern
 //!    set, trained from the same list by [`patgen`] (`examples/hyphgen.rs` regenerates both files);
 //! 3. a small syllable **heuristic** for words outside the pattern alphabet.
@@ -188,6 +189,32 @@ pub fn word_end(i: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) ->
     Some(j)
 }
 
+/// Where the letters from the word that ends at item `j` end when one or more `~` join them to
+/// the words after it (`alpha~bet`, `alpha~~bet`), for the hyphenation exceptions that name such a
+/// word. It stops at `limit`, the longest such word, so a long `a~a~a…` costs nothing past it,
+/// and a joined run longer than that is no candidate. `None` when no `~` with a letter after it
+/// follows.
+pub fn tilde_joined_end(j: usize, limit: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> Option<usize> {
+    let tilde = |k: usize| item(k).is_some_and(|(c, continues, no_break)| c == '~' && !continues && !no_break);
+    let mut end = j;
+    while end < limit && tilde(end) {
+        let mut after = end;
+        while tilde(after) {
+            after = after.saturating_add(1);
+        }
+        let Some(next) = word_end(after, &item) else { break };
+        if next > limit {
+            // Longer than any exception word: no exception names it, and a prefix isn't the word.
+            return None;
+        }
+        end = next;
+    }
+    if end >= limit && tilde(end) {
+        return None;
+    }
+    (end > j).then_some(end)
+}
+
 /// Whether the word `i..j` has a discretionary hyphen in it or right before it, which replaces
 /// automatic hyphenation.
 pub fn discretionary(i: usize, j: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> bool {
@@ -226,14 +253,38 @@ fn core_breaks(core: &[char], lang: Lang) -> (Vec<usize>, Source) {
     if let Some(m) = dict.get(&s) {
         return (from_mask(m, n), Source::Dictionary);
     }
-    // Inflections inherit the stem's breaks (the suffix adds no break of its own).
+    // Inflections inherit the stem's breaks. `-s`, `-es` and `-ed` after a vowel or other
+    // consonant add no syllable, hence no break; `-ed` after t or d does (af-flict-ed, field-ed,
+    // and ro-tat-ed from "rotate" + d), and breaks off the stem.
     for suf in ["'s", "s", "es", "ed", "d"] {
         if let Some(stem) = s.strip_suffix(suf)
             && stem.chars().count() >= 2
             && let Some(m) = dict.get(stem)
         {
-            return (from_mask(m, stem.chars().count()), Source::Dictionary);
+            let mut points = from_mask(m, stem.chars().count());
+            let syllabic = match suf {
+                "ed" => stem.ends_with(['t', 'd']),
+                "d" => stem.ends_with("te") || stem.ends_with("de"),
+                _ => false,
+            };
+            if syllabic && !points.contains(&(n - 2)) {
+                points.push(n - 2);
+            }
+            return (points, Source::Dictionary);
         }
+    }
+    // `-ing` is a syllable of its own and breaks off a stem the list has (staff-ing, stiff-ing,
+    // scoff-ing, pull-ing), which the patterns do not find after a doubled f. The rule is for any
+    // word ending in `ing` whose stem of three or more letters is in the list, not only a stem
+    // ending in a doubled f.
+    if let Some(stem) = s.strip_suffix("ing")
+        && stem.chars().count() >= 3
+        && let Some(m) = dict.get(stem)
+    {
+        let stem_len = stem.chars().count();
+        let mut points = from_mask(m, stem_len);
+        points.push(stem_len);
+        return (points, Source::Dictionary);
     }
     let pats = Patterns::en_us();
     if !pats.is_empty()
@@ -421,16 +472,25 @@ pub fn hyphen_points(word: &str, lim: &Limits) -> Vec<usize> {
 
 /// [`hyphen_points`] for a language.
 pub fn hyphen_points_in(word: &str, lim: &Limits, lang: Lang) -> Vec<usize> {
-    let chars: Vec<char> = word.chars().collect();
     let (pts, _) = word_breaks_in(word, lang);
     if pts.is_empty() {
         return pts;
     }
+    let chars: Vec<char> = word.chars().collect();
+    let allowed = within_limits(&chars, lim, lang);
+    pts.into_iter().filter(|&p| allowed(p)).collect()
+}
+
+/// The paragraph limits as a test of one hyphenation point of the word `chars` (a char index;
+/// the hyphen goes before that char), applied to the point's letter run: the run's minimum
+/// length, the letters before and after the point, and Hyphenate Capitalized Words. A point
+/// outside the word is not allowed.
+pub(crate) fn within_limits<'a>(chars: &'a [char], lim: &'a Limits, lang: Lang) -> impl Fn(usize) -> bool + 'a {
     let min_before = lim.after_first.max(1);
     let min_after = lim.before_last.max(1);
     let elides = matches!(lang, Lang::Patterns(hypher::Lang::French | hypher::Lang::Italian));
     // Run bounds of each point's letter run (trimmed of apostrophes).
-    let run_of = |p: usize| {
+    let run_of = move |p: usize| {
         let mut a = p;
         while a > 0 && is_word_char(chars[a - 1]) {
             a -= 1;
@@ -451,24 +511,28 @@ pub fn hyphen_points_in(word: &str, lim: &Limits, lang: Lang) -> Vec<usize> {
         }
         (a, b)
     };
-    pts.into_iter()
-        .filter(|&p| {
-            let (a, b) = run_of(p);
-            let run = &chars[a..b];
-            let letters = run.iter().filter(|c| c.is_alphabetic()).count();
-            if letters < lim.min_word.max(2) {
-                return false;
-            }
-            // Words in capitals (FERRUM COMMODI) hyphenate like capitalized words, as InDesign's: Hyphenate
-            // Capitalized Words off keeps both, acronyms included, whole.
-            if !lim.capitalized && run[0].is_uppercase() {
-                return false;
-            }
-            let before = chars[a..p].iter().filter(|c| c.is_alphabetic()).count();
-            let after = chars[p..b].iter().filter(|c| c.is_alphabetic()).count();
-            before >= min_before && after >= min_after
-        })
-        .collect()
+    move |p| {
+        if p > chars.len() {
+            return false;
+        }
+        let (a, b) = run_of(p);
+        if a > p || p > b {
+            return false;
+        }
+        let run = &chars[a..b];
+        let letters = run.iter().filter(|c| c.is_alphabetic()).count();
+        if letters < lim.min_word.max(2) {
+            return false;
+        }
+        // Words in capitals (FERRUM COMMODI) hyphenate like capitalized words, as InDesign's: Hyphenate
+        // Capitalized Words off keeps both, acronyms included, whole.
+        if !lim.capitalized && run[0].is_uppercase() {
+            return false;
+        }
+        let before = chars[a..p].iter().filter(|c| c.is_alphabetic()).count();
+        let after = chars[p..b].iter().filter(|c| c.is_alphabetic()).count();
+        before >= min_before && after >= min_after
+    }
 }
 
 /// `word` with `-` at every hyphenation point (tests and diagnostics).
@@ -630,6 +694,37 @@ mod tests {
         assert!(!h("changed").contains('-'));
         assert_eq!(h("NASA"), "NASA");
         assert_eq!(word_breaks("publication").1, Source::Dictionary);
+    }
+
+    #[test]
+    fn a_suffix_that_is_a_syllable_breaks_off_its_stem() {
+        // Break points of each word measured in InDesign 2026 (English: USA), the word set alone in
+        // a frame: none of these is in the word list, and the patterns find none of the breaks
+        // after the stem.
+        for (word, points) in [
+            ("staffing", vec![5]),
+            ("stiffing", vec![5]),
+            ("scoffing", vec![5]),
+            ("sniffing", vec![5]),
+            ("afflicted", vec![2, 7]),
+            ("rotated", vec![2, 5]),
+            ("fielded", vec![5]),
+            ("threaded", vec![6]),
+            ("targeted", vec![3, 6]),
+            ("conducted", vec![3, 7]),
+        ] {
+            assert_eq!(word_breaks(word).0, points, "{word}");
+        }
+        // The suffix adds a syllable only after t or d: "-ed" after any other letter leaves the
+        // stem's breaks alone.
+        assert_eq!(word_breaks("restrained").0, vec![2]);
+        assert_eq!(h("Staffing"), "Staff-ing");
+        assert_eq!(h("afflicted"), "af-flict-ed");
+        // The two-letter "ed" is allowed by the default limits (as InDesign's) and dropped by the
+        // limit of three letters before the last break.
+        let three = Limits { before_last: 3, ..Limits::default() };
+        assert_eq!(hyphen_points("afflicted", &Limits::default()), vec![2, 7]);
+        assert_eq!(hyphen_points("afflicted", &three), vec![2]);
     }
 
     #[test]
