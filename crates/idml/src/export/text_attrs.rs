@@ -186,7 +186,10 @@ impl<'a> Ex<'a> {
         if let Some(c) = &a.kenten_character
             && !c.is_empty()
         {
-            el.set("KentenKind", "Custom");
+            // Kenten that is off keeps its mark without being switched back on.
+            if a.kenten != Some(false) {
+                el.set("KentenKind", "Custom");
+            }
             el.set("KentenCustomCharacter", c);
         }
         if let Some(v) = a.tate_chu_yoko_x_offset {

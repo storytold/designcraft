@@ -17,20 +17,28 @@ use crate::{DocState, EngineError, Result, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.exportIdml", "Export IDML…", [], None,
-            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written. An own-file path refuses with onDiskChanged if the disk contents changed, or diskVersionUnavailable when verification is unavailable; use a different path to keep the edits",
+            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written and when next or previous page number markers are written as the current page number. An own-file path refuses with onDiskChanged if the disk contents changed, or diskVersionUnavailable when verification is unavailable; use a different path to keep the edits",
             has_doc, export_idml),
         cmd!(noundo "file.openIdml", "Open IDML", [], None,
-            "{path | base64, name?} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile}",
-            always, open_idml),
+        "{path | base64, name?, askProfiles?, profiles? (as file.open)} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile; colorProfiles, profileQuestions? (as file.open)}",
+        always, |s, p| {
+            // Refused before anything opens.
+            super::edit::profile_choices(p, "file.openIdml", true)?;
+            let r = open_idml(s, p)?;
+            super::file::open_profiles(s, p, "file.openIdml", r)
+        }),
     ]
 }
 
 fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
-    let opts = designcraft_idml::ExportOptions { embed_images: p.get("embedImages").and_then(Value::as_bool).unwrap_or(true) };
     // A data-merge preview's fill is session state: the unfilled template is exported (as
     // `file.serialize` and the saves write it).
     let doc = st.preview_stash.as_deref().unwrap_or(st.doc.as_ref());
+    let opts = designcraft_idml::ExportOptions {
+        embed_images: p.get("embedImages").and_then(Value::as_bool).unwrap_or(true),
+        ink_densities: idml_ink_densities(doc),
+    };
     let (bytes, warnings) = idml_bytes(doc, &opts)?;
     let mut out = match str_param(p, "path") {
         Some(path) => {
@@ -62,6 +70,28 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
     })
 }
 
+/// Each ink's resolved neutral density by name, as the Ink Manager shows it: the IDML export
+/// writes these (the IDML crate can't compute spot defaults from the output colour setup).
+pub(crate) fn idml_ink_densities(doc: &Document) -> std::collections::BTreeMap<String, f32> {
+    designcraft_pdf::inks::ink_list(doc).into_iter().filter_map(|i| i.neutral_density.map(|d| (i.name, d))).collect()
+}
+
+/// Drops imported densities equal to the ink's default as the Ink Manager computes it (through the
+/// working CMYK space), which the IDML reader can only approximate for spots not defined in CMYK.
+fn drop_default_densities(d: &mut Document) {
+    for ink in designcraft_pdf::inks::ink_list(d) {
+        let typed = d.inks.settings(&ink.name).and_then(|s| s.neutral_density);
+        if let (Some(t), Some(def)) = (typed, ink.default_neutral_density)
+            && (t - def).abs() <= 0.0005
+        {
+            d.inks.set(&ink.name, |s| s.neutral_density = None);
+        }
+    }
+}
+
+/// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
+/// write it).
+///
 /// Each placement gets its own embedded variant so two frames sharing a PDF can
 /// choose different layers. The live document and original linked bytes stay untouched.
 ///
@@ -70,13 +100,25 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
 /// note text. Endnote variants are prepared too, but IDML endnote structures/artwork are not
 /// serialized yet (see `docs/pdf-layer-visibility.md`).
 /// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
-/// write it).
+/// write it). The warnings also say when buttons and form fields are left out, for a save as much
+/// as an export.
 pub(crate) fn idml_bytes(doc: &Document, opts: &designcraft_idml::ExportOptions) -> Result<(Vec<u8>, Vec<String>)> {
+    // Every IDML write gives inks the densities the Ink Manager shows.
+    let with_densities;
+    let opts = if opts.ink_densities.is_empty() {
+        with_densities = designcraft_idml::ExportOptions { ink_densities: idml_ink_densities(doc), ..opts.clone() };
+        &with_densities
+    } else {
+        opts
+    };
     let (doc, unread) = with_recorded_boxes(doc);
     let doc = doc.as_ref();
     let layer_doc = with_pdf_layer_variants(doc, opts.embed_images)?;
     let (bytes, mut warnings) = designcraft_idml::export_idml_report(layer_doc.as_ref().unwrap_or(doc), opts);
     warnings.extend(unread);
+    if doc.placed_items().into_iter().any(|it| it.button.is_some() || it.form_field.is_some()) {
+        warnings.push("buttons and form fields are not written to IDML".into());
+    }
     Ok((bytes, warnings))
 }
 
@@ -205,7 +247,21 @@ fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Documen
 /// the paths the package names, and its PDF crops resolved. The graphics read stay embedded: the
 /// document is a throwaway one (revert, a book's chapter, a page to place), so its files are not
 /// hashed, proxied or kept in the linked-byte store ([`import_idml_linking`] links them).
-pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<Document> {
+/// `font_scope` holds the package's Document Fonts ([`super::file::document_fonts`]), 0 for none.
+pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Path>, font_scope: u32) -> designcraft_idml::Result<Document> {
+    import_idml_confined_report(bytes, package, font_scope).map(|(d, _)| d)
+}
+
+/// The warnings an IDML import gave about single stories, for a caller that takes only some of them.
+pub(crate) type StoryWarnings = std::collections::HashMap<designcraft_doc::StoryId, Vec<String>>;
+
+/// [`import_idml_confined`] with the warnings about single stories
+/// ([`designcraft_idml::Imported::story_warnings`]).
+pub(crate) fn import_idml_confined_report(
+    bytes: &[u8],
+    package: Option<&std::path::Path>,
+    font_scope: u32,
+) -> designcraft_idml::Result<(Document, StoryWarnings)> {
     let read = |link: &str| -> Option<Vec<u8>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -217,15 +273,19 @@ pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Pat
             None
         }
     };
-    let mut d = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph_char)?.document;
+    let glyph = |family: &str, style: &str, gid: u32| glyph_char_in(font_scope, family, style, gid);
+    let imported = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph)?;
+    let mut d = imported.document;
     resolve_pdf_crops(&mut d, &std::collections::HashMap::new());
-    Ok(d)
+    drop_default_densities(&mut d);
+    Ok((d, imported.story_warnings))
 }
 
-/// [`import_idml_confined`] with each graphic read from a file linked to it
+/// [`import_idml_confined_report`] with each graphic read from a file linked to it
 /// ([`designcraft_doc::Storage::Linked`]), as opening the package links them.
-pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<Document> {
-    import_within(bytes, package, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES).map(|(document, _, _)| document)
+pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<(Document, StoryWarnings)> {
+    import_within(bytes, package, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES, false, 0)
+        .map(|imported| (imported.document, imported.story_warnings))
 }
 
 /// The character that draws glyph `gid` of an available font `family` `style`, for a bullet IDML
@@ -233,7 +293,13 @@ pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path
 /// file, so neither another style nor a substitute font may stand in. With no style named the
 /// bullet is drawn in the paragraph's style, so every style of the family must agree.
 pub(crate) fn glyph_char(family: &str, style: &str, gid: u32) -> Option<char> {
-    let fonts = designcraft_fonts::FontDb::global().scoped(0);
+    glyph_char_in(0, family, style, gid)
+}
+
+/// [`glyph_char`] in the fonts of `scope` too: a package's Document Fonts, loaded before it is
+/// imported, so a bullet font it ships finds its glyph.
+fn glyph_char_in(scope: u32, family: &str, style: &str, gid: u32) -> Option<char> {
+    let fonts = designcraft_fonts::FontDb::global().scoped(scope);
     let in_style = |style: &str| fonts.exact_face(family, style).and_then(|face| face.char_for_glyph(gid));
     if !style.is_empty() {
         return in_style(style);
@@ -265,7 +331,9 @@ fn import_report_with_previews(
     package: Option<&std::path::Path>,
     previews: &std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
 ) -> Result<(Document, Vec<String>, std::collections::HashMap<String, designcraft_doc::StoryId>)> {
-    import_within(bytes, package, previews, designcraft_doc::asset_data::MAX_LINKED_BYTES).map_err(|e| EngineError::Other(e.to_string()))
+    import_within(bytes, package, previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, false, 0)
+        .map(|imported| (imported.document, imported.warnings, imported.story_ids))
+        .map_err(|e| EngineError::Other(e.to_string()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -277,13 +345,34 @@ struct ResolvedFile {
     linked: Option<(designcraft_doc::AssetData, String)>,
 }
 
+/// What [`import_within`] made of a package.
+struct Within {
+    document: Document,
+    warnings: Vec<String>,
+    story_ids: std::collections::HashMap<String, designcraft_doc::StoryId>,
+    story_warnings: StoryWarnings,
+    /// The proxies left for the links worker of the document's state ([`super::native_links::prepare`]).
+    pending: Vec<super::native_links::Pending>,
+}
+
+/// Import IDML `bytes`, linking each graphic to the file it was read from. With `defer_proxies`
+/// a linked graphic's proxy is left for the links worker (`pending`), so a package with many
+/// large images opens without decoding each of them first; else it is made here. A graphic whose
+/// package preview shows only part of the image keeps its proxy made here even with
+/// `defer_proxies`, since the preview stands in only when no proxy can be made. Glyph bullets
+/// are looked up in the fonts of `font_scope` too (0: the shared fonts only).
 fn import_within(
     bytes: &[u8],
     package: Option<&std::path::Path>,
     previews: &std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
     cap: u64,
-) -> designcraft_idml::Result<(Document, Vec<String>, std::collections::HashMap<String, designcraft_doc::StoryId>)> {
+    defer_proxies: bool,
+    font_scope: u32,
+) -> designcraft_idml::Result<Within> {
     crate::asset_io::install();
+    let pending = std::cell::RefCell::new(Vec::<super::native_links::Pending>::new());
+    #[cfg(target_arch = "wasm32")]
+    let _ = defer_proxies;
     #[cfg(not(target_arch = "wasm32"))]
     let resolved_links = std::cell::RefCell::new(std::collections::HashMap::<String, (String, bool)>::new());
     #[cfg(not(target_arch = "wasm32"))]
@@ -338,7 +427,8 @@ fn import_within(
             let crop_size = (!asset.content_box_pending())
                 .then(|| asset.data.embedded_bytes().cloned().and_then(|b| super::file::crop_pdf_from(asset, &b)))
                 .flatten();
-            if let Some((data, hash)) = link_read_file_with(asset, package, existing, from_resident) {
+            let deferred = defer_proxies.then_some(&pending);
+            if let Some((data, hash)) = link_read_file_with(asset, package, existing, from_resident, deferred) {
                 if let Some(size) = crop_size {
                     crop_sizes.borrow_mut().insert((data.key(), asset.page, asset.pdf_crop), size);
                 }
@@ -352,8 +442,13 @@ fn import_within(
         #[cfg(target_arch = "wasm32")]
         let _ = (link, asset);
     };
-    let designcraft_idml::Imported { mut document, warnings, story_ids, .. } =
-        designcraft_idml::import_idml_linked(bytes, &read, previews, &glyph_char, &link_asset)?;
+    let designcraft_idml::Imported { mut document, warnings, story_ids, story_warnings, .. } = designcraft_idml::import_idml_linked(
+        bytes,
+        &read,
+        previews,
+        &|family, style, gid| glyph_char_in(font_scope, family, style, gid),
+        &link_asset,
+    )?;
     #[cfg(not(target_arch = "wasm32"))]
     for asset in document.assets.values_mut() {
         if asset.storage != designcraft_doc::Storage::Linked
@@ -372,11 +467,12 @@ fn import_within(
     }
     #[cfg(not(target_arch = "wasm32"))]
     resolve_pdf_crops(&mut document, &crop_sizes.borrow());
+    drop_default_densities(&mut document);
     #[cfg(target_arch = "wasm32")]
     resolve_pdf_crops(&mut document, &std::collections::HashMap::new());
     #[cfg(not(target_arch = "wasm32"))]
     resolve_packaged_links(&mut document, package);
-    Ok((document, warnings, story_ids))
+    Ok(Within { document, warnings, story_ids, story_warnings, pending: pending.into_inner() })
 }
 
 /// `asset`, whose embedded bytes were just read from the file its link names, as a linked asset
@@ -385,7 +481,7 @@ fn import_within(
 /// [`shows_whole`]), else one made from the file, else the preview.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 fn link_read_file(asset: &mut designcraft_doc::Asset, package: Option<&std::path::Path>) {
-    let _ = link_read_file_with(asset, package, None, false);
+    let _ = link_read_file_with(asset, package, None, false, None);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -394,6 +490,7 @@ fn link_read_file_with(
     package: Option<&std::path::Path>,
     existing: Option<(designcraft_doc::SourceKey, String)>,
     from_resident: bool,
+    deferred: Option<&std::cell::RefCell<Vec<super::native_links::Pending>>>,
 ) -> Option<(designcraft_doc::AssetData, String)> {
     let bytes = asset.data.embedded_bytes().cloned()?;
     let path = asset.link.clone()?;
@@ -412,9 +509,24 @@ fn link_read_file_with(
     };
     // The fingerprint kept by the read (none for a file just written: its hash tells its bytes).
     let file = super::links::FileLink::of(std::path::Path::new(&path), asset.link_fingerprint);
-    super::links::link_to_file_under(asset, bytes, file, key, hash.clone(), package, whole);
-    if asset.storage == designcraft_doc::Storage::Linked && asset.proxy.is_none() {
-        asset.proxy = fallback;
+    match deferred {
+        // A partial preview stands in only when no proxy can be made, which is known only once
+        // one is tried: that graphic's proxy is made now.
+        Some(pending) if fallback.is_none() => {
+            if let Some(work) = super::links::link_to_file_deferred(asset, bytes, file, key, hash.clone(), package, whole) {
+                let mut pending = pending.borrow_mut();
+                // Placements of one file's page share its key and page, and so the proxy made for it.
+                if !pending.iter().any(|p| p.same_as(&work)) {
+                    pending.push(work);
+                }
+            }
+        }
+        _ => {
+            super::links::link_to_file_under(asset, bytes, file, key, hash.clone(), package, whole);
+            if asset.storage == designcraft_doc::Storage::Linked && asset.proxy.is_none() {
+                asset.proxy = fallback;
+            }
+        }
     }
     (asset.storage == designcraft_doc::Storage::Linked).then(|| (asset.data.clone(), hash))
 }
@@ -630,7 +742,13 @@ pub(crate) fn resolve_packaged_links(document: &mut Document, package: Option<&s
         }
         let Some(path) = packaged_link_candidates(link, Some(package)).into_iter().find(|p| crate::io::is_file(p)) else { continue };
         // Another file than the link named, found again by name: the bytes weren't read from it.
-        std::sync::Arc::make_mut(asset).set_link(Some(path.to_string_lossy().into_owned()), None);
+        // A graphic that follows its file (auto-embedded) keeps the size it recorded with an
+        // unverified time, so its status and Update check the found file's bytes against its hash.
+        let kept = asset
+            .link_fingerprint
+            .filter(|_| asset.auto_embedded)
+            .map(|f| designcraft_doc::Fingerprint { size: f.size, mtime: super::links::UNVERIFIED_MTIME });
+        std::sync::Arc::make_mut(asset).set_link(Some(path.to_string_lossy().into_owned()), kept);
     }
 }
 
@@ -719,15 +837,20 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     } else {
         bytes
     };
-    let (mut d, import_warnings, story_ids) = import_report_with_previews(&bytes, package, &previews)?;
+    // The package's fonts first: a bullet stored as a glyph of a font it ships is read from it.
+    let (fonts, faces, font_warnings) = match package.and_then(std::path::Path::to_str) {
+        Some(path) => super::file::document_fonts(path),
+        None => (None, 0, Vec::new()),
+    };
+    let font_scope = fonts.as_ref().map_or(0, |scope| scope.0);
+    let Within { document: mut d, warnings: import_warnings, story_ids, pending, .. } =
+        import_within(&bytes, package, &previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, true, font_scope)
+            .map_err(|e| EngineError::Other(e.to_string()))?;
+    d.font_scope = font_scope;
     warnings.extend(import_warnings);
     if !title.is_empty() {
         d.title = title;
     }
-    let (fonts, faces, font_warnings) = match package.and_then(std::path::Path::to_str) {
-        Some(path) => super::file::load_document_fonts(&mut d, path),
-        None => (None, 0, Vec::new()),
-    };
     warnings.extend(font_warnings);
     warnings.extend(super::style::grep_style_warnings(&d));
     let warning_items: Vec<Value> = warnings.iter().map(|w| warning_item(&d, &story_ids, w).map_or(Value::Null, |i| json!(i.0))).collect();
@@ -742,6 +865,7 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     };
     let mut st = DocState::new(d, path);
     st.fonts = fonts;
+    super::native_links::prepare(&mut st, pending);
     let i = s.add_document(st);
     Ok(json!({"index": i, "documentFonts": faces, "warnings": warnings, "warningItems": warning_items}))
 }
@@ -812,7 +936,7 @@ mod tests {
             Arc::make_mut(asset).link = Some(link.into());
             Ok(Value::Null)
         })?;
-        let bytes = designcraft_idml::export_idml_with(&session.doc()?.doc, &designcraft_idml::ExportOptions { embed_images });
+        let bytes = designcraft_idml::export_idml_with(&session.doc()?.doc, &designcraft_idml::ExportOptions { embed_images, ..Default::default() });
         Ok((bytes, png))
     }
 
@@ -820,32 +944,60 @@ mod tests {
     /// that draws that glyph in the font, which a Webdings arrow needs (#2620).
     #[test]
     fn a_glyph_bullet_opens_as_the_character_of_that_glyph() {
-        use std::io::{Read, Write};
         let gid = designcraft_fonts::FontDb::global().face("Source Serif 4", "Regular").glyph_for('§');
         assert_ne!(gid, 0);
-        let mut session = Session::new();
-        session.execute("file.new", &json!({})).unwrap();
-        let idml = designcraft_idml::export_idml(&session.doc().unwrap().doc);
-        let style = format!(
-            r#"<ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList"><Properties><BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="{gid}"/><BulletsFont type="string">Source Serif 4</BulletsFont><BulletsFontStyle type="string">Regular</BulletsFontStyle></Properties></ParagraphStyle></RootParagraphStyleGroup>"#
-        );
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(idml)).unwrap();
-        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for i in 0..zip.len() {
-            let mut f = zip.by_index(i).unwrap();
-            let mut part = String::new();
-            f.read_to_string(&mut part).unwrap();
-            if f.name().unwrap() == "Resources/Styles.xml" {
-                assert!(part.contains("</RootParagraphStyleGroup>"));
-                part = part.replace("</RootParagraphStyleGroup>", &style);
-            }
-            out.start_file(f.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
-            out.write_all(part.as_bytes()).unwrap();
-        }
-        let (d, warnings) = import_report(&out.finish().unwrap().into_inner(), None).unwrap();
+        let (d, warnings) = import_report(&with_glyph_bullet("Source Serif 4", gid).unwrap(), None).unwrap();
         let (p, _) = d.styles.resolve_para_style("Arrow");
         assert_eq!((p.bullet_char.as_str(), p.bullet_font.as_str()), ("§", "Source Serif 4"));
         assert!(!warnings.iter().any(|w| w.contains("bullet glyph")), "{warnings:?}");
+    }
+
+    /// A glyph bullet in a font the package ships in its Document Fonts folder, and that isn't
+    /// installed, opens as the font's character: the folder's fonts are loaded before the import.
+    #[test]
+    fn a_glyph_bullet_finds_its_font_in_the_packages_document_fonts() {
+        let family = "DC Packaged Arrows";
+        let gid = designcraft_fonts::FontDb::global().face("Source Sans 3", "Regular").glyph_for('X');
+        assert_ne!(gid, 0);
+        let font = designcraft_fonts::testing::font_mapping(family, &[('➔', 'X')]).unwrap();
+        let dir = std::env::temp_dir().join(format!("dc-idml-packaged-bullet-font-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(designcraft_fonts::DOCUMENT_FONTS_FOLDER)).unwrap();
+        std::fs::write(dir.join(designcraft_fonts::DOCUMENT_FONTS_FOLDER).join("arrows.ttf"), font).unwrap();
+        let package = dir.join("x.idml");
+        std::fs::write(&package, with_glyph_bullet(family, gid).unwrap()).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.openIdml", &json!({"path": package.to_string_lossy()})).unwrap();
+        let (p, _) = s.doc().unwrap().doc.styles.resolve_para_style("Arrow");
+        assert_eq!((p.bullet_char.as_str(), p.bullet_font.as_str()), ("➔", family));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A new document's IDML with a paragraph style "Arrow" whose bullet is glyph `gid` of
+    /// `family` (Regular), as InDesign stores a bullet from a symbol font.
+    fn with_glyph_bullet(family: &str, gid: u32) -> std::result::Result<Vec<u8>, Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        let mut session = Session::new();
+        session.execute("file.new", &json!({}))?;
+        let idml = designcraft_idml::export_idml(&session.doc()?.doc);
+        let style = format!(
+            r#"<ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList"><Properties><BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="{gid}"/><BulletsFont type="string">{family}</BulletsFont><BulletsFontStyle type="string">Regular</BulletsFontStyle></Properties></ParagraphStyle></RootParagraphStyleGroup>"#
+        );
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(idml))?;
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i)?;
+            let mut part = String::new();
+            f.read_to_string(&mut part)?;
+            let name = f.name()?.to_string();
+            if name == "Resources/Styles.xml" {
+                assert!(part.contains("</RootParagraphStyleGroup>"));
+                part = part.replace("</RootParagraphStyleGroup>", &style);
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default())?;
+            out.write_all(part.as_bytes())?;
+        }
+        Ok(out.finish()?.into_inner())
     }
 
     #[test]
@@ -853,7 +1005,10 @@ mod tests {
         let mut session = Session::new();
         session.execute("file.new", &json!({})).unwrap();
         session.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
-        let idml = designcraft_idml::export_idml_with(&session.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true });
+        let idml = designcraft_idml::export_idml_with(
+            &session.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() },
+        );
         let (d, _, story_ids) = import_report_with_previews(&idml, None, &std::collections::HashMap::new()).unwrap();
         let (self_id, sid) = story_ids.iter().find(|(_, sid)| d.stories.get(sid).is_some_and(|s| !s.frames.is_empty())).unwrap();
         let frame = d.stories[sid].frames[0];
@@ -942,6 +1097,31 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Opening a package leaves its linked graphics' proxies to the links worker, so a book with
+    /// hundreds of large images opens without decoding each of them first. The proxy still comes.
+    #[test]
+    fn opening_a_package_makes_its_proxies_in_the_background() {
+        let dir = std::env::temp_dir().join(format!("dc-idml-deferred-proxy-{}", std::process::id()));
+        let path = dir.join("Links").join("logo.png");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (idml, png) = linked_idml("/original-computer/project/logo.png", false).unwrap();
+        std::fs::write(&path, &png).unwrap();
+        let package = dir.join("x.idml");
+        std::fs::write(&package, &idml).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.openIdml", &json!({"path": package.to_string_lossy()})).unwrap();
+        let has_proxy = |s: &Session| {
+            let asset = s.doc().unwrap().doc.assets.values().next().cloned().unwrap();
+            assert_eq!(asset.storage, designcraft_doc::Storage::Linked);
+            asset.proxy.is_some()
+        };
+        assert!(!has_proxy(&s), "the open didn't make the proxy");
+        crate::cmd::native_links::wait(&mut s);
+        assert!(has_proxy(&s), "the worker's proxy is added");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A document's stored preview stands in for a linked file only when it decodes and shows
     /// the whole image, within the proxy limits (made again when bigger); otherwise the proxy is
     /// made from the file.
@@ -978,6 +1158,57 @@ mod tests {
         assert_eq!(linked_with(png(2048, 1024)).0, (1024, 512), "made again within the limits");
         assert_eq!(linked_with(png(100, 100)).0, (400, 200), "a crop of the image: made from the file");
         assert_eq!(linked_with(b"not an image".to_vec()).0, (400, 200), "undecodable: made from the file");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With the proxies left for the links worker, a graphic's own preview decides what is left:
+    /// none when a preview shows the whole image, and none when it shows only part of it (its
+    /// proxy is made then, since the preview stands in only when no proxy can be made). Placements
+    /// of one page of a file share one piece of work; another page of it is its own.
+    #[test]
+    fn deferred_proxies_follow_the_preview_and_share_a_page() {
+        let dir = std::env::temp_dir().join(format!("dc-idml-deferred-previews-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("photo.png");
+        let png = |width: u32, height: u32| designcraft_render::Rendered { width, height, pixels: vec![255; (width * height * 4) as usize] }.to_png();
+        let original = png(400, 200);
+        std::fs::write(&path, &original).unwrap();
+        let graphic = |preview: Option<Vec<u8>>, page: u32| designcraft_doc::Asset {
+            name: "photo.png".into(),
+            mime: "image/png".into(),
+            link: Some(path.to_str().unwrap().into()),
+            data: designcraft_doc::AssetData::embedded(original.clone()),
+            pixels: Some((400, 200)),
+            page,
+            proxy: preview.map(|p| designcraft_doc::Proxy {
+                mime: "image/png".into(),
+                pixels: (1, 1),
+                data: designcraft_doc::AssetData::embedded(p),
+            }),
+            ..Default::default()
+        };
+        let link = |mut a: designcraft_doc::Asset, existing, pending: &std::cell::RefCell<Vec<super::super::native_links::Pending>>| {
+            let known = link_read_file_with(&mut a, None, existing, true, Some(pending));
+            (a, known.unwrap())
+        };
+
+        let pending = std::cell::RefCell::new(Vec::new());
+        let (whole, _) = link(graphic(Some(png(100, 50)), 0), None, &pending);
+        assert!(pending.borrow().is_empty(), "a preview of the whole image stands in: nothing is left");
+        assert_eq!(whole.proxy.map(|p| p.pixels), Some((100, 50)));
+
+        let (partial, _) = link(graphic(Some(png(100, 100)), 0), None, &pending);
+        assert!(pending.borrow().is_empty(), "a partial preview leaves nothing to the worker");
+        assert_eq!(partial.proxy.map(|p| p.pixels), Some((400, 200)), "its proxy is made from the file during the import");
+
+        let (first, (data, hash)) = link(graphic(None, 0), None, &pending);
+        assert!(first.proxy.is_none());
+        assert_eq!(pending.borrow().len(), 1, "no preview: the proxy is left for the worker");
+        let shared = Some((data.key(), hash));
+        let (_, _) = link(graphic(None, 0), shared.clone(), &pending);
+        assert_eq!(pending.borrow().len(), 1, "two placements of one page share one piece of work");
+        let (_, _) = link(graphic(None, 1), shared, &pending);
+        assert_eq!(pending.borrow().len(), 2, "another page of the file has its own");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1140,20 +1371,20 @@ mod tests {
         let package = dir.join("x.idml");
 
         // Over the cap: read_packaged_link skips the file without reading its bytes.
-        let (skipped, _, _) = import_within(&idml, Some(&package), &Default::default(), (png.len() - 1) as u64).unwrap();
+        let skipped = import_within(&idml, Some(&package), &Default::default(), (png.len() - 1) as u64, false, 0).unwrap().document;
         let skipped_asset = skipped.assets.values().next().unwrap();
         assert_eq!(skipped_asset.storage, designcraft_doc::Storage::Embedded);
         assert!(skipped_asset.data.is_empty());
 
         // Within the cap: imported directly into Storage::Linked.
-        let (linked, _, _) = import_within(&idml, Some(&package), &Default::default(), png.len() as u64).unwrap();
+        let linked = import_within(&idml, Some(&package), &Default::default(), png.len() as u64, false, 0).unwrap().document;
         let asset = linked.assets.values().next().unwrap();
         assert_eq!(asset.storage, designcraft_doc::Storage::Linked);
         assert!(asset.data.embedded_bytes().is_none());
         assert_eq!(super::super::links::status_cached(asset, None, &mut Default::default()), "ok");
 
         // A throwaway confined import reads the file but keeps its bytes embedded.
-        let confined = import_idml_confined(&idml, Some(&package)).unwrap();
+        let confined = import_idml_confined(&idml, Some(&package), 0).unwrap();
         let confined_asset = confined.assets.values().next().unwrap();
         assert_eq!(confined_asset.storage, designcraft_doc::Storage::Embedded);
         assert_eq!(confined_asset.data.embedded_bytes().map(|b| b.as_slice()), Some(png.as_slice()));
@@ -1214,7 +1445,10 @@ mod tests {
             doc_src.execute("edit.deselectAll", &json!({})).unwrap();
             doc_src.execute("file.place", &json!({"path": pdf_path, "pdfCrop": "trim", "width": 630, "x": x, "y": 10})).unwrap();
         }
-        let idml = designcraft_idml::export_idml_with(&doc_src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false });
+        let idml = designcraft_idml::export_idml_with(
+            &doc_src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() },
+        );
         // Drop the second placement's GraphicBounds so `resolve_pdf_crops` must also apply the
         // precomputed crop size to a boundsless frame after linking.
         let idml = rewrite_spreads_xml(&idml, |xml| {
@@ -1262,7 +1496,10 @@ mod tests {
             Ok(Value::Null)
         })
         .unwrap();
-        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true });
+        let idml = designcraft_idml::export_idml_with(
+            &src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() },
+        );
         // Strip only the second <Contents> element so the embedded graphic appears first and still
         // shares its LinkResourceURI with the later linked placement.
         let idml = rewrite_spreads_xml(&idml, |xml| {
@@ -1332,7 +1569,10 @@ mod tests {
             Ok(Value::Null)
         })
         .unwrap();
-        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false });
+        let idml = designcraft_idml::export_idml_with(
+            &src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() },
+        );
         let imported = import(&idml, Some(&dir.path().join("x.idml"))).unwrap();
 
         // Both URI spellings of page 1 Trim deduplicate once resolved to the same path; page 2 and
@@ -1361,18 +1601,19 @@ mod tests {
         };
 
         let mut first = make_asset(&original);
-        let (first_data, first_hash) = link_read_file_with(&mut first, None, None, false).unwrap();
+        let (first_data, first_hash) = link_read_file_with(&mut first, None, None, false, None).unwrap();
 
         // Same bytes re-read from disk keep the existing SourceKey and hash.
         let mut same = make_asset(&original);
-        let (same_data, same_hash) = link_read_file_with(&mut same, None, Some((first_data.key(), first_hash.clone())), false).unwrap();
+        let (same_data, same_hash) = link_read_file_with(&mut same, None, Some((first_data.key(), first_hash.clone())), false, None).unwrap();
         assert_eq!(same_data.key(), first_data.key());
         assert_eq!(same_hash, first_hash);
 
         // Modified bytes re-read from disk must mint a fresh SourceKey and updated hash.
         std::fs::write(&path, &modified).unwrap();
         let mut changed = make_asset(&modified);
-        let (changed_data, changed_hash) = link_read_file_with(&mut changed, None, Some((first_data.key(), first_hash.clone())), false).unwrap();
+        let (changed_data, changed_hash) =
+            link_read_file_with(&mut changed, None, Some((first_data.key(), first_hash.clone())), false, None).unwrap();
         assert_ne!(changed_data.key(), first_data.key());
         assert_eq!(changed_hash, crate::asset_io::content_hash(&modified));
         assert_eq!(changed.link_hash.as_deref(), Some(changed_hash.as_str()));

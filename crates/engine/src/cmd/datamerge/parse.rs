@@ -65,9 +65,10 @@ pub fn parse_csv(s: &str) -> Vec<Vec<String>> {
     parse_delimited(s, ',').map(|rows| rows.into_iter().map(|r| r.cells).collect()).unwrap_or_default()
 }
 
-/// UTF-8 text (optional BOM) into a table. `delimiter` overrides sniffing.
+/// Text into a table: UTF-8 (optional BOM), UTF-16 with a BOM, or a Windows code page, which
+/// adds a warning. `delimiter` overrides sniffing.
 pub fn table_from_bytes(bytes: &[u8], name: &str, delimiter: Option<Delimiter>) -> Result<Table, String> {
-    let text = decode_utf8(bytes, name)?;
+    let (text, not_utf8) = decode(bytes, name)?;
     let delim = match delimiter {
         Some(d) => d,
         None => sniff(name, &text),
@@ -75,6 +76,7 @@ pub fn table_from_bytes(bytes: &[u8], name: &str, delimiter: Option<Delimiter>) 
     let raw = parse_delimited(&text, delim.char())?;
     let mut table = table_from_raw(&raw)?;
     table.delimiter = delim;
+    table.warnings.splice(0..0, not_utf8);
     Ok(table)
 }
 
@@ -365,8 +367,35 @@ pub fn status_of(path: &Path, previous: Option<Fingerprint>) -> SourceStatus {
     }
 }
 
-fn decode_utf8(bytes: &[u8], name: &str) -> Result<String, String> {
-    craft_csv::decode_utf8(bytes).map_err(|_| format!("{name} is not UTF-8"))
+/// Spreadsheet apps save CSV in the system's code page unless told otherwise, and as UTF-16 for
+/// "Unicode text"; those decode with a guessed code page rather than being refused. UTF-16
+/// without a byte order mark would decode as a NUL between letters, so it is refused.
+fn decode(bytes: &[u8], name: &str) -> Result<(String, Option<String>), String> {
+    let utf16 = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+    let (text, guessed) = match craft_csv::decode_utf8(bytes) {
+        Ok(text) => (text, false),
+        Err(_) => (craft_csv::decode_text(bytes), !utf16),
+    };
+    if !utf16 && bare_utf16(bytes) {
+        return Err(format!("{name} looks like UTF-16 without a byte order mark. Save it as UTF-8 CSV."));
+    }
+    let damaged = utf16 && (bytes.len() % 2 == 1 || text.contains('\u{FFFD}'));
+    let warning =
+        (guessed || damaged).then(|| format!("{name} has text that is not UTF-8, so some letters may be wrong. Save it as UTF-8 CSV to keep them."));
+    Ok((text, warning))
+}
+
+/// UTF-16 text without a byte order mark: at least half of the code units have a zero byte on
+/// the same side, as Latin text does, or at least two aligned line breaks or separators have one,
+/// as in other scripts. A stray NUL in UTF-8 text is not enough.
+fn bare_utf16(bytes: &[u8]) -> bool {
+    let units = bytes.len() / 2;
+    let chunks = bytes.as_chunks::<2>().0;
+    let zeros = |side: usize| chunks.iter().filter(|unit| unit.get(side) == Some(&0)).count();
+    let breaks = |side: usize| {
+        chunks.iter().filter(|unit| unit.get(side) == Some(&0) && matches!(unit.get(1 - side), Some(b'\n' | b'\r' | b',' | b';' | b'\t'))).count()
+    };
+    units > 0 && (0..2).any(|side| zeros(side) * 2 >= units || breaks(side) >= 2)
 }
 
 fn sniff(name: &str, text: &str) -> Delimiter {

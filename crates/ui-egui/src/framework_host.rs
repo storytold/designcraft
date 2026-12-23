@@ -22,6 +22,15 @@ impl Commands for DcCommands {
     }
 }
 
+/// The file service framework features pick files through (Import Theme… in Preferences); its panels are the app's
+/// (`DesignApp::file_panels`).
+static FILES: std::sync::OnceLock<Arc<dyn craft_host::Files>> = std::sync::OnceLock::new();
+
+/// Installs the file service of the first app made; the hosts built from then on use it.
+pub(crate) fn set_files(files: Arc<dyn craft_host::Files>) {
+    let _ = FILES.set(files);
+}
+
 /// The host for the interface language `lang` (`UiState::language`): the same `Arc` every frame, so the framework does not
 /// build its views again.
 pub(crate) fn host(lang: &str) -> Arc<Host> {
@@ -31,9 +40,25 @@ pub(crate) fn host(lang: &str) -> Arc<Host> {
         return host.clone();
     }
     let info = AppInfo { id: "designcraft", name: "DesignCraft", version: env!("CARGO_PKG_VERSION") };
-    let host = Arc::new(Host::builder(info).commands(Arc::new(DcCommands { lang: lang.to_owned() })).build());
+    let mut builder = Host::builder(info).commands(Arc::new(DcCommands { lang: lang.to_owned() }));
+    if let Some(files) = FILES.get() {
+        builder = builder.files(files.clone());
+    }
+    #[cfg(test)]
+    let builder = builder.i18n(pinned_region());
+    let host = Arc::new(builder.build());
     hosts.push((lang.to_owned(), host.clone()));
     host
+}
+
+/// The catalogs of a test's host: English only, with numbers written as in the US. Without them the framework writes and reads
+/// numbers in the machine's own region (a German one has "42,875 pt", and reads "12.5" as 125), which the suite's
+/// expectations do not follow; CI's is a US one.
+#[cfg(test)]
+fn pinned_region() -> Arc<craft_i18n::I18n> {
+    let (i18n, _) = craft_i18n::I18n::from_owned([], &[]);
+    i18n.set_region(&craft_i18n::Region::from_tag("en-US"), craft_i18n::Digits::Locale);
+    Arc::new(i18n)
 }
 
 /// The words of a framework component in `lang`: each word reads as the app's translation of its English text, and stays
