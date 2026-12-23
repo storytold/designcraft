@@ -529,8 +529,12 @@ pub(crate) fn follow_styles(d: &mut Document, before: &designcraft_doc::Styles, 
 /// region style. As in [`strip_cell_styles`], a fill set by hand keeps both its colour and tint, and
 /// an edge that goes back to a new cell's stroke loses its drawing priority.
 fn restyle_stripped_cell(cell: &mut designcraft_doc::Cell, old: &designcraft_doc::CellChain, new: &designcraft_doc::CellChain) {
-    let styled = old.expected();
-    let fill = (cell.fill != styled.fill || cell.fill_tint != styled.fill_tint).then(|| (cell.fill.clone(), cell.fill_tint));
+    // The same test as `reset_chain`'s: a tint within the tolerance of the style's is not a hand-set one.
+    let overridden = old.overrides(cell);
+    let fill = [designcraft_doc::CellAttr::Fill, designcraft_doc::CellAttr::FillTint]
+        .iter()
+        .any(|a| overridden.contains(a))
+        .then(|| (cell.fill.clone(), cell.fill_tint));
     let (strokes, defined, overrides) = (cell.strokes.clone(), cell.stroke_defined, cell.border_overrides);
     designcraft_doc::restyle_cell(cell, old, new, true);
     if let Some((color, tint)) = fill {

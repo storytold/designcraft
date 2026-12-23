@@ -681,3 +681,18 @@ fn a_region_style_takes_over_a_stripped_cell_without_its_edge_priority_or_half_i
     let kept = cell(&s, 1);
     assert_eq!((kept.fill, kept.fill_tint), (hand.fill, hand.fill_tint), "the hand-set fill stays whole");
 }
+
+#[test]
+fn a_tint_within_the_tolerance_of_the_deleted_styles_is_not_a_hand_set_fill() {
+    let (mut s, sid, table) = table_session();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Paper]", "tint": 0.25})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Left", "fill": "[Black]", "tint": 0.75})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "leftColumn": "Left"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    // A tint a hair off the style's, as a number typed in can be.
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "tint": 0.7500001})).unwrap();
+
+    s.execute("style.cell.delete", &json!({"name": "Left", "preserveFormatting": false})).unwrap();
+    let cell = s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(0, 0).unwrap().clone();
+    assert_eq!((cell.style.as_str(), cell.fill.as_str(), cell.fill_tint), ("Body", "[Paper]", 0.25));
+}
