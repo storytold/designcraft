@@ -180,6 +180,10 @@ pub struct Styles {
     /// Export Tagging per style (`p:Name` or `c:Name`): the HTML tag and class for EPUB/HTML.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub export_tags: std::collections::BTreeMap<String, ExportTag>,
+    /// The paragraph style rules that are copies of inherited ones, by style name
+    /// ([`Self::drop_stale_rule_copies`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub rule_copies: std::collections::BTreeMap<String, RuleCopy>,
     pub paragraph: Vec<ParagraphStyle>,
     pub character: Vec<CharacterStyle>,
     pub object: Vec<ObjectStyle>,
@@ -198,6 +202,18 @@ pub struct Styles {
     /// ([`crate::Document::drop_legacy_graphic_frame_stroke`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub graphic_frame_stroke_current: bool,
+}
+
+/// Character style rules a paragraph style holds only to restate inherited ones: IDML import
+/// gives a style its own copy when the inherited character style would pick the wrong face there.
+/// Only the rule fields are set.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RuleCopy {
+    /// What the style was given.
+    pub copy: ParaAttrs,
+    /// What it inherited then.
+    pub from: ParaAttrs,
 }
 
 /// A style's Export Tagging.
@@ -234,6 +250,7 @@ impl Default for Styles {
             composite_fonts: Vec::new(),
             mojikumi_tables: Vec::new(),
             export_tags: Default::default(),
+            rule_copies: Default::default(),
             paragraph: vec![
                 ParagraphStyle {
                     name: NO_PARA_STYLE.into(),
@@ -873,6 +890,72 @@ impl Styles {
     /// The paragraph style chain from root to `name` (cycle-safe): resolution starts at its first.
     pub fn para_chain(&self, name: &str) -> Vec<&ParagraphStyle> {
         Self::para_chain_by(name, |n| self.para(n))
+    }
+
+    /// The character style rules a paragraph style based on `parent` inherits, the other
+    /// attributes unset. `find` as in [`Self::para_chain_by`].
+    pub fn inherited_rules<'a>(parent: Option<&str>, find: impl Fn(&str) -> Option<&'a ParagraphStyle>) -> ParaAttrs {
+        let mut rules = ParaAttrs::default();
+        let chain = parent.map(|p| Self::para_chain_by(p, find)).unwrap_or_default();
+        // The style itself takes one of the chain's places.
+        for p in chain.iter().skip(chain.len().saturating_sub(MAX_DEPTH - 1)) {
+            rules.drop_cap_style = p.para.drop_cap_style.clone().or(rules.drop_cap_style);
+            rules.nested_styles = p.para.nested_styles.clone().or(rules.nested_styles);
+            rules.grep_styles = p.para.grep_styles.clone().or(rules.grep_styles);
+            rules.nested_line_styles = p.para.nested_line_styles.clone().or(rules.nested_line_styles);
+            rules.bullet_char_style = p.para.bullet_char_style.clone().or(rules.bullet_char_style);
+            rules.number_char_style = p.para.number_char_style.clone().or(rules.number_char_style);
+        }
+        rules
+    }
+
+    /// The rules set in `set` were given to paragraph style `name` by hand: they are no longer
+    /// copies, even where the value is the same.
+    pub fn keep_rules(&mut self, name: &str, set: &ParaAttrs) {
+        let Some(c) = self.rule_copies.get_mut(name) else { return };
+        macro_rules! keep {
+            ($($field:ident),*) => {$(
+                if set.$field.is_some() {
+                    c.copy.$field = None;
+                }
+            )*};
+        }
+        keep!(drop_cap_style, nested_styles, grep_styles, nested_line_styles, bullet_char_style, number_char_style);
+    }
+
+    /// Remove the copied rules ([`Self::rule_copies`]) whose inherited rule has changed, so their
+    /// styles inherit again. A rule changed on the style itself is its own from then on.
+    pub fn drop_stale_rule_copies(&mut self) {
+        let mut copies = std::mem::take(&mut self.rule_copies);
+        // Again after a removal: it changes what the styles further down inherit.
+        loop {
+            let mut removed = false;
+            copies.retain(|name, c| {
+                let Some(i) = self.paragraph.iter().position(|s| &s.name == name) else { return false };
+                let parent = self.paragraph[i].based_on.as_deref();
+                let now = Self::inherited_rules(parent, |n| self.para(n));
+                let own = &mut self.paragraph[i].para;
+                macro_rules! check {
+                    ($($field:ident),*) => {$(
+                        if c.copy.$field.is_some() {
+                            if own.$field != c.copy.$field {
+                                c.copy.$field = None;
+                            } else if now.$field != c.from.$field {
+                                own.$field = None;
+                                c.copy.$field = None;
+                                removed = true;
+                            }
+                        }
+                    )*};
+                }
+                check!(drop_cap_style, nested_styles, grep_styles, nested_line_styles, bullet_char_style, number_char_style);
+                c.copy != ParaAttrs::default()
+            });
+            if !removed {
+                break;
+            }
+        }
+        self.rule_copies = copies;
     }
 
     /// The paragraph styles by name, the first of each name (as [`Self::para`] finds it), for

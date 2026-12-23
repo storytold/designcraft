@@ -351,6 +351,10 @@ fn merge(
         lists.extend(style.para.list_name.iter().cloned());
         carry_export_tag(&src.styles, &mut styles, 'p', &theirs.name, &style.name);
         loaded.push((true, style.name.clone()));
+        // What comes in is the style's own.
+        if action == Action::Replace {
+            styles.rule_copies.remove(&style.name);
+        }
         match styles.para_mut(&style.name) {
             Some(m) if action == Action::Replace => {
                 // A copy without a shortcut leaves the document's own.
@@ -398,6 +402,8 @@ fn merge(
             }
         }
     }
+    // A replaced parent's rules may have changed under a copy of them.
+    styles.drop_stale_rule_copies();
     let looped = based_on_loop(&styles, &loaded);
     // A loaded style keeps its shortcut only while it is a chord a style may hold and no other style holds it.
     let dropped = super::style::drop_taken_shortcuts(&mut styles, &claiming);

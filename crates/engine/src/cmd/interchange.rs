@@ -649,24 +649,27 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         *rule_style = candidate;
     };
 
+    // The rules each style had before any was rewritten, its own over the inherited ones.
+    let original_rules: Vec<_> = styles
+        .paragraph
+        .iter()
+        .map(|s| {
+            let parent = s.based_on.as_deref();
+            let find = |n: &str| para_idx.get(n).and_then(|&i| styles.paragraph.get(i));
+            let mut rules = designcraft_doc::Styles::inherited_rules(parent, find);
+            rules.merge(&s.para);
+            rules
+        })
+        .collect();
+
     // Each paragraph style compensates the rules in effect for it, its own or inherited, for its
     // own fonts. Parents go first, so a child is compared with what it now inherits.
     for &idx in &para_order {
         let s = &styles.paragraph[idx];
         let name = s.name.clone();
-        let mut inherited = designcraft_doc::ParaAttrs::default();
-        if let Some(parent) = s.based_on.as_deref() {
-            let chain = designcraft_doc::Styles::para_chain_by(parent, |n| para_idx.get(n).and_then(|&i| styles.paragraph.get(i)));
-            // The style itself takes one of the chain's places.
-            for p in chain.iter().skip(chain.len().saturating_sub(STYLE_CHAIN_DEPTH - 1)) {
-                inherited.drop_cap_style = p.para.drop_cap_style.clone().or(inherited.drop_cap_style);
-                inherited.nested_styles = p.para.nested_styles.clone().or(inherited.nested_styles);
-                inherited.grep_styles = p.para.grep_styles.clone().or(inherited.grep_styles);
-                inherited.nested_line_styles = p.para.nested_line_styles.clone().or(inherited.nested_line_styles);
-                inherited.bullet_char_style = p.para.bullet_char_style.clone().or(inherited.bullet_char_style);
-                inherited.number_char_style = p.para.number_char_style.clone().or(inherited.number_char_style);
-            }
-        }
+        let parent = s.based_on.as_deref();
+        let inherited = designcraft_doc::Styles::inherited_rules(parent, |n| para_idx.get(n).and_then(|&i| styles.paragraph.get(i)));
+        let original = original_rules[idx].clone();
         let orig_p = chain_fonts(&orig_para, &name, STYLE_CHAIN_DEPTH);
         let new_p = chain_fonts(&rew_para, &name, STYLE_CHAIN_DEPTH);
         let orig_pk = chain_fonts(&orig_kenten_para, &name, STYLE_CHAIN_DEPTH);
@@ -678,18 +681,43 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
             compensate_rule(rule, &name, bullet, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr);
         };
         let Some(s) = styles.paragraph.get_mut(idx) else { continue };
-        compensate_in_context(&mut s.para.drop_cap_style, inherited.drop_cap_style, |r| compensate(r, None));
-        compensate_in_context(&mut s.para.nested_styles, inherited.nested_styles, |rules| {
+        let mut copy = designcraft_doc::RuleCopy::default();
+        compensate_in_context(&mut s.para.drop_cap_style, original.drop_cap_style, &inherited.drop_cap_style, &mut copy.copy.drop_cap_style, |r| {
+            compensate(r, None)
+        });
+        compensate_in_context(&mut s.para.nested_styles, original.nested_styles, &inherited.nested_styles, &mut copy.copy.nested_styles, |rules| {
             rules.iter_mut().for_each(|r| compensate(&mut r.style, None));
         });
-        compensate_in_context(&mut s.para.grep_styles, inherited.grep_styles, |rules| {
+        compensate_in_context(&mut s.para.grep_styles, original.grep_styles, &inherited.grep_styles, &mut copy.copy.grep_styles, |rules| {
             rules.iter_mut().for_each(|r| compensate(&mut r.style, None));
         });
-        compensate_in_context(&mut s.para.nested_line_styles, inherited.nested_line_styles, |rules| {
-            rules.iter_mut().for_each(|r| compensate(&mut r.style, None));
-        });
-        compensate_in_context(&mut s.para.bullet_char_style, inherited.bullet_char_style, |r| compensate(r, Some(bullet)));
-        compensate_in_context(&mut s.para.number_char_style, inherited.number_char_style, |r| compensate(r, None));
+        compensate_in_context(
+            &mut s.para.nested_line_styles,
+            original.nested_line_styles,
+            &inherited.nested_line_styles,
+            &mut copy.copy.nested_line_styles,
+            |rules| {
+                rules.iter_mut().for_each(|r| compensate(&mut r.style, None));
+            },
+        );
+        compensate_in_context(
+            &mut s.para.bullet_char_style,
+            original.bullet_char_style,
+            &inherited.bullet_char_style,
+            &mut copy.copy.bullet_char_style,
+            |r| compensate(r, Some(bullet)),
+        );
+        compensate_in_context(
+            &mut s.para.number_char_style,
+            original.number_char_style,
+            &inherited.number_char_style,
+            &mut copy.copy.number_char_style,
+            |r| compensate(r, None),
+        );
+        if copy.copy != designcraft_doc::ParaAttrs::default() {
+            copy.from = inherited;
+            styles.rule_copies.insert(name.clone(), copy);
+        }
     }
 
     // The chains as they are now: what a run inherits is read from them, not predicted.
@@ -830,14 +858,32 @@ fn bullet_override<'a>(fonts: &'a std::collections::HashMap<String, (String, Str
     }
 }
 
-/// Run `compensate` on the rule in effect, `own` or else `inherited`, and set it on the style where
-/// it is its own or no longer what it inherits.
-fn compensate_in_context<T: Clone + PartialEq>(own: &mut Option<T>, inherited: Option<T>, compensate: impl FnOnce(&mut T)) {
-    let Some(mut rule) = own.clone().or_else(|| inherited.clone()) else { return };
-    compensate(&mut rule);
-    if own.is_some() || inherited.as_ref() != Some(&rule) {
-        *own = Some(rule);
+/// Run `compensate` on the rule `original`ly in effect for a style and set it on the style where
+/// it is its own or no longer what it inherits now, noting in `copy` a rule the style did not have.
+/// A style that had no rule but would now inherit one gets an empty rule.
+fn compensate_in_context<T: Clone + PartialEq + Default>(
+    own: &mut Option<T>,
+    original: Option<T>,
+    inherited: &Option<T>,
+    copy: &mut Option<T>,
+    compensate: impl FnOnce(&mut T),
+) {
+    let rule = match original {
+        Some(mut rule) => {
+            compensate(&mut rule);
+            rule
+        }
+        // Past the chain limit before: an ancestor's copy brought the rule into reach.
+        None if inherited.is_some() => T::default(),
+        None => return,
+    };
+    if own.is_none() {
+        if inherited.as_ref() == Some(&rule) {
+            return;
+        }
+        *copy = Some(rule.clone());
     }
+    *own = Some(rule);
 }
 
 /// The font family and style the Based On chain from style `start` gives, the nearest style that
@@ -3464,6 +3510,91 @@ mod nested_layer_tests {
             let rule = doc.styles.resolve_para_style(name).0.bullet_char_style;
             assert_eq!(rule_face(&doc, name, &rule, true), face, "{name}");
         }
+    }
+
+    #[test]
+    fn idml_compensated_rules_keep_the_original_based_on_depth() {
+        add_font(&[(1, "DC DeepFam"), (2, "Bold"), (6, "DCDeepFam-Bold")]);
+        add_font(&[(1, "DC DeepFam Book"), (2, "Regular"), (6, "DCDeepFamBook-Regular")]);
+        add_font(&[(1, "DC DeepOther"), (2, "Regular"), (6, "DCDeepOther-Regular")]);
+        add_font(&[(1, "DC DeepOther"), (2, "Bold"), (6, "DCDeepOther-Bold")]);
+        let fonts = fonts_xml(&[("DC DeepFam", "Book", "DCDeepFamBook-Regular"), ("DC DeepFam", "Bold", "DCDeepFam-Bold")]);
+
+        // P32's chain is P32 to P1, so P0's rule never reached it, though it reaches P31.
+        let mut styles = vec![para_style("Deep0", None, Some("DC DeepFam"), Some("Book"))];
+        styles[0].para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "DeepBold".into(), pattern: "b".into() }]);
+        styles.push(para_style("Deep1", Some("Deep0"), Some("DC DeepOther"), Some("Regular")));
+        for i in 2..=32 {
+            styles.push(para_style(&format!("Deep{i}"), Some(&format!("Deep{}", i - 1)), None, None));
+        }
+        let bold = char_style("DeepBold", None, Some("Bold"));
+
+        let mut doc = font_doc(styles, vec![bold], "abc", &["Deep32"], vec![run(3, "", None)]);
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+
+        let last = doc.styles.resolve_para_style("Deep31").0;
+        assert_eq!(rule_face(&doc, "Deep31", &last.grep_styles[0].style, false), pair("DC DeepOther", "Bold"));
+        assert_eq!(doc.styles.resolve_para_style("Deep32").0.grep_styles, vec![], "Deep32 had no GREP style");
+    }
+
+    #[test]
+    fn idml_compensated_inherited_rules_follow_their_parent() {
+        add_font(&[(1, "DC LinkFam"), (2, "Bold"), (6, "DCLinkFam-Bold")]);
+        add_font(&[(1, "DC LinkFam Book"), (2, "Regular"), (6, "DCLinkFamBook-Regular")]);
+        add_font(&[(1, "DC LinkOther"), (2, "Regular"), (6, "DCLinkOther-Regular")]);
+        add_font(&[(1, "DC LinkOther"), (2, "Bold"), (6, "DCLinkOther-Bold")]);
+        add_font(&[(1, "DC LinkThird"), (2, "Regular"), (6, "DCLinkThird-Regular")]);
+        add_font(&[(1, "DC LinkThird"), (2, "Bold"), (6, "DCLinkThird-Bold")]);
+        let fonts = fonts_xml(&[("DC LinkFam", "Book", "DCLinkFamBook-Regular"), ("DC LinkFam", "Bold", "DCLinkFam-Bold")]);
+
+        let grep = |style: &str| Some(vec![designcraft_doc::GrepStyle { style: style.into(), pattern: "b".into() }]);
+        let mut parent = para_style("LinkParent", None, Some("DC LinkFam"), Some("Book"));
+        parent.para.drop_cap_style = Some("LinkBold".into());
+        parent.para.nested_styles = Some(vec![designcraft_doc::NestedStyle { style: "LinkBold".into(), ..Default::default() }]);
+        parent.para.grep_styles = grep("LinkBold");
+        parent.para.nested_line_styles = Some(vec![designcraft_doc::NestedLineStyle { style: "LinkBold".into(), lines: 1 }]);
+        parent.para.bullet_char_style = Some("LinkBold".into());
+        parent.para.number_char_style = Some("LinkBold".into());
+        let child = para_style("LinkChild", Some("LinkParent"), Some("DC LinkOther"), Some("Regular"));
+        let grandchild = para_style("LinkGrandchild", Some("LinkChild"), Some("DC LinkThird"), Some("Regular"));
+        let own = para_style("LinkOwn", Some("LinkParent"), Some("DC LinkOther"), Some("Regular"));
+        let bold = char_style("LinkBold", None, Some("Bold"));
+
+        let mut doc = font_doc(vec![parent, child, grandchild, own], vec![bold], "abc", &["LinkChild"], vec![run(3, "", None)]);
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+        let mut s = Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        s.edit(|d, _| {
+            d.styles = doc.styles.clone();
+            Ok(())
+        })
+        .unwrap();
+        let edit = |s: &mut Session, name: &str, para: serde_json::Value| {
+            s.execute("style.paragraph.edit", &serde_json::json!({"name": name, "para": para})).unwrap();
+        };
+        let rules = |s: &Session, name: &str| {
+            let pp = s.doc().unwrap().doc.styles.resolve_para_style(name).0;
+            (pp.drop_cap_style, pp.nested_styles, pp.grep_styles, pp.nested_line_styles, pp.bullet_char_style, pp.number_char_style)
+        };
+        // A rule the child is given itself stays, and renaming a character style keeps the link.
+        edit(&mut s, "LinkOwn", serde_json::json!({"dropCapStyle": "LinkBold"}));
+        s.execute("style.character.edit", &serde_json::json!({"name": "LinkBold", "rename": "LinkStrong"})).unwrap();
+        let grandchild_rules = rules(&s, "LinkGrandchild");
+        assert!(!grandchild_rules.2.is_empty());
+        edit(&mut s, "LinkParent", serde_json::json!({"leftIndent": 3}));
+        assert_eq!(rules(&s, "LinkGrandchild"), grandchild_rules, "an edit of something else leaves the rules");
+
+        edit(
+            &mut s,
+            "LinkParent",
+            serde_json::json!({"dropCapStyle": "", "nestedStyles": [], "grepStyles": [], "nestedLineStyles": [],
+                "bulletCharStyle": "", "numberCharStyle": ""}),
+        );
+        for name in ["LinkChild", "LinkGrandchild"] {
+            assert_eq!(rules(&s, name), rules(&s, "LinkParent"), "{name}");
+        }
+        assert_eq!(rules(&s, "LinkOwn").0, "LinkStrong");
+        assert!(rules(&s, "LinkOwn").2.is_empty(), "its copied rules go all the same");
     }
 
     #[test]

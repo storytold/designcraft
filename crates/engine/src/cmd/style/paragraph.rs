@@ -353,9 +353,11 @@ pub(super) fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Va
             let style = d.styles_mut().para_mut(&name).ok_or_else(|| bad(command, "paragraph style no longer exists"))?;
             style.para.merge(&para_changes);
             style.chars.merge(&char_changes);
+            d.styles_mut().keep_rules(&name, &para_changes);
             // Minimum ≤ Desired ≤ Maximum holds in the rows the redefinition changes, over the
             // styles based on this one and the paragraphs that use them.
             let rows = crate::cmd::text::justification_rows_changed(&before, &d.styles.resolve_para_style(&name).0);
+            d.styles_mut().drop_stale_rule_copies();
             check_justification_after_edit(d, &name, rows, command)?;
         } else {
             let style =
@@ -781,6 +783,7 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
         let st = d.styles_mut().para_mut(&name).ok_or_else(|| bad("style.paragraph.edit", format!("no style `{name}`")))?;
         st.para.merge(&para);
         st.chars.merge(&chars);
+        d.styles_mut().keep_rules(&name, &para);
         // Minimum ≤ Desired ≤ Maximum holds over what the style resolves to: in the rows the edit
         // names, or in every row when it changes Based On or resets the style.
         let rows = if reset || based.is_some() { [true; 3] } else { justification_rows_given(p) };
@@ -798,6 +801,7 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
             // Every use: other styles, stories, table cells, footnotes, object styles, running headers.
             rename_style(d, true, &name, &n);
         }
+        d.styles_mut().drop_stale_rule_copies();
         ok()
     })
 }
@@ -822,6 +826,9 @@ fn rename_style(d: &mut designcraft_doc::Document, para: bool, from: &str, to: &
     st.export_tags.remove(&export_tag_key(para, to));
     if let Some(tag) = st.export_tags.remove(&export_tag_key(para, from)) {
         st.export_tags.insert(export_tag_key(para, to), tag);
+    }
+    if para && let Some(copy) = st.rule_copies.remove(from) {
+        st.rule_copies.insert(to.to_string(), copy);
     }
     redirect_style_refs(d, para, from, to);
 }
@@ -881,6 +888,10 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
         }
         for s in &mut st.paragraph {
             rename_char_refs(&mut s.para, from, to);
+        }
+        for c in st.rule_copies.values_mut() {
+            rename_char_refs(&mut c.copy, from, to);
+            rename_char_refs(&mut c.from, from, to);
         }
         rename(&mut st.default_character);
         rename(&mut d.footnote_options.ref_char_style);
@@ -1056,6 +1067,9 @@ fn delete_style(s: &mut Session, p: &Value, para: bool) -> Result<Value> {
         st.export_tags.remove(&export_tag_key(para, &name));
         // Every other use: styles, stories, table cells, nested and GREP styles, notes, defaults, list labels, running headers.
         redirect_style_refs(d, para, &name, &repl);
+        if para {
+            d.styles_mut().drop_stale_rule_copies();
+        }
         ok()
     })?;
     if !para {
