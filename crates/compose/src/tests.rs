@@ -17774,6 +17774,34 @@ fn heavy_close_up_past_min_is_checked_against_pass_tolerance() {
     assert_eq!(first, "alpha beta gamma delta epsilon zeta eta", "Pass 2 stretched alternative should beat r = -3.4 close-up");
 }
 
+/// The first line of a paragraph (or the line after a forced break) that has to be closed up is
+/// checked against the pass tolerance like any other: four words that fit one line only at r = -3.4
+/// are set as two lines of two stretched to r = 2.8, which pass 2 rates better.
+#[test]
+fn a_closed_up_first_line_with_a_break_inside_is_checked_against_pass_tolerance() {
+    let (two, space) = natural_width_and_space("o o");
+    let glyph = (two - space) / 2.0;
+    // At word_desired = 1.8, closing the three spaces up by 4.5 spaces is r = -3.4.
+    let measure = 4.0 * glyph + (3.0 * 1.8 - 4.5) * space;
+    let word_max = 1.8 + (measure - 2.0 * glyph - 1.8 * space) / (2.8 * space);
+    for (align, tail) in [(Align::FullyJustified, ""), (Align::LeftJustified, "\u{2028}o")] {
+        let text = format!("o o o o{tail}");
+        let para = ParaAttrs {
+            align: Some(align),
+            hyphenate: Some(false),
+            word_space_min: Some(1.5),
+            word_space_desired: Some(1.8),
+            word_space_max: Some(word_max),
+            world_ready: Some(false),
+            ..Default::default()
+        };
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 800.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let first = text[all_lines(&cs)[0].range.clone()].trim_end();
+        assert_eq!(first, "o o", "{align:?}");
+    }
+}
+
 #[test]
 fn japanese_composer_does_not_close_up_past_minimum_word_spacing() {
     let head = "alpha beta gamma delta epsilon zeta eta theta";

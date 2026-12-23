@@ -1233,7 +1233,10 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // and costs nothing.
             let (r, feasible) = unjustified_line_rating((r, feasible), d, forced, items, glyphs, item_glyphs, (n.pos, b));
             let forced_start = n.pos == 0 || (items[n.pos].kind == Kind::Penalty && items[n.pos].p <= -INF);
-            if !feasible || (r.abs() > tol && (!forced || (it.rated && !forced_start))) {
+            // A stretched first line is taken on any pass: a break inside it only makes a looser
+            // line, so escalating the paragraph for it gains nothing. One that has to be closed up
+            // can be broken instead, and is checked like any other.
+            if !feasible || (r.abs() > tol && (!forced || (it.rated && !(forced_start && r > 0.0)))) {
                 continue;
             }
             // Push out first: a line that would have to be closed up is not taken while the
