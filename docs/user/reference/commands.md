@@ -869,7 +869,7 @@ How to read an entry:
 **Select All** · menu: Edit · shortcut: `Cmd+A`
 
 ```text
-{} — all items on the active spreads, or all text in the story
+{spread?: index | {kind: doc|parent, index} (the app passes the spread in view; absent: every spread)} — all items on the spread, or all text in the story
 ```
 
 ### `edit.stepAndRepeat`

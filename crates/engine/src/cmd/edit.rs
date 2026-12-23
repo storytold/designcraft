@@ -845,7 +845,12 @@ pub fn specs() -> Vec<CommandSpec> {
             st.bump_revision();
             ok()
         }),
-        cmd!(noundo "edit.selectAll", "Select All", ["Edit"], Some("Cmd+A"), "{} — all items on the active spreads, or all text in the story", has_doc, |s, _| {
+        cmd!(noundo "edit.selectAll", "Select All", ["Edit"], Some("Cmd+A"), "{spread?: index | {kind: doc|parent, index} (the app passes the spread in view; absent: every spread)} — all items on the spread, or all text in the story", has_doc, |s, p| {
+            // The app's Select All takes the spread in view; objects on spreads out of sight would follow every edit unseen.
+            let only = match p.get("spread").filter(|v| !v.is_null()) {
+                Some(_) => Some(super::spread_param(p, "edit.selectAll")?),
+                None => None,
+            };
             let st = s.doc_mut()?;
             if let Some(t) = st.selection.text {
                 let len = st.doc.text_story(t.story, t.cell).map(|x| x.len()).unwrap_or(0);
@@ -853,7 +858,11 @@ pub fn specs() -> Vec<CommandSpec> {
             } else {
                 let mut ids = Vec::new();
                 let parents = st.editing_parents;
-                let refs: Vec<SpreadRef> = st.doc.spread_refs().filter(|r| matches!(r, SpreadRef::Parent(_)) == parents).collect();
+                let refs: Vec<SpreadRef> = match only {
+                    Some(r) if st.doc.spread(r).is_none() => return Err(super::bad("edit.selectAll", "no such spread")),
+                    Some(r) => vec![r],
+                    None => st.doc.spread_refs().filter(|r| matches!(r, SpreadRef::Parent(_)) == parents).collect(),
+                };
                 for r in refs {
                     if let Some(sp) = st.doc.spread(r) {
                         for it in &sp.items {
@@ -1331,6 +1340,35 @@ fn paste_into(s: &mut Session, p: &Value) -> Result<Value> {
         *sel = Selection::items(vec![target]);
         Ok(json!({"id": target.0, "items": new.len()}))
     })
+}
+
+#[cfg(test)]
+mod select_all_tests {
+    use super::*;
+
+    /// Select All with a spread (the app passes the one in view) takes that spread's objects only;
+    /// without one it takes every spread's.
+    #[test]
+    fn select_all_takes_the_objects_of_the_spread_it_is_given() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+        let on = |s: &mut Session, spread: usize| {
+            ItemId(s.execute("frame.create", &json!({"spread": spread, "rect": [72, 72, 200, 200]})).unwrap()["id"].as_u64().unwrap())
+        };
+        let (first, second) = (on(&mut s, 0), on(&mut s, 1));
+        let selected = |s: &mut Session, p: Value| {
+            s.execute("edit.selectAll", &p).unwrap();
+            s.doc().unwrap().selection.items.clone()
+        };
+        assert_eq!(selected(&mut s, json!({"spread": 1})), vec![second]);
+        assert_eq!(selected(&mut s, json!({"spread": {"kind": "doc", "index": 0}})), vec![first]);
+        assert_eq!(selected(&mut s, json!({})), vec![first, second]);
+        // A spread that is named counts while the parents are edited too; without one it is the parents' objects then.
+        s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+        assert_eq!(selected(&mut s, json!({"spread": 1})), vec![second]);
+        assert_eq!(selected(&mut s, json!({})), vec![]);
+        assert!(s.execute("edit.selectAll", &json!({"spread": 2})).is_err(), "no such spread");
+    }
 }
 
 #[cfg(test)]
