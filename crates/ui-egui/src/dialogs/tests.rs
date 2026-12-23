@@ -1151,7 +1151,8 @@ fn text_frame_options_from_the_type_tool_stay_with_their_document() {
 }
 
 /// Revert replaces the document while Text Frame Options taken while typing stay open: OK is
-/// refused, since the saved frame ids can name another frame in the reverted document.
+/// refused, since the reverted document is another document. A frame made after the Revert gets
+/// an id of its own.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn text_frame_options_from_the_type_tool_are_refused_after_revert() {
@@ -1166,7 +1167,7 @@ fn text_frame_options_from_the_type_tool_are_refused_after_revert() {
     d.fields.insert("columns".into(), json!(3));
     app.run("file.revert", json!({})).unwrap();
     let b = app.run("frame.create", json!({"rect": [36, 200, 300, 300], "content": "text", "text": "After"})).unwrap();
-    assert_eq!(a["id"], b["id"], "the reverted document gives a new frame the same id");
+    assert_ne!(a["id"], b["id"], "the reverted document doesn't give a new frame the unsaved frame's id");
     app.ui.dialog = Some(d);
     let err = confirm(&mut app).unwrap_err().to_string();
     assert!(err.contains("no longer the active one"), "{err}");
@@ -2218,6 +2219,25 @@ fn export_images_dialog_writes_the_pages_asked_for() {
         let bytes = std::fs::read(dir.path().join(format!("book-{n}.jpg"))).unwrap();
         assert!(bytes.starts_with(b"\xFF\xD8"), "page {n} is a JPEG");
     }
+}
+
+/// Export PDF says a page range the engine refuses, in the engine's words and announced, before a file name is asked
+/// for, and stays open (FND-OUT-S12).
+#[test]
+fn pdf_export_refuses_a_bad_range_before_asking_for_a_file() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", &json!({"pages": 2})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().join("p.pdf").to_string_lossy().into_owned())));
+    open_pdf_export(&mut app);
+    app.ui.dialog.as_mut().unwrap().fields.insert("pages".into(), json!("SecZ:1"));
+    let e = confirm(&mut app).unwrap_err();
+    assert!(e.contains("SecZ:1"), "{e}");
+    let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+    assert_eq!(d.s("status"), e);
+    assert!(d.announce_status, "the refusal is announced");
+    assert_eq!(app.file_dialogs.queued(), 0, "no file name is asked for");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing written");
 }
 
 /// Export Images keeps its dialog open, with a message, for settings the export would refuse (a resolution or quality out
@@ -3336,6 +3356,7 @@ fn toc_dialog_scope_membership_remote_styles_and_saved_preselection() {
     d.fields.insert("scope".into(), json!("currentDocument"));
     refresh_toc_sources(&mut app, &mut d);
     assert!(!d.fields["styles"].as_array().unwrap().contains(&json!("Remote Only")));
+    app.run("book.save", json!({})).unwrap();
     app.run("book.close", json!({})).unwrap();
     open_toc(&mut app);
     let d = app.ui.dialog.as_ref().unwrap();

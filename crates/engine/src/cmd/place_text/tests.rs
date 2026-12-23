@@ -935,3 +935,39 @@ fn a_refreshed_table_takes_the_new_shape_when_rows_go_and_columns_come() {
     assert!(replaced, "rows went");
     story.check().unwrap();
 }
+
+/// A placed `.docx` table takes what the file leaves unset from the cell style [Basic Table] gives
+/// it, on placing and again on Update Link.
+#[test]
+fn a_placed_docx_table_takes_the_basic_table_cell_style() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#);
+    let docx = |t: &str| {
+        let cell = format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+        let document = format!(r#"<w:document {W}><w:body><w:tbl><w:tr>{cell}{cell}</w:tr></w:tbl></w:body></w:document>"#);
+        super::word_package(&document, &styles)
+    };
+    let path = std::env::temp_dir().join(format!("dc-place-table-style-{}.docx", std::process::id()));
+    std::fs::write(&path, docx("a")).unwrap();
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 8})).unwrap();
+    s.execute("style.table.edit", &json!({"name": "[Basic Table]", "body": "Body"})).unwrap();
+    let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true})).unwrap();
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    let check = |s: &Session, text: &str| {
+        let story = s.doc().unwrap().doc.story(sid).unwrap();
+        let t = story.tables.values().next().unwrap();
+        assert_eq!(t.cells.len(), 2);
+        for c in &t.cells {
+            assert_eq!((c.text.text.as_str(), c.style.as_str(), c.fill.as_str(), c.insets), (text, "Body", "[Black]", [8.0; 4]));
+        }
+    };
+    check(&s, "a");
+
+    std::fs::write(&path, docx("changed")).unwrap();
+    assert_eq!(s.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    check(&s, "changed");
+    let _ = std::fs::remove_file(&path);
+}

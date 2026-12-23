@@ -20,6 +20,7 @@ mod frame;
 mod ime;
 mod input;
 mod keys;
+pub(crate) mod link_open;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod opening;
 mod quit;
@@ -122,9 +123,12 @@ impl DesignApp {
             page_history: HashMap::new(),
             pdf_export_names: HashMap::new(),
             pdf_export_file_keys: HashMap::new(),
+            preset_rows: Default::default(),
             canvas: CanvasCache::new(),
             #[cfg(not(target_arch = "wasm32"))]
             links_worker: crate::links_worker::State::default(),
+            link_open: Default::default(),
+            find_missing: None,
             preflight: crate::preflight_worker::State::default(),
             canvas_rect: None,
             screen_pick: Default::default(),
@@ -137,6 +141,8 @@ impl DesignApp {
             other_pane: None,
             power_zoom: None,
             color_applied: false,
+            queued_open_dialogs: Default::default(),
+            asked_paste: None,
             perf: Perf::default(),
             synthetic: vec![],
             control_synthetic: vec![],
@@ -250,8 +256,9 @@ impl DesignApp {
         self.status(format!("{}: {error}", crate::i18n::tr(&self.ui.language, feature)));
     }
 
-    /// First frame only: load the saved colour profiles and make the saved Color Settings active.
-    fn apply_saved_color_settings(&mut self) {
+    /// Once, before the first file opens (desktop startup) or else on the first frame: load the saved colour profiles,
+    /// make the saved Color Settings the working settings, and give the shown document its colour context under them.
+    pub fn apply_saved_color_settings(&mut self) {
         if self.color_applied {
             return;
         }
@@ -271,11 +278,27 @@ impl DesignApp {
                     self.status_error("Color Settings", e);
                 }
             }
-            let _ = designcraft_color::cms::set_active(&known);
+            if let Err(e) = designcraft_color::cms::set_working(&known) {
+                log::warn!("Color Settings: {e}");
+                self.status_error("Color Settings", e);
+            }
+            self.session.sync_color();
         }
         // Documents opened before the settings were applied (from the command line) have Detect
         // Edges outlines traced under the defaults.
         self.session.refresh_outlines();
+    }
+
+    /// The documents' profile notices ("Profile <name> isn't available; using <working name>") in the status line, and
+    /// through the live region: they come from an open or a switch of document, away from where the focus is.
+    fn show_profile_notices(&mut self, ctx: &egui::Context) {
+        let notices = self.session.take_profile_notices();
+        if notices.is_empty() {
+            return;
+        }
+        let text = notices.join("; ");
+        self.status(text.clone());
+        craft_ui_widgets::contract::announce(ctx, text, craft_ui_widgets::contract::Politeness::Polite);
     }
 
     /// Queue and deadline work, run once per app callback.
@@ -337,6 +360,9 @@ impl DesignApp {
         }
         crate::control::object_style_witness::begin(&ctx, self.ui.dialog.as_ref().is_some_and(|dialog| dialog.id == crate::object_style_dialog::ID));
         self.settle_live_preview();
+        let (text, content) =
+            self.session.active().map(|st| (st.selection.items.is_empty() && st.selection.text.is_some(), st.selection.content)).unwrap_or_default();
+        self.ui.effects_selection_ended(text, content);
         // Input consumers run once, in the live first UI pass, before layout. Hidden logic ticks
         // must not replay shortcuts or dropped files from stale input.
         screen_picker::tick(self, &ctx);
@@ -347,6 +373,7 @@ impl DesignApp {
             if !screen_picker::busy(self) {
                 menus::shortcuts(self, &ctx);
             }
+            self.show_profile_notices(&ctx);
         }
         let t0 = now_ms();
         let t = theme::Tokens::get(&ctx);

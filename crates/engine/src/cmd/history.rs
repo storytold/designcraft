@@ -69,6 +69,7 @@ pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
         };
         let label = e.label.clone();
         let prev_doc = st.doc.clone();
+        st.doc.keep_ids_taken();
         st.history.redo.push(HistoryEntry {
             label: label.clone(),
             doc: prev_doc.clone(),
@@ -77,6 +78,9 @@ pub(crate) fn undo_once(s: &mut Session) -> Result<String> {
         });
         st.doc = doc;
         st.acct_after_undo(std::sync::Arc::as_ptr(&e.doc) as usize);
+        if let Some(rt) = st.button_runtime.as_mut() {
+            rt.forget_missing(&st.doc);
+        }
         st.record_removed_pages(&prev_doc);
         st.selection = e.selection.clone();
         st.remap_pasteboards(&prev_doc);
@@ -109,6 +113,7 @@ pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
         };
         let label = e.label.clone();
         let prev_doc = st.doc.clone();
+        st.doc.keep_ids_taken();
         st.history.undo.push(HistoryEntry {
             label: label.clone(),
             doc: prev_doc.clone(),
@@ -117,6 +122,9 @@ pub(crate) fn redo_once(s: &mut Session) -> Result<String> {
         });
         st.doc = doc;
         st.acct_after_redo(std::sync::Arc::as_ptr(&e.doc) as usize);
+        if let Some(rt) = st.button_runtime.as_mut() {
+            rt.forget_missing(&st.doc);
+        }
         st.record_removed_pages(&prev_doc);
         st.selection = e.selection.clone();
         st.remap_pasteboards(&prev_doc);
@@ -203,6 +211,10 @@ fn new_document(s: &mut Session, p: &Value) -> Result<Value> {
     s.untitled += 1;
     let mut inner = (*doc).clone();
     inner.title = format!("Untitled-{}", s.untitled);
+    // Its own floor, from where the source's ids stand: a clone would share the source's.
+    let base = inner.id_base();
+    inner.id_floor = designcraft_doc::IdFloor::default();
+    inner.id_floor.raise(base);
     let mut state = DocState::new(inner, None);
     state.selection = selection;
     state.fonts = fonts;

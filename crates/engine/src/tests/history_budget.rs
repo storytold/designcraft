@@ -656,3 +656,46 @@ fn failed_script_with_a_temporary_document_does_not_trim_after_close() {
     assert_eq!(s.docs.len(), 2);
     assert_pair_unchanged(&mut s, sid, &before);
 }
+
+#[test]
+fn budget_trim_replaces_the_file_name_in_the_first_row() {
+    check_trimmed_first_row(false);
+}
+
+#[test]
+fn budget_trim_advances_the_first_row_after_a_count_trim() {
+    check_trimmed_first_row(true);
+}
+
+fn check_trimmed_first_row(count_trim: bool) {
+    let mut s = Session::new();
+    let sid = open(&mut s, 2);
+    s.doc_mut().unwrap().path = Some("/tmp/Sample.designcraft".into());
+    type_keys(&mut s, 1);
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 1})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    let deleted = text(&s, sid);
+    let before = s.execute("document.history.states", &json!({})).unwrap();
+    let label = &before["states"][2]["label"];
+    assert_eq!(before["states"][0]["kind"], "file");
+    assert_ne!(label, &before["states"][1]["label"]);
+
+    if count_trim {
+        s.doc_mut().unwrap().history.limit = 2;
+    }
+    s.history_budget = 1;
+    type_keys(&mut s, 1);
+    let edited = text(&s, sid);
+    for command in [None, Some("edit.undo"), Some("edit.redo")] {
+        if let Some(id) = command {
+            s.execute(id, &json!({})).unwrap();
+        }
+        let rows = s.execute("document.history.states", &json!({})).unwrap();
+        let undone = command == Some("edit.undo");
+        assert_eq!(rows["states"].as_array().unwrap().len(), 2);
+        assert_eq!(rows["current"], usize::from(!undone));
+        assert_eq!(&text(&s, sid), if undone { &deleted } else { &edited });
+        assert_eq!(&rows["states"][0]["label"], label);
+        assert_eq!(rows["states"][0]["kind"], "action");
+    }
+}

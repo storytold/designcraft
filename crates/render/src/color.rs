@@ -4,7 +4,7 @@ use super::{Affine, BlendMode, Compose, DcBlend, Document, Item, Mix, Rect, Rend
 const CMYK_N: usize = 17;
 
 /// The sRGB → working CMYK table for the current colour settings (17³, built once per settings,
-/// trilinear);
+/// trilinear), in the after-blending intent of the document shown;
 /// sample it with [`cmyk_in`]. Fetch it once for many pixels.
 pub(crate) fn cmyk_table() -> std::sync::Arc<Vec<[f32; 4]>> {
     const N: usize = CMYK_N;
@@ -17,9 +17,8 @@ pub(crate) fn cmyk_table() -> std::sync::Arc<Vec<[f32; 4]>> {
         _ => {
             let cms = designcraft_color::cms::active();
             let step = |i: usize| i as f32 / (N - 1) as f32;
-            let t: Vec<[f32; 4]> = (0..N * N * N)
-                .map(|i| cms.srgb_to_cmyk([step(i / (N * N)), step(i / N % N), step(i % N)], designcraft_color::cms::Intent::RelativeColorimetric))
-                .collect();
+            let t: Vec<[f32; 4]> =
+                (0..N * N * N).map(|i| cms.srgb_to_cmyk([step(i / (N * N)), step(i / N % N), step(i % N)], settings.blend_intent())).collect();
             let t = std::sync::Arc::new(t);
             *g = Some((settings, t.clone()));
             t
@@ -54,7 +53,7 @@ pub(crate) fn cmyk_in(table: &[[f32; 4]], rgb: [f32; 3]) -> [f32; 4] {
 pub(crate) fn effect_reach(doc: &Document) -> f64 {
     let mut reach = 0.0;
     let mut add = |it: &Item| {
-        if it.effects.any() {
+        if it.any_effects() {
             reach += fx::outset(it) + 144.0;
         }
     };
@@ -73,7 +72,7 @@ pub(crate) fn effect_reach(doc: &Document) -> f64 {
 /// (an anchored object in a story): then [`effect_reach`] covers it.
 pub(crate) fn image_effect_reach(doc: &Document, g: &designcraft_doc::Graphic) -> Option<f64> {
     fn find(it: &Item, g: &designcraft_doc::Graphic, around: f64, depth: usize) -> Option<f64> {
-        let reach = around + if it.effects.any() { fx::outset(it) + 144.0 } else { 0.0 };
+        let reach = around + if it.any_effects() { fx::outset(it) + 144.0 } else { 0.0 };
         if it.graphic().is_some_and(|own| std::ptr::eq(own, g)) {
             return Some(reach);
         }
@@ -314,7 +313,16 @@ pub(crate) fn spread_blends(doc: &Document, sp: &designcraft_doc::Spread) -> boo
         let fx_blends = |e: &designcraft_doc::Effects| {
             (e.outer_glow.on && e.outer_glow.mode != Default::default()) || (e.drop_shadow.on && e.drop_shadow.mode != Default::default())
         };
-        it.walk(&mut |i| any |= i.blend != Default::default() || fx_blends(&i.effects));
+        // A level with a blend mode, or whose shadow or glow has one, blends with the objects below
+        // as well when the object itself doesn't make a layer.
+        it.walk(&mut |i| {
+            any |= i.blend != Default::default()
+                || fx_blends(&i.effects)
+                || crate::fx::PART_LEVELS
+                    .into_iter()
+                    .filter_map(|l| crate::fx::level_of(i, l))
+                    .any(|t| t.blend != Default::default() || fx_blends(&t.effects))
+        });
         any
     };
     sp.items.iter().any(|i| blends(i)) || doc.parents.iter().any(|p| p.items.iter().any(|i| blends(i)))
@@ -540,6 +548,7 @@ mod plate_tests {
         let mut d = Document::new(&NewDocument::default());
         let lid = d.default_layer();
         let graphic = |aid| designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (100.0, 100.0),
@@ -550,6 +559,7 @@ mod plate_tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         };
         let item = |d: &mut Document, shadow: f64, with_graphic: bool| {
             let mut it = Item::new(

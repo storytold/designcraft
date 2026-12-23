@@ -515,6 +515,20 @@ pub struct UiState {
     /// another document or session).
     #[serde(skip)]
     pub pages_selection: Option<PagesSelection>,
+    /// The rows selected in the list panels (styles, swatches, layers), per document (session-only).
+    #[serde(skip)]
+    pub lists: crate::list_select::ListSelections,
+    /// Which style groups the style panels show open, by kind and group path; a group not here is open (session-only).
+    #[serde(skip)]
+    pub style_groups_open: std::collections::HashMap<(designcraft_doc::StyleKind, String), bool>,
+    /// The style each style panel showed as current on its last pass, by kind and document identity: when the current
+    /// style changes, the groups holding it open (session-only).
+    #[serde(skip)]
+    pub style_current_shown: std::collections::HashMap<(designcraft_doc::StyleKind, (u64, u64)), Option<String>>,
+    /// A change the style dialogs made away from the panel's focus (a load's result, a deleted group), for the next pass
+    /// of the window to announce through the polite live region.
+    #[serde(skip)]
+    pub style_announcement: Option<String>,
     /// The Pages panel's Panel Options.
     pub pages_panel: panels::pages::PanelOptions,
     /// The Special Characters panel shows a grid of cells, not a list with a description per row.
@@ -534,6 +548,13 @@ pub struct UiState {
     /// ICC files loaded with Edit › Color Settings › Load Profile… (loaded again at start, before
     /// `color_settings`, so a loaded working space stays chosen).
     pub color_profiles: Vec<String>,
+    /// The folder of the last file or folder picked for a relink (Relink…, Relink to Folder…,
+    /// Locate, Relink File Extension): where the pickers start with Default Relink Folder set to
+    /// Most Recent Folder.
+    pub last_relink_folder: Option<String>,
+    /// Links panel › Search for Missing Links in the Chosen Folder: Relink… also relinks the other
+    /// missing graphics found from the chosen file, and Relink to Folder… relinks only missing ones.
+    pub relink_search_folder: bool,
     /// View › Proof Colors and View › Proof Setup.
     pub proof_colors: bool,
     pub proof_setup: designcraft_color::cms::ProofSetup,
@@ -785,6 +806,24 @@ pub struct UiState {
     /// Color panel act on it (X toggles).
     #[serde(skip)]
     pub stroke_front: bool,
+    /// The Effects panel's current level, its primary one: what its Blending, Opacity and shadow fields, the fx menu
+    /// and the Effects dialog edit. Session-only: a reopened document starts at Object.
+    #[serde(skip)]
+    pub effects_level: designcraft_doc::Level,
+    /// The Effects panel's selected levels, the current one among them: what Remove Effects clears. Session-only.
+    #[serde(skip)]
+    pub effects_levels: Vec<designcraft_doc::Level>,
+    /// The fixed end of a Shift range in the Effects panel's level list.
+    #[serde(skip)]
+    pub(crate) effects_levels_anchor: Option<designcraft_doc::Level>,
+    /// Whether the selection the current level last followed was a text selection and a content selection, so the
+    /// start of either is told from its continuation (`follow_effects_level`).
+    #[serde(skip)]
+    pub(crate) effects_level_seen: (bool, bool),
+    /// The document (its `identity_epoch`) the Effects level state belongs to: another document, or the same one
+    /// closed and reopened, starts again at Object.
+    #[serde(skip)]
+    pub(crate) effects_level_doc: Option<u64>,
 }
 
 impl Default for UiState {
@@ -830,12 +869,18 @@ impl Default for UiState {
             pages_parents_height: None,
             pages_selected_parent: None,
             pages_selection: None,
+            lists: Default::default(),
+            style_groups_open: Default::default(),
+            style_current_shown: Default::default(),
+            style_announcement: None,
             pages_panel: Default::default(),
             special_characters_grid: false,
             paragraph_menu: None,
             paragraph_menu_asked: false,
             color_settings: None,
             color_profiles: Vec::new(),
+            last_relink_folder: None,
+            relink_search_folder: true,
             proof_colors: false,
             proof_setup: Default::default(),
             dynamic_spelling: false,
@@ -927,6 +972,11 @@ impl Default for UiState {
             last_color: None,
             last_gradient: None,
             stroke_front: false,
+            effects_level: designcraft_doc::Level::Object,
+            effects_levels: vec![designcraft_doc::Level::Object],
+            effects_levels_anchor: None,
+            effects_level_seen: (false, false),
+            effects_level_doc: None,
         }
     }
 }
@@ -947,6 +997,55 @@ impl UiState {
             zone_px: self.snap_zone,
             guides_locked: self.guides_locked,
         }
+    }
+
+    /// Moves the Effects panel's current level with the selection, whose levels are `available`: to Text when a text
+    /// selection starts (`text`), to Graphic when a content selection starts (`content`), and to Object (or the only
+    /// level there is) when the selection lacks the current one. A change leaves that level the only one selected;
+    /// otherwise the selected levels the selection lacks drop out. True when the level changed, for the panel to say so.
+    /// In another document than last time (`doc`, its `identity_epoch`) the state starts over at Object, unannounced.
+    pub(crate) fn follow_effects_level(&mut self, doc: Option<u64>, text: bool, content: bool, available: &[designcraft_doc::Level]) -> bool {
+        use designcraft_doc::Level;
+        if doc != self.effects_level_doc {
+            self.effects_level_doc = doc;
+            self.select_effects_level(Level::Object);
+            self.effects_level_seen = (false, false);
+        }
+        let before = self.effects_level;
+        let (was_text, was_content) = self.effects_level_seen;
+        self.effects_level_seen = (text, content);
+        if available.is_empty() {
+            return false;
+        }
+        if text && !was_text && available.contains(&Level::Text) {
+            self.effects_level = Level::Text;
+        } else if content && !was_content && available.contains(&Level::Graphic) {
+            self.effects_level = Level::Graphic;
+        }
+        if !available.contains(&self.effects_level) {
+            self.effects_level = if available.contains(&Level::Object) { Level::Object } else { available[0] };
+        }
+        let changed = self.effects_level != before;
+        if changed || !self.effects_levels.contains(&self.effects_level) {
+            self.select_effects_level(self.effects_level);
+        } else {
+            self.effects_levels.retain(|l| available.contains(l));
+        }
+        changed
+    }
+
+    /// Makes `level` the Effects panel's current level and its only selected one.
+    pub(crate) fn select_effects_level(&mut self, level: designcraft_doc::Level) {
+        self.effects_level = level;
+        self.effects_levels = vec![level];
+        self.effects_levels_anchor = Some(level);
+    }
+
+    /// Forgets a text or content selection that has ended, so the next one moves the Effects level again, also while
+    /// neither the Effects panel nor its dialog calls [`Self::follow_effects_level`].
+    pub(crate) fn effects_selection_ended(&mut self, text: bool, content: bool) {
+        self.effects_level_seen.0 &= text;
+        self.effects_level_seen.1 &= content;
     }
 }
 
@@ -1061,4 +1160,25 @@ pub struct Perf {
     pub frame_ms: f64,
     pub render_ms: f64,
     pub fps: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UiState;
+    use designcraft_doc::Level;
+
+    /// The Effects level is session state of one open document: the same document keeps the chosen level, and
+    /// another one (or the same file closed and reopened, which gets a new identity) starts at Object.
+    #[test]
+    fn the_effects_level_starts_at_object_in_another_document() {
+        let mut ui = UiState::default();
+        let all = [Level::Object, Level::Stroke, Level::Fill, Level::Text];
+        ui.follow_effects_level(Some(1), false, false, &all);
+        ui.select_effects_level(Level::Fill);
+        assert!(!ui.follow_effects_level(Some(1), false, false, &all));
+        assert_eq!(ui.effects_level, Level::Fill, "the same document keeps the chosen level");
+        assert!(!ui.follow_effects_level(Some(2), false, false, &all), "the reset is not announced as a level change");
+        assert_eq!(ui.effects_level, Level::Object);
+        assert_eq!(ui.effects_levels, vec![Level::Object]);
+    }
 }

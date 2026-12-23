@@ -243,7 +243,7 @@ impl DocState {
 
     /// Drop the oldest undo step; returns its bytes. [`Self::acct_sync`] ran before.
     pub(crate) fn acct_evict_front(&mut self) -> usize {
-        self.history.undo.remove(0);
+        self.history.origin = Some(self.history.undo.remove(0).label);
         let freed = self.history_acct.undo.remove(0);
         self.history_acct.undo_sum -= freed;
         self.history_acct.shape = self.history_shape();
