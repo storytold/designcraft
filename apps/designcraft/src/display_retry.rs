@@ -14,8 +14,19 @@ pub fn restart(session: &nightly_session::Shared) -> ! {
         log::warn!("Could not reserve the Nightly session for X11: {error}");
         nightly_session::finish_once(session, false);
     }
-    let failure = std::env::current_exe()
-        .map_or_else(|e| e, |exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("DESIGNCRAFT_X11", "1").exec());
+    let failure = std::env::current_exe().map_or_else(
+        |e| e,
+        |exe| {
+            // The clipboard connects independently of winit. Do not send it back
+            // to a stalled compositor or pass a socket number consumed before exec.
+            std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .env("DESIGNCRAFT_X11", "1")
+                .env_remove("WAYLAND_DISPLAY")
+                .env_remove("WAYLAND_SOCKET")
+                .exec()
+        },
+    );
     nightly_session::finish_once(session, false);
     eprintln!("DesignCraft could not restart with X11: {failure}");
     std::process::exit(1)
