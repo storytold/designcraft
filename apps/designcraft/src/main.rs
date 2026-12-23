@@ -299,6 +299,12 @@ fn services(ctx: &egui::Context, opener_failures: &OpenerFailures) -> Services {
         open_path: Some(Box::new(move |path: &std::path::Path, reveal: bool| open_path(path, reveal, &failures, &ctx))),
         #[cfg(target_os = "macos")]
         pointer: Some(Box::new(pointer::screen_position)),
+        // A file dragged in from File Explorer brings no pointer events either (the drag is the
+        // system's own loop): ask Windows where the pointer is, in physical pixels.
+        #[cfg(windows)]
+        pointer: Some(Box::new(|| winsafe::GetCursorPos().ok().map(|p| egui::pos2(p.x as f32, p.y as f32)))),
+        #[cfg(windows)]
+        pointer_in_pixels: true,
         open_in_background: true,
         ..Default::default()
     }

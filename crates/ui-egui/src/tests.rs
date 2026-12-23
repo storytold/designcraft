@@ -1353,6 +1353,37 @@ fn a_file_dropped_without_pointer_events_fills_the_frame_under_the_system_pointe
     }
 }
 
+/// The same from File Explorer on Windows, where the drag brings no pointer events either and the
+/// system gives the pointer in physical pixels: they are divided by the display scale, so an
+/// image dropped on a frame fills it on a scaled display too, instead of becoming a new frame.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_dropped_from_explorer_fills_the_frame_under_the_pointer_in_pixels() {
+    for (native, zoom) in [(1.0f32, 1.0f32), (1.5, 1.0), (2.0, 1.25)] {
+        let (mut app, frame, inside, _) = app_with_drop_frame();
+        let window = egui::vec2(300.0, 200.0);
+        app.services.pointer = Some(Box::new(move || Some(((inside + window).to_vec2() * zoom * native).to_pos2())));
+        app.services.pointer_in_pixels = true;
+        let path = dropped_png("drop-explorer-pixels");
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(zoom);
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let mut raw = pointerless_drop(&path, egui::Rect::from_min_size(egui::Pos2::ZERO + window, egui::vec2(1400.0, 900.0)));
+        if let Some(info) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
+            info.native_pixels_per_point = Some(native);
+        }
+        app.raw_input_hook(&ctx, &mut raw);
+        ctx.run_ui(raw, |_| app.take_pending_drops()).textures_delta.clear();
+        let _ = std::fs::remove_file(&path);
+        let d = &app.session.doc().unwrap().doc;
+        assert_eq!(d.spreads[0].items.len(), 1, "no new object at scale {native}, zoom {zoom}");
+        let designcraft_doc::Content::Graphic(g) = &d.item(designcraft_doc::ItemId(frame)).unwrap().content else {
+            panic!("the frame under the pointer is filled at scale {native}, zoom {zoom}")
+        };
+        assert!(d.assets[&g.asset].name.contains("drop-explorer-pixels"));
+    }
+}
+
 /// A drop without pointer events keeps the place the system gave when its input arrived,
 /// converted with that input's window: the pointer and the window moving before the UI pass that
 /// places it don't move the drop.
