@@ -61,6 +61,7 @@ fn the_object_menu_is_in_indesigns_order() {
             "object.cornerOptions",
             "-",
             "app.layerOptions",
+            "app.imageColorSettings",
             "app.pdfPage",
             "object.exportOptions",
             "Captions",
@@ -2669,7 +2670,15 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
     let mut scratch = designcraft_engine::Session::new();
     scratch.execute("file.new", &json!({})).unwrap();
     let pdf = scratch.execute("file.exportPdf", &json!({})).unwrap()["base64"].clone();
-    let contexts = ["nothing selected", "text insertion point", "text frame selected", "table cell", "placed PDF selected", "text selected"];
+    let contexts = [
+        "nothing selected",
+        "text insertion point",
+        "text frame selected",
+        "table cell",
+        "placed PDF selected",
+        "text selected",
+        "placed image selected",
+    ];
     // A two-page document, a saved workspace and non-default preferences, a host with window
     // controls, and file dialogs that are dismissed.
     let setup = |context: usize| {
@@ -2707,6 +2716,13 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
             5 => {
                 let f = app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "text": "One Two"})).unwrap();
                 app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 7})).unwrap();
+            }
+            // Image Color Settings needs a placed raster image.
+            6 => {
+                let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+                let f = app.run("frame.create", json!({"rect": [72, 72, 400, 400]})).unwrap()["id"].clone();
+                app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": f})).unwrap();
+                app.run("selection.set", json!({"ids": [f]})).unwrap();
             }
             _ => {}
         }
@@ -2820,7 +2836,7 @@ fn every_menu_entry_is_a_command() {
 #[test]
 fn context_menus_hold_commands_and_menu_bar_submenus() {
     let tree = menu_tree();
-    for entries in [CONTEXT_OBJECT, CONTEXT_FITTING, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
+    for entries in [CONTEXT_OBJECT, CONTEXT_FITTING, CONTEXT_GRAPHIC, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
         for path in entries.iter().filter_map(|e| e.strip_prefix("menu:")) {
             assert!(menu_bar_submenu(&tree, path).is_some(), "no menu bar submenu {path}");
         }
@@ -5027,4 +5043,22 @@ fn table_menu_graphic_cell_request_is_nonediting_and_text_conversion_is_undoable
     assert_eq!(menu_table(&app, &made), before);
     assert_eq!(undo_len(&app), undo);
     assert!(journal_calls(&app, journal, "table.placeGraphic").is_empty());
+}
+
+#[test]
+fn window_preferences_refuses_a_bad_value_and_leaves_state_unchanged() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let (spelling, size, collapse) = (app.ui.dynamic_spelling, app.ui.story_editor_size, app.ui.dock_auto_collapse);
+    // A non-finite number reaches the command as `null` (serde_json writes NaN and infinity that way) or as text.
+    for bad in [Value::Null, json!("NaN"), Value::from(f64::NAN)] {
+        let r = app.run("window.preferences", json!({"dynamicSpelling": !spelling, "storyEditorSize": bad}));
+        assert!(r.unwrap_err().starts_with("window.preferences: storyEditorSize"));
+    }
+    let r = app.run("window.preferences", json!({"storyEditorSize": 20, "dynamicSpelling": "yes"}));
+    assert!(r.unwrap_err().starts_with("window.preferences: dynamicSpelling"));
+    assert!(app.run("window.preferences", json!({"noSuchKey": true})).unwrap_err().contains("unknown preference noSuchKey"));
+    assert_eq!((app.ui.dynamic_spelling, app.ui.story_editor_size, app.ui.dock_auto_collapse), (spelling, size, collapse));
+    // A size outside the slider's range clamps.
+    let r = app.run("window.preferences", json!({"storyEditorSize": 1000})).unwrap();
+    assert!(r["storyEditorSize"].as_f64().unwrap() > f64::from(size));
 }

@@ -49,6 +49,7 @@ fn linked_graphics(paths: &[Option<&str>]) -> (DesignApp, Vec<designcraft_doc::I
             }),
         );
         doc.item_mut(id).unwrap().content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (72.0, 72.0),
@@ -59,6 +60,7 @@ fn linked_graphics(paths: &[Option<&str>]) -> (DesignApp, Vec<designcraft_doc::I
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         items.push(id);
         assets.push(aid);
@@ -2026,7 +2028,8 @@ fn properties_shows_flex_layout_only_where_it_applies() {
 fn image_quick_actions_open_the_link_and_embed_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("my photo.png");
-    std::fs::write(&path, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    std::fs::write(&path, crate::tests::past_auto_embed(&designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()))
+        .unwrap();
     // The system opener, recording what it was asked to open.
     let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let log = opened.clone();
@@ -2159,7 +2162,8 @@ fn image_quick_actions_resolve_a_relative_link_against_the_document() {
 fn without_an_opener_the_linked_file_actions_grey_out() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("photo.png");
-    std::fs::write(&path, designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()).unwrap();
+    std::fs::write(&path, crate::tests::past_auto_embed(&designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200; 64] }.to_png()))
+        .unwrap();
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
     let id = app.run("frame.create", json!({"rect": [72, 72, 272, 172]})).unwrap()["id"].as_u64().unwrap();

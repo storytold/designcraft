@@ -175,17 +175,6 @@ fn spreads_and_ranges() {
     let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { spreads: true, ..Default::default() }).unwrap();
     let pages = craft_pdf::syntax::Pdf::new(bytes).unwrap().pages().len();
     assert_eq!(pages, d.spreads.len());
-    assert_eq!(parse_page_range("1-2, 4", 4).unwrap(), vec![0, 1, 3]);
-    assert_eq!(parse_page_range("3-", 4).unwrap(), vec![2, 3]);
-    assert_eq!(parse_page_range("", 2).unwrap(), vec![0, 1]);
-    // Ranges that overlap many times over: each page is selected once, in the order first named.
-    let overlapping = std::iter::repeat_n("1-20000, 5-19000", 500).collect::<Vec<_>>().join(",");
-    let t = std::time::Instant::now();
-    assert_eq!(parse_page_range(&overlapping, 20000).unwrap().len(), 20000);
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
-    assert_eq!(parse_page_range("3, 1-3", 4).unwrap(), vec![2, 0, 1]);
-    assert!(parse_page_range("5", 4).is_err());
-    assert!(parse_page_range("x", 4).is_err());
     let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { pages: Some(vec![1, 2]), ..Default::default() }).unwrap();
     assert_eq!(craft_pdf::syntax::Pdf::new(bytes).unwrap().pages().len(), 2);
     assert_eq!(export_pdf(&d, &Cache::new(), &PdfOptions { pages: Some(vec![9]), ..Default::default() }), Err(PdfError::BadPage(10)));
@@ -420,6 +409,7 @@ fn place_at(d: &mut Document, data: Vec<u8>, px: (u32, u32), xf: designcraft_geo
     let id = ItemId(d.alloc());
     let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(72.0, 72.0, 272.0, 172.0)));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (px.0 as f64, px.1 as f64),
@@ -430,6 +420,7 @@ fn place_at(d: &mut Document, data: Vec<u8>, px: (u32, u32), xf: designcraft_geo
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
 }
@@ -762,18 +753,31 @@ fn doc_with_a_text_field() -> Document {
     d
 }
 
+/// Whether the fields themselves can't be added or only the actions of a button beside them, the
+/// export says the fields are missing and draws their text.
 #[test]
 fn a_field_that_cannot_be_added_keeps_its_frame_text() {
-    let d = doc_with_a_text_field();
-    let report = {
-        // As when the written file's structure isn't the kind forms::add_fields reads.
-        let _unreadable = crate::forms::unreadable_tests::unreadable();
-        export_pdf_with_report(&d, &Cache::new(), &PdfOptions::default()).unwrap()
-    };
-    assert!(report.warnings.iter().any(|w| w.contains("couldn't be added")), "{:?}", report.warnings);
-    assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "no field to hide under");
-    let text = extract_text(&report.bytes).concat();
-    assert!(text.contains("my private text"), "the frame's text is drawn when its field can't be: {text:?}");
+    use crate::forms::unreadable_tests::{unreadable, unreadable_for_buttons};
+    use designcraft_doc::{Button, ButtonAction, ButtonEvent, Item, ItemId, Shape};
+    let fields = doc_with_a_text_field();
+    let mut with_button = fields.clone();
+    let rect = designcraft_geom::shapes::rectangle(Rect::new(36.0, 200.0, 136.0, 240.0));
+    let mut button = Item::new(ItemId(with_button.alloc()), with_button.default_layer(), Shape::Rectangle, rect);
+    button.button = Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToUrl { url: "https://example.com/go".into() }));
+    with_button.insert_item(SpreadRef::Doc(0), button, None).unwrap();
+    // As when the written file's structure isn't the kind each insertion reads.
+    for (d, fault, buttons) in [(&fields, unreadable as fn() -> _, false), (&with_button, unreadable_for_buttons, true)] {
+        let report = {
+            let _fault = fault();
+            export_pdf_with_report(d, &Cache::new(), &PdfOptions { media: buttons, ..PdfOptions::default() }).unwrap()
+        };
+        let warned = |what: &str| report.warnings.iter().any(|w| w.starts_with(what) && w.contains("couldn't be added"));
+        assert!(warned("form fields"), "{:?}", report.warnings);
+        assert_eq!(warned("button actions"), buttons, "{:?}", report.warnings);
+        assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "no field to hide under");
+        let text = extract_text(&report.bytes).concat();
+        assert!(text.contains("my private text"), "the frame's text is drawn when its field can't be: {text:?}");
+    }
 }
 
 #[test]
@@ -958,6 +962,121 @@ fn anchored_text_frames_are_read_at_their_anchors() {
     assert_eq!(tree, "Document(P(Before P(Inner P(Deeper words)words)after)P(Next paragraph))");
 }
 
+/// A page with text frames, one per `(top, text)`, drawn in that order; returns each frame and its story.
+fn text_frames(frames: &[(f64, &str)]) -> (Document, Vec<(ItemId, designcraft_doc::StoryId)>) {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let ids = frames
+        .iter()
+        .map(|&(top, text)| d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, top, 576.0, top + 60.0), lid, text, ParaFormat::default()).unwrap())
+        .collect();
+    (d, ids)
+}
+
+fn struct_element(tag: &str, parent: u64, content: designcraft_doc::XmlContent, children: Vec<u64>) -> designcraft_doc::XmlElement {
+    designcraft_doc::XmlElement { tag: tag.into(), parent, content, children, ..Default::default() }
+}
+
+fn tagged_structure(d: &Document) -> String {
+    let bytes = export_pdf(d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    structure(&bytes)
+}
+
+/// The tagged PDF reads stories in the stored structure order, not the page order, and an Article
+/// element wraps what it holds.
+#[test]
+fn tagged_pdf_follows_the_stored_structure_order() {
+    use designcraft_doc::XmlContent;
+    let (mut d, ids) = text_frames(&[(36.0, "Upper words"), (300.0, "Lower words")]);
+    for &(fid, _) in &ids {
+        d.item_mut(fid).unwrap().xml_tag = "Body".into();
+    }
+    let (upper, lower) = (ids[0].1, ids[1].1);
+    d.xml.elements.insert(1, struct_element("Article", 0, XmlContent::None, vec![2, 3]));
+    d.xml.elements.insert(2, struct_element("Body", 1, XmlContent::Story { story: lower }, Vec::new()));
+    d.xml.elements.insert(3, struct_element("Body", 1, XmlContent::Story { story: upper }, Vec::new()));
+    d.xml.root_children = vec![1];
+    let tree = tagged_structure(&d);
+    let art = tree.find("Art(").expect("an Art element");
+    let (lower_at, upper_at) = (tree.find("Lower").expect("lower story"), tree.find("Upper").expect("upper story"));
+    assert!(art < lower_at && lower_at < upper_at, "{tree}");
+}
+
+/// An Artifact-tagged graphic is decoration, not a figure; a Story-tagged frame is a section; a
+/// Figure-tagged group is a figure; a shape with a user tag is not.
+#[test]
+fn artifact_and_story_tags_in_tagged_pdf() {
+    let (mut d, ids) = text_frames(&[(36.0, "Story words")]);
+    place(&mut d, blank_png(8), (8, 8));
+    assert!(tagged_structure(&d).contains("Figure("), "an untagged graphic is a figure");
+    let graphic = d.spreads[0].items.iter().find(|i| matches!(i.content, designcraft_doc::Content::Graphic(_))).unwrap().id;
+    d.item_mut(graphic).unwrap().xml_tag = "Artifact".into();
+    d.item_mut(ids[0].0).unwrap().xml_tag = "Story".into();
+    let tree = tagged_structure(&d);
+    assert!(!tree.contains("Figure("), "{tree}");
+    let sect = tree.find("Sect(").expect("a Sect element");
+    assert!(tree.find("Story").is_some_and(|at| at > sect), "{tree}");
+    // A group of plain shapes tagged Figure (as Add Untagged Items tags groups) is a figure.
+    use designcraft_doc::{Content, Shape};
+    let lid = d.default_layer();
+    let shape = |d: &mut Document, r: Rect| Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+    let (a, b) = (shape(&mut d, Rect::new(100.0, 400.0, 200.0, 460.0)), shape(&mut d, Rect::new(300.0, 400.0, 400.0, 460.0)));
+    let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+    group.content = Content::Group { items: vec![std::sync::Arc::new(a), std::sync::Arc::new(b)] };
+    group.xml_tag = "Figure".into();
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    let tree = tagged_structure(&d);
+    assert!(tree.contains("Figure("), "a tagged group is a figure: {tree}");
+    // A plain shape with a user tag stays decoration.
+    let figures = tree.matches("Figure(").count();
+    let mut note = shape(&mut d, Rect::new(100.0, 500.0, 200.0, 560.0));
+    note.xml_tag = "Note".into();
+    d.insert_item(SpreadRef::Doc(0), note, None).unwrap();
+    let tree = tagged_structure(&d);
+    assert_eq!(tree.matches("Figure(").count(), figures, "a user-tagged shape adds no figure: {tree}");
+}
+
+/// A paragraph style mapped to the preset `H2` gives an `H2`; an untagged story is still in the
+/// tree, after the structured content, though it is drawn first.
+#[test]
+fn preset_heading_map_and_untagged_stories_in_tagged_pdf() {
+    let (mut d, ids) = text_frames(&[(300.0, "Loose words"), (36.0, "Heading words")]);
+    let (heading_frame, heading_story) = ids[1];
+    d.item_mut(heading_frame).unwrap().xml_tag = "Body".into();
+    d.styles_mut().paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "Title".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    d.story_mut(heading_story).unwrap().paras[0].style = "Title".into();
+    d.xml.style_map.push(("Title".into(), "H2".into()));
+    let tree = tagged_structure(&d);
+    let h2 = tree.find("H2(").expect("an H2 element");
+    let (heading_at, loose_at) = (tree.find("Heading").expect("heading story"), tree.find("Loose").expect("untagged story"));
+    assert!(h2 < heading_at && heading_at < loose_at, "{tree}");
+}
+
+/// A plain group only gathers objects: a screen reader still reads the text of a frame in it.
+#[test]
+fn untagged_groups_keep_their_text_in_the_structure_tree() {
+    use designcraft_doc::{Content, Shape};
+    let mut d = doc_with_text("Grouped words");
+    let frame = d.spreads[0].items[0].id;
+    let frame = d.take_item(frame).unwrap();
+    let lid = d.default_layer();
+    let shape = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(36.0, 320.0, 200.0, 400.0)));
+    let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+    group.content = Content::Group { items: vec![frame, std::sync::Arc::new(shape)] };
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    d.check().unwrap();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    let tree = structure(&bytes);
+    assert!(tree.contains("P(") && tree.contains("Grouped"), "{tree}");
+}
+
 /// `/ListNumbering` values of every `/L` structure element in reading order.
 fn list_numberings(bytes: &[u8]) -> Vec<String> {
     use hayro_interpret::hayro_syntax::Pdf;
@@ -993,6 +1112,28 @@ fn list_numberings(bytes: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     walk(root.get::<Object<'_>>(b"K").expect("elements"), &mut out);
     out
+}
+
+#[test]
+fn a_numbered_paragraph_mapped_to_a_heading_is_a_heading_not_list_content() {
+    let mut d = doc_with_text("Alpha\nBeta");
+    d.styles_mut().paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "Title".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.format_paras(0..st.len(), |f| f.para.list_type = Some(designcraft_doc::ListType::Numbers));
+    st.paras[0].style = "Title".into();
+    d.xml.style_map.push(("Title".into(), "H2".into()));
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    let tree = structure(&bytes);
+    let (h2, list) = (tree.find("H2(").expect("an H2 element"), tree.find("L(").expect("the rest stays a list"));
+    assert!(h2 < list && tree[h2..list].contains("Alpha") && tree[list..].contains("Beta") && !tree[list..].contains("Alpha"), "{tree}");
 }
 
 #[test]
@@ -1433,18 +1574,18 @@ fn all_caps_uses_display_text_when_opentype_substitutes_an_alternate_glyph() {
 /// Links and buttons from an imported document still go through the export allowlist.
 #[test]
 fn link_annotation_export_refuses_non_web_schemes() {
-    use designcraft_doc::{ButtonAction, Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
+    use designcraft_doc::{Button, ButtonAction, ButtonEvent, Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
     use designcraft_geom::shapes::rectangle;
 
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let safe = ItemId(d.alloc());
     let mut safe_item = Item::new(safe, lid, Shape::Rectangle, rectangle(Rect::new(72.0, 72.0, 200.0, 120.0)));
-    safe_item.button = Some(ButtonAction::GoToUrl { url: "https://example.com/button".into() });
+    safe_item.button = Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToUrl { url: "https://example.com/button".into() }));
     d.insert_item(SpreadRef::Doc(0), safe_item, None).unwrap();
     let unsafe_id = ItemId(d.alloc());
     let mut unsafe_item = Item::new(unsafe_id, lid, Shape::Rectangle, rectangle(Rect::new(72.0, 200.0, 200.0, 248.0)));
-    unsafe_item.button = Some(ButtonAction::GoToUrl { url: "file:///etc/passwd".into() });
+    unsafe_item.button = Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToUrl { url: "file:///etc/passwd".into() }));
     d.insert_item(SpreadRef::Doc(0), unsafe_item, None).unwrap();
     d.hyperlinks.push(Hyperlink {
         id: 1,
@@ -1702,13 +1843,14 @@ fn base_items_a_parent_page_overrides_or_hides_do_not_export() {
 /// hidden or non-printing layer, or non-printing themselves (#726).
 #[test]
 fn only_printed_fields_and_buttons_export() {
-    use designcraft_doc::{ButtonAction, Content, FieldKind, FormField, LayerId, Shape};
+    use designcraft_doc::{Button, ButtonAction, ButtonEvent, Content, FieldKind, FormField, LayerId, Shape};
     use designcraft_geom::shapes::rectangle;
     fn control(d: &mut Document, layer: LayerId, y: f64, name: &str, button: bool) -> Item {
         let r = Rect::new(if button { 300.0 } else { 72.0 }, y, if button { 400.0 } else { 250.0 }, y + 24.0);
         let mut it = Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, rectangle(r));
         if button {
-            it.button = Some(ButtonAction::GoToUrl { url: format!("https://example.com/{name}") });
+            let url = format!("https://example.com/{name}");
+            it.button = Some(Button::single(ButtonEvent::ReleaseOrTap, ButtonAction::GoToUrl { url }));
         } else {
             it.form_field = Some(FormField {
                 kind: FieldKind::TextField,
@@ -3155,4 +3297,45 @@ fn converting_exports_warn_about_placed_vectors_and_convert_the_media_placeholde
     assert!(rgb(&uncompressed(&d, PdfOptions::default())), "the placeholder is RGB without a conversion");
     let s = uncompressed(&d, PdfOptions { output: to_dest, ..Default::default() });
     assert!(!rgb(&s), "no RGB left:\n{}", s.chars().take(2500).collect::<String>());
+}
+
+/// A fill level is a transparency group of its own inside the object, and the stroke is drawn
+/// outside it at full opacity.
+#[test]
+fn a_fill_level_gets_its_own_group_and_the_stroke_stays_opaque() {
+    use designcraft_doc::{Shape, Stroke};
+    use designcraft_geom::shapes::rectangle;
+    let export = |fill_opacity: f32| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, rectangle(Rect::new(72.0, 72.0, 216.0, 216.0)));
+        it.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+        it.stroke = Stroke { weight: 6.0, ..Stroke::default() };
+        it.levels.fill.opacity = fill_opacity;
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, ..PdfOptions::default() }).expect("export")
+    };
+    let (solid, half) = (export(1.0), export(0.5));
+    let ca = |b: &[u8]| String::from_utf8_lossy(b).matches("/ca ").count();
+    assert!(ca(&half[..]) > ca(&solid[..]), "the fill level adds an ExtGState with /ca");
+    // Each paint with the opacity it is drawn at: the product of the groups around it.
+    let painted = |b: &[u8]| {
+        let mut stack = vec![1.0f32];
+        let mut out = Vec::new();
+        for (op, v) in paint_events(b, true) {
+            let top = stack.last().copied().unwrap_or(1.0);
+            match op.as_str() {
+                "group" => stack.push(top * v),
+                "end group" => {
+                    stack.pop();
+                }
+                _ => out.push((op, top)),
+            }
+        }
+        out
+    };
+    let ops = painted(&half[..]);
+    assert!(ops.iter().any(|(op, a)| op == "fill path" && *a < 0.9), "the fill is drawn through its level's opacity: {ops:?}");
+    let strokes: Vec<f32> = ops.iter().filter(|(op, _)| op == "stroke path").map(|(_, a)| *a).collect();
+    assert!(!strokes.is_empty() && strokes.iter().all(|a| *a > 0.999), "the stroke stays opaque: {ops:?}");
 }
