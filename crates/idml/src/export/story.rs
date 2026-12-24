@@ -252,9 +252,9 @@ impl<'a> Ex<'a> {
     }
 
     /// The ranges of `s`'s nested line styles that supply ruby or conditions, by paragraph (empty
-    /// when none has such a style). IDML keeps neither
-    /// on a character style, and the lines are only known to composition, so the story is
-    /// composed when one of its paragraphs has such a style.
+    /// when none has such a style). IDML keeps neither on a character style, and the lines are
+    /// only known to composition, so the story is composed when one of its paragraphs has such a
+    /// style.
     fn line_style_overlays(&mut self, s: &Story) -> Vec<Vec<(std::ops::Range<usize>, String)>> {
         let styles = &self.d.styles;
         let paras = s.para_ranges();
@@ -287,8 +287,13 @@ impl<'a> Ex<'a> {
             }
         }
         // A laid out paragraph may have no range: its first lines take no style, and it ends there.
-        let laid = |pi: usize| composed.frames.iter().any(|f| f.lines.iter().any(|l| l.para == pi));
-        if wanted.iter().any(|&pi| by_para.get(pi).is_none_or(Vec::is_empty) && !laid(pi)) {
+        let mut laid = vec![false; paras.len()];
+        for line in composed.frames.iter().flat_map(|f| &f.lines) {
+            if let Some(slot) = laid.get_mut(line.para) {
+                *slot = true;
+            }
+        }
+        if wanted.iter().any(|&pi| by_para.get(pi).is_none_or(Vec::is_empty) && laid.get(pi) != Some(&true)) {
             self.warnings.push("nested line styles: ruby text and conditions are not written for text that isn't laid out here".into());
         }
         by_para

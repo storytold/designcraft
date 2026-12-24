@@ -370,7 +370,8 @@ pub struct ComposedStory {
     pub styles: Vec<RunStyle>,
     pub text_len: usize,
     /// The character-style ranges of nested line styles, as composition laid them over the story
-    /// text. Paragraphs that weren't reached (overset, no frame) have none.
+    /// text. Paragraphs that weren't reached (overset, no frame) have none. The ranges ascend by
+    /// start (composing again after an edit relies on it).
     pub line_style_ranges: Vec<(Range<usize>, String)>,
 }
 

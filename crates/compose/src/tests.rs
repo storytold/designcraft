@@ -17242,7 +17242,15 @@ fn laying_paragraphs_again_keeps_one_nested_line_style_range_each() {
     });
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(!cs.is_overset());
-    let starts: Vec<usize> = cs.line_style_ranges.iter().map(|(r, _)| r.start).collect();
-    let paras: Vec<usize> = d.story(sid).unwrap().para_ranges().iter().map(|r| r.start).collect();
-    assert_eq!(starts, paras);
+    let got: Vec<(usize, usize)> = cs.line_style_ranges.iter().map(|(r, _)| (r.start, r.end)).collect();
+    // The style covers each paragraph's first final line: up to where its second one starts.
+    let lines = all_lines(&cs);
+    let want: Vec<(usize, usize)> = (0..d.story(sid).unwrap().para_ranges().len())
+        .map(|pi| {
+            let mut of_para = lines.iter().filter(|l| l.para == pi);
+            let first = of_para.next().expect("every paragraph is laid out");
+            (first.range.start, of_para.next().map_or(first.range.end, |l| l.range.start))
+        })
+        .collect();
+    assert_eq!(got, want);
 }
