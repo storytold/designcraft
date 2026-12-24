@@ -146,6 +146,8 @@ fn structure(d: &Document) -> Vec<(String, Vec<(String, String)>, &'static str, 
                 XmlContent::Table { .. } => "table",
                 XmlContent::Cell { .. } => "cell",
                 XmlContent::Text => "text",
+                XmlContent::Item { .. } => "item",
+                XmlContent::Unknown => "unknown",
             };
             let parent = d.xml.elements.get(&e.parent).map_or("(root)".to_string(), |p| p.tag.clone());
             (e.tag.clone(), e.attrs.clone(), kind, parent, text_of(*id))
@@ -219,7 +221,7 @@ fn a_document_without_xml_writes_no_xml_parts() {
 #[test]
 fn a_custom_tag_colour_comes_back() {
     let mut d = tagged();
-    if let Some(t) = d.xml_mut().tags.iter_mut().find(|t| t.name == "Translation") {
+    if let Some(t) = d.xml.tags.iter_mut().find(|t| t.name == "Translation") {
         t.color = [10, 20, 30];
     }
     let back = import_idml(&export_idml(&d)).unwrap();
@@ -238,6 +240,7 @@ fn a_hyperlink_over_text_of_different_elements_keeps_them_apart() {
         name: "Link".into(),
         source: designcraft_doc::HyperlinkSource::Text { story: sid, start: 0, end: 15 },
         dest: designcraft_doc::HyperlinkDest::Url("https://example.com".into()),
+        visible: false,
     });
     let bytes = export_idml(&d);
     assert!(zip_text(&bytes, "Stories/").contains("HyperlinkTextSource"), "the link is written");

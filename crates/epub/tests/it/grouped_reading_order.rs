@@ -102,11 +102,14 @@ fn nested_and_item_rotations_are_combined_before_measuring_graphics() {
             page: 0,
             pdf_crop: Default::default(),
             pdf_box: None,
+            pdf_recorded_box: None,
+            auto_embedded: false,
         }),
     );
     let image = ItemId(doc.alloc());
     let mut item = Item::new(image, doc.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 10.0)));
     item.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: aid,
         size: (1.0, 1.0),
@@ -117,6 +120,7 @@ fn nested_and_item_rotations_are_combined_before_measuring_graphics() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     // The export writes the alt text, not the file name.
     item.alt_text = "Grouped image".into();

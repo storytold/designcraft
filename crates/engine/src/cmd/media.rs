@@ -33,6 +33,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                 let it = d.item_mut(fid).ok_or(designcraft_doc::DocError::NoItem(fid))?;
                 let r = it.inner_bounds();
                 it.content = Content::Graphic(Graphic {
+                    transparency: Default::default(),
                     layer_options: None,
                     asset: aid,
                     size: (r.width(), r.height()),
@@ -43,6 +44,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                     crop: [0.0; 4],
                     wrap: Default::default(),
                     fill: Default::default(),
+                    color: None,
                 });
                 it.media = Some(MediaOptions { controls: true, ..Default::default() });
                 fid
@@ -53,7 +55,12 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                 let id = ItemId(d.alloc());
                 let r = super::finite_rect("file.place", Rect::new(x, y, x + w, y + h))?;
                 let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(r));
+                it.object_style = d.styles.default_graphic_frame.clone();
+                if let Some(os) = d.styles.object_style(&it.object_style) {
+                    os.apply_to(&mut it);
+                }
                 it.content = Content::Graphic(Graphic {
+                    transparency: Default::default(),
                     layer_options: None,
                     asset: aid,
                     size: (w, h),
@@ -64,6 +71,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                     crop: [0.0; 4],
                     wrap: Default::default(),
                     fill: Default::default(),
+                    color: None,
                 });
                 it.media = Some(MediaOptions { controls: true, ..Default::default() });
                 d.insert_item(spread, it, None)?;
@@ -72,6 +80,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
         };
         sel.items = vec![id];
         sel.text = None;
+        sel.anchored = None;
         Ok(json!({"id": id.0, "asset": aid.0, "media": true}))
     })
 }
@@ -238,6 +247,29 @@ mod tests {
         assert!(read("OEBPS/content.opf").contains("video/mp4"), "the video is in the package");
         let x = read("OEBPS/content.xhtml");
         assert!(x.contains("<video src=") && x.contains("loop=") && x.contains("poster="), "{x}");
+    }
+
+    /// A video or sound placed into a new frame takes the default graphic frame style's fill,
+    /// stroke, corners and effects, as a placed image does.
+    #[test]
+    fn a_placed_media_frame_takes_the_whole_default_graphic_frame_style() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute(
+            "style.object.edit",
+            &json!({"name": designcraft_doc::BASIC_GRAPHICS_FRAME, "fill": "[Paper]", "stroke": {"swatch": "[Black]", "weight": 2}, "corners": {"shape": "rounded", "size": 5}, "feather": 3}),
+        )
+        .unwrap();
+        let fake = super::super::file::base64_encode(b"\x00\x00\x00\x18ftypmp42");
+        let r = s.execute("file.place", &json!({"base64": fake, "name": "clip.mp4", "x": 100, "y": 100})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let it = d.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap();
+        assert!(it.media.is_some());
+        assert_eq!(
+            (it.object_style.as_str(), it.fill.swatch.as_str(), it.stroke.swatch.as_str(), it.stroke.weight, it.effects.feather),
+            (designcraft_doc::BASIC_GRAPHICS_FRAME, "[Paper]", "[Black]", 2.0, 3.0)
+        );
+        assert!(!it.corners.is_none(), "the style's corners");
     }
 
     #[test]

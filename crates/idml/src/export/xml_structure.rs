@@ -119,7 +119,7 @@ impl<'a> Ex<'a> {
             XmlContent::Story { story } => el.set("XMLContent", uid(story.0)),
             XmlContent::Table { table, .. } => el.set("XMLContent", uid(table)),
             XmlContent::Cell { table, cell } => el.set("XMLContent", format!("{}i{cell}", uid(table))),
-            XmlContent::None | XmlContent::Text => {}
+            XmlContent::None | XmlContent::Text | XmlContent::Item { .. } | XmlContent::Unknown => {}
         }
         el.children = children;
         attributes(&mut el, &me, e);
@@ -263,12 +263,12 @@ impl<'a> Ex<'a> {
                     chain.append(&mut between);
                     chain.push(cur);
                 }
-                XmlContent::None if !self.d.xml.root_children.contains(&cur) => between.push(cur),
-                XmlContent::Story { .. } | XmlContent::Table { .. } | XmlContent::Cell { .. } => {
+                XmlContent::None | XmlContent::Unknown if !self.d.xml.root_children.contains(&cur) => between.push(cur),
+                XmlContent::Story { .. } | XmlContent::Item { .. } | XmlContent::Table { .. } | XmlContent::Cell { .. } => {
                     inside = true;
                     break;
                 }
-                XmlContent::None => break,
+                XmlContent::None | XmlContent::Unknown => break,
             }
             cur = e.parent;
         }
