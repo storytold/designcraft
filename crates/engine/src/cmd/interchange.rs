@@ -3744,6 +3744,15 @@ mod nested_layer_tests {
     }
 
     #[test]
+    fn idml_reset_to_base_drops_the_styles_stand_ins() {
+        let mut s = r3_session();
+        assert_ne!(grep_of(&s, "R3Q").0, grep_of(&s, "R3P").0);
+        s.execute("style.paragraph.edit", &serde_json::json!({"name": "R3Q", "resetToBase": true})).unwrap();
+        assert_eq!(grep_of(&s, "R3Q"), grep_of(&s, "R3P"));
+        assert!(!s.doc().unwrap().doc.styles.rule_names.contains_key("R3Q"));
+    }
+
+    #[test]
     fn idml_compensated_rule_resent_by_the_child_still_follows_its_parent() {
         let mut s = r3_session();
         let grep = serde_json::json!([{"style": grep_of(&s, "R3Q").0, "pattern": "b"}]);

@@ -755,6 +755,8 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
             let st = d.styles_mut().para_mut(&name).ok_or_else(|| bad("style.paragraph.edit", format!("no style `{name}`")))?;
             st.para = ParaAttrs::default();
             st.chars = CharAttrs::default();
+            // Its stand-ins were for what it set.
+            d.styles_mut().rule_names.remove(&name);
         }
         // A new Based On first, so the fields below resolve over the new parent.
         if based.is_some() {
