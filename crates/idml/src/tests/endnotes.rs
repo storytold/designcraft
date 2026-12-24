@@ -739,3 +739,38 @@ fn a_hyperlink_from_endnote_text_is_reported_as_one() {
     assert_eq!(body(&r.document).endnotes[0].text.text, "See the site", "the endnote keeps the link's text");
     assert!(r.warnings.iter().any(|w| w.contains("Site link") && w.contains("text in an endnote")), "{:?}", r.warnings);
 }
+
+/// A hyperlink made on the endnote frame's text is written with the endnote text it covers, inside that endnote's
+/// range, as it was written with the frame's text before endnotes were written as IDML endnotes. A link with a part on
+/// generated text (a number) has that part counted lost, as it can't be written.
+#[test]
+fn a_hyperlink_on_endnote_frame_text_is_written_in_its_endnote() {
+    let refs = [r#"<Endnote Self="n1" EndnoteTextRange="r1"/>"#, r#"<Endnote Self="n2" EndnoteTextRange="r2"/>"#];
+    let mut d = import_idml(&package(&refs, &[&range("r1", "n1", "One more."), &range("r2", "n2", "Two more.")], "")).unwrap();
+    let esid = d.endnote_story.unwrap();
+    let frame = d.stories[&esid].text.clone();
+    let two = frame.find("Two").unwrap();
+    let one_number = frame.find("One").unwrap() - 2; // the number and the separator before it
+    let link = |id: u64, name: &str, start: usize, end: usize| designcraft_doc::Hyperlink {
+        id,
+        name: name.into(),
+        source: designcraft_doc::HyperlinkSource::Text { story: esid, start, end },
+        dest: designcraft_doc::HyperlinkDest::Url("https://example.com/".into()),
+        visible: false,
+    };
+    d.hyperlinks.push(link(901, "Two link", two, two + 3));
+    assert!(crate::unwritten(&d).is_empty(), "a link wholly in an endnote's text is written");
+    d.hyperlinks.push(link(902, "Number link", one_number, one_number + 5));
+    assert_eq!(crate::unwritten(&d).endnote_frame_links, 1, "the link starting on a number");
+
+    let bytes = export_idml(&d);
+    let stories = zip_text(&bytes, "Stories/");
+    let second = &stories[stories.rfind("<EndnoteRange").unwrap()..];
+    let source = second.find("<HyperlinkTextSource").expect("the link's source in the second endnote's range");
+    let end = source + second[source..].find("</HyperlinkTextSource>").unwrap();
+    assert!(second[source..end].contains("Two"), "around its text: {}", &second[source..end]);
+    let map = zip_text(&bytes, "designmap.xml");
+    for name in ["Two link", "Number link"] {
+        assert!(map.contains(&format!(r#"Name="{name}""#)), "{name}: a Hyperlink for its written part");
+    }
+}

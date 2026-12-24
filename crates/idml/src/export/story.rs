@@ -173,15 +173,17 @@ impl<'a> Ex<'a> {
             el.push(psr);
         }
         let n = entries.len();
+        // Links made on the endnote frame's text go with the endnote text they cover.
+        let (frame_links, _) = crate::endnote_frame_links(d);
         for (k, (sid, note)) in entries.into_iter().enumerate() {
             let (en, rg) = endnote_ids(sid.0, note.id);
             let mut range = El::new("EndnoteRange").attr("Self", rg).attr("SourceEndnote", en);
+            self.note_links = frame_links.get(&(sid, note.id)).map(|links| (std::ptr::from_ref(&note.text), links.clone()));
             // The endnote's paragraphs, as character ranges with their returns, inside the one range.
-            let mut inner: Vec<Node> = self
-                .story_paras(&note.text)
-                .into_iter()
-                .flat_map(|p| p.children.into_iter().filter(|c| !matches!(c, Node::El(e) if e.name == "Properties")))
-                .collect();
+            let paras = self.story_paras(&note.text);
+            self.note_links = None;
+            let mut inner: Vec<Node> =
+                paras.into_iter().flat_map(|p| p.children.into_iter().filter(|c| !matches!(c, Node::El(e) if e.name == "Properties"))).collect();
             number_lead(&mut inner, &o.separator);
             range.children = inner;
             // The endnote's own paragraph format (one read from a file), else Endnote Options' paragraph style. The
@@ -600,19 +602,24 @@ impl<'a> Ex<'a> {
         r: &std::ops::Range<usize>,
         segs: Vec<(std::ops::Range<usize>, CharFormat)>,
     ) -> (Vec<(usize, std::ops::Range<usize>)>, Vec<(std::ops::Range<usize>, CharFormat)>) {
-        let links: Vec<(usize, std::ops::Range<usize>)> = self
-            .d
-            .hyperlinks
-            .iter()
-            .enumerate()
-            .filter_map(|(i, h)| match &h.source {
-                designcraft_doc::HyperlinkSource::Text { story, start, end } if *story == s.id => {
-                    let (a, b) = ((*start).max(r.start), (*end).min(r.end));
-                    (a < b).then_some((i, a..b))
-                }
-                _ => None,
-            })
-            .collect();
+        let within = |i: usize, l: &std::ops::Range<usize>| {
+            let (a, b) = (l.start.max(r.start), l.end.min(r.end));
+            (a < b).then_some((i, a..b))
+        };
+        let links: Vec<(usize, std::ops::Range<usize>)> = match &self.note_links {
+            // An endnote's text, written into the endnote story: the endnote frame's links on it.
+            Some((text, mapped)) if std::ptr::eq(*text, s) => mapped.iter().filter_map(|(i, l)| within(*i, l)).collect(),
+            _ => self
+                .d
+                .hyperlinks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, h)| match &h.source {
+                    designcraft_doc::HyperlinkSource::Text { story, start, end } if *story == s.id => within(i, &(*start..*end)),
+                    _ => None,
+                })
+                .collect(),
+        };
         let mut cuts: Vec<usize> = links.iter().flat_map(|(_, l)| [l.start, l.end]).collect();
         cuts.sort_unstable();
         cuts.dedup();

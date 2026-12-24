@@ -119,6 +119,9 @@ struct Ex<'a> {
     /// A link whose text crosses a paragraph gets one source per paragraph, since the element
     /// nests inside a `ParagraphStyleRange` (#1446).
     link_text_sources: Vec<(String, usize)>,
+    /// While an endnote's text is written into the endnote story: that text (compared by address, never read through
+    /// this) and the hyperlinks on the endnote frame that cover it, as ranges of it ([`crate::endnote_frame_links`]).
+    note_links: Option<(*const designcraft_doc::Story, Vec<(usize, std::ops::Range<usize>)>)>,
     /// Index topic path → first serialized sort key; See / See also cross-references.
     index_topics: BTreeMap<Vec<String>, String>,
     index_xrefs: Vec<(Vec<String>, &'static str, String)>,
@@ -151,6 +154,7 @@ impl<'a> Ex<'a> {
             threads: HashMap::new(),
             xref_sources: Vec::new(),
             link_text_sources: Vec::new(),
+            note_links: None,
             index_topics: BTreeMap::new(),
             index_xrefs: Vec::new(),
             embedded: 0,

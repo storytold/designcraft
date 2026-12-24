@@ -137,7 +137,7 @@ impl crate::Document {
     }
 
     /// [`Self::endnote_text`] and where each endnote's text is in it: (story, endnote id, range).
-    fn endnote_text_spans(&self, id: StoryId) -> (Story, Vec<(StoryId, u64, std::ops::Range<usize>)>) {
+    pub fn endnote_text_spans(&self, id: StoryId) -> (Story, Vec<(StoryId, u64, std::ops::Range<usize>)>) {
         let mut spans = Vec::new();
         let o = &self.endnote_options;
         let para = |style: &str| ParaFormat { style: style.to_string(), ..Default::default() };

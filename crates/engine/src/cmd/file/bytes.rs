@@ -97,7 +97,8 @@ pub(super) fn to_bytes_with_preview(d: &Document, cache: &crate::Cache) -> Resul
 /// DesignCraft's own format with its first-page picture (Preferences › File Handling › Save
 /// documents as). An IDML save that would lose content IDML can't hold (editorial notes,
 /// endnotes, hyphenation exceptions, broken cell style links, the document's colour profiles, stored output
-/// settings, settings of inks without a swatch, removed words, Compose Using) is refused unless `allow_loss`: the
+/// settings, settings of inks without a swatch, removed words, Compose Using, hyperlinks on endnote-frame text
+/// outside the endnotes' own text) is refused unless `allow_loss`: the
 /// save marks the document saved and drops its recovery copy, so the loss would be silent and for good. Also → the warnings an IDML export
 /// gives (images written as links past the embedded-image limit, Bounding Box crops of PDFs that
 /// can't be read, and hyphenation exceptions and broken cell style links that are not written).
@@ -113,6 +114,7 @@ pub fn bytes_for_path(d: &Document, path: &str, cache: &crate::Cache, allow_loss
                     (lost.output_settings, "kind(s) of stored output settings"),
                     (lost.ink_settings, "ink setting(s) of inks without a swatch"),
                     (lost.removed_words, "removed word(s)"),
+                    (lost.endnote_frame_links, "hyperlink(s) on endnote-frame text outside the endnotes' own text"),
                 ];
                 let mut kinds: Vec<String> = counted.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
                 if lost.color_profiles {
