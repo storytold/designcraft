@@ -785,27 +785,30 @@ fn anchor_badge_hit(cx: &ToolContext, p: Point) -> Option<(Point, Option<ItemId>
 
 fn text_target_at(cx: &ToolContext, p: Point) -> Option<(designcraft_doc::StoryId, usize, Point)> {
     let (sr, id) = cx.pick(p)?;
+    let loc = cx.doc.find(id)?;
     let item = cx.doc.item(id)?;
     if let Content::Text(tf) = &item.content {
-        let lp = item.xf.inverse() * cx.layout.to_spread(sr, p);
+        let to_spread = cx.doc.parent_xf(&loc) * cx.doc.text_xf(item);
+        let lp = to_spread.inverse() * cx.layout.to_spread(sr, p);
         let cs = cx.cache.get(cx.doc, tf.story, None);
         let (pos, anchor_local) = cs
             .frames
             .iter()
-            .find(|ft| ft.frame == id)
-            .map(|ft| {
-                ft.lines
-                    .iter()
-                    .min_by(|a, b| {
-                        let ax = (lp.x < a.x0 || lp.x > a.x1) as u8;
-                        let bx = (lp.x < b.x0 || lp.x > b.x1) as u8;
-                        ax.cmp(&bx).then_with(|| (a.baseline - lp.y).abs().total_cmp(&(b.baseline - lp.y).abs()))
-                    })
-                    .map(|l| (l.range.start, Point::new(0.0, l.baseline)))
-                    .unwrap_or((ft.range.start, Point::new(0.0, 0.0)))
+            .enumerate()
+            .find(|(_, ft)| ft.frame == id)
+            .map(|(fi, ft)| {
+                let exact = designcraft_compose::hit(&cs, fi, lp);
+                let line = ft.lines.iter().min_by(|a, b| {
+                    let ax = (lp.x < a.x0 || lp.x > a.x1) as u8;
+                    let bx = (lp.x < b.x0 || lp.x > b.x1) as u8;
+                    ax.cmp(&bx).then_with(|| (a.baseline - lp.y).abs().total_cmp(&(b.baseline - lp.y).abs()))
+                });
+                let pos = exact.or_else(|| line.map(|l| l.range.start)).unwrap_or(ft.range.start);
+                let anchor_local = line.map(|l| Point::new(lp.x.clamp(l.x0, l.x1), l.baseline)).unwrap_or(Point::ZERO);
+                (pos, anchor_local)
             })
-            .unwrap_or((0, Point::new(0.0, 0.0)));
-        let anchor_canvas = cx.layout.to_canvas(sr, item.xf * anchor_local);
+            .unwrap_or((0, Point::ZERO));
+        let anchor_canvas = cx.layout.to_canvas(sr, to_spread * anchor_local);
         Some((tf.story, pos, anchor_canvas))
     } else {
         None
