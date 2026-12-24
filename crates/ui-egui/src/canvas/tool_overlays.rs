@@ -156,6 +156,9 @@ fn draw_gap_area(painter: &egui::Painter, xf: &Xf, rect: designcraft_geom::Rect,
         r.max.y = cy + 1.0;
     }
     painter.rect_filled(r, 0.0, super::marks::GAP_HIGHLIGHT_FILL);
+    // Dual-tone border (white outer halo + dark inner stroke) so the highlight keeps >= 3:1
+    // contrast over white paper, dark backgrounds, mid-tones, and both themes.
+    painter.rect_stroke(r, 0.0, Stroke::new(1.0, super::marks::GAP_HIGHLIGHT_HALO), StrokeKind::Outside);
     painter.rect_stroke(r, 0.0, Stroke::new(1.0, super::marks::GAP_HIGHLIGHT_STROKE), StrokeKind::Inside);
     // Non-colour directional cue inside the highlighted bar (horizontal arrows for a vertical
     // gap, vertical arrows for a horizontal gap).
@@ -357,6 +360,19 @@ mod pencil_preview_tests {
         out
     }
 
+    fn stroked_rects_in(h: &egui_kittest::Harness<'static, crate::test_window::Window>, color: egui::Color32) -> Vec<egui::Rect> {
+        fn walk(s: &egui::Shape, color: egui::Color32, out: &mut Vec<egui::Rect>) {
+            match s {
+                egui::Shape::Rect(r) if r.stroke.color == color => out.push(r.rect),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, color, out)),
+                _ => {}
+            }
+        }
+        let mut out = vec![];
+        h.output().shapes.iter().for_each(|s| walk(&s.shape, color, &mut out));
+        out
+    }
+
     fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
         let lum = |c: egui::Color32| {
             let ch = |u: u8| {
@@ -371,11 +387,20 @@ mod pencil_preview_tests {
 
     #[test]
     fn gap_tool_hover_paints_highlighted_area_and_clears_off_gap() {
-        assert!(contrast(super::super::marks::GAP_HIGHLIGHT_STROKE, egui::Color32::WHITE) >= 3.0);
-        assert!(contrast(super::super::marks::GAP_HIGHLIGHT_INK, egui::Color32::WHITE) >= 4.5);
+        let stroke = super::super::marks::GAP_HIGHLIGHT_STROKE;
+        let ink = super::super::marks::GAP_HIGHLIGHT_INK;
+        let halo = super::super::marks::GAP_HIGHLIGHT_HALO;
+        assert!(contrast(stroke, halo) >= 4.5);
+        assert!(contrast(ink, halo) >= 4.5);
+        for bg in [egui::Color32::WHITE, egui::Color32::BLACK, egui::Color32::from_gray(40), egui::Color32::from_gray(128)] {
+            assert!(contrast(stroke, bg).max(contrast(halo, bg)) >= 3.0, "dual-tone border contrast >= 3:1 over {bg:?}");
+        }
 
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", serde_json::json!({})).unwrap();
+        let bg_id = app.run("frame.create", serde_json::json!({"rect": [0, 0, 500, 500]})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.fill", serde_json::json!({"swatch": "[Black]", "ids": [bg_id]})).unwrap();
+        app.run("object.lock", serde_json::json!({"ids": [bg_id]})).unwrap();
         for rect in [[100, 100, 200, 200], [220, 100, 320, 200], [100, 220, 200, 320], [220, 220, 320, 320]] {
             app.run("frame.create", serde_json::json!({"rect": rect})).unwrap();
         }
@@ -391,15 +416,24 @@ mod pencil_preview_tests {
             xf.to_screen(p)
         };
 
-        // Hovering over the vertical gap between col 1 and col 2 paints a highlight bar spanning both rows.
-        let gap_pt = screen_pt(&mut h, 210.0, 150.0);
-        h.hover_at(gap_pt);
-        h.run_steps(2);
-        let rects = filled_rects_in(&h, super::super::marks::GAP_HIGHLIGHT_FILL);
-        assert_eq!(rects.len(), 1, "expected one gap highlight rect: {rects:?}");
-        let top_row_h = (screen_pt(&mut h, 210.0, 200.0).y - screen_pt(&mut h, 210.0, 100.0).y).abs();
-        assert!(rects[0].height() > top_row_h * 1.5, "highlight should span both rows: {:?} vs single row {top_row_h}", rects[0]);
-        assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal);
+        for mode in ["light", "dark"] {
+            h.state_mut().app.run("window.appearanceMode", serde_json::json!({"mode": mode})).unwrap();
+            h.run_steps(2);
+            let pasteboard = super::Tokens::get(&h.ctx).pasteboard;
+            assert!(contrast(stroke, pasteboard).max(contrast(halo, pasteboard)) >= 3.0, "contrast over {mode} pasteboard {pasteboard:?}");
+
+            // Hovering over the vertical gap on a dark background paints the fill and dual-tone border spanning both rows.
+            let gap_pt = screen_pt(&mut h, 210.0, 150.0);
+            h.hover_at(gap_pt);
+            h.run_steps(2);
+            let rects = filled_rects_in(&h, super::super::marks::GAP_HIGHLIGHT_FILL);
+            assert_eq!(rects.len(), 1, "expected one gap highlight rect in {mode} mode: {rects:?}");
+            assert_eq!(stroked_rects_in(&h, halo).len(), 1, "expected white halo border in {mode} mode");
+            assert_eq!(stroked_rects_in(&h, stroke).len(), 1, "expected dark stroke border in {mode} mode");
+            let top_row_h = (screen_pt(&mut h, 210.0, 200.0).y - screen_pt(&mut h, 210.0, 100.0).y).abs();
+            assert!(rects[0].height() > top_row_h * 1.5, "highlight should span both rows: {:?} vs single row {top_row_h}", rects[0]);
+            assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal);
+        }
 
         // Quarter-turn view rotation flips the resize cursor axis to match the rotated highlight.
         h.state_mut().app.view_mut().expect("view").rotation = 1;

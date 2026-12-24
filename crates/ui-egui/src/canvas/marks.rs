@@ -37,12 +37,13 @@ pub(super) const MISSPELLING: Color32 = Color32::from_rgb(230, 30, 30);
 /// Marquee fill and dashes.
 pub(super) const MARQUEE_FILL: Color32 = Color32::from_rgba_unmultiplied_const(80, 140, 255, 30);
 pub(super) const MARQUEE_DASH: Color32 = Color32::from_gray(200);
-/// Gap tool's highlight over the gap it will move: translucent slate fill, high-contrast border,
-/// and directional arrows with a light halo so it reads over light paper and dark images alike.
+/// Gap tool's highlight over the gap it will move: translucent slate fill, dual-tone border
+/// (dark stroke + opaque white halo), and haloed directional arrows so it reads with >= 3:1
+/// contrast over white paper, dark backgrounds, mid-tones, and both Light and Dark themes.
 pub(super) const GAP_HIGHLIGHT_FILL: Color32 = Color32::from_rgba_unmultiplied_const(110, 115, 125, 90);
-pub(super) const GAP_HIGHLIGHT_STROKE: Color32 = Color32::from_rgb(90, 95, 105);
-pub(super) const GAP_HIGHLIGHT_INK: Color32 = Color32::from_rgb(50, 54, 60);
-pub(super) const GAP_HIGHLIGHT_HALO: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 210);
+pub(super) const GAP_HIGHLIGHT_STROKE: Color32 = Color32::from_rgb(38, 42, 48);
+pub(super) const GAP_HIGHLIGHT_INK: Color32 = Color32::from_rgb(38, 42, 48);
+pub(super) const GAP_HIGHLIGHT_HALO: Color32 = Color32::WHITE;
 /// Selected text, and selected table cells (a little lighter).
 pub(super) const TEXT_SELECTION: Color32 = Color32::from_rgba_unmultiplied_const(80, 140, 255, 110);
 pub(super) const CELL_SELECTION: Color32 = Color32::from_rgba_unmultiplied_const(80, 140, 255, 90);
