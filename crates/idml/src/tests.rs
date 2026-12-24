@@ -8450,6 +8450,76 @@ fn drop_shadow_use_global_light_without_preference_keeps_offset_angle() {
 }
 
 #[test]
+fn fill_drop_shadow_use_global_light_without_preference_keeps_offset_angle() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+      <idPkg:Spread src="Spreads/Spread_s.xml"/>
+    </Document>"#;
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+      <Spread Self="s">
+        <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+        <Rectangle Self="r0" ItemTransform="1 0 0 1 0 0">
+          <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+            <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+            <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+          </PathPointArray></GeometryPathType></PathGeometry></Properties>
+          <FillTransparencySetting>
+            <DropShadowSetting Mode="Drop" XOffset="7" YOffset="7" UseGlobalLight="true"/>
+          </FillTransparencySetting>
+        </Rectangle>
+      </Spread>
+    </idPkg:Spread>"#;
+    let d = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread)])).unwrap();
+    let ds = d.spreads[0].items[0].transparency(designcraft_doc::Level::Fill).unwrap().effects.drop_shadow;
+    assert!(ds.on);
+    assert!(!ds.global_light, "no GlobalLightAngle preference in package, so offset angle wins");
+    assert!((ds.angle - 135.0).abs() < 1e-6, "{ds:?}");
+    let xml = zip_text(&export_idml(&d), "Spreads/");
+    let root = crate::xml::parse(xml.as_bytes()).unwrap();
+    let setting = root.find("Spread").and_then(|s| s.find("Rectangle")).and_then(|r| r.find("FillTransparencySetting"));
+    let setting = setting.and_then(|t| t.find("DropShadowSetting")).unwrap();
+    for offset in ["XOffset", "YOffset"] {
+        assert!((setting.num(offset).unwrap() - 7.0).abs() < 1e-3, "{offset}: {xml}");
+    }
+}
+
+#[test]
+fn graphic_drop_shadow_use_global_light_without_preference_keeps_offset_angle() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+      <idPkg:Spread src="Spreads/Spread_s.xml"/>
+    </Document>"#;
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+      <Spread Self="s">
+        <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+        <Rectangle Self="r0" ItemTransform="1 0 0 1 0 0">
+          <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+            <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+            <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+          </PathPointArray></GeometryPathType></PathGeometry></Properties>
+          <Image Self="im" ItemTransform="1 0 0 1 0 0">
+            <Properties><GraphicBounds Left="0" Top="0" Right="40" Bottom="30"/></Properties>
+            <TransparencySetting>
+              <DropShadowSetting Mode="Drop" XOffset="7" YOffset="7" UseGlobalLight="true"/>
+            </TransparencySetting>
+            <Link Self="lk" LinkResourceURI="file:/missing/photo.jpg" LinkResourceFormat="$ID/JPEG" StoredState="Normal"/>
+          </Image>
+        </Rectangle>
+      </Spread>
+    </idPkg:Spread>"#;
+    let d = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread)])).unwrap();
+    let ds = d.spreads[0].items[0].transparency(designcraft_doc::Level::Graphic).unwrap().effects.drop_shadow;
+    assert!(ds.on);
+    assert!(!ds.global_light, "no GlobalLightAngle preference in package, so offset angle wins");
+    assert!((ds.angle - 135.0).abs() < 1e-6, "{ds:?}");
+    let xml = zip_text(&export_idml(&d), "Spreads/");
+    let root = crate::xml::parse(xml.as_bytes()).unwrap();
+    let image = root.find("Spread").and_then(|s| s.find("Rectangle")).and_then(|r| r.find("Image"));
+    let setting = image.and_then(|i| i.find("TransparencySetting")).and_then(|t| t.find("DropShadowSetting")).unwrap();
+    for offset in ["XOffset", "YOffset"] {
+        assert!((setting.num(offset).unwrap() - 7.0).abs() < 1e-3, "{offset}: {xml}");
+    }
+}
+
+#[test]
 fn table_caption_import_is_bounded_by_the_story_not_the_command_limit() {
     // Editing a caption's text can make it longer than `table.options` makes one.
     let paras: String = (0..25).map(|i| format!("<Content>P{i}</Content><Br/>")).collect();
