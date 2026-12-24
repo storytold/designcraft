@@ -598,18 +598,15 @@ pub(crate) mod framework {
         }
     }
 
-    /// Properties › Paragraph after •••, with Show CJK Features: the selected paragraphs' kinsoku set, kinsoku type (a
-    /// line that kinsoku leaves too long or too short is taken in or pushed out), hanging punctuation and mojikumi
-    /// set, as Paragraph Style Options has them for a style. Each pick is one `type.para`.
-    /// The composition rows of a paragraph: its kinsoku set and mojikumi set and, with `all`, its kinsoku type and
-    /// hanging type too (the Paragraph panel has those two in its panel menu, as InDesign's).
+    /// The composition rows of the selected paragraphs, under Show CJK Features: their kinsoku set and mojikumi set and,
+    /// with `all` (Properties › Paragraph after •••), their kinsoku type and hanging type too (the Paragraph panel has
+    /// those two in its panel menu, as InDesign's). Each pick is one `type.para`.
     pub(in crate::panels::properties) fn composition(app: &mut DesignApp, ui: &mut Ui, p: &Value, fw: f32, all: bool) {
         use crate::dialogs::style_cjk::{
             KINSOKU_HANGS, KINSOKU_TYPES, kinsoku_label, kinsoku_sets, kinsoku_type_value, mojikumi_menu, mojikumi_value,
         };
         /// The Kinsoku Set entry for no set of the paragraph's own: the composer's default rules.
         const DEFAULT_RULES: &str = "\u{2}default";
-        const CAPTION_W: f32 = 84.0;
         let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
@@ -644,17 +641,24 @@ pub(crate) mod framework {
             ("kinsokuHang", "Hanging Type:", p["kinsokuHang"].as_str().unwrap_or("none").to_owned(), translated(KINSOKU_HANGS)),
             ("mojikumi", "Mojikumi Set:", mojikumi.clone(), mojikumi_menu(&lang, &doc, &mojikumi)),
         ];
-        for (key, name, current, choices) in rows {
-            if !all && matches!(key, "kinsokuType" | "kinsokuHang") {
-                continue;
-            }
+        // The translations have these names as the dialogs' field labels, with their colon. The Paragraph panel
+        // captions them with the colon, as InDesign's.
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|(key, ..)| all || !matches!(*key, "kinsokuType" | "kinsokuHang"))
+            .map(|(key, name, current, choices)| {
+                let shown = tr(name);
+                let label = shown.trim_end_matches([':', '\u{ff1a}']).to_owned();
+                (key, if all { label.clone() } else { shown }, label, current, choices)
+            })
+            .collect();
+        // The caption column is as wide as the longest caption in the interface language, while the select keeps room.
+        let widest = crate::panels::properties::typography::shown_caption_width(ui, rows.iter().map(|(_, shown, ..)| shown.as_str()));
+        let caption_w = widest.min((fw - 64.0).max(0.0));
+        for (key, shown, label, current, choices) in rows {
             let b = block(ui, FIELD_H);
-            // The translations have these names as the dialogs' field labels, with their colon.
-            let shown = tr(name);
-            let label = shown.trim_end_matches([':', '\u{ff1a}']).to_owned();
-            // The Paragraph panel captions them with the colon, as InDesign's.
-            caption(ui, Some(sub(b, 0.0, 0.0, CAPTION_W, FIELD_H)), if all { &label } else { &shown });
-            let at = sub(b, CAPTION_W + 4.0, 0.0, (fw - CAPTION_W - 4.0).max(60.0), FIELD_H);
+            caption(ui, Some(sub(b, 0.0, 0.0, caption_w, FIELD_H)), &shown);
+            let at = sub(b, caption_w + 4.0, 0.0, (fw - caption_w - 4.0).max(60.0), FIELD_H);
             let Some(picked) = choice(ui, Some(at), cid(ui, ("composition", key)), &label, Some(current), &choices, None) else {
                 ui.add_space(4.0);
                 continue;

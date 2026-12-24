@@ -370,10 +370,14 @@ fn caption_font() -> egui::FontId {
 
 /// The width of the widest of `labels` in the interface language: a column's caption cells.
 fn caption_width(app: &DesignApp, ui: &Ui, labels: &[&str]) -> f32 {
+    shown_caption_width(ui, labels.iter().map(|l| crate::i18n::tr(&app.ui.language, l)))
+}
+
+/// The width of the widest of `captions` as they are shown: a column's caption cells.
+pub(in crate::panels::properties) fn shown_caption_width<'a>(ui: &Ui, captions: impl Iterator<Item = &'a str>) -> f32 {
     let t = Tokens::get(ui.ctx());
-    labels
-        .iter()
-        .map(|l| ui.painter().layout_no_wrap(crate::i18n::tr(&app.ui.language, l).to_string(), caption_font(), t.text).size().x)
+    captions
+        .map(|caption| ui.painter().layout_no_wrap(caption.to_owned(), caption_font(), t.text).size().x)
         .fold(0.0, f32::max)
         // The framework's text takes its own room around a word: a caption cell as wide as the bare word wraps it.
         .ceil()
@@ -1118,6 +1122,33 @@ mod framework_tests {
         assert_ne!(cells, documents);
         pick(&mut h, "Kinsoku Set", "Hard Kinsoku");
         assert_eq!(own_rules(&mut h), cells, "the cell keeps its rules");
+    }
+
+    /// The captions of the composition rows are shown whole in every interface language: a language whose captions
+    /// are longer gets a wider caption column, and each select starts after its caption.
+    #[test]
+    fn the_composition_captions_fit_their_translations() {
+        let cells = |lang: &str| {
+            let mut app = document();
+            text_frame(&mut app, "Hello");
+            app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+            app.ui.language = lang.into();
+            let h = open(app, crate::panels::properties::paragraph_panel);
+            ["Kinsoku Set:", "Mojikumi Set:"].map(|key| {
+                let shown = crate::i18n::tr(lang, key).to_owned();
+                let caption = h.query_all_by_label(&shown).next().unwrap_or_else(|| panic!("{lang}: the caption {shown}")).rect();
+                let select = h.query_all_by_role_and_label(Role::ComboBox, shown.trim_end_matches(':')).next().expect("its select").rect();
+                (caption, select)
+            })
+        };
+        let (english, swedish) = (cells("en"), cells("sv"));
+        for ((caption, select), (longer, _)) in english.into_iter().zip(swedish) {
+            assert!(select.left() >= caption.right(), "the select starts after its caption: {caption:?} {select:?}");
+            assert!(longer.width() > caption.width() + 1.0, "Swedish names these rows at more length: {longer:?} {caption:?}");
+        }
+        for (caption, select) in swedish {
+            assert!(select.left() >= caption.right() && select.width() >= 60.0, "{caption:?} {select:?}");
+        }
     }
 
     #[test]
