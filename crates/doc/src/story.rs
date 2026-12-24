@@ -667,12 +667,14 @@ impl Story {
             claims.extend(first.into_iter().chain(last));
         }
         // When only the last paragraph's text survives, it stays the caption it was, or stays no
-        // caption (rejecting a return typed before a caption gives the caption back).
+        // caption (rejecting a return typed before a caption gives the caption back). It also keeps
+        // its Start At where the first paragraph has none, as after a return typed before the text.
         if removed > 0
-            && let Some(last) = self.paras.get(pi + removed).map(|p| p.caption_of)
+            && let Some((caption_of, start_at)) = self.paras.get(pi + removed).map(|p| (p.caption_of, p.para.start_at))
             && self.para_ranges().get(pi).is_some_and(|r| r.start == a)
         {
-            self.paras[pi].caption_of = last;
+            self.paras[pi].caption_of = caption_of;
+            self.paras[pi].para.start_at = self.paras[pi].para.start_at.or(start_at);
         }
         self.paras.drain(pi + 1..pi + 1 + removed);
         self.text.replace_range(a..b, "");

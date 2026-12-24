@@ -348,6 +348,13 @@ mod tests {
         s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
         s.execute("text.insert", &json!({"text": "\n"})).unwrap();
         assert_eq!(starts(&s), [None, Some(Some(3)), None]);
+        // Taking that return back leaves Start At on the text, by Backspace or by rejecting it.
+        s.execute("text.delete", &json!({})).unwrap();
+        assert_eq!(starts(&s), [Some(Some(3)), None]);
+        s.execute("changes.track", &json!({"on": true})).unwrap();
+        s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+        s.execute("changes.rejectAll", &json!({})).unwrap();
+        assert_eq!(starts(&s), [Some(Some(3)), None]);
     }
 
     /// A selection ending right after a return (the whole first paragraph, as a triple click selects
