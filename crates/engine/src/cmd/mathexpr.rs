@@ -2,11 +2,12 @@
 //! text insertion point (an anchored object) or as a frame. The LaTeX is kept as the object's
 //! alt text, so it can be edited and exports accessibly.
 
-use designcraft_doc::{Asset, AssetId, Content, Document, Graphic, Item, ItemId, Shape};
+use designcraft_doc::{Asset, AssetId, Content, Document, Graphic, Item, ItemId, Shape, Storage};
 use designcraft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
+use crate::math::is_math_svg;
 use crate::{Result, Session};
 
 pub(crate) fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f64, lid: designcraft_doc::LayerId, at: (f64, f64)) -> Item {
@@ -75,18 +76,17 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// Whether `it` already is an equation: a `math.svg` graphic with its LaTeX as alt text.
-fn is_math_svg(d: &Document, it: &Item) -> bool {
-    it.graphic()
-        .and_then(|g| d.assets.get(&g.asset))
-        .is_some_and(|a| a.mime == "image/svg+xml" && a.name == "math.svg" && !it.alt_text.trim().is_empty())
-}
-
 /// Turn item `id` into the equation `new` (from [`math_item`]), keeping a reference to the file a
-/// placed graphic came from.
+/// placed graphic came from when the document holds its bytes.
 fn replace_content(d: &mut Document, id: ItemId, mut new: Item, cmd: &'static str) -> Result<()> {
     let old = d.item(id).ok_or_else(|| bad(cmd, "no such object"))?;
-    let source = old.graphic().and_then(|g| if is_math_svg(d, old) { g.source_asset } else { Some(g.asset) });
+    // An equation whose alt text was cleared keeps its source too: its own `math.svg` isn't one.
+    // A linked file has no bytes to keep, and referencing it would leave a link nothing shows.
+    let is_math = is_math_svg(d, old);
+    let source = old
+        .graphic()
+        .and_then(|g| g.source_asset.or_else(|| (!is_math).then_some(g.asset)))
+        .filter(|a| d.assets.get(a).is_some_and(|a| a.storage == Storage::Embedded));
     if let Content::Graphic(g) = &mut new.content {
         g.source_asset = source;
     }

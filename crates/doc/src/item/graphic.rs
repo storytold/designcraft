@@ -80,8 +80,9 @@ pub struct Graphic {
     pub size: (f64, f64),
     /// Graphic space (0,0)-(w,h) → frame inner space.
     pub xf: Affine,
-    /// The placed file this graphic was generated from (Type › Convert Graphic to Equation). It
-    /// isn't drawn; referencing it keeps its bytes through save and Package.
+    /// The placed file this graphic was generated from (Type › Convert Graphic to Equation). Only
+    /// an embedded file is referenced. It isn't drawn; referencing it keeps its bytes through save
+    /// and Package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_asset: Option<AssetId>,
     /// Clipping path: only the part of the graphic inside it shows.

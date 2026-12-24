@@ -1661,8 +1661,14 @@ mod tests {
             let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
             let params = if command == "math.convert" { serde_json::json!({"ids": [id.0]}) } else { serde_json::json!({"id": id.0, "latex": "x"}) };
             s.execute(command, &params).unwrap();
-            // Editing the equation again must not drop it either.
+            // Editing the equation again must not drop it either, nor after its alt text is cleared.
             s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "y"})).unwrap();
+            s.edit(|d, _| {
+                d.item_mut(id).unwrap().alt_text.clear();
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "z"})).unwrap();
             let keeps = |d: &designcraft_doc::Document| {
                 let mut d = d.clone();
                 d.compact_assets();
@@ -1680,11 +1686,37 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn converting_a_linked_graphic_leaves_no_link_behind() {
+        let dir = std::env::temp_dir().join(format!("dc-mtef-linked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("eq.pdf");
+        std::fs::write(&path, mathtype_pdf("")).unwrap();
+        let mut s = crate::Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        let r = s.execute("file.place", &serde_json::json!({"path": path.to_string_lossy(), "link": true, "x": 72, "y": 72})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        let before = s.execute("links.list", &serde_json::json!({})).unwrap();
+        assert_eq!(before[0]["storage"], "linked", "control: {before}");
+        let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+        let after = s.execute("links.list", &serde_json::json!({})).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(conv["converted"], serde_json::json!([id.0]));
+        assert!(after.as_array().unwrap().iter().all(|l| l["storage"] == "embedded"), "{after}");
+        assert_eq!(s.doc().unwrap().doc.item(id).unwrap().graphic().unwrap().source_asset, None);
+    }
+
     #[test]
     fn a_graphic_with_a_clipping_path_keeps_the_graphic() {
         let eps = format!("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 60 24\n{}%%EOF\n", encode_mathtype_text(&sample_fraction_mtef()));
         let pdf = mathtype_pdf("");
-        for (name, bytes) in [("eq.pdf", pdf.as_slice()), ("eq.eps", eps.as_bytes())] {
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><!-- {} --><rect width=\"40\" height=\"20\"/></svg>",
+            encode_mathtype_text(&sample_fraction_mtef()).replace('%', "")
+        );
+        for (name, bytes) in [("eq.pdf", pdf.as_slice()), ("eq.eps", eps.as_bytes()), ("eq.svg", svg.as_bytes())] {
             let mut s = crate::Session::new();
             s.execute("file.new", &serde_json::json!({})).unwrap();
             let r = s.execute("file.place", &serde_json::json!({"name": name, "base64": b64(bytes), "x": 72, "y": 72})).unwrap();

@@ -966,7 +966,7 @@ pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) ->
     let it = doc.item(id)?;
     let g = it.graphic()?;
     let asset = doc.assets.get(&g.asset)?;
-    let latex = if asset.mime == "image/svg+xml" && asset.name == "math.svg" && !it.alt_text.trim().is_empty() {
+    let latex = if is_math_svg(doc, it) {
         it.alt_text.clone()
     } else if matches!(asset.mime.as_str(), "application/postscript" | "application/pdf" | "image/svg+xml") {
         // MathType data is read without regard to clipping paths, layers or page boxes.
@@ -977,11 +977,16 @@ pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) ->
         let layer_choice = !it.pdf_hidden_layers.is_empty()
             || (!it.has_pdf_layer_override() && g.layer_options.as_ref().is_some_and(|o| o.has_visibility_overrides()));
         let clipping_box = matches!(asset.pdf_crop, PdfCrop::Art | PdfCrop::Trim | PdfCrop::Bleed);
-        let hides = || designcraft_render::pdf_may_hide_content(&bytes) || designcraft_render::pdf_page_may_be_cropped(&bytes, asset.page as usize);
-        if asset.mime == "application/pdf" && (layer_choice || clipping_box || hides()) {
+        let pdf = asset.mime == "application/pdf";
+        if pdf && (layer_choice || clipping_box) {
             return None;
         }
-        mtef::graphic_to_latex(&asset.mime, &bytes, asset.page as usize)?
+        // Looking for MathType data first spares other PDFs the two checks below.
+        let latex = mtef::graphic_to_latex(&asset.mime, &bytes, asset.page as usize)?;
+        if pdf && (designcraft_render::pdf_may_hide_content(&bytes) || designcraft_render::pdf_page_may_be_cropped(&bytes, asset.page as usize)) {
+            return None;
+        }
+        latex
     } else {
         return None;
     };
@@ -989,6 +994,13 @@ pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) ->
     let scale_y = c.hypot(d);
     let target_h = if scale_y.is_finite() && scale_y > 0.0 { g.size.1 * scale_y } else { g.size.1 };
     Some((latex.clone(), estimate_size(&latex, target_h)))
+}
+
+/// Whether `it` already is an equation: a `math.svg` graphic with its LaTeX as alt text.
+pub(crate) fn is_math_svg(doc: &designcraft_doc::Document, it: &designcraft_doc::Item) -> bool {
+    it.graphic()
+        .and_then(|g| doc.assets.get(&g.asset))
+        .is_some_and(|a| a.mime == "image/svg+xml" && a.name == "math.svg" && !it.alt_text.trim().is_empty())
 }
 
 /// Estimate the point size of a LaTeX equation from its rendered height.
