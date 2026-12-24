@@ -5104,6 +5104,12 @@ fn mark_keep_violations(doc: &Document, story: &Story, out: &mut ComposedStory) 
         }
     }
     let deleted = deleted_paras(story, &story.para_ranges());
+    // A table set across the columns sits in column 0 of its frame, below the columns above it: a
+    // paragraph kept with it is apart from it only when they are in different frames.
+    let apart = |n: usize, next: (usize, u32), end: (usize, u32)| {
+        let spans = story.para_table(n).is_some() && story.paras.get(n).is_some_and(|p| spans_columns(&doc.styles.resolve_para(p).0));
+        if spans { next.0 != end.0 } else { next != end }
+    };
     let mut bad: Vec<usize> = Vec::new();
     for (&pi, v) in &cols {
         let Some(pf) = story.paras.get(pi) else { continue };
@@ -5120,9 +5126,9 @@ fn mark_keep_violations(doc: &Document, story: &Story, out: &mut ComposedStory) 
         if pp.keep_with_next > 0
             && let Some(n) = next_visible_paragraph(story, &deleted, pi)
             && let (Some(end), Some(next)) = (v.last(), cols.get(&n))
-            && next
-                .first()
-                .is_some_and(|(c, lines)| *c != end.0 || (*lines < pp.keep_with_next as usize && next.len() > 1 && story.para_table(n).is_none()))
+            && next.first().is_some_and(|(c, lines)| {
+                apart(n, *c, end.0) || (*lines < pp.keep_with_next as usize && next.len() > 1 && story.para_table(n).is_none())
+            })
         {
             bad.push(pi);
         }

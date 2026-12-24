@@ -18637,4 +18637,5 @@ fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_be
     assert!(cs.frames[0].lines.iter().any(|l| l.para == i - 1 && l.column == 1), "the heading ends in the second column");
     assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the heading stays in the first frame");
     assert_eq!(frames_of_table(&cs), vec![ids[0]], "the table fits below it");
+    assert!(cs.frames.iter().flat_map(|f| &f.lines).all(|l| !l.keep_violation), "the keep is met");
 }
