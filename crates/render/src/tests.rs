@@ -1431,8 +1431,8 @@ fn a_note_in_type_on_a_path_shows_its_marker_along_the_path() {
     assert!(!pts.iter().any(|&(px, py)| orange(plain.pixel(px, py))), "no marker with the preference off");
 }
 
-#[test]
-fn gradient_paragraph_shading_renders_across_its_box() {
+/// The two ends of red-to-blue paragraph shading at `tint`, as rendered.
+fn gradient_shading_ends(tint: f32) -> ([u8; 4], [u8; 4]) {
     let mut d = Document::new(&NewDocument::default());
     let mut gradient = designcraft_color::Gradient::default();
     gradient.stops[0].color = designcraft_color::Color::rgb(1.0, 0.0, 0.0);
@@ -1445,7 +1445,7 @@ fn gradient_paragraph_shading_renders_across_its_box() {
         hidden: false,
     });
     let para =
-        designcraft_doc::ParaAttrs { shading_on: Some(true), shading_color: Some("RedBlue".into()), shading_tint: Some(1.0), ..Default::default() };
+        designcraft_doc::ParaAttrs { shading_on: Some(true), shading_color: Some("RedBlue".into()), shading_tint: Some(tint), ..Default::default() };
     let lid = d.default_layer();
     let (_, sid) =
         d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "Heading", ParaFormat { para, ..Default::default() }).unwrap();
@@ -1455,8 +1455,19 @@ fn gradient_paragraph_shading_renders_across_its_box() {
     renderer.threads = 0;
     let img = renderer.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
     let y = (rect.y0 + 1.5) as u32;
-    let a = img.pixel((rect.x0 + 20.0) as u32, y);
-    let b = img.pixel((rect.x1 - 20.0) as u32, y);
+    (img.pixel((rect.x0 + 20.0) as u32, y), img.pixel((rect.x1 - 20.0) as u32, y))
+}
+
+#[test]
+fn gradient_paragraph_shading_renders_across_its_box() {
+    let (a, b) = gradient_shading_ends(1.0);
     assert!(i16::from(a[0]) - i16::from(a[2]) > 80, "red end: {a:?}");
     assert!(i16::from(b[2]) - i16::from(b[0]) > 80, "blue end: {b:?}");
+}
+
+#[test]
+fn a_tinted_gradient_paragraph_shading_renders_pale() {
+    let (a, b) = gradient_shading_ends(0.2);
+    assert!(a[1] > 150 && i16::from(a[0]) - i16::from(a[2]) > 20, "pale red end: {a:?}");
+    assert!(b[1] > 150 && i16::from(b[2]) - i16::from(b[0]) > 20, "pale blue end: {b:?}");
 }

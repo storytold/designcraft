@@ -319,7 +319,7 @@ impl Exporter<'_> {
         self.as_artifact(s, |me, s| {
             for d in ft.decos.iter().filter(|d| !d.nonprinting) {
                 let fill = designcraft_doc::Fill { swatch: d.color.clone(), tint: d.tint, overprint: d.overprint, ..designcraft_doc::Fill::none() };
-                if let Some(paint) = me.fill_paint(&fill, d.gradient_box()) {
+                if let Some(paint) = me.tinted_fill_paint(&fill, d.gradient_box(), Affine::IDENTITY, d.tint) {
                     let op = me.overprints(&d.color, d.tint, d.overprint);
                     let pushed = me.push_overprint(s, op, false);
                     let path = match &d.path {

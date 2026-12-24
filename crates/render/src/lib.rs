@@ -45,7 +45,7 @@ pub use stroke::{StrokeBand, stroke_bands, stroked_path};
 pub use text::{EdgeLine, EdgeMark, edge_marks};
 mod types;
 
-use color::{PLATE, rect_overlaps, set_fill_paint};
+use color::{PLATE, rect_overlaps, set_fill_paint, set_tinted_fill_paint};
 pub use color::{blend_mode, color_of, proof_view};
 pub(crate) use color::{overprints, screen_color};
 use decode::halve;
