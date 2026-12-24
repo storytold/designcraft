@@ -3215,7 +3215,11 @@ struct CandidatePathOverflowInput<'a, 'font> {
     subst: &'a SubstCtx,
     nested_lines: &'a [(Range<usize>, String)],
     glyphs: &'a [Glyph],
-    lead: &'a [Glyph],
+    /// The drop cap set with this line.
+    drop_cap: Option<&'a DropCap>,
+    base_leading: f64,
+    x0: f64,
+    x1: f64,
     line_glyphs: &'a [Glyph],
     placed: &'a [PlacedGlyph],
     s: usize,
@@ -3252,7 +3256,10 @@ fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) 
         subst,
         nested_lines,
         glyphs,
-        lead,
+        drop_cap,
+        base_leading,
+        x0,
+        x1,
         line_glyphs,
         placed,
         s,
@@ -3273,14 +3280,19 @@ fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) 
     } = input;
     let initial_overflow = path_line_overflow_byte(frame, column, placed, db);
     let shown = opts.page_name.as_deref().or(frame.page_name.as_deref());
-    if !line_glyphs.iter().any(|g| is_page_marker(story, g) && subst.page_name_at(g.byte) != shown) {
+    let lead = drop_cap.map_or(&[] as &[Glyph], |dc| dc.glyphs.as_slice());
+    let stale = |g: &Glyph| is_page_marker(story, g) && subst.page_name_at(g.byte) != shown;
+    let stale_cap = lead.iter().any(stale);
+    if !stale_cap && !line_glyphs.iter().any(stale) {
         return initial_overflow;
     }
     let can_rebreak = line_glyphs
         .iter()
         .take(line_glyphs.len().saturating_sub(1))
         .any(|g| !g.no_break && g.break_after != Some(false) && (g.is_space() || g.break_after == Some(true)));
-    if initial_overflow.is_none() && can_rebreak {
+    // A line that fitted and can break again stays: it's laid again here with the new name, and
+    // measured with it. No break shortens a drop cap, so a stale one is measured now.
+    if initial_overflow.is_none() && can_rebreak && !stale_cap {
         return None;
     }
     let mut candidate_subst = subst.clone();
@@ -3317,6 +3329,34 @@ fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) 
         for g in &mut sp.glyphs {
             g.leading_model = designcraft_doc::cjk::LeadingModel::Roman;
             g.character_alignment = designcraft_doc::cjk::CharacterAlignment::Baseline;
+        }
+    }
+    // The drop cap is shaped with the candidate's name too: its width moves the line beside it.
+    let rtl = lines_rtl(props);
+    let cand_cap = drop_cap.and_then(|_| {
+        if sp.glyphs.first().is_some_and(|g| g.byte < drop_end) {
+            paragraph_bidi(&mut sp.glyphs, &story.text, props);
+        }
+        let face = db.face(&base_chars.font_family, &base_chars.font_style);
+        split_drop_cap(
+            db,
+            &mut sp.glyphs,
+            drop_end,
+            props.drop_cap_lines,
+            base_leading,
+            face.cap_height * base_chars.size / face.upem * base_chars.v_scale,
+            frame.countable_grid().filter(|_| props.grid_align == GridAlign::AllLines).map(|g| g.1),
+            props.drop_cap_align_left && !rtl,
+            (&props.tabs[..], if rtl { props.right_indent } else { props.left_indent }),
+        )
+    });
+    let (mut lx0, mut lx1) = (lx0, lx1);
+    if let (Some(old), Some(new)) = (drop_cap, &cand_cap) {
+        let wider = new.indent() - old.indent();
+        if rtl {
+            lx1 -= wider;
+        } else {
+            lx0 += wider;
         }
     }
     apply_desired_spacing(&mut sp.glyphs, props);
@@ -3365,6 +3405,10 @@ fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) 
         if line_no == 0 && s == 0 { align_label(&mut cand_placed, label_aligned, label_tab, list_align, cand_end_x) } else { cand_end_x };
     let cand_end_x = cand_end_x + warichu::place(styles_tab, &mut cand_placed);
     push_trailing_spaces(&mut cand_placed, glyphs, e, next_glyph, cand_end_x, direction);
+    if let Some(dc) = &cand_cap {
+        let at = if rtl { x1 - props.right_indent - dc.width } else { x0 + props.left_indent - dc.lsb };
+        cand_placed.splice(0..0, place_drop_cap(dc, at, rtl));
+    }
     ruby::annotate(db, styles_tab, &story.text, &mut cand_placed, doc.settings.glyph_fallback, frame.vertical);
     kenten::annotate(db, styles_tab, &mut cand_placed, doc.settings.glyph_fallback);
     path_line_overflow_byte(frame, column, &cand_placed, db)
@@ -3718,7 +3762,8 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // The lines' own direction: a paragraph that isn't World-Ready is set left to right.
             let direction = if rtl { designcraft_doc::TextDirection::RightToLeft } else { designcraft_doc::TextDirection::LeftToRight };
             push_trailing_spaces(&mut placed, glyphs, e, (g0 + b.next).min(glyphs.len()), end_x, direction);
-            let lead = drop_cap.filter(|_| line_no == 0).map_or(&[] as &[Glyph], |dc| dc.glyphs.as_slice());
+            let lead_cap = drop_cap.filter(|_| line_no == 0);
+            let lead = lead_cap.map_or(&[] as &[Glyph], |dc| dc.glyphs.as_slice());
             // Annotate before the path check: ruby and kenten can reach past the span too.
             let mut drop_box = None;
             if line_no == 0
@@ -3749,7 +3794,10 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 subst,
                 nested_lines,
                 glyphs,
-                lead,
+                drop_cap: lead_cap,
+                base_leading,
+                x0,
+                x1,
                 line_glyphs,
                 placed: &placed,
                 s,

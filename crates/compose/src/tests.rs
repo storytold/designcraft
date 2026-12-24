@@ -17702,3 +17702,49 @@ fn path_overflow_counts_ruby_past_the_span() {
     assert!(cs.frame(second).unwrap().lines.is_empty(), "the second path frame cuts the ruby off");
     assert_eq!(cs.frame(third).unwrap().lines.len(), 1);
 }
+
+#[test]
+fn path_candidate_page_number_in_drop_cap_is_measured_with_the_candidate_name() {
+    // The second text's line can break again after the drop cap.
+    let [unbroken, breakable] = [" AB", " A B"].map(|tail| format!("{}{tail}", story::PAGE_NUMBER));
+    let para = ParaAttrs { drop_cap_lines: Some(1), drop_cap_chars: Some(1), ..Default::default() };
+    let build = |text: &str, no_break: bool, rect: Rect| {
+        let (mut d, sid, fid) = doc_with(text, rect, para.clone());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.no_break = Some(no_break));
+        (d, sid, fid)
+    };
+    let last_center = |page: &str| {
+        let (d, sid, _) = build(&unbroken, true, Rect::new(0.0, 0.0, 400.0, 100.0));
+        let mut specs = frame_specs(&d, sid);
+        specs[0].page_name = Some(page.into());
+        let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+        cs.frames[0].lines[0].glyphs.iter().filter(|g| g.visible && g.adv > 0.0).map(|g| g.x + g.adv / 2.0).fold(0.0_f64, f64::max)
+    };
+    let span = (last_center("2") + last_center("1000")) / 2.0;
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    // The first frame's name, the second's, and the frame the line must land in.
+    let cases = [(["1000", "2", "3000"], 1), (["1", "1000", "3"], 2)];
+    for ((names, want), (text, no_break)) in cases.into_iter().flat_map(|c| [(c, (&unbroken, true)), (c, (&breakable, false))]) {
+        let (mut d, sid, first) = build(text, no_break, rect);
+        make_path_frame(&mut d, first, rect, 2.0);
+        let lid = d.default_layer();
+        let (second, _) = d.add_text_frame(SpreadRef::Doc(0), rect, lid, "", ParaFormat::default()).unwrap();
+        make_path_frame(&mut d, second, rect, span);
+        let (third, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(400.0, 0.0, 800.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+        d.thread(first, second).unwrap();
+        d.thread(second, third).unwrap();
+        let mut specs = frame_specs(&d, sid);
+        for (spec, name) in specs.iter_mut().zip(names) {
+            spec.page_name = Some(name.into());
+        }
+        let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+        assert!(!cs.is_overset(), "{names:?}");
+        let held: Vec<usize> = [first, second, third].iter().map(|&f| cs.frame(f).unwrap().lines.len()).collect();
+        let mut expected = vec![0; 3];
+        expected[want] = 1;
+        assert_eq!(held, expected, "{names:?}");
+        let ft = cs.frame([first, second, third][want]).unwrap();
+        let shown: String = ft.lines[0].glyphs.iter().filter(|g| g.visible && g.byte == 0).map(|g| g.rendered_char).collect();
+        assert_eq!(shown, names[want], "{names:?}");
+    }
+}
