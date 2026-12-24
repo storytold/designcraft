@@ -172,8 +172,11 @@ echo 'xml.autoTag' | designcraft-cli script - --in template.designcraft --save t
 
 `file.importXml {path | text, imageDir?}` puts each element's text into the next text frame with its tag. An element
 with an `href` (`file://` URL or path) places that image into the next graphic frame with its tag, filling it
-proportionally; relative paths are read against `imageDir`, else the XML file's folder. An image that can't be read
-is listed in `failed` and the rest is still imported; one Undo takes back the whole import.
+proportionally; relative paths are read against `imageDir`, else the XML file's folder. Paths follow the rules for
+paths stored in a document: one to another computer or a device is not opened, nor a relative one when the XML comes
+as `text` without `imageDir`. An image that can't be read is listed in `failed` and the rest is still imported; one
+Undo takes back the whole import. Anchored frames, footnotes and other markers in a story are no text: they stay
+where the text around them stays, and follow the new text where it changes.
 
 ```xml
 <Root>
