@@ -1906,7 +1906,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Single Column", "טור יחיד"),
     ("Span Columns", "פריסה לרוחב טורים"),
     ("Split Column", "פיצול טור"),
-    ("Split Text Frame into Columns", "פיצול מסגרת טקסט לטורים"),
     ("Start At", "התחלה ב-"),
     ("Start Paragraph:", "התחלת פסקה:"),
     ("Text After:", "טקסט אחרי:"),

@@ -1540,6 +1540,9 @@ impl Session {
 
     /// Fails with `Disabled` unless the command is enabled or names objects or a table it can act on.
     fn check_enabled(&self, spec: &CommandSpec, id: &str, params: &Value) -> Result<()> {
+        if id == "object.splitColumns" {
+            return cmd::thread::check_split_columns(self, params);
+        }
         if let Err(e) = (spec.enabled)(self) {
             // Explicit story/frame targets do not need a selection. Keep menu enablement
             // selection-based; these handlers validate even malformed non-null targets.

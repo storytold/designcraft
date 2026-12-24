@@ -161,6 +161,8 @@ fn remove_from_thread(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+const CANT_SPLIT_COLUMNS_SELECTION: &str = "select a multi-column text frame";
+
 fn can_split_columns(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     let st = s.doc().map_err(|e| e.to_string())?;
@@ -168,7 +170,41 @@ fn can_split_columns(s: &Session) -> std::result::Result<(), String> {
     if ids.is_empty() {
         return Err(super::NOTHING_SELECTED.into());
     }
-    plan_split_targets(&st.doc, &ids).map(|_| ()).map_err(|_| super::CANT_SPLIT_COLUMNS_SELECTION.into())
+    plan_split_targets(&st.doc, &ids).map(|_| ()).map_err(|rej| match rej {
+        SplitRejection::Refuse(msg) => msg,
+        SplitRejection::Skip(_) => CANT_SPLIT_COLUMNS_SELECTION.into(),
+    })
+}
+
+/// Checks `object.splitColumns` enablement and plans explicit `id`/`ids` targets so invalid
+/// named targets fail before `Session::execute` settles an open tool gesture, and selection
+/// refusals never block valid named targets.
+pub(crate) fn check_split_columns(s: &Session, p: &Value) -> Result<()> {
+    const ID: &str = "object.splitColumns";
+    has_doc(s).map_err(|e| crate::EngineError::Disabled(ID.into(), e))?;
+    if p.get("ids").is_none() && p.get("id").is_none() {
+        return can_split_columns(s).map_err(|e| crate::EngineError::Disabled(ID.into(), e));
+    }
+    let (raw_ids, _) = parse_split_targets(s, p)?;
+    if raw_ids.is_empty() {
+        return Err(bad(ID, super::NOTHING_SELECTED));
+    }
+    let st = s.doc()?;
+    plan_split_targets(&st.doc, &raw_ids).map(|_| ()).map_err(|rej| bad(ID, rej.into_message()))
+}
+
+fn parse_split_targets(s: &Session, p: &Value) -> Result<(Vec<ItemId>, bool)> {
+    const ID: &str = "object.splitColumns";
+    Ok(match (p.get("ids"), p.get("id")) {
+        (Some(v), _) => (
+            v.as_array()
+                .and_then(|a| a.iter().map(|x| x.as_u64().map(ItemId)).collect::<Option<Vec<_>>>())
+                .ok_or_else(|| bad(ID, format!("ids must be a list of object ids, not {v}")))?,
+            false,
+        ),
+        (None, Some(v)) => (vec![v.as_u64().map(ItemId).ok_or_else(|| bad(ID, format!("id must be an object id, not {v}")))?], false),
+        (None, None) => (super::text_frame_options_frames(s), true),
+    })
 }
 
 /// Reason a candidate item was not split: `Skip` for items that aren't multi-column text frames
@@ -179,11 +215,19 @@ enum SplitRejection {
     Refuse(String),
 }
 
+impl SplitRejection {
+    fn into_message(self) -> String {
+        match self {
+            Self::Skip(msg) | Self::Refuse(msg) => msg,
+        }
+    }
+}
+
 type SplitPlan = (Vec<(ItemId, Vec<Rect>)>, Vec<(ItemId, String)>);
 
 /// Plans a split for every unique id in `ids`. Any `Refuse` fails the whole call; `Skip` items are
 /// tolerated and returned alongside the plans unless nothing is left to split.
-fn plan_split_targets(d: &Document, ids: &[ItemId]) -> std::result::Result<SplitPlan, String> {
+fn plan_split_targets(d: &Document, ids: &[ItemId]) -> std::result::Result<SplitPlan, SplitRejection> {
     let mut seen = HashSet::new();
     let mut plans: Vec<(ItemId, Vec<Rect>)> = Vec::new();
     let mut skipped: Vec<(ItemId, String)> = Vec::new();
@@ -193,14 +237,14 @@ fn plan_split_targets(d: &Document, ids: &[ItemId]) -> std::result::Result<Split
         }
         match plan_split_frame(d, id) {
             Ok(rects) => plans.push((id, rects)),
-            Err(SplitRejection::Refuse(msg)) => return Err(msg),
+            Err(SplitRejection::Refuse(msg)) => return Err(SplitRejection::Refuse(msg)),
             Err(SplitRejection::Skip(msg)) => skipped.push((id, msg)),
         }
     }
     if plans.is_empty() {
-        return Err(skipped.into_iter().next().map(|(_, msg)| msg).unwrap_or_else(|| super::CANT_SPLIT_COLUMNS_SELECTION.into()));
+        return Err(SplitRejection::Skip(skipped.into_iter().next().map(|(_, msg)| msg).unwrap_or_else(|| CANT_SPLIT_COLUMNS_SELECTION.into())));
     }
-    check_split_page_ownership(d, &plans)?;
+    check_split_page_ownership(d, &plans).map_err(SplitRejection::Refuse)?;
     Ok((plans, skipped))
 }
 
@@ -439,22 +483,13 @@ fn split_column_rects(d: &Document, item: &Item, tf: &TextFrame) -> std::result:
 
 fn split_columns(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "object.splitColumns";
-    let (raw_ids, from_selection) = match (p.get("ids"), p.get("id")) {
-        (Some(v), _) => (
-            v.as_array()
-                .and_then(|a| a.iter().map(|x| x.as_u64().map(ItemId)).collect::<Option<Vec<_>>>())
-                .ok_or_else(|| bad(ID, format!("ids must be a list of object ids, not {v}")))?,
-            false,
-        ),
-        (None, Some(v)) => (vec![v.as_u64().map(ItemId).ok_or_else(|| bad(ID, format!("id must be an object id, not {v}")))?], false),
-        (None, None) => (super::text_frame_options_frames(s), true),
-    };
+    let (raw_ids, from_selection) = parse_split_targets(s, p)?;
     if raw_ids.is_empty() {
         return Err(bad(ID, super::NOTHING_SELECTED));
     }
     let (plans, skipped) = {
         let st = s.doc()?;
-        plan_split_targets(&st.doc, &raw_ids).map_err(|msg| bad(ID, msg))?
+        plan_split_targets(&st.doc, &raw_ids).map_err(|rej| bad(ID, rej.into_message()))?
     };
     let (result, touched_primary) = s.edit(|d, sel| {
         let mut all_frames: Vec<ItemId> = Vec::new();
@@ -1274,5 +1309,68 @@ mod tests {
         assert_eq!(r["frames"].as_array().unwrap().len(), 2);
         assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(safe_group)).unwrap().bounds().center().x < 612.0);
         s.doc().unwrap().doc.check().unwrap();
+    }
+
+    #[test]
+    fn split_columns_preserves_refusal_reasons_and_keeps_open_tool_gesture() {
+        use designcraft_tools::Action;
+
+        let mut s = session();
+        let (one_col, _) = text_frame(&mut s, [36.0, 36.0, 200.0, 120.0], "Single");
+        let (multi, _) = text_frame(&mut s, [36.0, 140.0, 240.0, 220.0], "Multi");
+        s.execute("object.textFrameOptions", &json!({"ids": [multi], "columns": 2, "gutter": 12.0})).unwrap();
+        let (auto_f, _) = text_frame(&mut s, [260.0, 140.0, 460.0, 220.0], "Auto-size");
+        s.execute(
+            "object.textFrameOptions",
+            &json!({"ids": [auto_f], "columns": 2, "gutter": 12.0, "autoSize": "widthOnly", "useMinimumWidth": true, "minimumWidth": 300.0}),
+        )
+        .unwrap();
+
+        // Single-column selection reports the generic multi-column instruction.
+        s.execute("selection.set", &json!({"ids": [one_col]})).unwrap();
+        let info = s.commands().into_iter().find(|c| c.id == "object.splitColumns").unwrap();
+        assert!(!info.enabled);
+        assert_eq!(info.disabled_reason.as_deref(), Some(super::CANT_SPLIT_COLUMNS_SELECTION));
+
+        // Auto-sizing multi-column selection preserves the specific refusal reason in metadata and execution,
+        // while an explicit valid target still runs.
+        s.execute("selection.set", &json!({"ids": [auto_f]})).unwrap();
+        let info = s.commands().into_iter().find(|c| c.id == "object.splitColumns").unwrap();
+        assert!(!info.enabled);
+        let reason = info.disabled_reason.unwrap();
+        assert!(reason.contains("auto-sizing"), "expected auto-sizing reason, got: {reason}");
+        let err = s.execute("object.splitColumns", &json!({})).unwrap_err().to_string();
+        assert!(err.contains("auto-sizing"), "expected auto-sizing error, got: {err}");
+        s.execute("object.splitColumns", &json!({"id": multi})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+
+        // A refused explicit split during an open tool move gesture leaves the gesture open so Cancel reverts it,
+        // whether a single-column or multi-column frame is selected.
+        for selected in [one_col, multi] {
+            s.execute("selection.set", &json!({"ids": [selected]})).unwrap();
+            let orig_bounds = s.doc().unwrap().doc.item(designcraft_doc::ItemId(selected)).unwrap().bounds();
+            let undo_before = s.doc().unwrap().history.undo.len();
+            s.run_actions(vec![
+                Action::Begin("Move".into()),
+                Action::Preview("transform.move".into(), json!({"ids": [selected], "dx": 40.0, "dy": 10.0})),
+            ])
+            .unwrap();
+            assert!(s.execute("object.splitColumns", &json!({"id": one_col})).is_err());
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo_before);
+            s.run_actions(vec![Action::Cancel]).unwrap();
+            assert_eq!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(selected)).unwrap().bounds(), orig_bounds);
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo_before);
+        }
+
+        // A valid explicit split during an open move gesture settles the move as its own undo step first.
+        s.execute("selection.set", &json!({"ids": [one_col]})).unwrap();
+        let orig_one = s.doc().unwrap().doc.item(designcraft_doc::ItemId(one_col)).unwrap().bounds();
+        let undo_before = s.doc().unwrap().history.undo.len();
+        s.run_actions(vec![Action::Begin("Move".into()), Action::Preview("transform.move".into(), json!({"ids": [one_col], "dx": 25.0, "dy": 0.0}))])
+            .unwrap();
+        let r = s.execute("object.splitColumns", &json!({"id": multi})).unwrap();
+        assert_eq!(r["frames"].as_array().unwrap().len(), 2);
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 2);
+        assert_ne!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(one_col)).unwrap().bounds(), orig_one);
     }
 }

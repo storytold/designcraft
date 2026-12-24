@@ -2065,7 +2065,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Single Column", "Enkel spalt"),
     ("Span Columns", "Sträck över spalter"),
     ("Split Column", "Dela spalt"),
-    ("Split Text Frame into Columns", "Dela textram i spalter"),
     ("Start At", "Börja vid"),
     ("Start Paragraph:", "Första stycke:"),
     ("Text After:", "Text efter:"),
