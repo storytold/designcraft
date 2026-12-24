@@ -225,6 +225,21 @@ mod framework {
         menu: Option<MenuFor>,
         /// Where the list was last shown: an Alt+Cmd press there arms select-by-name.
         list_rect: Option<Rect>,
+        /// Raw insertion gap from the last accepted pointer reorder, for deferred delivery.
+        pointer_insert: Option<(MoveSig, usize)>,
+    }
+
+    /// Key fields of a `ReorderMove`, used to match a saved raw insertion gap.
+    #[derive(Clone, PartialEq, Eq)]
+    struct MoveSig {
+        key: LayerKey,
+        keys: Vec<LayerKey>,
+        to: usize,
+        parent: Option<LayerKey>,
+    }
+
+    fn move_sig(mv: &ReorderMove<LayerKey>) -> MoveSig {
+        MoveSig { key: mv.key, keys: mv.keys.clone(), to: mv.to, parent: mv.parent }
     }
 
     /// What a menu of the list is for.
@@ -708,8 +723,20 @@ mod framework {
     struct Reorder<'a> {
         grabbed: LayerKey,
         keys: &'a [LayerKey],
+        /// Raw insertion gap in `lines.rows` when known (from `List::accepts`).
+        insert: Option<usize>,
         to: usize,
         parent: Option<LayerKey>,
+    }
+
+    /// Maps a move's gap into `remaining` (rows left after removing only the rows that actually move).
+    fn resolve_to(lines: &Lines, mv: &Reorder<'_>, remaining: &[&Line], moving: impl Fn(&LayerKey) -> bool) -> usize {
+        if let Some(insert) = mv.insert {
+            return lines.rows[..insert.min(lines.rows.len())].iter().filter(|r| !moving(&r.key)).count();
+        }
+        let remaining_all: Vec<&Line> = lines.rows.iter().filter(|r| !mv.keys.contains(&r.key)).collect();
+        let next = remaining_all.get(mv.to.min(remaining_all.len())).map(|r| r.key);
+        next.and_then(|key| remaining.iter().position(|r| r.key == key)).unwrap_or(remaining.len())
     }
 
     /// The objects a drag of the row `grabbed` carries: the selected objects that share its parent when it is selected
@@ -786,14 +813,11 @@ mod framework {
     /// The drop a reorder makes, `None` where it cannot land: objects land on a locked or hidden layer only with `force`
     /// (Cmd/Ctrl held).
     fn landing(panel: &Panel, lines: &Lines, mv: &Reorder<'_>, force: bool) -> Option<(LayersDrag, DropAt)> {
-        let remaining: Vec<&Line> = lines.rows.iter().filter(|r| !mv.keys.contains(&r.key)).collect();
-        let to = mv.to.min(remaining.len());
         let id = match mv.grabbed {
             // Only the grabbed layer moves, so the gap is placed among every row but its own.
             LayerKey::Layer(src) => {
-                let next = remaining.get(to).map(|r| r.key);
                 let others: Vec<&Line> = lines.rows.iter().filter(|r| r.key != mv.grabbed).collect();
-                let at = next.and_then(|key| others.iter().position(|r| r.key == key)).unwrap_or(others.len());
+                let at = resolve_to(lines, mv, &others, |key| *key == mv.grabbed);
                 return layer_landing(&panel.doc, src, &others, at);
             }
             LayerKey::Object(id) => id,
@@ -807,9 +831,12 @@ mod framework {
         if group != grabbed.group && !designcraft_engine::cmd::can_reparent(&panel.doc, &ids, group) {
             return None;
         }
+        let moving: Vec<LayerKey> = ids.iter().map(|id| LayerKey::Object(*id)).collect();
+        let remaining: Vec<&Line> = lines.rows.iter().filter(|r| !moving.contains(&r.key)).collect();
+        let to = resolve_to(lines, mv, &remaining, |key| moving.contains(key));
         let (above_raw, below_raw) = remaining.split_at(to);
-        let above: Vec<&Line> = above_raw.iter().copied().filter(|r| !is_descendant_of_any(lines, r, mv.keys)).collect();
-        let next = below_raw.iter().copied().find(|r| !is_descendant_of_any(lines, r, mv.keys));
+        let above: Vec<&Line> = above_raw.iter().copied().filter(|r| !is_descendant_of_any(lines, r, &moving)).collect();
+        let next = below_raw.iter().copied().find(|r| !is_descendant_of_any(lines, r, &moving));
         let (layer, at) = object_landing(&above, next, group)?;
         if panel.layer_closed(layer) && !force {
             return None;
@@ -908,7 +935,7 @@ mod framework {
         memory: &mut Memory,
         picks: Picks<'_>,
         events: Vec<Event>,
-        keyboard_reorder: Option<usize>,
+        keyboard_reorder: Option<(usize, Option<usize>)>,
     ) -> Reported {
         let mut reported = Reported { commands: Vec::new(), menu: None, picked: None, status: None };
         let mut toggles: Vec<(LayerKey, bool, bool)> = Vec::new();
@@ -945,9 +972,16 @@ mod framework {
                 CollectionEvent::ContextMenu(request) => reported.menu = Some(menu_for(request.key)),
                 CollectionEvent::EmptyContextMenu { .. } => reported.menu = Some(MenuFor::Empty),
                 CollectionEvent::Reorder(edit) => reported.commands.extend(settled(edit).and_then(|mv| {
-                    let mv = Reorder { grabbed: mv.key, keys: &mv.keys, to: mv.to, parent: mv.parent };
-                    let force =
-                        if Some(index) == keyboard_reorder { craft_ui_widgets::runtime::pointer::mods(ctx).cmd } else { drop_modifiers(ctx).cmd };
+                    let keyboard = keyboard_reorder.filter(|&(at, _)| at == index);
+                    let insert = match keyboard {
+                        Some((_, at)) => at,
+                        None => {
+                            let sig = move_sig(&mv);
+                            memory.pointer_insert.take().and_then(|(saved, at)| (saved == sig).then_some(at))
+                        }
+                    };
+                    let mv = Reorder { grabbed: mv.key, keys: &mv.keys, insert, to: mv.to, parent: mv.parent };
+                    let force = if keyboard.is_some() { craft_ui_widgets::runtime::pointer::mods(ctx).cmd } else { drop_modifiers(ctx).cmd };
                     let (drag, at) = landing(panel, lines, &mv, force)?;
                     if let Some(LayerKey::Object(dest)) = mv.parent
                         && matches!(drag, LayersDrag::Objects { group, .. } if group != Some(dest))
@@ -1004,7 +1038,8 @@ mod framework {
     /// What showing the list returns.
     struct Listed {
         events: Vec<Event>,
-        keyboard_reorder: Option<usize>,
+        keyboard_reorder: Option<(usize, Option<usize>)>,
+        pointer_insert: Option<(MoveSig, usize)>,
         response: Response,
         /// The rect of the row a reveal asked for, to bring into view in the page's own scroll.
         revealed: Option<Rect>,
@@ -1038,6 +1073,9 @@ mod framework {
         let words = Words::of(&panel.language);
         let squares: RefCell<Vec<LayerKey>> = RefCell::new(Vec::new());
         let keyboard_check = Cell::new(false);
+        let last_insert: Cell<Option<usize>> = Cell::new(None);
+        let keyboard_insert: Cell<Option<usize>> = Cell::new(None);
+        let pointer_insert: RefCell<Option<(MoveSig, usize)>> = RefCell::new(None);
         let accepted_keyboard_reorder = Cell::new(false);
         let ctx = ui.ctx().clone();
         let shown = panel.shown();
@@ -1059,18 +1097,25 @@ mod framework {
             .selection(Bind::bound(selection))
             .can_rename(|key: &LayerKey| matches!(key, LayerKey::Object(_)))
             .rename_draft(|key: &LayerKey| rename_draft(panel, key))
-            .accepts(|_drag: &ListDrag<LayerKey>, over: Option<&LayerKey>, _insert: usize| {
+            .accepts(|_drag: &ListDrag<LayerKey>, over: Option<&LayerKey>, insert: usize| {
                 // The pinned List passes a row under a pointer gap in a nonempty collection, and None for a stacking key.
                 keyboard_check.set(over.is_none() && !lines.rows.is_empty());
+                last_insert.set(Some(insert));
                 true
             })
             .accepts_move(|mv: &ReorderMove<LayerKey>| {
                 let keyboard = keyboard_check.get();
+                let insert = last_insert.get();
                 let force = if keyboard { craft_ui_widgets::runtime::pointer::mods(&ctx).cmd } else { drop_modifiers(&ctx).cmd };
-                let mv = Reorder { grabbed: mv.key, keys: &mv.keys, to: mv.to, parent: mv.parent };
-                let accepted = landing(panel, lines, &mv, force).is_some();
-                if keyboard && accepted {
-                    accepted_keyboard_reorder.set(true);
+                let req = Reorder { grabbed: mv.key, keys: &mv.keys, insert, to: mv.to, parent: mv.parent };
+                let accepted = landing(panel, lines, &req, force).is_some();
+                if accepted && let Some(insert) = insert {
+                    if keyboard {
+                        accepted_keyboard_reorder.set(true);
+                        keyboard_insert.set(Some(insert));
+                    } else {
+                        *pointer_insert.borrow_mut() = Some((move_sig(mv), insert));
+                    }
                 }
                 accepted
             })
@@ -1097,9 +1142,19 @@ mod framework {
         let revealed = reveal.and_then(|key| out.shown.iter().find(|row| row.key == key).map(|row| row.rect));
         // At this framework pin a stacking key emits exactly one Reorder after acceptance, after any pointer drop.
         // Both sources use the same event, so only the last Reorder can be the accepted stacking key.
-        let keyboard_reorder =
-            if accepted_keyboard_reorder.get() { out.events.iter().rposition(|event| matches!(event, CollectionEvent::Reorder(_))) } else { None };
-        Listed { events: out.events, keyboard_reorder, response: out.response, revealed, squares: squares.into_inner() }
+        let keyboard_reorder = accepted_keyboard_reorder
+            .get()
+            .then(|| out.events.iter().rposition(|event| matches!(event, CollectionEvent::Reorder(_))))
+            .flatten()
+            .map(|at| (at, keyboard_insert.get()));
+        Listed {
+            events: out.events,
+            keyboard_reorder,
+            pointer_insert: pointer_insert.into_inner(),
+            response: out.response,
+            revealed,
+            squares: squares.into_inner(),
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -1258,6 +1313,9 @@ mod framework {
         let mods = craft_ui_widgets::runtime::pointer::mods(ui.ctx());
         let mut commands: Vec<Command> = listed.squares.iter().map(|key| square_command(&panel, *key, mods.shift || mods.cmd)).collect();
         let picks = Picks { before: &before, after: &selection };
+        if let Some(pending) = listed.pointer_insert {
+            memory.pointer_insert = Some(pending);
+        }
         let reported = apply(ui.ctx(), &panel, &lines, &mut memory, picks, listed.events, listed.keyboard_reorder);
         commands.extend(reported.commands);
         let picked = app.ui.lists.layers.of(panel.identity);
@@ -1355,7 +1413,7 @@ mod framework {
             force: bool,
         ) -> Option<(LayersDrag, DropAt)> {
             let before = lines.rows[..insert].iter().filter(|r| keys.contains(&r.key)).count();
-            landing(panel, lines, &Reorder { grabbed, keys, to: insert - before, parent }, force)
+            landing(panel, lines, &Reorder { grabbed, keys, insert: Some(insert), to: insert - before, parent }, force)
         }
 
         /// The drop of `keys` (grabbed at `grabbed`) released in the gap before row `insert` at layer level.
@@ -2120,6 +2178,43 @@ mod framework_tests {
         assert_eq!(doc(&h).item(src).unwrap().children().iter().map(|i| i.id).collect::<Vec<_>>(), [src_text, src_rect]);
         assert!(approx_xf(world_of(&h, src_text), src_text_world));
         assert!(approx_xf(world_of(&h, src_rect), src_rect_world));
+    }
+
+    #[test]
+    fn mixed_parent_drag_keeps_unmoved_selected_row_at_indicated_gap() {
+        let mut app = app();
+        let child_bot = frame(&mut app);
+        let child_top = frame(&mut app);
+        let group = ItemId(app.run("object.group", json!({"ids": [child_bot.0, child_top.0]})).unwrap()["id"].as_u64().unwrap());
+        let top = frame(&mut app);
+        name(&mut app, group, "Group");
+        name(&mut app, child_top, "Child Top");
+        name(&mut app, child_bot, "Child Bot");
+        name(&mut app, top, "Top");
+        app.run("selection.set", json!({"ids": [top.0, child_top.0]})).unwrap();
+
+        let mut h = open(app);
+        let expand_group = center(&h, "Expand Group");
+        click_at(&mut h, expand_group);
+        assert!(shows(&h, "Child Top") && shows(&h, "Child Bot"));
+        let before = doc(&h).clone();
+
+        // With both Top and Child Top selected, dragging Top just above Child Top leaves Child Top
+        // in place and puts Top above it (frontmost in the group, last back-to-front).
+        let from = center(&h, "Top");
+        let child_top_row = rect_of(&h, "Child Top");
+        drag(&mut h, from, egui::pos2(child_top_row.center().x, child_top_row.top() + 1.0));
+        assert_eq!(doc(&h).item(group).unwrap().children().iter().map(|i| i.id).collect::<Vec<_>>(), [child_bot, child_top, top]);
+
+        // Undo and drag Top just below Child Top: Top lands between Child Bot and Child Top.
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(doc(&h), &before);
+        h.state_mut().run("selection.set", json!({"ids": [top.0, child_top.0]})).unwrap();
+        steps(&mut h, 3);
+        let from = center(&h, "Top");
+        let child_top_row = rect_of(&h, "Child Top");
+        drag(&mut h, from, egui::pos2(child_top_row.center().x, child_top_row.bottom() - 1.0));
+        assert_eq!(doc(&h).item(group).unwrap().children().iter().map(|i| i.id).collect::<Vec<_>>(), [child_bot, top, child_top]);
     }
 
     #[test]

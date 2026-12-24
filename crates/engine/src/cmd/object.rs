@@ -1120,7 +1120,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reorder Objects",
             [],
             None,
-            "{ids?, above?: id | below?: id | index?: n (0 = top of the layer or group), layer?, group?: id, extract?: bool} — moves the objects (siblings on one spread) in the stacking order: in front of `above` or behind `below` (onto that object's layer), or to `index` in `layer` or `group` counted from the top (default: index 0). Group members stay in their group unless `extract` moves them from ordinary groups to the spread or `group` moves objects into an ordinary group, preserving spread-space transforms, internal structure and text stories. Leaves the document (and undo history) alone when nothing would change.",
+            "{ids?, above?: id | below?: id | index?: n (0 = top of the layer or group), layer?, group?: id, extract?: bool} — moves the objects (siblings on one spread) in the stacking order: in front of `above` or behind `below` (onto that object's layer), or to `index` in `layer` or `group` counted from the top (default: index 0). Group members stay in their group unless `extract` moves them from ordinary groups to the spread or `group` moves objects into an ordinary group, preserving spread-space transforms, internal structure and text stories. Leaves empty ordinary groups in place when their last member moves out. Leaves the document (and undo history) alone when nothing would change.",
             has_doc,
             reorder
         ),
@@ -3158,7 +3158,8 @@ pub fn can_reparent(d: &Document, ids: &[ItemId], dest_group: Option<ItemId>) ->
 /// Move siblings to the spread (`dest_group: None`) or into an ordinary group (`dest_group: Some`).
 /// Work on the command's private document copy so a bad destination leaves both the document and
 /// history untouched. Pasted-into frames, flex containers and multi-state objects keep their
-/// content: reparenting across them would change the container's semantics.
+/// content: reparenting across them would change the container's semantics. Empty ordinary groups
+/// are left in place when their last member moves out.
 fn reparent_to(d: &mut Document, ids: &[ItemId], dest_group: Option<ItemId>) -> Result<bool> {
     const C: &str = "object.reorder";
     let Some(plan) = plan_reparent(d, ids, dest_group)? else {
