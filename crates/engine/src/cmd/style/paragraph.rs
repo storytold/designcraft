@@ -891,6 +891,22 @@ pub(super) fn delete_text_style(
         let children = st.character.iter().filter(|x| x.based_on.as_deref() == Some(name));
         children.map(|x| (x.name.clone(), ParaAttrs::default(), st.char_style_attrs(&x.name))).collect()
     };
+    // The stand-ins each such child resolved through its chain: based on nothing, it holds them itself.
+    let pinned_names: Vec<(String, designcraft_doc::RuleNames)> = if para {
+        pins.iter()
+            .map(|(child, ..)| {
+                let mut names = designcraft_doc::RuleNames::default();
+                // Root first: the nearest entry wins.
+                for n in st.para_chain(child).iter().filter_map(|link| st.rule_names.get(&link.name)) {
+                    names.chars.extend(n.chars.clone());
+                    names.bullet.extend(n.bullet.clone());
+                }
+                (child.clone(), names)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let kind = if para { designcraft_doc::StyleKind::Paragraph } else { designcraft_doc::StyleKind::Character };
     // The text whose look the style gives, before it takes that look as its own.
     let used = if differs { super::refs::stories_using(d, kind, name) } else { Default::default() };
@@ -927,6 +943,7 @@ pub(super) fn delete_text_style(
     let st = d.styles_mut();
     if para {
         st.rule_names.remove(name);
+        st.rule_names.extend(pinned_names.into_iter().filter(|(_, names)| *names != designcraft_doc::RuleNames::default()));
     } else {
         st.rule_names.values_mut().for_each(|names| names.forget(name, repl));
         st.stand_ins.remove(name);

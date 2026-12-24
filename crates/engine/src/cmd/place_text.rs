@@ -107,7 +107,7 @@ fn map_styles(d: &Document, imp: &mut designcraft_textimport::Imported, maps: &S
     if rename.para.is_empty() && rename.chars.is_empty() {
         return rename;
     }
-    // The story and every text inside it (table cells, footnotes).
+    // The story and every text inside it (table cells, footnotes, endnotes).
     imp.story.for_each_text_mut(&mut |s| {
         let n = s.len();
         s.format_paras(0..n, |p| {
@@ -205,7 +205,7 @@ fn adopt_note_style(d: &mut Document, text: &Story, default_para: Option<&str>) 
 }
 
 /// "Remove styles and formatting": every paragraph [Basic Paragraph], no local formatting, in the
-/// footnotes and table cells too.
+/// footnotes, endnotes and table cells too.
 fn strip(story: &mut Story) {
     story.for_each_text_mut(&mut |s| {
         let n = s.len();

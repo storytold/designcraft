@@ -777,5 +777,8 @@ mod color_tests;
 mod ink_options_tests;
 
 #[cfg(test)]
+mod rule_name_tests;
+
+#[cfg(test)]
 #[path = "text_color_tests.rs"]
 mod text_color_tests;
