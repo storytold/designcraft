@@ -2018,13 +2018,94 @@ fn common_ends(a: &str, b: &str) -> (usize, usize) {
     (pre, suf)
 }
 
+/// The end of the first `bare` bytes of `text`'s own characters (its story markers not counted),
+/// before any marker that follows them.
+fn bare_end(text: &str, bare: usize) -> usize {
+    let mut seen = 0;
+    for (i, c) in text.char_indices() {
+        if seen >= bare {
+            return i;
+        }
+        if !designcraft_doc::is_story_marker(c) {
+            seen += c.len_utf8();
+        }
+    }
+    text.len()
+}
+
+/// Where the character after the first `bare` bytes of `text`'s own characters starts, behind any
+/// marker before it.
+fn bare_start(text: &str, bare: usize) -> usize {
+    let mut seen = 0;
+    for (i, c) in text.char_indices() {
+        if designcraft_doc::is_story_marker(c) {
+            continue;
+        }
+        if seen >= bare {
+            return i;
+        }
+        seen += c.len_utf8();
+    }
+    text.len()
+}
+
+/// Puts `new` in place of the story's text in `r` (a paragraph), changing only the part that
+/// differs, which takes the format of the first character it replaces. Story markers (anchored
+/// objects, notes, index and cross-reference marks, page numbers) are no text, so the XML has
+/// none: they stay, those inside the part that changes after the new text. Returns by how many
+/// bytes the paragraph grew.
+fn put_text(st: &mut Story, r: std::ops::Range<usize>, new: &str) -> isize {
+    let old = st.text[r.clone()].to_string();
+    let bare: String = designcraft_doc::without_markers(&old).collect();
+    let (pre, suf) = common_ends(&bare, new);
+    let repl = &new[pre..new.len() - suf];
+    let a = bare_end(&old, pre);
+    let b = if suf == 0 { old.len() } else { bare_start(&old, bare.len() - suf) }.max(a);
+    // The text between the markers of the part that changes.
+    let mut pieces: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut start = None;
+    for (i, c) in old[a..b].char_indices().map(|(i, c)| (a + i, c)) {
+        match (designcraft_doc::is_story_marker(c), start) {
+            (true, Some(s)) => {
+                pieces.push(s..i);
+                start = None;
+            }
+            (false, None) => start = Some(i),
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        pieces.push(s..b);
+    }
+    let removed: usize = pieces.iter().map(|p| p.len()).sum();
+    if pieces.is_empty() {
+        if !repl.is_empty() {
+            let at = r.start + a;
+            let fmt = if pre > 0 { st.char_format_at(at).clone() } else { st.format_after(at).clone() };
+            st.insert_with(at, repl, fmt);
+        }
+    } else {
+        // Last first, so the offsets before stay; the first piece takes the new text.
+        for (k, p) in pieces.iter().enumerate().rev() {
+            let range = r.start + p.start..r.start + p.end;
+            if k == 0 && !repl.is_empty() {
+                st.replace(range, repl);
+            } else {
+                st.delete(range);
+            }
+        }
+    }
+    repl.len() as isize - removed as isize
+}
+
 /// Puts the paragraphs into the story in place, so the template's formatting stays: each XML
 /// paragraph replaces the story's next text paragraph (only the part that differs, which takes
 /// the format of the first character it replaces), extra paragraphs copy the last one's formats,
 /// surplus old paragraphs are removed. A trailing empty paragraph (the story ending in a return)
 /// stays. Tables are no text: an XML table fills the story's table there, cell by cell, when the
 /// story has one at that place and is left out otherwise; a story table the XML leaves out stays
-/// as it is. Neither takes a text paragraph's place. With `fx.cs`, each paragraph's characters
+/// as it is. Neither takes a text paragraph's place. The story's markers stay ([`put_text`]).
+/// With `fx.cs`, each paragraph's characters
 /// take the character styles of the XML's runs, and no style outside them.
 fn fill_story(st: &mut Story, paras: &[XPara], tables: &[XTable], fx: &mut Fill) {
     let anchor = designcraft_doc::story::TABLE_ANCHOR;
@@ -2076,18 +2157,8 @@ fn fill_story(st: &mut Story, paras: &[XPara], tables: &[XTable], fx: &mut Fill)
             new
         };
         if d < old_n {
-            let r = ranges[d].clone();
-            let (pre, suf) = common_ends(&st.text[r.clone()], new);
-            let (a, b) = (r.start + pre, r.end - suf);
-            let repl = &new[pre..new.len() - suf];
-            if a < b {
-                st.replace(a..b, repl);
-            } else if !repl.is_empty() {
-                let fmt = if pre > 0 { st.char_format_at(a).clone() } else { st.format_after(a).clone() };
-                st.insert_with(a, repl, fmt);
-            }
             // Later paragraphs move by what this one grew or shrank.
-            let delta = repl.len() as isize - (b - a) as isize;
+            let delta = put_text(st, ranges[d].clone(), new);
             if delta != 0 {
                 ranges[d].end = ranges[d].end.saturating_add_signed(delta);
                 for r in &mut ranges[d + 1..] {
@@ -2132,7 +2203,12 @@ fn fill_story(st: &mut Story, paras: &[XPara], tables: &[XTable], fx: &mut Fill)
         let ranges = st.para_ranges();
         for &(i, xi) in &placed {
             let p = &paras[xi];
-            let Some(r) = ranges.get(i).filter(|r| st.paras[i].table.is_none() && st.text[(*r).clone()] == p.text) else { continue };
+            let Some(r) = ranges.get(i).filter(|_| st.paras.get(i).is_some_and(|pf| pf.table.is_none())) else { continue };
+            // The paragraph as the story has it, markers included: the runs' offsets count none.
+            let para = st.text[r.clone()].to_string();
+            if !designcraft_doc::without_markers(&para).eq(p.text.chars()) {
+                continue;
+            }
             let none = designcraft_doc::story::NO_CHAR_STYLE;
             st.format_chars(r.clone(), |f| f.style = none.into());
             // Outer runs first, so inner ones win.
@@ -2140,7 +2216,7 @@ fn fill_story(st: &mut Story, paras: &[XPara], tables: &[XTable], fx: &mut Fill)
             let mut runs: Vec<_> = p.runs.iter().enumerate().filter_map(|(k, (x, n))| cs.get(n).map(|sty| (k, x.clone(), sty))).collect();
             runs.sort_by_key(|(k, x, _)| (x.start, std::cmp::Reverse(x.end), std::cmp::Reverse(*k)));
             for (_, x, sty) in runs {
-                st.format_chars(r.start + x.start..r.start + x.end, |f| f.style = sty.clone());
+                st.format_chars(r.start + bare_start(&para, x.start)..r.start + bare_end(&para, x.end), |f| f.style = sty.clone());
             }
         }
     }
@@ -3207,5 +3283,43 @@ mod tests {
         // Untagging reaches an anchored frame too.
         s.execute("xml.tag", &json!({"tag": null, "ids": [inner[1].0]})).unwrap();
         assert!(s.doc().unwrap().doc.anchored_item(inner[1]).unwrap().xml_tag.is_empty());
+    }
+
+    /// An anchored frame's marker is no text, so the XML has none: importing leaves the frame in
+    /// its story, where it was while the text around it stays and after the new text otherwise.
+    #[test]
+    fn import_keeps_the_frames_anchored_in_a_story() {
+        use designcraft_doc::{AnchorPosition, AnchoredObject, ItemId, OBJECT_MARK, StoryId};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let host = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "Host text here\nSecond", "caret": false})).unwrap();
+        let sid = StoryId(host["story"].as_u64().unwrap());
+        let f = s.execute("frame.create", &json!({"rect": [600, 72, 700, 120], "content": "text", "text": "Inner", "caret": false})).unwrap();
+        let inner = ItemId(f["id"].as_u64().unwrap());
+        s.edit(|d, _| {
+            let item = d.item(inner).unwrap().clone();
+            std::sync::Arc::make_mut(&mut d.spreads[0]).items.retain(|i| i.id != inner);
+            d.story_mut(sid).unwrap().insert_object(5, AnchoredObject::new(item, AnchorPosition::default()));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("xml.tag", &json!({"tag": "body", "ids": [host["id"]]})).unwrap();
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(x.contains("<body>Host text here\nSecond</body>"), "{x}");
+        let story = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().clone();
+        let before = story(&s);
+        // The same XML changes nothing.
+        s.execute("file.importXml", &json!({"text": x})).unwrap();
+        assert_eq!(story(&s).text, before.text);
+        assert_eq!(story(&s).objects.len(), 1);
+        // A change after the marker leaves it in its place.
+        s.execute("file.importXml", &json!({"text": x.replace("text here", "text HERE")})).unwrap();
+        assert_eq!(story(&s).text, format!("Host {OBJECT_MARK}text HERE\nSecond"));
+        // Text that changes around the marker: the frame follows the new text.
+        s.execute("file.importXml", &json!({"text": x.replace("Host text here", "Wirt und Text")})).unwrap();
+        let st = story(&s);
+        assert_eq!(st.text, format!("Wirt und Text{OBJECT_MARK}\nSecond"));
+        assert_eq!(st.objects.len(), 1);
+        assert!(s.doc().unwrap().doc.anchored_item(inner).is_some(), "the anchored frame is still there");
     }
 }
