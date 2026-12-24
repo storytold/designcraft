@@ -377,24 +377,27 @@ mod framework {
         let story = cells["story"].clone();
         let list = cells["cells"].as_array().map(Vec::as_slice).unwrap_or_default();
         let mut picked = None;
-        Stack::new().id_salt(("tags_structure_cells", frame)).fill_width().scroll(Scroll::vertical()).room_height(STRUCTURE_CELLS_ROOM).show(ui, |ui, _| {
-            for (at, c) in list.iter().take(STRUCTURE_CELLS_MAX).enumerate() {
-                let depth = c["depth"].as_u64().unwrap_or(0) as usize;
-                let name = match c["id"].as_str() {
-                    Some(id) => id.to_string(),
-                    None if depth == 0 => format!("{}:{}", c["col"], c["row"]),
-                    None => "·".into(),
-                };
-                let label = format!("{}{name}  {}", "\u{2003}".repeat(depth + 1), c["text"].as_str().unwrap_or(""));
-                if Link::new(label).id(id.with(("cell", at))).sizing(Sizing::FillWidth).enabled(enabled).show(ui).clicked() && enabled {
-                    picked = Some(c.clone());
+        Stack::new().id_salt(("tags_structure_cells", frame)).fill_width().scroll(Scroll::vertical()).room_height(STRUCTURE_CELLS_ROOM).show(
+            ui,
+            |ui, _| {
+                for (at, c) in list.iter().take(STRUCTURE_CELLS_MAX).enumerate() {
+                    let depth = c["depth"].as_u64().unwrap_or(0) as usize;
+                    let name = match c["id"].as_str() {
+                        Some(id) => id.to_string(),
+                        None if depth == 0 => format!("{}:{}", c["col"], c["row"]),
+                        None => "·".into(),
+                    };
+                    let label = format!("{}{name}  {}", "\u{2003}".repeat(depth + 1), c["text"].as_str().unwrap_or(""));
+                    if Link::new(label).id(id.with(("cell", at))).sizing(Sizing::FillWidth).enabled(enabled).show(ui).clicked() && enabled {
+                        picked = Some(c.clone());
+                    }
                 }
-            }
-            if list.len() > STRUCTURE_CELLS_MAX {
-                let more = format!("… +{}", list.len() - STRUCTURE_CELLS_MAX);
-                Text::new(more).id_salt("tags_structure_cells_more").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-            }
-        });
+                if list.len() > STRUCTURE_CELLS_MAX {
+                    let more = format!("… +{}", list.len() - STRUCTURE_CELLS_MAX);
+                    Text::new(more).id_salt("tags_structure_cells_more").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                }
+            },
+        );
         if let Some(c) = picked
             && app.run("table.select", json!({"story": story, "table": c["table"], "row": c["row"], "col": c["col"]})).is_ok()
         {
@@ -781,8 +784,14 @@ mod framework {
                 let label = tr(&lang, "Auto Tag Frames");
                 let tip = tr(&lang, "Tags every untagged text and graphic frame: by its name in the Layers panel, else text_1, image_1, …");
                 let enabled = editable && tags_identity(app) == snapshot && tags_editable(ui);
-                let clicked =
-                    Button::new(label).id(actions.with("auto-tag")).enabled(enabled).size(ControlSize::Sm).variant(Variant::SECONDARY).tooltip(tip).show(ui).clicked();
+                let clicked = Button::new(label)
+                    .id(actions.with("auto-tag"))
+                    .enabled(enabled)
+                    .size(ControlSize::Sm)
+                    .variant(Variant::SECONDARY)
+                    .tooltip(tip)
+                    .show(ui)
+                    .clicked();
                 if clicked && enabled && tags_identity(app) == snapshot {
                     match app.run("xml.autoTag", json!({})) {
                         Ok(r) => {
