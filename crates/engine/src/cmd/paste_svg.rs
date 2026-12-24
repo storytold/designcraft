@@ -72,7 +72,8 @@ struct PastedGradient {
     def: Arc<GradientDef>,
     at: GradientAt,
     /// It uses what DesignCraft's gradients can't hold (a repeat or reflect spread, a radial
-    /// focal point, or a radial ellipse that is rotated or sheared), so it pastes approximately.
+    /// focal point, or a radial ellipse that is rotated, sheared or too extreme to store), so it
+    /// pastes approximately.
     approximate: bool,
 }
 
@@ -214,8 +215,10 @@ fn pasted_gradient(paint: &usvg::Paint, abs: usvg::Transform, defs: &mut Gradien
             let (rx, ry) = (r * sx.hypot(kx), r * ky.hypot(sy));
             // The ellipse is axis-aligned when the off-diagonal of M·Mᵀ is zero.
             let tilted = (sx * ky + kx * sy).abs() > 1e-6 * (sx * sx + kx * kx + ky * ky + sy * sy);
+            // `paint_swatch` leaves such an aspect out, and the object's box sets the proportions.
+            let extreme = !Fill::is_usable_radial_aspect(ry / rx);
             let focal = g.fx() != g.cx() || g.fy() != g.cy() || g.fr().get() > 0.0;
-            (GradientKind::Radial, g, GradientAt::Radial(mapped(m, g.cx(), g.cy()), rx, ry), tilted || focal)
+            (GradientKind::Radial, g, GradientAt::Radial(mapped(m, g.cx(), g.cy()), rx, ry), tilted || focal || extreme)
         }
         usvg::Paint::Color(_) | usvg::Paint::Pattern(_) => return None,
     };
@@ -607,7 +610,7 @@ fn paste_svg(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if notes.approximate_gradients > 0 {
         warnings.push(format!(
-            "{} gradient(s) pasted without their repeat or reflect spread, focal point or rotated ellipse",
+            "{} gradient(s) pasted without their repeat or reflect spread, focal point, or rotated or extreme ellipse",
             notes.approximate_gradients
         ));
     }
@@ -789,6 +792,32 @@ mod tests {
             let it = st.doc.item(ItemId(id.as_u64().unwrap())).unwrap();
             assert!(matches!(st.doc.swatch(&it.fill.swatch).unwrap().value, SwatchValue::Gradient { .. }), "still a gradient: {r}");
         }
+    }
+
+    /// An ellipse too thin or too tall to store ([`Fill::RADIAL_ASPECT_RANGE`]) takes the object's
+    /// proportions, in a fill and in a stroke, and the paste says so.
+    #[test]
+    fn a_radial_ellipse_past_the_aspect_limit_pastes_with_a_warning() {
+        let mut s = session();
+        let mut paste = |scale: &str| {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+                <defs><radialGradient id="a" gradientUnits="userSpaceOnUse" cx="100" cy="0" r="40" gradientTransform="scale({scale})"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient></defs>
+                <rect width="200" height="100" fill="url(#a)"/><rect width="200" height="100" fill="none" stroke="url(#a)"/></svg>"##
+            );
+            let r = s.execute("edit.pasteSvg", &json!({"svg": svg})).unwrap();
+            let st = s.doc().unwrap();
+            let item = |i: usize| st.doc.item(ItemId(r["ids"][i].as_u64().unwrap())).unwrap();
+            (item(0).fill.radial_aspect, item(1).stroke.radial_aspect, r["warnings"].clone())
+        };
+        let (fill, stroke, warnings) = paste("1 10000000");
+        assert_eq!((fill, stroke), (None, None), "the aspect is not stored");
+        let warnings = warnings.as_array().unwrap();
+        assert!(warnings.len() == 1 && warnings[0].as_str().unwrap().starts_with("2 gradient(s) pasted without"), "{warnings:?}");
+        // One within the range is kept, with nothing to say.
+        let (fill, stroke, warnings) = paste("1 1000");
+        assert!([fill, stroke].iter().all(|k| k.is_some_and(|k| (k - 1000.0).abs() < 1e-3)), "{fill:?} {stroke:?}");
+        assert_eq!(warnings, json!([]));
     }
 
     /// SVG 2 §13.2.3: a linear gradient whose endpoints coincide paints its last stop's colour and
