@@ -959,8 +959,9 @@ pub fn specs() -> Vec<CommandSpec> {
             st.bump_revision();
             ok()
         }),
+        // Over nothing but the return beside a table it only moves the caret: no layout pass runs on the unchanged document.
         cmd!(
-            "edit.clear",
+            on_document_change(|_, _| None) "edit.clear",
             "Clear",
             ["Edit"],
             Some("Delete"),
@@ -1039,8 +1040,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 ok()
             }
         ),
+        // Over nothing but the return beside a table it only moves the caret: no layout pass runs on the unchanged document.
         cmd!(
-            "edit.cut",
+            on_document_change(|_, _| None) "edit.cut",
             "Cut",
             ["Edit"],
             Some("Cmd+X"),
