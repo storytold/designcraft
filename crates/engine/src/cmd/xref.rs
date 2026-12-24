@@ -308,11 +308,11 @@ mod tests {
         let glyphs = |c: &designcraft_compose::ComposedStory| c.frames[0].lines.iter().map(|l| l.glyphs.len()).sum::<usize>();
         assert!(glyphs(&after) > glyphs(&before), "the composition shows the longer page number");
         // The destination's text changes: composed again.
+        s.execute("xref.setFormat", &json!({"story": src.0, "index": 0, "format": "Full Paragraph"})).unwrap();
         let now = composed(&s);
         s.execute("text.select", &json!({"story": head["story"], "anchor": 3, "focus": 3})).unwrap();
         s.execute("text.insert", &json!({"text": "x"})).unwrap();
-        s.execute("xref.setFormat", &json!({"story": src.0, "index": 0, "format": "Full Paragraph"})).unwrap();
-        assert!(!std::sync::Arc::ptr_eq(&now, &composed(&s)));
+        assert!(!std::sync::Arc::ptr_eq(&now, &composed(&s)), "kept a composition showing the old destination text");
     }
 
     /// The cross-reference index takes anchor pages from compositions made without an index, which
