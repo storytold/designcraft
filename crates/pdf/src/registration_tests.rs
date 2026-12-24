@@ -16,6 +16,7 @@ fn placed_document(source: Vec<u8>) -> Document {
     let mut item =
         Item::new(ItemId(doc.alloc()), doc.default_layer(), Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 100.0)));
     item.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         asset,
         size: (100.0, 100.0),
         xf: Affine::IDENTITY,
@@ -26,6 +27,7 @@ fn placed_document(source: Vec<u8>) -> Document {
         wrap: Default::default(),
         fill: Default::default(),
         layer_options: None,
+        color: None,
     });
     doc.insert_item(SpreadRef::Doc(0), item, None).unwrap();
     doc

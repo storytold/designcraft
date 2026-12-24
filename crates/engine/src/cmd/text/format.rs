@@ -12,7 +12,7 @@ pub(super) fn pick_up_format(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "type.pickUpFormat";
     let frame = id_param(p, "frame").ok_or_else(|| bad(ID, "missing frame"))?;
     let pt = point_param(p, "point").ok_or_else(|| bad(ID, "missing point"))?;
-    let (sid, b, cell) = hit_byte_with(s, frame, pt, compose::hit_char).ok_or_else(|| bad(ID, "not a text frame"))?;
+    let (sid, b, cell) = hit_byte_with(s, frame, pt, compose::hit_char).ok_or_else(|| super::caret::miss(s, frame, pt, ID))?;
     let st = s.doc()?;
     let sel = st.selection.text.ok_or_else(|| bad(ID, "select the text to format"))?;
     let src = st.doc.text_story(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
@@ -50,7 +50,7 @@ pub(crate) struct Target {
 pub(crate) fn format_targets(s: &Session) -> Vec<Target> {
     let Some(st) = s.active() else { return vec![] };
     if let Some(ts) = st.selection.cells
-        && let Some(t) = st.doc.story(ts.story).and_then(|x| x.tables.get(&ts.table))
+        && let Some(t) = st.doc.story(ts.story).and_then(|x| x.find_table(ts.table))
     {
         let mut v = Vec::new();
         for (r, c) in t.selected_owners(ts.range) {
@@ -82,20 +82,67 @@ pub(crate) struct TypingFormat {
     attrs: CharAttrs,
     /// Overrides removed (`null` in `type.char`).
     cleared: Vec<String>,
+    /// The character style chosen at the caret (`style.character.apply`), under `attrs`.
+    style: Option<String>,
+    /// `clearOverrides` at the caret: typing drops the overrides it would copy from the surrounding run.
+    clear_inherited: bool,
 }
 
 impl TypingFormat {
     /// The typing sets or clears the position (superscript, subscript…) itself.
-    pub(super) fn sets_position(&self) -> bool {
-        self.attrs.position.is_some() || self.cleared.iter().any(|k| k == "position")
+    /// Clearing the inherited overrides, or a chosen style that sets a position (itself or through its Based On),
+    /// counts as a choice.
+    pub(super) fn sets_position(&self, styles: &designcraft_doc::Styles) -> bool {
+        self.attrs.position.is_some()
+            || self.cleared.iter().any(|k| k == "position")
+            || self.clear_inherited
+            || self.style.as_deref().is_some_and(|n| styles.char_style_attrs(n).position.is_some())
     }
 
     /// Its choice of position alone, for the typing going on at the caret `at`.
     pub(super) fn position_at(&self, at: TextSel) -> Self {
         let attrs = CharAttrs { position: self.attrs.position, ..CharAttrs::default() };
         let cleared = self.cleared.iter().filter(|k| *k == "position").cloned().collect();
-        Self { doc: self.doc, at, attrs, cleared }
+        Self { doc: self.doc, at, attrs, cleared, style: None, clear_inherited: false }
     }
+}
+
+/// `style.character.apply` at a bare caret: the style is for the next typing there, as `type.char` keeps a caret's
+/// attributes. `clear` drops the overrides chosen there before. False when the selection isn't one caret in text.
+pub(crate) fn set_typing_char_style(s: &mut Session, name: &str, clear: bool) -> Result<bool> {
+    let targets = format_targets(s);
+    let ([t], Some(at)) = (targets.as_slice(), s.doc()?.selection.text) else { return Ok(false) };
+    if !t.range.is_empty() {
+        return Ok(false);
+    }
+    let doc = s.doc()?.uid;
+    let mut f = typing_format(s).cloned().unwrap_or(TypingFormat {
+        doc,
+        at,
+        attrs: CharAttrs::default(),
+        cleared: vec![],
+        style: None,
+        clear_inherited: false,
+    });
+    if clear {
+        f.attrs = CharAttrs::default();
+        f.cleared.clear();
+        f.clear_inherited = true;
+    }
+    f.style = Some(name.to_string());
+    s.typing_format = Some(f);
+    Ok(true)
+}
+
+/// [`typing_format`] without a character style the document no longer has (deleted since it was chosen), so typing
+/// never writes a run naming a missing style.
+pub(super) fn live_typing_format(s: &Session) -> Option<TypingFormat> {
+    let mut f = typing_format(s)?.clone();
+    let styles = &s.active()?.doc.styles;
+    if f.style.as_deref().is_some_and(|name| styles.char_style(name).is_none()) {
+        f.style = None;
+    }
+    Some(f)
 }
 
 /// The typing format for the active document's caret, if it was chosen at this caret.
@@ -305,17 +352,24 @@ pub(crate) fn format_chars(s: &mut Session, attrs: &Value) -> Result<Value> {
     let cleared: Vec<String> = attrs.as_object().map(|o| o.iter().filter(|(_, v)| v.is_null()).map(|(k, _)| k.clone()).collect()).unwrap_or_default();
     let sets_font = a.font_family.is_some() || a.font_style.is_some() || cleared.iter().any(|k| k == "fontFamily" || k == "fontStyle");
     let targets = format_targets(s);
-    // A caret in text: the format is for the next typing. On an empty paragraph's hidden mark it
-    // also formats the mark right away, since the mark alone sets that line's height; typing there
+    // A caret in text: the format is for the next typing. In an empty story, or on an empty paragraph's hidden mark, it
+    // also formats the empty run or the mark right away, since the mark alone sets that line's height; typing there
     // still needs the typing format, as new text takes the format of the run before the caret
     // (the previous paragraph's mark).
     if let [t] = targets.as_slice()
         && t.range.is_empty()
         && let Some(at) = s.doc()?.selection.text
-        && let Some(on_mark) = s.doc()?.doc.text_story(t.story, t.cell).filter(|st| !st.is_empty()).map(|st| empty_para_mark(st, t.range.start))
+        && let Some(on_mark) = s.doc()?.doc.text_story(t.story, t.cell).map(|st| st.is_empty() || empty_para_mark(st, t.range.start))
     {
         let doc = s.doc()?.uid;
-        let mut f = typing_format(s).cloned().unwrap_or(TypingFormat { doc, at, attrs: CharAttrs::default(), cleared: vec![] });
+        let mut f = typing_format(s).cloned().unwrap_or(TypingFormat {
+            doc,
+            at,
+            attrs: CharAttrs::default(),
+            cleared: vec![],
+            style: None,
+            clear_inherited: false,
+        });
         f.attrs.merge(&a);
         f.cleared.retain(|k| attrs.get(k).is_none_or(|v| v.is_null()) && !cleared.contains(k));
         f.cleared.extend(cleared.iter().cloned());
@@ -445,7 +499,27 @@ pub(crate) fn apply_char_attrs(d: &mut designcraft_doc::Document, targets: &[Tar
     }
 }
 
+impl Session {
+    /// Whether every paragraph type.para applies to (the selected text, table cells or text frames)
+    /// has paragraph direction `direction`: what the Paragraph Direction menu rows check.
+    pub fn selection_has_para_direction(&self, direction: designcraft_doc::TextDirection) -> bool {
+        let targets = format_targets(self);
+        let Ok(st) = self.doc() else { return false };
+        !targets.is_empty()
+            && targets.iter().all(|t| {
+                st.doc.text_story(t.story, t.cell).is_some_and(|story| {
+                    let (a, b) = (story.para_at(t.range.start), story.para_at(t.range.end.max(t.range.start)));
+                    story.paras.get(a..=b).is_some_and(|ps| ps.iter().all(|pf| st.doc.styles.resolve_para(pf).0.direction == direction))
+                })
+            })
+    }
+}
+
 pub(crate) fn format_paras(s: &mut Session, attrs: &Value) -> Result<Value> {
+    format_paras_with_options(s, attrs, false)
+}
+
+pub(crate) fn format_paras_with_options(s: &mut Session, attrs: &Value, mirror_align: bool) -> Result<Value> {
     let empty = serde_json::Map::new();
     let obj = attrs.as_object().unwrap_or(&empty);
     // A rule object changes only the rule fields it names, so each paragraph gets its own attrs
@@ -459,6 +533,7 @@ pub(crate) fn format_paras(s: &mut Session, attrs: &Value) -> Result<Value> {
     let rows = justification_rows_named(obj.keys().map(String::as_str));
     // `null` removes the override (back to the style's value).
     let cleared: Vec<String> = obj.iter().filter(|(_, v)| v.is_null()).map(|(k, _)| k.clone()).collect();
+    let explicit_align = obj.contains_key("align");
     let targets = format_targets(s);
     s.edit(|d, _| {
         let styles = d.styles.clone();
@@ -471,6 +546,26 @@ pub(crate) fn format_paras(s: &mut Session, attrs: &Value) -> Result<Value> {
                     let mut a = a.clone();
                     for (k, v) in obj {
                         let _ = a.set_json_over(k, v, &current);
+                    }
+                    // Clearing the direction with null returns the paragraph to its style's direction.
+                    let new_dir = if obj.get("direction").is_some_and(Value::is_null) {
+                        Some(styles.resolve_para_style(&p.style).0.direction)
+                    } else {
+                        a.direction
+                    };
+                    if mirror_align
+                        && !explicit_align
+                        && let Some(new_dir) = new_dir
+                        && a.align.is_none()
+                        && new_dir != current.direction
+                    {
+                        a.align = match current.align {
+                            designcraft_doc::Align::Left => Some(designcraft_doc::Align::Right),
+                            designcraft_doc::Align::Right => Some(designcraft_doc::Align::Left),
+                            designcraft_doc::Align::LeftJustified => Some(designcraft_doc::Align::RightJustified),
+                            designcraft_doc::Align::RightJustified => Some(designcraft_doc::Align::LeftJustified),
+                            _ => None,
+                        };
                     }
                     p.para.merge(&a);
                     for k in &cleared {
@@ -547,8 +642,90 @@ pub(super) fn step_size(s: &mut Session, delta: f64) -> Result<Value> {
     format_chars(s, &json!({"size": (size + delta).clamp(0.1, 1296.0)}))
 }
 
+/// The selection's leading, stepped by `delta` points, each run from its own current leading
+/// (as [`kern_step`] steps tracking). Starts from the resolved value (size × the paragraph's Auto
+/// Leading percentage) when a run's leading was `Auto`, as a plain point value from then on
+/// (After Effects and InDesign both leave Auto once it is stepped).
+pub(super) fn leading_step(s: &mut Session, delta: f64) -> Result<Value> {
+    use designcraft_doc::Leading;
+    if !delta.is_finite() {
+        return Err(bad("type.leadingStep", "`amount` must be a number"));
+    }
+    let targets = format_targets(s);
+    if let [t] = targets.as_slice()
+        && t.range.is_empty()
+    {
+        // A caret: step the typing format from its own resolved leading, same as before.
+        let cur = selection_attrs(s, &json!({}))?;
+        let size = cur["chars"]["size"].as_f64().unwrap_or(12.0);
+        let auto_pct = cur["para"]["autoLeading"].as_f64().unwrap_or(1.2);
+        let current = match cur["chars"]["leading"]["kind"].as_str() {
+            Some("points") => cur["chars"]["leading"]["value"].as_f64().unwrap_or(size * auto_pct),
+            _ => size * auto_pct,
+        };
+        let value = (current + delta).clamp(0.0, 5000.0);
+        return format_chars(s, &json!({"leading": {"kind": "points", "value": value}}));
+    }
+    s.edit(|d, _| {
+        let styles = d.styles.clone();
+        let mut out = json!({});
+        for t in &targets {
+            let Some(st) = d.text_story_mut(t.story, t.cell) else { continue };
+            let step = |f: &mut designcraft_doc::CharFormat, pc: &designcraft_doc::CharProps, auto_pct: f64, out: &mut Value| {
+                let resolved = styles.resolve_char(pc, f);
+                let current = match resolved.leading {
+                    Leading::Points(v) => v,
+                    Leading::Auto => resolved.size * auto_pct,
+                };
+                let value = (current + delta).clamp(0.0, 5000.0);
+                f.over.leading = Some(Leading::Points(value));
+                *out = json!({"leading": value});
+            };
+            if st.is_empty() {
+                // An empty story (one of several selected frames): its one run is the format typing takes.
+                let (pp, pc) = styles.resolve_para(&st.paras.first().cloned().unwrap_or_default());
+                if let Some(run) = st.chars.first_mut() {
+                    step(&mut run.format, &pc, pp.auto_leading, &mut out);
+                    st.rev = st.rev.wrapping_add(1);
+                }
+                continue;
+            }
+            let text_len = st.text.len();
+            for (i, pr) in st.para_ranges().into_iter().enumerate() {
+                // A selected paragraph return belongs to its paragraph: an empty paragraph's mark alone sets that line's height.
+                let end = if pr.end < t.range.end && pr.end < text_len { pr.end + 1 } else { pr.end };
+                let r = pr.start.max(t.range.start)..end.min(t.range.end);
+                let Some(para) = st.paras.get(i).cloned() else { break };
+                if r.is_empty() {
+                    continue;
+                }
+                let (pp, pc) = styles.resolve_para(&para);
+                st.format_chars(r, |f| step(f, &pc, pp.auto_leading, &mut out));
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// Break the link of paragraph `pf` to its style: its resolved paragraph and character formatting
+/// become local overrides over [No Paragraph Style], so it looks the same with no style.
+pub(crate) fn unlink_para(styles: &designcraft_doc::Styles, pf: &mut designcraft_doc::ParaFormat) {
+    let (pp, pc) = styles.resolve_para(pf);
+    // The overrides are what differs from [No Paragraph Style] as this document defines it.
+    let (plain_pp, plain_pc) = styles.resolve_para_style(designcraft_doc::styles::NO_PARA_STYLE);
+    pf.style = designcraft_doc::styles::NO_PARA_STYLE.into();
+    pf.para = plain_pp.delta(&pp);
+    pf.chars = plain_pc.delta(&pc);
+}
+
+/// Break the link of run format `f` to its character style, in a paragraph whose resolved
+/// character formatting is `pc`: what the style set becomes local overrides over [None].
+pub(crate) fn unlink_run(styles: &designcraft_doc::Styles, pc: &designcraft_doc::CharProps, f: &mut designcraft_doc::CharFormat) {
+    let cp = styles.resolve_char(pc, f);
+    *f = designcraft_doc::CharFormat { style: designcraft_doc::story::NO_CHAR_STYLE.into(), over: pc.delta(&cp) };
+}
+
 pub(super) fn break_link(s: &mut Session, p: &Value) -> Result<Value> {
-    use designcraft_doc::{CharFormat, CharProps, ParaProps};
     let para = match p.get("kind").and_then(Value::as_str).unwrap_or("paragraph") {
         "paragraph" => true,
         "character" => false,
@@ -561,12 +738,7 @@ pub(super) fn break_link(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(st) = d.text_story_mut(t.story, t.cell) else { continue };
             let r = t.range.clone();
             if para {
-                st.format_paras(r, |pf| {
-                    let (pp, pc) = styles.resolve_para(pf);
-                    pf.style = designcraft_doc::styles::NO_PARA_STYLE.into();
-                    pf.para = ParaProps::default().delta(&pp);
-                    pf.chars = CharProps::default().delta(&pc);
-                });
+                st.format_paras(r, |pf| unlink_para(&styles, pf));
             } else {
                 let ranges = st.para_ranges();
                 for (pi, pr) in ranges.into_iter().enumerate() {
@@ -575,10 +747,7 @@ pub(super) fn break_link(s: &mut Session, p: &Value) -> Result<Value> {
                         continue;
                     }
                     let (_, pc) = styles.resolve_para(&st.paras[pi]);
-                    st.format_chars(a..b, |f| {
-                        let cp = styles.resolve_char(&pc, f);
-                        *f = CharFormat { style: designcraft_doc::story::NO_CHAR_STYLE.into(), over: pc.delta(&cp) };
-                    });
+                    st.format_chars(a..b, |f| unlink_run(&styles, &pc, f));
                 }
             }
         }
@@ -592,14 +761,36 @@ pub(crate) fn effective_char_format(s: &Session, target: &Target) -> Result<desi
     let story = s.doc()?.doc.text_story(target.story, target.cell).ok_or(designcraft_doc::DocError::NoStory(target.story))?;
     let mut format =
         if target.range.is_empty() { story.insert_format_at(target.range.start) } else { story.format_after(target.range.start) }.clone();
-    if let Some(pending) = typing_format(s)
+    if let Some(pending) = live_typing_format(s)
         && target.story == pending.at.story
         && target.cell == pending.at.cell
         && target.range == pending.at.range()
     {
-        apply_typing_format(&mut format, pending);
+        apply_typing_format(&mut format, &pending);
     }
     Ok(format)
+}
+
+/// A character style renamed while it waits at the caret: the next typing takes it under its new name.
+pub(crate) fn rename_typing_char_style(s: &mut Session, from: &str, to: &str) {
+    let Some(uid) = s.active().map(|st| st.uid) else { return };
+    if let Some(pending) = &mut s.typing_format
+        && pending.doc == uid
+        && pending.style.as_deref() == Some(from)
+    {
+        pending.style = Some(to.to_string());
+    }
+}
+
+/// A character style deleted while it waits at the caret: recreating the name must not revive the choice.
+pub(crate) fn drop_typing_char_style(s: &mut Session, name: &str) {
+    let Some(uid) = s.active().map(|st| st.uid) else { return };
+    if let Some(pending) = &mut s.typing_format
+        && pending.doc == uid
+        && pending.style.as_deref() == Some(name)
+    {
+        pending.style = None;
+    }
 }
 
 /// A swatch promoted to a named color keeps any not-yet-inserted text pointing at it.
@@ -692,6 +883,12 @@ pub(super) fn swap_fill_stroke(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 pub(super) fn apply_typing_format(cf: &mut designcraft_doc::CharFormat, f: &TypingFormat) {
+    if let Some(style) = &f.style {
+        cf.style.clone_from(style);
+    }
+    if f.clear_inherited {
+        cf.over = CharAttrs::default();
+    }
     cf.over.merge(&f.attrs);
     for k in &f.cleared {
         let _ = cf.over.set_json(k, &Value::Null);
@@ -1633,6 +1830,184 @@ mod missing_font_tests {
             if let Some(family) = attrs.get("fontFamily").filter(|_| !caret) {
                 assert_eq!(&s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["fontFamily"], family, "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn type_para_mirror_align_evaluates_each_selected_paragraph_independently() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let text = "one\ntwo\nthree\nfour";
+        let f = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": text})).unwrap();
+        let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+        let p2 = "one\n".len();
+        let p3 = p2 + "two\n".len();
+        let p4 = p3 + "three\n".len();
+        // Set heterogeneous initial states per paragraph:
+        // p0: LTR + Left, p1: RTL + Right, p2: LTR + Center, p3: LTR + LeftJustified.
+        s.execute("text.select", &json!({"story": sid.0, "anchor": p2, "focus": p2})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": "rightToLeft", "align": "right"}})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": p3, "focus": p3})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": p4, "focus": p4})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"align": "leftJustified"}})).unwrap();
+
+        // Select across all 4 paragraphs and switch direction to RTL with mirrorAlign=true.
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": text.len()})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": "rightToLeft"}, "mirrorAlign": true})).unwrap();
+
+        let st = s.doc().unwrap().doc.story(sid).unwrap();
+        let styles = &s.doc().unwrap().doc.styles;
+        let resolved: Vec<_> = st.paras.iter().map(|p| styles.resolve_para(p).0).collect();
+        assert_eq!(resolved[0].direction, designcraft_doc::TextDirection::RightToLeft);
+        assert_eq!(resolved[0].align, designcraft_doc::Align::Right);
+        assert_eq!(resolved[1].direction, designcraft_doc::TextDirection::RightToLeft);
+        assert_eq!(resolved[1].align, designcraft_doc::Align::Right);
+        assert_eq!(resolved[2].direction, designcraft_doc::TextDirection::RightToLeft);
+        assert_eq!(resolved[2].align, designcraft_doc::Align::Center);
+        assert_eq!(resolved[3].direction, designcraft_doc::TextDirection::RightToLeft);
+        assert_eq!(resolved[3].align, designcraft_doc::Align::RightJustified);
+
+        // Switching back to LTR preserves Center and mirrors Right/RightJustified back to Left/LeftJustified.
+        s.execute("type.para", &json!({"attrs": {"direction": "leftToRight"}, "mirrorAlign": true})).unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap();
+        let styles = &s.doc().unwrap().doc.styles;
+        let resolved: Vec<_> = st.paras.iter().map(|p| styles.resolve_para(p).0).collect();
+        assert_eq!(resolved[0].align, designcraft_doc::Align::Left);
+        assert_eq!(resolved[1].align, designcraft_doc::Align::Left);
+        assert_eq!(resolved[2].align, designcraft_doc::Align::Center);
+        assert_eq!(resolved[3].align, designcraft_doc::Align::LeftJustified);
+    }
+
+    #[test]
+    fn type_para_mirror_align_mirrors_end_aligned_paragraphs_both_ways() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let text = "one\ntwo\nthree\nfour";
+        let f = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": text})).unwrap();
+        let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+        let p2 = "one\n".len();
+        let p3 = p2 + "two\n".len();
+        let p4 = p3 + "three\n".len();
+        // p0: LTR + Right, p1: LTR + RightJustified, p2: RTL + Left, p3: RTL + LeftJustified.
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": "leftToRight", "align": "right"}})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": p2, "focus": p2})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": "leftToRight", "align": "rightJustified"}})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": p3, "focus": p3})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": "rightToLeft", "align": "left"}})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": p4, "focus": p4})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": "rightToLeft", "align": "leftJustified"}})).unwrap();
+
+        // Flip p0 and p1 to RTL: end-aligned LTR -> end-aligned RTL (Left / LeftJustified).
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": p3 - 1})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": "rightToLeft"}, "mirrorAlign": true})).unwrap();
+        // Flip p2 and p3 to LTR: end-aligned RTL -> end-aligned LTR (Right / RightJustified).
+        s.execute("text.select", &json!({"story": sid.0, "anchor": p3, "focus": text.len()})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": "leftToRight"}, "mirrorAlign": true})).unwrap();
+
+        let st = s.doc().unwrap().doc.story(sid).unwrap();
+        let styles = &s.doc().unwrap().doc.styles;
+        let resolved: Vec<_> = st.paras.iter().map(|p| styles.resolve_para(p).0).collect();
+        assert_eq!(resolved[0].align, designcraft_doc::Align::Left);
+        assert_eq!(resolved[1].align, designcraft_doc::Align::LeftJustified);
+        assert_eq!(resolved[2].align, designcraft_doc::Align::Right);
+        assert_eq!(resolved[3].align, designcraft_doc::Align::RightJustified);
+    }
+
+    #[test]
+    fn type_para_mirror_align_follows_a_direction_cleared_with_null() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "one"})).unwrap();
+        let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": "rightToLeft", "align": "left"}})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"direction": null}, "mirrorAlign": true})).unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap();
+        let resolved = s.doc().unwrap().doc.styles.resolve_para(&st.paras[0]).0;
+        assert_eq!(resolved.direction, designcraft_doc::TextDirection::LeftToRight);
+        assert_eq!(resolved.align, designcraft_doc::Align::Right);
+    }
+}
+
+#[cfg(test)]
+mod leading_step_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn steps_from_the_auto_leading_value_then_in_plain_points() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "leading"})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 7})).unwrap();
+        // 12pt text at the default Auto Leading (120%) starts at 14.4pt.
+        let leading = |s: &mut Session| s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone();
+        let points = |v: &serde_json::Value| (v["kind"] == "points").then(|| v["value"].as_f64().unwrap());
+        assert_eq!(leading(&mut s), json!({"kind": "auto"}));
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        assert!((points(&leading(&mut s)).unwrap() - 16.4).abs() < 1e-9);
+        s.execute("type.leadingStep", &json!({"amount": -2.0})).unwrap();
+        assert!((points(&leading(&mut s)).unwrap() - 14.4).abs() < 1e-9, "back to the resolved Auto value, now plain points");
+        s.execute("type.leadingStep", &json!({"amount": -20.0})).unwrap();
+        assert_eq!(leading(&mut s), json!({"kind": "points", "value": 0.0}), "clamped, never negative");
+    }
+
+    #[test]
+    fn a_mixed_selection_steps_each_run_from_its_own_leading() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "tenptwenty"})).unwrap();
+        // "ten" (0..3) at 10pt leading, "pt" (3..5) stays Auto, "wenty" (5..10) at 20pt leading.
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 3})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"leading": {"kind": "points", "value": 10.0}}})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 5, "focus": 10})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"leading": {"kind": "points", "value": 20.0}}})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 10})).unwrap();
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        let leading_at = |s: &mut Session, at: usize| {
+            s.execute("text.select", &json!({"story": r["story"], "anchor": at, "focus": at + 1})).unwrap();
+            s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone()
+        };
+        assert_eq!(leading_at(&mut s, 0), json!({"kind": "points", "value": 12.0}), "the 10pt run moved by 2, not to the first run's 12pt for both");
+        assert_eq!(leading_at(&mut s, 3), json!({"kind": "points", "value": 16.4}), "the Auto run resolved (12pt text at 120%) then stepped");
+        assert_eq!(leading_at(&mut s, 5), json!({"kind": "points", "value": 22.0}), "the 20pt run moved by 2, keeping its own value");
+    }
+
+    #[test]
+    fn a_non_numeric_amount_is_refused_not_defaulted() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "leading"})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 7})).unwrap();
+        assert!(s.execute("type.leadingStep", &json!({"amount": "-2"})).is_err());
+        let l = s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone();
+        assert_eq!(l, json!({"kind": "auto"}), "nothing changed");
+    }
+
+    #[test]
+    fn a_selected_empty_paragraph_and_an_empty_story_step_too() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "a\n\nb"})).unwrap();
+        let leading_at = |s: &mut Session, at: usize| {
+            s.execute("text.select", &json!({"story": r["story"], "anchor": at, "focus": at + 1})).unwrap();
+            s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone()
+        };
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 4})).unwrap();
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        assert_eq!(leading_at(&mut s, 2), json!({"kind": "points", "value": 16.4}), "the empty paragraph's mark moved with its neighbours");
+        // Two empty frames selected together.
+        let e1 = s.execute("frame.create", &json!({"rect": [10, 10, 100, 100], "content": "text", "text": ""})).unwrap();
+        let e2 = s.execute("frame.create", &json!({"rect": [200, 10, 300, 100], "content": "text", "text": ""})).unwrap();
+        s.execute("selection.set", &json!({"ids": [e1["id"], e2["id"]]})).unwrap();
+        s.execute("type.leadingStep", &json!({"amount": 2.0})).unwrap();
+        for e in [&e1, &e2] {
+            s.execute("text.select", &json!({"story": e["story"], "anchor": 0, "focus": 0})).unwrap();
+            let l = s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"].clone();
+            assert_eq!(l, json!({"kind": "points", "value": 16.4}));
         }
     }
 }

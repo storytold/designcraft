@@ -46,6 +46,10 @@ pub enum FontSource {
     Installed(std::path::PathBuf),
     /// A font file in a document's `Document Fonts` folder ([`FontDb::load_document_fonts`]).
     Document(std::path::PathBuf),
+    /// A font of a `Document Fonts` folder handed over as its contents (a browser's folder or a
+    /// zip; [`FontDb::load_document_font_files`]), named by its path in what was handed over. No
+    /// file on this computer is behind it.
+    DocumentContents(String),
 }
 
 /// The folder beside a document whose fonts the document brings with it (as File › Package
@@ -321,6 +325,13 @@ impl FontFace {
     /// Glyph id for `c` (0 = .notdef).
     pub fn glyph_for(&self, c: char) -> u32 {
         self.skrifa().and_then(|f| f.charmap().map(c)).map(|g| g.to_u32()).unwrap_or(0)
+    }
+
+    /// Does the font class its glyphs (GDEF glyph classes), so [`Self::glyph_is_mark`] can tell its
+    /// marks? AAT fonts often have no GDEF table.
+    pub fn has_glyph_classes(&self) -> bool {
+        use skrifa::raw::TableProvider;
+        self.skrifa().and_then(|f| f.gdef().ok()).is_some_and(|gdef| gdef.glyph_class_def().is_some_and(|c| c.is_ok()))
     }
 
     /// GDEF identifies marks even when shaping merges their source cluster with a base.

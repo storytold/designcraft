@@ -84,9 +84,12 @@ pub fn eps_proxy(bytes: &[u8]) -> Option<(Vec<u8>, (f64, f64))> {
     Some((encode_png(img)?, (w, h)))
 }
 
+/// A PNG of pixels drawn here, tagged sRGB: they are display colours, so a document RGB space
+/// other than sRGB must not convert them again.
 fn encode_png(img: image::RgbaImage) -> Option<Vec<u8>> {
     let (width, height) = img.dimensions();
-    let image = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Rgba, img.into_raw()).ok()?;
+    let mut image = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Rgba, img.into_raw()).ok()?;
+    image.icc = Some(crate::colour::Builtin::Srgb.profile().to_bytes().to_vec());
     craft_image_codecs::encode(&image, craft_image_codecs::Format::Png, &Default::default()).ok()
 }
 
@@ -181,6 +184,21 @@ mod tests {
         let (png, _) = eps_proxy(curve).unwrap();
         let img = image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!(img.get_pixel(2, 4).0, [228, 228, 228, 255]);
+    }
+
+    #[test]
+    fn drawn_proxies_keep_their_colours_in_a_non_srgb_document() {
+        use crate::colour::{DisplayColour, Pixels, to_display_rgba};
+        use designcraft_color::cms::{self, Cms, ColorSettings};
+        let adobe = DisplayColour::of(&Cms::new(&ColorSettings { rgb: cms::ADOBE_RGB.into(), ..ColorSettings::default() }).unwrap());
+        let red = b"%!PS-Adobe-3.1 EPSF-3.0\n%%BoundingBox: 0 0 4 4\n/rf { rectfill } bind def\n1 0 0 setrgbcolor\n0 0 4 4 rf\n%%EOF\n";
+        let curve = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 4 4\n0 0 moveto 4 4 lineto stroke\n%%EOF\n";
+        for eps in [&red[..], &curve[..]] {
+            let (png, _) = eps_proxy(eps).unwrap();
+            let raw = image::load_from_memory(&png).unwrap().to_rgba8();
+            let shown = to_display_rgba(Pixels::Rgb(raw.clone()), crate::embedded_icc(&png).as_deref(), &adobe).unwrap();
+            assert_eq!(shown, raw, "{}", String::from_utf8_lossy(eps));
+        }
     }
 
     /// The colour at pixel (x, y) of a drawn simple EPS (8 pixels per point).
