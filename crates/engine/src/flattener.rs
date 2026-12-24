@@ -262,8 +262,10 @@ mod tests {
         assert_eq!((r(right).x1, r(right).y0, r(right).y1), (page(right).x1 + 12.0, page(right).y0 - 12.0, page(right).y1 + 12.0));
         // Not across the spine.
         assert_eq!((r(left).x1, r(right).x0), (page(left).x1, page(right).x0));
-        // Too large to render with the bleed: the page alone.
-        let areas = super::whole_page_areas(d, si, 12_000.0, true);
-        assert!(areas.iter().all(|a| a.is_none() || *a == Some(trim[0]) || *a == Some(trim[1])), "{areas:?}");
+        // At 6840 ppi the page fits the renderer's pixel limit but not with its bleed: the page alone.
+        let alone: Vec<Option<Rect>> = trim.iter().copied().map(Some).collect();
+        assert_eq!(super::whole_page_areas(d, si, 6840.0, true), alone);
+        // Too large to render even alone.
+        assert!(super::whole_page_areas(d, si, 12_000.0, true).iter().all(Option::is_none));
     }
 }
