@@ -58,6 +58,9 @@ pub struct Glyph {
     /// Resolved CJK boundary constraint, independent of glyph outlines.
     pub break_after: Option<bool>,
     pub cjk_hang: f64,
+    /// The tracking after this glyph, which hangs past the measure when the glyph ends a line (as in
+    /// InDesign, where a line that fits but for its last glyph's tracking is not overset).
+    pub track_hang: f64,
     pub moji: crate::mojikumi::Metrics,
     pub ideographic_space_elastic: bool,
     pub character_alignment: designcraft_doc::cjk::CharacterAlignment,
@@ -749,6 +752,8 @@ pub(crate) fn collapse_tcy(glyphs: &mut [Glyph], vertical: bool) {
             across += g.adv;
             g.adv = step;
             g.dx = 0.0;
+            // The glyph's advance is the em step now, with no tracking in it to hang.
+            g.track_hang = 0.0;
         }
         i = j;
     }
@@ -867,12 +872,16 @@ fn shape_run(
         let after = p.trailing_aki.unwrap_or(0.0).clamp(0.0, 100.0) * em;
         g.dx += before - left * tsume;
         g.adv += before + after - (left + right) * tsume;
+        // Tsume takes the room beside the outline, tracking included; only what is left hangs.
+        g.track_hang = (g.track_hang - right * tsume).max(0.0).min(g.adv);
     }
     crate::shatai::fit_advances(run, p);
     if p.jidori > 0 && !run.is_empty() && !run.iter().any(|g| g.ch.is_control()) {
         let clusters: Vec<usize> = run.iter().enumerate().filter(|(_, g)| g.len > 0).map(|(i, _)| i).collect();
         let natural: f64 = run.iter().map(|g| g.adv).sum();
         let target = f64::from(p.jidori.min(10000)) * em;
+        // The grid sets each cell's width: no tracking hangs past it.
+        run.iter_mut().for_each(|g| g.track_hang = 0.0);
         if clusters.len() == 1 {
             if let Some(g) = run.first_mut() {
                 g.dx += (target - natural) * 0.5;
@@ -1412,7 +1421,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         sy: k * p.v_scale,
         shift,
         ascent,
-        typo_ascent: face.typo_ascent * k,
+        typo_ascent: face.typo_ascent * p.size / face.upem,
         descent,
         leading,
         cap,
@@ -1426,6 +1435,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         space: face.advance(face.glyph_for(' ')) * k * p.h_scale,
         break_after: None,
         cjk_hang: 0.0,
+        track_hang: 0.0,
         moji: crate::mojikumi::Metrics { explicit_before: p.leading_aki.is_some(), explicit_after: p.trailing_aki.is_some(), ..Default::default() },
         ideographic_space_elastic: false,
         character_alignment: p.character_alignment,
@@ -1653,6 +1663,8 @@ fn shape_segment(
         let (ascent, descent) = if up { (em_top * k_v, -em_bottom * k_v) } else { (ascent, descent) };
         let body = adv;
         let mut track = 0.0;
+        // The tracking after this glyph that hangs when it ends a line: none where none is applied.
+        let mut track_hang = 0.0;
         if ch == SOFT_HYPHEN {
             adv = 0.0;
         } else if track_delta != 0.0
@@ -1661,6 +1673,7 @@ fn shape_segment(
             && !(check_joins && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end))
         {
             track = track_delta;
+            track_hang = tracking.max(0.0);
             adv += track;
         }
         let mark = face.glyph_is_mark(sg.gid);
@@ -1680,7 +1693,7 @@ fn shape_segment(
             sy: k * p.v_scale * shrink,
             shift,
             ascent,
-            typo_ascent: face.typo_ascent * k,
+            typo_ascent: face.typo_ascent * p.size / face.upem,
             descent,
             leading,
             cap,
@@ -1694,6 +1707,7 @@ fn shape_segment(
             space,
             break_after: None,
             cjk_hang: 0.0,
+            track_hang,
             moji: crate::mojikumi::Metrics {
                 body,
                 explicit_before: p.leading_aki.is_some(),
@@ -1907,6 +1921,8 @@ pub(crate) fn hyphen_after(g: &Glyph) -> Glyph {
     h.rendered_char = '-';
     h.moji = Default::default();
     h.generated_text = None;
+    // The generated hyphen has no tracking after it, whatever the glyph before it had.
+    h.track_hang = 0.0;
     h
 }
 

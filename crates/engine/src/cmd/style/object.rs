@@ -131,6 +131,7 @@ fn merge_json(base: &mut Value, top: Value, depth: usize) {
 
 pub(super) fn create_object(s: &mut Session, p: &Value) -> Result<Value> {
     let base = str_param(p, "name").unwrap_or("Object Style 1").to_string();
+    super::kinds::check_style_name(&base).map_err(|e| bad("style.object.create", e))?;
     const CREATE: &str = "style.object.create";
     check_swatches(CREATE, s, p)?;
     let from_sel = bool_param(CREATE, p, "fromSelection")?.unwrap_or(true);
@@ -363,6 +364,7 @@ fn corners_param(
 pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.object.edit";
     let name = str_param(p, "name").ok_or_else(|| bad(CMD, "missing name"))?.to_string();
+    crate::cmd::style::kinds::refuse_builtin_rename(CMD, p, designcraft_doc::StyleKind::Object, &name)?;
     if name == designcraft_doc::NO_OBJECT_STYLE {
         return Err(bad(CMD, format!("`{name}` can't be edited")));
     }
@@ -400,7 +402,10 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let rename = str_param(p, "rename").map(str::trim).filter(|r| *r != name).map(str::to_string);
     if let Some(r) = &rename {
-        if designcraft_doc::is_builtin_object_style(&name) || r.is_empty() || designcraft_doc::is_builtin_object_style(r) {
+        if designcraft_doc::is_builtin_object_style(&name) {
+            return Err(bad(CMD, format!("`{name}` is built in and can't be renamed")));
+        }
+        if r.is_empty() || designcraft_doc::is_builtin_object_style(r) {
             return Err(bad(CMD, format!("`{name}` can't be renamed to `{r}`")));
         }
         if s.doc()?.doc.styles.object_style(r).is_some() {
@@ -412,186 +417,169 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"name": name, "updated": 0, "restyled": 0}));
     }
     s.edit(|d, _| {
-        let Some(os) = d.styles_mut().object.iter_mut().find(|o| o.name == name) else {
+        // Every use follows the rename first, then the style takes its new definition.
+        if let Some(r) = &rename {
+            super::kinds::rename_style_to(d, designcraft_doc::StyleKind::Object, &name, r).map_err(|e| bad(CMD, e))?;
+        }
+        let Some(os) = d.styles_mut().object.iter_mut().find(|o| o.name == new.name) else {
             return Err(bad(CMD, format!("no object style `{name}`")));
         };
         *os = new.clone();
-        if let Some(r) = &rename {
-            let st = d.styles_mut();
-            for o in &mut st.object {
-                if o.based_on.as_deref() == Some(name.as_str()) {
-                    o.based_on = Some(r.clone());
-                }
-            }
-            for n in [&mut st.default_text_frame, &mut st.default_graphic_frame] {
-                if *n == name {
-                    *n = r.clone();
-                }
-            }
-            d.update_placed_items(|it| it.object_style == name, |it| it.object_style = r.clone());
-        }
-        // An item follows each attribute the style sets while it has the style's value. When the
-        // style didn't set it before, items with the default follow (the default styles are on
-        // most frames). An attribute the style no longer sets stays as it is on the items.
-        let effects = (new.effects != old.effects).then_some(new.effects.clone()).flatten().map(|e| (old.effects.clone().unwrap_or_default(), e));
-        let fill = (new.fill != old.fill).then_some(new.fill.clone()).flatten().map(|f| (old.fill.clone().unwrap_or_default(), f));
-        let stroke = (new.stroke != old.stroke).then_some(new.stroke.clone()).flatten().map(|f| (old.stroke.clone(), f));
-        // With no stroke in the style before, an item with no stroke (a frame's default) or a
-        // 1 pt black one (a drawn shape's default) follows.
-        let stroke_follows = |it: &Item, old: &Option<designcraft_doc::Stroke>| match old {
-            Some(o) => it.stroke == *o,
-            None => {
-                it.stroke == designcraft_doc::Stroke::none()
-                    || (matches!(it.content, designcraft_doc::Content::Unassigned) && it.stroke == designcraft_doc::Stroke::default())
-            }
-        };
-        let corners = (new.corners != old.corners).then_some(new.corners).flatten().map(|c| (old.corners.unwrap_or_default(), c));
-        let frame =
-            (new.text_frame != old.text_frame).then_some(new.text_frame.clone()).flatten().map(|t| (old.text_frame.clone().unwrap_or_default(), t));
-        let follows = |it: &Item| {
-            effects.as_ref().is_some_and(|(o, _)| it.effects == *o)
-                || fill.as_ref().is_some_and(|(o, _)| it.fill == *o)
-                || stroke.as_ref().is_some_and(|(o, _)| stroke_follows(it, o))
-                || corners.as_ref().is_some_and(|(o, _)| it.corners == o.named_to_path(&it.path))
-                || frame.as_ref().is_some_and(|(o, n)| it.text_frame().is_some_and(|t| t.options.clone().follow_general(o, n)))
-        };
-        let updated = d.update_placed_items(
-            |it| it.object_style == new.name && follows(it),
-            |it| {
-                if let Some((o, n)) = &effects
-                    && it.effects == *o
-                {
-                    it.effects = n.clone();
-                }
-                if let Some((o, n)) = &fill
-                    && it.fill == *o
-                {
-                    it.fill = n.clone();
-                }
-                if let Some((o, n)) = &stroke
-                    && stroke_follows(it, o)
-                {
-                    it.stroke = n.clone();
-                }
-                if let Some((o, n)) = &corners
-                    && it.corners == o.named_to_path(&it.path)
-                {
-                    it.corners = n.named_to_path(&it.path);
-                }
-                // Each General option follows on its own, so a frame's own inset stays while a
-                // new column count reaches it.
-                if let Some((o, n)) = &frame
-                    && let Some(tf) = it.text_frame_mut()
-                {
-                    tf.options.follow_general(o, n);
-                }
-            },
-        );
-        // Each paragraph of the frames using the style takes the new paragraph style (or chain)
-        // while it is in the old one's; when the style set none before, every paragraph does.
-        let mut restyled = 0;
-        if new.paragraph_style.is_some() && (new.paragraph_style != old.paragraph_style || new.apply_next_style != old.apply_next_style) {
-            // Frames on spreads and parents, in groups, and anchored in stories, table cells and
-            // notes (as IDML import places them).
-            let mut stories: Vec<_> =
-                d.placed_items().into_iter().filter(|i| i.object_style == new.name).filter_map(|i| i.text_frame().map(|tf| tf.story)).collect();
-            stories.sort_unstable();
-            stories.dedup();
-            let styles = d.styles.clone();
-            for sid in stories {
-                let changes = d.story(sid).map(|st| new.restyle_from(&old, &styles, st)).unwrap_or_default();
-                if !changes.is_empty()
-                    && let Some(st) = d.story_mut(sid)
-                {
-                    for (i, w) in changes {
-                        if let Some(f) = st.paras.get_mut(i) {
-                            f.style = w;
-                        }
-                    }
-                    st.rev = st.rev.wrapping_add(1);
-                    restyled += 1;
-                }
-            }
-        }
+        let before = d.styles.clone();
+        let (updated, restyled) = follow_style(d, &before, &old, &new);
         Ok(json!({"name": new.name, "updated": updated, "restyled": restyled}))
     })
 }
 
-/// `style.object.delete`: the items using the style take `replaceWith` (default [None], which
-/// keeps their look); styles based on it take its own base; a default frame style naming it
-/// falls back to the replacement (or the built-in default when that is [None]).
-pub(super) fn delete_object(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "style.object.delete";
-    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(CMD, "missing name"))?.to_string();
-    let repl = str_param(p, "replaceWith").unwrap_or(designcraft_doc::NO_OBJECT_STYLE).to_string();
-    if designcraft_doc::is_builtin_object_style(&name) {
-        return Err(bad(CMD, "built-in styles can't be deleted"));
-    }
-    if repl == name {
-        return Err(bad(CMD, "`replaceWith` can't be the deleted style"));
-    }
-    let d = &s.doc()?.doc;
-    let parent = d.styles.object_style(&name).ok_or_else(|| bad(CMD, format!("no object style `{name}`")))?.based_on.clone();
-    let os = d.styles.object_style(&repl).cloned().ok_or_else(|| bad(CMD, format!("no object style `{repl}`")))?;
-    s.edit(|d, _| {
-        let mut stories = Vec::new();
-        let none = repl == designcraft_doc::NO_OBJECT_STYLE;
-        let restyled = d.update_placed_items(
-            |it| it.object_style == name,
-            |it| {
-                it.object_style = repl.clone();
-                if !none {
-                    os.apply_to(it);
-                    if let Some(tf) = it.text_frame() {
-                        stories.push(tf.story);
-                    }
-                }
-            },
-        );
+/// Makes the items using the object style `new` (whose definition was `old`, in the styles `before`) follow the
+/// change, as `style.object.edit` does; Load Styles' redefine goes through it as well. Returns how many items
+/// changed and how many stories took a new paragraph style.
+pub(crate) fn follow_style(
+    d: &mut designcraft_doc::Document,
+    before: &designcraft_doc::Styles,
+    old: &ObjectStyle,
+    new: &ObjectStyle,
+) -> (usize, usize) {
+    // An item follows each attribute the style sets while it has the style's value. When the
+    // style didn't set it before, items with the default follow (the default styles are on
+    // most frames). An attribute the style no longer sets stays as it is on the items.
+    let effects = (new.effects != old.effects).then_some(new.effects.clone()).flatten().map(|e| (old.effects.clone().unwrap_or_default(), e));
+    let fill = (new.fill != old.fill).then_some(new.fill.clone()).flatten().map(|f| (old.fill.clone().unwrap_or_default(), f));
+    let stroke = (new.stroke != old.stroke).then_some(new.stroke.clone()).flatten().map(|f| (old.stroke.clone(), f));
+    // With no stroke in the style before, an item with no stroke (a frame's default) or a
+    // 1 pt black one (a drawn shape's default) follows.
+    let stroke_follows = |it: &Item, old: &Option<designcraft_doc::Stroke>| match old {
+        Some(o) => it.stroke == *o,
+        None => {
+            it.stroke == designcraft_doc::Stroke::none()
+                || (matches!(it.content, designcraft_doc::Content::Unassigned) && it.stroke == designcraft_doc::Stroke::default())
+        }
+    };
+    let corners = (new.corners != old.corners).then_some(new.corners).flatten().map(|c| (old.corners.unwrap_or_default(), c));
+    let frame =
+        (new.text_frame != old.text_frame).then_some(new.text_frame.clone()).flatten().map(|t| (old.text_frame.clone().unwrap_or_default(), t));
+    let follows = |it: &Item| {
+        effects.as_ref().is_some_and(|(o, _)| it.effects == *o)
+            || fill.as_ref().is_some_and(|(o, _)| it.fill == *o)
+            || stroke.as_ref().is_some_and(|(o, _)| stroke_follows(it, o))
+            || corners.as_ref().is_some_and(|(o, _)| it.corners == o.named_to_path(&it.path))
+            || frame.as_ref().is_some_and(|(o, n)| it.text_frame().is_some_and(|t| t.options.clone().follow_general(o, n)))
+    };
+    let updated = d.update_placed_items(
+        |it| it.object_style == new.name && follows(it),
+        |it| {
+            if let Some((o, n)) = &effects
+                && it.effects == *o
+            {
+                it.effects = n.clone();
+            }
+            if let Some((o, n)) = &fill
+                && it.fill == *o
+            {
+                it.fill = n.clone();
+            }
+            if let Some((o, n)) = &stroke
+                && stroke_follows(it, o)
+            {
+                it.stroke = n.clone();
+            }
+            if let Some((o, n)) = &corners
+                && it.corners == o.named_to_path(&it.path)
+            {
+                it.corners = n.named_to_path(&it.path);
+            }
+            // Each General option follows on its own, so a frame's own inset stays while a
+            // new column count reaches it.
+            if let Some((o, n)) = &frame
+                && let Some(tf) = it.text_frame_mut()
+            {
+                tf.options.follow_general(o, n);
+            }
+        },
+    );
+    // Each paragraph of the frames using the style takes the new paragraph style (or chain)
+    // while it is in the old one's; when the style set none before, every paragraph does.
+    let mut restyled = 0;
+    if new.paragraph_style.is_some() && (new.paragraph_style != old.paragraph_style || new.apply_next_style != old.apply_next_style) {
+        // Frames on spreads and parents, in groups, and anchored in stories, table cells and
+        // notes (as IDML import places them).
+        let mut stories: Vec<_> =
+            d.placed_items().into_iter().filter(|i| i.object_style == new.name).filter_map(|i| i.text_frame().map(|tf| tf.story)).collect();
+        stories.sort_unstable();
+        stories.dedup();
         let styles = d.styles.clone();
         for sid in stories {
-            if let Some(st) = d.story_mut(sid) {
-                os.restyle(&styles, st);
+            let changes = d.story(sid).map(|st| new.restyle_from(old, before, &styles, st)).unwrap_or_default();
+            if !changes.is_empty()
+                && let Some(st) = d.story_mut(sid)
+            {
+                for (i, w) in changes {
+                    if let Some(f) = st.paras.get_mut(i) {
+                        f.style = w;
+                    }
+                }
+                st.rev = st.rev.wrapping_add(1);
+                restyled += 1;
             }
         }
-        let st = d.styles_mut();
-        st.object.retain(|o| o.name != name);
-        for o in &mut st.object {
-            if o.based_on.as_deref() == Some(name.as_str()) {
-                o.based_on = parent.clone();
-            }
-        }
-        let fallback = |builtin: &str| if none { builtin.to_string() } else { repl.clone() };
-        if st.default_text_frame == name {
-            st.default_text_frame = fallback(designcraft_doc::BASIC_TEXT_FRAME);
-        }
-        if st.default_graphic_frame == name {
-            st.default_graphic_frame = fallback(designcraft_doc::BASIC_GRAPHICS_FRAME);
-        }
-        Ok(json!({"name": name, "replacedWith": repl, "restyled": restyled}))
-    })
+    }
+    (updated, restyled)
 }
 
-/// `style.object.duplicate`: a copy of an object style, under `to` or "<name> copy" (made unique).
-pub(super) fn duplicate_object(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "style.object.duplicate";
-    let name = str_param(p, "name").filter(|n| !n.is_empty()).ok_or_else(|| bad(CMD, "missing name"))?.to_string();
-    if name == designcraft_doc::NO_OBJECT_STYLE {
-        return Err(bad(CMD, format!("`{name}` can't be duplicated")));
-    }
-    let to = str_param(p, "to").map(str::trim).filter(|n| !n.is_empty());
-    if to.is_some_and(designcraft_doc::is_builtin_object_style) {
-        return Err(bad(CMD, "can't copy to a built-in name"));
-    }
-    let base = to.map_or_else(
-        || format!("{} copy", if designcraft_doc::is_builtin_object_style(&name) { name.trim_matches(['[', ']']) } else { name.as_str() }),
-        str::to_string,
+/// `style.object.delete`: [`super::delete`] for one object style → `{name, replacedWith, restyled}`.
+pub(super) fn delete_object(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "style.object.delete";
+    let done = super::delete::delete_as(s, p, designcraft_doc::StyleKind::Object, CMD)?;
+    let (name, repl, restyled) = done.done.into_iter().next().ok_or_else(|| bad(CMD, "missing name"))?;
+    Ok(json!({"name": name, "replacedWith": repl, "restyled": restyled}))
+}
+
+/// Delete object style `name`: the items using it take `repl` ([None] keeps their look);
+/// styles based on it take its own base; a default frame style naming it falls back to the
+/// replacement (or the built-in default when that is [None]). Returns how many items changed.
+pub(super) fn delete_object_style(d: &mut designcraft_doc::Document, name: &str, repl: &str) -> std::result::Result<usize, String> {
+    let parent = d.styles.object_style(name).ok_or_else(|| format!("no object style `{name}`"))?.based_on.clone();
+    let os = d.styles.object_style(repl).cloned().ok_or_else(|| format!("no object style `{repl}`"))?;
+    let mut stories = Vec::new();
+    let none = repl == designcraft_doc::NO_OBJECT_STYLE;
+    let restyled = d.update_placed_items(
+        |it| it.object_style == name,
+        |it| {
+            it.object_style = repl.to_string();
+            if !none {
+                os.apply_to(it);
+                if let Some(tf) = it.text_frame() {
+                    stories.push(tf.story);
+                }
+            }
+        },
     );
-    s.edit(|d, _| {
-        let mut copy = d.styles.object_style(&name).cloned().ok_or_else(|| bad(CMD, format!("no object style `{name}`")))?;
-        copy.name = Styles::unique_name(|n| d.styles.object_style(n).is_some(), &base);
-        let made = copy.name.clone();
-        d.styles_mut().object.push(copy);
-        Ok(json!({"name": made}))
-    })
+    let styles = d.styles.clone();
+    for sid in stories {
+        if let Some(st) = d.story_mut(sid) {
+            os.restyle(&styles, st);
+        }
+    }
+    let (text_default, graphic_default) = (d.styles.default_text_frame == name, d.styles.default_graphic_frame == name);
+    d.styles_mut().object.retain(|o| o.name != name);
+    let fallback = |builtin: &str| if none { builtin.to_string() } else { repl.to_string() };
+    let mut defaults = [(text_default, designcraft_doc::BASIC_TEXT_FRAME), (graphic_default, designcraft_doc::BASIC_GRAPHICS_FRAME)]
+        .into_iter()
+        .filter(|(was, _)| *was)
+        .map(|(_, builtin)| fallback(builtin));
+    super::refs::walk(d, designcraft_doc::StyleKind::Object, name, &mut |site, r| {
+        use super::refs::Site;
+        *r = match site {
+            // Styles based on it take its own base; [None] gives a default frame style back to the built-in one.
+            Site::BasedOn(_) => parent.clone(),
+            Site::Default => defaults.next(),
+            _ => Some(repl.to_string()),
+        };
+    });
+    Ok(restyled)
+}
+
+/// `style.object.duplicate`: [`super::copies`] for one object style → `{name}`.
+pub(super) fn duplicate_object(s: &mut Session, p: &Value) -> Result<Value> {
+    super::copies::duplicate_as(s, p, designcraft_doc::StyleKind::Object, "style.object.duplicate")
 }

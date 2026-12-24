@@ -1,4 +1,6 @@
-use super::common::{affine_s, bool_s, color_percent, tint_value, uid, with_props};
+use designcraft_doc::{Level, Transparency};
+
+use super::common::{affine_s, bool_s, color_percent, p, tint_value, uid, with_props};
 use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, PathData, Shape, TextFrameOptions, base64_encode, names, num, pt};
 
 impl<'a> Ex<'a> {
@@ -188,137 +190,166 @@ impl<'a> Ex<'a> {
         found
     }
 
+    /// The item's `TransparencySetting` (object level) and its `StrokeTransparencySetting`,
+    /// `FillTransparencySetting` and, on a text frame, `ContentTransparencySetting`.
     fn append_transparency(&self, el: &mut El, it: &Item, os: &str) {
-        // Transparency.
         // An item whose style sets effects writes the effects it has turned off too, so that on
-        // import it doesn't take the style's.
+        // import it doesn't take the style's. Object styles have only the object level.
         let styled = self.d.styles.object_effects(os).is_some();
-        let ds = &it.effects.drop_shadow;
-        let fx = &it.effects;
-        let (gf, df) = (&fx.gradient_feather, &fx.directional_feather);
-        if it.opacity < 1.0 || it.blend != designcraft_color::BlendMode::Normal || fx.any() || styled {
-            let gradient_feather = if gf.on {
-                let (angle, length, start) = gf.vector.map_or((Some(gf.angle), None, None), |[x0, y0, x1, y1]| {
-                    (Some((-(y1 - y0)).atan2(x1 - x0).to_degrees()), Some((x1 - x0).hypot(y1 - y0)), Some([x0, y0]))
-                });
-                Some(craft_idml::model::GradientFeatherValues {
-                    applied: true,
-                    radial: gf.radial,
-                    angle,
-                    length,
-                    start,
-                    stops: vec![
-                        craft_idml::model::OpacityStopValues { location: Some(0.0), opacity: Some(f64::from(gf.start) * 100.0) },
-                        craft_idml::model::OpacityStopValues { location: Some(100.0), opacity: Some(f64::from(gf.end) * 100.0) },
-                    ],
-                })
-            } else {
-                None
-            };
-            let directional_feather = df.on.then(|| craft_idml::model::DirectionalFeatherValues { applied: true, widths: df.widths.map(Some) });
-            let transparency = craft_idml::model::TransparencySetting {
-                blend_mode: Some(names::blend_out(it.blend).into()),
-                opacity: Some(f64::from(it.opacity) * 100.0),
-                drop_shadow: (ds.on || styled).then(|| {
-                    let a = self.d.light_angle(ds.angle, ds.global_light).to_radians();
-                    craft_idml::model::DropShadowValues {
-                        mode: Some(if ds.on { "Drop" } else { "None" }.into()),
-                        x_offset: Some(-ds.distance * a.cos()),
-                        y_offset: Some(ds.distance * a.sin()),
-                        color: Some(self.sw(&ds.color)),
-                        opacity: Some(f64::from(ds.opacity) * 100.0),
-                        size: Some(ds.size),
-                        spread: Some(ds.spread),
-                        blend_mode: Some(names::blend_out(ds.mode).into()),
-                    }
-                }),
-                feather: (it.effects.feather > 0.0 || styled).then(|| {
-                    let corners = match it.effects.feather_options.corners {
-                        designcraft_doc::FeatherCorners::Sharp => "Sharp",
-                        designcraft_doc::FeatherCorners::Rounded => "Rounded",
-                        designcraft_doc::FeatherCorners::Diffused => "Diffusion",
-                    };
-                    craft_idml::model::FeatherValues {
-                        mode: Some(if it.effects.feather > 0.0 { "Standard" } else { "None" }.into()),
-                        width: Some(it.effects.feather),
-                        choke_amount: Some(it.effects.feather_options.choke),
-                        corner_type: Some(corners.into()),
-                    }
-                }),
-                gradient_feather,
-                directional_feather,
-                inner_shadow: fx.inner_shadow.on.then(|| {
-                    let s = &fx.inner_shadow;
-                    craft_idml::model::InnerShadowValues {
-                        applied: true,
-                        blend_mode: Some(names::blend_out(s.mode).into()),
-                        color: Some(self.sw(&s.color)),
-                        opacity: Some(f64::from(s.opacity) * 100.0),
-                        angle: Some(self.d.light_angle(s.angle, s.global_light)),
-                        distance: Some(s.distance),
-                        // The angle is resolved above; the document's global light is not written.
-                        use_global_light: Some(false),
-                        choke_amount: Some(s.choke),
-                        size: Some(s.size),
-                    }
-                }),
-                outer_glow: fx.outer_glow.on.then(|| {
-                    let g = &fx.outer_glow;
-                    craft_idml::model::OuterGlowValues {
-                        applied: true,
-                        blend_mode: Some(names::blend_out(g.mode).into()),
-                        color: Some(self.sw(&g.color)),
-                        opacity: Some(f64::from(g.opacity) * 100.0),
-                        technique: None,
-                        spread: Some(g.spread),
-                        size: Some(g.size),
-                    }
-                }),
-                inner_glow: fx.inner_glow.on.then(|| {
-                    let g = &fx.inner_glow;
-                    craft_idml::model::InnerGlowValues {
-                        applied: true,
-                        blend_mode: Some(names::blend_out(g.mode).into()),
-                        color: Some(self.sw(&g.color)),
-                        opacity: Some(f64::from(g.opacity) * 100.0),
-                        technique: Some(glow_technique_out(g.technique).into()),
-                        spread: Some(g.choke),
-                        size: Some(g.size),
-                        source: Some(if g.center { "CenterSourced" } else { "EdgeSourced" }.into()),
-                    }
-                }),
-                bevel_and_emboss: fx.bevel.on.then(|| {
-                    let b = &fx.bevel;
-                    craft_idml::model::BevelAndEmbossValues {
-                        applied: true,
-                        style: Some("InnerBevel".into()),
-                        size: Some(b.size),
-                        depth: Some(b.depth),
-                        angle: Some(self.d.light_angle(b.angle, b.global_light)),
-                        use_global_light: Some(false),
-                        highlight_color: Some(self.sw(&b.highlight)),
-                        highlight_opacity: Some(f64::from(b.highlight_opacity) * 100.0),
-                        shadow_color: Some(self.sw(&b.shadow)),
-                        shadow_opacity: Some(f64::from(b.shadow_opacity) * 100.0),
-                    }
-                }),
-                satin: fx.satin.on.then(|| {
-                    let s = &fx.satin;
-                    craft_idml::model::SatinValues {
-                        applied: true,
-                        // The model's satin has no blend mode; InDesign's default applies.
-                        blend_mode: None,
-                        color: Some(self.sw(&s.color)),
-                        opacity: Some(f64::from(s.opacity) * 100.0),
-                        angle: Some(s.angle),
-                        distance: Some(s.distance),
-                        size: Some(s.size),
-                        invert_effect: Some(s.invert),
-                    }
-                }),
-            };
-            el.push(crate::xml::from_craft(transparency.to_el(&uid(it.id.0))));
+        let id = uid(it.id.0);
+        let group_flags = it.is_group() && (it.isolate || it.knockout);
+        let object = it.transparency(Level::Object).unwrap_or_default();
+        if object.any() || styled || group_flags {
+            let mut t = self.transparency_el("TransparencySetting", &object, styled, &id);
+            if group_flags {
+                let mut c = crate::xml::to_craft(&t);
+                craft_idml::model::BlendingGroup { isolate_blending: it.isolate.then_some(true), knockout_group: it.knockout.then_some(true) }
+                    .write(&mut c);
+                t = crate::xml::from_craft(c);
+            }
+            el.push(t);
         }
+        for &level in it.levels_available(false) {
+            let name = match level {
+                Level::Stroke => "StrokeTransparencySetting",
+                Level::Fill => "FillTransparencySetting",
+                Level::Text => "ContentTransparencySetting",
+                Level::Object | Level::Graphic => continue,
+            };
+            if let Some(t) = it.transparency(level).filter(|t| !t.is_default()) {
+                el.push(self.transparency_el(name, &t, false, &id));
+            }
+        }
+    }
+
+    /// One level's transparency as the IDML element `element` (`TransparencySetting`,
+    /// `FillTransparencySetting`, ...): a `BlendingSetting` and the effects that are on; `styled`
+    /// also writes the drop shadow and feather that are off.
+    pub(super) fn transparency_el(&self, element: &str, t: &Transparency, styled: bool, id_prefix: &str) -> El {
+        let fx = &t.effects;
+        let ds = &fx.drop_shadow;
+        let (gf, df) = (&fx.gradient_feather, &fx.directional_feather);
+        let gradient_feather = if gf.on {
+            let (angle, length, start) = gf.vector.map_or((Some(gf.angle), None, None), |[x0, y0, x1, y1]| {
+                (Some((-(y1 - y0)).atan2(x1 - x0).to_degrees()), Some((x1 - x0).hypot(y1 - y0)), Some([x0, y0]))
+            });
+            Some(craft_idml::model::GradientFeatherValues {
+                applied: true,
+                radial: gf.radial,
+                angle,
+                length,
+                start,
+                stops: vec![
+                    craft_idml::model::OpacityStopValues { location: Some(0.0), opacity: Some(f64::from(gf.start) * 100.0) },
+                    craft_idml::model::OpacityStopValues { location: Some(100.0), opacity: Some(f64::from(gf.end) * 100.0) },
+                ],
+            })
+        } else {
+            None
+        };
+        let directional_feather = df.on.then(|| craft_idml::model::DirectionalFeatherValues { applied: true, widths: df.widths.map(Some) });
+        let transparency = craft_idml::model::TransparencySetting {
+            blend_mode: Some(names::blend_out(t.blend).into()),
+            opacity: Some(f64::from(t.opacity) * 100.0),
+            drop_shadow: (ds.on || styled).then(|| {
+                let a = self.d.light_angle(ds.angle, ds.global_light).to_radians();
+                craft_idml::model::DropShadowValues {
+                    mode: Some(if ds.on { "Drop" } else { "None" }.into()),
+                    x_offset: Some(-ds.distance * a.cos()),
+                    y_offset: Some(ds.distance * a.sin()),
+                    color: Some(self.sw(&ds.color)),
+                    opacity: Some(f64::from(ds.opacity) * 100.0),
+                    size: Some(ds.size),
+                    spread: Some(ds.spread),
+                    blend_mode: Some(names::blend_out(ds.mode).into()),
+                }
+            }),
+            feather: (fx.feather > 0.0 || styled).then(|| {
+                let corners = match fx.feather_options.corners {
+                    designcraft_doc::FeatherCorners::Sharp => "Sharp",
+                    designcraft_doc::FeatherCorners::Rounded => "Rounded",
+                    designcraft_doc::FeatherCorners::Diffused => "Diffusion",
+                };
+                craft_idml::model::FeatherValues {
+                    mode: Some(if fx.feather > 0.0 { "Standard" } else { "None" }.into()),
+                    width: Some(fx.feather),
+                    choke_amount: Some(fx.feather_options.choke),
+                    corner_type: Some(corners.into()),
+                }
+            }),
+            gradient_feather,
+            directional_feather,
+            inner_shadow: fx.inner_shadow.on.then(|| {
+                let s = &fx.inner_shadow;
+                craft_idml::model::InnerShadowValues {
+                    applied: true,
+                    blend_mode: Some(names::blend_out(s.mode).into()),
+                    color: Some(self.sw(&s.color)),
+                    opacity: Some(f64::from(s.opacity) * 100.0),
+                    angle: Some(self.d.light_angle(s.angle, s.global_light)),
+                    distance: Some(s.distance),
+                    // The angle is resolved above; the document's global light is not written.
+                    use_global_light: Some(false),
+                    choke_amount: Some(s.choke),
+                    size: Some(s.size),
+                }
+            }),
+            outer_glow: fx.outer_glow.on.then(|| {
+                let g = &fx.outer_glow;
+                craft_idml::model::OuterGlowValues {
+                    applied: true,
+                    blend_mode: Some(names::blend_out(g.mode).into()),
+                    color: Some(self.sw(&g.color)),
+                    opacity: Some(f64::from(g.opacity) * 100.0),
+                    technique: None,
+                    spread: Some(g.spread),
+                    size: Some(g.size),
+                }
+            }),
+            inner_glow: fx.inner_glow.on.then(|| {
+                let g = &fx.inner_glow;
+                craft_idml::model::InnerGlowValues {
+                    applied: true,
+                    blend_mode: Some(names::blend_out(g.mode).into()),
+                    color: Some(self.sw(&g.color)),
+                    opacity: Some(f64::from(g.opacity) * 100.0),
+                    technique: Some(glow_technique_out(g.technique).into()),
+                    spread: Some(g.choke),
+                    size: Some(g.size),
+                    source: Some(if g.center { "CenterSourced" } else { "EdgeSourced" }.into()),
+                }
+            }),
+            bevel_and_emboss: fx.bevel.on.then(|| {
+                let b = &fx.bevel;
+                craft_idml::model::BevelAndEmbossValues {
+                    applied: true,
+                    style: Some("InnerBevel".into()),
+                    size: Some(b.size),
+                    depth: Some(b.depth),
+                    angle: Some(self.d.light_angle(b.angle, b.global_light)),
+                    use_global_light: Some(false),
+                    highlight_color: Some(self.sw(&b.highlight)),
+                    highlight_opacity: Some(f64::from(b.highlight_opacity) * 100.0),
+                    shadow_color: Some(self.sw(&b.shadow)),
+                    shadow_opacity: Some(f64::from(b.shadow_opacity) * 100.0),
+                }
+            }),
+            satin: fx.satin.on.then(|| {
+                let s = &fx.satin;
+                craft_idml::model::SatinValues {
+                    applied: true,
+                    // The model's satin has no blend mode; InDesign's default applies.
+                    blend_mode: None,
+                    color: Some(self.sw(&s.color)),
+                    opacity: Some(f64::from(s.opacity) * 100.0),
+                    angle: Some(s.angle),
+                    distance: Some(s.distance),
+                    size: Some(s.size),
+                    invert_effect: Some(s.invert),
+                }
+            }),
+        };
+        crate::xml::from_craft(transparency.to_el_named(element, id_prefix))
     }
 
     /// The `TransparencySetting` children for `e`'s drop shadow and feather; `all` also writes the
@@ -410,6 +441,13 @@ impl<'a> Ex<'a> {
             None => ([0.0, 0.0, g.size.0, g.size.1], Affine::IDENTITY),
         };
         el.set("ItemTransform", affine_s(g.xf * inner.inverse()));
+        // Object › Image Color Settings, on raster images only: the intent when the image has its
+        // own, and the profile when it names one. Document Default and Embedded write nothing, as
+        // the IDML spelling of those choices is not confirmed.
+        let color = g.color.as_ref().filter(|_| !is_eps && !is_pdf);
+        if let Some(intent) = color.and_then(|c| c.intent) {
+            el.set("ImageRenderingIntent", rendering_intent_out(intent));
+        }
         // The swatch that colours a greyscale or bitmap image; written only when it exists.
         if !g.fill.is_none()
             && let Some(id) = self.swatch_ids.get(&g.fill.swatch)
@@ -434,9 +472,23 @@ impl<'a> Ex<'a> {
             c.children.push(Node::CData(base64_encode(&data)));
             props.push(c);
         }
+        match color.map(|c| &c.profile) {
+            Some(designcraft_doc::ImageProfile::Named(name)) => props.push(p("Profile", "string", name.clone())),
+            Some(designcraft_doc::ImageProfile::DocumentDefault) => self.warnings.push(format!(
+                "image {}: Image Color Settings' Use Document Default is not written to IDML; the image reads its embedded profile when opened again",
+                asset.name
+            )),
+            _ => {}
+        }
         let [left, top, right, bottom] = bounds;
         props.push(El::new("GraphicBounds").attr("Left", num(left)).attr("Top", num(top)).attr("Right", num(right)).attr("Bottom", num(bottom)));
         let mut el = with_props(el, props);
+        // The graphic level: a TransparencySetting on the graphic itself, never the frame's
+        // ContentTransparencySetting.
+        if !g.transparency.is_default() {
+            let id = el.get("Self").unwrap_or_default().to_string();
+            el.push(self.transparency_el("TransparencySetting", &g.transparency, false, &id));
+        }
         if !g.wrap.is_default() {
             let mut wrap = g.wrap.clone();
             if let Some(path) = &mut wrap.path {
@@ -637,6 +689,17 @@ fn glow_technique_out(t: designcraft_doc::GlowTechnique) -> &'static str {
     match t {
         designcraft_doc::GlowTechnique::Softer => "Softer",
         designcraft_doc::GlowTechnique::Precise => "Precise",
+    }
+}
+
+/// IDML's `ImageRenderingIntent` value for an image's own intent.
+fn rendering_intent_out(intent: designcraft_color::cms::Intent) -> &'static str {
+    use designcraft_color::cms::Intent;
+    match intent {
+        Intent::Perceptual => "Perceptual",
+        Intent::Saturation => "Saturation",
+        Intent::RelativeColorimetric => "RelativeColorimetric",
+        Intent::AbsoluteColorimetric => "AbsoluteColorimetric",
     }
 }
 
