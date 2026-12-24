@@ -1708,6 +1708,17 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let source = dir.path().join("Brochure.indd");
             std::fs::write(&source, &signed).unwrap();
+            // Other names for the source, then the source itself.
+            let hard = dir.path().join("hard.indd");
+            std::fs::hard_link(&source, &hard).unwrap();
+            let mut destinations = vec![hard];
+            #[cfg(unix)]
+            {
+                let link = dir.path().join("link.indd");
+                std::os::unix::fs::symlink(&source, &link).unwrap();
+                destinations.push(link);
+            }
+            destinations.push(source.clone());
             let mut s = Session::new();
             overlay::set_max_kept_bytes_for_test((!kept).then_some(1));
             let opened = open_converted(&mut s, idml.clone(), true, vec![], Default::default(), Some(&source), "Brochure".into());
@@ -1719,9 +1730,11 @@ mod tests {
             s.doc_mut().unwrap().disk_version = Some(version);
 
             let refused = |s: &mut Session| {
-                let e = s.execute("file.exportIdml", &json!({"path": source})).unwrap_err().to_string();
-                assert!(e.contains("InDesign document"), "kept={kept}: {e}");
-                assert_eq!(std::fs::read(&source).unwrap(), signed);
+                for path in &destinations {
+                    let e = s.execute("file.exportIdml", &json!({"path": path})).unwrap_err().to_string();
+                    assert!(e.contains("InDesign document"), "kept={kept} {}: {e}", path.display());
+                    assert_eq!(std::fs::read(&source).unwrap(), signed);
+                }
             };
             refused(&mut s);
             // Save As replaces the version the document was opened from.

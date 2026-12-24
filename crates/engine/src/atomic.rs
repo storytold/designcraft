@@ -6,7 +6,9 @@
 //! pointing at the file it names, and Windows renames are retried while a scanner holds the
 //! file.
 //!
-//! An existing InDesign file is never replaced (see `refuse_indesign`).
+//! Before staging, an existing regular file is checked for InDesign's signature, through any link:
+//! the write is refused when it has one, and when the file can't be read to check (see
+//! `refuse_indesign`). A file that another program puts there after the check is not noticed.
 //!
 //! The web has no file system, so this module is not built for `wasm32`.
 
@@ -16,21 +18,30 @@ use std::path::Path;
 
 /// DesignCraft reads InDesign documents but does not write them, so one that is replaced is lost,
 /// whatever name or link reaches it. An error when the file at `path` starts with InDesign's
-/// signature; a file that can't be read can't be recognised and passes.
+/// signature, or when it exists but can't be read to check. Passes when nothing is there, and for
+/// what is not a regular file.
 pub(crate) fn refuse_indesign(path: &Path) -> io::Result<()> {
-    // Not opened unless regular: opening a pipe would wait for its writer.
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
-        return Ok(());
-    }
     let mut head = Vec::new();
-    let read = File::open(path).and_then(|f| f.take(craft_indd::SIGNATURE.len() as u64).read_to_end(&mut head));
-    if read.is_ok() && craft_indd::is_indd(&head) {
-        return Err(io::Error::new(
+    // Retried as the rename is, while a scanner holds the file (Windows).
+    let read = craft_atomic::retry_rename(craft_atomic::RenameRetry::platform(), || {
+        head.clear();
+        // Not opened unless regular: opening a pipe would wait for its writer.
+        if std::fs::metadata(path)?.is_file() {
+            File::open(path)?.take(craft_indd::SIGNATURE.len() as u64).read_to_end(&mut head)?;
+        }
+        Ok(())
+    });
+    match read {
+        Ok(()) if craft_indd::is_indd(&head) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "this is an InDesign document, which DesignCraft can't write; it was not replaced. Choose another file name",
-        ));
+        )),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io::Error::new(
+            e.kind(),
+            format!("can't check whether this is an InDesign document ({e}); it was not replaced. Choose another file name"),
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Atomically replace (or create) `path` with `bytes`. See the module docs.
@@ -284,6 +295,50 @@ mod tests {
         }
         assert_eq!(std::fs::read(&path).unwrap(), signed);
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_inspected_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = dir("uninspectable");
+        let path = d.join("Brochure.indd");
+        let mut signed = craft_indd::SIGNATURE.to_vec();
+        signed.resize(64, 7);
+        std::fs::write(&path, &signed).unwrap();
+        let hard = d.join("hard.indd");
+        std::fs::hard_link(&path, &hard).unwrap();
+        let link = d.join("link.indd");
+        std::os::unix::fs::symlink("Brochure.indd", &link).unwrap();
+        // Write-only: it could be replaced, but not checked.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
+        // Root reads it anyway.
+        if File::open(&path).is_err() {
+            let before = names(&d);
+            for destination in [&path, &hard, &link] {
+                for result in [write_atomic(destination, b"new"), write_atomic_with(destination, |f| f.write_all(b"new"))] {
+                    let e = result.expect_err("an unreadable file must not be replaced").to_string();
+                    assert!(e.contains("can't check"), "{e}");
+                }
+            }
+            assert_eq!(names(&d), before);
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), signed);
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_missing_file_still_creates_it() {
+        let d = dir("dangling");
+        let link = d.join("link.designcraft");
+        std::os::unix::fs::symlink("doc.designcraft", &link).unwrap();
+        write_atomic(&link, b"new").unwrap();
+        assert_eq!(std::fs::read(d.join("doc.designcraft")).unwrap(), b"new");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         std::fs::remove_dir_all(d).unwrap();
     }
 }
