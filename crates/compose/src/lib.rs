@@ -3365,6 +3365,8 @@ fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) 
         if line_no == 0 && s == 0 { align_label(&mut cand_placed, label_aligned, label_tab, list_align, cand_end_x) } else { cand_end_x };
     let cand_end_x = cand_end_x + warichu::place(styles_tab, &mut cand_placed);
     push_trailing_spaces(&mut cand_placed, glyphs, e, next_glyph, cand_end_x, direction);
+    ruby::annotate(db, styles_tab, &story.text, &mut cand_placed, doc.settings.glyph_fallback, frame.vertical);
+    kenten::annotate(db, styles_tab, &mut cand_placed, doc.settings.glyph_fallback);
     path_line_overflow_byte(frame, column, &cand_placed, db)
 }
 
@@ -3717,6 +3719,22 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             let direction = if rtl { designcraft_doc::TextDirection::RightToLeft } else { designcraft_doc::TextDirection::LeftToRight };
             push_trailing_spaces(&mut placed, glyphs, e, (g0 + b.next).min(glyphs.len()), end_x, direction);
             let lead = drop_cap.filter(|_| line_no == 0).map_or(&[] as &[Glyph], |dc| dc.glyphs.as_slice());
+            // Annotate before the path check: ruby and kenten can reach past the span too.
+            let mut drop_box = None;
+            if line_no == 0
+                && let Some(dc) = &drop_cap
+            {
+                let at = if rtl { x1 - pp.right_indent - dc.width } else { x0 + pp.left_indent - dc.lsb };
+                placed.splice(0..0, place_drop_cap(dc, at, rtl));
+                drop_box = Some(DropCapBox {
+                    end: dc.end,
+                    baseline: baseline + dc.drop,
+                    // From its line's top, or its own top when it rises above that line.
+                    rect: Rect::new(at, (baseline - asc).min(baseline + dc.drop - dc.cap), at + dc.width, baseline + dc.drop + desc.max(dc.below)),
+                });
+            }
+            ruby::annotate(db, styles_tab, &story.text, &mut placed, doc.settings.glyph_fallback, f.vertical);
+            kenten::annotate(db, styles_tab, &mut placed, doc.settings.glyph_fallback);
             let path_overflow_byte = path_line_overflow_byte_for_frame(CandidatePathOverflowInput {
                 doc,
                 story,
@@ -3763,21 +3781,6 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 rewind(pi, snaps, note_snaps, notes, out, cur, list_counter, force_col, line_cap, no_hyph);
                 return LinePlacement::Restart(pi);
             }
-            let mut drop_box = None;
-            if line_no == 0
-                && let Some(dc) = &drop_cap
-            {
-                let at = if rtl { x1 - pp.right_indent - dc.width } else { x0 + pp.left_indent - dc.lsb };
-                placed.splice(0..0, place_drop_cap(dc, at, rtl));
-                drop_box = Some(DropCapBox {
-                    end: dc.end,
-                    baseline: baseline + dc.drop,
-                    // From its line's top, or its own top when it rises above that line.
-                    rect: Rect::new(at, (baseline - asc).min(baseline + dc.drop - dc.cap), at + dc.width, baseline + dc.drop + desc.max(dc.below)),
-                });
-            }
-            ruby::annotate(db, styles_tab, &story.text, &mut placed, doc.settings.glyph_fallback, f.vertical);
-            kenten::annotate(db, styles_tab, &mut placed, doc.settings.glyph_fallback);
             let here_props = indent_here(&placed, pp, x0, x1, rtl);
             let range_end = if last { prange.end } else { glyphs.get(g0 + b.next).map(|g| g.byte).unwrap_or(prange.end) };
             let range_start = glyphs.get(s).map(|g| g.byte).unwrap_or(prange.start).min(range_end);

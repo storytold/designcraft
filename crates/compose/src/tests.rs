@@ -17646,3 +17646,59 @@ fn path_candidate_page_number_is_measured_with_nested_line_styles() {
     assert_eq!(cs.frame(second).unwrap().lines.len(), 1, "the line fits the second path frame in its nested line style");
     assert!(cs.frame(third).unwrap().lines.is_empty());
 }
+
+#[test]
+fn path_overflow_counts_ruby_past_the_span() {
+    // Ruby much longer than the last parent character hangs past it.
+    let build = |text: &str, rect: Rect| {
+        let (mut d, sid, fid) = doc_with(text, rect, ParaAttrs::default());
+        let parent = text.find('漢').unwrap()..text.len();
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.no_break = Some(true));
+        d.story_mut(sid).unwrap().format_chars(parent, |f| {
+            f.over.ruby = Some("かんじかんじ".into());
+            f.over.ruby_overhang_amount = Some(designcraft_doc::ruby::RubyOverhang::NoLimit);
+            f.over.ruby_auto_align = Some(false);
+        });
+        (d, sid, fid)
+    };
+    // A span between the last parent glyph's centre and the last ruby glyph's centre.
+    let between = |text: &str, page: &str| {
+        let (d, sid, _) = build(text, Rect::new(0.0, 0.0, 400.0, 100.0));
+        let mut specs = frame_specs(&d, sid);
+        specs[0].page_name = Some(page.into());
+        let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+        let center = |base: bool| {
+            let glyphs = cs.frames[0].lines[0].glyphs.iter();
+            glyphs.filter(|g| g.visible && g.adv > 0.0 && (g.len > 0) == base).map(|g| g.x + g.adv / 2.0).fold(0.0_f64, f64::max)
+        };
+        let (base, ruby) = (center(true), center(false));
+        assert!(ruby > base + 1.0, "the ruby must hang past its parent: {base} {ruby}");
+        (base + ruby) / 2.0
+    };
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+
+    let text = "A漢";
+    let (mut d, sid, first) = build(text, rect);
+    make_path_frame(&mut d, first, rect, between(text, "1"));
+    let cs = compose(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default());
+    assert!(cs.is_overset(), "ruby past the path span is hidden, so the story is overset");
+
+    // The same where the next frame's page number is measured before the line goes there.
+    let text = format!("{} 漢", story::PAGE_NUMBER);
+    let (mut d, sid, first) = build(&text, rect);
+    make_path_frame(&mut d, first, rect, 5.0);
+    let lid = d.default_layer();
+    let (second, _) = d.add_text_frame(SpreadRef::Doc(0), rect, lid, "", ParaFormat::default()).unwrap();
+    make_path_frame(&mut d, second, rect, between(&text, "2"));
+    let (third, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(400.0, 0.0, 800.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(first, second).unwrap();
+    d.thread(second, third).unwrap();
+    let mut specs = frame_specs(&d, sid);
+    specs[0].page_name = Some("1".into());
+    specs[1].page_name = Some("2".into());
+    specs[2].page_name = Some("3".into());
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert!(cs.frame(second).unwrap().lines.is_empty(), "the second path frame cuts the ruby off");
+    assert_eq!(cs.frame(third).unwrap().lines.len(), 1);
+}
