@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
-use designcraft_doc::{AssetData, AssetId, Document, LinkedSource, Storage};
+use designcraft_doc::{AssetData, AssetId, Document, LinkedSource, Storage, Story};
 #[cfg(test)]
 use serde_json::Value;
 #[cfg(test)]
@@ -38,7 +38,10 @@ pub fn write<W: std::io::Write + std::io::Seek>(out: &mut W, doc: &Document, pre
         return Err(FormatError::Unsaveable(format!("object {} has a position or size that is not a finite number", id.0)));
     }
     let mut compact = doc.clone();
+    // Ids an undone state of this document handed out stay taken when the file is opened again.
+    compact.next_id = compact.id_base();
     compact.compact_assets();
+    compact.write_legacy_buttons();
     check_document_readable(&compact)?;
     let mut owned_assets = Vec::new();
     let mut owned_proxies = Vec::new();
@@ -87,6 +90,13 @@ fn required_version(doc: &Document) -> u32 {
 
 /// Read `.designcraft` bytes (ZIP, or legacy single JSON).
 pub fn load(bytes: &[u8]) -> Result<Document, FormatError> {
+    load_with_renamed_cells(bytes).map(|(doc, _)| doc)
+}
+
+/// [`load`], with the stories in which cells took another style name than the file gives them
+/// ([`Document::settle_read_cell_styles`]), as they were in the file: what a fingerprint of the
+/// story kept in the file was taken from.
+pub fn load_with_renamed_cells(bytes: &[u8]) -> Result<(Document, Vec<Arc<Story>>), FormatError> {
     let loaded = craft_designcraft_format::load::<Document>(bytes)?;
     let mut doc = loaded.document;
     let fingerprint = std::collections::hash_map::RandomState::new();
@@ -122,8 +132,37 @@ pub fn load(bytes: &[u8]) -> Result<Document, FormatError> {
         }
     }
     doc.merge_duplicate_assets();
+    doc.drop_legacy_graphic_frame_stroke();
     doc.mark_differing_margins_local();
     doc.renumber_duplicate_items();
+    doc.repair_table_ids();
+    let renamed = doc.settle_read_cell_styles();
+    doc.drop_dangling_story_frames();
+    doc.migrate_legacy_buttons();
     doc.check().map_err(|error| FormatError::NotOurs(error.to_string()))?;
-    Ok(doc)
+    normalize_story_revisions_on_load(&mut doc);
+    Ok((doc, renamed))
+}
+
+/// Rebase extreme persisted top-level revisions while preserving each link's freshness.
+/// Keep the original parent revisions: a linked child may itself be a high-revision parent.
+fn normalize_story_revisions_on_load(doc: &mut Document) {
+    let original: HashMap<_, _> = doc.stories.iter().filter(|(_, story)| story.rev >= (1_u64 << 63)).map(|(&id, story)| (id, story.rev)).collect();
+    if original.is_empty() {
+        return;
+    }
+    for (id, story) in &mut doc.stories {
+        let rebase = original.contains_key(id);
+        let link = story.link.and_then(|(parent, copied)| original.get(&parent).map(|&rev| (parent, if copied == rev { 0 } else { u64::MAX })));
+        if !rebase && link.is_none() {
+            continue;
+        }
+        let story = Arc::make_mut(story);
+        if rebase {
+            story.rev = 0;
+        }
+        if let Some(link) = link {
+            story.link = Some(link);
+        }
+    }
 }

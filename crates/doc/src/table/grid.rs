@@ -59,7 +59,7 @@ impl Table {
         for r in 0..t.nrows() {
             for c in 0..t.ncols() {
                 let Some(cell) = t.cell_mut(r, c) else { continue };
-                cell.text = Story::with_text(StoryId(0), "", ParaFormat { table: None, ..para.clone() });
+                cell.text = Story::with_text(StoryId(0), "", ParaFormat { table: None, caption_of: None, ..para.clone() });
                 cell.text.chars[0].format = fmt.clone();
                 if let Some(s) = data.get(r).and_then(|row| row.get(c)) {
                     cell.text.insert(0, s);
@@ -94,6 +94,23 @@ impl Table {
         self.cells.get_mut(i)
     }
 
+    /// The swatch and tint the cell at (r, c) is filled with: its own fill, else, in a body row,
+    /// the table's alternating row fill, else, in any row (header and footer rows included), its
+    /// alternating column fill. A merged cell is asked for at its owner's (r, c).
+    pub fn drawn_fill(&self, r: usize, c: usize) -> Option<(&str, f32)> {
+        let cell = self.cell(r, c)?;
+        if cell.has_fill() {
+            return Some((&cell.fill, cell.fill_tint));
+        }
+        let body = self.body_rows();
+        let o = &self.options;
+        o.alt_rows
+            .as_ref()
+            .filter(|_| body.contains(&r))
+            .and_then(|a| a.fill_for(r - body.start, body.len()))
+            .or_else(|| o.alt_cols.as_ref().and_then(|a| a.fill_for(c, self.ncols())))
+    }
+
     pub fn header_rows(&self) -> usize {
         self.rows.iter().take_while(|r| r.kind == RowKind::Header).count()
     }
@@ -104,6 +121,12 @@ impl Table {
 
     pub fn body_rows(&self) -> std::ops::Range<usize> {
         self.header_rows()..self.nrows() - self.footer_rows()
+    }
+
+    /// Every grid position, covered cells of merged regions included, in row-major order.
+    pub fn positions(&self) -> impl Iterator<Item = (usize, usize)> + use<> {
+        let nc = self.ncols();
+        (0..self.nrows()).flat_map(move |r| (0..nc).map(move |c| (r, c)))
     }
 
     /// For every grid position, the (row, col) of the cell that owns it.
@@ -145,9 +168,45 @@ impl Table {
         selected.into_iter().collect()
     }
 
+    /// [`Self::selected_owners`], each with the positions its merged area covers, owner first:
+    /// a command that formats the owner formats them too, so an unmerge shows the same look.
+    pub fn selected_areas(&self, range: CellRange) -> Vec<Vec<(usize, usize)>> {
+        let (nr, nc) = (self.nrows(), self.ncols());
+        self.selected_owners(range)
+            .into_iter()
+            .map(|(r, c)| {
+                let (rs, cs) = self.cell(r, c).map_or((1, 1), |x| (x.row_span.max(1) as usize, x.col_span.max(1) as usize));
+                (r..(r + rs).min(nr)).flat_map(|rr| (c..(c + cs).min(nc)).map(move |cc| (rr, cc))).collect()
+            })
+            .collect()
+    }
+
     /// The owning (top-left) cell address of grid position (r, c).
     pub fn owner(&self, r: usize, c: usize) -> (usize, usize) {
         self.owners().get(r * self.ncols() + c).copied().unwrap_or((r, c))
+    }
+
+    /// For each row, whether it begins a row group: the rows that cells merged across rows hold
+    /// together move between frames as one, so only a group's first row can start a new one.
+    pub fn row_group_starts(&self) -> Vec<bool> {
+        let (nr, nc) = (self.nrows(), self.ncols());
+        let owners = self.owners();
+        let mut starts = vec![false; nr];
+        let mut r = 0;
+        while r < nr {
+            starts[r] = true;
+            let (mut e, mut i) = (r + 1, r);
+            while i < e {
+                for c in 0..nc {
+                    if owners[i * nc + c] == (i, c) {
+                        e = e.max((i + self.cells[i * nc + c].row_span.max(1) as usize).min(nr));
+                    }
+                }
+                i += 1;
+            }
+            r = e;
+        }
+        starts
     }
 
     /// Merged regions `(r, c, row_span, col_span)` (span > 1 in some direction).

@@ -19,7 +19,7 @@ mod apple_events;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
-mod clipboard_image;
+mod clipboard;
 mod control_server;
 mod gpu;
 mod gpu_limits;
@@ -32,7 +32,7 @@ mod nightly_session;
 mod pointer;
 mod process_identity;
 mod profile;
-mod profile_root;
+mod window;
 mod window_frame;
 
 use designcraft_engine::Session;
@@ -47,19 +47,20 @@ struct App {
     /// Documents and quit requests from Finder, the Dock and Open With.
     #[cfg(target_os = "macos")]
     apple_events: fmv_macos_events::Inbox,
-    /// The window's `movable` flag as last set; see `craft_window::title_bar`.
-    #[cfg(target_os = "macos")]
-    movable: Option<bool>,
     /// Frames begun so far.
     frames: u32,
     /// The device whose uncaptured errors are logged once the window is past its start-up frames
     /// (`gpu_limits::log_uncaptured_errors`). Until then wgpu's default handler panics, so a
     /// failing adapter still makes `gpu` start again on the next one.
     log_errors_after_startup: Option<eframe::wgpu::Device>,
+    /// The window's size and position, saved for the next launch.
+    window: window::Tracker,
     /// The Nightly session record's owner, finished on the one exit path (`on_exit`).
     session: nightly_session::Shared,
     /// Whether this window showed the previous Nightly session's unclean-exit notice.
     unclean_notice_shown: bool,
+    /// Reveals that failed on their own thread, for the status line.
+    opener_failures: OpenerFailures,
 }
 
 impl eframe::App for App {
@@ -80,6 +81,10 @@ impl eframe::App for App {
         if ui.ctx().current_pass_index() == 0 {
             if let Some(note) = self.startup.take_notice() {
                 self.app.status(note);
+            }
+            let failed = std::mem::take(&mut *self.opener_failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            for line in failed {
+                self.app.status(line);
             }
             // The third UI callback: two frames went through `ui`, so the first was presented and
             // the driver survived it (a fault at the first present is what `gpu` falls back for).
@@ -104,14 +109,15 @@ impl eframe::App for App {
                 self.startup.opening(apple_events::poll(&self.apple_events, &mut self.app, ui.ctx()));
             }
         }
+        #[cfg(target_os = "macos")]
+        self.app.set_input_source(selected_input_source());
         self.app.ui(ui);
         self.startup.leave();
         #[cfg(target_os = "macos")]
         if self.app.take_ime_discard() {
             discard_marked_text();
         }
-        #[cfg(target_os = "macos")]
-        craft_window::title_bar::sync_movable(ui.ctx(), &mut self.movable);
+        self.window.frame(ui.ctx(), frame.winit_window().map(|window| window.as_ref()));
         // After the frame, never inside it: the dialog answers on a later frame. On macOS Save and
         // message boxes are sheets on this window.
         self.app.show_file_dialogs(Some(&*frame));
@@ -126,6 +132,7 @@ impl eframe::App for App {
             eprintln!("designcraft: couldn't preserve documents on exit: {e}");
         }
         save_prefs(&self.app);
+        self.window.save();
     }
 }
 
@@ -138,6 +145,15 @@ fn discard_marked_text() {
     {
         ic.discardMarkedText();
     }
+}
+
+/// The keyboard input source macOS has selected (its ID), or `None` without a key window. Space
+/// in a Japanese input mode types an ideographic space, which winit reports as a plain one.
+#[cfg(target_os = "macos")]
+fn selected_input_source() -> Option<String> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    let id = objc2_app_kit::NSTextInputContext::currentInputContext(mtm)?.selectedKeyboardInputSource()?;
+    Some(id.to_string())
 }
 
 /// Orderly OS termination can bypass egui's cancelable close event. Finish only a complete,
@@ -214,8 +230,9 @@ fn load_prefs(app: &mut DesignApp) {
     // Engine preferences (Preferences dialog, favourites…) live beside the UI state.
     if let Some(p) = prefs_path().map(|p| p.with_file_name("prefs.json"))
         && let Ok(bytes) = std::fs::read(&p)
-        && let Ok(prefs) = serde_json::from_slice::<designcraft_engine::Prefs>(&bytes)
+        && let Ok(mut prefs) = serde_json::from_slice::<designcraft_engine::Prefs>(&bytes)
     {
+        prefs.sanitize();
         app.session.prefs = prefs;
     }
 }
@@ -225,31 +242,135 @@ fn save_prefs(app: &DesignApp) {
         return;
     }
     if let Some(p) = prefs_path() {
-        let _ = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new(".")));
+        if let Err(e) = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new("."))) {
+            log::warn!("prefs: cannot create the folder for {}: {e}", p.display());
+        }
         if !KEEP_UI_PREFS.load(std::sync::atomic::Ordering::Relaxed)
             && let Ok(bytes) = serde_json::to_vec_pretty(&app.ui)
+            && let Err(e) = std::fs::write(&p, bytes)
         {
-            let _ = std::fs::write(&p, bytes);
+            log::warn!("prefs: cannot write {}: {e}", p.display());
         }
-        if let Ok(bytes) = serde_json::to_vec_pretty(&app.session.prefs) {
-            let _ = std::fs::write(p.with_file_name("prefs.json"), bytes);
+        let prefs = p.with_file_name("prefs.json");
+        if let Ok(bytes) = serde_json::to_vec_pretty(&app.session.prefs)
+            && let Err(e) = std::fs::write(&prefs, bytes)
+        {
+            log::warn!("prefs: cannot write {}: {e}", prefs.display());
         }
     }
 }
 
-fn services() -> Services {
+fn services(ctx: &egui::Context, opener_failures: &OpenerFailures) -> Services {
+    let (ctx, failures) = (ctx.clone(), opener_failures.clone());
+    use designcraft_engine::file_access::{check_read, check_write};
+    let clip = clipboard::SystemClip::new();
+    // An agent's request runs inside its agent folders (`designcraft_ui_egui::agents`): files read
+    // and written through these services are checked as the engine's own are. The person's own
+    // actions run with no folders in force, so nothing is checked for them.
     Services {
-        read: Some(Box::new(|p: &str| std::fs::read(p).map_err(|e| e.to_string()))),
-        write: Some(Box::new(|p: &str, b: &[u8]| designcraft_engine::atomic::write_atomic(std::path::Path::new(p), b).map_err(|e| e.to_string()))),
-        clipboard_text: Some(Box::new(|| arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok())),
-        clipboard_image: Some(Box::new(clipboard_image::read)),
-        #[cfg(target_os = "macos")]
-        clipboard_change: Some(Box::new(clipboard_image::change_count)),
+        read: Some(Box::new(|p: &str| {
+            check_read(p)?;
+            std::fs::read(p).map_err(|e| e.to_string())
+        })),
+        write: Some(Box::new(|p: &str, b: &[u8]| {
+            check_write(p)?;
+            designcraft_engine::atomic::write_atomic(std::path::Path::new(p), b).map_err(|e| e.to_string())
+        })),
+        clipboard_text: Some(Box::new({
+            let clip = clip.clone();
+            move || clip.text()
+        })),
+        clipboard_svg: Some(Box::new({
+            let clip = clip.clone();
+            move |wait| clip.svg(wait)
+        })),
+        clipboard_image: Some(Box::new({
+            let clip = clip.clone();
+            move |wait| clip.image(wait)
+        })),
+        clipboard_write: Some(Box::new({
+            let clip = clip.clone();
+            move |formats, own| clip.write(formats, own)
+        })),
+        clipboard_own: Some(Box::new({
+            let clip = clip.clone();
+            move || clip.own()
+        })),
+        clipboard_objects: Some(Box::new(move |mimes, wait| clip.objects(mimes, wait))),
+        open_path: Some(Box::new(move |path: &std::path::Path, reveal: bool| open_path(path, reveal, &failures, &ctx))),
         #[cfg(target_os = "macos")]
         pointer: Some(Box::new(pointer::screen_position)),
         open_in_background: true,
         ..Default::default()
     }
+}
+
+/// The window's agents link: the person's consent (Let AI agents use this window; with the `AI-MCP` flag the
+/// ArtCraft Launcher's switch), the agent settings saved in the settings folder (where `designcraft-cli mcp` reads them) and the folders agent requests run in.
+fn agents(ctx: &egui::Context, control_port: Option<u16>) -> designcraft_ui_egui::agents::Agents {
+    use designcraft_mcp::agents as cli;
+    let dir = profile::config_dir();
+    // A file a crashed (or, on macOS, quit) launch left behind names a port nothing serves.
+    if let Some(dir) = &dir {
+        craft_control::agents::remove_stale_connection(dir);
+    }
+    let switch = craft_control::agents::AgentSwitch::watch(cli::LAUNCHER_APP_ID, {
+        let ctx = ctx.clone();
+        move || ctx.request_repaint()
+    });
+    let settings = dir.as_deref().map(cli::read_settings).unwrap_or_default();
+    let consent = dir.as_deref().is_some_and(cli::read_consent);
+    let save_dir = dir.clone();
+    let save: designcraft_ui_egui::agents::SaveFn = Box::new(move |settings, consent| match &save_dir {
+        Some(dir) => cli::write_settings(dir, settings, consent).map_err(|e| format!("couldn't save the agent settings: {e}")),
+        None => Err("DesignCraft has no settings folder (no home folder), so the agent settings can't be saved".into()),
+    });
+    let app = format!("DesignCraft {}", env!("CARGO_PKG_VERSION"));
+    let agents = designcraft_ui_egui::agents::Agents::new(dir, app, switch, settings, save, Box::new(agent_scope)).with_consent(consent);
+    match control_port {
+        Some(port) => agents.launched_with_control(port),
+        None => agents,
+    }
+}
+
+/// What agent requests in the window may do with `folders`: the folder checks a headless agent
+/// session runs under (`designcraft-cli mcp`).
+fn agent_scope(folders: &craft_control::agents::AgentFolders) -> Result<designcraft_ui_egui::control::AgentScope, String> {
+    let roots = designcraft_mcp::agents::roots_for(folders, profile::config_dir().as_deref())?;
+    Ok(designcraft_ui_egui::control::AgentScope { folders: designcraft_mcp::agents::folders_answer(Some(&roots)), roots })
+}
+
+/// Failures of a reveal, which runs off the UI thread; the window shows them on the status line.
+type OpenerFailures = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+/// Opens `path` in its default application, or with `reveal` shows it selected in the file
+/// manager, through craft-platform's opener (a browser would show an image instead of opening
+/// its editor). An open starts the system's opener and doesn't wait for it, so a file no
+/// application takes isn't reported. A reveal can wait up to 2 s for the file manager, so it runs
+/// on a thread of its own; its failure goes to `failures` and wakes the window.
+fn open_path(path: &std::path::Path, reveal: bool, failures: &OpenerFailures, ctx: &egui::Context) -> Result<(), String> {
+    // An absolute path never starts with `-`, which the opener would read as an option.
+    let absolute = std::path::absolute(path).map_err(|e| format!("couldn't open {}: {e}", path.display()))?;
+    if !reveal {
+        // `open_external` reaps the opener once it ends; it takes text, so a path that isn't
+        // Unicode goes through `open_file`.
+        let opened = match absolute.to_str() {
+            Some(text) => craft_platform::open::open_external(text),
+            None => craft_platform::open::open_file(&absolute),
+        };
+        return opened.map_err(|e| format!("couldn't open {}: {e}", absolute.display()));
+    }
+    let (failures, ctx) = (failures.clone(), ctx.clone());
+    std::thread::Builder::new()
+        .name("reveal".into())
+        .spawn(move || {
+            if let Err(e) = craft_platform::open::reveal(&absolute) {
+                failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(format!("couldn't show {}: {e}", absolute.display()));
+                ctx.request_repaint();
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| format!("couldn't show {}: {e}", path.display()))
 }
 
 /// The window, Dock, taskbar and Alt-Tab icon. macOS gets Apple's icon grid (transparent margin);
@@ -298,11 +419,19 @@ fn desktop_session() -> bool {
         || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())))
 }
 
+/// Whether a refusal may also open a native message box. Standard error always carries the reason;
+/// this only adds a box where one renders without the app's event loop. Never on macOS: rfd's alert
+/// there needs the AppKit run loop this start has not reached, so a refused nightly launch hung in
+/// an invisible modal instead of exiting (GridCraft Mac smoke, 2026-11-26).
+fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, macos: bool) -> bool {
+    build_flavor::needs_native_error(flavor, desktop_session) && !macos
+}
+
 /// A Nightly launch that is refused before the window: say why where the user looks.
 #[allow(clippy::disallowed_types, reason = "native refusal before any window exists")]
 fn report_launch_profile_error(error: &str) {
     eprintln!("DesignCraft launch profile: {error}");
-    if build_flavor::needs_native_error(build_flavor::COMPILED, desktop_session()) {
+    if refusal_dialog(build_flavor::COMPILED, desktop_session(), cfg!(target_os = "macos")) {
         // Before any window exists, so this is not the in-frame dialog clippy.toml forbids.
         let _ = rfd::MessageDialog::new()
             .set_title("DesignCraft Nightly")
@@ -314,41 +443,37 @@ fn report_launch_profile_error(error: &str) {
 }
 
 /// Select the immutable launch profile before any start-up service or side effect: the version
-/// answer first, then the profile, the Windows identity, the fenced root and the session record.
+/// answer first, then `craft-nightly` startup/fencing (self-isolating direct nightly launches into
+/// the canonical profile root and honoring Launcher `--launch-profile`/`--profile-root` flags),
+/// the Windows identity, channel selection, and the session record.
 fn prepare_launch() -> Option<Launched> {
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
-    // Plain `--version`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // --version`: answered before logging, root validation, process identity or any window. A
-    // headless runner otherwise hung on macOS and exited 2 on Linux.
-    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv))
-    {
+    // Plain `--version`/`-V` on Nightly: answered before root resolution, process identity, or any
+    // window, even in minimal environments without a home directory.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && build_flavor::version_query(&argv) {
         use std::io::Write as _;
         let line = build_flavor::version_line(build_flavor::COMPILED, build_flavor::STABLE_VERSION_LINE, build_flavor::VERSION);
         let _ = writeln!(std::io::stdout(), "{line}");
         return None;
     }
-    let launch = launch_profile::parse(argv)
-        .and_then(|launch| {
-            build_flavor::require_profile(build_flavor::COMPILED, &launch.profile)?;
-            if launch.profile.is_nightly() {
-                process_identity::initialize(true, designcraft_ui_egui::channel::NIGHTLY_APP_ID).map_err(|error| error.to_string())?;
-            }
-            Ok(launch)
-        })
-        .and_then(|launch| {
-            launch_profile::prepare(launch, |root| {
-                launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref())
-            })
-        })
-        .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        });
+    let spec = launch_profile::spec();
+    let launch = craft_nightly::prepare_launch(build_flavor::COMPILED, &spec, argv, &craft_nightly::StartupOptions::new()).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
+    if launch.is_version_query() {
+        use std::io::Write as _;
+        let line = build_flavor::version_line(build_flavor::COMPILED, build_flavor::STABLE_VERSION_LINE, build_flavor::VERSION);
+        let _ = writeln!(std::io::stdout(), "{line}");
+        return None;
+    }
     let nightly = launch.profile.is_nightly();
+    if nightly && let Err(error) = process_identity::initialize(true, designcraft_ui_egui::channel::NIGHTLY_APP_ID) {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2);
+    }
     let channel = if nightly { designcraft_ui_egui::channel::Channel::NightlyV1 } else { designcraft_ui_egui::channel::Channel::Stable };
-    if let Err(error) = launch_profile::install(launch.profile)
-        .and_then(|()| designcraft_ui_egui::channel::select(channel, build_flavor::VERSION, option_env!("DESIGNCRAFT_NIGHTLY_COMMIT")))
-    {
+    if let Err(error) = designcraft_ui_egui::channel::select(channel, build_flavor::VERSION, option_env!("DESIGNCRAFT_NIGHTLY_COMMIT")) {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
@@ -357,7 +482,7 @@ fn prepare_launch() -> Option<Launched> {
     let mut session_unavailable = false;
     if nightly {
         match nightly_session::Session::begin_with_health(
-            launch_profile::current().root(),
+            craft_nightly::current_root(),
             build_flavor::VERSION,
             option_env!("DESIGNCRAFT_NIGHTLY_COMMIT"),
         ) {
@@ -373,7 +498,7 @@ fn prepare_launch() -> Option<Launched> {
             }
         }
     }
-    Some(Launched { args: launch.args, nightly, session, unclean, session_unavailable })
+    Some(Launched { args: launch.passthrough_args, nightly, session, unclean, session_unavailable })
 }
 
 /// The ordinary command line, once the launch profile was selected.
@@ -391,16 +516,14 @@ struct AppCommand {
     skip: Vec<String>,
 }
 
-/// Read the arguments left after the launch profile. A Nightly start's first argument is the
-/// separator `launch_profile::parse` put there: it is never a document, and an option after it was
-/// named by the Launcher as a file. Stable keeps its control, sample and version options and drops
-/// a user's own separator, so a literal `--` is never opened as a document.
+/// Read the arguments left after `craft-nightly` strips any launcher protocol header and `--`
+/// separator. A direct Nightly launch may still start with a user-supplied `--`, which is dropped
+/// once so it is never opened as a document. Stable keeps its control, sample and version options
+/// and drops a user's own separator, so a literal `--` is never opened as a document.
 fn app_command(args: impl IntoIterator<Item = std::ffi::OsString>, nightly: bool) -> AppCommand {
     let mut command = AppCommand::default();
-    let mut args = args.into_iter();
-    if nightly {
-        // `parse` puts the protocol's separator first; skipping it keeps a restart's `--gpu-skip=`
-        // (appended after that separator) in the ordinary arm below.
+    let mut args = args.into_iter().peekable();
+    if nightly && args.peek().is_some_and(|a| a == "--") {
         args.next();
     }
     while let Some(a) = args.next() {
@@ -465,11 +588,12 @@ fn main() -> std::process::ExitCode {
             Err(e) => log::warn!("no log file: {e}"),
         }
     }
+    designcraft_engine::cmd::spelling::use_settings_dictionaries(profile::config_dir());
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(designcraft_ui_egui::channel::name())
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([900.0, 560.0])
+            .with_inner_size(window::DEFAULT_SIZE)
+            .with_min_inner_size(window::MIN_SIZE)
             .with_decorations(!cfg!(target_os = "windows"))
             .with_drag_and_drop(true)
             .with_fullsize_content_view(true)
@@ -521,9 +645,9 @@ fn main() -> std::process::ExitCode {
     gpu::watch_first_frame(startup.clone());
     // winit has no file drag-and-drop on Wayland (only on X11), so dropping images from the file
     // manager showed a "no" cursor. Run through XWayland when it's there; DESIGNCRAFT_WAYLAND=1
-    // keeps the native Wayland backend.
+    // keeps the native Wayland backend. The cursor faces read the same answer (`windowing::x11`).
     #[cfg(all(unix, not(target_os = "macos")))]
-    if std::env::var_os("DISPLAY").is_some() && std::env::var_os("DESIGNCRAFT_WAYLAND").is_none() {
+    if designcraft_ui_egui::windowing::x11() {
         options.event_loop_builder = Some(Box::new(|b| {
             use winit::platform::x11::EventLoopBuilderExtX11;
             b.with_x11();
@@ -545,6 +669,7 @@ fn main() -> std::process::ExitCode {
     #[cfg(target_os = "macos")]
     let events = &apple_events;
     let created = startup.clone();
+    let window_dir = if no_prefs() { None } else { profile::config_dir() };
     // What the app creator needs, copied out of `launch` so the closure does not borrow it.
     let nightly = launch.nightly;
     let session_unavailable = launch.session_unavailable;
@@ -593,11 +718,21 @@ fn main() -> std::process::ExitCode {
                         ));
                     }
                 }
+                // Put the window back where it was (still hidden); the first launch keeps the default.
+                let saved_window = window_dir.as_deref().and_then(window::load);
+                let opened = cc.winit_window().and_then(|w| window::restore(w, saved_window));
                 let mut session = Session::new();
                 // Crash recovery: reopen what a previous run left unsaved, then keep it current.
                 session.recovery_dir = profile::recovery_dir();
                 let recovered = session.execute("file.recovery.open", &serde_json::json!({})).ok();
-                let mut app = DesignApp::new(session, services());
+                let opener_failures = OpenerFailures::default();
+                let mut app = DesignApp::new(session, services(&cc.egui_ctx, &opener_failures));
+                // The window's frame, which the framework's title bar follows: set once, before the runtime is installed.
+                app.integrated_titlebar = cfg!(target_os = "macos");
+                app.custom_titlebar = cfg!(target_os = "windows");
+                // The craft UI framework's runtime, before the context's first pass (it refuses to install
+                // inside one): the whole interface is the framework's.
+                app.install_native_framework(&cc.egui_ctx, cc);
                 if nightly {
                     // Installed and updated by the Launcher: never check the stable feed from here.
                     app.set_updates_managed(Some("ArtCraft Launcher"));
@@ -612,6 +747,20 @@ fn main() -> std::process::ExitCode {
                     app.status(format!("Recovered {n} unsaved document{} from the last session.", if n == 1 { "" } else { "s" }));
                 }
                 load_prefs(&mut app);
+                // Before the files below open, so their open follows the saved colour policies and Ask toggles.
+                app.apply_saved_color_settings();
+                // Named presets live in files beside the preferences; the legacy lists in prefs.json move there once.
+                // Without saved preferences or a config folder they stay in the session's in-memory place.
+                if !no_prefs()
+                    && let Some(dir) = profile::config_dir()
+                {
+                    app.session.set_preset_place(designcraft_engine::presets::Place::Folder(Some(dir)));
+                    designcraft_engine::presets::migrate_legacy(&mut app.session);
+                }
+                // The theme the Craft apps share; without saved preferences it stays in memory.
+                if !no_prefs() {
+                    app.appearance = designcraft_ui_egui::appearance::Appearance::open(&cc.egui_ctx);
+                }
                 // After `load_prefs`, which replaces the UI state and with it the status line.
                 if let Some(note) = portable_note {
                     app.status(note);
@@ -623,14 +772,20 @@ fn main() -> std::process::ExitCode {
                 } else if session_unavailable && nightly {
                     log::warn!("another DesignCraft Nightly holds this profile's session record");
                 }
-                app.integrated_titlebar = cfg!(target_os = "macos");
-                app.custom_titlebar = cfg!(target_os = "windows");
                 // The custom title bar's undecorated window must stay borderless, or its caption
                 // and border offset the content and the pointer on some Windows systems (#1295).
                 app.services.window_frame = window_frame::service(cc, app.custom_titlebar);
                 if let Some(port) = control_port {
                     let rx = control_server::start(port, cc.egui_ctx.clone());
                     app = app.with_control(rx);
+                }
+                // Agents in the open window: while the person lets agents in (Preferences › AI
+                // Agents › Let AI agents use this window; with the `AI-MCP` flag, the ArtCraft Launcher's
+                // switch), the window serves agents and publishes where. Not in a Nightly session,
+                // which the launcher doesn't list. With `--control` the launch
+                // options manage the connection for the whole run instead.
+                if !nightly {
+                    app = app.with_agents(agents(&cc.egui_ctx, control_port));
                 }
                 if sample {
                     let _ = app.run("file.newSample", serde_json::json!({}));
@@ -649,12 +804,12 @@ fn main() -> std::process::ExitCode {
                     startup: created,
                     #[cfg(target_os = "macos")]
                     apple_events: events.connect(&cc.egui_ctx),
-                    #[cfg(target_os = "macos")]
-                    movable: None,
                     frames: 0,
                     log_errors_after_startup: device,
+                    window: window::Tracker::new(opened, saved_window, window_dir),
                     session: app_session,
                     unclean_notice_shown,
+                    opener_failures,
                 }))
             }),
         )
@@ -702,6 +857,9 @@ mod tests {
         assert!(!nightly.version, "a flag after the separator is a document");
         assert_eq!(nightly.control_port, None);
         assert!(!nightly.sample);
+
+        let direct = super::app_command(["a.dc", "b.idml"].map(std::ffi::OsString::from), true);
+        assert_eq!(direct.files, ["a.dc", "b.idml"]);
     }
 
     #[test]
@@ -709,6 +867,10 @@ mod tests {
         let nightly = super::app_command(["--", "a.dc", "--gpu-skip=vulkan,gl"].map(std::ffi::OsString::from), true);
         assert_eq!(nightly.files, ["a.dc"]);
         assert_eq!(nightly.skip, ["vulkan", "gl"]);
+
+        let direct = super::app_command(["a.dc", "--gpu-skip=vulkan,gl"].map(std::ffi::OsString::from), true);
+        assert_eq!(direct.files, ["a.dc"]);
+        assert_eq!(direct.skip, ["vulkan", "gl"]);
     }
 
     #[test]
@@ -757,7 +919,7 @@ mod atomic_writer_tests {
         let alias = fixture.0.join("linked.png");
         symlink(target.file_name().unwrap(), &alias).unwrap();
         let mut reader = std::fs::File::open(&target).unwrap();
-        let mut write = super::services().write.unwrap();
+        let mut write = super::services(&egui::Context::default(), &Default::default()).write.unwrap();
         write(alias.to_str().unwrap(), b"complete new export").unwrap();
         let mut observed = Vec::new();
         reader.read_to_end(&mut observed).unwrap();
@@ -896,5 +1058,19 @@ mod exit_recovery_tests {
             }
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod refusal_dialog_tests {
+    use super::refusal_dialog;
+    use crate::build_flavor::BuildFlavor;
+
+    #[test]
+    fn a_refusal_never_blocks_on_a_modal_before_the_event_loop_on_macos() {
+        assert!(refusal_dialog(BuildFlavor::NightlyV1, true, false), "a desktop refusal still shows the box where one renders");
+        assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true), "macOS has no run loop yet: the modal would hang");
+        assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false), "a headless session has no box");
+        assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
     }
 }

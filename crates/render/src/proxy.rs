@@ -25,10 +25,13 @@ pub struct ProxyImage {
 /// A proxy of page `page` of the image or PDF `bytes`, or `None` when it can't be decoded or no
 /// encoding within [`MAX_BYTES`] was found.
 pub fn make_proxy(bytes: &[u8], page: u32) -> Option<ProxyImage> {
-    let pm = decode_for_proxy(bytes, page)?;
+    let mut pm = decode_for_proxy(bytes, page)?;
     let (w, h) = (u32::from(pm.width()), u32::from(pm.height()));
     if w == 0 || h == 0 {
         return None;
+    }
+    if page == 0 && designcraft_images::is_bitmap(bytes) {
+        pm = bitmap_transparent_white(&pm);
     }
     let (tw, th) = fit(w, h, MAX_SIDE_PX);
     let mut cur = if (tw, th) == (w, h) { pm } else { resample(&pm, tw, th)? };
@@ -113,6 +116,26 @@ fn resample(pm: &Pixmap, tw: u32, th: u32) -> Option<Pixmap> {
         }
     }
     Some(Pixmap::from_parts(out, tw as u16, th as u16))
+}
+
+/// Turn a decoded 1-bit bitmap's white pixels transparent and keep black pixels opaque black
+/// (with anti-aliased edge pixels from reduced decodes carrying proportional alpha).
+fn bitmap_transparent_white(pm: &Pixmap) -> Pixmap {
+    let data = pm
+        .data()
+        .iter()
+        .map(|p| {
+            if p.a == 0 {
+                *p
+            } else {
+                let grey = (u16::from(p.r) * 255 / u16::from(p.a)).min(255);
+                let coverage = 255 - grey;
+                let a = ((coverage * u16::from(p.a) + 127) / 255) as u8;
+                vello_cpu::color::PremulRgba8 { r: 0, g: 0, b: 0, a }
+            }
+        })
+        .collect();
+    Pixmap::from_parts(data, pm.width(), pm.height())
 }
 
 /// Straight RGBA bytes of a premultiplied pixmap, and whether every pixel is opaque.
@@ -223,5 +246,33 @@ mod tests {
         assert_eq!(p.mime, "image/jpeg");
         assert_eq!(p.pixels, (MAX_SIDE_PX, 1));
         assert!(p.data.len() <= MAX_BYTES);
+    }
+
+    #[test]
+    fn one_bit_tiff_proxy_keeps_white_transparent_as_png() {
+        // 1-bit WhiteIsZero TIFF, 8×1: bits 0..4 white (0), bits 4..8 black (1).
+        let entries: [(u16, u16, u32); 8] = [(256, 3, 8), (257, 3, 1), (258, 3, 1), (259, 3, 1), (262, 3, 0), (273, 4, 8), (278, 3, 1), (279, 4, 1)];
+        let mut tiff = b"II*\0".to_vec();
+        tiff.extend(10u32.to_le_bytes());
+        tiff.extend([0b0000_1111u8, 0]);
+        tiff.extend(u16::try_from(entries.len()).unwrap().to_le_bytes());
+        for (tag, kind, value) in entries {
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(kind.to_le_bytes());
+            tiff.extend(1u32.to_le_bytes());
+            if kind == 3 {
+                tiff.extend(u16::try_from(value).unwrap().to_le_bytes());
+                tiff.extend([0, 0]);
+            } else {
+                tiff.extend(value.to_le_bytes());
+            }
+        }
+        tiff.extend(0u32.to_le_bytes());
+
+        let proxy = make_proxy(&tiff, 0).expect("1-bit TIFF proxy");
+        assert_eq!(proxy.mime, "image/png");
+        let rgba = designcraft_images::decode_rgba(&proxy.data).expect("proxy decodes");
+        assert_eq!(rgba.get_pixel(0, 0).0[3], 0, "white pixels stay transparent in proxy");
+        assert_eq!(rgba.get_pixel(7, 0).0, [0, 0, 0, 255], "black pixels stay opaque black in proxy");
     }
 }

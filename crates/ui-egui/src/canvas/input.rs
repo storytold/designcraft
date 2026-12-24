@@ -1,34 +1,35 @@
 use super::caret;
 use super::column_guides::{COLUMN_DRAG, ColumnDrag, column_guide_drag};
 use super::guides::guide_drag;
-use super::ime::{finish_pending_ime_delete, ime_event};
+use super::ime::{finish_pending_ime_delete, ime_event, japanese_input_source, typed_text};
+use super::marks::{MEASURE_BG, MEASURE_TEXT};
 use super::rulers::zero_point_drag;
 use super::scroll::{mods, navigation_space, pan, spring_zoom_input, spring_zoom_mode, wheel_alt};
 use super::view::zoom_at;
 use super::{
-    CanvasLayout, Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, SpreadRef, Stroke,
-    StrokeKind, Tokens, ToolKey, Xf, json, pos2, vec2,
+    Clicks, Cursor, DVec2, DesignApp, Item, Mods, Point, PointerEvent, PointerKind, Pos2, Rect, ScreenMode, Stroke, StrokeKind, ToolKey, Xf, json,
+    pos2, vec2,
 };
 
 /// Whether the pointer this canvas's window last saw is in another of the app's windows: a
-/// floating panel's OS window, or the other window of New Window.
+/// dialog's or a floating panel's OS window, or the other window of New Window. Every window the
+/// integration reports counts, and the floating windows the dock drew in the last pass before it
+/// reports them.
 pub(super) fn pointer_elsewhere(app: &DesignApp, ctx: &egui::Context) -> bool {
     let mut others = crate::panel_docking::native_viewports(app, ctx);
-    if app.second_window && !ctx.embed_viewports() {
-        others.extend([egui::ViewportId::ROOT, crate::second_window_viewport()]);
-    }
+    others.extend(ctx.input(|i| i.raw.viewports.keys().copied().collect::<Vec<_>>()));
     crate::cursors::pointer_elsewhere(ctx, &others)
 }
 
 /// The loaded text cursor's badge beside the system cursor: lines of text, a closed chain
 /// (a click threads) or a broken one (a click unthreads). Drawn in code.
-pub(super) fn draw_cursor_badge(painter: &egui::Painter, p: Pos2, c: Cursor, t: &Tokens) {
+pub(super) fn draw_cursor_badge(painter: &egui::Painter, p: Pos2, c: Cursor) {
     if !matches!(c, Cursor::LoadedText | Cursor::ThreadLink | Cursor::Unthread) {
         return;
     }
     let r = Rect::from_min_size(p + vec2(12.0, 12.0), vec2(20.0, 16.0));
-    painter.rect_filled(r, 3.0, t.measure_bg);
-    let ink = Stroke::new(1.5, t.measure_text);
+    painter.rect_filled(r, 3.0, MEASURE_BG);
+    let ink = Stroke::new(1.5, MEASURE_TEXT);
     let c0 = r.center();
     match c {
         Cursor::LoadedText => {
@@ -60,38 +61,52 @@ fn field_focused_id(ctx: &egui::Context) -> egui::Id {
 pub fn begin_frame(ctx: &egui::Context) {
     let (id, focused) = (field_focused_id(ctx), ctx.text_edit_focused());
     ctx.data_mut(|d| d.insert_temp(id, focused));
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let now = ctx.input(|i| i.modifiers);
-        // The modifiers last frame ended with are the ones this frame's events began with.
-        ctx.data_mut(|d| {
-            let (_, end) = d.get_temp::<(egui::Modifiers, egui::Modifiers)>(modifiers_id()).unwrap_or((now, now));
-            d.insert_temp(modifiers_id(), (end, now));
-        });
-    }
+    let now = ctx.input(|i| i.modifiers);
+    // The modifiers last frame ended with are the ones this frame's events began with.
+    ctx.data_mut(|d| {
+        let (_, end) = d.get_temp::<(egui::Modifiers, egui::Modifiers)>(modifiers_id()).unwrap_or((now, now));
+        d.insert_temp(modifiers_id(), (end, now));
+    });
 }
 
 /// (held when this frame's events began, held after them).
-#[cfg(not(target_arch = "wasm32"))]
 fn modifiers_id() -> egui::Id {
     egui::Id::unique("canvas-frame-modifiers")
 }
 
-/// A canvas context menu asked for by a right-click; `open` until the popup is open after a frame.
+/// Distance (screen pixels) a primary press on the canvas must move before it becomes a drag,
+/// matching the tools' 3 px threshold instead of waiting for egui's 6 px `max_click_dist`.
+const DRAG_THRESHOLD_PX: f32 = 3.0;
+
+/// Active primary press owned by the canvas: where it went down, the last screen position sent
+/// to the tool, and whether it has crossed into a drag.
+#[derive(Clone, Copy, Debug)]
+struct CanvasPress {
+    origin: Pos2,
+    last: Pos2,
+    dragging: bool,
+}
+
+/// The open canvas context menu a right-click asked for: what it is for, where the click was, the last pass that
+/// asked for it or showed it, and whether a right-click asked for it in that pass. The framework menu's open state is
+/// this request: it is there while the menu is open.
 #[derive(Clone, Copy, Debug)]
 struct MenuRequest {
     kind: crate::menus::ContextMenu,
-    open: bool,
+    at: Pos2,
+    pass: u64,
+    fresh: bool,
 }
 
-/// The popup id of the canvas context menu in split-view pane `pane`.
+/// The id of the canvas context menu in split-view pane `pane`, and of its request.
 fn context_menu_id(pane: u8) -> egui::Id {
     egui::Id::unique(("canvas_context_menu", pane))
 }
 
 /// Was a canvas context menu open (in either pane of this window) when this frame began?
 /// Pane 0 shows its menu, which a click or Escape may close, before pane 1 handles input; that
-/// click or key still belongs to the menu. Popups are per window (viewport), and so is input.
+/// click or key still belongs to the menu. Menus are per window (viewport), and so is input.
+/// A request no pass showed since the last one (the canvas is gone) is no open menu.
 pub fn context_menu_open(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
     let key = egui::Id::unique("canvas_context_menu_open").with(ctx.viewport_id());
@@ -100,29 +115,30 @@ pub fn context_menu_open(ctx: &egui::Context) -> bool {
     {
         return open;
     }
-    let open = (0..2).any(|pane| egui::Popup::is_id_open(ctx, context_menu_id(pane)));
+    let open = (0..2).any(|pane| ctx.data(|d| d.get_temp::<MenuRequest>(context_menu_id(pane))).is_some_and(|req| req.pass + 1 >= pass));
     ctx.data_mut(|d| d.insert_temp(key, (pass, open)));
     open
 }
 
-/// Shows the context menu a right-click asked for. A right-click while the menu is open closes it
-/// in that frame (it was a click outside the menu), so the request stays until a frame ends with
-/// the menu open: it reopens in the next frame where the new click was.
-pub(super) fn context_menu(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response) {
+/// Shows the framework context menu a right-click asked for, at the click, until it closes (a row ran, Escape, a press
+/// outside). A right-click while the menu is open closes it in that pass (it was a press outside the menu), so the new
+/// request stays and the menu opens again in the next pass, where the new click was.
+pub(super) fn context_menu(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response) {
     let id = context_menu_id(app.pane);
     let Some(req) = ui.data(|d| d.get_temp::<MenuRequest>(id)) else { return };
-    egui::Popup::menu(resp)
-        .id(id)
-        .open_memory(req.open.then_some(egui::SetOpenCommand::Bool(true)))
-        .at_pointer_fixed()
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| crate::menus::context_menu(app, ui, req.kind));
-    if req.open {
-        if egui::Popup::is_id_open(ui.ctx(), id) {
-            ui.data_mut(|d| d.insert_temp(id, MenuRequest { open: false, ..req }));
-        } else {
-            ui.ctx().request_repaint();
-        }
+    let mut open = true;
+    let place = crate::menus::ContextPlace { id, opener: resp, at: req.at };
+    // Only the drawn run of the canvas shows the menu (`canvas::show` returns early from the dock's measuring runs), so
+    // this pass says whether it stays.
+    crate::menus::context_menu(app, ui, req.kind, &place, &mut open);
+    let pass = ui.ctx().cumulative_pass_nr();
+    if open || req.fresh {
+        ui.data_mut(|d| d.insert_temp(id, MenuRequest { pass, fresh: false, ..req }));
+    } else {
+        ui.data_mut(|d| d.remove::<MenuRequest>(id));
+    }
+    if !open && req.fresh {
+        ui.ctx().request_repaint();
     }
 }
 
@@ -133,18 +149,23 @@ pub(super) fn context_menu(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Resp
 /// - On nothing: the selection stays.
 fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::ContextMenu {
     use crate::menus::ContextMenu;
-    let hit = item_at(app, p, zoom);
     if app.session.wants_text() {
-        let text_frame = hit.filter(|(id, _)| app.session.active().and_then(|st| st.doc.item(*id)).is_some_and(Item::is_text_frame));
+        // As the Type tool's click finds the frame: an empty unfilled frame counts by its area.
+        let text_frame =
+            hit_point_at(app, p, zoom).filter(|(id, _)| app.session.active().and_then(|st| st.doc.item(*id)).is_some_and(Item::is_text_frame));
         if let Some((id, sp)) = text_frame {
             // A press in the selected text keeps it for dragging; end that press without a move.
             if app.run("text.placeCaret", json!({"frame": id.0, "point": [sp.x, sp.y]})).is_ok_and(|r| r["dragging"] == json!(true)) {
                 let _ = app.run("text.release", json!({"frame": id.0, "point": [sp.x, sp.y], "moved": true}));
             }
+            crate::menus::prepare_spelling_context(app);
+        } else {
+            // Not on text: the caret may be anywhere, off screen too.
+            app.spelling_context = None;
         }
         return ContextMenu::Text;
     }
-    let Some((id, _)) = hit else { return ContextMenu::Canvas };
+    let Some((id, _)) = pick_at(app, p, zoom) else { return ContextMenu::Canvas };
     let direct = app.session.tool_id() == "directSelection";
     let Some((target, selected)) = app.session.active().map(|st| {
         let target = if direct { id } else { st.doc.top_level_of(id).unwrap_or(id) };
@@ -158,16 +179,29 @@ fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::Con
     ContextMenu::Object
 }
 
-/// The frontmost item under canvas point `p` and that point in its spread, hit as the tools do.
-fn item_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
+/// The frontmost item a selection click at canvas point `p` picks, as the Selection tool does,
+/// and that point in its spread.
+fn pick_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
     let st = app.session.active()?;
-    let (sr, sp) = CanvasLayout::new(&st.doc, st.editing_parents).spread_at(p)?;
     let tol = 4.0 / zoom.max(1e-6);
-    let id = match sr {
-        SpreadRef::Doc(si) => st.doc.hit_item(si, sp, tol)?,
-        SpreadRef::Parent(_) => st.doc.hit_parent_item(sr, sp, tol)?,
-    };
+    let (sr, sp) = st.canvas_layout().spread_containing(p, tol)?;
+    let id = st.doc.pick_stack(sr, sp, tol, &st.selection.items).next()?;
     Some((id, sp))
+}
+
+/// [`item_at`] with the point in spread space.
+fn hit_point_at(app: &DesignApp, p: Point, zoom: f64) -> Option<(designcraft_doc::ItemId, Point)> {
+    let st = app.session.active()?;
+    let tol = 4.0 / zoom.max(1e-6);
+    let (sr, sp) = st.canvas_layout().spread_containing(p, tol)?;
+    let id = st.doc.hit_stack(sr, sp, tol).next()?;
+    Some((id, sp))
+}
+
+/// The frontmost item under canvas point `p` for putting something into it, hit as the tools do
+/// for that: an empty closed shape counts by its whole area.
+fn item_at(app: &DesignApp, p: Point, zoom: f64) -> Option<designcraft_doc::ItemId> {
+    hit_point_at(app, p, zoom).map(|(id, _)| id)
 }
 
 /// The frame under a pointer over the canvas that takes a graphic (empty, holding a graphic, or
@@ -179,7 +213,7 @@ pub fn drop_frame(app: &DesignApp, screen: Option<Pos2>) -> Option<designcraft_d
     let rect = app.canvas_rect?;
     let pos = screen.filter(|p| rect.contains(*p))?;
     let v = app.view()?;
-    let (id, _) = item_at(app, Xf::new(rect, v).to_canvas(pos), v.zoom)?;
+    let id = item_at(app, Xf::new(rect, v).to_canvas(pos), v.zoom)?;
     let it = app.session.active()?.doc.item(id)?;
     (!it.locked && it.path.encloses_area() && it.takes_graphic()).then_some(id)
 }
@@ -209,16 +243,51 @@ fn wheel_navigate(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, xf:
     }
 }
 
-/// Where the primary button went down this pass, if egui no longer holds the press origin.
-fn recent_primary_press(ui: &egui::Ui) -> Option<Pos2> {
+/// In a pass's events: where the primary button was released before the pass's first primary press, if it was, and
+/// whether it is released again after the last one.
+pub(super) fn primary_release_before_press(events: &[egui::Event]) -> (Option<Pos2>, bool) {
+    let primary: Vec<(bool, Pos2)> = events
+        .iter()
+        .filter_map(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } => Some((*pressed, *pos)),
+            _ => None,
+        })
+        .collect();
+    let Some(first_press) = primary.iter().position(|(pressed, _)| *pressed) else { return (None, false) };
+    let before = primary[..first_press].iter().rev().find(|(pressed, _)| !pressed).map(|(_, at)| *at);
+    let last_press = primary.iter().rposition(|(pressed, _)| *pressed).unwrap_or(first_press);
+    let after = primary[last_press + 1..].iter().any(|(pressed, _)| !pressed);
+    (before, after)
+}
+
+/// Where the primary button was last released in `events` (after its last primary press, if any).
+pub(super) fn primary_release_pos(events: &[egui::Event]) -> Option<Pos2> {
+    events
+        .iter()
+        .rev()
+        .map_while(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(Some(*pos)),
+            egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. } => None,
+            _ => Some(None),
+        })
+        .find_map(|pos| pos)
+        .filter(|pos| pos.is_finite())
+}
+
+/// Where the primary button went down this pass, if egui no longer holds the press origin. A pointer that left (or whose
+/// last event was malformed, which the input hook turns into `PointerGone`) ends the gesture: an earlier press of the pass
+/// is not recovered past it, so a later release cannot complete it.
+pub(super) fn recent_primary_press(ui: &egui::Ui) -> Option<Pos2> {
     ui.input(|i| {
         i.events
             .iter()
             .rev()
-            .find_map(|event| match event {
-                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
-                _ => None,
+            .map_while(|event| match event {
+                egui::Event::PointerGone => None,
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(Some(*pos)),
+                _ => Some(None),
             })
+            .find_map(|pos| pos)
             .filter(|pos| pos.is_finite())
     })
 }
@@ -293,11 +362,28 @@ fn hand_pan(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, xf: &
 }
 
 /// A release ends the press run's last click; remembers where and when for the next press.
-fn note_release(ui: &egui::Ui, clicks_id: egui::Id, latest: Option<Pos2>, now: f64) {
+/// A press that became a drag is not a click, even if released within `max_click_dist` of where
+/// it started, so the next press counts from one.
+fn note_release(ui: &egui::Ui, clicks_id: egui::Id, latest: Option<Pos2>, now: f64, dragged: bool) {
     if let Some(c) = ui.data(|d| d.get_temp::<Clicks>(clicks_id)) {
-        let dist = ui.ctx().options(|o| o.input_options.max_click_dist);
-        ui.data_mut(|d| d.insert_temp(clicks_id, release_clicks(c, latest.unwrap_or(c.pos), now, dist)));
+        let pos = latest.unwrap_or(c.pos);
+        let next = if dragged {
+            Clicks { at: now, pos, n: 0 }
+        } else {
+            let dist = ui.ctx().options(|o| o.input_options.max_click_dist);
+            release_clicks(c, pos, now, dist)
+        };
+        ui.data_mut(|d| d.insert_temp(clicks_id, next));
     }
+}
+
+/// Text typed with no composition: into the story the caret is in now. Text an automation step
+/// injected is what the script sent: no key was pressed, so the input method the user has
+/// selected says nothing about it.
+fn insert_typed(app: &mut DesignApp, t: &str, shift: bool) {
+    let injected = app.synthetic_injected && app.injected_events.iter().any(|e| matches!(e, egui::Event::Text(sent) if sent == t));
+    let japanese = !injected && app.input_source.as_deref().is_some_and(japanese_input_source);
+    let _ = app.run("text.insert", json!({"text": typed_text(t, japanese, shift)}));
 }
 
 /// Typing, IME input, a paste or a key press restarts the caret's blink.
@@ -309,6 +395,11 @@ fn restart_caret_blink(ctx: &egui::Context, e: &egui::Event) {
 
 /// Give an open menu priority, then handle wheel/zoom/pan, spring Zoom, guide drags and primary pointer routing.
 pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect) {
+    // A selection change made by a menu command or a forwarded key is announced here, ahead of
+    // every gate below, so a focused panel field does not hold it back.
+    if let Some(before) = app.ui.table_announce_from.take() {
+        announce_table_move(app, ui.ctx(), before);
+    }
     // While a context menu is open (in either pane), the click that closes it and the keys go to the menu.
     let menu_open = context_menu_open(ui.ctx());
     let Some(v) = app.view().copied() else { return };
@@ -334,12 +425,17 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     if ruler_drags(app, ui, resp, rect, &xf, space, menu_open) {
         return;
     }
+    if super::table_cursor::handle(app, ui, resp, rect, &xf) {
+        return;
+    }
     let m = ui.input(|i| mods(i, space));
     let vi = app.view_info();
     let pos = |p: Pos2| xf.to_canvas(p);
     let mut events: Vec<PointerEvent> = Vec::new();
     let down_id = egui::Id::unique(("canvas_pointer_down", app.pane));
+    let press_id = egui::Id::unique(("canvas_pointer_press", app.pane));
     let mut down: bool = ui.data(|d| d.get_temp(down_id)).unwrap_or(false);
+    let mut press: Option<CanvasPress> = if down { ui.data(|d| d.get_temp(press_id)) } else { None };
     let clicks_id = egui::Id::unique(("canvas_clicks", app.pane));
     let (pressed, released, origin, latest, now) =
         ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.press_origin(), i.pointer.latest_pos(), i.time));
@@ -347,6 +443,35 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     // Recover the actual primary press position, preserving the origin for held gestures.
     let origin = origin.or_else(|| recent_primary_press(ui));
     let in_view = |o: Pos2| if xf.rot == 0 { rect.contains(o) } else { resp.rect.contains(o) };
+    let push_drag = |events: &mut Vec<PointerEvent>, press: &mut Option<CanvasPress>, p: Pos2, egui_dragged: bool| {
+        if !p.is_finite() {
+            return;
+        }
+        let Some(st) = press.as_mut() else { return };
+        if !st.dragging && (egui_dragged || (p - st.origin).length() >= DRAG_THRESHOLD_PX) {
+            st.dragging = true;
+        }
+        if st.dragging && p != st.last {
+            events.push(PointerEvent { kind: PointerKind::Drag, pos: pos(p), mods: m, clicks: 1 });
+            st.last = p;
+        }
+    };
+    // The craft UI runtime gives a pass at most one press, as its last pointer event, so the pass that carries a new
+    // press can also carry the release of the press held from an earlier pass, before it. That release ends the held
+    // press first, at its own position: the tool sees one press and its release, then the next press.
+    let mut released = released;
+    if down
+        && pressed
+        && let (Some(at), after) = ui.input(|i| primary_release_before_press(&i.events))
+    {
+        let at = if at.is_finite() { at } else { latest.unwrap_or(rect.center()) };
+        push_drag(&mut events, &mut press, at, false);
+        note_release(ui, clicks_id, Some(at), now, press.is_some_and(|st| st.dragging));
+        events.push(PointerEvent { kind: PointerKind::Up, pos: pos(at), mods: m, clicks: 1 });
+        down = false;
+        press = None;
+        released = after;
+    }
     if pressed
         && !space
         && !menu_open
@@ -360,16 +485,18 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         caret::reset(ui.ctx());
         events.push(PointerEvent { kind: PointerKind::Down, pos: pos(o), mods: m, clicks: n });
         down = true;
+        press = Some(CanvasPress { origin: o, last: o, dragging: false });
     }
-    // The place cursor draws a frame from 3 points (its own threshold), before egui starts a
-    // drag (at `max_click_dist`): follow the pointer from there, so a release between the two
-    // places the frame that was previewed.
-    let place_drag = app.session.tool_id() == "placeGun" && origin.zip(latest).is_some_and(|(o, p)| (o - p).length() >= 3.0);
-    if down
-        && ((resp.dragged() && resp.drag_delta() != egui::Vec2::ZERO) || place_drag)
-        && let Some(p) = latest
-    {
-        events.push(PointerEvent { kind: PointerKind::Drag, pos: pos(p), mods: m, clicks: 1 });
+    let drag_pos = if released { ui.input(|i| primary_release_pos(&i.events)).or(latest) } else { latest };
+    // Deliver drags from the tools' 3 px threshold instead of waiting for egui's 6 px
+    // `max_click_dist` (and flush pre-release motion up to the release position without pulling
+    // in movement that arrived after the release).
+    if down && let Some(p) = drag_pos {
+        if press.is_some() {
+            push_drag(&mut events, &mut press, p, resp.dragged());
+        } else if resp.dragged() && resp.drag_delta() != egui::Vec2::ZERO {
+            events.push(PointerEvent { kind: PointerKind::Drag, pos: pos(p), mods: m, clicks: 1 });
+        }
     }
     // Power Zoom: holding the Hand tool still for half a second turns the press into one.
     let hold_id = egui::Id::unique(("canvas_hold", app.pane));
@@ -379,17 +506,73 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         events.push(PointerEvent { kind: PointerKind::Down, pos: p, mods: Mods { alt: true, ..m }, clicks: 1 });
     }
     if down && released {
-        note_release(ui, clicks_id, latest, now);
-        let p = latest.unwrap_or(rect.center());
+        note_release(ui, clicks_id, drag_pos, now, press.is_some_and(|st| st.dragging));
+        let p = drag_pos.unwrap_or(rect.center());
         events.push(PointerEvent { kind: PointerKind::Up, pos: pos(p), mods: m, clicks: 1 });
         down = false;
+        press = None;
     } else if !down && let Some(p) = resp.hover_pos() {
         events.push(PointerEvent { kind: PointerKind::Move, pos: pos(p), mods: m, clicks: 1 });
     }
-    ui.data_mut(|d| d.insert_temp(down_id, down));
+    ui.data_mut(|d| {
+        d.insert_temp(down_id, down);
+        if let Some(st) = press.filter(|_| down) {
+            d.insert_temp(press_id, st);
+        } else {
+            d.remove::<CanvasPress>(press_id);
+        }
+    });
     for e in events {
-        if let Err(err) = app.session.pointer(&e, vi) {
-            app.status(err.to_string());
+        // A committed table gesture says what it changed.
+        use designcraft_engine::cmd::table::{TableGesture, duplicated_tracks, selected_table_size};
+        let up = e.kind == PointerKind::Up;
+        let size_before = if up { selected_table_size(&app.session) } else { None };
+        app.session.committed_table_gesture = None;
+        let result = app.session.pointer(&e, vi);
+        let committed = app.session.committed_table_gesture.take().filter(|_| up);
+        let gesture = committed.or_else(|| if up { duplicated_tracks(size_before, selected_table_size(&app.session)) } else { None });
+        if let Err(err) = result {
+            let err = err.to_string();
+            // A press on a repeated header or footer row is refused away from the keyboard focus:
+            // the status line says why, and so does the live region.
+            match app.session.repeated_row_at(e.pos, vi.zoom).filter(|text| *text == err) {
+                Some(text) => {
+                    let text = crate::i18n::tr(&app.ui.language, text).to_string();
+                    app.status_announced(text);
+                }
+                None => app.status(err),
+            }
+        } else if let Some(g) = gesture
+            && app.session.active().is_some_and(|st| st.interaction.is_none())
+        {
+            let (msg, n) = match g {
+                TableGesture::Tracks { column, change } => {
+                    let n = change.unsigned_abs();
+                    let msg = match (change > 0, column, n == 1) {
+                        (true, false, true) => "Added 1 row",
+                        (true, false, false) => "Added {n} rows",
+                        (true, true, true) => "Added 1 column",
+                        (true, true, false) => "Added {n} columns",
+                        (false, false, true) => "Removed 1 row",
+                        (false, false, false) => "Removed {n} rows",
+                        (false, true, true) => "Removed 1 column",
+                        (false, true, false) => "Removed {n} columns",
+                    };
+                    (msg, n)
+                }
+                TableGesture::ResizedTable => ("Resized table", 0),
+                TableGesture::Duplicated { column, n } => (
+                    match (column, n == 1) {
+                        (true, true) => "Duplicated 1 column",
+                        (true, false) => "Duplicated {n} columns",
+                        (false, true) => "Duplicated 1 row",
+                        (false, false) => "Duplicated {n} rows",
+                    },
+                    n,
+                ),
+            };
+            let text = crate::i18n::tr(&app.ui.language, msg).replace("{n}", &n.to_string());
+            craft_ui_widgets::contract::announce(ui.ctx(), text, craft_ui_widgets::contract::Politeness::Polite);
         }
     }
     app.after_engine();
@@ -401,7 +584,8 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         && let Some(o) = resp.interact_pointer_pos().filter(|o| in_view(*o))
     {
         let kind = context_target(app, xf.to_canvas(o), xf.zoom);
-        ui.data_mut(|d| d.insert_temp(context_menu_id(app.pane), MenuRequest { kind, open: true }));
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.data_mut(|d| d.insert_temp(context_menu_id(app.pane), MenuRequest { kind, at: o, pass, fresh: true }));
         ui.ctx().request_repaint();
     }
     if resp.clicked() || resp.drag_started() {
@@ -415,36 +599,39 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     // Keyboard for the active tool. A field focused when the frame began keeps this frame's keys.
     let field_id = field_focused_id(ui.ctx());
     let field = ui.ctx().text_edit_focused() || ui.data(|d| d.get_temp::<bool>(field_id)).unwrap_or(false);
-    if menu_open || modal_open(app) || (field && !resp.has_focus()) || !keyboard_pane(app) {
+    let panel_cell = crate::panels::special_characters::cell_has_focus(ui.ctx());
+    if menu_open || modal_open(app) || (field && !resp.has_focus()) || panel_cell || !keyboard_pane(app) {
         return;
     }
+    canvas_events(app, ui, wants_text, vi);
+    finish_pending_ime_delete(app, ui.ctx());
+    let _ = DVec2::ZERO;
+}
+
+/// One pass's keyboard events for the canvas: the input method, typing, the clipboard and the active tool's keys.
+fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: designcraft_engine::ViewInfo) {
     // Keys of a frame that began composing are the IME's too (a Backspace that empties the marked
     // text must not delete the character before it).
     let composing_at_start = app.session.tool_composing();
     let evs = ui.input(|i| i.events.clone());
-    // Native only: egui-winit sends a ⌘+V chord as a paste without its key press, so the modifiers
-    // held at the paste tell Paste in Place from Paste. The web also gets the key press, and the
-    // shortcut table has already run the command. A chord's modifiers may be released in the same
-    // frame, hence the modifiers held at each event.
-    #[cfg(not(target_arch = "wasm32"))]
+    // The modifiers held at each event: they may be released later in the same frame. Shift+Space
+    // needs them, and so does Paste in Place natively, where egui-winit sends a ⌘+V chord as a
+    // paste without its key press (the web also gets the key press, and the shortcut table has
+    // already run the command).
     let mut held =
         ui.data(|d| d.get_temp::<(egui::Modifiers, egui::Modifiers)>(modifiers_id())).map_or_else(|| ui.input(|i| i.modifiers), |(start, _)| start);
     for e in evs {
         restart_caret_blink(ui.ctx(), &e);
+        if let egui::Event::ModifiersChanged(m) = &e {
+            held = *m;
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        let chord = {
-            if let egui::Event::ModifiersChanged(m) = &e {
-                held = *m;
-            }
-            if matches!(e, egui::Event::Paste(_)) { crate::menus::paste_chord_command(app, held) } else { None }
-        };
+        let chord = if matches!(e, egui::Event::Paste(_)) { crate::menus::paste_chord_command(app, held) } else { None };
         let composing = composing_at_start || app.session.tool_composing();
         match e {
             egui::Event::Ime(ime) if wants_text => ime_event(app, ui.ctx(), ime, vi),
             // Keys the IME passes through come as text only while nothing is marked.
-            egui::Event::Text(t) if wants_text && !composing => {
-                let _ = app.run("text.insert", json!({"text": t}));
-            }
+            egui::Event::Text(t) if wants_text && !composing => insert_typed(app, &t, held.shift),
             // The IME owns the keyboard until it commits: no typing, clipboard or editing keys.
             egui::Event::Text(_)
             | egui::Event::Paste(_)
@@ -453,6 +640,19 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
             | egui::Event::Cut
             | egui::Event::Key { .. }
                 if composing => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            egui::Event::Paste(t) if chord.is_some() => {
+                if let Some(id) = chord
+                    && crate::menus::enabled(app, id)
+                {
+                    if id == "edit.pasteInPlace" && wants_text && !t.is_empty() {
+                        let _ = app.run_clipboard_paste_event(id, json!({"text": t}));
+                    } else {
+                        let params = if wants_text && !t.is_empty() { json!({"text": t}) } else { serde_json::Value::Null };
+                        crate::menus::activate(app, id, &params);
+                    }
+                }
+            }
             egui::Event::Paste(t) if wants_text => {
                 // Formatted when the system clipboard still holds what was copied here;
                 // Shift (⇧⌘V) pastes without formatting.
@@ -469,15 +669,6 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
                 let id = if matches!(e, egui::Event::Cut) { "edit.cut" } else { "edit.copy" };
                 let _ = app.run(id, json!({}));
             }
-            // Paste in Place's chord (⌘⌥⇧V unless rebound) arrives as a paste too.
-            #[cfg(not(target_arch = "wasm32"))]
-            egui::Event::Paste(_) if chord.is_some() => {
-                if let Some(id) = chord
-                    && crate::menus::enabled(app, id)
-                {
-                    crate::menus::activate(app, id, &serde_json::Value::Null);
-                }
-            }
             // Without a native menu bar the copy and paste keys arrive only as these events.
             egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) if !app.native_menu => {
                 let (id, params) = match e {
@@ -490,12 +681,80 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
                     crate::menus::activate(app, id, &params);
                 }
             }
-            egui::Event::Key { key, pressed: true, modifiers, .. } => tool_key(app, key, modifiers, vi),
+            egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                let before = table_selection(app);
+                tool_key(app, key, modifiers, vi);
+                announce_table_move(app, ui.ctx(), before);
+            }
             _ => {}
         }
     }
-    finish_pending_ime_delete(app, ui.ctx());
-    let _ = DVec2::ZERO;
+}
+
+/// The text and cell selection, for comparing before and after a key or a command, with the
+/// document they belong to: a selection in another document is no table move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TableSelection {
+    doc: Option<(u64, u64)>,
+    text: Option<designcraft_doc::TextSel>,
+    cells: Option<designcraft_doc::TableSel>,
+}
+
+pub(crate) fn table_selection(app: &DesignApp) -> TableSelection {
+    app.session.doc().map_or(TableSelection { doc: None, text: None, cells: None }, |d| TableSelection {
+        doc: Some((d.uid, d.identity_epoch)),
+        text: d.selection.text,
+        cells: d.selection.cells,
+    })
+}
+
+/// Keeps the selection from before a change made away from the canvas's key handling, so the
+/// canvas announces it on its next frame. A kept selection from another document gives way, so
+/// a document switch followed by a change in the new document still announces that change.
+pub(crate) fn announce_table_change_later(app: &mut DesignApp, before: TableSelection) {
+    if table_selection(app) != before {
+        match &mut app.ui.table_announce_from {
+            Some(kept) if kept.doc == before.doc => {}
+            slot => *slot = Some(before),
+        }
+    }
+}
+
+/// Says where a key moved the selection in a table, through the window's polite live region:
+/// the new cell range, a selected table, the new cell, or the caret leaving the table.
+fn announce_table_move(app: &DesignApp, ctx: &egui::Context, before: TableSelection) {
+    let after = table_selection(app);
+    if after == before || after.doc != before.doc {
+        return;
+    }
+    let Ok(d) = app.session.doc() else { return };
+    let lang = &app.ui.language;
+    let table_cell = |t: Option<designcraft_doc::TextSel>| t.and_then(|t| t.cell).filter(|c| c.footnote_id().is_none());
+    // A text range in a story (not a cell) that takes in a table's anchor character.
+    let covers_table = |t: Option<designcraft_doc::TextSel>| {
+        t.filter(|t| t.cell.is_none() && !t.is_caret())
+            .and_then(|t| d.doc.story(t.story).and_then(|s| s.text.get(t.range())))
+            .is_some_and(|r| r.contains(designcraft_doc::TABLE_ANCHOR))
+    };
+    let text = if let Some(sel) = after.cells.filter(|_| after.cells != before.cells) {
+        let n = d.doc.story(sel.story).and_then(|s| s.find_table(sel.table)).map_or(0, |t| t.selected_owners(sel.range).len());
+        if n == 1 {
+            crate::i18n::tr(lang, "1 cell selected").to_owned()
+        } else {
+            crate::i18n::tr(lang, "{n} cells selected").replace("{n}", &n.to_string())
+        }
+    } else if covers_table(after.text) && !covers_table(before.text) {
+        crate::i18n::tr(lang, "Table selected").to_owned()
+    } else if let Some(c) =
+        table_cell(after.text).filter(|c| table_cell(before.text) != Some(*c) || (before.cells.is_some() && after.cells.is_none()))
+    {
+        crate::i18n::tr(lang, "Row {r}, column {c}").replace("{r}", &(c.row + 1).to_string()).replace("{c}", &(c.col + 1).to_string())
+    } else if table_cell(before.text).is_some() && after.text.is_some_and(|t| t.cell.is_none()) {
+        crate::i18n::tr(lang, "Before table").to_owned()
+    } else {
+        return;
+    };
+    craft_ui_widgets::contract::announce(ctx, text, craft_ui_widgets::contract::Politeness::Polite);
 }
 
 /// A key for the active tool (caret movement, nudging, Backspace); Escape it leaves alone
@@ -513,11 +772,15 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
         egui::Key::Tab => ToolKey::Tab,
         egui::Key::Home => ToolKey::Home,
         egui::Key::End => ToolKey::End,
+        egui::Key::PageUp => ToolKey::PageUp,
+        egui::Key::PageDown => ToolKey::PageDown,
         _ => return,
     };
     let m = Mods { shift: modifiers.shift, alt: modifiers.alt, cmd: modifiers.command, ctrl: modifiers.ctrl, space: false };
+    // An Escape the tool did not take deselects, as everywhere else, only with no gesture in progress.
+    let busy = app.session.tool_busy();
     let handled = app.session.tool_key(k, m, vi).unwrap_or(false);
-    if !handled && k == ToolKey::Escape {
+    if !handled && k == ToolKey::Escape && !busy {
         let _ = app.run("edit.deselectAll", json!({}));
     }
     app.after_engine();
@@ -528,7 +791,13 @@ fn tool_key(app: &mut DesignApp, key: egui::Key, modifiers: egui::Modifiers, vi:
 /// `modifiers` are those held in that window; egui-winit sends ⌘C, ⌘X and ⌘V as `Copy`, `Cut`
 /// and `Paste` without their key press.
 pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
-    if !keyboard_pane(app) || modal_open(app) || app.session.wants_text() || app.session.tool_composing() {
+    // Presentation is for viewing: the canvas takes no keys there.
+    if !keyboard_pane(app)
+        || modal_open(app)
+        || app.session.wants_text()
+        || app.session.tool_composing()
+        || app.ui.screen_mode == ScreenMode::Presentation
+    {
         return;
     }
     let vi = app.view_info();
@@ -551,7 +820,9 @@ pub(crate) fn forwarded_keys(app: &mut DesignApp, events: Vec<egui::Event>, modi
                 continue;
             }
             (egui::Event::Key { key, pressed: true, modifiers, .. }, _) => {
+                let before = table_selection(app);
                 tool_key(app, key, modifiers, vi);
+                announce_table_change_later(app, before);
                 continue;
             }
             _ => continue,
