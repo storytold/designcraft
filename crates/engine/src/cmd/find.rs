@@ -1393,7 +1393,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             if clips_here && let Some((sl, source)) = slice.as_mut() {
                 let layer = super::object::story_layer(d, sid);
                 if let Some(source) = source.take() {
-                    super::edit::adopt_text(d, sl, &source, super::edit::copied_tables(&cut_out), layer)?;
+                    super::edit::adopt_text(d, sl, &source, super::edit::copied_tables(&cut_out), Some(layer))?;
                 } else {
                     // The story before this one shows the copied text frames now: these get stories of their own.
                     let stories = d.anchored_stories(sl);

@@ -183,6 +183,7 @@ fn paste_over_with<T>(
     }
     check_fit(target_table(s, target)?, target.r0, target.c0, rows, cols)?;
     let CellTarget { story, table, r0, c0 } = *target;
+    let cache = Arc::clone(&s.cache);
     s.edit(|d, sel| {
         let ready = prep(d)?;
         let styles = Arc::clone(&d.styles);
@@ -210,6 +211,7 @@ fn paste_over_with<T>(
         }
         let area = t.expand_range(CellRange::new(r0, c0, r0 + rows - 1, c0 + cols - 1));
         let (row, col) = t.owner(area.r0, area.c0);
+        crate::cmd::object::put_cells_on_layers(d, &cache, story, table, CellRange::new(r0, c0, r0 + rows - 1, c0 + cols - 1));
         let frame = sel.text.filter(|x| x.story == story).and_then(|x| x.frame);
         *sel = Selection {
             cells: Some(TableSel { story, table, range: area }),
@@ -320,7 +322,6 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
     let regions = own.map_or_else(|| source.styles.region_names(&copy, copy.track_range(false, 0, rows)), |c| (*c.regions).clone());
     let (mut slice, source) = ((**slice).clone(), source.clone());
     let story = target.story;
-    let layer = crate::cmd::object::cell_layer(s, story, designcraft_doc::CellAddr { table: target.table, row: target.r0, col: target.c0 })?;
     paste_over_with(
         s,
         &target,
@@ -336,7 +337,7 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
                     Arc::make_mut(t).style.clear();
                 }
             }
-            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells, layer)?;
+            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells, None)?;
             let mut copy = super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))?;
             d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
             let chains = from.copied_chains(&regions, &copy.cells);

@@ -50,9 +50,9 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
     let (at, nb) = if after { (last + 1, last) } else { (first, first) };
     let (story, table) = (g.story, g.table);
     let frame = s.doc()?.selection.text.filter(|t| t.story == story).and_then(|t| t.frame);
-    let layer = crate::cmd::object::cell_layer(s, story, CellAddr { table, row: if cols { r.r0 } else { nb }, col: if cols { nb } else { r.c0 } })?;
+    let cache = std::sync::Arc::clone(&s.cache);
     s.edit(|d, sel| {
-        let (mut src, from) = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source, layer)?;
+        let (mut src, from) = crate::cmd::edit::adopt_tracks(d, (*copy.table).clone(), &copy.source)?;
         // The copied cells' chains where they were copied from.
         let chains = from.copied_chains(&copy.regions, &src.cells);
         d.fresh_cell_table_ids(story, &mut src);
@@ -63,6 +63,7 @@ fn paste_tracks(s: &mut Session, p: &Value, after: bool, id: &str) -> Result<Val
             .map_err(|e| bad(id, e))?;
         let range = t.track_range(cols, at, n);
         let (row, col) = t.owner(range.r0, range.c0);
+        crate::cmd::object::put_cells_on_layers(d, &cache, story, table, range);
         *sel = Selection {
             cells: Some(TableSel { story, table, range }),
             text: Some(TextSel { story, anchor: 0, focus: 0, frame, cell: Some(CellAddr { table, row, col }) }),

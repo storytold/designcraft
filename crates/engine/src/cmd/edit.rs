@@ -126,16 +126,16 @@ pub(crate) fn track_source(doc: &designcraft_doc::Document, table: &designcraft_
 
 /// Copied tracks `table` pasted into `d`: their cells' content adopted as a text paste's is
 /// ([`adopt_text`]), so graphics, anchored objects, styles and swatches come over with fresh ids.
-/// Also returns `src`'s styles with their swatches named as here, which the cells come from.
+/// Also returns `src`'s styles with their swatches named as here, which the cells come from. The
+/// caller puts the objects on layers once the tracks are in.
 pub(crate) fn adopt_tracks(
     d: &mut designcraft_doc::Document,
     table: designcraft_doc::Table,
     src: &designcraft_doc::Document,
-    layer: designcraft_doc::LayerId,
 ) -> Result<(designcraft_doc::Table, Arc<designcraft_doc::Styles>)> {
     let id = table.id;
     let mut slice = track_slice(table);
-    let from = adopt_text(d, &mut slice, src, CopiedTables::Cells, layer)?;
+    let from = adopt_text(d, &mut slice, src, CopiedTables::Cells, None)?;
     let table = slice.tables.remove(&id).map(Arc::unwrap_or_clone).unwrap_or_else(|| designcraft_doc::Table::new(id, 1, 1, 0, 0, 0.0));
     Ok((table, from))
 }
@@ -237,13 +237,15 @@ fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) 
 /// fresh ids for its anchored items and copies of the stories its anchored text frames show; the
 /// styles, swatches and text variables it names that `d` lacks. Its tables land on the styles
 /// here, its own ones as `top` says. Returns `src`'s styles with their swatches named as here:
-/// what cells of `slice` that the caller settles come from.
+/// what cells of `slice` that the caller settles come from. Its anchored objects go on `layer`;
+/// with `None` the caller puts them on layers once they have landed
+/// ([`put_cells_on_layers`](super::object::put_cells_on_layers)).
 pub(crate) fn adopt_text(
     d: &mut designcraft_doc::Document,
     slice: &mut designcraft_doc::Story,
     src: &designcraft_doc::Document,
     top: CopiedTables,
-    layer: designcraft_doc::LayerId,
+    layer: Option<designcraft_doc::LayerId>,
 ) -> Result<Arc<designcraft_doc::Styles>> {
     let refs: std::collections::BTreeSet<designcraft_doc::AssetId> = designcraft_doc::story_asset_refs(slice).into_iter().collect();
     let mut map = std::collections::HashMap::new();
@@ -257,7 +259,9 @@ pub(crate) fn adopt_text(
     designcraft_doc::remap_story_assets(slice, &map);
     let landing = TableLanding::begin(d, src, &Copied { slice: Some(slice), ..Default::default() });
     d.adopt_anchored_from(slice, src);
-    super::object::put_text_on_layer(d, slice, layer);
+    if let Some(layer) = layer {
+        super::object::put_text_on_layer(d, slice, layer);
+    }
     let adopted = d.adopt_text_styles_and_swatches(src, slice)?;
     super::style::drop_adopted_taken_shortcuts(d, &adopted);
     let stories: Vec<designcraft_doc::StoryId> = d.anchored_stories(slice).into_keys().collect();
@@ -387,7 +391,7 @@ fn paste_slice(
     check_paste_depth(&s.doc()?.doc, t.story, t.cell, &slice, "edit.paste")?;
     let layer = super::object::text_layer(s, &t)?;
     s.edit(|d, sel| {
-        adopt_text(d, &mut slice, source, tables, layer)?;
+        adopt_text(d, &mut slice, source, tables, Some(layer))?;
         let (end, r, at, slice_len, before) = {
             let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
             let r = t.range();
@@ -733,7 +737,7 @@ fn paste_text_frame(
         };
         let (id, sid) = d.add_text_frame(sr, rect(max_h), lid, &text, para)?;
         if let Some((mut sl, source)) = slice {
-            adopt_text(d, &mut sl, &source, copied_tables(&cut_out), lid)?;
+            adopt_text(d, &mut sl, &source, copied_tables(&cut_out), Some(lid))?;
             let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             st.insert_story(0, &sl);
             // A first paragraph that captions a pasted table follows that table to its new id. Into

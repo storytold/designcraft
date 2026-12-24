@@ -201,6 +201,11 @@ impl Story {
     pub fn for_each_anchored_item_mut(&mut self, f: &mut dyn FnMut(&mut Item)) {
         items_mut(self, 0, f);
     }
+
+    /// Does this text, its table cells or its notes hold anchored objects?
+    pub fn has_anchored_items(&self) -> bool {
+        has_items(self)
+    }
 }
 
 /// Does `st` (or a footnote or cell in it) hold anchored objects?

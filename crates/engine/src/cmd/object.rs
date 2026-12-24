@@ -3241,9 +3241,49 @@ pub(crate) fn text_layer(s: &Session, t: &TextSel) -> Result<designcraft_doc::La
     Ok(frame_layer(&s.doc()?.doc, text_selection_frames(s, t).first().copied()))
 }
 
-/// [`text_layer`] of a cell of a table in `story`.
-pub(crate) fn cell_layer(s: &Session, story: StoryId, cell: designcraft_doc::CellAddr) -> Result<designcraft_doc::LayerId> {
-    text_layer(s, &TextSel { story, anchor: 0, focus: 0, frame: None, cell: Some(cell) })
+/// Put the objects anchored in the cells of `range`, which just landed in table `table` of `story`, on the layer of the
+/// frame that shows their cell: the cells of one paste can land in several frames of the story, on different layers.
+/// Cells that no frame shows yet go with the last frame, where the story goes on.
+pub(crate) fn put_cells_on_layers(
+    d: &mut Document,
+    cache: &designcraft_compose::Cache,
+    story: StoryId,
+    table: u64,
+    range: designcraft_doc::CellRange,
+) {
+    let Some(st) = d.story(story) else { return };
+    let Some(t) = st.find_table(table) else { return };
+    // Most pastes hold no objects: these need no layout.
+    let mut landed: Vec<(usize, usize)> = (range.r0..=range.r1)
+        .flat_map(|r| (range.c0..=range.c1).map(move |c| (r, c)))
+        .filter(|&(r, c)| t.cell(r, c).is_some_and(|cell| cell.text.has_anchored_items()))
+        .collect();
+    if landed.is_empty() {
+        return;
+    }
+    let owners = t.owners();
+    landed.retain(|&(r, c)| owners.get(r * t.ncols() + c) == Some(&(r, c)));
+    let cs = cache.get(d, story, None);
+    let cells: Vec<_> = landed
+        .into_iter()
+        .map(|(r, c)| {
+            let shown = designcraft_compose::find_cell(&cs, table, r, c).and_then(|(fi, ..)| cs.frames.get(fi)).map(|f| f.frame);
+            (r, c, frame_layer(d, shown.or(st.frames.last().copied())))
+        })
+        .collect();
+    let mut stories = Vec::new();
+    if let Some(t) = d.story_mut(story).and_then(|st| st.find_table_mut(table)) {
+        for (r, c, layer) in cells {
+            if let Some(cell) = t.cell_mut(r, c) {
+                let mut inner = Vec::new();
+                cell.text.for_each_anchored_item_mut(&mut |it| put_item_on_layer(it, layer, &mut inner));
+                stories.push((inner, layer));
+            }
+        }
+    }
+    for (inner, layer) in stories {
+        put_stories_on_layer(d, inner, layer);
+    }
 }
 
 /// The layer of the first frame of `story`.

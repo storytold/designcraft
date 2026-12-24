@@ -1029,7 +1029,7 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
     const ID: &str = "file.place";
     // The page's graphics link to the files the package names unless `embed`.
     let embed = p.get("embed").and_then(Value::as_bool) == Some(true);
-    let (src, story_warnings) = if format == Some(craft_file_formats::Format::Idml) && embed {
+    let (mut src, story_warnings) = if format == Some(craft_file_formats::Format::Idml) && embed {
         crate::cmd::interchange::import_idml_confined_report(bytes, str_param(p, "path").map(std::path::Path::new), 0)
             .map_err(|e| bad(ID, e.to_string()))?
     } else if format == Some(craft_file_formats::Format::Idml) {
@@ -1060,11 +1060,20 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
     let (si, pi) = src.page_loc(page - 1).ok_or_else(|| bad(ID, "no such page"))?;
     let sp = &src.spreads[si];
     let pr = sp.pages[pi].bounds();
-    let ids: Vec<ItemId> = sp.items.iter().filter(|it| !it.hidden && sp.page_at_x(it.bounds().center().x) == Some(pi)).map(|it| it.id).collect();
+    let shown = |it: &designcraft_doc::Item| !it.hidden && src.layer(it.layer).is_none_or(|l| l.visible);
+    let ids: Vec<ItemId> = sp.items.iter().filter(|it| shown(it) && sp.page_at_x(it.bounds().center().x) == Some(pi)).map(|it| it.id).collect();
     if ids.is_empty() {
         return Err(bad(ID, format!("page {page} has no objects")));
     }
     let ids = crate::cmd::object::by_layer(&src, ids);
+    // The objects leave their layers, so what a nonprinting layer said they say themselves.
+    for id in &ids {
+        if src.item(*id).and_then(|it| src.layer(it.layer)).is_some_and(|l| !l.printable)
+            && let Some(it) = src.item_mut(*id)
+        {
+            it.nonprinting = true;
+        }
+    }
     let layer = s.doc()?.active_layer;
     let to = crate::cmd::spread_param(p, ID)?;
     let off = match (p.get("x").and_then(Value::as_f64), p.get("y").and_then(Value::as_f64)) {

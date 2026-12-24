@@ -253,3 +253,129 @@ fn objects_in_pasted_cells_rows_and_tables_take_the_layer_of_the_frame() {
         assert!(on.len() == 3 && on.iter().all(|l| *l == middle), "{what}: {on:?}");
     }
 }
+
+/// A 2 × 2 table in a story of two frames with these heights, on two layers; the caret is in the table. Returns the frames, story and table, and the two layers.
+fn table_over_two_frames(s: &mut Session, heights: [f64; 2]) -> ([u64; 2], Value, Value, [LayerId; 2]) {
+    let first = run(s, "frame.create", json!({"rect": [40, 40, 300, 40.0 + heights[0]], "content": "text"}));
+    let table = run(s, "table.insert", json!({"rows": 2, "cols": 2}))["table"].clone();
+    let below = doc(s).item(ItemId(id(&first))).unwrap().layer;
+    let above = id(&run(s, "layer.new", json!({"name": "Second frame"})));
+    let second = id(&run(s, "frame.create", json!({"rect": [40, 320, 300, 320.0 + heights[1]], "content": "text"})));
+    run(s, "text.thread", json!({"from": id(&first), "to": second}));
+    run(s, "table.select", json!({"story": first["story"], "table": table, "rows": [0, 0], "cols": [0, 0]}));
+    ([id(&first), second], first["story"].clone(), table, [below, LayerId(above)])
+}
+
+/// Row, column and layers of the objects in each cell of the table that holds some, with the objects anchored in these.
+fn cell_layers(s: &Session, story: &Value, table: &Value) -> Vec<(usize, usize, Vec<LayerId>)> {
+    let d = doc(s);
+    let t = d.story(designcraft_doc::StoryId(story.as_u64().unwrap())).unwrap().find_table(table.as_u64().unwrap()).unwrap();
+    let mut out = Vec::new();
+    for (r, c) in (0..t.nrows()).flat_map(|r| (0..t.ncols()).map(move |c| (r, c))) {
+        let mut on = Vec::new();
+        for o in &t.cell(r, c).unwrap().text.objects {
+            on.push(o.item.layer);
+            let inner = o.item.text_frame().and_then(|tf| d.story(tf.story));
+            on.extend(inner.into_iter().flat_map(|st| &st.objects).map(|o| o.item.layer));
+        }
+        if !on.is_empty() {
+            out.push((r, c, on));
+        }
+    }
+    out
+}
+
+#[test]
+fn objects_of_one_table_paste_follow_the_frame_each_cell_lands_in() {
+    for (what, rows, copy, cmd, col) in [
+        ("cells", 2, json!({"rows": [0, 1], "cols": [0, 0]}), "edit.paste", 0),
+        ("columns", 2, json!({"what": "column", "rows": [0, 1], "cols": [0, 0]}), "table.pasteAfter", 1),
+        ("rows", 3, json!({"what": "row", "rows": [0, 1], "cols": [0, 1]}), "table.pasteBefore", 0),
+    ] {
+        let mut s = Session::new();
+        run(&mut s, "file.new", json!({}));
+        let source = run(&mut s, "frame.create", json!({"rect": [40, 40, 300, 300], "content": "text"}));
+        let table = run(&mut s, "table.insert", json!({"rows": rows, "cols": 2}))["table"].clone();
+        for row in [0, 1] {
+            anchor_box_in_box(&mut s, json!({"story": source["story"], "table": table, "row": row, "col": 0, "pos": 0}));
+        }
+        let mut select = json!({"story": source["story"], "table": table});
+        select.as_object_mut().unwrap().extend(copy.as_object().unwrap().clone());
+        run(&mut s, "table.select", select);
+        run(&mut s, "edit.copy", json!({}));
+
+        // The empty table fits the first frame; with the pasted boxes only one row does.
+        run(&mut s, "file.new", json!({}));
+        let (_, story, table, [below, above]) = table_over_two_frames(&mut s, [60.0, 380.0]);
+        run(&mut s, cmd, json!({}));
+        let want = vec![(0, col, vec![below; 2]), (1, col, vec![above; 2])];
+        assert_eq!(cell_layers(&s, &story, &table), want, "{what}");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(cell_layers(&s, &story, &table), [], "{what}: one undo step");
+    }
+}
+
+/// A row that has no room when it is pasted belongs to the last frame, which grows to show it, not to the frame the
+/// table starts in.
+#[test]
+fn objects_in_a_pasted_cell_without_room_follow_the_last_frame() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    let ([_, second], story, table, [below, above]) = table_over_two_frames(&mut s, [25.0, 25.0]);
+    run(&mut s, "object.textFrameOptions", json!({"ids": [second], "autoSize": "heightOnly", "autoSizeReference": "topLeft"}));
+    run(&mut s, "layer.activate", json!({"id": below.0}));
+    anchor_box_in_box(&mut s, json!({"story": story, "table": table, "row": 0, "col": 0, "pos": 0}));
+    run(&mut s, "table.select", json!({"story": story, "table": table, "rows": [0, 0], "cols": [0, 0]}));
+    run(&mut s, "edit.copy", json!({}));
+    run(&mut s, "table.select", json!({"story": story, "table": table, "rows": [1, 1], "cols": [0, 0]}));
+    run(&mut s, "edit.paste", json!({}));
+    let on = cell_layers(&s, &story, &table);
+    assert_eq!(on.last(), Some(&(1, 0, vec![above; 2])), "{on:?}");
+    let grown = doc(&s).item(ItemId(second)).unwrap().bounds().height();
+    assert!(grown > 25.0, "the frame grew for the row: {grown}");
+}
+
+#[test]
+fn objects_in_a_row_copied_by_dragging_follow_the_frame_the_copy_lands_in() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    let ([first, _], story, table, [below, above]) = table_over_two_frames(&mut s, [70.0, 380.0]);
+    run(&mut s, "layer.activate", json!({"id": below.0}));
+    anchor_box_in_box(&mut s, json!({"story": story, "table": table, "row": 0, "col": 0, "pos": 0}));
+    let centre = |row: usize| {
+        let d = doc(&s);
+        let cs = s.cache.get(d, designcraft_doc::StoryId(story.as_u64().unwrap()), None);
+        let cell = cs.frames[0].tables[0].cells.iter().find(|c| c.row == row && c.col == 0).unwrap();
+        let p = d.text_xf(d.item(ItemId(first)).unwrap()) * cell.rect.center();
+        [p.x, p.y]
+    };
+    let (from, to) = (centre(0), centre(1));
+    run(&mut s, "table.select", json!({"story": story, "table": table, "rows": [0, 0], "what": "row"}));
+    let r = run(&mut s, "table.dropCells", json!({"frame": first, "from": from, "to": to, "copy": true}));
+    assert_eq!(r["copied"], 1);
+    assert_eq!(cell_layers(&s, &story, &table), [(0, 0, vec![below; 2]), (2, 0, vec![above; 2])]);
+}
+
+#[test]
+fn a_placed_page_keeps_what_its_hidden_and_nonprinting_layers_left_out() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    let layer = |s: &mut Session, name: &str, x: f64, set: Value| {
+        let l = id(&run(s, "layer.new", json!({"name": name})));
+        run(s, "frame.create", json!({"rect": [x, 40, x + 20.0, 80]}));
+        let mut p = json!({"id": l});
+        p.as_object_mut().unwrap().extend(set.as_object().unwrap().clone());
+        run(s, "layer.set", p);
+    };
+    layer(&mut s, "Shown", 40.0, json!({}));
+    layer(&mut s, "Notes", 100.0, json!({"printable": false}));
+    layer(&mut s, "Hidden", 160.0, json!({"visible": false}));
+    let page = crate::cmd::file::base64_encode(&crate::cmd::file::to_bytes(doc(&s)).unwrap());
+
+    run(&mut s, "file.new", json!({}));
+    let r = run(&mut s, "file.place", json!({"base64": page, "name": "page.designcraft", "layoutPage": 1}));
+    assert_eq!(r["items"], 2, "the hidden layer's frame stays out");
+    let group = doc(&s).item(ItemId(id(&r))).unwrap();
+    let nonprinting: Vec<(f64, bool)> = group.children().iter().map(|it| (it.bounds().x0, it.nonprinting)).collect();
+    assert_eq!(nonprinting, [(40.0, false), (100.0, true)]);
+}

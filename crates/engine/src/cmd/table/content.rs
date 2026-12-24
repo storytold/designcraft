@@ -83,13 +83,9 @@ fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, 
     let source = crate::cmd::edit::track_source(&doc, &part);
     let at = if target < lo { target } else { target + 1 };
     let frame = s.doc()?.selection.text.filter(|t| t.story == ts.story).and_then(|t| t.frame);
-    let layer = crate::cmd::object::cell_layer(
-        s,
-        ts.story,
-        CellAddr { table: ts.table, row: if rows { target } else { ts.range.r0 }, col: if rows { ts.range.c0 } else { target } },
-    )?;
+    let cache = std::sync::Arc::clone(&s.cache);
     s.edit(|d, selm| {
-        let (mut part, from) = crate::cmd::edit::adopt_tracks(d, part, &source, layer)?;
+        let (mut part, from) = crate::cmd::edit::adopt_tracks(d, part, &source)?;
         let chains = from.copied_chains(&regions, &part.cells);
         d.fresh_cell_table_ids(ts.story, &mut part);
         let styles = std::sync::Arc::clone(&d.styles);
@@ -101,6 +97,7 @@ fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, 
         // above would otherwise leave the caret's row number naming a different row.
         let range = t.track_range(!rows, at, n);
         let (row, col) = t.owner(range.r0, range.c0);
+        crate::cmd::object::put_cells_on_layers(d, &cache, ts.story, ts.table, range);
         *selm = Selection {
             cells: Some(TableSel { range, ..ts }),
             text: Some(TextSel { story: ts.story, anchor: 0, focus: 0, frame, cell: Some(CellAddr { table: ts.table, row, col }) }),
