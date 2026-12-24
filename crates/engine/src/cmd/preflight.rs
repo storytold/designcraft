@@ -300,6 +300,7 @@ pub fn overset_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
 pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[usize]>) -> Vec<String> {
     let mut out = Vec::new();
     for story in d.stories.values() {
+        out.extend(story_cell_warnings(d, cache, story, pages));
         let last = story.frames.last().copied();
         // A story on a parent page is composed once per page that shows it: its page number
         // markers and variables are that page's, so the same frame can fit on one page and
@@ -317,13 +318,6 @@ pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[u
                     by_count.entry(n).or_default().push(page);
                 }
             }
-            let mut cells: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
-            for (page, cut) in parent_cut_cells(d, cache, story, pages) {
-                for (_, warning) in cut_cell_warnings(&cut) {
-                    cells.entry(warning).or_default().push(page);
-                }
-            }
-            out.extend(cells.into_iter().map(|(warning, ps)| format!("{}: {warning}", page_list(&ps))));
             let item = last.map_or(0, |f| f.0);
             out.extend(
                 by_count.into_iter().map(|(n, ps)| {
@@ -333,14 +327,6 @@ pub(crate) fn overset_warnings_in(d: &Document, cache: &Cache, pages: Option<&[u
             continue;
         }
         let cs = cache.get(d, story.id, None);
-        let page_of_frame = |frame| warned_page(overset_location(d, cache, frame).as_ref(), pages);
-        for (frame, warning) in cut_cell_warnings(&cut_cells(d, story, &cs, |frame| page_of_frame(frame).is_some())) {
-            let Some(page) = page_of_frame(frame) else { continue };
-            out.push(match page {
-                Some(page) => format!("page {}: {warning}", page + 1),
-                None => warning,
-            });
-        }
         if !cs.is_overset() {
             continue;
         }
@@ -446,14 +432,43 @@ fn cut_cells(d: &Document, story: &designcraft_doc::Story, cs: &ComposedStory, w
     out
 }
 
-/// The cut cells of `story` in its frames on parent pages, for each document page of `pages`
-/// (`None`: all) that draws one of them. Each page composes its own copy: a page number there can
-/// take a line more than the parent page's own marker.
+/// The warnings of an export of `pages` (`None`: all) about the cut cells of `story`. Its frames can
+/// be on document pages and parent pages both.
+fn story_cell_warnings(d: &Document, cache: &Cache, story: &designcraft_doc::Story, pages: Option<&[usize]>) -> Vec<String> {
+    if story.tables.is_empty() {
+        return Vec::new();
+    }
+    let mut on_parents: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+    for (page, cut) in parent_cut_cells(d, cache, story, pages) {
+        for (_, warning) in cut_cell_warnings(&cut) {
+            on_parents.entry(warning).or_default().push(page);
+        }
+    }
+    let mut out: Vec<String> = on_parents.into_iter().map(|(warning, ps)| format!("{}: {warning}", page_list(&ps))).collect();
+    let page_of_frame = |frame| {
+        let location = overset_location(d, cache, frame);
+        let on_parent = location.as_ref().is_some_and(|(host, _, _)| parent_page_of(d, *host).is_some());
+        if on_parent { None } else { warned_page(location.as_ref(), pages) }
+    };
+    for (frame, warning) in cut_cell_warnings(&cut_cells(d, story, &cache.get(d, story.id, None), |frame| page_of_frame(frame).is_some())) {
+        let Some(page) = page_of_frame(frame) else { continue };
+        out.push(match page {
+            Some(page) => format!("page {}: {warning}", page + 1),
+            None => warning,
+        });
+    }
+    out
+}
+
+/// The cut cells of `story` in its frames on parent pages, or anchored in text there, for each
+/// document page of `pages` (`None`: all) that draws one of them. Each page composes its own copy:
+/// a page number there can take a line more than the parent page's own marker.
 fn parent_cut_cells(d: &Document, cache: &Cache, story: &designcraft_doc::Story, pages: Option<&[usize]>) -> Vec<(usize, Vec<CutCell>)> {
     if story.tables.is_empty() {
         return Vec::new();
     }
-    let parents: Vec<_> = story.frames.iter().filter_map(|f| parent_item_pages(d, *f).map(|ps| (*f, ps))).collect();
+    let pages_of_frame = |f| parent_item_pages(d, overset_location(d, cache, f)?.0);
+    let parents: Vec<_> = story.frames.iter().filter_map(|f| pages_of_frame(*f).map(|ps| (*f, ps))).collect();
     let showing: std::collections::BTreeSet<usize> = parents.iter().flat_map(|(_, ps)| ps.iter().copied()).collect();
     showing
         .into_iter()
@@ -471,17 +486,24 @@ fn parent_cut_cells(d: &Document, cache: &Cache, story: &designcraft_doc::Story,
 fn cut_cell_issues(d: &Document, cache: &Cache, story: &designcraft_doc::Story, cs: &ComposedStory) -> Vec<Issue> {
     let on_pages = parent_cut_cells(d, cache, story, None);
     // A parent page's own copy counts only while no document page draws it.
-    let own = cut_cells(d, story, cs, |frame| on_pages.is_empty() || parent_page_of(d, frame).is_none());
+    let on_parent = |frame| overset_location(d, cache, frame).is_some_and(|(host, _, _)| parent_page_of(d, host).is_some());
+    let own = cut_cells(d, story, cs, |frame| on_pages.is_empty() || !on_parent(frame));
     let mut found: Vec<(CutCell, Vec<usize>)> = own.into_iter().map(|c| (c, Vec::new())).collect();
-    let mut at = std::collections::HashMap::new();
+    let mut at: std::collections::HashMap<_, _> = found.iter().enumerate().map(|(i, (c, _))| ((c.table, c.row, c.col), i)).collect();
     for (page, cells) in on_pages {
         for c in cells {
             let i = *at.entry((c.table, c.row, c.col)).or_insert(found.len());
             match found.get_mut(i) {
                 Some((most, pages)) => {
+                    // A header that repeats in a document page's frame too: that page is named with these.
+                    if pages.is_empty() {
+                        pages.extend(overset_location(d, cache, most.frame).and_then(|(_, page, _)| page));
+                    }
                     most.chars = most.chars.max(c.chars);
                     most.notes = most.notes.max(c.notes);
-                    pages.push(page);
+                    if let Err(i) = pages.binary_search(&page) {
+                        pages.insert(i, page);
+                    }
                 }
                 None => found.push((c, vec![page])),
             }
