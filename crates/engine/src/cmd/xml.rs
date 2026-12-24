@@ -1822,6 +1822,7 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
 /// (export indents every line it writes): neither is a paragraph.
 fn own_lines(own: Body, paras: &mut Vec<XPara>, tables: &mut Vec<XTable>) {
     let indent = |c: char| matches!(c, ' ' | '\t' | '\r');
+    let anchor = designcraft_doc::story::TABLE_ANCHOR;
     // Each line with where it starts in the text.
     let mut lines: Vec<(usize, &str)> = Vec::new();
     let mut at = 0;
@@ -1839,9 +1840,25 @@ fn own_lines(own: Body, paras: &mut Vec<XPara>, tables: &mut Vec<XTable>) {
         if line.trim_end_matches('\r').is_empty() {
             continue;
         }
-        let text = line.trim_matches(indent);
-        let start = at + line.len() - line.trim_start_matches(indent).len();
-        paras.push(XPara { style: None, text: text.to_string(), runs: own.runs_in(start, text.len()) });
+        // A table is a paragraph of its own (its anchor), as in a mapped paragraph ([`Body::blocks`]).
+        let mut pieces = Vec::new();
+        let mut from = 0;
+        for (i, _) in line.match_indices(anchor) {
+            pieces.push(from..i);
+            pieces.push(i..i + anchor.len_utf8());
+            from = i + anchor.len_utf8();
+        }
+        pieces.push(from..line.len());
+        let whole = pieces.len() == 1;
+        for r in pieces {
+            let piece = &line[r.clone()];
+            let text = piece.trim_matches(indent);
+            if text.is_empty() && !whole {
+                continue;
+            }
+            let start = at + r.start + piece.len() - piece.trim_start_matches(indent).len();
+            paras.push(XPara { style: None, text: text.to_string(), runs: own.runs_in(start, text.len()) });
+        }
     }
     tables.extend(own.tables);
 }
