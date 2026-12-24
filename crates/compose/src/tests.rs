@@ -18285,3 +18285,60 @@ fn a_tracked_deleted_paragraph_does_not_pull_the_heading_forward() {
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(!cs.is_overset());
 }
+
+/// The glyphs on each line of `text` in a frame `measure` wide, under a mojikumi table whose only change is a half-em
+/// gap after `pair.0` before `pair.1` that may close up to `minimum` of an em.
+fn lines_under_a_gap(text: &str, pair: (i16, i16), minimum: f64, attrs: ParaAttrs, measure: f64) -> Vec<usize> {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, measure, 800.0), ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), ..attrs });
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: pair.0,
+            side_class: pair.1,
+            after: true,
+            minimum,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    all_lines(&compose_story(&d, sid, &ComposeOptions::default())).iter().map(|l| l.glyphs.len()).collect()
+}
+
+#[test]
+fn a_paragraph_without_cjk_text_breaks_the_same_under_every_kinsoku_type() {
+    // The gap between two Latin letters may close up. The kinsoku type is a setting for CJK text: whatever it is, a
+    // Latin paragraph breaks at the same places, at every measure.
+    for align in [Align::Left, Align::LeftJustified] {
+        for step in 0..40 {
+            let measure = 30.0 + 5.0 * f64::from(step);
+            let lines = |kinsoku: Option<&str>| {
+                let attrs = ParaAttrs { kinsoku_type: kinsoku.map(Into::into), align: Some(align), ..Default::default() };
+                lines_under_a_gap("AA AA AA AA AA AA", (18, 18), 0.0, attrs, measure)
+            };
+            let push_in_first = lines(None);
+            for kinsoku in ["KinsokuPushOutFirst", "KinsokuPushOutOnly", "KinsokuPrioritizeAdjustmentAmount"] {
+                assert_eq!(lines(Some(kinsoku)), push_in_first, "{kinsoku}, {align:?}, measure {measure}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gap_on_a_word_space_gives_no_free_squeeze() {
+    // The ideographic space is a word space here, and the gap after it may close up. A word space is glue, not a
+    // character of the line: the shrink of its gap isn't in the line's shrink, so it must not make the word spaces'
+    // own compression free. The paragraph breaks as it does where that gap can't close up at all.
+    let text = "漢 漢漢漢 漢漢\u{3000}漢漢漢漢 漢 漢漢\u{3000}漢漢漢 漢 漢漢漢漢\u{3000}漢漢 漢 漢漢漢 漢漢\u{3000}漢 漢漢漢漢";
+    for step in 0..300 {
+        let measure = 60.0 + 0.5 * f64::from(step);
+        let lines = |minimum: f64| {
+            let attrs = ParaAttrs { align: Some(Align::LeftJustified), treat_ideographic_space_as_space: Some(true), ..Default::default() };
+            lines_under_a_gap(text, (10, 12), minimum, attrs, measure)
+        };
+        assert_eq!(lines(0.0), lines(0.5), "measure {measure}");
+    }
+}

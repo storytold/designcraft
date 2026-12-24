@@ -1026,11 +1026,21 @@ impl CjkLineSums {
     }
 }
 
-/// The mojikumi shrink up to each glyph. Under push out only the gaps aren't squeezed at all.
-fn mojikumi_shrink_sums(glyphs: &[Glyph], kinsoku_priority: u8) -> Vec<f64> {
+/// The mojikumi shrink up to each glyph, of the glyphs the line counts as boxes. A word space is glue and a space
+/// hanging at the paragraph end is no item at all: the shrink of a gap on one isn't in the line's shrink, so it
+/// isn't free either.
+fn mojikumi_shrink_sums(glyphs: &[Glyph], items: &[Item], item_glyphs: &[usize]) -> Vec<f64> {
+    let mut own = vec![0.0; glyphs.len()];
+    for (it, &i) in items.iter().zip(item_glyphs) {
+        if it.kind == Kind::Box
+            && let Some(g) = glyphs.get(i).filter(|g| !g.locked_advance)
+        {
+            own[i] = g.moji.shrink;
+        }
+    }
     let mut sums = vec![0.0; glyphs.len() + 1];
-    for (i, g) in glyphs.iter().enumerate() {
-        sums[i + 1] = sums[i] + if g.locked_advance || kinsoku_priority == 3 { 0.0 } else { g.moji.shrink };
+    for (i, shrink) in own.iter().enumerate() {
+        sums[i + 1] = sums[i] + shrink;
     }
     sums
 }
@@ -1038,11 +1048,11 @@ fn mojikumi_shrink_sums(glyphs: &[Glyph], kinsoku_priority: u8) -> Vec<f64> {
 /// An overfull line (`dz` = what it overruns by, the shrink it has) takes the mojikumi squeeze between glyphs `span`
 /// (plus `edge`, what the line's two edges close up) at no cost, as in InDesign: a line that fits by squeezing within
 /// the table isn't a tight line. Not under push out first or only: InDesign ends the line before the character even
-/// where the line could close up to take it in. Returns the new overrun and shrink. A line left overrunning by a
-/// rounding error fits exactly.
-fn free_squeeze_of_line(kinsoku_priority: u8, dz: (f64, f64), sqp: &[f64], span: (usize, usize), edge: f64, fit_eps: f64) -> (f64, f64) {
+/// where the line could close up to take it in. Not in a paragraph without CJK text either, whose breaks the kinsoku
+/// type leaves alone. Returns the new overrun and shrink. A line left overrunning by a rounding error fits exactly.
+fn free_squeeze_of_line(sp: &Spacing, dz: (f64, f64), sqp: &[f64], span: (usize, usize), edge: f64, fit_eps: f64) -> (f64, f64) {
     let (d, z0) = dz;
-    if d >= 0.0 || kinsoku_priority >= 2 {
+    if d >= 0.0 || !sp.kinsoku_cjk || sp.kinsoku_priority >= 2 {
         return (d, z0);
     }
     let last = sqp.len().saturating_sub(1);
@@ -1059,7 +1069,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let sums = GlyphSums::new(glyphs);
     let cjk_sums = CjkLineSums::new(glyphs, sp.justify);
     let has_tabs = glyphs.iter().any(|g| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB);
-    let sqp = mojikumi_shrink_sums(glyphs, sp.kinsoku_priority);
+    let sqp = mojikumi_shrink_sums(glyphs, items, item_glyphs);
     let first_box = items.iter().find(|i| i.kind == Kind::Box);
     let first_hang = first_box.map_or(0.0, |b| b.hang);
     let first_elastic = first_box.map_or([0.0; 2], |b| b.start_elastic);
@@ -1118,14 +1128,8 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // that fits by squeezing within the table isn't a tight line. Not under push out first
             // or only: InDesign ends the line before the character even where the line could close
             // up to take it in.
-            let (d, z0) = free_squeeze_of_line(
-                sp.kinsoku_priority,
-                (d, z[0]),
-                &sqp,
-                (item_glyphs[n.pos], item_glyphs[b]),
-                it.edge_elastic[1] + n.start_shrink,
-                fit_eps,
-            );
+            let (d, z0) =
+                free_squeeze_of_line(sp, (d, z[0]), &sqp, (item_glyphs[n.pos], item_glyphs[b]), it.edge_elastic[1] + n.start_shrink, fit_eps);
             z[0] = z0;
             // Word spaces take the stretch past every tier; a line without one opens its CJK
             // characters (every box after the break at `n.pos` is on this line). A no-break
