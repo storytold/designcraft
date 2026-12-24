@@ -80,6 +80,10 @@ pub struct Graphic {
     pub size: (f64, f64),
     /// Graphic space (0,0)-(w,h) → frame inner space.
     pub xf: Affine,
+    /// The placed file this graphic was generated from (Type › Convert Graphic to Equation). It
+    /// isn't drawn; referencing it keeps its bytes through save and Package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_asset: Option<AssetId>,
     /// Clipping path: only the part of the graphic inside it shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip: Option<Arc<ClippingPath>>,
@@ -365,6 +369,11 @@ pub fn media_mime(name: &str) -> Option<&'static str> {
 }
 
 impl Graphic {
+    /// Every asset this graphic keeps alive: the one it draws and the file it was generated from.
+    pub fn asset_ids(&self) -> impl Iterator<Item = AssetId> + '_ {
+        std::iter::once(self.asset).chain(self.source_asset)
+    }
+
     /// The part of the graphic its frame shows, in the frame's inner space (bounding boxes);
     /// None when nothing shows.
     pub fn shown_bounds(&self, frame: Rect) -> Option<Rect> {

@@ -35,6 +35,7 @@ pub(crate) fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f6
         clip: None,
         fill: Default::default(),
         color: None,
+        source_asset: None,
     });
     it.alt_text = latex.to_string();
     it.name = "Math".into();

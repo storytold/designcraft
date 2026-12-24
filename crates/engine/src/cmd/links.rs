@@ -2641,6 +2641,7 @@ mod shared_asset_tests {
         );
         it.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: sid,
             size: (4.0, 4.0),
@@ -2689,6 +2690,7 @@ mod shared_asset_tests {
         );
         it.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: missing,
             size: (4.0, 4.0),
@@ -2728,6 +2730,7 @@ mod shared_asset_tests {
         );
         it.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: missing,
             size: (4.0, 4.0),

@@ -209,6 +209,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
             }
             it.content = Content::Graphic(Graphic {
                 transparency: Default::default(),
+                source_asset: None,
                 layer_options: None,
                 asset: aid,
                 size: (bw, bh),
@@ -517,6 +518,7 @@ fn shown_graphic(frame: &Item) -> Option<(&Graphic, Affine)> {
 fn replacing_graphic(frame: &Item, asset: AssetId, size: (f64, f64), xf: Affine) -> Graphic {
     let base = Graphic {
         transparency: Default::default(),
+        source_asset: None,
         layer_options: None,
         asset,
         size,
@@ -738,6 +740,7 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
     let r = s.edit(|d, sel| {
         let graphic = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: aid,
             size: (nw, nh),
@@ -846,6 +849,7 @@ fn drop_into_cell(
             os.apply_to(&mut it);
         }
         it.content = Content::Graphic(Graphic {
+            source_asset: None,
             layer_options: None,
             asset: aid,
             size,
@@ -982,6 +986,7 @@ fn insert_grid_image(
     }
     item.content = Content::Graphic(Graphic {
         transparency: Default::default(),
+        source_asset: None,
         layer_options: None,
         asset,
         size: (nw, nh),

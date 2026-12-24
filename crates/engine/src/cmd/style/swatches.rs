@@ -504,6 +504,7 @@ mod swatch_options_tests {
             // A greyscale image coloured with the swatch, framed and in a table cell (#2306).
             let graphic = designcraft_doc::Graphic {
                 transparency: Default::default(),
+                source_asset: None,
                 layer_options: None,
                 asset: designcraft_doc::AssetId(1),
                 size: (40.0, 30.0),

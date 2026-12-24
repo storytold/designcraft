@@ -549,6 +549,7 @@ mod plate_tests {
         let lid = d.default_layer();
         let graphic = |aid| designcraft_doc::Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: aid,
             size: (100.0, 100.0),

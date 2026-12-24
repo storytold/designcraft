@@ -1452,6 +1452,7 @@ mod image_content_cache_tests {
         for (id, hidden, count) in [(a, None, 1), (a, None, 1), (a, Some(vec!["Hidden".into()]), 2), (b, None, 3), (a, None, 3)] {
             let graphic = designcraft_doc::Graphic {
                 transparency: Default::default(),
+                source_asset: None,
                 asset: id,
                 size: (100.0, 100.0),
                 xf: Affine::IDENTITY,
@@ -1764,6 +1765,7 @@ mod eps_tests {
         );
         item.content = Content::Graphic(designcraft_doc::Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: aid,
             size: (2.0, 1.0),

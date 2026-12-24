@@ -314,6 +314,7 @@ mod tests {
         );
         it.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset: aid,
             size: (100.0, 100.0),

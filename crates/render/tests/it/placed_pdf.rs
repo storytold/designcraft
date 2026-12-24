@@ -84,6 +84,7 @@ fn placed(size: f64, pdf: Vec<u8>) -> Rendered {
         let mut item = Item::new(id, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, size, size)));
         item.content = Content::Graphic(Graphic {
             transparency: Default::default(),
+            source_asset: None,
             layer_options: None,
             asset,
             size: (size, size),

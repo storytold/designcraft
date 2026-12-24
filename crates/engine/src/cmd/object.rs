@@ -1982,6 +1982,7 @@ fn renumber_in(
         Content::Graphic(g) => {
             if adopt {
                 g.asset = adopt_or_dangle(dst, src, g.asset);
+                g.source_asset = g.source_asset.map(|a| adopt_or_dangle(dst, src, a));
             }
         }
         Content::Group { items } => {

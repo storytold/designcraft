@@ -34,6 +34,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                 let r = it.inner_bounds();
                 it.content = Content::Graphic(Graphic {
                     transparency: Default::default(),
+                    source_asset: None,
                     layer_options: None,
                     asset: aid,
                     size: (r.width(), r.height()),
@@ -61,6 +62,7 @@ pub(crate) fn place_media(s: &mut Session, p: &Value, asset: Asset) -> Result<Va
                 }
                 it.content = Content::Graphic(Graphic {
                     transparency: Default::default(),
+                    source_asset: None,
                     layer_options: None,
                     asset: aid,
                     size: (w, h),

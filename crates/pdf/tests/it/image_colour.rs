@@ -58,6 +58,7 @@ fn place(d: &mut Document, aid: AssetId, x: f64, color: Option<ImageColor>) {
     let id = ItemId(d.alloc());
     let mut item = Item::new(id, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(x, 36.0, x + 100.0, 136.0)));
     item.content = Content::Graphic(Graphic {
+        source_asset: None,
         layer_options: None,
         asset: aid,
         size: (100.0, 100.0),

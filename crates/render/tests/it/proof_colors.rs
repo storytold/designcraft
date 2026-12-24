@@ -32,6 +32,7 @@ fn document(profile: ImageProfile) -> Document {
         }),
     );
     let mut graphic = Graphic {
+        source_asset: None,
         transparency: Default::default(),
         layer_options: None,
         asset: aid,
