@@ -3282,6 +3282,8 @@ fn a_table_in_the_next_column_keeps_the_space_after_of_the_paragraph_above() {
     st.insert_table(end, second);
     // Paragraphs: the heading, the two tables, and the empty one after them.
     st.paras[2].para.start_paragraph = Some(StartParagraph::NextColumn);
+    // The tables are set in the columns: their paragraphs do not take the heading's span along.
+    st.paras[1..].iter_mut().for_each(|p| p.para.span_columns = None);
     d.check().unwrap();
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let ft = &cs.frames[0];
