@@ -605,24 +605,48 @@ impl<'a> Ex<'a> {
         if overlays.is_empty() {
             return segs.into_iter().map(|(rr, f)| (rr, f, Vec::new())).collect();
         }
-        let mut cuts: Vec<usize> = overlays.iter().flat_map(|(rr, _)| [rr.start, rr.end]).collect();
+        // One sweep over the overlay boundaries: scanning every overlay for every piece was
+        // quadratic when a GREP style matched every character.
+        let mut starts: Vec<(usize, usize)> = Vec::new();
+        let mut ends: Vec<(usize, usize)> = Vec::new();
+        for (i, (or, _)) in overlays.iter().enumerate().filter(|(_, (or, _))| or.start < or.end) {
+            starts.push((or.start, i));
+            ends.push((or.end, i));
+        }
+        starts.sort_unstable();
+        ends.sort_unstable();
+        let mut cuts: Vec<usize> = starts.iter().chain(&ends).map(|x| x.0).collect();
         cuts.sort_unstable();
         cuts.dedup();
+        // For each boundary, the overlays covering the text from it to the next one, in
+        // application order, so a later overlay still wins.
+        let mut active = std::collections::BTreeSet::new();
+        let (mut starts, mut ends) = (starts.into_iter().peekable(), ends.into_iter().peekable());
+        let bands: Vec<(usize, Vec<usize>)> = cuts
+            .iter()
+            .map(|&at| {
+                while let Some((_, i)) = ends.next_if(|e| e.0 <= at) {
+                    active.remove(&i);
+                }
+                while let Some((_, i)) = starts.next_if(|s| s.0 <= at) {
+                    active.insert(i);
+                }
+                (at, active.iter().copied().collect())
+            })
+            .collect();
+        let covering = |at: usize| -> Vec<String> {
+            let band = bands.partition_point(|b| b.0 <= at).checked_sub(1).and_then(|i| bands.get(i));
+            band.map_or_else(Vec::new, |(_, ids)| ids.iter().filter_map(|&i| overlays.get(i)).map(|(_, st)| st.clone()).collect())
+        };
         let mut out = Vec::with_capacity(segs.len());
         for (rr, f) in segs {
-            if rr.start >= rr.end {
-                let covering = overlays.iter().filter(|(or, _)| or.contains(&rr.start)).map(|(_, st)| st.clone()).collect();
-                out.push((rr, f, covering));
-                continue;
-            }
             let mut at = rr.start;
-            for &c in cuts.iter().filter(|&&c| c > rr.start && c < rr.end) {
-                let covering = overlays.iter().filter(|(or, _)| or.start <= at && or.end >= c).map(|(_, st)| st.clone()).collect();
-                out.push((at..c, f.clone(), covering));
+            let inside = cuts.get(cuts.partition_point(|&c| c <= rr.start)..).unwrap_or_default();
+            for &c in inside.iter().take_while(|&&c| c < rr.end) {
+                out.push((at..c, f.clone(), covering(at)));
                 at = c;
             }
-            let covering = overlays.iter().filter(|(or, _)| or.start <= at && or.end >= rr.end).map(|(_, st)| st.clone()).collect();
-            out.push((at..rr.end, f, covering));
+            out.push((at..rr.end, f, covering(at)));
         }
         out
     }
@@ -710,5 +734,41 @@ impl Marks {
             index: at(designcraft_doc::INDEX_MARK),
             xref: at(designcraft_doc::XREF_MARK),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CharFormat, Ex};
+
+    type Overlay = (std::ops::Range<usize>, String);
+
+    fn covering(run: std::ops::Range<usize>, overlays: &[Overlay]) -> Vec<(std::ops::Range<usize>, Vec<String>)> {
+        Ex::cut_runs_at_overlays(vec![(run, CharFormat::default())], overlays).into_iter().map(|(r, _, st)| (r, st)).collect()
+    }
+
+    /// Each piece of a run lists the overlays covering it, in application order.
+    #[test]
+    fn overlay_cuts_keep_application_order() {
+        let overlays: Vec<Overlay> = [(4..8, "a"), (0..6, "b"), (6..6, "empty"), (2..5, "c")].map(|(r, s)| (r, s.to_string())).into();
+        let got = covering(1..9, &overlays);
+        let want: [(_, &[&str]); 6] =
+            [(1..2, &["b"]), (2..4, &["b", "c"]), (4..5, &["a", "b", "c"]), (5..6, &["a", "b"]), (6..8, &["a"]), (8..9, &[])];
+        assert_eq!(got, want.map(|(r, st)| (r, st.iter().map(|s| s.to_string()).collect::<Vec<_>>())));
+        assert_eq!(covering(3..3, &overlays), [(3..3, vec!["b".to_string(), "c".to_string()])]);
+    }
+
+    /// A GREP style matching every character makes one overlay per character. Checking every
+    /// overlay for every piece takes many seconds at this size; one sweep takes milliseconds.
+    #[test]
+    fn overlay_cuts_do_not_scan_every_overlay_per_piece() {
+        const N: usize = 30_000;
+        let overlays: Vec<Overlay> = (0..N).map(|i| (i..i + 1, "s".to_string())).collect();
+        let started = std::time::Instant::now();
+        let got = covering(0..N, &overlays);
+        let took = started.elapsed();
+        assert_eq!(got.len(), N);
+        assert!(got.iter().all(|(_, st)| st.len() == 1));
+        assert!(took < std::time::Duration::from_secs(3), "took {took:?}");
     }
 }
