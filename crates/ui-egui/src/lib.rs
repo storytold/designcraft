@@ -222,10 +222,12 @@ pub struct DesignApp {
     /// The context the dialogs' wake-up repaints, once the first frame has run.
     #[cfg(not(target_arch = "wasm32"))]
     dialog_wake: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
-    /// The last frame that ended with a dialog open: native dialogs wait until its window has gone
-    /// ([`DesignApp::show_file_dialogs`]).
+    /// The id of the dialog open at the last [`DesignApp::show_file_dialogs`].
     #[cfg(not(target_arch = "wasm32"))]
-    dialog_open_frame: Option<u64>,
+    last_dialog: Option<String>,
+    /// The frame a dialog last closed or was replaced in: native dialogs wait until its window has gone.
+    #[cfg(not(target_arch = "wasm32"))]
+    dialog_closed_frame: Option<u64>,
     pub session: Session,
     pub ui: UiState,
     pub services: Services,

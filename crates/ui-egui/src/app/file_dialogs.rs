@@ -4,8 +4,9 @@
 //! arrives meanwhile (a file dragged from Finder and held over the window) re-enters winit's
 //! handler and aborts the app. So a command that needs a path asks for it with
 //! [`DesignApp::ask_open`] or [`DesignApp::ask_save`] and returns; the host shows the dialog at the
-//! end of the frame ([`DesignApp::show_file_dialogs`]), and the continuation runs with the chosen
-//! path on a later frame. A command given a path (control channel, scripts, tests) never asks.
+//! end of the frame, or once the window of a dialog that just closed has gone
+//! ([`DesignApp::show_file_dialogs`]), and the continuation runs with the chosen path on a later
+//! frame. A command given a path (control channel, scripts, tests) never asks.
 //!
 //! The browser build has no native dialogs: Open goes through `Services::open_async` and the
 //! inbox, and Save hands the suggested name to `Services::download`.
@@ -536,22 +537,26 @@ impl DesignApp {
     ///
     /// egui destroys the window, which enables the main window again, after the frame that no longer shows the dialog:
     /// the one after the frame the dialog closed in. A native dialog runs on a thread of its own, notes whether its
-    /// owner is enabled, disables it, and puts back what it noted. Opened during that change, it can note "disabled"
-    /// and leave the main window refusing every click once it closes.
+    /// owner is enabled, disables it, and enables it again at the end only if it was enabled before. If egui enables the
+    /// main window between the note and the disabling, nothing enables it after the native dialog closes, and it
+    /// refuses every click.
     ///
-    /// A dialog that stays open while it asks for a file doesn't hold it back: its window keeps the main window disabled
-    /// throughout.
+    /// A dialog that stays open while it asks for a file doesn't hold it back.
     #[cfg(not(target_arch = "wasm32"))]
     fn dialog_window_closing(&mut self) -> bool {
         let Some(ctx) = self.dialog_wake.get().filter(|ctx| !ctx.embed_viewports()) else { return false };
         // Frames, not calls: egui can run a frame's ui more than once.
         let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-        if self.ui.dialog.is_some() {
-            self.dialog_open_frame = Some(frame);
-            return false;
+        let open = self.ui.dialog.as_ref().map(|d| d.id.clone());
+        if open != self.last_dialog {
+            // Closed, or replaced by another dialog.
+            if self.last_dialog.is_some() {
+                self.dialog_closed_frame = Some(frame);
+            }
+            self.last_dialog = open;
         }
-        // The last frame that ended with the dialog open, the one it closed in, and the one that destroys its window.
-        let closing = self.dialog_open_frame.is_some_and(|open| frame <= open + 2);
+        // The frame it closed in, and the one that destroys its window.
+        let closing = self.dialog_closed_frame.is_some_and(|closed| frame <= closed + 1);
         if closing {
             ctx.request_repaint();
         }
@@ -979,10 +984,11 @@ mod tests {
     use super::{ALL_FILES, open_filters, picked_save_path, save_dialog_start, suggested_extension};
 
     /// Export PDF closes its dialog and asks where to save. On Windows the dialog's window keeps the main window disabled
-    /// until the end of the next frame, and a native dialog opened before then can leave it disabled for good.
+    /// until egui drops it, and a native dialog opened before then can leave the main window disabled for good.
     #[test]
     fn a_save_dialog_waits_until_the_window_of_the_dialog_that_asked_has_gone() {
         use crate::app::file_dialogs::Bound;
+        use crate::dialogs::Dialog;
         let shown = std::rc::Rc::new(std::cell::Cell::new(false));
         let mut app = crate::DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
         let (saw, mut cancel) = (shown.clone(), answer_with(None));
@@ -994,37 +1000,51 @@ mod tests {
         ctx.set_embed_viewports(false);
         let _ = app.dialog_wake.set(ctx.clone());
         let ask = |app: &mut crate::DesignApp| app.ask_save("Export.pdf", Bound::App, |_, _| Ok(serde_json::Value::Null)).unwrap();
-        // One frame, whose ui runs twice: `act` in the first run, the host's call at the end of both.
-        let frame = |app: &mut crate::DesignApp, act: &dyn Fn(&mut crate::DesignApp)| {
+        let window = |id: &str| egui::ViewportId::from_hash_of(id);
+        // One frame, whose ui runs twice, as after `request_discard`: the open dialog shows its window, `act` runs, and the
+        // host's call ends each run. Returns the windows egui keeps after the frame.
+        let frame = |app: &mut crate::DesignApp, act: &dyn Fn(&mut crate::DesignApp)| -> Vec<egui::ViewportId> {
             let mut runs = 0;
-            ctx.run_ui(egui::RawInput::default(), |ui| {
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if let Some(d) = &app.ui.dialog {
+                    ui.ctx().show_viewport_deferred(window(&d.id), egui::ViewportBuilder::default(), |_, _| {});
+                }
                 if runs == 0 {
                     act(app);
                     ui.ctx().request_discard("a second run in the frame");
                 }
                 runs += 1;
                 app.show_file_dialogs(None::<&NoWindow>);
-            })
-            .drop_without_applying_deltas();
+            });
+            let windows = out.viewport_output.keys().copied().collect();
+            out.drop_without_applying_deltas();
             assert_eq!(runs, 2, "the frame's ui ran twice");
             app.handle_file_dialog_answers();
+            windows
         };
+        let open = |id: &'static str| move |app: &mut crate::DesignApp| app.ui.dialog = Some(Dialog::new(id, serde_json::json!({})));
 
-        frame(&mut app, &|app| app.ui.dialog = Some(crate::dialogs::Dialog::new("alert", serde_json::json!({}))));
-        frame(&mut app, &|app| {
-            ask(app);
-        });
-        assert!(shown.replace(false), "a dialog that stays open gets its file dialog at once");
+        for next in [None, Some("other")] {
+            for _ in 0..4 {
+                frame(&mut app, &open("asks"));
+            }
+            frame(&mut app, &|app| {
+                ask(app);
+            });
+            assert!(shown.replace(false), "a dialog that stays open gets its file dialog at once");
 
-        frame(&mut app, &|app| {
-            app.ui.dialog = None;
-            ask(app);
-        });
-        assert!(!shown.get(), "the frame the dialog closes in still shows its window");
-        frame(&mut app, &|_| {});
-        assert!(!shown.get(), "its window goes only after the next frame");
-        frame(&mut app, &|_| {});
-        assert!(shown.get(), "with the window gone, the save dialog shows");
+            let mut windows = frame(&mut app, &|app| {
+                app.ui.dialog = next.map(|id| Dialog::new(id, serde_json::json!({})));
+                ask(app);
+            });
+            assert!(!shown.get() && windows.contains(&window("asks")), "the frame the dialog closes in still has its window");
+            for _ in 0..5 {
+                let had_window = windows.contains(&window("asks"));
+                windows = frame(&mut app, &|_| {});
+                assert!(!(shown.get() && had_window), "the save dialog showed before the window went (then: {next:?})");
+            }
+            assert!(shown.replace(false), "with the window gone, the save dialog shows (then: {next:?})");
+        }
     }
 
     #[test]
