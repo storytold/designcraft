@@ -88,6 +88,11 @@ pub fn pasted_pixels(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((img.width(), img.height(), img.into_raw()))
 }
 
+/// Whether an encoded clipboard PNG has a physical size and is a readable raster within the paste limits.
+pub fn has_paste_png_resolution(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n") && designcraft_images::raster_resolution(bytes).is_some() && pasted_pixels(bytes).is_some()
+}
+
 /// A raster's pixel size; `None` for vector formats (PDF, SVG, EPS) and unreadable data.
 fn raster_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if designcraft_images::is_pdf(bytes) || designcraft_images::is_svg(bytes) || designcraft_images::is_eps(bytes) {

@@ -1,5 +1,6 @@
-use super::target::{edit_table, target};
-use super::{Result, RowHeightMode, Session, Table, Value, bad, compose, json, ok, str_param};
+use super::target::{Tgt, edit_table, target};
+use super::{CellRange, Result, RowHeightMode, RowKind, Session, Table, Value, bad, compose, json, ok, str_param};
+use designcraft_doc::{Row, StartParagraph};
 
 pub(super) fn set_row_height(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.setRowHeight")?;
@@ -10,8 +11,16 @@ pub(super) fn set_row_height(s: &mut Session, p: &Value) -> Result<Value> {
         Some(o) => return Err(bad("table.setRowHeight", format!("unknown mode `{o}`"))),
         None => None,
     };
-    if h.is_none() && mode.is_none() {
-        return Err(bad("table.setRowHeight", "missing height"));
+    let max = match p.get("maxHeight") {
+        None => None,
+        Some(v) => Some(
+            v.as_f64()
+                .filter(|m| (0.0..=10000.0).contains(m))
+                .ok_or_else(|| bad("table.setRowHeight", "maxHeight must be a number from 0 to 10000"))?,
+        ),
+    };
+    if h.is_none() && mode.is_none() && max.is_none() {
+        return Err(bad("table.setRowHeight", "missing height, mode or maxHeight"));
     }
     edit_table(s, &g, "table.setRowHeight", |t| {
         for row in &mut t.rows[g.range.r0..=g.range.r1] {
@@ -21,9 +30,119 @@ pub(super) fn set_row_height(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(m) = mode {
                 row.mode = m;
             }
+            if let Some(m) = max {
+                row.max_height = m;
+            }
         }
         ok()
     })
+}
+
+pub(super) fn set_keep_options(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "table.setKeepOptions";
+    let start = match p.get("start") {
+        None => None,
+        Some(Value::String(v)) => Some(serde_json::from_value::<StartParagraph>(json!(v)).map_err(|_| bad(CMD, format!("unknown start \"{v}\"")))?),
+        Some(_) => return Err(bad(CMD, "start must be a string")),
+    };
+    let keep = match p.get("keepWithNext") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(CMD, "keepWithNext must be true or false"))?),
+    };
+    if start.is_none() && keep.is_none() {
+        return Err(bad(CMD, "missing start or keepWithNext"));
+    }
+    let g = target(s, p, CMD)?;
+    keep_options(s, &g, start, keep, CMD)
+}
+
+/// A break character typed at a table-cell caret: the caret row starts in the next column, frame
+/// or page instead of the character going into the cell. `None` when the caret row is a header or
+/// footer row, or the table is nested in a cell, where the character is typed as usual.
+pub(crate) fn start_caret_row(s: &mut Session, start: StartParagraph) -> Option<Result<Value>> {
+    const CMD: &str = "text.insert";
+    let g = {
+        let st = s.doc().ok()?;
+        let t = st.selection.text?;
+        let c = t.cell.filter(|c| c.footnote_id().is_none())?;
+        let story = st.doc.story(t.story)?;
+        if !story.takes_row_start(c.table) {
+            return None;
+        }
+        let table = story.find_table(c.table)?;
+        let (row, col) = table.owner(c.row, c.col);
+        if table.rows.get(row)?.kind != RowKind::Body {
+            return None;
+        }
+        Tgt { story: t.story, table: c.table, range: CellRange::cell(row, col) }
+    };
+    let r = keep_options(s, &g, Some(start), None, CMD).map(|mut out| {
+        out["startRow"] = json!(start);
+        out
+    });
+    // The step is the Start Row change, not typing.
+    s.step_label = crate::cmd::find_command("table.setKeepOptions").map(|c| c.label);
+    Some(r)
+}
+
+/// The error for a Start Row on a table that can't take one ([`designcraft_doc::Story::takes_row_start`]).
+pub(crate) const NESTED_START_ROW: &str = "Start Row applies to tables in a story's text";
+
+/// Set Start Row and Keep with Next Row on the body rows of the target range. Header and footer
+/// rows repeat in every fragment, so they are skipped (`skipped`); so is a row inside cells merged
+/// across rows for Start Row (`merged`), since the merged rows move as one. A Start Row on a
+/// nested table is refused (clearing one with `anywhere` is allowed). Rows that already match are left alone, and nothing is edited when
+/// none differs. `start` in the result is the Start Row this call set on some row.
+fn keep_options(s: &mut Session, g: &Tgt, start: Option<StartParagraph>, keep: Option<bool>, cmd: &str) -> Result<Value> {
+    let (r0, r1) = (g.range.r0, g.range.r1);
+    let groups = {
+        let story = s.doc()?.doc.story(g.story).ok_or_else(|| bad(cmd, "no table"))?;
+        let t = story.find_table(g.table).ok_or_else(|| bad(cmd, "no table"))?;
+        if start.is_some_and(|v| v != StartParagraph::Anywhere) && !story.takes_row_start(g.table) {
+            return Err(bad(cmd, NESTED_START_ROW));
+        }
+        t.row_group_starts()
+    };
+    let start_at = |r: usize| start.filter(|_| groups.get(r).copied().unwrap_or(false));
+    let start_differs = |r: usize, row: &Row| start_at(r).is_some_and(|v| row.start != v);
+    let differs = |r: usize, row: &Row| row.kind == RowKind::Body && (start_differs(r, row) || keep.is_some_and(|v| row.keep_with_next != v));
+    let (body, applies, merged, changed, starts) = {
+        let t = s.doc()?.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(cmd, "no table"))?;
+        let rows = || (r0..=r1).zip(&t.rows[r0..=r1]).filter(|(_, row)| row.kind == RowKind::Body);
+        let applies = rows().filter(|&(r, _)| keep.is_some() || start_at(r).is_some()).count();
+        let merged = rows().filter(|&(r, _)| start.is_some() && start_at(r).is_none()).count();
+        let starts = rows().any(|(r, row)| start_differs(r, row));
+        (rows().count(), applies, merged, rows().filter(|&(r, row)| differs(r, row)).count(), starts)
+    };
+    if body == 0 {
+        return Err(bad(cmd, "Start Row applies to body rows"));
+    }
+    if applies == 0 {
+        return Err(bad(cmd, "Start Row can't be set on a row inside cells merged across rows"));
+    }
+    if changed > 0 {
+        edit_table(s, g, cmd, |t| {
+            for (r, row) in (r0..=r1).zip(t.rows[r0..=r1].iter_mut()) {
+                if !differs(r, &*row) {
+                    continue;
+                }
+                if let Some(v) = start_at(r) {
+                    row.start = v;
+                }
+                if let Some(v) = keep {
+                    row.keep_with_next = v;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    let mut out = json!({"rows": [r0, r1], "changed": changed, "skipped": r1 - r0 + 1 - body, "merged": merged});
+    // The Start Row this call set: none when every target row already had it, or is inside cells
+    // merged across rows. The window announces a Start Row change only with it.
+    if starts {
+        out["start"] = json!(start);
+    }
+    Ok(out)
 }
 
 pub(super) fn set_col_width(s: &mut Session, p: &Value) -> Result<Value> {
@@ -45,7 +164,7 @@ pub const MAX_TRACK: f64 = 10000.0;
 /// Each row's height as `cs` lays out table `t`, its stored height where `cs` lays out none.
 pub(crate) fn composed_row_heights(cs: &compose::ComposedStory, t: &Table) -> Vec<f64> {
     let mut heights: Vec<f64> = t.rows.iter().map(|r| r.height).collect();
-    let frags = cs.frames.iter().flat_map(|f| &f.tables).filter(|f| f.table == t.id);
+    let frags = cs.frames.iter().flat_map(|ft| compose::placed_table_frags(ft, t.id)).map(|(f, _, _)| f);
     for &(r, top, bottom) in frags.flat_map(|f| &f.rows) {
         if let Some(h) = heights.get_mut(r)
             && (bottom - top).is_finite()
@@ -88,7 +207,7 @@ fn resize_track(sizes: &[f64], index: usize, delta: f64, keep: bool) -> Option<V
 }
 
 /// The frame a border drag names must hold the table's story and be editable.
-fn check_border_frame(st: &crate::DocState, p: &Value, story: designcraft_doc::StoryId) -> Result<()> {
+pub(super) fn check_border_frame(st: &crate::DocState, p: &Value, story: designcraft_doc::StoryId) -> Result<()> {
     const ID: &str = "table.resizeBorder";
     if let Some(fid) = crate::cmd::id_param(p, "frame") {
         let it = st.doc.item(fid).ok_or_else(|| bad(ID, format!("no frame {}", fid.0)))?;
@@ -128,7 +247,7 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, ID)?;
     let st = s.doc()?;
     check_border_frame(st, p, g.story)?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let sizes: Vec<f64> = if column {
         t.columns.iter().map(|c| c.width).collect()
     } else {
@@ -160,18 +279,92 @@ pub(super) fn resize_border(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// A finite number under `key`, `None` when the key is absent.
+fn finite_param(p: &Value, key: &str, cmd: &str) -> Result<Option<f64>> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(v) => v.as_f64().filter(|x| x.is_finite()).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a finite number"))),
+    }
+}
+
+/// The factors `lo..=hi` that keep every one of `sizes` within `MIN_TRACK..=MAX_TRACK` (as far as
+/// they already are), the clamp a proportional edge drag uses.
+fn scale_limits(sizes: &[f64]) -> Option<(f64, f64)> {
+    let smallest = sizes.iter().copied().fold(f64::INFINITY, f64::min);
+    let largest = sizes.iter().copied().fold(0.0, f64::max);
+    (smallest.is_finite() && smallest > 0.0 && largest > 0.0).then(|| ((MIN_TRACK / smallest).min(1.0), (MAX_TRACK / largest).max(1.0)))
+}
+
+/// Scale the whole table: columns by the width factor, rows (their composed heights) by the
+/// height factor. A row keeps its height mode, so an At Least row never shrinks below its text.
+pub(super) fn resize_table(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "table.resizeTable";
+    let (width, dx) = (finite_param(p, "width", ID)?, finite_param(p, "dx", ID)?);
+    let (height, dy) = (finite_param(p, "height", ID)?, finite_param(p, "dy", ID)?);
+    if width.is_none() && dx.is_none() && height.is_none() && dy.is_none() {
+        return Err(bad(ID, "give width, height, dx or dy"));
+    }
+    let proportional = p.get("proportional").and_then(Value::as_bool).unwrap_or(false);
+    let g = target(s, p, ID)?;
+    let st = s.doc()?;
+    check_border_frame(st, p, g.story).map_err(|e| match e {
+        crate::EngineError::BadParams { msg, .. } => bad(ID, msg),
+        e => e,
+    })?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let cs = s.cache.get(&st.doc, g.story, None);
+    let mut frags = cs.frames.iter().flat_map(|f| &f.tables).filter(|f| f.table == g.table);
+    if frags.any(|f| !(f.first && f.last)) {
+        return Err(bad(ID, "the table is laid out in more than one frame or column"));
+    }
+    let widths: Vec<f64> = t.columns.iter().map(|c| c.width).collect();
+    let heights = composed_row_heights(&cs, t);
+    let (w, h) = (widths.iter().sum::<f64>(), heights.iter().sum::<f64>());
+    let (Some((wlo, whi)), Some((hlo, hhi))) = (scale_limits(&widths), scale_limits(&heights)) else {
+        return Err(bad(ID, "invalid table geometry"));
+    };
+    if !(w.is_finite() && h.is_finite()) {
+        return Err(bad(ID, "invalid table geometry"));
+    }
+    let fx = dx.map(|d| (w + d) / w).or(width.map(|v| v / w)).unwrap_or(1.0);
+    let fy = dy.map(|d| (h + d) / h).or(height.map(|v| v / h)).unwrap_or(1.0);
+    let (fx, fy) = if proportional {
+        // The factor further from 1 wins; it stops where the first column or row meets a clamp.
+        let f = if (fy - 1.0).abs() > (fx - 1.0).abs() { fy } else { fx };
+        let f = f.clamp(wlo.max(hlo), whi.min(hhi));
+        (f, f)
+    } else {
+        (fx.clamp(wlo, whi), fy.clamp(hlo, hhi))
+    };
+    if fx == 1.0 && fy == 1.0 {
+        // Nothing changes: no edit, so no undo step and the document stays clean.
+        let width: f64 = t.columns.iter().map(|c| c.width).sum();
+        let height: f64 = t.rows.iter().map(|r| r.height).sum();
+        return Ok(json!({"width": width, "height": height}));
+    }
+    edit_table(s, &g, ID, |t| {
+        if fx != 1.0 {
+            for (c, w) in t.columns.iter_mut().zip(&widths) {
+                c.width = w * fx;
+            }
+        }
+        if fy != 1.0 {
+            for (r, h) in t.rows.iter_mut().zip(&heights) {
+                r.height = h * fy;
+            }
+        }
+        let width: f64 = t.columns.iter().map(|c| c.width).sum();
+        let height: f64 = t.rows.iter().map(|r| r.height).sum();
+        Ok(json!({"width": width, "height": height}))
+    })
+}
+
 pub(super) fn distribute_rows(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "table.distributeRows";
     if !p.is_object() {
         return Err(bad(ID, "parameters must be an object"));
     }
-    if let Some(rows) = p.get("rows") {
-        let valid = rows.as_array().is_some_and(|a| a.len() == 2 && a.iter().all(|v| v.as_u64().is_some_and(|n| usize::try_from(n).is_ok())));
-        if !valid {
-            return Err(bad(ID, "rows must be two non-negative row indices"));
-        }
-    }
-    for key in ["row", "story", "table"] {
+    for key in ["story", "table"] {
         if let Some(v) = p.get(key)
             && v.as_u64().is_none_or(|n| usize::try_from(n).is_err())
         {
@@ -180,7 +373,7 @@ pub(super) fn distribute_rows(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let g = target(s, p, ID)?;
     let st = s.doc()?;
-    let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = st.doc.story(g.story).and_then(|x| x.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     if t.cells.iter().any(|c| c.row_span > 1) {
         return Err(bad(ID, "unmerge cells that span rows first"));
     }
@@ -190,9 +383,8 @@ pub(super) fn distribute_rows(s: &mut Session, p: &Value) -> Result<Value> {
         let height = cs
             .frames
             .iter()
-            .flat_map(|f| &f.tables)
-            .filter(|f| f.table == g.table)
-            .flat_map(|f| &f.cells)
+            .flat_map(|ft| compose::placed_table_frags(ft, g.table))
+            .flat_map(|(f, _, _)| &f.cells)
             .filter(|c| c.row == row)
             .map(|c| c.rect.height())
             .reduce(f64::max)
