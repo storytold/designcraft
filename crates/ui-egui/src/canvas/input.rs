@@ -165,7 +165,11 @@ fn context_target(app: &mut DesignApp, p: Point, zoom: f64) -> crate::menus::Con
         }
         return ContextMenu::Text;
     }
-    if app.session.active().is_some_and(|st| st.selection.anchored.is_some()) && pick_at(app, p, zoom).is_some() {
+    if let Some(st) = app.session.active()
+        && let Some(sel) = st.selection.anchored
+        && designcraft_tools::anchored::selected(&st.doc, &app.session.cache, &st.canvas_layout(), Some(sel))
+            .is_some_and(|pl| pl.hit_rect.contains(p))
+    {
         return ContextMenu::Object;
     }
     let Some((id, _)) = pick_at(app, p, zoom) else { return ContextMenu::Canvas };

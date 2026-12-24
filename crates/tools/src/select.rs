@@ -101,6 +101,7 @@ enum Drag {
     /// passes the drag threshold; a plain click leaves it false and commits nothing.
     AnchoredMove {
         sel: designcraft_doc::AnchoredSel,
+        frame: ItemId,
         start: Point,
         spread: SpreadRef,
         from: Rect,
@@ -735,6 +736,30 @@ fn content_handle_at(cx: &ToolContext, p: Point) -> Option<(ItemId, usize)> {
 }
 
 /// The selected anchored object (not turned by its frame) and the handle of it under `p`.
+fn anchored_move_dx(cx: &ToolContext, sel: designcraft_doc::AnchoredSel, frame: ItemId, dx: f64) -> f64 {
+    let spine_rel = sel
+        .object(cx.doc)
+        .is_some_and(|o| matches!(o.position, designcraft_doc::AnchorPosition::Custom { spine_relative: true, .. }));
+    if !spine_rel {
+        return dx;
+    }
+    let is_right = cx
+        .doc
+        .find(frame)
+        .and_then(|loc| {
+            let item = cx.doc.item(frame)?;
+            let sp = cx.doc.spread(loc.spread)?;
+            let center_x = (cx.doc.parent_xf(&loc) * item.xf).transform_rect_bbox(item.bounds()).center().x;
+            let pi = match loc.spread {
+                SpreadRef::Doc(_) => sp.page_at_x(center_x).unwrap_or(0),
+                SpreadRef::Parent(_) => sp.page_at_x(center_x)?,
+            };
+            sp.pages.get(pi).map(|p| p.side == designcraft_doc::PageSide::Right)
+        })
+        .unwrap_or(false);
+    if is_right { -dx } else { dx }
+}
+
 fn anchor_badge_hit(cx: &ToolContext, p: Point) -> Option<(Point, Option<ItemId>, Option<designcraft_doc::AnchoredSel>)> {
     if let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored) {
         let inset = (10.0 / cx.zoom.max(0.01)).min(pl.hit_rect.height() * 0.5);
@@ -1613,7 +1638,7 @@ impl SelectionTool {
                 vec![]
             }
             movement @ Drag::AnchoredMove { .. } => {
-                let Drag::AnchoredMove { sel, start, spread, from, .. } = movement else { return vec![] };
+                let Drag::AnchoredMove { sel, frame, start, spread, from, .. } = movement else { return vec![] };
                 let mut d = cx.layout.to_spread(spread, p) - cx.layout.to_spread(spread, start);
                 if d.hypot() < 1.0 {
                     return vec![];
@@ -1626,7 +1651,7 @@ impl SelectionTool {
                         d.x = 0.0;
                     }
                 }
-                self.drag = Drag::AnchoredMove { sel, start, spread, from, delta: d };
+                self.drag = Drag::AnchoredMove { sel, frame, start, spread, from, delta: d };
                 vec![]
             }
             movement @ Drag::Move { .. } => self.pointer_drag_move(cx, ev, movement),
@@ -1957,6 +1982,7 @@ impl Tool for SelectionTool {
                     // The press starts a move; a click without movement leaves the selection only.
                     self.drag = Drag::AnchoredMove {
                         sel: pl.sel,
+                        frame: pl.frame,
                         start: p,
                         spread: pl.spread,
                         from: cx.layout.xf(pl.spread).inverse().transform_rect_bbox(pl.hit_rect),
@@ -2031,9 +2057,9 @@ impl Tool for SelectionTool {
                     Drag::Anchor { wrap, .. } if anchor_release.is_some() => {
                         vec![Action::Commit, Action::Exec("selection.set".into(), released_point_selection(cx, wrap, anchor_release))]
                     }
-                    Drag::AnchoredMove { sel, delta, .. } if delta.hypot() > 0.0 => {
+                    Drag::AnchoredMove { sel, frame, delta, .. } if delta.hypot() > 0.0 => {
                         let mut params = crate::anchored::params(sel);
-                        params["dx"] = json!(delta.x);
+                        params["dx"] = json!(anchored_move_dx(cx, sel, frame, delta.x));
                         params["dy"] = json!(delta.y);
                         vec![Action::Exec("anchored.moveBy".into(), params)]
                     }
@@ -2232,6 +2258,8 @@ impl Tool for SelectionTool {
                     _ => None,
                 };
                 if let Some((dx, dy)) = delta {
+                    let frame = crate::anchored::selected(cx.doc, cx.cache, cx.layout, Some(sel)).map(|pl| pl.frame);
+                    let dx = frame.map_or(dx, |f| anchored_move_dx(cx, sel, f, dx));
                     let mut params = crate::anchored::params(sel);
                     params["dx"] = json!(dx);
                     params["dy"] = json!(dy);
