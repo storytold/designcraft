@@ -2166,9 +2166,6 @@ mod tests {
         assert!(s.execute("file.importXml", &json!({"text": deep})).is_err());
     }
 
-    /// A frame takes an image only once it is placed: after a failed href, the next element of
-    /// the tag goes into the frame that stayed empty.
-    #[cfg(not(target_arch = "wasm32"))]
     /// Export escapes `%` and spaces in a path, import decodes them once: the path comes back.
     #[test]
     fn exported_hrefs_decode_to_their_path() {
@@ -2221,6 +2218,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A frame takes an image only once it is placed: after a failed href, the next element of
+    /// the tag goes into the frame that stayed empty.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_failed_image_leaves_its_frame_to_the_next_element() {
         use designcraft_doc::{Content, ItemId};
