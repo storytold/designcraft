@@ -216,6 +216,22 @@ pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Form
     let will_tag_srgb = mode.tag_rgb && !is_grey(data) && !(direct_format && own_icc.as_deref().is_some_and(pdf16_accepts_rgb_icc));
     // In PDF 1.7, a file whose profile krilla would drop can't go in as it is.
     let newer_icc = if !mode.tag_rgb && direct_format { embedded_icc(data).filter(|p| needs_pdf17_mark(p)) } else { None };
+    // Its own samples go in under the marked profile, so it needs no display-sRGB decode, only the
+    // same decoding budget. One that can't go in this way is decoded below.
+    if let Some(icc) = newer_icc.as_deref() {
+        if is_grey(data) {
+            // `GreyImage::new` marks the file's grey profile itself.
+            if let Some(grey) = GreyImage::new(data) {
+                return Image::from_custom(grey, i).ok().map(OrientedImage::upright);
+            }
+        } else if is_rgb_icc(icc)
+            && let Some((img, _)) = decode_8bit(data, &designcraft_images::decode_options())
+            && let Some(s) = SrgbImage::new(img.into_rgba8())
+        {
+            let tagged = TaggedRgbImage { rgb: s.rgb, alpha: s.alpha, size: s.size, icc: icc_for_pdf17(Arc::new(icc.to_vec())) };
+            return Image::from_custom(tagged, i).ok().map(OrientedImage::upright);
+        }
+    }
     // krilla reads PNG, GIF and WebP lazily: a damaged file is accepted here and fails the whole
     // export when the PDF is written. Decoding it first means it is skipped, like any other
     // image that can't be decoded.
@@ -233,14 +249,6 @@ pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Form
     };
     if let Some(image) = direct {
         return Some(OrientedImage { image, orientation: designcraft_images::orientation(data) });
-    }
-    // An RGB file keeps its own samples under the marked profile; grey does in `decoded`.
-    if let Some(icc) = newer_icc.filter(|p| is_rgb_icc(p) && !is_grey(data))
-        && let Some((img, _)) = decode_8bit(data)
-        && let Some(s) = SrgbImage::new(img.into_rgba8())
-    {
-        let tagged = TaggedRgbImage { rgb: s.rgb, alpha: s.alpha, size: s.size, icc: icc_for_pdf17(Arc::new(icc)) };
-        return Image::from_custom(tagged, i).ok().map(OrientedImage::upright);
     }
     decoded(data, rgba, mode, own_icc.as_deref().filter(|_| !will_tag_srgb)).map(OrientedImage::upright)
 }
@@ -670,9 +678,9 @@ fn passed_jpeg(data: &Arc<Vec<u8>>, mode: RasterMode) -> Option<OrientedImage> {
 /// `data` decoded by the shared codecs, upright, to 8-bit grey or RGB samples (with alpha when
 /// the file has it), and its embedded profile. CMYK is converted through its profile (or the
 /// working CMYK space) to display sRGB, and comes with no profile.
-fn decode_8bit(data: &[u8]) -> Option<(image::DynamicImage, Option<Vec<u8>>)> {
+fn decode_8bit(data: &[u8], options: &craft_image_codecs::DecodeOptions) -> Option<(image::DynamicImage, Option<Vec<u8>>)> {
     use craft_image_codecs::ChannelLayout as L;
-    let img = craft_image_codecs::decode(data).ok()?;
+    let img = craft_image_codecs::decode_with(data, options).ok()?;
     if img.layout().is_cmyk() {
         drop(img);
         return designcraft_images::decode_rgba(data).map(|rgba| (image::DynamicImage::ImageRgba8(rgba), None));
@@ -767,7 +775,7 @@ pub(super) fn raster(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format
             .map(|(raw, icc)| (image::DynamicImage::ImageRgba8(raw), Some(icc)))
             .or_else(display)
     } else {
-        decode_8bit(data).or_else(display)
+        decode_8bit(data, &Default::default()).or_else(display)
     };
     let Some((img, own_icc)) = decoded else {
         return unchanged();
