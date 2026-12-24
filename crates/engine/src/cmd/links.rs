@@ -1335,8 +1335,11 @@ fn list(
                     }
                     status
                 }
-                None if a.data.is_empty() || why.is_some() => "missing",
+                None if a.data.is_empty() => "missing",
+                // An embedded copy stays embedded when its kept link record is refused, as
+                // `image_status` reports it.
                 None if embedded_copy(a) => "embedded",
+                None if why.is_some() => "missing",
                 None => open.and_then(|o| o.status(a)).map_or("checking", |s| s.as_str()),
             };
             let storage = match a.storage {

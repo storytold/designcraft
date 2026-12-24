@@ -957,15 +957,14 @@ fn an_unlinked_image_without_data_is_missing() {
     assert_eq!(status_cached(&embedded, None, &mut Default::default()), "embedded");
 }
 
-/// The Links panel's preview, which reads no file, names such an image missing too: the
-/// background check leaves an unlinked row as the preview showed it.
+/// A document with one placed PNG that Embed made the document's own copy (it keeps its link
+/// record and hash), then changed by `edit`.
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn the_preview_names_an_unlinked_image_without_data_missing() {
-    let dir = std::env::temp_dir().join(format!("dc-link-empty-preview-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("a.png");
+fn embedded_copy_changed(tag: &str, edit: impl FnOnce(&mut designcraft_doc::Asset)) -> (Session, AssetId) {
+    let dir = TempDir(std::env::temp_dir().join(format!("dc-link-{tag}-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("a.png");
     std::fs::write(&path, png(10, 10)).unwrap();
     let mut s = Session::new();
     s.execute("file.new", &json!({})).unwrap();
@@ -973,13 +972,45 @@ fn the_preview_names_an_unlinked_image_without_data_missing() {
     s.execute("links.embed", &json!({"asset": id.0})).unwrap();
     let st = s.doc_mut().unwrap();
     let mut d = (*st.doc).clone();
-    Arc::make_mut(d.assets.get_mut(&id).unwrap()).data = designcraft_doc::AssetData::embedded(vec![]);
+    edit(Arc::make_mut(d.assets.get_mut(&id).unwrap()));
     st.doc = Arc::new(d);
+    (s, id)
+}
+
+/// The Links panel's preview, which reads no file, names an unlinked image without data missing
+/// too, as the full check does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_preview_names_an_unlinked_image_without_data_missing() {
+    let (s, id) = embedded_copy_changed("empty-preview", |a| {
+        a.link = None;
+        a.link_hash = None;
+        a.data = designcraft_doc::AssetData::embedded(vec![]);
+    });
     let st = s.doc().unwrap();
+    let a = &st.doc.assets[&id];
+    assert!(a.link.is_none() && a.data.is_empty() && !a.auto_embedded, "an unlinked image without data");
     let rows = preview_document_links(&st.doc, &s.cache, None);
     let row = rows.iter().find(|r| r["asset"] == id.0).unwrap();
     assert_eq!(row["status"], "missing");
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(status_cached(a, None, &mut Default::default()), row["status"], "the full check agrees with the preview");
+}
+
+/// An embedded copy with data whose kept link record is refused (here a relative path in a
+/// document that has no file) stays embedded in the preview, as the full check reports it: the
+/// row must not flip from missing to embedded when the background check answers.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_preview_keeps_an_embedded_copy_with_a_refused_link_embedded() {
+    let (s, id) = embedded_copy_changed("refused-preview", |a| a.link = Some("a.png".into()));
+    let st = s.doc().unwrap();
+    let a = &st.doc.assets[&id];
+    assert!(!a.data.is_empty() && a.link_hash.is_some(), "an embedded copy that keeps its link record");
+    let rows = preview_document_links(&st.doc, &s.cache, None);
+    let row = rows.iter().find(|r| r["asset"] == id.0).unwrap();
+    assert!(!row["refused"].is_null(), "the link is refused: {row}");
+    assert_eq!(row["status"], "embedded");
+    assert_eq!(status_cached(a, None, &mut Default::default()), row["status"], "the full check agrees with the preview");
 }
 
 /// A temporary folder, removed when dropped.
