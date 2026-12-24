@@ -1300,6 +1300,41 @@ fn pinch_keeps_the_pan_tail_on_its_frame() {
     );
 }
 
+/// An Alt-wheel zoom tail that lands on a pinch frame still zooms at the pointer, not pans.
+#[test]
+fn pinch_keeps_the_alt_zoom_tail_on_its_frame() {
+    use egui::{Modifiers, TouchPhase::Move};
+    let run_zoom = |h: &mut Harness<'_, DesignApp>, at: Pos2| {
+        h.hover_at(at);
+        h.event(held(Modifiers::ALT));
+        h.step();
+        h.event(wheel(Move, 100.0, Modifiers::ALT));
+        h.step();
+    };
+    let mut tail = new_document_60fps();
+    let rect = tail.state().canvas_rect.unwrap();
+    let at = rect.center() + vec2(150.0, 90.0);
+    run_zoom(&mut tail, at);
+    let before = *tail.state().view().unwrap();
+    tail.step();
+    let after = *tail.state().view().unwrap();
+    let tail_factor = after.zoom / before.zoom;
+    assert!(tail_factor > 1.0, "the Alt wheel leaves a zoom tail: {} -> {}", before.zoom, after.zoom);
+
+    let mut pinch = new_document_60fps();
+    run_zoom(&mut pinch, at);
+    let start = *pinch.state().view().unwrap();
+    assert_eq!(start, before, "both runs reach the same zooming frame");
+    pinch.event(egui::Event::Zoom(1.25));
+    pinch.step();
+    let zoomed = *pinch.state().view().unwrap();
+    let expected = start.zoom * 1.25 * tail_factor;
+    assert!((zoomed.zoom - expected).abs() < 1e-5, "the pinch frame keeps the Alt zoom tail: {} vs {expected}", zoomed.zoom);
+    let under = Xf::new(rect, &start).to_canvas(at);
+    let still = Xf::new(rect, &zoomed).to_canvas(at);
+    assert!((still.x - under.x).abs() < 0.01 && (still.y - under.y).abs() < 0.01, "the Alt tail zooms at the pointer: {under:?} -> {still:?}");
+}
+
 /// The plain wheel still pans both axes from its own horizontal and vertical deltas.
 #[test]
 fn plain_wheel_still_pans_both_axes() {

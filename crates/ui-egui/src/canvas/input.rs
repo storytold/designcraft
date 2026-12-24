@@ -226,18 +226,25 @@ fn wheel_navigate(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, xf:
     if resp.hovered() {
         let (scroll, zoom_delta, hover) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
         if let Some(hp) = hover {
+            let alt_zoom = |scroll: egui::Vec2| {
+                let speed = ui.ctx().options(|o| o.input_options.scroll_zoom_speed);
+                (speed * (scroll.x + scroll.y)).exp() as f64
+            };
             if zoom_delta != 1.0 {
                 zoom_at(app, hp, zoom_delta as f64);
-                // A Ctrl/Cmd pan that is still smoothing has a residual on this frame too; egui has
-                // already taken it out of the wheel state, so it is not sent again.
+                // A Ctrl/Cmd pan or Alt zoom that is still smoothing has a residual on this frame
+                // too; egui has already taken it out of the wheel state, so apply it as that key means.
                 if scroll != egui::Vec2::ZERO {
-                    pan(app, xf, scroll);
+                    if alt {
+                        zoom_at(app, hp, alt_zoom(scroll));
+                    } else {
+                        pan(app, xf, scroll);
+                    }
                 }
             } else if alt && scroll != egui::Vec2::ZERO {
                 // Alt + wheel is the wheel zoom; egui keeps Alt vertical, so a mouse wheel's delta
                 // is in scroll.y (and a sideways trackpad swipe is in scroll.x).
-                let speed = ui.ctx().options(|o| o.input_options.scroll_zoom_speed);
-                zoom_at(app, hp, (speed * (scroll.x + scroll.y)).exp() as f64);
+                zoom_at(app, hp, alt_zoom(scroll));
             } else if scroll != egui::Vec2::ZERO
                 && let Some(v) = app.view_mut()
             {
