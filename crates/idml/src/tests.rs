@@ -7907,3 +7907,27 @@ fn export_warns_about_next_and_previous_page_number_markers() {
     let warnings = export(&format!("Page {}", st::PAGE_NUMBER));
     assert!(!warnings.iter().any(|w| w.contains("page number marker")), "{warnings:?}");
 }
+
+#[test]
+fn a_font_family_keeps_its_trailing_space_in_the_postscript_map() {
+    let fonts = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Fonts xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+  <FontFamily Self="f" Name="Spaced ">
+    <Font Self="f1" FontFamily="Spaced " PostScriptName="SpacedPS" FontStyleName="Regular"/>
+  </FontFamily>
+</idPkg:Fonts>"#;
+    let designmap = DESIGNMAP.replace("<idPkg:Graphic", r#"<idPkg:Fonts src="Resources/Fonts.xml"/><idPkg:Graphic"#);
+    let bytes = zip_files(&[
+        ("designmap.xml", &designmap),
+        ("Resources/Fonts.xml", fonts),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let report = import_idml_report(&bytes, &|_| None).unwrap();
+    let key = ("Spaced ".to_string(), "Regular".to_string());
+    assert_eq!(report.font_postscript.get(&key).map(String::as_str), Some("SpacedPS"), "{:?}", report.font_postscript);
+}

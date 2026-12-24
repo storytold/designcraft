@@ -533,7 +533,8 @@ impl<'r> Importer<'r> {
                 };
                 let ps = attr_or_prop(font, "PostScriptName").map(strip_id_prefix).filter(|s| !s.is_empty());
                 let Some(ps) = ps else { continue };
-                let fam = attr_or_prop(font, "FontFamily").as_deref().and_then(names::font_family_in).or_else(|| group_family.clone());
+                // Untrimmed, as text keys its family.
+                let fam = font.prop("FontFamily").as_deref().and_then(names::font_family_in).or_else(|| group_family.clone());
                 let Some(fam) = fam else { continue };
                 let style =
                     attr_or_prop(font, "FontStyleName").map(strip_id_prefix).filter(|s| !s.is_empty()).unwrap_or_else(|| "Regular".to_string());
