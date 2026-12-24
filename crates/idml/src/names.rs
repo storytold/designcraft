@@ -152,6 +152,13 @@ pub const FOOTNOTE_MARKS_STYLE: &str = "style";
 pub const MAX_FOOTNOTE_MARKS_LABEL: usize =
     1024 + designcraft_doc::MAX_CUSTOM_MARKS * (64 + 6 * (designcraft_doc::MAX_MARK_CHARS + designcraft_doc::MAX_MARK_STYLE_CHARS));
 
+/// The `KinsokuSet` value (a string, which the property may be: IDML File Format Specification 8.0, the text
+/// properties' `KinsokuSet`, "KinsokuTable, KinsokuSet enumerator or String") of a paragraph or style that takes the
+/// composer's default rules as its own choice, over a set it would inherit. IDML's own values are a kinsoku table,
+/// `Nothing` and the built-in sets, so DesignCraft reads this one back; InDesign, given a string that names no
+/// table, uses no kinsoku set there (observed), and so does not inherit the set either.
+pub const DEFAULT_KINSOKU_RULES: &str = "designcraft.defaultKinsokuRules";
+
 /// The TOC style label (a `KeyValuePair` under the style's `Properties`) that marks a style export
 /// made for one table of contents' own settings rather than from a saved TOC style. Its value is
 /// the saved TOC style that table was made from, or empty.
