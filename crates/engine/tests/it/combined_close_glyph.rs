@@ -5,6 +5,7 @@ use std::sync::Arc;
 use designcraft_compose::Cache;
 use designcraft_doc::{Document, StoryId};
 use designcraft_engine::Session;
+use designcraft_fonts::FontDb;
 use designcraft_render::Renderer;
 use serde_json::json;
 
@@ -15,6 +16,10 @@ fn serial_renderer() -> Renderer {
 }
 
 fn text_document(s: &mut Session, text: &str) -> StoryId {
+    // These tests compare cached layouts and pixels, which need stable font inputs: publication of
+    // the initial system-font catalog legitimately recomposes cached layouts, and another test of
+    // this process can cause it at any time (#3585).
+    let _ = FontDb::global().families();
     s.execute("file.new", &json!({})).unwrap();
     let value = s.execute("frame.create", &json!({"rect":[36,36,500,700],"content":"text","text":text})).unwrap();
     StoryId(value["story"].as_u64().unwrap())
@@ -113,12 +118,9 @@ fn in_flight_old_document_remains_valid_while_reopened_story_uses_a_new_cache() 
 #[test]
 fn scoped_font_jobs_and_owned_layouts_survive_close_and_same_story_reopen() {
     use designcraft_engine::FontScope;
-    use designcraft_fonts::{FontDb, testing::font_with_glyph};
+    use designcraft_fonts::testing::font_with_glyph;
 
     const FAMILY: &str = "Memory Scoped Font";
-    // Composition identity assertions below need stable font inputs: publication of the initial
-    // system-font catalog legitimately recomposes cached layouts.
-    let _ = FontDb::global().families();
     let root = std::env::temp_dir().join(format!("dc-memory-scoped-fonts-{}", std::process::id()));
     let old_folder = root.join("old");
     let new_folder = root.join("new");
