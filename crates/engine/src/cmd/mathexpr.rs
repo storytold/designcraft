@@ -2,7 +2,7 @@
 //! text insertion point (an anchored object) or as a frame. The LaTeX is kept as the object's
 //! alt text, so it can be edited and exports accessibly.
 
-use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape};
+use designcraft_doc::{Asset, AssetId, Content, Document, Graphic, Item, ItemId, Shape};
 use designcraft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
 
@@ -75,6 +75,28 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Whether `it` already is an equation: a `math.svg` graphic with its LaTeX as alt text.
+fn is_math_svg(d: &Document, it: &Item) -> bool {
+    it.graphic()
+        .and_then(|g| d.assets.get(&g.asset))
+        .is_some_and(|a| a.mime == "image/svg+xml" && a.name == "math.svg" && !it.alt_text.trim().is_empty())
+}
+
+/// Turn item `id` into the equation `new` (from [`math_item`]), keeping a reference to the file a
+/// placed graphic came from.
+fn replace_content(d: &mut Document, id: ItemId, mut new: Item, cmd: &'static str) -> Result<()> {
+    let old = d.item(id).ok_or_else(|| bad(cmd, "no such object"))?;
+    let source = old.graphic().and_then(|g| if is_math_svg(d, old) { g.source_asset } else { Some(g.asset) });
+    if let Content::Graphic(g) = &mut new.content {
+        g.source_asset = source;
+    }
+    let target = d.item_mut(id).ok_or_else(|| bad(cmd, "no such object"))?;
+    target.path = new.path;
+    target.content = new.content;
+    target.alt_text = new.alt_text;
+    Ok(())
+}
+
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = super::targets(s, p)?;
     let lid = s.doc()?.active_layer;
@@ -87,15 +109,12 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
                 skipped.push(id.0);
                 continue;
             };
-            let is_math_svg = old
-                .graphic()
-                .and_then(|g| d.assets.get(&g.asset))
-                .is_some_and(|a| a.mime == "image/svg+xml" && a.name == "math.svg" && !old.alt_text.trim().is_empty());
-            if is_math_svg {
+            if is_math_svg(d, old) {
                 skipped.push(id.0);
                 continue;
             }
-            if let Some((latex, size)) = crate::math::equation(d, id)
+            if super::object::path_editable(d, id, "math.convert").is_ok()
+                && let Some((latex, size)) = crate::math::equation(d, id)
                 && let Some(at) = old.path.bounds()
             {
                 plan.push((id, latex, size, (at.x0, at.y0)));
@@ -111,11 +130,9 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         for (id, latex, size, at) in plan {
             let it = math_item(d, &latex, size, lid, at);
+            replace_content(d, id, it, "math.convert")?;
             let target = d.item_mut(id).ok_or_else(|| bad("math.convert", "no such object"))?;
-            target.path = it.path;
-            target.content = it.content;
-            target.alt_text = latex;
-            target.name = it.name;
+            target.name = "Math".into();
         }
         Ok(json!({"converted": converted, "skipped": skipped}))
     })
@@ -129,14 +146,18 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(id) = super::id_param(p, "id") {
         return s.edit(|d, _| {
             let old = d.item(id).ok_or_else(|| bad("math.insert", "no such object"))?;
+            if super::object::path_editable(d, id, "math.insert").is_err() {
+                return Err(bad("math.insert", "the object, its group or its layer is locked"));
+            }
+            // The new graphic would show what the clipping path of a placed one hides.
+            if !is_math_svg(d, old) && old.graphic().is_some_and(|g| g.clip.is_some()) {
+                return Err(bad("math.insert", "the graphic has a clipping path"));
+            }
             // The path and graphic live in the item's inner space, which `xf` maps to the spread:
             // build the new ones at the old inner corner and keep `xf`.
             let at = old.path.bounds().ok_or_else(|| bad("math.insert", "equation has no geometry"))?;
             let it = math_item(d, &latex, size, lid, (at.x0, at.y0));
-            let target = d.item_mut(id).ok_or_else(|| bad("math.insert", "no such object"))?;
-            target.path = it.path;
-            target.content = it.content;
-            target.alt_text = latex.clone();
+            replace_content(d, id, it, "math.insert")?;
             Ok(json!({"id": id.0}))
         });
     }

@@ -959,7 +959,8 @@ pub fn to_svg(latex: &str, size: f64) -> (Vec<u8>, (f64, f64)) {
 /// The LaTeX and point size of an equation placed by `math.insert` (an SVG graphic named
 /// `math.svg` whose alt text is the LaTeX), or a placed EPS, PDF, or SVG graphic carrying
 /// MathType (MTEF) data, so it can be edited. `None` for any other item, and for a PDF whose
-/// layers or page box may show only part of what that data describes.
+/// layers or page box, or any graphic whose clipping path, may show only part of what that data
+/// describes.
 pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) -> Option<(String, f64)> {
     use designcraft_doc::PdfCrop;
     let it = doc.item(id)?;
@@ -968,8 +969,11 @@ pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) ->
     let latex = if asset.mime == "image/svg+xml" && asset.name == "math.svg" && !it.alt_text.trim().is_empty() {
         it.alt_text.clone()
     } else if matches!(asset.mime.as_str(), "application/postscript" | "application/pdf" | "image/svg+xml") {
+        // MathType data is read without regard to clipping paths, layers or page boxes.
+        if g.clip.is_some() {
+            return None;
+        }
         let bytes = asset.data.load().ok()?;
-        // MathType data is read without regard to layers or page boxes.
         let layer_choice = !it.pdf_hidden_layers.is_empty()
             || (!it.has_pdf_layer_override() && g.layer_options.as_ref().is_some_and(|o| o.has_visibility_overrides()));
         let clipping_box = matches!(asset.pdf_crop, PdfCrop::Art | PdfCrop::Trim | PdfCrop::Bleed);

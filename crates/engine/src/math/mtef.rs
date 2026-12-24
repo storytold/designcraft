@@ -1584,4 +1584,85 @@ mod tests {
             assert_eq!(conv["converted"], serde_json::json!([]), "convert: {page}");
         }
     }
+
+    #[test]
+    fn a_locked_graphic_is_neither_converted_nor_replaced() {
+        for lock_layer in [false, true] {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let r = place_pdf(&mut s, &mathtype_pdf(""), serde_json::json!({}));
+            let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+            s.edit(|d, _| {
+                if lock_layer {
+                    let layer = d.item(id).unwrap().layer;
+                    d.layers.iter_mut().find(|l| l.id == layer).unwrap().locked = true;
+                } else {
+                    d.item_mut(id).unwrap().locked = true;
+                }
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            let before = s.doc().unwrap().doc.item(id).unwrap().clone();
+            let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+            assert_eq!(conv["converted"], serde_json::json!([]), "convert, layer={lock_layer}");
+            let insert = s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "x"}));
+            assert!(insert.is_err(), "insert, layer={lock_layer}");
+            assert_eq!(s.doc().unwrap().doc.item(id).unwrap(), &before);
+        }
+    }
+
+    #[test]
+    fn a_converted_graphic_keeps_its_source_file() {
+        for command in ["math.convert", "math.insert"] {
+            let pdf = mathtype_pdf("");
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let r = place_pdf(&mut s, &pdf, serde_json::json!({}));
+            let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+            let params = if command == "math.convert" { serde_json::json!({"ids": [id.0]}) } else { serde_json::json!({"id": id.0, "latex": "x"}) };
+            s.execute(command, &params).unwrap();
+            // Editing the equation again must not drop it either.
+            s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "y"})).unwrap();
+            let keeps = |d: &designcraft_doc::Document| {
+                let mut d = d.clone();
+                d.compact_assets();
+                d.assets.values().any(|a| a.data.load().is_ok_and(|b| b.as_slice() == pdf.as_slice()))
+            };
+            assert!(keeps(&s.doc().unwrap().doc), "{command}: compaction");
+            let bytes = crate::cmd::file_bytes(&s.doc().unwrap().doc).unwrap();
+            assert!(keeps(&crate::cmd::file_from(&bytes).unwrap()), "{command}: save and reopen");
+            // A copy in another document takes the file with it.
+            s.execute("selection.set", &serde_json::json!({"ids": [id.0]})).unwrap();
+            s.execute("edit.copy", &serde_json::json!({})).unwrap();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            s.execute("edit.paste", &serde_json::json!({})).unwrap();
+            assert!(keeps(&s.doc().unwrap().doc), "{command}: paste into another document");
+        }
+    }
+
+    #[test]
+    fn a_graphic_with_a_clipping_path_keeps_the_graphic() {
+        let eps = format!("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 60 24\n{}%%EOF\n", encode_mathtype_text(&sample_fraction_mtef()));
+        let pdf = mathtype_pdf("");
+        for (name, bytes) in [("eq.pdf", pdf.as_slice()), ("eq.eps", eps.as_bytes())] {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let r = s.execute("file.place", &serde_json::json!({"name": name, "base64": b64(bytes), "x": 72, "y": 72})).unwrap();
+            let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+            assert!(crate::math::equation(&s.doc().unwrap().doc, id).is_some(), "control {name}");
+            s.edit(|d, _| {
+                let clip: designcraft_doc::ClippingPath =
+                    serde_json::from_value(serde_json::json!({"kind": "userModifiedPath", "path": d.item(id).unwrap().path.clone()})).unwrap();
+                let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content else { panic!("graphic") };
+                g.clip = Some(std::sync::Arc::new(clip));
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            assert_eq!(crate::math::equation(&s.doc().unwrap().doc, id), None, "dialog {name}");
+            let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+            assert_eq!(conv["converted"], serde_json::json!([]), "convert {name}");
+            let insert = s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "x"}));
+            assert!(insert.is_err(), "insert {name}");
+        }
+    }
 }
