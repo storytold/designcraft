@@ -142,12 +142,18 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     let lid = s.doc()?.active_layer;
     let px = p.get("x").and_then(Value::as_f64);
     let py = p.get("y").and_then(Value::as_f64);
+    // An equation made from an embedded file keeps it, as a converted graphic does; a linked one
+    // has no bytes in the document to keep.
+    let source = (link.is_none() || embed).then(|| {
+        let asset = Asset { page: pdf_page, name: name.clone(), mime: mime.clone(), pixels: Some((pw, ph)), ..Default::default() };
+        (asset, link.as_deref().map(|l| FileLink::of(std::path::Path::new(l), before)))
+    });
     if open_as_equation
         && target_frame.is_none()
         && !load_cursor_param
         // Another page box asks for that region of the graphic, which an equation can't show.
         && pdf_crop == PdfCrop::Crop
-        && let Some(res) = try_place_equation(s, (&mime, &bytes, pdf_page as usize), (want_w, nw, nh), (spread, lid, px, py))?
+        && let Some(res) = try_place_equation(s, (&mime, &bytes, pdf_page as usize), source, (want_w, nw, nh), (spread, lid, px, py))?
     {
         return Ok(res);
     }
@@ -258,6 +264,7 @@ fn asset_policy_color(d: &designcraft_doc::Document, aid: AssetId) -> Option<Ima
 fn try_place_equation(
     s: &mut Session,
     (mime, bytes, pdf_page): (&str, &[u8], usize),
+    source: Option<(Asset, Option<FileLink>)>,
     (want_w, nw, nh): (Option<f64>, f64, f64),
     (spread, lid, px, py): (designcraft_doc::SpreadRef, designcraft_doc::LayerId, Option<f64>, Option<f64>),
 ) -> Result<Option<Value>> {
@@ -274,11 +281,23 @@ fn try_place_equation(
         _ => nh,
     };
     let size = crate::math::estimate_size(&latex, target_h);
+    let source = source.map(|(mut asset, file)| {
+        // Embedding leaves no background work to do.
+        let _ = give_placed(&mut asset, bytes.to_vec(), file, true, document_of(s).as_deref());
+        asset
+    });
     let r = s.edit(|d, sel| {
         let sp = d.spread(spread).ok_or_else(|| bad("file.place", "no such spread"))?;
         let pr = sp.pages.first().map(|pg| pg.margin_rect()).unwrap_or(Rect::new(36.0, 36.0, 300.0, 300.0));
         let (x, y) = (px.unwrap_or(pr.x0), py.unwrap_or(pr.y0));
-        let it = crate::cmd::mathexpr::math_item(d, &latex, size, lid, (x, y));
+        let mut it = crate::cmd::mathexpr::math_item(d, &latex, size, lid, (x, y));
+        let kept = source.map(|asset| {
+            let id = AssetId(d.alloc());
+            d.add_asset(Asset { id, ..asset })
+        });
+        if let Content::Graphic(g) = &mut it.content {
+            g.source_asset = kept;
+        }
         let id = it.id;
         d.insert_item(spread, it, None)?;
         *sel = Selection::items(vec![id]);

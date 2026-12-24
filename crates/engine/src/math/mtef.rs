@@ -1608,6 +1608,37 @@ mod tests {
         assert!(latex(16, &[line('x'), sym('\u{2211}'), sym('\u{2211}')]).is_none(), "two characters");
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_directly_placed_equation_keeps_an_embedded_source() {
+        let pdf = mathtype_pdf("");
+        let dir = std::env::temp_dir().join(format!("dc-mtef-direct-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("eq.pdf");
+        std::fs::write(&path, &pdf).unwrap();
+        let path = path.to_string_lossy();
+        let cases = [
+            (serde_json::json!({"name": "eq.pdf", "base64": b64(&pdf)}), true),
+            (serde_json::json!({"path": path, "embed": true}), true),
+            (serde_json::json!({"path": path}), false),
+        ];
+        for (mut params, kept) in cases {
+            params.as_object_mut().unwrap().extend(serde_json::json!({"equation": true, "x": 72, "y": 72}).as_object().unwrap().clone());
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let r = s.execute("file.place", &params).unwrap();
+            assert_eq!(r["equation"], true);
+            let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+            let mut d = (*s.doc().unwrap().doc).clone();
+            d.compact_assets();
+            let source = d.item(id).unwrap().graphic().unwrap().source_asset;
+            assert_eq!(source.is_some(), kept, "{params}");
+            let bytes = source.and_then(|a| d.assets.get(&a)).and_then(|a| a.data.embedded_bytes());
+            assert_eq!(bytes.map(|b| b.as_slice()), kept.then_some(pdf.as_slice()), "{params}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_page_cropped_inside_its_media_box_keeps_the_graphic() {
         let mut s = crate::Session::new();
