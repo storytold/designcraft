@@ -17750,6 +17750,64 @@ fn path_candidate_page_number_in_drop_cap_is_measured_with_the_candidate_name() 
 }
 
 #[test]
+fn path_candidate_drop_cap_keeps_the_shaping_grid() {
+    let text = format!("{} AB", story::PAGE_NUMBER);
+    let para = ParaAttrs { drop_cap_lines: Some(2), drop_cap_chars: Some(1), grid_align: Some(GridAlign::AllLines), ..Default::default() };
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let build = |rect: Rect| {
+        let (mut d, sid, fid) = doc_with(&text, rect, para.clone());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.no_break = Some(true));
+        (d, sid, fid)
+    };
+    // The page-number cap's advance and the line's last glyph centre.
+    let measure = |line: &Line| {
+        let visible = || line.glyphs.iter().filter(|g| g.visible && g.adv > 0.0);
+        let cap: f64 = visible().filter(|g| g.byte == 0).map(|g| g.adv).sum();
+        (cap, visible().map(|g| g.x + g.adv / 2.0).fold(0.0_f64, f64::max))
+    };
+    // A path frame's area is one line tall, so the first grid line sits inside it.
+    let origin = 15.0;
+    // The same line, on page 2, in a plain wide frame with a grid of step `inc`.
+    let wide = |inc: f64| {
+        let (d, sid, _) = build(Rect::new(0.0, 0.0, 400.0, 100.0));
+        let mut specs = frame_specs(&d, sid);
+        specs[0].page_name = Some("2".into());
+        specs[0].grid = Some((origin, inc));
+        let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+        measure(&cs.frames[0].lines[0])
+    };
+    let (small, large) = (16.0, 40.0);
+    let ((small_cap, small_end), (large_cap, large_end)) = (wide(small), wide(large));
+    assert!(large_end > small_end + 1.0, "the larger grid must widen the cap: {small_cap} {small_end}, {large_cap} {large_end}");
+    let span = (small_end + large_end) / 2.0;
+    // The second frame's grid step: larger than the first's, then the same as the control.
+    for inc in [large, small] {
+        let (mut d, sid, first) = build(rect);
+        make_path_frame(&mut d, first, rect, 2.0);
+        let lid = d.default_layer();
+        let (second, _) = d.add_text_frame(SpreadRef::Doc(0), rect, lid, "", ParaFormat::default()).unwrap();
+        make_path_frame(&mut d, second, rect, span);
+        let (third, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(400.0, 0.0, 800.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+        d.thread(first, second).unwrap();
+        d.thread(second, third).unwrap();
+        let mut specs = frame_specs(&d, sid);
+        for (spec, (name, step)) in specs.iter_mut().zip([("1", small), ("2", inc), ("3", small)]) {
+            spec.page_name = Some(name.into());
+            spec.grid = Some((origin, step));
+        }
+        let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+        assert!(!cs.is_overset(), "second grid {inc}");
+        let held: Vec<usize> = [first, second, third].iter().map(|&f| cs.frame(f).unwrap().lines.len()).collect();
+        assert_eq!(held, [0, 1, 0], "second grid {inc}");
+        let line = &cs.frame(second).unwrap().lines[0];
+        let shown: String = line.glyphs.iter().filter(|g| g.visible && g.byte == 0).map(|g| g.rendered_char).collect();
+        assert_eq!(shown, "2", "second grid {inc}");
+        let (cap, _) = measure(line);
+        assert!((cap - small_cap).abs() < 1e-6, "second grid {inc}: the cap keeps the first grid's size: {cap} {small_cap}");
+    }
+}
+
+#[test]
 fn path_overflow_counts_glyphs_before_the_span_start() {
     let overset = |path: designcraft_geom::path::PathData, start: f64| {
         let (mut d, sid, fid) = doc_with("HI", Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs { left_indent: Some(-10.0), ..Default::default() });

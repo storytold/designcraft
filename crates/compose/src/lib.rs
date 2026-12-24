@@ -2542,6 +2542,8 @@ struct ParagraphLines<'a> {
     subst: &'a shape::SubstCtx,
     /// The nested line style ranges the paragraph was shaped with.
     nested_lines: &'a [(Range<usize>, String)],
+    /// The grid step the drop cap was sized with.
+    drop_grid: Option<f64>,
 }
 
 enum LinePlacement {
@@ -3223,6 +3225,8 @@ struct CandidatePathOverflowInput<'a, 'font> {
     glyphs: &'a [Glyph],
     /// The drop cap set with this line.
     drop_cap: Option<&'a DropCap>,
+    /// The grid step the drop cap was sized with.
+    drop_grid: Option<f64>,
     base_leading: f64,
     x0: f64,
     x1: f64,
@@ -3263,6 +3267,7 @@ fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) 
         nested_lines,
         glyphs,
         drop_cap,
+        drop_grid,
         base_leading,
         x0,
         x1,
@@ -3352,7 +3357,7 @@ fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) 
             props.drop_cap_lines,
             base_leading,
             face.cap_height * base_chars.size / face.upem * base_chars.v_scale,
-            frame.countable_grid().filter(|_| props.grid_align == GridAlign::AllLines).map(|g| g.1),
+            drop_grid,
             props.drop_cap_align_left && !rtl,
             (&props.tabs[..], if rtl { props.right_indent } else { props.left_indent }),
         )
@@ -3511,6 +3516,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         list_align,
         subst,
         nested_lines,
+        drop_grid,
     } = paragraph;
     let mut g0 = 0usize;
     let mut line_no = 0usize;
@@ -3802,6 +3808,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 nested_lines,
                 glyphs,
                 drop_cap: lead_cap,
+                drop_grid,
                 base_leading,
                 x0,
                 x1,
@@ -4059,6 +4066,8 @@ struct ShapedParagraph {
     para_box: Option<ParaBox>,
     /// The nested line style ranges the glyphs were shaped with.
     nested_lines: Vec<(Range<usize>, String)>,
+    /// The grid step the drop cap was sized with.
+    drop_grid: Option<f64>,
 }
 
 /// Shape one paragraph of a story: its glyphs and pieces, with a footnote label (and the custom
@@ -4340,6 +4349,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         last_line_mark,
         para_box,
         nested_lines,
+        drop_grid,
     }
 }
 
@@ -4819,6 +4829,7 @@ fn compose_run(
             last_line_mark,
             para_box: _,
             nested_lines,
+            drop_grid,
         } = shaped;
         let bidi_info = unicode_bidi::BidiInfo::new(&bidi_text, Some(bidi_level(&pp)));
         // A paragraph set across the columns moves on to the next frame where others move on to
@@ -5005,6 +5016,7 @@ fn compose_run(
                 list_align,
                 subst: &sub,
                 nested_lines: &nested_lines,
+                drop_grid,
             },
         );
         let (line_no, col_first_line, first_line_rect) = match placement {
