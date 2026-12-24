@@ -8,17 +8,25 @@ use super::{CommandSpec, bad, cmd, has_doc, has_text_or_frames, has_text_or_sele
 use crate::{Result, Session};
 
 mod color;
+pub(crate) mod copies;
+pub(crate) mod delete;
+mod groups;
+pub(crate) mod kinds;
 mod object;
 mod paragraph;
-mod shortcut;
+pub(crate) mod refs;
+mod save;
+pub(crate) mod shortcut;
+mod sort;
 mod swatches;
 
 use color::{apply_color, apply_gradient, sample_color};
+pub(crate) use object::follow_style as follow_object_style;
 use object::{apply_object, clear_object_overrides, create_object, delete_object, duplicate_object, edit_object};
-use paragraph::{
-    apply_char, apply_para, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key, group_styles, redefine,
-};
+use paragraph::{apply_char, apply_para, create_char, create_para, delete_char, delete_para, edit_char, edit_para, export_tag_key, redefine};
 pub(crate) use paragraph::{apply_char_style, apply_para_style, check_grep_styles, grep_style_warnings};
+use save::save_styles;
+pub(crate) use shortcut::drop_adopted_taken as drop_adopted_taken_shortcuts;
 pub(crate) use shortcut::drop_taken as drop_taken_shortcuts;
 pub use swatches::parse_color;
 use swatches::{add_to_swatches, create_swatch, load_swatches, new_swatch, save_swatches, swatch_options};
@@ -135,7 +143,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Paragraph Style…",
             [],
             None,
-            "{name, basedOn?, nextStyle?, para?: {paragraph attributes, as type.para names them: align, leftIndent, firstLineIndent, spaceBefore, spaceAfter, ignoreOpticalMargin, …; startAt?: null = continue numbering; grepStyles?: [{style, pattern}]: a pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool, shortcut?: chord text such as \"Cmd+Alt+1\" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; \"\" clears)}",
+            "{name, basedOn?, nextStyle?, para?: {paragraph attributes, as type.para names them: align, leftIndent, firstLineIndent, spaceBefore, spaceAfter, ignoreOpticalMargin, …; startAt?: null = continue numbering; grepStyles?: [{style, pattern}]: a pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool, shortcut?: chord text such as \"Cmd+Alt+1\" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another style holds, Cmd and Ctrl counting as one; \"\" clears)}",
             has_doc,
             create_para
         ),
@@ -144,17 +152,25 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paragraph Style Options…",
             [],
             None,
-            "{name, rename?, basedOn?, nextStyle?: style | null ([Same style]), resetToBase?: bool (Reset To Base: the style sets nothing of its own; `para`/`chars` then apply over its Based On), para?: {paragraph attributes, as type.para names them: align, leftIndent, spaceBefore, ignoreOpticalMargin, …; ruleAbove?/ruleBelow?: only the named rule fields change; startAt?: null = continue numbering; kinsoku?: set | null (default rules); a grepStyles pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, shortcut?: chord text such as \"Cmd+Alt+1\" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; \"\" clears)}",
+            "{name, rename?, basedOn?, nextStyle?: style | null ([Same style]), resetToBase?: bool (Reset To Base: the style sets nothing of its own; `para`/`chars` then apply over its Based On), para?: {paragraph attributes, as type.para names them: align, leftIndent, spaceBefore, ignoreOpticalMargin, …; ruleAbove?/ruleBelow?: only the named rule fields change; startAt?: null = continue numbering; kinsoku?: set | null (default rules); a grepStyles pattern that can't compile is an error}, chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, shortcut?: chord text such as \"Cmd+Alt+1\" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another style holds, Cmd and Ctrl counting as one; \"\" clears)}",
             has_doc,
             edit_para
         ),
-        cmd!("style.paragraph.delete", "Delete Paragraph Style", [], None, "{name, replaceWith?}", has_doc, delete_para),
+        cmd!(
+            "style.paragraph.delete",
+            "Delete Paragraph Style",
+            [],
+            None,
+            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [No Paragraph Style]: the text keeps its look as local formatting, and the styles based on it keep theirs)} → null, or {warnings: [text], lostLook} (as style.delete gives them) when a table of contents, the endnotes or a linked file take their look from it",
+            has_doc,
+            delete_para
+        ),
         cmd!(
             "style.character.create",
             "New Character Style…",
             [],
             None,
-            "{name, basedOn?: style | \"[None]\", chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool (default false), shortcut?: chord text such as \"Cmd+Alt+1\" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; \"\" clears)} — if true, capture the first selected character's style/local overrides (caret: typing format), then overlay chars (null unsets); only explicit fill names are validated; paragraph formatting stays inherited; no text target: chars only → {name} (made unique)",
+            "{name, basedOn?: style | \"[None]\", chars?: {character attributes, as type.char names them: fontFamily, fontStyle, size, leading, tracking, fill, …}, fromSelection?: bool (default false), shortcut?: chord text such as \"Cmd+Alt+1\" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another style holds, Cmd and Ctrl counting as one; \"\" clears)} — if true, capture the first selected character's style/local overrides (caret: typing format), then overlay chars (null unsets); only explicit fill names are validated; paragraph formatting stays inherited; no text target: chars only → {name} (made unique)",
             has_doc,
             create_char
         ),
@@ -163,28 +179,29 @@ pub fn specs() -> Vec<CommandSpec> {
             "Character Style Options…",
             [],
             None,
-            "{name, rename?, basedOn?: style | \"[None]\" | null, chars?: {character attribute (as type.char names them: fontFamily, fontStyle, size, …): value | null (no longer set)}, shortcut?: chord text such as \"Cmd+Alt+1\" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another paragraph or character style holds, Cmd and Ctrl counting as one; \"\" clears)} — renaming updates every use",
+            "{name, rename?, basedOn?: style | \"[None]\" | null, chars?: {character attribute (as type.char names them: fontFamily, fontStyle, size, …): value | null (no longer set)}, shortcut?: chord text such as \"Cmd+Alt+1\" (Cmd is Ctrl off macOS; needs Cmd or Ctrl, or a function key; a chord that edits text, such as Ctrl+K or Cmd+Left, is refused; a key the keymap can't read is refused, and so is a chord another style holds, Cmd and Ctrl counting as one; \"\" clears)} — renaming updates every use",
             has_doc,
             edit_char
         ),
-        cmd!("style.character.delete", "Delete Character Style", [], None, "{name, replaceWith?}", has_doc, delete_char),
-        cmd!(query "style.list", "List Styles", [], None, "{} → {paragraph, character, object, cell, table: style names; shortcuts: {paragraph, character: {style name: chord}}}", has_doc, |s, _| {
-            let st = s.doc()?;
-            let shortcuts = |styles: Vec<(&String, &String)>| -> serde_json::Map<String, Value> {
-                styles.into_iter().filter(|(_, sc)| !sc.is_empty()).map(|(n, sc)| (n.clone(), json!(sc))).collect()
-            };
-            Ok(json!({
-                "shortcuts": {
-                    "paragraph": shortcuts(st.doc.styles.paragraph.iter().map(|p| (&p.name, &p.shortcut)).collect()),
-                    "character": shortcuts(st.doc.styles.character.iter().map(|c| (&c.name, &c.shortcut)).collect()),
-                },
-                "paragraph": st.doc.styles.paragraph.iter().map(|p| &p.name).collect::<Vec<_>>(),
-                "character": st.doc.styles.character.iter().map(|p| &p.name).collect::<Vec<_>>(),
-                "object": st.doc.styles.object.iter().map(|p| &p.name).collect::<Vec<_>>(),
-                "cell": st.doc.styles.cell.iter().map(|p| &p.name).collect::<Vec<_>>(),
-                "table": st.doc.styles.table.iter().map(|p| &p.name).collect::<Vec<_>>(),
-            }))
-        }),
+        cmd!(
+            "style.character.delete",
+            "Delete Character Style",
+            [],
+            None,
+            "{name, replaceWith?, preserveFormatting?: bool (default true; applies with [None]: the text and the styles based on it keep their look)} → null, or {warnings: [text], lostLook} (as style.delete gives them) naming the drop cap, nested, nested line, GREP, bullet and number settings, the footnote reference style and custom marks, the tables of contents and the linked files that named it and take [None] as it is",
+            has_doc,
+            delete_char
+        ),
+        cmd!(query "style.list", "List Styles", [], None, "{} → {paragraph, character, object, cell, table: style names; shortcuts: {paragraph, character, cell, table: {style name: chord}}, defaultTable: the table style new tables take; groups: {paragraph, character, object, cell, table: [group paths in tree order]}; defaults: {paragraph, character}: the styles new text takes}", has_doc, groups::list),
+        cmd!(
+            "style.sort",
+            "Sort By Name",
+            [],
+            None,
+            "{kind: paragraph|character|object|cell|table} — orders the list by name, case-insensitive (ties by byte order); built-in styles ([…]) stay first in their order, then ungrouped styles, then each group's styles among themselves; nothing changes when already sorted → {order: [names]}",
+            has_doc,
+            sort::sort
+        ),
         cmd!(
             "style.object.apply",
             "Apply Object Style",
@@ -217,7 +234,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Object Style…",
             [],
             None,
-            "{name, replaceWith?: an object style (default [None]: items keep their look and have no style; otherwise they take the style's settings)} — built-in styles (names in [brackets]) can't be deleted; styles based on it take its own base style; a default frame style naming it falls back to the replacement (or the built-in default for [None]) → {name, replacedWith, restyled}",
+            "{name, replaceWith?: an object style (default [None]: items keep their look and have no style; otherwise they take the style's settings), preserveFormatting?: true (false is not available yet)} — built-in styles (names in [brackets]) can't be deleted; styles based on it take its own base style; a default frame style naming it falls back to the replacement (or the built-in default for [None]) → {name, replacedWith, restyled}",
             has_doc,
             delete_object
         ),
@@ -262,8 +279,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Gradient",
             [],
             None,
-            "{kind?: linear|radial, stops?: [{location: 0–100, color: \"#rrggbb\"|{c,m,y,k}(0..100)|[r,g,b](0..255)|{model: rgb|cmyk|gray, …}(0..1) | swatch: a color swatch's name (as dropped on the Gradient panel: its color on screen, its inks in print), opacity?: 0–100, midpoint?: 13–87}], reverse?: bool, angle?: degrees, from?: [x,y], to?: [x,y] (spread coords: the Gradient Swatch tool's drag), target?: fill|stroke, ids?} → {swatch, kind, stops: [{location, color, swatch?, opacity, midpoint}]} — edits the fill's (or the stroke's) gradient (an unnamed gradient unless it equals a gradient swatch)",
-            super::has_selection,
+            "{kind?: linear|radial, stops?: [{location: 0–100, color: \"#rrggbb\"|{c,m,y,k}(0..100)|[r,g,b](0..255)|{model: rgb|cmyk|gray, …}(0..1) | swatch: a color swatch's name (as dropped on the Gradient panel: its color on screen, its inks in print), opacity?: 0–100, midpoint?: 13–87}], reverse?: bool, angle?: degrees, from?: [x,y], to?: [x,y] (spread coords: the Gradient Swatch tool's drag), target?: fill|stroke, cells?: bool, ids?} → {swatch, kind, stops: [{location, color, swatch?, opacity, midpoint}], cells?} — edits the fill's (or the stroke's) gradient (an unnamed gradient unless it equals a gradient swatch); `cells`: the selected table cells' fill (the first cell's gradient is edited; each cell gets the swatch at full tint and `angle` when given; no from/to, fill only)",
+            |s| if s.active().is_some_and(|d| d.selection.cells.is_some()) { super::has_doc(s) } else { super::has_selection(s) },
             apply_gradient
         ),
         cmd!(
@@ -271,9 +288,81 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move to Group",
             [],
             None,
-            "{kind: paragraph|character, names: [style names], group: \"Heads\" | \"Heads/Display\" | \"\" (out of any group)} — styles are named Group/Name; every use is renamed → {renamed: {old: new}}",
+            "{kind?: paragraph|character|object|cell|table (default paragraph), names?: [style names], groups?: [group paths] (each moves with its styles and subgroups), group: \"Heads\" | \"Heads/Display\" | \"\" (out of any group; one leading or trailing \"/\" is dropped), before?: a style in the target group (the moved styles go just before it in the list)} — styles are named Group/Name; every use is renamed; a leaf name taken in the target gets \" 2\"; a group the styles leave stays, empty; built-in styles can't be grouped; one bad name refuses the whole call → {renamed: {old: new}}",
             has_doc,
-            group_styles
+            groups::group
+        ),
+        cmd!(
+            "style.group.create",
+            "New Style Group",
+            [],
+            None,
+            "{kind: paragraph|character|object|cell|table, name?: group name (default the first free \"Style Group N\"), parent?: group path (\"\" the root), names?: [style names] (moved into the new group)} → {group, renamed: {old: new}}",
+            has_doc,
+            groups::create
+        ),
+        cmd!(
+            "style.group.rename",
+            "Rename Style Group",
+            [],
+            None,
+            "{kind: paragraph|character|object|cell|table, group: path, to: the new last level} — every style and stored group under it is renamed → {group: new path, renamed: {old: new}}",
+            has_doc,
+            groups::rename
+        ),
+        cmd!(
+            "style.setDefault",
+            "Set Default Style",
+            [],
+            None,
+            "{kind: paragraph|character, name} — the default style for new text, as `style.list` reports it (the character default is stored and listed, but new text doesn't take it yet); [No Paragraph Style] is refused → {name}",
+            has_doc,
+            groups::set_default
+        ),
+        cmd!(
+            "style.duplicate",
+            "Duplicate Style",
+            [],
+            None,
+            "{kind, name? | names?: [style] | group?, to?: the copy's name or the group copy's path (default \"<leaf> copy\" beside the original, made unique; a missing group in it is created; not with names)} — [No Paragraph Style] and paragraph/character/object [None] can't be duplicated; a copy keeps the based-on, has no shortcut, takes the Export Tagging → {name} | {names: {old: new}} | {group, names: {old: new}}",
+            has_doc,
+            copies::duplicate
+        ),
+        cmd!(
+            "style.copyToGroup",
+            "Copy To Group",
+            [],
+            None,
+            "{kind, names?: [style], groups?: [group], group: path (\"\" the root)} — copies have no link to the originals; a copied group arrives as a subgroup keeping its name; based-on and next style between styles copied together point at the copies; taken names get \" 2\"; all or nothing → {copied: {old: new}, groups: {old: new}}",
+            has_doc,
+            copies::copy_to_group
+        ),
+        cmd!(
+            "style.delete",
+            "Delete Style",
+            [],
+            None,
+            "{kind, name? | names?: [style], replaceWith?: a style (default [Basic Paragraph] for paragraph, [Basic Table] for table, else [None]), preserveFormatting?: bool (default true; with [No Paragraph Style] / [None] / [Basic Table] as replacement, text keeps its look as local formatting, the text styles based on a deleted one keep theirs, and cells and tables keep the style's settings; false is refused for object styles)} — all or nothing; built-ins can't be deleted; a deleted style can't replace another → {deleted: [names], replacedWith: {name: replacement}, warnings?: [text], lostLook?: [{style, replacedWith, paragraphStyles: [names], paragraphSettings: count, footnoteReference: bool, footnoteMarks: bool, toc: bool, endnotes: bool, linkedFiles: bool}]} (what Preserve Formatting couldn't keep: the settings that hold only a deleted style's name, and text that is rebuilt from them: a table of contents on its next update, the endnotes at once, a linked file on Update Link; warnings in English, lostLook as data)",
+            has_doc,
+            delete::delete
+        ),
+        cmd!(
+            "style.group.delete",
+            "Delete Style Group",
+            [],
+            None,
+            "{kind, group, replaceWith?, replace?: {style: replacement}, preserveFormatting?: bool, preserve?: {style: bool}} — deletes every style in the group and its subgroups, each as style.delete does (replace[name], else replaceWith, else the default; preserve[name], else preserveFormatting), and every stored group under it; a replacement inside the group is refused → {deleted, replacedWith, warnings?, lostLook?}",
+            has_doc,
+            delete::delete_group
+        ),
+        cmd!(
+            noundo "style.save",
+            "Save Styles…",
+            [],
+            None,
+            "{path?, kinds?: [kind] (default all five), names?: {kind: [name]} (the kinds it names save only those styles, with the kind's built-ins; a kind not in `kinds` is refused)} — a .designcraft file with one empty page holding the chosen styles and everything they need, as Load Styles brings it: based-on chains, next styles, the character styles paragraph styles name, region cell styles, the paragraph styles of cell and object styles, swatches, numbered lists, composite fonts, mojikumi tables, export tags and their groups; `style.load` reads it → {path, styles: how many styles of those kinds it holds} or {base64}",
+            has_doc,
+            save_styles
         ),
         cmd!(
             "swatch.load",
@@ -298,7 +387,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Apply Color",
             [],
             None,
-            "{color: \"#rrggbb\"|{c,m,y,k}(0..100)|[r,g,b](0..255)|{model: rgb|cmyk|gray, r,g,b|c,m,y,k|k}(0..1), target?: fill|stroke, text?: bool, ids?} — an unnamed colour (not in the Swatches panel until Add to Swatches) on the selection (with nothing selected, the colour of new shapes); `text`: on the selected text, or the text of the selected frames (Formatting Affects Text)",
+            "{color: \"#rrggbb\"|{c,m,y,k}(0..100)|[r,g,b](0..255)|{model: rgb|cmyk|gray, r,g,b|c,m,y,k|k}(0..1), target?: fill|stroke, text?: bool, cells?: bool, edges? (as table.setCell stroke edges), ids?} — an unnamed colour (not in the Swatches panel until Add to Swatches) on the selection (with nothing selected, the colour of new shapes); `text`: on the selected text, or the text of the selected frames (Formatting Affects Text); `cells`: with table cells selected, the cells' fill (target fill) or the chosen edges' stroke colour",
             has_doc,
             apply_color
         ),
@@ -341,92 +430,51 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(json!({"added": n}))
             })
         }),
-        cmd!("swatch.delete", "Delete Swatch", [], None, "{name}", has_doc, |s, p| {
-            let name = str_param(p, "name").unwrap_or("").to_string();
-            s.edit(|d, _| {
-                if d.swatch(&name).is_some_and(|w| w.locked) {
-                    return Err(bad("swatch.delete", "special swatches can't be deleted"));
-                }
-                d.swatches.retain(|w| w.name != name);
-                d.forget_gradient_stop_swatch(&name);
-                for g in &mut d.color_groups {
-                    g.swatches.retain(|w| *w != name);
-                }
-                ok()
-            })
-        }),
-        cmd!(query "ink.list", "Ink Manager", [], None, "{} → {allToProcess, inks: [{name, process: bool (printed as process), alias?}]} — the spot inks", has_doc, |s, _| {
-            let d = &s.doc()?.doc;
-            let inks = designcraft_pdf::inks::ink_set(d);
-            let inks: Vec<Value> = d
-                .swatches
-                .iter()
-                .filter(|w| matches!(w.value, designcraft_color::swatch::SwatchValue::Color { color_type: designcraft_color::swatch::ColorType::Spot, .. }))
-                .map(|w| {
-                    let alias = d.inks.aliases.iter().find(|(a, _)| *a == w.name).map(|(_, t)| t.clone());
-                    json!({"name": w.name, "process": designcraft_pdf::inks::spot_output(d, &inks, &w.name).1, "alias": alias})
+        cmd!(
+            "swatch.delete",
+            "Delete Swatch",
+            [],
+            None,
+            "{name?: string, names?: [string]} — exactly one of them → {deleted}; unknown names are skipped, special swatches refuse; a deleted spot swatch's ink settings go with it",
+            has_doc,
+            |s, p| {
+                let names = swatch_names_param(p)?;
+                s.edit(|d, _| {
+                    if names.iter().any(|name| d.swatch(name).is_some_and(|w| w.locked)) {
+                        return Err(bad("swatch.delete", "special swatches can't be deleted"));
+                    }
+                    let spot: Vec<String> =
+                        names.iter().filter(|n| d.swatch(n).is_some_and(is_spot_swatch) && !designcraft_doc::is_process_ink(n)).cloned().collect();
+                    d.inks.inks.retain(|s| !spot.contains(&s.name));
+                    let before = d.swatches.len();
+                    d.swatches.retain(|w| !names.contains(&w.name));
+                    for name in &names {
+                        d.forget_gradient_stop_swatch(name);
+                    }
+                    for g in &mut d.color_groups {
+                        g.swatches.retain(|w| !names.contains(w));
+                    }
+                    Ok(json!({"deleted": before - d.swatches.len()}))
                 })
-                .collect();
-            Ok(json!({"allToProcess": d.inks.all_to_process, "inks": inks}))
-        }),
+            }
+        ),
+        cmd!(
+            query "ink.list",
+            "Ink Manager",
+            [],
+            None,
+            "{} → {allToProcess, inks: [{name, kind: process|spot|other, spot: bool, print: bool, neutralDensity: number|null, defaultNeutralDensity: number|null, plate: ink|null (null: prints as process), process: bool (prints as process), alias?, aliasEnd? (the spot swatch its alias chain ends at, converted or not, when not itself), toProcess: bool, duplicates: [{name, reason: sameName|sameColor}], moreDuplicates: number}]} — every ink: the process inks, the spot swatches in Swatches panel order, then other inks with settings (a placed graphic's spot inks); `duplicates`: spot inks printing the same ink on plates of their own, at most 8, with `moreDuplicates` counting the rest",
+            has_doc,
+            |s, _| Ok(ink_list_json(&s.doc()?.doc))
+        ),
         cmd!(
             "ink.options",
             "Ink Manager",
             [],
             None,
-            "{allToProcess?: bool, ink?: spot swatch, toProcess?: bool, alias?: spot swatch | null} — output: spots to process, ink aliases",
+            "{allToProcess?: bool, ink?: name, print?: bool, neutralDensity?: number|null, toProcess?: bool, alias?: spot swatch|null, inks?: [{ink, print?, neutralDensity?, toProcess?, alias?}]} — output settings per ink, as one undo step: `print` (the Ink Manager's print setting: whether separated output, which doesn't exist yet, makes the ink's plate; composite PDF and Separations Preview still show it) and `neutralDensity` (0.001–10, three decimals; null: the default) for a process ink (any case), a spot swatch or another colorant name of 1–127 bytes; `toProcess` and `alias` (Ink Alias) for a spot swatch. `ink` or `inks`, not both; nothing changes when any entry is refused",
             has_doc,
-            |s, p| {
-                let all = p.get("allToProcess").and_then(Value::as_bool);
-                let ink = str_param(p, "ink").map(str::to_string);
-                let to_process = p.get("toProcess").and_then(Value::as_bool);
-                let alias = p.get("alias").cloned();
-                s.edit(|d, _| {
-                    if let Some(v) = all {
-                        d.inks.all_to_process = v;
-                    }
-                    if let Some(name) = &ink {
-                        let is_spot = |n: &str| {
-                            d.swatch(n).is_some_and(|w| {
-                                matches!(
-                                    w.value,
-                                    designcraft_color::swatch::SwatchValue::Color { color_type: designcraft_color::swatch::ColorType::Spot, .. }
-                                )
-                            })
-                        };
-                        if !is_spot(name) {
-                            return Err(bad("ink.options", format!("`{name}` isn't a spot ink")));
-                        }
-                        if let Some(Value::String(to)) = &alias
-                            && (!is_spot(to) || to == name)
-                        {
-                            return Err(bad("ink.options", format!("can't alias to `{to}`")));
-                        }
-                        if let Some(v) = to_process {
-                            d.inks.to_process.retain(|x| x != name);
-                            if v {
-                                d.inks.to_process.push(name.clone());
-                            }
-                        }
-                        match alias {
-                            Some(Value::String(to)) => {
-                                let mut set = designcraft_pdf::inks::ink_set(d);
-                                let ids = (set.lookup(name), set.lookup(&to));
-                                if let (Some(from), Some(target)) = ids
-                                    && !set.alias(from, target)
-                                {
-                                    return Err(bad("ink.options", format!("aliasing `{name}` to `{to}` would make a loop")));
-                                }
-                                d.inks.aliases.retain(|(a, _)| a != name);
-                                d.inks.aliases.push((name.clone(), to));
-                            }
-                            Some(Value::Null) => d.inks.aliases.retain(|(a, _)| a != name),
-                            _ => {}
-                        }
-                    }
-                    ok()
-                })
-            }
+            ink_options
         ),
         cmd!(
             "swatch.newColorGroup",
@@ -516,8 +564,217 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// `swatch.delete`'s targets: `name` or `names`, exactly one of them.
+fn swatch_names_param(p: &Value) -> Result<Vec<String>> {
+    let give = || bad("swatch.delete", "give name or names");
+    match (p.get("name"), p.get("names")) {
+        (Some(name), None) => name.as_str().map(|n| vec![n.to_owned()]).ok_or_else(|| bad("swatch.delete", "names must be strings")),
+        (None, Some(names)) => {
+            let names = names.as_array().filter(|a| !a.is_empty()).ok_or_else(give)?;
+            names.iter().map(|n| n.as_str().map(str::to_owned).ok_or_else(|| bad("swatch.delete", "names must be strings"))).collect()
+        }
+        _ => Err(give()),
+    }
+}
+
+fn is_spot_swatch(w: &Swatch) -> bool {
+    matches!(w.value, SwatchValue::Color { color_type: designcraft_color::swatch::ColorType::Spot, .. })
+}
+
+fn ink_list_json(d: &designcraft_doc::Document) -> Value {
+    use designcraft_pdf::inks::{DuplicateReason, InkKind};
+    let set = designcraft_pdf::inks::ink_set(d);
+    let inks: Vec<Value> = designcraft_pdf::inks::ink_list(d)
+        .into_iter()
+        .map(|i| {
+            let kind = match i.kind {
+                InkKind::Process(_) => "process",
+                InkKind::Spot => "spot",
+                InkKind::Other => "other",
+            };
+            let duplicates: Vec<Value> = i
+                .duplicates
+                .iter()
+                .map(|x| {
+                    let reason = match x.reason {
+                        DuplicateReason::SameName => "sameName",
+                        DuplicateReason::SameColor => "sameColor",
+                    };
+                    json!({"name": x.name, "reason": reason})
+                })
+                .collect();
+            let mut v = json!({
+                "name": i.name,
+                "kind": kind,
+                "spot": !matches!(i.kind, InkKind::Process(_)),
+                "print": i.print,
+                "neutralDensity": i.neutral_density.map(density_json),
+                "defaultNeutralDensity": i.default_neutral_density.map(density_json),
+                "process": i.plate.is_none() || matches!(i.kind, InkKind::Process(_)),
+                "plate": i.plate,
+                "toProcess": i.to_process,
+                "duplicates": duplicates,
+                "moreDuplicates": i.more_duplicates,
+            });
+            let end = matches!(i.kind, InkKind::Spot).then(|| designcraft_pdf::inks::spot_output(d, &set, &i.name).0).filter(|end| *end != i.name);
+            if let Some(o) = v.as_object_mut() {
+                if let Some(end) = end {
+                    o.insert("aliasEnd".into(), json!(end));
+                }
+                if let Some(alias) = i.alias {
+                    o.insert("alias".into(), json!(alias));
+                }
+            }
+            v
+        })
+        .collect();
+    json!({"allToProcess": d.inks.all_to_process, "inks": inks})
+}
+
+/// A neutral density as JSON: its three decimals, without the noise of widening the `f32`.
+fn density_json(v: f32) -> f64 {
+    (f64::from(v) * 1000.0).round() / 1000.0
+}
+
+/// One ink's changes in an `ink.options` call. `None` leaves a setting as it is.
+struct InkChange {
+    ink: String,
+    print: Option<bool>,
+    /// `Some(None)`: back to the default.
+    neutral_density: Option<Option<f32>>,
+    to_process: Option<bool>,
+    /// `Some(None)`: no alias.
+    alias: Option<Option<String>>,
+}
+
+/// Reads one `ink.options` entry (`p` itself, or an element of `inks`), checking each value's
+/// type and range; names are checked against the document when the change is made.
+fn ink_change(p: &Value) -> Result<InkChange> {
+    let err = |m: String| bad("ink.options", m);
+    let ink = match p.get("ink") {
+        Some(Value::String(n)) => n.clone(),
+        Some(v) => return Err(err(format!("`{v}` isn't an ink name"))),
+        None => return Err(err("each entry of `inks` needs `ink`".into())),
+    };
+    let flag = |key: &str| match p.get(key) {
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(err(format!("`{key}`: true or false"))),
+    };
+    let neutral_density = match p.get("neutralDensity") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => {
+            let d = v.as_f64().and_then(craft_prepress::checked_neutral_density);
+            Some(Some(d.ok_or_else(|| err("`neutralDensity`: 0.001–10, or null for the default".into()))?))
+        }
+    };
+    let alias = match p.get("alias") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(to)) => Some(Some(to.clone())),
+        Some(v) => return Err(err(format!("can't alias to `{v}`"))),
+    };
+    Ok(InkChange { ink, print: flag("print")?, neutral_density, to_process: flag("toProcess")?, alias })
+}
+
+/// Whether `name` can carry print and density settings: a process ink in any case, a spot
+/// swatch, or another colorant name a PDF can hold (1–127 bytes, not `All` or `None`).
+fn is_ink_name(d: &designcraft_doc::Document, name: &str) -> bool {
+    designcraft_doc::process_ink_name(name).is_some()
+        || d.swatch(name).is_some_and(is_spot_swatch)
+        || ((1..=127).contains(&name.len()) && name != "All" && name != "None")
+}
+
+/// Applies one checked entry to `d`. An error leaves `d` half changed; the caller's
+/// `Session::edit` discards it.
+fn apply_ink_change(d: &mut designcraft_doc::Document, c: InkChange) -> Result<()> {
+    // A name output reads as a process ink (`/Cyan`, `/C#79an`) is that process ink, as is a
+    // process name in another case unless a spot swatch has that name.
+    let decoded = craft_prepress::normalize_name(&c.ink).into_owned();
+    let name = if designcraft_doc::is_process_ink(&decoded) {
+        decoded
+    } else {
+        match designcraft_doc::process_ink_name(&c.ink) {
+            Some(p) if !d.swatch(&c.ink).is_some_and(is_spot_swatch) => p.to_string(),
+            _ => c.ink,
+        }
+    };
+    if c.to_process.is_some() || c.alias.is_some() {
+        if !d.swatch(&name).is_some_and(is_spot_swatch) {
+            return Err(bad("ink.options", format!("`{name}` isn't a spot ink")));
+        }
+    } else if !is_ink_name(d, &name) {
+        return Err(bad("ink.options", format!("`{name}` isn't an ink name")));
+    }
+    if c.print.is_some() || c.neutral_density.is_some() {
+        d.inks.set(&name, |s| {
+            if let Some(v) = c.print {
+                s.print = v;
+            }
+            if let Some(v) = c.neutral_density {
+                s.neutral_density = v;
+            }
+        });
+    }
+    if let Some(v) = c.to_process {
+        d.inks.to_process.retain(|x| *x != name);
+        if v {
+            d.inks.to_process.push(name.clone());
+        }
+    }
+    match c.alias {
+        Some(Some(to)) => {
+            if !d.swatch(&to).is_some_and(is_spot_swatch) || to == name {
+                return Err(bad("ink.options", format!("can't alias to `{to}`")));
+            }
+            let mut set = designcraft_pdf::inks::ink_set(d);
+            if let (Some(from), Some(target)) = (set.lookup(&name), set.lookup(&to))
+                && !set.alias(from, target)
+            {
+                return Err(bad("ink.options", format!("aliasing `{name}` to `{to}` would make a loop")));
+            }
+            d.inks.aliases.retain(|(a, _)| *a != name);
+            d.inks.aliases.push((name, to));
+        }
+        Some(None) => d.inks.aliases.retain(|(a, _)| *a != name),
+        None => {}
+    }
+    Ok(())
+}
+
+fn ink_options(s: &mut Session, p: &Value) -> Result<Value> {
+    let all = match p.get("allToProcess") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(bad("ink.options", "`allToProcess`: true or false")),
+    };
+    if p.get("ink").is_none() && ["print", "neutralDensity", "toProcess", "alias"].iter().any(|k| p.get(*k).is_some()) {
+        return Err(bad("ink.options", "`print`, `neutralDensity`, `toProcess` and `alias` need `ink`, or go in each entry of `inks`"));
+    }
+    let changes = match (p.get("ink"), p.get("inks")) {
+        (Some(_), Some(_)) => return Err(bad("ink.options", "give `ink` or `inks`, not both")),
+        (Some(_), None) => vec![ink_change(p)?],
+        (None, Some(Value::Array(entries))) => entries.iter().map(ink_change).collect::<Result<Vec<_>>>()?,
+        (None, Some(_)) => return Err(bad("ink.options", "`inks`: a list of {ink, …} entries")),
+        (None, None) => Vec::new(),
+    };
+    s.edit(|d, _| {
+        if let Some(v) = all {
+            d.inks.all_to_process = v;
+        }
+        for c in changes {
+            apply_ink_change(d, c)?;
+        }
+        ok()
+    })
+}
+
 #[cfg(test)]
 mod color_tests;
+
+#[cfg(test)]
+mod ink_options_tests;
 
 #[cfg(test)]
 #[path = "text_color_tests.rs"]

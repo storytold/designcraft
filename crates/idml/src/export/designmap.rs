@@ -17,6 +17,11 @@ impl<'a> Ex<'a> {
             &format!("{} {}", num(x), num(y)),
             &d.layers.first().map(|l| uid(l.id.0)).unwrap_or_else(|| "n".into()),
         ));
+        // The IDML spelling of the document's profiles and intents is not confirmed, so they are
+        // left out, and said to be.
+        if !d.color_profiles.is_empty() {
+            self.warnings.push("the document's colour profiles and intents (Edit › Assign Profiles) are not written to IDML".to_string());
+        }
         // Settings InDesign has no place for, kept as document labels it carries along.
         let mut label = El::new("Label");
         if let Some(c) = d.footnote_options.custom()

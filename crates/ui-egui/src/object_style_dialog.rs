@@ -258,7 +258,11 @@ pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
         if p.get("paragraphStyle").is_some_and(Value::is_null) {
             p.remove("applyNextStyle");
         }
-        app.run("style.object.edit", Value::Object(p)).map_err(|e| e.to_string())
+        let r = app.run("style.object.edit", Value::Object(p)).map_err(|e| e.to_string());
+        if r.is_ok() && name != orig {
+            crate::list_select::style_renamed(app, "object", &orig, &name);
+        }
+        r
     }
 }
 
@@ -418,7 +422,7 @@ mod framework {
             Pages(ATTRIBUTES.iter().map(|(key, label)| ((*key).to_owned(), tr(label), (*key != "general").then(|| included(d, key)))).collect());
         let basic = page_list(ui, "object_style_pages", tr("Basic Attributes"), &basic, &shown);
         Field::new(tr("Effects for:")).id_salt("object_style_fx_level").show(ui, |ui, _| {
-            level(ui, "os_fx_level", &tr("Effects for:"), &tr("Object"));
+            let _ = level(ui, "os_fx_level", &tr("Effects for:"), &[("object".to_owned(), tr("Object"))], "object", false);
         });
         let fx = d.fields.get("fx").cloned().unwrap_or(Value::Null);
         let effects = Pages(

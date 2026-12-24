@@ -46,7 +46,7 @@ pub(super) fn color_percent(value: f32) -> f64 {
     color_units(value, 100.0)
 }
 
-pub(super) fn tint_value(value: f32) -> String {
+pub(crate) fn tint_value(value: f32) -> String {
     color_percent(value).to_string()
 }
 
