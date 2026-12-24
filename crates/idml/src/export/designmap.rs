@@ -246,7 +246,12 @@ fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> El {
             "partialPara" => {
                 let delim = designcraft_doc::xref::attr(tag, "delim").unwrap_or_default();
                 let include = designcraft_doc::xref::attr(tag, "includeDelim").as_deref() == Some("true");
-                push_block(&mut el, "ParagraphTextBuildingBlock", "", &delim, include);
+                // `$ID/` means no delimiter in IDML, so a literal one keeps the tag as text.
+                if delim == "$ID/" {
+                    push_block(&mut el, "CustomStringBuildingBlock", &rest[start..start + end + 1], "", false);
+                } else {
+                    push_block(&mut el, "ParagraphTextBuildingBlock", "", &delim, include);
+                }
             }
             _ => push_block(&mut el, "CustomStringBuildingBlock", &rest[start..start + end + 1], "", false),
         }

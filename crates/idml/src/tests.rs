@@ -1695,6 +1695,17 @@ fn round_trips_cross_references() {
     assert_eq!(back.xref_formats.len(), d.xref_formats.len());
 }
 
+/// A partial paragraph delimited by the literal text `$ID/` is not written as InDesign's
+/// "no delimiter" value, which would import as the whole paragraph.
+#[test]
+fn a_literal_id_partial_para_delimiter_round_trips() {
+    let mut d = Document::new(&NewDocument::default());
+    let definition = "<partialPara delim=\"$ID/\" includeDelim=\"true\" />";
+    d.xref_formats.push(designcraft_doc::XrefFormat { name: "Id".into(), definition: definition.into() });
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(back.xref_format("Id").unwrap().definition, definition);
+}
+
 /// A cross-reference source sits either inside a character range (holding the text directly) or at
 /// paragraph level around a range. Both give the generated text the paragraph's and the range's
 /// attributes, so both set the same text at the same width.
