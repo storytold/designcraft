@@ -1644,9 +1644,13 @@ fn fill_story(st: &mut Story, paras: &[(Option<String>, String)], tables: &[XTab
         while is_story_table(st, d) {
             d += 1;
         }
-        // Table anchors are no text to put in.
+        // A table on a line with text has no place of its own in the story: it stays out (the
+        // tables after it keep theirs), and its anchor is no text to put in.
         let stripped;
         let new = if new.contains(anchor) {
+            for _ in new.matches(anchor) {
+                next_table.next();
+            }
             stripped = new.replace(anchor, "");
             &stripped
         } else {
@@ -2430,5 +2434,24 @@ mod tests {
         assert_eq!(r["failed"].as_array().map(Vec::len), Some(0), "{r}");
         assert_eq!(s.doc().unwrap().doc.item(f).unwrap().content, before, "the frame keeps its image");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A table on a line with text is left out; the table after it still fills the story's table.
+    #[test]
+    fn a_table_on_a_line_with_text_leaves_the_next_table_its_place() {
+        use designcraft_doc::StoryId;
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "Intro", "caret": false})).unwrap();
+        let sid = StoryId(f["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        s.execute("xml.tag", &json!({"tag": "body", "ids": [f["id"]]})).unwrap();
+        let table = |text: &str| format!("<Table xmlns:aid=\"{}\" aid:table=\"table\" aid:trows=\"1\" aid:tcols=\"1\"><Cell aid:table=\"cell\">{text}</Cell></Table>", super::AID);
+        let xml = format!("<Root><body>Intro {}\n{}</body></Root>", table("WRONG"), table("RIGHT"));
+        s.execute("file.importXml", &json!({"text": xml})).unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        assert_eq!(st.tables[&tid].cells[0].text.text, "RIGHT");
+        assert!(st.text.starts_with("Intro"), "{:?}", st.text);
     }
 }
