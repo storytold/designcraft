@@ -1609,6 +1609,27 @@ mod tests {
     }
 
     #[test]
+    fn a_placement_with_any_other_pdf_box_is_not_converted() {
+        use designcraft_doc::PdfCrop;
+        for crop in [PdfCrop::Media, PdfCrop::ContentVisible, PdfCrop::ContentAll] {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let r = place_pdf(&mut s, &mathtype_pdf(""), serde_json::json!({}));
+            let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+            assert!(crate::math::equation(&s.doc().unwrap().doc, id).is_some(), "control {crop:?}");
+            s.edit(|d, _| {
+                let aid = d.item(id).unwrap().graphic().unwrap().asset;
+                std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).pdf_crop = crop;
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            assert_eq!(crate::math::equation(&s.doc().unwrap().doc, id), None, "dialog {crop:?}");
+            let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+            assert_eq!(conv["converted"], serde_json::json!([]), "convert {crop:?}");
+        }
+    }
+
+    #[test]
     fn a_graphic_turned_inside_its_frame_keeps_the_graphic() {
         use designcraft_geom::Affine;
         let mut s = crate::Session::new();

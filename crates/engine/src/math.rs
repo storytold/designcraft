@@ -977,9 +977,9 @@ pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) ->
         let bytes = asset.data.load().ok()?;
         let layer_choice = !it.pdf_hidden_layers.is_empty()
             || (!it.has_pdf_layer_override() && g.layer_options.as_ref().is_some_and(|o| o.has_visibility_overrides()));
-        let clipping_box = matches!(asset.pdf_crop, PdfCrop::Art | PdfCrop::Trim | PdfCrop::Bleed);
+        let other_box = asset.pdf_crop != PdfCrop::Crop;
         let pdf = asset.mime == "application/pdf";
-        if pdf && (layer_choice || clipping_box) {
+        if pdf && (layer_choice || other_box) {
             return None;
         }
         // Looking for MathType data first spares other PDFs the two checks below.
