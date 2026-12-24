@@ -636,6 +636,7 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
             // The source's styles replace the chapter's of the same names and go last, in the
             // source's order (one pass over each list, not one per style).
             let st = d.styles_mut();
+            let stand_ins = st.stand_ins.clone();
             st.paragraph.retain(|x| !paragraph_names.contains(x.name.as_str()));
             st.paragraph.extend(paragraph.iter().map(|x| (*x).clone()));
             st.character.retain(|x| !character_names.contains(x.name.as_str()));
@@ -654,6 +655,7 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
                     st.stand_ins.remove(name);
                 }
             }
+            st.drop_lost_stand_ins(&stand_ins);
         }
         // First index per name, as Document::swatch resolves colours.
         let mut at: HashMap<String, usize> = HashMap::new();

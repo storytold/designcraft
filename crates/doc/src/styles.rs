@@ -1002,6 +1002,15 @@ impl Styles {
         restore!(nested_line_styles, false, v => v.iter_mut().map(|r| &mut r.style));
     }
 
+    /// After styles were replaced: an entry showing a stand-in of `before` that is one no longer
+    /// gives the authored name, then [`Self::prune_rule_names`].
+    pub fn drop_lost_stand_ins(&mut self, before: &std::collections::BTreeSet<String>) {
+        for names in self.rule_names.values_mut() {
+            names.retain_held(before, &self.stand_ins);
+        }
+        self.prune_rule_names();
+    }
+
     /// Drop the [`Self::rule_names`] entries that change nothing: a name mapped to itself where
     /// no style further up the chain maps it elsewhere.
     pub fn prune_rule_names(&mut self) {

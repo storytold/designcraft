@@ -559,3 +559,29 @@ fn a_load_maps_no_rule_to_an_ordinary_namesake_of_a_stand_in() {
         }
     }
 }
+
+#[test]
+fn a_load_drops_an_unselected_styles_mapping_to_a_replaced_stand_in() {
+    let mut file = new_doc();
+    file.edit(|d, _| {
+        d.styles_mut().character.push(chars("Bold (Body)", None, 9.0));
+        Ok(())
+    })
+    .unwrap();
+    let mut s = new_doc();
+    s.edit(|d, _| {
+        let st = d.styles_mut();
+        st.character.push(chars("Bold", None, 9.0));
+        st.character.push(chars("Bold (Body)", Some("Bold"), 7.0));
+        st.stand_ins.insert("Bold (Body)".into());
+        st.paragraph.push(para("Own", None, 10.0));
+        let entry = [("Bold".to_string(), "Bold (Body)".to_string())].into();
+        st.rule_names.insert("Own".into(), designcraft_doc::RuleNames { chars: entry, ..Default::default() });
+        Ok(())
+    })
+    .unwrap();
+    s.execute("style.load", &json!({"base64": file_of(&file), "paragraph": [], "character": ["Bold (Body)"]})).unwrap();
+    let st = styles(&s);
+    assert!(!st.stand_ins.contains("Bold (Body)"));
+    assert!(st.rule_names.is_empty(), "{:?}", st.rule_names);
+}

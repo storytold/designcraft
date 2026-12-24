@@ -256,3 +256,31 @@ fn synchronized_styles_carry_the_stand_ins_of_their_rules() {
     assert_eq!(synced.styles.rule_names, source.styles.rule_names);
     assert_eq!(synced.styles.stand_ins, source.styles.stand_ins);
 }
+
+/// A chapter's own style keeps no rule on a stand-in the sync replaced with an ordinary style.
+#[test]
+fn synchronizing_drops_a_chapters_mapping_to_a_replaced_stand_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.character.create", &json!({"name": "Bold"})).unwrap();
+    s.execute("style.character.create", &json!({"name": "Bold (Body)"})).unwrap();
+    let source = (*s.doc().unwrap().doc).clone();
+    s.execute("style.paragraph.create", &json!({"name": "Own"})).unwrap();
+    let mut chapter = (*s.doc().unwrap().doc).clone();
+    let st = Arc::make_mut(&mut chapter.styles);
+    let chars = [("Bold".to_string(), "Bold (Body)".to_string())].into();
+    st.rule_names.insert("Own".into(), designcraft_doc::RuleNames { chars, ..Default::default() });
+    st.stand_ins.insert("Bold (Body)".into());
+    let paths = [dir.path().join("source.designcraft"), dir.path().join("chapter.designcraft")];
+    std::fs::write(&paths[0], designcraft_format::save(&source).unwrap()).unwrap();
+    std::fs::write(&paths[1], designcraft_format::save(&chapter).unwrap()).unwrap();
+    s.execute("book.new", &json!({"path": dir.path().join("book.dcbook").to_string_lossy()})).unwrap();
+    for path in &paths {
+        s.execute("book.add", &json!({"path": path.to_string_lossy()})).unwrap();
+    }
+    s.execute("book.syncStyles", &json!({})).unwrap();
+    let synced = designcraft_format::load(&std::fs::read(&paths[1]).unwrap()).unwrap();
+    assert!(synced.styles.para("Own").is_some());
+    assert!(synced.styles.rule_names.is_empty(), "{:?}", synced.styles.rule_names);
+}

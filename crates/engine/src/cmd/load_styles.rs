@@ -432,7 +432,8 @@ fn merge(
             styles.rule_names.insert(name, names);
         }
     }
-    styles.prune_rule_names();
+    // A style of the document that did not load may show a stand-in that just stopped being one.
+    styles.drop_lost_stand_ins(&doc.styles.stand_ins);
     let looped = based_on_loop(&styles, &loaded);
     // A loaded style keeps its shortcut only while it is a chord a style may hold and no other style holds it.
     let dropped = super::style::drop_taken_shortcuts(&mut styles, &claiming);
