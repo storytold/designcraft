@@ -2,6 +2,7 @@
 use designcraft_color::{Color, Swatch};
 use designcraft_compose::{Cache, compose_story};
 use designcraft_doc::{CharAttrs, Document, ParaFormat, SpreadRef, build::NewDocument};
+use designcraft_engine::colormgmt::lock_settings;
 use designcraft_geom::{Affine, Rect};
 use designcraft_pdf::{PdfOptions, export_pdf};
 use designcraft_render::{Placed, RenderOptions, Rendered, Renderer};
@@ -84,6 +85,8 @@ fn cyan(p: [u8; 4]) -> bool {
 }
 
 fn check_paint_order(render: impl Fn(&Document) -> Rendered) {
+    // Colours are converted through settings the tests of this process share.
+    let _settings = lock_settings();
     let plain_doc = document(0, false, false);
     let plain = render(&plain_doc);
     let first_only = render(&document(0, false, true));
