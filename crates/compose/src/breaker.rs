@@ -1475,8 +1475,9 @@ struct GreedyElastic {
     under: (f64, f64),
     last_ok_ratio: f64,
     disabled_after_tab: bool,
-    /// Letter-spacing stretch and shrink of the gap after the last added glyph. A line that ends
-    /// at that glyph has no such gap: layout does not distribute into it.
+    /// Letter-spacing stretch and shrink of the gap after the last added glyph that isn't a
+    /// justify space and has width. A line ending there, or at a U+00A0 after it, has no such
+    /// gap: layout does not distribute into it.
     last_gap: [f64; 2],
 }
 
@@ -1534,7 +1535,9 @@ impl GreedyElastic {
             self.reset_at_tab(!left, shrink);
             return;
         }
-        self.last_gap = [box_st[1], box_sh[1]];
+        if !g.is_justify_space() && g.adv > 0.0 {
+            self.last_gap = [box_st[1], box_sh[1]];
+        }
         if !self.active() {
             return;
         }
@@ -1588,7 +1591,8 @@ impl GreedyElastic {
         if !self.active() || last_ok.is_none() {
             return None;
         }
-        let p = prev?;
+        // Spaces ending the line hang: the break at the first of them already rated this line.
+        let p = prev.filter(|p| !is_break_space(p))?;
         let hang_before = right_hang(p, track_hang(last_visible, &self.sp, true), &self.sp);
         let end_el_before = crate::mojikumi::end_elastic(p, self.sp.justify, !self.sp.push_out_only());
         let eps_before = glyph_fit_eps(prev);
@@ -1610,8 +1614,10 @@ impl GreedyElastic {
         None
     }
 
-    fn under_room(&self, g: &Glyph) -> f64 {
-        if !self.active() {
+    /// How far past its shrink the line may run to take `g`. A non-left tab ends close-up for its
+    /// line, so it gets no room from it.
+    fn under_room(&self, g: &Glyph, tab_left: Option<bool>) -> f64 {
+        if !self.active() || tab_left == Some(false) {
             return 0.0;
         }
         let pending_ws = if g.is_justify_space() { self.sp.space_elastic(g).1 } else { 0.0 };
@@ -1730,18 +1736,21 @@ pub(crate) fn greedy_with_tab_align(
                 let hang_before = prev.map_or(0.0, |p| right_hang(p, track_hang(last_visible, sp, false), sp));
                 let end_el_before = prev.map_or([0.0; 2], |p| crate::mojikumi::end_elastic(p, sp.justify, !sp.push_out_only()));
                 let eps_before = glyph_fit_eps(glyphs[start..i].last());
-                if !el.consider_break(
-                    GreedyCandidate {
-                        w,
-                        x_line: x - hang_before,
-                        shrink_avail: shrink + end_el_before[1],
-                        eps: eps_before,
-                        edge: end_el_before,
-                        pos: i,
-                        hyphen: false,
-                    },
-                    &mut last_ok,
-                ) && let Some((p, h)) = last_ok
+                // A later space of a run is no new candidate: the run hangs from its first space.
+                if !prev.is_some_and(is_break_space)
+                    && !el.consider_break(
+                        GreedyCandidate {
+                            w,
+                            x_line: x - hang_before,
+                            shrink_avail: shrink + end_el_before[1],
+                            eps: eps_before,
+                            edge: end_el_before,
+                            pos: i,
+                            hyphen: false,
+                        },
+                        &mut last_ok,
+                    )
+                    && let Some((p, h)) = last_ok
                 {
                     brk = Some((p, h, false));
                     break;
@@ -1787,7 +1796,7 @@ pub(crate) fn greedy_with_tab_align(
                 brk = Some((end, hyphen, false));
                 break;
             }
-            let under_room = el.under_room(g);
+            let under_room = el.under_room(g, tab_left);
             if x + adv - hang_r > w + (available + under_room).max(0.0) + fit_eps
                 && i > start
                 && (last_ok.is_some() || glyphs.get(i - 1).is_none_or(|p| p.break_after != Some(false) && !p.no_break))

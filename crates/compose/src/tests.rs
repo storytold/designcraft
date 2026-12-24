@@ -18961,3 +18961,55 @@ fn a_gap_on_a_word_space_gives_no_free_squeeze() {
         assert_eq!(lines(0.0), lines(0.5), "measure {measure}");
     }
 }
+
+fn single_line_justified() -> ParaAttrs {
+    ParaAttrs {
+        align: Some(Align::LeftJustified),
+        hyphenate: Some(false),
+        composer: Some(Composer::SingleLine),
+        world_ready: Some(false),
+        ..Default::default()
+    }
+}
+
+fn trimmed_lines(text: &str, measure: f64, para: ParaAttrs) -> Vec<String> {
+    let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, measure, 500.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    all_lines(&cs).iter().map(|l| text[l.range.clone()].trim_end_matches([' ', '\u{2028}']).to_string()).collect()
+}
+
+#[test]
+fn line_ending_in_a_nonbreaking_space_has_no_letter_gap_after_its_last_letter() {
+    let head = "aaaa bbbb\u{a0}";
+    let text = format!("{head}\u{2028}cccc");
+    let (w_head, space) = natural_width_and_space(head);
+    // Letter spacing is the only shrink: seven gaps between the eight letters, none before U+00A0.
+    let para = ParaAttrs { word_space_min: Some(1.0), word_space_desired: Some(1.0), letter_space_min: Some(-0.2), ..single_line_justified() };
+    let gap = 0.2 * space;
+    assert_eq!(trimmed_lines(&text, w_head - 6.5 * gap, para.clone())[0], head);
+    assert_eq!(trimmed_lines(&text, w_head - 7.5 * gap, para)[0], "aaaa");
+}
+
+#[test]
+fn hanging_spaces_before_a_forced_break_add_no_empty_line() {
+    let (w, _) = natural_width_and_space("aaaa");
+    for spaces in [" ", "  "] {
+        let text = format!("aaaa{spaces}\u{2028}aaaa");
+        assert_eq!(trimmed_lines(&text, w + 0.01, single_line_justified()), ["aaaa", "aaaa"], "{spaces:?}");
+    }
+}
+
+#[test]
+fn non_left_tab_gets_no_close_up_room() {
+    use designcraft_doc::{TabAlign, TabStop};
+    let head = "a a a a a a";
+    let text = format!("{head}\t bbbb");
+    let (w_head, space) = natural_width_and_space(head);
+    // The text before the tab fits only by closing up past the minimum word spacing.
+    let measure = w_head - 1.5 * space;
+    for align in [TabAlign::Right, TabAlign::Center, TabAlign::Char] {
+        let stop = TabStop { position: w_head + space, align, leader: String::new(), align_on: ".".into() };
+        let para = ParaAttrs { tabs: Some(vec![stop]), ..single_line_justified() };
+        assert_eq!(trimmed_lines(&text, measure, para)[0], "a a a a a", "{align:?}");
+    }
+}
