@@ -114,7 +114,8 @@ pub fn specs() -> Vec<CommandSpec> {
             has_text,
             delete_surrounding
         ),
-        cmd!("text.delete", "Delete Text", [], None, "{forward?: bool, word?: bool}", has_text, delete),
+        // Stepping over the return beside a table only moves the caret: no layout pass runs on the unchanged document.
+        cmd!(on_document_change(|_, _| None) "text.delete", "Delete Text", [], None, "{forward?: bool, word?: bool}", has_text, delete),
         cmd!(noundo "text.move", "Move Caret", [], None, "{dir: left|right|up|down|lineStart|lineEnd|storyStart|storyEnd, extend?, word?}", has_text, move_caret),
         cmd!(noundo "text.exitToFrame", "Select Frame", [], None, "{}", has_doc, |s, _| {
             let st = s.doc_mut()?;
