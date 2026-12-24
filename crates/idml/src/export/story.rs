@@ -248,6 +248,7 @@ impl<'a> Ex<'a> {
         let runs: Vec<(std::ops::Range<usize>, &CharFormat)> = s.runs().collect();
         let mut marks = Marks::of(s);
         marks.line_styles = self.line_style_overlays(s);
+        marks.note_ruby = self.note_mark_ruby(s);
         ranges.into_iter().enumerate().map(|(pi, r)| self.story_para(s, pi, r, pi + 1 == n, &runs, &marks)).collect()
     }
 
@@ -349,14 +350,30 @@ impl<'a> Ex<'a> {
         }
     }
 
+    /// [`Marks::note_ruby`] for `s`. Which mark a footnote takes depends on its number, which can
+    /// depend on layout, so the story is composed when a mark style sets ruby.
+    fn note_mark_ruby(&self, s: &Story) -> Vec<Option<String>> {
+        let o = &self.d.footnote_options;
+        let ruby = |style: &str| self.d.styles.char_style_attrs(style).ruby;
+        if s.notes.is_empty() || !o.custom().is_some_and(|c| c.marks.iter().any(|m| ruby(&m.char_style).is_some())) {
+            return Vec::new();
+        }
+        let composed = designcraft_compose::compose_story(self.d, s.id, &Default::default());
+        composed.note_numbers.iter().map(|&n| o.mark_style(n).and_then(|style| ruby(&style))).collect()
+    }
+
     /// The range a footnote reference is written in. Composition sets the reference in the
-    /// reference character style, so ruby comes from that style; conditions still hide it by the
-    /// run's.
-    fn footnote_ref_csr(&mut self, f: &CharFormat, overlays: &[String]) -> El {
+    /// custom mark's character style over the run's local formatting over the reference
+    /// character style, so ruby is resolved in that order; conditions still hide it by the run's.
+    fn footnote_ref_csr(&mut self, f: &CharFormat, overlays: &[String], mark_ruby: Option<&String>) -> El {
+        let mut f = f.clone();
+        if let Some(ruby) = mark_ruby {
+            f.over.ruby = Some(ruby.clone());
+        }
         let d = self.d;
         let ref_style = &d.footnote_options.ref_char_style;
         let ruby_style = if ref_style == st::NO_CHAR_STYLE { &f.style } else { ref_style };
-        let mut c = self.csr_el_with_ruby_style(f, overlays, ruby_style);
+        let mut c = self.csr_el_with_ruby_style(&f, overlays, ruby_style);
         let pos = d.footnote_options.ref_position;
         if pos != designcraft_doc::Position::Normal {
             c.set("Position", names::position_out(pos));
@@ -537,8 +554,9 @@ impl<'a> Ex<'a> {
                         c.children.append(&mut out);
                         csrs.push(c);
                     }
-                    if let Some(n) = s.notes.get(s.notes_before(seg_start + ci)) {
-                        let mut c = self.footnote_ref_csr(&f, &covering);
+                    let k = s.notes_before(seg_start + ci);
+                    if let Some(n) = s.notes.get(k) {
+                        let mut c = self.footnote_ref_csr(&f, &covering, marks.note_ruby.get(k).and_then(Option::as_ref));
                         c.push(self.footnote_el(&n.text));
                         csrs.push(c);
                     }
@@ -805,6 +823,8 @@ pub(super) struct Marks {
     index: Vec<usize>,
     xref: Vec<usize>,
     line_styles: Vec<Vec<(std::ops::Range<usize>, String)>>,
+    /// Ruby each footnote's custom mark style sets on its reference, in reference order.
+    note_ruby: Vec<Option<String>>,
 }
 
 impl Marks {
@@ -816,6 +836,7 @@ impl Marks {
             index: at(designcraft_doc::INDEX_MARK),
             xref: at(designcraft_doc::XREF_MARK),
             line_styles: Vec::new(),
+            note_ruby: Vec::new(),
         }
     }
 }

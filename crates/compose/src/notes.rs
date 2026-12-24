@@ -117,6 +117,11 @@ impl Notes {
         if self.span { cols.iter().copied().reduce(|a, b| a.union(b)) } else { cols.get(col.min(cols.len().saturating_sub(1))).copied() }
     }
 
+    /// The number of each footnote, as far as paragraphs were shaped.
+    pub fn numbers(&self) -> &[u32] {
+        &self.numbers
+    }
+
     pub fn active(&self) -> bool {
         !self.refs.is_empty() && self.refs.len() == self.notes.len()
     }

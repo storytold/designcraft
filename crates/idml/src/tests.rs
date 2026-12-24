@@ -1792,6 +1792,41 @@ fn footnote_reference_takes_ruby_from_the_reference_style() {
     assert_eq!(s.char_format_at(0).over.ruby.as_deref(), Some("run"));
 }
 
+/// A custom mark's own character style sits on top of the reference's and of the run's local
+/// formatting, so its ruby is what is written for the references that take that mark.
+#[test]
+fn footnote_reference_takes_ruby_from_its_custom_mark_style() {
+    let mut d = Document::new(&NewDocument::default());
+    for (name, ruby) in [("Mark", "mark"), ("Reference", "ref")] {
+        let chars = designcraft_doc::CharAttrs { ruby: Some(ruby.into()), ..Default::default() };
+        std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+            name: name.into(),
+            based_on: None,
+            chars,
+            shortcut: String::new(),
+        });
+    }
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Body text.", ParaFormat::default()).unwrap();
+    let s = d.story_mut(sid).unwrap();
+    s.insert_note(4, "One.", ParaFormat::default());
+    s.insert_note(s.text.len(), "Two.", ParaFormat::default());
+    s.format_chars(0..s.text.len(), |f| f.over.ruby = Some("run".into()));
+    d.footnote_options.ref_char_style = "Reference".into();
+    d.footnote_options.custom_marks = Some(designcraft_doc::CustomMarks {
+        marks: vec![
+            designcraft_doc::NoteMark { text: "*".into(), char_style: "Mark".into() },
+            designcraft_doc::NoteMark { text: "+".into(), ..Default::default() },
+        ],
+        after: designcraft_doc::MarksAfter::Repeat,
+    });
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let s = back.stories.values().find(|s| !s.notes.is_empty()).unwrap();
+    // The format at a position is that of the character before it.
+    let got: Vec<_> = s.text.match_indices(designcraft_doc::FOOTNOTE_REF).map(|(at, m)| s.char_format_at(at + m.len()).over.ruby.clone()).collect();
+    assert_eq!(got, [Some("mark".to_string()), Some("run".to_string())]);
+}
+
 /// IDML has no endnote structure written yet, so each endnote reference keeps its number as
 /// superscript text: the place of the endnote isn't lost (#2753).
 #[test]
