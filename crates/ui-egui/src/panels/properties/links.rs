@@ -696,7 +696,7 @@ mod framework {
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct CanvasSelection {
         items: Vec<u64>,
-        anchored: Option<(u64, usize)>,
+        anchored: Option<designcraft_doc::AnchoredSel>,
         text_story: Option<u64>,
         links: Vec<u64>,
     }
@@ -705,7 +705,7 @@ mod framework {
         fn of(st: &designcraft_engine::DocState, links: Vec<u64>) -> Self {
             Self {
                 items: st.selection.items.iter().map(|item| item.0).collect(),
-                anchored: st.selection.anchored.map(|a| (a.story.0, a.index)),
+                anchored: st.selection.anchored,
                 text_story: st.selection.text.map(|t| t.story.0).or_else(|| st.selection.cells.map(|c| c.story.0)),
                 links,
             }
@@ -762,7 +762,7 @@ mod framework {
             }
         }
         if let Some(a) = st.selection.anchored
-            && let Some(obj) = st.doc.story(a.story).and_then(|s| s.objects.get(a.index))
+            && let Some(obj) = a.object(&st.doc)
             && let Some(id) = item_link_id(&st.doc, &obj.item)
         {
             push(id);
@@ -779,8 +779,8 @@ mod framework {
     fn sync_canvas_selection(app: &DesignApp, ui: &egui::Ui, rows: &[Value], prev_sel: &LinksSelection, sel: &mut LinksSelection) -> Option<u64> {
         // The canvas selection leads the highlighted rows: when it changes, every selected placed item's row is
         // highlighted (and cleared when nothing linked is selected). Between changes a click on a row still picks it.
-        let uid = app.session.active().map(|st| st.uid);
-        let seen_key = egui::Id::unique(("links_panel_seen", uid));
+        let doc_key = app.session.active().map(|st| (st.uid, st.identity_epoch));
+        let seen_key = egui::Id::unique(("links_panel_seen", doc_key));
         let canvas_sel = app.session.active().map(|st| CanvasSelection::of(st, selected_link_ids(st, rows))).unwrap_or(CanvasSelection {
             items: Vec::new(),
             anchored: None,
@@ -802,21 +802,25 @@ mod framework {
         } else {
             None
         };
-        if prev_seen.is_some()
-            && (sel.chosen != old_chosen || &sel.highlighted != old_highlighted)
-            && let Some(aid) = sel.chosen
-            && let Some(name) = rows.iter().find(|r| row_id(r) == Some(aid)).and_then(|r| r["name"].as_str())
-        {
+        if prev_seen.is_some() && (sel.chosen != old_chosen || &sel.highlighted != old_highlighted) {
             let tr = |s: &str| crate::i18n::tr(&app.ui.language, s).to_owned();
-            let others = sel.highlighted.len().saturating_sub(1);
-            let msg = match others {
-                0 => tr("Selected link: {name}").replace("{name}", name),
-                1 => tr("Selected link: {name}; 1 other on canvas (actions affect the chosen link)").replace("{name}", name),
-                n => tr("Selected link: {name}; {count} others on canvas (actions affect the chosen link)")
-                    .replace("{name}", name)
-                    .replace("{count}", &n.to_string()),
+            let msg = match sel.chosen {
+                Some(aid) => rows.iter().find(|r| row_id(r) == Some(aid)).and_then(|r| r["name"].as_str()).map(|name| {
+                    let others = sel.highlighted.len().saturating_sub(1);
+                    match others {
+                        0 => tr("Selected link: {name}").replace("{name}", name),
+                        1 => tr("Selected link: {name}; 1 other on canvas (actions affect the chosen link)").replace("{name}", name),
+                        n => tr("Selected link: {name}; {count} others on canvas (actions affect the chosen link)")
+                            .replace("{name}", name)
+                            .replace("{count}", &n.to_string()),
+                    }
+                }),
+                None if old_chosen.is_some() => Some(tr("No link selected")),
+                None => None,
             };
-            craft_ui_widgets::contract::announce(ui.ctx(), msg, craft_ui_widgets::contract::Politeness::Polite);
+            if let Some(msg) = msg {
+                craft_ui_widgets::contract::announce(ui.ctx(), msg, craft_ui_widgets::contract::Politeness::Polite);
+            }
         }
         ui.data_mut(|d| d.insert_temp(seen_key, canvas_sel));
         scroll_to
@@ -827,23 +831,37 @@ mod framework {
     fn record_panel_go_to(app: &DesignApp, ui: &egui::Ui, sel_key: egui::Id, rows: &[Value], aid: u64) {
         ui.data_mut(|d| d.insert_temp(sel_key, LinksSelection { chosen: Some(aid), highlighted: vec![aid] }));
         if let Some(st) = app.session.active() {
-            let seen_key = egui::Id::unique(("links_panel_seen", Some(st.uid)));
+            let seen_key = egui::Id::unique(("links_panel_seen", Some((st.uid, st.identity_epoch))));
             let seen = CanvasSelection::of(st, selected_link_ids(st, rows));
             ui.data_mut(|d| d.insert_temp(seen_key, seen));
         }
     }
 
-    /// When all links vanish while the same canvas items remain selected (e.g. unlinking the document's only
-    /// linked story), clear `links` in the cached fingerprint so Undo re-highlights the restored row. When the
-    /// selected items themselves were deleted, leave the cached fingerprint untouched so restoring deleted
-    /// links does not unexpectedly re-select a row.
-    fn clear_seen_links_if_same_canvas(app: &DesignApp, ui: &egui::Ui, uid: Option<u64>) {
-        let seen_key = egui::Id::unique(("links_panel_seen", uid));
-        if let (Some(st), Some(mut seen)) = (app.session.active(), ui.data(|d| d.get_temp::<CanvasSelection>(seen_key))) {
+    /// Handles an empty link list: announces when a previous selection disappeared, stores a baseline
+    /// fingerprint when the panel opens empty so the first subsequent canvas selection is announced,
+    /// and clears `links` when the same canvas items remain selected (e.g. unlinking the document's
+    /// only linked story) so Undo re-highlights the restored row. When the selected items themselves
+    /// were deleted, leaves the cached fingerprint untouched so restoring them does not re-select a row.
+    fn sync_empty_list_state(app: &DesignApp, ui: &egui::Ui, doc_key: Option<(u64, u64)>, had_selection: bool) {
+        let seen_key = egui::Id::unique(("links_panel_seen", doc_key));
+        let prev_seen = ui.data(|d| d.get_temp::<CanvasSelection>(seen_key));
+        if prev_seen.is_some() && had_selection {
+            let msg = crate::i18n::tr(&app.ui.language, "No link selected").to_owned();
+            craft_ui_widgets::contract::announce(ui.ctx(), msg, craft_ui_widgets::contract::Politeness::Polite);
+        }
+        if let Some(st) = app.session.active() {
             let current = CanvasSelection::of(st, Vec::new());
-            if seen.same_canvas(&current) && !seen.links.is_empty() {
-                seen.links.clear();
-                ui.data_mut(|d| d.insert_temp(seen_key, seen));
+            match prev_seen {
+                Some(mut seen) if seen.same_canvas(&current) => {
+                    if !seen.links.is_empty() {
+                        seen.links.clear();
+                        ui.data_mut(|d| d.insert_temp(seen_key, seen));
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    ui.data_mut(|d| d.insert_temp(seen_key, current));
+                }
             }
         }
     }
@@ -880,8 +898,9 @@ mod framework {
         // The chosen row belongs to the document it was chosen in, and holds only while that document still lists it: a
         // row of another document, or one gone from this list, is no choice. A reverted document keeps its uid but not
         // its identity epoch, and its ids may name other links.
-        let uid = app.session.active().map(|st| st.uid);
-        let sel_key = egui::Id::unique("links_panel_sel").with(app.session.active().map(|st| (st.uid, st.identity_epoch)));
+        let doc_key = app.session.active().map(|st| (st.uid, st.identity_epoch));
+        let uid = doc_key.map(|(uid, _)| uid);
+        let sel_key = egui::Id::unique("links_panel_sel").with(doc_key);
         let mut sel: LinksSelection = ui.data(|d| d.get_temp(sel_key)).unwrap_or_default();
         let prev_sel = sel.clone();
         sel.highlighted.retain(|aid| rows.iter().any(|r| row_id(r) == Some(*aid)));
@@ -890,7 +909,7 @@ mod framework {
             ui.data_mut(|d| d.remove::<LinksSelection>(sel_key));
         }
         if rows.is_empty() {
-            clear_seen_links_if_same_canvas(app, ui, uid);
+            sync_empty_list_state(app, ui, doc_key, prev_sel.chosen.is_some());
             Text::new(tr("No placed graphics.")).shade(Shade::Muted).show(ui);
             return;
         }
@@ -1461,13 +1480,19 @@ mod ui223_links_tests {
         click(&mut h, "Go To");
         assert_last_command(h.state(), "links.goTo", json!({"asset": assets[2].0}));
 
-        // Deselecting on the canvas clears the stale highlight.
+        // Deselecting on the canvas clears the stale highlight and announces the cleared selection once.
+        idle(&mut h, 20);
+        assert!(status_text(&h).is_empty(), "previous announcement expires before deselect");
         h.state_mut().session.active_mut().unwrap().selection.items.clear();
-        idle(&mut h, 3);
+        frame(&mut h, None);
         for y in [y0, y1, y2] {
             assert!(row_rects_at(&h, tokens.row_selected, y).is_empty(), "deselect clears row highlight");
         }
         assert!(h.query_by_label("Choose a link.").is_some());
+        assert!(h.query_by_label("Go To").is_none());
+        assert_eq!(status_text(&h), "No link selected", "deselecting announces cleared link selection");
+        idle(&mut h, 20);
+        assert!(status_text(&h).is_empty(), "cleared selection is not re-announced on idle frames");
     }
 
     fn status_text(h: &Harness<'_, DesignApp>) -> String {
@@ -1564,18 +1589,33 @@ mod ui223_links_tests {
             let nested_child = doc.item(items[0]).unwrap().clone();
             doc.item_mut(container).unwrap().content = Content::Group { items: vec![Arc::new(nested_child)] };
         }
-        // 2. Linked text file story + an anchored graphic inside it.
+        // 2. Linked text file story + an anchored graphic inside it + a 1x2 table with anchored graphics at index 0 in both cells.
         let text_res = app.run("frame.create", json!({"rect": [72, 300, 300, 380], "content": "text", "text": "Linked copy"})).unwrap();
         let text_frame = ItemId(text_res["id"].as_u64().unwrap());
         let story = StoryId(text_res["story"].as_u64().unwrap());
+        app.session.active_mut().unwrap().selection.text = Some(designcraft_doc::TextSel::caret(story, 0));
+        let table_id = app.run("table.insert", json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        let cell0 = designcraft_doc::CellAddr { table: table_id, row: 0, col: 0 };
+        let cell1 = designcraft_doc::CellAddr { table: table_id, row: 0, col: 1 };
         {
             let doc = Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
             let anchored_item = doc.item(items[1]).unwrap().clone();
+            let cell_item = doc.item(items[2]).unwrap().clone();
             let st = doc.story_mut(story).unwrap();
             st.file_link = Some(TextFileLink { path: "studio-c/article.txt".into(), ..Default::default() });
             st.objects.push(Arc::new(designcraft_doc::AnchoredObject::new(anchored_item, designcraft_doc::AnchorPosition::default())));
+            for cell in [cell0, cell1] {
+                doc.text_story_mut(story, Some(cell))
+                    .unwrap()
+                    .objects
+                    .push(Arc::new(designcraft_doc::AnchoredObject::new(cell_item.clone(), designcraft_doc::AnchorPosition::default())));
+            }
         }
-        app.session.active_mut().unwrap().selection.items.clear();
+        {
+            let st = app.session.active_mut().unwrap();
+            st.selection.text = None;
+            st.selection.items.clear();
+        }
         let mut h = harness(app);
 
         // Selecting the Paste-Into graphic frame selects its child graphic's asset row.
@@ -1593,6 +1633,29 @@ mod ui223_links_tests {
         idle(&mut h, 3);
         click(&mut h, "Go To");
         assert_last_command(h.state(), "links.goTo", json!({"asset": assets[1].0}));
+
+        // Selecting a table-cell anchored graphic resolves the cell story instead of the parent story's index 0.
+        {
+            let st = h.state_mut().session.active_mut().unwrap();
+            st.selection.items.clear();
+            st.selection.anchored = Some(designcraft_doc::AnchoredSel { story, index: 0, cell: Some(cell0) });
+        }
+        idle(&mut h, 3);
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[2].0}));
+
+        // Switching to a different cell with the same story, index, and asset still updates the panel selection.
+        {
+            let st = h.state_mut().session.active_mut().unwrap();
+            st.selection.items.clear();
+            st.selection.anchored = Some(designcraft_doc::AnchoredSel { story, index: 0, cell: Some(cell0) });
+        }
+        idle(&mut h, 3);
+        click(&mut h, "studio-a/photo.svg");
+        h.state_mut().session.active_mut().unwrap().selection.anchored = Some(designcraft_doc::AnchoredSel { story, index: 0, cell: Some(cell1) });
+        idle(&mut h, 3);
+        click(&mut h, "Go To");
+        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[2].0}));
 
         // Selecting the linked text frame selects its story row.
         {
@@ -1685,6 +1748,64 @@ mod ui223_links_tests {
         assert!(msg.contains("photo.svg") && !msg.contains("on canvas"), "removing chosen row announces fallback link: {msg:?}");
         click(&mut h, "Go To");
         assert_last_command(h.state(), "links.goTo", json!({"asset": assets[0].0}));
+    }
+
+    #[test]
+    fn ui223_links_empty_list_baseline_and_clear_announce_transitions() {
+        let mut h = harness(self::app());
+        let tokens = Tokens::get(&h.ctx);
+        assert!(h.query_by_label("No placed graphics.").is_some());
+        assert!(status_text(&h).is_empty(), "initial empty panel render stays silent");
+
+        // Adding and selecting the first graphic announces it because the empty list recorded a baseline.
+        let item = ItemId(h.state_mut().run("frame.create", json!({"rect": [72, 72, 144, 144]})).unwrap()["id"].as_u64().unwrap());
+        {
+            let doc = Arc::make_mut(&mut h.state_mut().session.doc_mut().unwrap().doc);
+            let asset = AssetId(doc.alloc());
+            doc.assets.insert(
+                asset,
+                Arc::new(Asset {
+                    id: asset,
+                    name: "photo.svg".into(),
+                    mime: "image/svg+xml".into(),
+                    link: Some("studio-a/photo.svg".into()),
+                    storage: Storage::Linked,
+                    data: AssetData::embedded(SVG.to_vec()),
+                    pixels: Some((32, 32)),
+                    ..Default::default()
+                }),
+            );
+            doc.item_mut(item).unwrap().content = Content::Graphic(Graphic {
+                transparency: Default::default(),
+                layer_options: None,
+                asset,
+                size: (72.0, 72.0),
+                xf: designcraft_geom::Affine::IDENTITY,
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+                color: None,
+            });
+        }
+        h.state_mut().session.active_mut().unwrap().selection.items = vec![item];
+        frame(&mut h, None);
+        let y = h.get_by_role_and_label(egui::accesskit::Role::Button, "studio-a/photo.svg").rect().center().y;
+        assert!(!row_rects_at(&h, tokens.row_selected, y).is_empty());
+        assert!(status_text(&h).contains("photo.svg"), "first selection after empty list announces: {:?}", status_text(&h));
+
+        idle(&mut h, 20);
+        assert!(status_text(&h).is_empty());
+
+        // Deleting the last graphic announces that no link is selected, once.
+        h.state_mut().run("edit.clear", json!({"ids": [item]})).unwrap();
+        frame(&mut h, None);
+        assert!(h.query_by_label("No placed graphics.").is_some());
+        assert_eq!(status_text(&h), "No link selected", "empty list announces cleared selection");
+        idle(&mut h, 20);
+        assert!(status_text(&h).is_empty(), "empty list does not re-announce cleared selection");
     }
 
     #[test]
