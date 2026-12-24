@@ -12,7 +12,7 @@ use crate::{Result, Session};
 mod asian;
 mod caret;
 mod edit;
-mod format;
+pub(crate) mod format;
 mod opentype;
 mod story;
 
@@ -20,18 +20,18 @@ use asian::{auto_tcy_cmd, grid_settings_cmd, kenten_cmd, ruby_cmd, shatai_cmd, w
 use caret::{move_caret, para_bounds, place, release, select_around, select_at, sentence_bounds};
 pub use caret::{next_char, next_word, prev_char, prev_word};
 pub(crate) use caret::{story_of, validated_story_of};
-pub(crate) use edit::delete_selection;
 pub use edit::{PLACEHOLDER, quote_marks};
 use edit::{change_case, delete, delete_surrounding, fill_placeholder, insert};
+pub(crate) use edit::{curl_quotes, delete_selection};
 pub(crate) use format::{
-    Target, TypingFormat, apply_char_attrs, effective_char_format, format_chars, format_paras, format_targets, format_targets_pub,
-    justification_order_error, justification_rows_changed, justification_rows_named, rename_typing_swatch, validate_char_fill,
-    validate_justification_order, validate_para_values,
+    Target, TypingFormat, apply_char_attrs, drop_typing_char_style, effective_char_format, format_chars, format_paras, format_paras_with_options,
+    format_targets, format_targets_pub, justification_order_error, justification_rows_changed, justification_rows_named, rename_typing_char_style,
+    rename_typing_swatch, set_typing_char_style, validate_char_fill, validate_justification_order, validate_para_values,
 };
-use format::{break_link, kern_pair, kern_step, link_style, para_toggle, pick_up_format, step_size, swap_fill_stroke};
+use format::{break_link, kern_pair, kern_step, leading_step, link_style, para_toggle, pick_up_format, step_size, swap_fill_stroke};
 use opentype::{open_type, open_type_features, set_features};
 pub(crate) use story::set_story_direction;
-use story::{selection_attrs, story_direction, story_options};
+use story::{selection_attrs, story_direction, story_options, target_stories};
 
 /// Build the text command registry: caret/selection movement, insertion/deletion, release, text and paragraph formatting, story queries, ruby and OpenType commands, with their parameters and enabled predicates.
 pub fn specs() -> Vec<CommandSpec> {
@@ -96,7 +96,15 @@ pub fn specs() -> Vec<CommandSpec> {
             s.typing_format = None;
             ok()
         }),
-        cmd!("text.insert", "Type", [], None, "{text, raw?: bool (no typographer's quotes)} — replaces the selected text", has_text, insert),
+        cmd!(
+            "text.insert",
+            "Type",
+            [],
+            None,
+            "{text, raw?: bool (no typographer's quotes)} — replaces the selected text; a lone break character in a body cell of a table in a story's text sets the row's Start Row instead",
+            has_text,
+            insert
+        ),
         cmd!(
             "text.deleteSurrounding",
             "Delete Surrounding Text",
@@ -106,7 +114,8 @@ pub fn specs() -> Vec<CommandSpec> {
             has_text,
             delete_surrounding
         ),
-        cmd!("text.delete", "Delete Text", [], None, "{forward?: bool, word?: bool}", has_text, delete),
+        // Stepping over the return beside a table only moves the caret: no layout pass runs on the unchanged document.
+        cmd!(on_document_change(|_, _| None) "text.delete", "Delete Text", [], None, "{forward?: bool, word?: bool}", has_text, delete),
         cmd!(noundo "text.move", "Move Caret", [], None, "{dir: left|right|up|down|lineStart|lineEnd|storyStart|storyEnd, extend?, word?}", has_text, move_caret),
         cmd!(noundo "text.exitToFrame", "Select Frame", [], None, "{}", has_doc, |s, _| {
             let st = s.doc_mut()?;
@@ -123,17 +132,30 @@ pub fn specs() -> Vec<CommandSpec> {
             "Story Column Direction",
             ["Type", "Story Column Direction"],
             None,
-            "{story?, frame?: a text frame of the story, direction: leftToRight|rightToLeft} — column progression, independent of paragraph direction",
+            "{story?, frame?: a text frame of the story (default: the stories of the selection), direction: leftToRight|rightToLeft} — column progression, independent of paragraph direction",
             has_doc,
             |s, p| {
-                let sid = validated_story_of(s, p, "story.setDirection")?.ok_or_else(|| bad("story.setDirection", "no story"))?;
+                let stories = target_stories(s, p, "story.setDirection")?;
+                if stories.is_empty() {
+                    return Err(bad("story.setDirection", "no story"));
+                }
                 let direction: designcraft_doc::TextDirection =
                     serde_json::from_value(p.get("direction").cloned().ok_or_else(|| bad("story.setDirection", "missing direction"))?)
                         .map_err(|e| bad("story.setDirection", e.to_string()))?;
+                // A story already in that direction stays as it is, so choosing it adds no undo step.
+                let stories: Vec<StoryId> = {
+                    let d = s.doc()?;
+                    stories.into_iter().filter(|sid| d.doc.story(*sid).is_none_or(|st| st.direction != direction)).collect()
+                };
+                if stories.is_empty() {
+                    return ok();
+                }
                 s.edit(|d, _| {
-                    let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-                    st.direction = direction;
-                    st.rev = st.rev.wrapping_add(1);
+                    for sid in &stories {
+                        let st = d.story_mut(*sid).ok_or(designcraft_doc::DocError::NoStory(*sid))?;
+                        st.direction = direction;
+                        st.rev = st.rev.wrapping_add(1);
+                    }
                     ok()
                 })
             }
@@ -164,38 +186,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Story",
             [],
             None,
-            "{story, start, end, text} — replace a byte range keeping surrounding formatting",
+            "{story, cell?: {table, row, col} (a table cell of the story; row and col 0-based), start, end, text} — replace a byte range of the story's text, or of the cell's text, keeping surrounding formatting",
             has_doc,
-            |s, p| {
-                let sid = StoryId(p.get("story").and_then(Value::as_u64).ok_or_else(|| bad("story.replaceRange", "missing story"))?);
-                let offset = |v: u64| usize::try_from(v).map_err(|_| bad("story.replaceRange", format!("offset {v} is out of range")));
-                let a = offset(p.get("start").and_then(Value::as_u64).unwrap_or(0))?;
-                let b = match p.get("end").and_then(Value::as_u64) {
-                    Some(v) => offset(v)?,
-                    None => a,
-                };
-                let text = super::text_param(p, "text");
-                s.edit(|d, sel| {
-                    let len = {
-                        let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-                        let n = st.len();
-                        if a > b || b > n || !st.text.is_char_boundary(a) || !st.text.is_char_boundary(b) {
-                            let msg =
-                                format!("range {a}..{b} must be UTF-8 byte offsets on character boundaries, start <= end; the story is {n} bytes");
-                            return Err(bad("story.replaceRange", msg));
-                        }
-                        st.replace(a..b, &text);
-                        st.len()
-                    };
-                    d.adjust_text_ranges(sid, a..b, text.len());
-                    if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid) {
-                        let st_text = d.story(sid).map(|st| st.text.as_str()).unwrap_or("");
-                        t.anchor = floor_char_boundary(st_text, t.anchor);
-                        t.focus = floor_char_boundary(st_text, t.focus);
-                    }
-                    Ok(json!({"length": len}))
-                })
-            }
+            replace_range
         ),
         cmd!(query "story.get", "Get Story", [], None, "{story? | frame?} → text, frames, paragraphs, vertical, lines, overset (the UTF-8 byte offset into `text` where it stops fitting its frames, not a character index, null when it all fits) and oversetChars (how many characters that leaves, as preflight reports them)", has_doc, |s, p| {
             let st = s.doc()?;
@@ -235,9 +228,28 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paragraph Formatting",
             [],
             None,
-            "{attrs: {align?, leftIndent?, rightIndent?, spaceBefore?, spaceAfter?, sameParaStyleSpacing? (pt, each 0..15552), firstLineIndent?, lastLineIndent? (pt, each -15552..15552), wordSpaceMin?/wordSpaceDesired?/wordSpaceMax? (0..10, 1 = 100%), letterSpaceMin?/…Desired?/…Max? (-1..5), glyphScaleMin?/…Desired?/…Max? (0.5..2) (each row Minimum ≤ Desired ≤ Maximum), autoLeading? (0..5 of the type size), singleWordJustify?: left|center|right|fullyJustified, dropCapLines?, dropCapChars?, dropCapStyle?, dropCapAlignLeft?, dropCapScaleDescenders?, hyphenate?: bool (default true), composer?, opticalMargin?: bool (hang at each character's own size; a story with story.options opticalMargin overrides it), ignoreOpticalMargin?: bool (no hang in the paragraph), tabs?, ruleAbove?/ruleBelow?: {on?, weight?, color?, tint?, columnWidth?, offset?, leftIndent?, rightIndent?} (only the named rule fields change), …}}",
+            "{mirrorAlign?: bool (with a direction in attrs that differs from a paragraph's own and no align, the paragraph's alignment mirrors too: left and right swap, and left-justified and right-justified swap), attrs: {align?, leftIndent?, rightIndent?, spaceBefore?, spaceAfter?, sameParaStyleSpacing? (pt, each 0..15552), firstLineIndent?, lastLineIndent? (pt, each -15552..15552), wordSpaceMin?/wordSpaceDesired?/wordSpaceMax? (0..10, 1 = 100%), letterSpaceMin?/…Desired?/…Max? (-1..5), glyphScaleMin?/…Desired?/…Max? (0.5..2) (each row Minimum ≤ Desired ≤ Maximum), autoLeading? (0..5 of the type size), singleWordJustify?: left|center|right|fullyJustified, dropCapLines?, dropCapChars?, dropCapStyle?, dropCapAlignLeft?, dropCapScaleDescenders?, hyphenate?: bool (default true), composer?, opticalMargin?: bool (hang at each character's own size; a story with story.options opticalMargin overrides it), ignoreOpticalMargin?: bool (no hang in the paragraph), tabs?, ruleAbove?/ruleBelow?: {on?, weight?, color?, tint?, columnWidth?, offset?, leftIndent?, rightIndent?} (only the named rule fields change), …}}",
             has_text_or_frames,
-            |s, p| format_paras(s, p.get("attrs").unwrap_or(p))
+            |s, p| {
+                let mirror = match p.get("mirrorAlign") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => v.as_bool().ok_or_else(|| bad("type.para", "`mirrorAlign` must be a bool"))?,
+                };
+                let owned;
+                let attrs = if let Some(a) = p.get("attrs") {
+                    a
+                } else if let Some(obj) = p.as_object()
+                    && obj.contains_key("mirrorAlign")
+                {
+                    let mut m = obj.clone();
+                    m.remove("mirrorAlign");
+                    owned = Value::Object(m);
+                    &owned
+                } else {
+                    p
+                };
+                format_paras_with_options(s, attrs, mirror)
+            }
         ),
         cmd!("type.align", "Align", [], None, "{align: left|center|right|leftJustified|…|null} (required)", has_text_or_frames, |s, p| {
             let align = p.get("align").cloned().ok_or_else(|| bad("type.align", "`align` required"))?;
@@ -399,6 +411,21 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("type.sizeUp", "Increase Point Size", [], Some("Cmd+Shift+."), "{}", has_text_or_frames, |s, _| step_size(s, 2.0)),
         cmd!("type.sizeDown", "Decrease Point Size", [], Some("Cmd+Shift+,"), "{}", has_text_or_frames, |s, _| step_size(s, -2.0)),
         cmd!(
+            "type.leadingStep",
+            "Leading Step",
+            [],
+            None,
+            "{amount?: points (default 2; negative tightens)} — the leading of the selected text, in points; starting from the resolved value (size × the paragraph's Auto Leading percentage) when it was Auto",
+            has_text_or_frames,
+            |s, p| {
+                let amount = match p.get("amount") {
+                    None | Some(Value::Null) => 2.0,
+                    Some(v) => v.as_f64().ok_or_else(|| bad("type.leadingStep", "`amount` must be a number"))?,
+                };
+                leading_step(s, amount)
+            }
+        ),
+        cmd!(
             "type.changeCase",
             "Change Case",
             ["Type"],
@@ -430,7 +457,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Selection Attributes",
             [],
             None,
-            "{mixed?: bool} → resolved character/paragraph attributes at the text selection; `ownChars`: what the text has of its own over its paragraph (its character style's attributes and its overrides, what a character style made from the selection sets); with mixed, paraMixed lists the paragraph attributes that differ across the selected paragraphs; the selection's start as `selectedText` (one line, up to 60 characters); `storyOptions` {opticalMargin, opticalMarginSize} of the stories story.options would change (null where they differ)",
+            "{mixed?: bool} → resolved character/paragraph attributes at the text selection; `ownChars`: what the text has of its own over its paragraph (its character style's attributes and its overrides, what a character style made from the selection sets); with mixed, paraMixed lists the paragraph attributes that differ across the selected paragraphs; the selection's start as `selectedText` (one line, up to 60 characters); `rightToLeftText`: whether the paragraph at the selection's start (in any selected frame) holds right-to-left (Arabic, Hebrew, …) letters; `storyOptions` {opticalMargin, opticalMarginSize, direction, vertical} of the selected stories (null where they differ)",
             has_doc,
             selection_attrs
         ),
@@ -611,3 +638,98 @@ mod alignment_shortcut_tests {
 
 #[cfg(test)]
 mod target_tests;
+
+/// `story.replaceRange`: replaces a byte range of a story's text, or of the text of one of its table cells.
+fn replace_range(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "story.replaceRange";
+    let sid = StoryId(p.get("story").and_then(Value::as_u64).ok_or_else(|| bad(CMD, "missing story"))?);
+    let offset = |v: u64| usize::try_from(v).map_err(|_| bad(CMD, format!("offset {v} is out of range")));
+    let a = offset(p.get("start").and_then(Value::as_u64).unwrap_or(0))?;
+    let b = match p.get("end").and_then(Value::as_u64) {
+        Some(v) => offset(v)?,
+        None => a,
+    };
+    let cell = match p.get("cell").filter(|v| !v.is_null()) {
+        Some(v) => Some(cell_param(v)?),
+        None => None,
+    };
+    let text = super::text_param(p, "text");
+    s.edit(|d, sel| {
+        if let Some(c) = cell {
+            check_cell(d, sid, c)?;
+        }
+        let len = {
+            let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+            let n = st.len();
+            if a > b || b > n || !st.text.is_char_boundary(a) || !st.text.is_char_boundary(b) {
+                let what = if cell.is_some() { "the cell text" } else { "the story" };
+                let msg = format!("range {a}..{b} must be UTF-8 byte offsets on character boundaries, start <= end; {what} is {n} bytes");
+                return Err(bad(CMD, msg));
+            }
+            st.replace(a..b, &text);
+            st.len()
+        };
+        // Hyperlinks and the other text ranges belong to the outer story, so a cell edit leaves them (as `text.insert`).
+        if cell.is_none() {
+            d.adjust_text_ranges(sid, a..b, text.len());
+        }
+        // A selection in the edited text keeps its characters: past the range it shifts by the change in length, inside
+        // the range it goes to the end of the new text.
+        if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell == cell) {
+            let shift = |x: usize| {
+                if x >= b {
+                    x - (b - a) + text.len()
+                } else if x > a {
+                    a + text.len()
+                } else {
+                    x
+                }
+            };
+            let st_text = d.text_story(sid, cell).map(|st| st.text.as_str()).unwrap_or("");
+            t.anchor = floor_char_boundary(st_text, shift(t.anchor));
+            t.focus = floor_char_boundary(st_text, shift(t.focus));
+        }
+        // A selection in a cell of a nested table the edit deleted goes to the edit point.
+        if let Some(t) = sel.text.as_mut().filter(|t| t.story == sid && t.cell.is_some() && t.cell != cell && d.text_story(sid, t.cell).is_none()) {
+            t.cell = cell;
+            t.anchor = a;
+            t.focus = a;
+        }
+        if sel.cells.as_ref().is_some_and(|c| c.story == sid && d.story(sid).is_some_and(|st| st.find_table(c.table).is_none())) {
+            sel.cells = None;
+        }
+        Ok(json!({"length": len}))
+    })
+}
+
+/// The `cell` parameter of `story.replaceRange`: `{table, row, col}`.
+fn cell_param(v: &Value) -> Result<CellAddr> {
+    const CMD: &str = "story.replaceRange";
+    let field = |key: &str| v.get(key).and_then(Value::as_u64).ok_or_else(|| bad(CMD, format!("cell.{key} must be a whole number")));
+    let index = |key: &str| field(key).and_then(|n| usize::try_from(n).map_err(|_| bad(CMD, format!("cell.{key} is out of range"))));
+    let table = field("table")?;
+    if table == designcraft_doc::FOOTNOTE_TABLE {
+        return Err(bad(CMD, "cell.table must be a table id"));
+    }
+    Ok(CellAddr { table, row: index("row")?, col: index("col")? })
+}
+
+/// Refuses a cell that is not an owning cell of a table in story `sid`'s tree (a covered cell's text is never shown or
+/// composed) and a graphic cell, which holds no text.
+fn check_cell(d: &designcraft_doc::Document, sid: StoryId, c: CellAddr) -> Result<()> {
+    const CMD: &str = "story.replaceRange";
+    let st = d.story(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+    let t = st.find_table(c.table).ok_or_else(|| bad(CMD, format!("no table {} in story {}", c.table, sid.0)))?;
+    let (rows, cols) = (t.nrows(), t.ncols());
+    if c.row >= rows || c.col >= cols {
+        return Err(bad(CMD, format!("cell {},{} is outside the {rows}×{cols} table", c.row, c.col)));
+    }
+    let (r, k) = t.owner(c.row, c.col);
+    if (r, k) != (c.row, c.col) {
+        return Err(bad(CMD, format!("cell {},{} is covered by the merged cell at {r},{k}", c.row, c.col)));
+    }
+    if super::table::is_graphic_cell(d, sid, Some(c)) {
+        return Err(bad(CMD, super::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
+    }
+    Ok(())
+}

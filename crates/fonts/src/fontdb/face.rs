@@ -46,6 +46,10 @@ pub enum FontSource {
     Installed(std::path::PathBuf),
     /// A font file in a document's `Document Fonts` folder ([`FontDb::load_document_fonts`]).
     Document(std::path::PathBuf),
+    /// A font of a `Document Fonts` folder handed over as its contents (a browser's folder or a
+    /// zip; [`FontDb::load_document_font_files`]), named by its path in what was handed over. No
+    /// file on this computer is behind it.
+    DocumentContents(String),
 }
 
 /// The folder beside a document whose fonts the document brings with it (as File › Package
@@ -300,9 +304,34 @@ impl FontFace {
         crate::psname::instance_postscript_name(&self.skrifa()?, &self.coords)
     }
 
+    /// A character that draws glyph `gid`: the lowest the `cmap` lists for it, leaving out control
+    /// characters and the soft hyphen, which text never draws. None when no such character
+    /// reaches it. A symbol font's glyph comes back as the private-use character it is listed
+    /// under (Webdings U+F034, not `4`): the byte reaches the glyph only through a lookup of one
+    /// character, so [`Self::covers`] doesn't count it and a fallback font would draw it.
+    pub fn char_for_glyph(&self, gid: u32) -> Option<char> {
+        if gid == 0 || self.is_placeholder() {
+            return None;
+        }
+        self.skrifa()?
+            .charmap()
+            .mappings()
+            .filter(|&(_, g)| g.to_u32() == gid)
+            .filter_map(|(cp, _)| char::from_u32(cp))
+            .filter(|&c| !c.is_control() && c != '\u{AD}')
+            .min()
+    }
+
     /// Glyph id for `c` (0 = .notdef).
     pub fn glyph_for(&self, c: char) -> u32 {
         self.skrifa().and_then(|f| f.charmap().map(c)).map(|g| g.to_u32()).unwrap_or(0)
+    }
+
+    /// Does the font class its glyphs (GDEF glyph classes), so [`Self::glyph_is_mark`] can tell its
+    /// marks? AAT fonts often have no GDEF table.
+    pub fn has_glyph_classes(&self) -> bool {
+        use skrifa::raw::TableProvider;
+        self.skrifa().and_then(|f| f.gdef().ok()).is_some_and(|gdef| gdef.glyph_class_def().is_some_and(|c| c.is_ok()))
     }
 
     /// GDEF identifies marks even when shaping merges their source cluster with a base.

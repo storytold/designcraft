@@ -113,12 +113,20 @@ impl ScopedFonts<'_> {
             // back to their open-source counterparts: Source Han / Noto CJK are Adobe-Google's,
             // Source Serif / Sans are Adobe's own answers to Minion and Myriad. 明朝 (Japanese
             // serif) is matched here, before the Chinese 宋 arm below, which therefore no longer
-            // needs it.
-            _ if family.contains("明朝") || (lower.starts_with("koz") && lower.contains("min")) || lower.starts_with("ryumin") => {
-                &["Source Han Serif JP", "Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "BIZ UDMincho", "MS Mincho"]
-            }
+            // needs it. After the open-source faces come the system's own Japanese ones, the Mac's
+            // as the Japanese fallback chain lists them, so a missing 小塚 face stays Japanese.
+            _ if family.contains("明朝") || (lower.starts_with("koz") && lower.contains("min")) || lower.starts_with("ryumin") => &[
+                "Source Han Serif JP",
+                "Noto Serif JP",
+                "Noto Serif CJK JP",
+                "Hiragino Mincho ProN",
+                "YuMincho",
+                "Yu Mincho",
+                "BIZ UDMincho",
+                "MS Mincho",
+            ],
             _ if family.contains("ゴシック") || lower.starts_with("koz") || lower.starts_with("gothicbbb") => {
-                &["Source Han Sans JP", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic", "BIZ UDPGothic", "MS Gothic"]
+                &["Source Han Sans JP", "Noto Sans JP", "Noto Sans CJK JP", "Hiragino Sans", "Yu Gothic", "BIZ UDPGothic", "MS Gothic"]
             }
             _ if lower.starts_with("minion") => &["Source Serif 4", "Source Serif Pro", "Liberation Serif"],
             _ if lower.starts_with("myriad") => &["Source Sans 3", "Source Sans Pro", "Liberation Sans"],
@@ -297,6 +305,19 @@ impl ScopedFonts<'_> {
             .or_else(|| self.find(FALLBACK_FAMILY, "Regular"))
             .or_else(|| self.db.read_faces().first().cloned())
             .unwrap_or_else(last_resort_face)
+    }
+
+    /// The face of `family` in exactly `style` (named as [`Self::has_style`] accepts it), or None
+    /// when the family or that style isn't available or its file can't be read. Unlike
+    /// [`Self::face`] it never stands in another style or family: what depends on one font file,
+    /// such as a glyph id, must not be read in another.
+    pub fn exact_face(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
+        let canonical = self.canonical_family(family).or_else(|| alternate_names(family).find_map(|f| self.canonical_family(f)))?;
+        let face = self.find_or_load(&canonical, style)?;
+        let exact = norm(&face.style) == norm(style)
+            || (face.coords.is_empty() && face.style_aliases.iter().any(|alias| norm(alias) == norm(style)))
+            || face.wws.as_ref().is_some_and(|w| w.0.eq_ignore_ascii_case(&canonical) && norm(&w.1) == norm(style));
+        exact.then_some(face)
     }
 
     fn find_or_load(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {

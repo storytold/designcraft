@@ -120,8 +120,9 @@ fn save_dialogs_start_beside_the_document_or_in_the_last_folder() {
 }
 
 /// The name a PDF export was saved under is proposed again for the document's next export
-/// (#2712): a supplied title names the file ahead of it, a failed export does not change it, and
-/// another document proposes its own name.
+/// (#2712): a supplied title names the file ahead of it, a failed export does not change it, a
+/// name written without the proposed extension is proposed unchanged, the interactive export stays
+/// out of the memory, and another document proposes its own name.
 #[test]
 fn pdf_export_proposes_the_name_it_was_last_saved_under() {
     use std::{cell::RefCell, rc::Rc};
@@ -161,9 +162,233 @@ fn pdf_export_proposes_the_name_it_was_last_saved_under() {
     export(&mut app);
     assert_eq!(last(), "Proof.pdf", "a failed export leaves the name the last success used");
 
+    // A name the write took without the proposed extension is remembered exactly as written:
+    // the next proposal is that name, not a rebuilt `{stem}.pdf`.
+    *answer.borrow_mut() = Some("/tmp/Proof.v1".to_string());
+    export(&mut app);
+    export(&mut app);
+    assert_eq!(last(), "Proof.v1", "the proposal matches the name the last write used");
+
+    // The interactive PDF export keeps its own naming: it neither reads nor writes this memory.
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    app.settle_dialogs();
+    assert_eq!(last(), "flyer.pdf", "the interactive export proposes the document's name");
+    *answer.borrow_mut() = Some("/tmp/Interactive.pdf".to_string());
+    app.run("app.exportInteractivePdf", json!({"path": "/tmp/Interactive.pdf"})).unwrap();
+    app.settle_dialogs();
+    export(&mut app);
+    assert_eq!(last(), "Proof.v1", "a successful interactive write leaves the regular proposal in place");
+
     app.run("file.new", json!({"title": "catalog"})).unwrap();
     export(&mut app);
     assert_eq!(last(), "catalog.pdf", "another document proposes its own name");
+}
+
+/// The name a PDF export saved under survives closing and reopening the file in the session
+/// (#2712): it is keyed by the file, not by the open.
+#[test]
+fn pdf_export_name_survives_closing_and_reopening_the_file() {
+    use std::{cell::RefCell, rc::Rc};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let answer: Rc<RefCell<Option<String>>> = Rc::default();
+    let (seen, reply) = (asked.clone(), answer.clone());
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.borrow_mut().push(dialog.file_name.clone().unwrap_or_default());
+        reply.borrow().clone().map_or(craft_dialogs::Answer::Cancelled, |path| craft_dialogs::Answer::Paths(vec![path.into()]))
+    });
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let export = |app: &mut DesignApp| {
+        dialogs::open_pdf_export(app);
+        dialogs::confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+    let last = || asked.borrow().last().cloned().unwrap_or_default();
+
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    let saved = dir.path().join("flyer.designcraft");
+    app.run("file.save", json!({"path": saved.to_string_lossy()})).unwrap();
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some(&*saved.to_string_lossy()));
+
+    *answer.borrow_mut() = Some(dir.path().join("Proof.pdf").to_string_lossy().to_string());
+    export(&mut app);
+    assert_eq!(last(), "flyer.pdf", "the first export proposes the document's name");
+    app.run("file.close", json!({})).unwrap();
+
+    app.run("file.open", json!({"path": saved.to_string_lossy()})).unwrap();
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "the reopened file proposes the name its last export saved under");
+}
+
+/// The name a PDF export saved under before the document had a file of its own is settled on that
+/// file by the save (#2712): the next export after the save, a close and reopen without an export in
+/// between, and a Save As to a second file all behave, and a second file inherits nothing.
+#[test]
+fn pdf_export_name_moves_to_the_file_when_the_document_is_first_saved() {
+    use std::{cell::RefCell, rc::Rc};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let answer: Rc<RefCell<Option<String>>> = Rc::default();
+    let (seen, reply) = (asked.clone(), answer.clone());
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.borrow_mut().push(dialog.file_name.clone().unwrap_or_default());
+        reply.borrow().clone().map_or(craft_dialogs::Answer::Cancelled, |path| craft_dialogs::Answer::Paths(vec![path.into()]))
+    });
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let export = |app: &mut DesignApp| {
+        dialogs::open_pdf_export(app);
+        dialogs::confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+    let last = || asked.borrow().last().cloned().unwrap_or_default();
+
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    *answer.borrow_mut() = Some(dir.path().join("Proof.pdf").to_string_lossy().to_string());
+    export(&mut app);
+    assert_eq!(last(), "flyer.pdf", "the first export proposes the document's name");
+
+    // The document gets its file only now, after the export chose a name of its own. No export
+    // follows the save: the name is the file's from the save on, not from the next lookup.
+    let saved = dir.path().join("flyer.designcraft");
+    app.run("file.save", json!({"path": saved.to_string_lossy()})).unwrap();
+
+    // A Save As to another file is a second file: it inherits nothing from the first one, and the
+    // first file's name is not left under the open for it to find.
+    let other = dir.path().join("other.designcraft");
+    app.run("file.saveAs", json!({"path": other.to_string_lossy()})).unwrap();
+    export(&mut app);
+    assert_eq!(last(), "other.pdf", "the second file starts its own naming");
+
+    // The first file keeps the name its export chose before the save across a close and reopen.
+    app.run("file.close", json!({})).unwrap();
+    app.run("file.open", json!({"path": saved.to_string_lossy()})).unwrap();
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "the reopened file proposes the name saved before its first save");
+}
+
+/// Where a save is a download, the name it went under is no file (#2712): two documents of the same
+/// title keep their remembered PDF export names apart, so one never exports under a name the other
+/// chose.
+#[test]
+fn pdf_export_names_of_documents_saved_by_download_stay_apart() {
+    use std::sync::{Arc, Mutex};
+    let dir = tempfile::tempdir().unwrap();
+    // The title is a path in the temporary folder: a download save still runs `file.saveAs`, and on
+    // the desktop that writes where the browser would only name the download.
+    let title = dir.path().join("flyer").to_string_lossy().to_string();
+    let written: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = written.clone();
+    let services = crate::Services {
+        download: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+        write: Some(Box::new(move |path: &str, _: &[u8]| {
+            sink.lock().unwrap().push(path.to_string());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    let last = || written.lock().unwrap().last().cloned().unwrap_or_default();
+
+    app.run("file.new", json!({"title": title.clone()})).unwrap();
+    app.run("app.save", json!({})).unwrap();
+    menus::export_pdf(&mut app, &json!({"path": dir.path().join("Proof.pdf").to_string_lossy()})).unwrap();
+    assert_eq!(last(), dir.path().join("Proof.pdf").to_string_lossy(), "the first document exports as asked");
+
+    app.run("file.new", json!({"title": title.clone()})).unwrap();
+    app.run("app.save", json!({})).unwrap();
+    menus::export_pdf(&mut app, &json!({})).unwrap();
+    assert!(last().ends_with("flyer.pdf"), "the second document names its own export, not the first's: {}", last());
+}
+
+/// Proposing an export name never resolves the document's file (#2712): the identity is cached
+/// where the I/O ran, at the save, and the proposal reads it back. The name survives even when the
+/// document's own path spelling stops resolving afterwards — a proposal that resolved the path would
+/// fall back to that spelling, miss the cached identity and lose the name.
+#[cfg(unix)]
+#[test]
+fn pdf_export_name_proposal_never_resolves_the_file_system() {
+    use std::{cell::RefCell, rc::Rc};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let answer: Rc<RefCell<Option<String>>> = Rc::default();
+    let (seen, reply) = (asked.clone(), answer.clone());
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.borrow_mut().push(dialog.file_name.clone().unwrap_or_default());
+        reply.borrow().clone().map_or(craft_dialogs::Answer::Cancelled, |path| craft_dialogs::Answer::Paths(vec![path.into()]))
+    });
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let export = |app: &mut DesignApp| {
+        dialogs::open_pdf_export(app);
+        dialogs::confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+    let last = || asked.borrow().last().cloned().unwrap_or_default();
+
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    // The document is saved through the symlinked folder: its own spelling is not the file's.
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    let saved = link.join("flyer.designcraft");
+    app.run("file.save", json!({"path": saved.to_string_lossy()})).unwrap();
+    *answer.borrow_mut() = Some(dir.path().join("Proof.pdf").to_string_lossy().to_string());
+    export(&mut app);
+    assert_eq!(last(), "flyer.pdf", "the first export proposes the document's name and writes the one asked for");
+
+    // The spelling stops resolving; the file itself stays where it is.
+    std::fs::remove_file(&link).unwrap();
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "the proposal reads the cached identity, it does not resolve the path");
+}
+
+/// Equivalent paths to one file key alike (#2712): reopening the file through a symlinked folder
+/// proposes the name its last export saved under.
+#[cfg(unix)]
+#[test]
+fn pdf_export_name_is_keyed_by_the_file_not_by_the_path_spelling() {
+    use std::{cell::RefCell, rc::Rc};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let answer: Rc<RefCell<Option<String>>> = Rc::default();
+    let (seen, reply) = (asked.clone(), answer.clone());
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.borrow_mut().push(dialog.file_name.clone().unwrap_or_default());
+        reply.borrow().clone().map_or(craft_dialogs::Answer::Cancelled, |path| craft_dialogs::Answer::Paths(vec![path.into()]))
+    });
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let export = |app: &mut DesignApp| {
+        dialogs::open_pdf_export(app);
+        dialogs::confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+    let last = || asked.borrow().last().cloned().unwrap_or_default();
+
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let saved = real.join("flyer.designcraft");
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    app.run("file.save", json!({"path": saved.to_string_lossy()})).unwrap();
+    *answer.borrow_mut() = Some(dir.path().join("Proof.pdf").to_string_lossy().to_string());
+    export(&mut app);
+    app.run("file.close", json!({})).unwrap();
+
+    // Reopen through the symlink: a different path spelling, the same file.
+    app.run("file.open", json!({"path": link.join("flyer.designcraft").to_string_lossy()})).unwrap();
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "the symlinked spelling keys alike");
 }
 
 #[test]
@@ -1075,6 +1300,26 @@ fn pointerless_drop(path: &std::path::Path, inner: egui::Rect) -> egui::RawInput
     raw.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { inner_rect: Some(inner), ..Default::default() });
     raw.dropped_files.push(dropped_file(path));
     raw
+}
+
+/// Presentation is for viewing: a file dropped on it changes nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_dropped_in_presentation_changes_nothing() {
+    let (mut app, frame, inside, _) = app_with_drop_frame();
+    app.services.pointer = Some(Box::new(move || Some(inside)));
+    app.run("view.screenMode", serde_json::json!({"mode": "presentation"})).unwrap();
+    let path = dropped_png("drop-presentation");
+    let ctx = crate::test_window::context();
+    let mut raw = pointerless_drop(&path, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+    app.raw_input_hook(&ctx, &mut raw);
+    ctx.run_ui(raw, |_| app.take_pending_drops()).textures_delta.clear();
+    let _ = std::fs::remove_file(&path);
+    assert!(app.pending_drops.is_empty(), "the drop is let go, not kept for later");
+    assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
+    let d = &app.session.doc().unwrap().doc;
+    assert_eq!(d.spreads[0].items.len(), 1, "no new object");
+    assert!(!matches!(d.item(designcraft_doc::ItemId(frame)).unwrap().content, designcraft_doc::Content::Graphic(_)), "the frame stays empty");
 }
 
 /// A file dragged in from the Finder brings no pointer events (winit sends none during a drag on
@@ -2085,6 +2330,62 @@ fn design_host_order_close_waits_for_input_and_keeps_the_request() {
     assert_eq!(dialog_uid(&app), Some(app.session.active().unwrap().uid), "the close request survives the deferred frame");
 }
 
+/// Run host frames until the queued control input is spent; each frame's pointer x and held Alt.
+#[cfg(not(target_arch = "wasm32"))]
+fn drain_control_input(app: &mut DesignApp, ctx: &egui::Context) -> Vec<(f32, bool)> {
+    let mut frames = Vec::new();
+    for _ in 0..200 {
+        if app.control_synthetic.is_empty() && !app.synthetic_injected {
+            break;
+        }
+        run_host_frame(app, ctx, visible_raw());
+        frames.push((ctx.input(|i| i.pointer.latest_pos().map_or(f32::NAN, |p| p.x)), ctx.input(|i| i.modifiers.alt)));
+    }
+    frames
+}
+
+/// A drag's `modsAt` changes the modifiers egui reports mid-gesture, and they are released after it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn control_drag_changes_modifiers_at_a_step() {
+    let (mut app, ctx, _writes) = screenshot_app();
+    let drag = |app: &mut DesignApp, params: Value| {
+        let (request, _reply) = ControlRequest::new("ui.drag", params);
+        match crate::control::handle(app, &ctx, &request) {
+            crate::control::Outcome::Done(v) => v,
+            _ => panic!("ui.drag answers at once"),
+        }
+    };
+    let reply = drag(&mut app, json!({"x": 100, "y": 100, "toX": 180, "toY": 100, "steps": 4, "modsAt": [{"step": 2, "mods": {"alt": true}}]}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let frames = drain_control_input(&mut app, &ctx);
+    let before: Vec<_> = frames.iter().filter(|(x, _)| *x < 140.0).collect();
+    let after: Vec<_> = frames.iter().filter(|(x, _)| *x >= 140.0).collect();
+    assert!(!before.is_empty() && !after.is_empty(), "frames on both sides of the step: {frames:?}");
+    assert!(before.iter().all(|(_, alt)| !alt), "Alt is off before step 2: {frames:?}");
+    assert!(after.iter().any(|(_, alt)| *alt), "Alt is on from step 2: {frames:?}");
+    assert!(!frames.last().unwrap().1, "Alt is released after the gesture: {frames:?}");
+
+    // Alt held by something else (a real key) is released by a gesture that names its modifiers.
+    app.control_synthetic.push(egui::Event::ModifiersChanged(egui::Modifiers { alt: true, ..Default::default() }));
+    assert!(drain_control_input(&mut app, &ctx).last().is_some_and(|(_, alt)| *alt), "Alt is held before the gesture");
+    let reply = drag(&mut app, json!({"x": 100, "y": 100, "toX": 180, "toY": 100, "steps": 4, "mods": {}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let frames = drain_control_input(&mut app, &ctx);
+    assert!(frames.len() > 2 && frames.iter().all(|(_, alt)| !alt), "Alt is off throughout: {frames:?}");
+
+    // An invalid shape is refused and queues nothing.
+    for bad in [
+        json!({"x": 1, "y": 1, "toX": 9, "toY": 1, "steps": 4, "modsAt": [{"step": 5, "mods": {"alt": true}}]}),
+        json!({"x": 1, "y": 1, "toX": 9, "toY": 1, "steps": 4, "modsAt": [{"step": 2, "mods": {}}, {"step": 2, "mods": {}}]}),
+        json!({"x": 1, "y": 1, "toX": 9, "toY": 1, "mods": {"option": true}}),
+    ] {
+        let reply = drag(&mut app, bad);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(app.control_synthetic.is_empty());
+    }
+}
+
 /// A later control command cannot overtake queued input and eventually completes.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -2539,6 +2840,47 @@ fn run_ui_pass(app: &mut DesignApp, ctx: &egui::Context, raw: egui::RawInput) {
     .clear();
 }
 
+/// A paste refused away from the keyboard focus (cells too few for the copied rows) is said
+/// aloud through the live region, not only shown in the status bar.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refused_paste_is_announced() {
+    let (mut app, ctx, _) = screenshot_app();
+    app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text"})).unwrap();
+    app.run("text.insert", json!({"text": "Intro"})).unwrap();
+    app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+    app.run("table.select", json!({"rows": [0, 0], "cols": [1, 1]})).unwrap();
+    assert!(app.run("edit.paste", json!({"text": "a\tb\nc\td"})).is_err());
+    run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+    let said = craft_ui::runtime::frame::take_output(&ctx).announcements;
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "{said:?}");
+}
+
+/// The table notes the status bar shows away from the keyboard focus are said aloud through the
+/// live region: a text cursor in a header row Skip First hides, and Create Table's arming text.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn table_status_notes_are_announced() {
+    let (mut app, ctx, _) = screenshot_app();
+    app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text"})).unwrap();
+    app.run("text.insert", json!({"text": "Intro"})).unwrap();
+    app.run("table.insert", json!({"rows": 2, "cols": 1, "headerRows": 1})).unwrap();
+    app.run("table.options", json!({"skipFirstHeader": true})).unwrap();
+    assert!(app.session.hidden_row_note().is_some(), "the caret is in the hidden header row");
+    // The canvas notes the row as it draws; the next pass says it.
+    let mut said = Vec::new();
+    for _ in 0..2 {
+        run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+        said.extend(craft_ui::runtime::frame::take_output(&ctx).announcements);
+    }
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "hidden row: {:?} not in {said:?}", app.ui.status);
+
+    canvas::table_cursor::arm(&mut app, json!({"rows": 2, "cols": 2})).unwrap();
+    run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+    let said = craft_ui::runtime::frame::take_output(&ctx).announcements;
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "arming: {:?} not in {said:?}", app.ui.status);
+}
+
 /// A reliable position fills the existing ellipse; an unknown one leaves the layout alone and
 /// loads the image for an explicit placement instead of guessing the centre of the view.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2710,13 +3052,44 @@ fn the_eyedropper_samples_an_image_still_decoding() {
     assert_eq!(canvas::color_at(&mut app, &ctx, at), Some([255, 0, 0]));
 }
 
+/// `png` (a PNG file's bytes) made larger than the auto-embed limit for small bitmaps (48 KiB) by
+/// a private ancillary chunk of noise before `IEND`, which decoders skip: placed or relinked from
+/// disk, it links instead of being kept in the document. Its pixels stay as they were, so two
+/// files of one length stay of one length.
+pub(crate) fn past_auto_embed(png: &[u8]) -> Vec<u8> {
+    const PAD: u32 = 64 * 1024;
+    let iend = png.len().checked_sub(12).filter(|&at| png.starts_with(b"\x89PNG\r\n\x1a\n") && &png[at + 4..at + 8] == b"IEND");
+    let at = iend.expect("a PNG ending in IEND");
+    let crc32 = |bytes: &[u8]| {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    };
+    // Ancillary, private, safe to copy; xorshift bytes, which don't compress.
+    let mut body = b"dcPd".to_vec();
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    body.extend((0..PAD).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()[0]
+    }));
+    let crc = crc32(&body);
+    [&png[..at], &PAD.to_be_bytes()[..], &body[..], &crc.to_be_bytes()[..], &png[at..]].concat()
+}
+
 /// A save asked for while the open-time checks of linked files run waits for them (the status
 /// line counts them), then writes; Esc writes at once.
 #[test]
 fn a_save_waits_for_the_checks_of_linked_files() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("art.png");
-    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    std::fs::write(&image, past_auto_embed(&designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png())).unwrap();
     let doc = dir.path().join("doc.designcraft");
     let mut first = DesignApp::new(Session::new(), Services::default());
     first.run("file.new", json!({})).unwrap();
@@ -2753,4 +3126,58 @@ fn a_save_waits_for_the_checks_of_linked_files() {
     app.run_waiting_save(true);
     assert!(app.waiting_save.is_none() && !app.session.active().unwrap().is_dirty(), "Esc saves without waiting");
     assert_ne!(std::fs::read(&doc).unwrap(), before);
+}
+
+/// Polling the background checks of linked files, which can run for as long as an opened
+/// package's proxies take, leaves an IME composition alone and resumes once it has ended.
+#[test]
+fn link_checks_wait_for_an_ime_composition() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("art.png");
+    std::fs::write(&image, past_auto_embed(&designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png())).unwrap();
+    let doc = dir.path().join("doc.designcraft");
+    let mut first = DesignApp::new(Session::new(), Services::default());
+    first.run("file.new", json!({})).unwrap();
+    first.run("file.place", json!({"path": image.to_string_lossy()})).unwrap();
+    first.run("file.saveAs", json!({"path": doc.to_string_lossy()})).unwrap();
+
+    let mut app = DesignApp::new(Session::new(), Services::default());
+    app.run("file.open", json!({"path": doc.to_string_lossy()})).unwrap();
+    app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
+    app.session.set_tool("type");
+    let view = designcraft_engine::ViewInfo::default();
+    app.session.tool_preedit("が", None, view).unwrap();
+    assert!(app.session.tool_composing());
+    assert!(app.session.active().unwrap().links.checking());
+    let ctx = crate::test_window::context();
+    app.poll_link_checks(&ctx);
+    assert!(app.session.tool_composing(), "the poll doesn't cut the composition off");
+
+    app.session.tool_preedit("", None, view).unwrap();
+    for _ in 0..1000 {
+        app.poll_link_checks(&ctx);
+        if !app.session.active().unwrap().links.checking() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!app.session.active().unwrap().links.checking(), "the results are taken once nothing is composed");
+}
+
+/// The window keeps one interface scale from frame to frame at any UI Size. The framework's per-frame input sets egui's
+/// zoom too, so it has to carry the app's UI Size, or the two settings alternate and the whole UI flashes between two
+/// sizes (#3682, reported on macOS at a UI Size other than 100%).
+#[test]
+fn every_ui_size_keeps_one_zoom_from_frame_to_frame() {
+    for scale in [0.75_f32, 1.0, 1.25] {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.ui_scale = scale;
+        let mut h = crate::test_window::open_scaled(app, egui::vec2(1280.0, 800.0), 2.0);
+        let mut zooms = Vec::new();
+        for _ in 0..8 {
+            h.step();
+            zooms.push(h.ctx.zoom_factor());
+        }
+        assert!(zooms.iter().all(|zoom| (zoom - scale).abs() < 1e-3), "UI Size {scale}: the zoom per frame was {zooms:?}");
+    }
 }

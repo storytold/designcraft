@@ -21,7 +21,7 @@ mod vertical;
 pub use features::{FontFeatures, font_features};
 pub use fontdb::{
     DOCUMENT_FONTS_FOLDER, DocumentFonts, FALLBACK_FAMILY, FaceRef, FontDb, FontFace, FontSource, MAX_DOCUMENT_FONT_BYTES, MAX_DOCUMENT_FONT_FILES,
-    MAX_DOCUMENT_FONTS_TOTAL, ReloadedFonts, ScopedFonts, base_style, bundled, same_style, sans_by_name, system_font_dirs,
+    MAX_DOCUMENT_FONTS_TOTAL, ReloadedFonts, ScopedFonts, base_style, bundled, is_document_font_name, same_style, sans_by_name, system_font_dirs,
 };
 pub use group::{FamilyInfo, FontGroup, sort_for_menu};
 pub use harfrust::Feature;
@@ -158,6 +158,11 @@ pub struct ShapeContext<'a> {
     pub before: &'a str,
     pub after: &'a str,
     pub language: Option<&'a str>,
+    /// Give every character a cluster of its own (`MonotoneCharacters`), so that when a style
+    /// changes on a mark (e.g. a coloured haraka) each glyph's own character can be found while
+    /// the text is still shaped with its marks. The shaper can still merge the clusters of marks
+    /// it reorders.
+    pub split_marks: bool,
     /// Letters of joining scripts (Arabic and the like) don't join: each takes its isolated form
     /// and mandatory ligatures stay apart; marks are still placed. How InDesign's composers that
     /// aren't World-Ready set them.
@@ -186,6 +191,7 @@ pub fn shape_with_context(
             before: if r.start == 0 { context.before } else { &text[..r.start] },
             after: if r.end == text.len() { context.after } else { &text[r.end..] },
             language: context.language,
+            split_marks: context.split_marks,
             unjoined: context.unjoined,
         };
         let mut g = shape_dir(face, &text[r.clone()], features, &map, rtl, script, local);
@@ -256,6 +262,69 @@ fn kasra_meem_clusters(text: &str) -> Vec<std::ops::Range<usize>> {
     clusters
 }
 
+/// Whether the shaper substitutes horizontal text with the face's AAT `morx` (or `mort`) table,
+/// which it does when it can read one that is not on its blocklist of broken tables. It then runs
+/// no script shaper (as HarfBuzz does), so the Arabic shaper never marks the joins where a
+/// tatweel may go. The system Arabic fonts on macOS are such fonts.
+fn shapes_with_morx(face: &FontFace) -> bool {
+    use skrifa::raw::TableProvider;
+    let Some(f) = face.skrifa() else { return false };
+    // The shaper's blocklist (HarfBuzz's): a morx table found broken, by the lengths of its
+    // `morx`, `GSUB` and `GDEF` tables (AALMAGHRIBI.ttf, harfbuzz issue 4108).
+    let blocked = f.morx().is_ok_and(|morx| {
+        let gsub = f.gsub().map_or(0, |t| t.offset_data().len());
+        let gdef = f.gdef().map_or(0, |t| t.offset_data().len());
+        (morx.offset_data().len(), gsub, gdef) == (19892, 2794, 340)
+    });
+    (f.morx().is_ok() && !blocked) || f.mort().is_ok()
+}
+
+/// Arabic letters that join the following letter (dual-joining).
+pub fn joins_next(c: char) -> bool {
+    matches!(c as u32,
+        0x0626 | 0x0628 | 0x062A..=0x062E | 0x0633..=0x063F | 0x0641..=0x0647 | 0x0649 | 0x064A | 0x066E | 0x066F
+        | 0x0678..=0x0687 | 0x069A..=0x06BF | 0x06C1 | 0x06CC | 0x06CE | 0x06D0 | 0x06D1 | 0x06FA..=0x06FC)
+}
+
+/// Arabic letters that join the preceding one (dual- or right-joining).
+pub fn joins_prev(c: char) -> bool {
+    joins_next(c)
+        || matches!(c as u32,
+            0x0622..=0x0625 | 0x0627 | 0x0629 | 0x062F..=0x0632 | 0x0648 | 0x0671..=0x0673 | 0x0675..=0x0677 | 0x0688..=0x0699
+            | 0x06C0 | 0x06C3..=0x06CB | 0x06CD | 0x06CF | 0x06D2 | 0x06D3)
+}
+
+/// Characters that joining passes over (joining type T in Unicode's `ArabicShaping.txt`, as the
+/// shaper takes it): the marks and format characters (general category Mn, Me, Cf) that the
+/// table doesn't list with a joining type of their own. Read off the bidi classes: the marks are
+/// NSM and the format characters mostly BN, with the few that have a class of their own listed.
+fn joining_transparent(c: char) -> bool {
+    use unicode_bidi::BidiClass::{BN, NSM};
+    // Listed as not joining (U) or as joining (the zero width joiner) though they are Cf.
+    if matches!(c as u32, 0x0600..=0x0605 | 0x06DD | 0x08E2 | 0x200C | 0x200D) {
+        return false;
+    }
+    match unicode_bidi::bidi_class(c) {
+        NSM => true,
+        BN => !c.is_control(),
+        // Format characters with a class of their own: the Arabic letter mark, the direction
+        // marks, embeddings and isolates, and the Syriac abbreviation mark.
+        _ => matches!(c as u32, 0x061C | 0x070F | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069),
+    }
+}
+
+/// Whether the letters on either side of byte `at` of `text` join: the last letter before it,
+/// past marks, joins forward and the one at it joins back. What the Arabic shaper marks as safe
+/// for a tatweel, for a face it doesn't shape (an AAT font): a ligature's last letter decides, so
+/// nothing goes after the alef of lam-alef. Only `text` counts: the shaper reads no letters
+/// before it (the text before a style run), so the first letter of the run is shaped unjoined,
+/// and a tatweel there would stretch two letter forms that are not joined.
+fn joined_at(text: &str, at: usize) -> bool {
+    let (Some(head), Some(next)) = (text.get(..at), text.get(at..).and_then(|t| t.chars().next())) else { return false };
+    let prev = head.chars().rev().find(|c| !joining_transparent(*c));
+    prev.is_some_and(joins_next) && joins_prev(next)
+}
+
 fn shape_dir(
     face: &FontFace,
     text: &str,
@@ -268,6 +337,7 @@ fn shape_dir(
     let mut out = Vec::with_capacity(text.len());
     let features = script_features(features, script, text, context.unjoined);
     let features = &features[..];
+    let aat = shapes_with_morx(face);
     let shaped = face.hb().map(|hb| {
         let shaper = face.shaper.shaper(&hb).instance(face.instance.as_ref()).build();
         let mut buf = UnicodeBuffer::new();
@@ -283,6 +353,9 @@ fn shape_dir(
             buf.set_language(language);
         }
         buf.set_flags(harfrust::BufferFlags::PRODUCE_SAFE_TO_INSERT_TATWEEL);
+        if context.split_marks {
+            buf.set_cluster_level(harfrust::BufferClusterLevel::MonotoneCharacters);
+        }
         buf.guess_segment_properties();
         buf.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
         let gb = shaper.shape(buf, ShapeOptions::new().features(features));
@@ -294,7 +367,8 @@ fn shape_dir(
                 y_advance: 0,
                 x_offset: pos.x_offset,
                 y_offset: pos.y_offset,
-                safe_tatweel_before: info.safe_to_insert_tatweel(),
+                // An AAT font gets no tatweel positions from the shaper: its letters decide.
+                safe_tatweel_before: info.safe_to_insert_tatweel() || (aat && joined_at(text, info.cluster as usize)),
                 rtl,
             });
         }
@@ -340,6 +414,9 @@ pub fn shape_vertical(face: &FontFace, text: &str, features: &[Feature], map: im
         buf.set_post_context(context.after);
         if let Some(language) = context.language.and_then(|t| t.parse::<Language>().ok()) {
             buf.set_language(language);
+        }
+        if context.split_marks {
+            buf.set_cluster_level(harfrust::BufferClusterLevel::MonotoneCharacters);
         }
         buf.guess_segment_properties();
         buf.set_direction(Direction::TopToBottom);
@@ -519,6 +596,18 @@ mod tests {
         assert_eq!(gid(Some("en-US")), face.glyph_for('i'));
         assert_ne!(gid(Some("tr")), face.glyph_for('i'));
         assert_eq!(gid(Some("not a tag")), face.glyph_for('i'));
+    }
+
+    #[test]
+    fn letters_join_past_marks_and_format_characters_but_only_within_the_run() {
+        // Kaf, lam: joined. Marks, U+061C and U+0897 between them don't stop the join.
+        let text = "\u{643}\u{64E}\u{61C}\u{897}\u{644}";
+        assert!(joined_at(text, text.rfind('\u{644}').unwrap()));
+        // U+06DD (end of ayah) joins nothing and is no mark to pass over.
+        let text = "\u{643}\u{6DD}\u{644}";
+        assert!(!joined_at(text, text.rfind('\u{644}').unwrap()));
+        // The first letter of a run is shaped unjoined, whatever the text before it ends in.
+        assert!(!joined_at("\u{644}", 0));
     }
 
     #[test]
@@ -928,6 +1017,28 @@ mod resolution_tests {
         }
     }
 
+    /// A Mac without the open-source faces has its own Japanese ones: a missing Japanese face takes
+    /// one of those, not the Latin fallback or a Chinese face (#3786).
+    #[test]
+    fn japanese_faces_fall_back_to_the_macs_own_before_a_chinese_or_latin_one() {
+        let db = FontDb::with_font_dirs(Vec::new());
+        for family in ["Hiragino Mincho ProN", "Hiragino Sans", "Songti SC", "PingFang SC"] {
+            db.add_font(testing::font_with(family, &['A']).unwrap());
+        }
+        let scope = db.scoped(0);
+        for (missing, expected) in [
+            ("小塚明朝 Pr6N", "Hiragino Mincho ProN"),
+            ("Ryumin Pr6N", "Hiragino Mincho ProN"),
+            ("小塚ゴシック Pr6N", "Hiragino Sans"),
+            ("Koz Go Pr6N", "Hiragino Sans"),
+        ] {
+            assert_eq!(scope.substitute_family(missing), expected, "{missing}");
+        }
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(testing::font_with("YuMincho", &['A']).unwrap());
+        assert_eq!(db.scoped(0).substitute_family("小塚明朝 Pr6N"), "YuMincho");
+    }
+
     #[test]
     fn known_substitution_preserves_missing_original_status() {
         let db = FontDb::with_font_dirs(Vec::new());
@@ -936,6 +1047,43 @@ mod resolution_tests {
         assert_eq!(scope.substitute_family("Calibri"), "Carlito");
         assert!(scope.canonical_family("An Unavailable Original Family").is_none());
         assert_eq!(scope.face("An Unavailable Original Family", "Regular").family, FALLBACK_FAMILY);
+    }
+
+    /// A bullet InDesign stores as a glyph id comes back as the character that draws it (#2620).
+    #[test]
+    fn char_for_glyph_finds_the_character_that_draws_a_glyph() {
+        let db = FontDb::with_font_dirs(Vec::new());
+        // U+F034 (where a symbol font keeps its `4`) and `4` draw different glyphs here.
+        db.add_font(testing::font_mapping("DC Test Symbols", &[('a', 'a'), ('4', 'X'), ('\u{F034}', 'Z')]).unwrap());
+        let face = db.face("DC Test Symbols", "Regular");
+        assert_eq!(face.char_for_glyph(face.glyph_for('a')), Some('a'));
+        // `4` reaches another glyph, so the private-use character is the one that draws it.
+        assert_eq!(face.char_for_glyph(face.glyph_for('\u{F034}')), Some('\u{F034}'));
+        assert_eq!(face.char_for_glyph(0), None, ".notdef has no character");
+        assert_eq!(face.char_for_glyph(u32::MAX), None, "a glyph no character reaches");
+    }
+
+    /// In a symbol font a byte reaches the glyph of its private-use character only by lookup. The
+    /// glyph comes back as the private-use character, which the font covers, and never as a soft
+    /// hyphen or a control character that text doesn't draw (#2620).
+    #[test]
+    fn char_for_glyph_of_a_symbol_font_is_its_private_use_character() {
+        let db = FontDb::with_font_dirs(Vec::new());
+        let glyphs = [('\u{F034}', 'X'), ('\u{F0AD}', 'Z'), ('\u{F085}', 'a')];
+        db.add_font(testing::symbol_font_mapping("DC Test Symbol Font", &glyphs).unwrap());
+        let face = db.face("DC Test Symbol Font", "Regular");
+        assert_eq!(face.family, "DC Test Symbol Font");
+        for (c, _) in glyphs {
+            let gid = face.glyph_for(c);
+            assert_ne!(gid, 0);
+            // The symbol path: the byte reaches the same glyph, but the font doesn't cover it.
+            let byte = char::from_u32(c as u32 - 0xF000).unwrap();
+            assert_eq!(face.glyph_for(byte), gid);
+            assert!(!face.covers(byte));
+            let found = face.char_for_glyph(gid);
+            assert_eq!(found, Some(c));
+            assert!(found.is_some_and(|f| face.covers(f)));
+        }
     }
 }
 

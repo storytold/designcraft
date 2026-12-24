@@ -4,7 +4,7 @@
 //! the section list and the commands stay `style_cjk`'s and the controller's.
 
 use crate::DesignApp;
-use crate::dialogs::style_cjk::{RUBY_SECTIONS, kinsoku_sets, mojikumi_sets, pick_kenten};
+use crate::dialogs::style_cjk::{RUBY_SECTIONS, kinsoku_sets, mojikumi_built_in, mojikumi_sets, mojikumi_value, pick_kenten};
 use crate::dialogs::text_forms::{self, Spec, Swatches, field, heading, line, message, number_edit, pick, swatch_value, toggle};
 use crate::dialogs::{CharFields, Dialog};
 use craft_ui_panels::sections::GroupBox;
@@ -480,11 +480,6 @@ fn warichu(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharFields) {
     });
 }
 
-/// IDML's names for "no mojikumi set".
-fn mojikumi_value(v: &str) -> &str {
-    if matches!(v, "Nothing" | "None") { "" } else { v }
-}
-
 /// The built-in kinsoku sets' labels.
 fn kinsoku_label(app: &DesignApp, name: &str) -> String {
     const BUILT_IN: &[(&str, &str)] = &[
@@ -519,8 +514,19 @@ fn japanese_composition(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharF
     let hang = pval(d, pv, "kinsokuHang").as_str().unwrap_or("none").to_owned();
     let raw = pval(d, pv, "mojikumi");
     let current = mojikumi_value(raw.as_str().unwrap_or("")).to_owned();
-    let moji: Vec<(String, String)> =
-        mojikumi_sets(doc, &current).into_iter().map(|(v, l)| (v, if l.is_empty() { tr(app, "None") } else { l })).collect();
+    let moji: Vec<(String, String)> = mojikumi_sets(doc, &current)
+        .into_iter()
+        .map(|(v, l)| {
+            let label = if l.is_empty() {
+                tr(app, "None")
+            } else if mojikumi_built_in(&v) {
+                tr(app, &l)
+            } else {
+                l
+            };
+            (v, label)
+        })
+        .collect();
     // Space below (`akiBelow`) measures the leading from the em box top, space above from its bottom
     // (`cjk_line_reference` in compose).
     let mut leading = vec![

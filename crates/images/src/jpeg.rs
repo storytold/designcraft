@@ -12,6 +12,15 @@ fn limits() -> craft_jpeg::Limits {
     limits
 }
 
+/// Whether a JPEG holds four channels (CMYK or YCCK), read from its header.
+pub(crate) fn is_cmyk(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8])
+        && craft_image_codecs::inspect_raster(bytes)
+            .ok()
+            .flatten()
+            .is_some_and(|info| matches!(info.color_type, craft_image_codecs::RasterColorType::Cmyk))
+}
+
 /// Output size of a JPEG reduction without decoding pixels. `None` when the reduced decoder
 /// cannot handle the JPEG, including its full-size resource limits.
 pub(crate) fn reduced_estimate(bytes: &[u8], shrink: u8) -> Option<(u32, u32, usize)> {
