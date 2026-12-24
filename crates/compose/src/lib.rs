@@ -3297,7 +3297,8 @@ fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) 
         .take(line_glyphs.len().saturating_sub(1))
         .any(|g| !g.no_break && g.break_after != Some(false) && (g.is_space() || g.break_after == Some(true)));
     // A line that fitted and can break again stays: it's laid again here with the new name, and
-    // measured with it. No break shortens a drop cap, so a stale one is measured now.
+    // measured with it. No break shortens a drop cap, so a stale one is measured now. The trade:
+    // if the candidate then overflows, the whole line moves on rather than being re-broken here.
     if initial_overflow.is_none() && can_rebreak && !stale_cap {
         return None;
     }

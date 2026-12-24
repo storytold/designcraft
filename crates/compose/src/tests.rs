@@ -17764,4 +17764,6 @@ fn path_overflow_counts_glyphs_before_the_span_start() {
     assert_eq!(overset(designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 200.0, 100.0)), 20.0), Some(0));
     // Nor does an open path before the path itself begins.
     assert_eq!(overset(designcraft_geom::shapes::line(Point::ZERO, Point::new(200.0, 0.0)), 0.0), Some(0));
+    // With path to hang into before the start bracket, it still shows.
+    assert_eq!(overset(designcraft_geom::shapes::line(Point::ZERO, Point::new(200.0, 0.0)), 20.0), None);
 }
