@@ -598,14 +598,17 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
             let (family, style) = chain_fonts(fonts, &base_name, STYLE_CHAIN_DEPTH);
             (None, over.0.map(String::as_str).or(family).map(str::to_string), over.1.map(String::as_str).or(style).map(str::to_string))
         };
-        let (orig_c_entry, orig_kc_entry, orig_rc_entry) =
-            (flat(&orig_char, (None, None)), flat(&orig_kenten_char, (None, None)), flat(&orig_ruby_char, (None, None)));
+        // A reused stand-in already has its own original fonts, which text naming it was drawn in.
+        let orig_entries =
+            (!reused).then(|| (flat(&orig_char, (None, None)), flat(&orig_kenten_char, (None, None)), flat(&orig_ruby_char, (None, None))));
         let rew_c_entry = flat(&rew_char, (ff.as_ref(), fs.as_ref()));
         let rew_kc_entry = flat(&rew_kenten_char, (kf.as_ref(), ks.as_ref()));
         let rew_rc_entry = flat(&rew_ruby_char, (rf.as_ref(), rs.as_ref()));
-        orig_char.insert(candidate.clone(), orig_c_entry);
-        orig_kenten_char.insert(candidate.clone(), orig_kc_entry);
-        orig_ruby_char.insert(candidate.clone(), orig_rc_entry);
+        if let Some((c, kenten, ruby)) = orig_entries {
+            orig_char.insert(candidate.clone(), c);
+            orig_kenten_char.insert(candidate.clone(), kenten);
+            orig_ruby_char.insert(candidate.clone(), ruby);
+        }
         rew_char.insert(candidate.clone(), rew_c_entry);
         rew_kenten_char.insert(candidate.clone(), rew_kc_entry);
         rew_ruby_char.insert(candidate.clone(), rew_rc_entry);
@@ -3634,6 +3637,27 @@ mod nested_layer_tests {
         to.execute("style.character.create", &serde_json::json!({"name": child_style})).unwrap();
         to.execute("file.place", &serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "name": "r3.designcraft"})).unwrap();
         assert_ne!(grep_of(&to, "R3Q").0, child_style);
+    }
+
+    #[test]
+    fn idml_reused_stand_in_keeps_its_own_original_fonts() {
+        add_font(&[(1, "DC SnapFam"), (2, "Bold"), (6, "DCSnapFam-Bold")]);
+        add_font(&[(1, "DC SnapFam Book"), (2, "Regular"), (6, "DCSnapFamBook-Regular")]);
+        let fonts = fonts_xml(&[("DC SnapFam", "Book", "DCSnapFamBook-Regular"), ("DC SnapFam", "Bold", "DCSnapFam-Bold")]);
+        let mut para = para_style("SnapPara", None, Some("DC SnapFam"), Some("Book"));
+        para.para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "SnapBold".into(), pattern: "b".into() }]);
+        let bold = char_style("SnapBold", None, Some("Bold"));
+        let mut first = font_doc(vec![para.clone()], vec![bold.clone()], "abc", &["SnapPara"], vec![run(3, "", None)]);
+        resolve_idml_postscript_fonts(&mut first, &fonts, 0);
+        let name = first.styles.resolve_para_style("SnapPara").0.grep_styles[0].style.clone();
+        let stand_in = first.styles.char_style(&name).unwrap().clone();
+        assert_eq!(stand_in.chars.font_family.as_deref(), Some("DC SnapFam"));
+
+        // The file applies the stand-in itself to text of another family.
+        let other = para_style("SnapOther", None, Some("DC SnapElse"), Some("Regular"));
+        let mut doc = font_doc(vec![para, other], vec![bold, stand_in], "abc", &["SnapOther"], vec![run(3, &name, None)]);
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+        assert_eq!(drawn_fonts(&doc)[0].0, "DC SnapFam");
     }
 
     #[test]
