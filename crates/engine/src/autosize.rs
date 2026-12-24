@@ -113,8 +113,9 @@ fn shown_extent(d: &Document, sid: StoryId) -> (usize, usize) {
 }
 
 /// The stories that resizing frame `fid` of story `sid` could hide text of, with how far each shows
-/// now: those with a frame on its spread, when its top-level item holds text wrap or `sid` anchors
-/// wrapping objects. None otherwise.
+/// now: those with a frame on a spread the change can reach, when its top-level item holds text wrap
+/// or `sid` anchors wrapping objects. None otherwise. It reaches the frame's spread and, as reflow
+/// moves anchored wrap objects, every spread of a story that anchors them and is reached itself.
 fn neighbour_extents(d: &Document, fid: ItemId, sid: StoryId) -> Vec<(StoryId, (usize, usize))> {
     let Some(loc) = d.find(fid) else { return Vec::new() };
     let mut wraps = d.story(sid).is_some_and(wrap::has_wrapping_objects);
@@ -124,11 +125,23 @@ fn neighbour_extents(d: &Document, fid: ItemId, sid: StoryId) -> Vec<(StoryId, (
     if !wraps {
         return Vec::new();
     }
-    d.stories
-        .iter()
-        .filter(|(id, st)| **id != sid && st.frames.iter().any(|&f| d.find(f).is_some_and(|l| l.spread == loc.spread)))
-        .map(|(&id, _)| (id, shown_extent(d, id)))
-        .collect()
+    let mut spreads = vec![loc.spread];
+    let reached = |frames: &[ItemId], spreads: &[_]| frames.iter().any(|&f| d.find(f).is_some_and(|l| spreads.contains(&l.spread)));
+    let mut seen = 0;
+    while seen < spreads.len() {
+        seen = spreads.len();
+        for st in d.stories.values().filter(|st| wrap::has_wrapping_objects(st)) {
+            if !reached(&st.frames, &spreads) {
+                continue;
+            }
+            for l in st.frames.iter().filter_map(|&f| d.find(f)) {
+                if !spreads.contains(&l.spread) {
+                    spreads.push(l.spread);
+                }
+            }
+        }
+    }
+    d.stories.iter().filter(|(id, st)| **id != sid && reached(&st.frames, &spreads)).map(|(&id, _)| (id, shown_extent(d, id))).collect()
 }
 
 /// Resize the frames `todo` to fit their text. Measuring is exact, so the second pass only
