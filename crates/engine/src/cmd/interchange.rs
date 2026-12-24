@@ -17,20 +17,28 @@ use crate::{DocState, EngineError, Result, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.exportIdml", "Export IDML…", [], None,
-            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written. An own-file path refuses with onDiskChanged if the disk contents changed, or diskVersionUnavailable when verification is unavailable; use a different path to keep the edits",
+            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written and when next or previous page number markers are written as the current page number. An own-file path refuses with onDiskChanged if the disk contents changed, or diskVersionUnavailable when verification is unavailable; use a different path to keep the edits",
             has_doc, export_idml),
         cmd!(noundo "file.openIdml", "Open IDML", [], None,
-            "{path | base64, name?} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile}",
-            always, open_idml),
+        "{path | base64, name?, askProfiles?, profiles? (as file.open)} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile; colorProfiles, profileQuestions? (as file.open)}",
+        always, |s, p| {
+            // Refused before anything opens.
+            super::edit::profile_choices(p, "file.openIdml", true)?;
+            let r = open_idml(s, p)?;
+            super::file::open_profiles(s, p, "file.openIdml", r)
+        }),
     ]
 }
 
 fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
-    let opts = designcraft_idml::ExportOptions { embed_images: p.get("embedImages").and_then(Value::as_bool).unwrap_or(true) };
     // A data-merge preview's fill is session state: the unfilled template is exported (as
     // `file.serialize` and the saves write it).
     let doc = st.preview_stash.as_deref().unwrap_or(st.doc.as_ref());
+    let opts = designcraft_idml::ExportOptions {
+        embed_images: p.get("embedImages").and_then(Value::as_bool).unwrap_or(true),
+        ink_densities: idml_ink_densities(doc),
+    };
     let (bytes, warnings) = idml_bytes(doc, &opts)?;
     let mut out = match str_param(p, "path") {
         Some(path) => {
@@ -62,6 +70,28 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
     })
 }
 
+/// Each ink's resolved neutral density by name, as the Ink Manager shows it: the IDML export
+/// writes these (the IDML crate can't compute spot defaults from the output colour setup).
+pub(crate) fn idml_ink_densities(doc: &Document) -> std::collections::BTreeMap<String, f32> {
+    designcraft_pdf::inks::ink_list(doc).into_iter().filter_map(|i| i.neutral_density.map(|d| (i.name, d))).collect()
+}
+
+/// Drops imported densities equal to the ink's default as the Ink Manager computes it (through the
+/// working CMYK space), which the IDML reader can only approximate for spots not defined in CMYK.
+fn drop_default_densities(d: &mut Document) {
+    for ink in designcraft_pdf::inks::ink_list(d) {
+        let typed = d.inks.settings(&ink.name).and_then(|s| s.neutral_density);
+        if let (Some(t), Some(def)) = (typed, ink.default_neutral_density)
+            && (t - def).abs() <= 0.0005
+        {
+            d.inks.set(&ink.name, |s| s.neutral_density = None);
+        }
+    }
+}
+
+/// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
+/// write it).
+///
 /// Each placement gets its own embedded variant so two frames sharing a PDF can
 /// choose different layers. The live document and original linked bytes stay untouched.
 ///
@@ -70,13 +100,25 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
 /// note text. Endnote variants are prepared too, but IDML endnote structures/artwork are not
 /// serialized yet (see `docs/pdf-layer-visibility.md`).
 /// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
-/// write it).
+/// write it). The warnings also say when buttons and form fields are left out, for a save as much
+/// as an export.
 pub(crate) fn idml_bytes(doc: &Document, opts: &designcraft_idml::ExportOptions) -> Result<(Vec<u8>, Vec<String>)> {
+    // Every IDML write gives inks the densities the Ink Manager shows.
+    let with_densities;
+    let opts = if opts.ink_densities.is_empty() {
+        with_densities = designcraft_idml::ExportOptions { ink_densities: idml_ink_densities(doc), ..opts.clone() };
+        &with_densities
+    } else {
+        opts
+    };
     let (doc, unread) = with_recorded_boxes(doc);
     let doc = doc.as_ref();
     let layer_doc = with_pdf_layer_variants(doc, opts.embed_images)?;
     let (bytes, mut warnings) = designcraft_idml::export_idml_report(layer_doc.as_ref().unwrap_or(doc), opts);
     warnings.extend(unread);
+    if doc.placed_items().into_iter().any(|it| it.button.is_some() || it.form_field.is_some()) {
+        warnings.push("buttons and form fields are not written to IDML".into());
+    }
     Ok((bytes, warnings))
 }
 
@@ -207,6 +249,19 @@ fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Documen
 /// hashed, proxied or kept in the linked-byte store ([`import_idml_linking`] links them).
 /// `font_scope` holds the package's Document Fonts ([`super::file::document_fonts`]), 0 for none.
 pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Path>, font_scope: u32) -> designcraft_idml::Result<Document> {
+    import_idml_confined_report(bytes, package, font_scope).map(|(d, _)| d)
+}
+
+/// The warnings an IDML import gave about single stories, for a caller that takes only some of them.
+pub(crate) type StoryWarnings = std::collections::HashMap<designcraft_doc::StoryId, Vec<String>>;
+
+/// [`import_idml_confined`] with the warnings about single stories
+/// ([`designcraft_idml::Imported::story_warnings`]).
+pub(crate) fn import_idml_confined_report(
+    bytes: &[u8],
+    package: Option<&std::path::Path>,
+    font_scope: u32,
+) -> designcraft_idml::Result<(Document, StoryWarnings)> {
     let read = |link: &str| -> Option<Vec<u8>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -223,14 +278,15 @@ pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Pat
     let mut d = imported.document;
     resolve_idml_postscript_fonts(&mut d, &imported.font_postscript, font_scope);
     resolve_pdf_crops(&mut d, &std::collections::HashMap::new());
-    Ok(d)
+    drop_default_densities(&mut d);
+    Ok((d, imported.story_warnings))
 }
 
-/// [`import_idml_confined`] with each graphic read from a file linked to it
+/// [`import_idml_confined_report`] with each graphic read from a file linked to it
 /// ([`designcraft_doc::Storage::Linked`]), as opening the package links them.
-pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<Document> {
+pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<(Document, StoryWarnings)> {
     import_within(bytes, package, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES, false, 0)
-        .map(|imported| imported.document)
+        .map(|imported| (imported.document, imported.story_warnings))
 }
 
 /// The character that draws glyph `gid` of an available font `family` `style`, for a bullet IDML
@@ -1024,6 +1080,7 @@ struct Within {
     document: Document,
     warnings: Vec<String>,
     story_ids: std::collections::HashMap<String, designcraft_doc::StoryId>,
+    story_warnings: StoryWarnings,
     /// The proxies left for the links worker of the document's state ([`super::native_links::prepare`]).
     pending: Vec<super::native_links::Pending>,
 }
@@ -1115,7 +1172,7 @@ fn import_within(
         #[cfg(target_arch = "wasm32")]
         let _ = (link, asset);
     };
-    let designcraft_idml::Imported { mut document, warnings, story_ids, font_postscript, .. } = designcraft_idml::import_idml_linked(
+    let designcraft_idml::Imported { mut document, warnings, story_ids, font_postscript, story_warnings, .. } = designcraft_idml::import_idml_linked(
         bytes,
         &read,
         previews,
@@ -1141,11 +1198,12 @@ fn import_within(
     }
     #[cfg(not(target_arch = "wasm32"))]
     resolve_pdf_crops(&mut document, &crop_sizes.borrow());
+    drop_default_densities(&mut document);
     #[cfg(target_arch = "wasm32")]
     resolve_pdf_crops(&mut document, &std::collections::HashMap::new());
     #[cfg(not(target_arch = "wasm32"))]
     resolve_packaged_links(&mut document, package);
-    Ok(Within { document, warnings, story_ids, pending: pending.into_inner() })
+    Ok(Within { document, warnings, story_ids, story_warnings, pending: pending.into_inner() })
 }
 
 /// `asset`, whose embedded bytes were just read from the file its link names, as a linked asset
@@ -1415,7 +1473,13 @@ pub(crate) fn resolve_packaged_links(document: &mut Document, package: Option<&s
         }
         let Some(path) = packaged_link_candidates(link, Some(package)).into_iter().find(|p| crate::io::is_file(p)) else { continue };
         // Another file than the link named, found again by name: the bytes weren't read from it.
-        std::sync::Arc::make_mut(asset).set_link(Some(path.to_string_lossy().into_owned()), None);
+        // A graphic that follows its file (auto-embedded) keeps the size it recorded with an
+        // unverified time, so its status and Update check the found file's bytes against its hash.
+        let kept = asset
+            .link_fingerprint
+            .filter(|_| asset.auto_embedded)
+            .map(|f| designcraft_doc::Fingerprint { size: f.size, mtime: super::links::UNVERIFIED_MTIME });
+        std::sync::Arc::make_mut(asset).set_link(Some(path.to_string_lossy().into_owned()), kept);
     }
 }
 
@@ -1510,7 +1574,7 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
         None => (None, 0, Vec::new()),
     };
     let font_scope = fonts.as_ref().map_or(0, |scope| scope.0);
-    let Within { document: mut d, warnings: import_warnings, story_ids, pending } =
+    let Within { document: mut d, warnings: import_warnings, story_ids, pending, .. } =
         import_within(&bytes, package, &previews, designcraft_doc::asset_data::MAX_LINKED_BYTES, true, font_scope)
             .map_err(|e| EngineError::Other(e.to_string()))?;
     d.font_scope = font_scope;
@@ -1603,7 +1667,7 @@ mod tests {
             Arc::make_mut(asset).link = Some(link.into());
             Ok(Value::Null)
         })?;
-        let bytes = designcraft_idml::export_idml_with(&session.doc()?.doc, &designcraft_idml::ExportOptions { embed_images });
+        let bytes = designcraft_idml::export_idml_with(&session.doc()?.doc, &designcraft_idml::ExportOptions { embed_images, ..Default::default() });
         Ok((bytes, png))
     }
 
@@ -1672,7 +1736,10 @@ mod tests {
         let mut session = Session::new();
         session.execute("file.new", &json!({})).unwrap();
         session.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
-        let idml = designcraft_idml::export_idml_with(&session.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true });
+        let idml = designcraft_idml::export_idml_with(
+            &session.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() },
+        );
         let (d, _, story_ids) = import_report_with_previews(&idml, None, &std::collections::HashMap::new()).unwrap();
         let (self_id, sid) = story_ids.iter().find(|(_, sid)| d.stories.get(sid).is_some_and(|s| !s.frames.is_empty())).unwrap();
         let frame = d.stories[sid].frames[0];
@@ -2109,7 +2176,10 @@ mod tests {
             doc_src.execute("edit.deselectAll", &json!({})).unwrap();
             doc_src.execute("file.place", &json!({"path": pdf_path, "pdfCrop": "trim", "width": 630, "x": x, "y": 10})).unwrap();
         }
-        let idml = designcraft_idml::export_idml_with(&doc_src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false });
+        let idml = designcraft_idml::export_idml_with(
+            &doc_src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() },
+        );
         // Drop the second placement's GraphicBounds so `resolve_pdf_crops` must also apply the
         // precomputed crop size to a boundsless frame after linking.
         let idml = rewrite_spreads_xml(&idml, |xml| {
@@ -2157,7 +2227,10 @@ mod tests {
             Ok(Value::Null)
         })
         .unwrap();
-        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true });
+        let idml = designcraft_idml::export_idml_with(
+            &src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: true, ..Default::default() },
+        );
         // Strip only the second <Contents> element so the embedded graphic appears first and still
         // shares its LinkResourceURI with the later linked placement.
         let idml = rewrite_spreads_xml(&idml, |xml| {
@@ -2227,7 +2300,10 @@ mod tests {
             Ok(Value::Null)
         })
         .unwrap();
-        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false });
+        let idml = designcraft_idml::export_idml_with(
+            &src.doc().unwrap().doc,
+            &designcraft_idml::ExportOptions { embed_images: false, ..Default::default() },
+        );
         let imported = import(&idml, Some(&dir.path().join("x.idml"))).unwrap();
 
         // Both URI spellings of page 1 Trim deduplicate once resolved to the same path; page 2 and
@@ -3341,7 +3417,7 @@ mod nested_layer_tests {
         let mut adopted = (*s.doc().unwrap().doc).clone();
         let mut story = designcraft_doc::Story::with_text(designcraft_doc::StoryId(99), "abc", Default::default());
         story.paras[0].style = "ChainLead".into();
-        adopted.adopt_text_styles_and_swatches(&doc, &mut story);
+        adopted.adopt_text_styles_and_swatches(&doc, &mut story).unwrap();
         assert_eq!(adopted.styles.char_style_attrs(comp_name).tracking, Some(25.0));
         s.edit(|d, _| {
             d.styles = doc.styles.clone();
@@ -3806,13 +3882,13 @@ mod nested_layer_tests {
     fn idml_compensated_child_follows_its_parent_after_export_and_reimport() {
         let s = r3_session();
         let bytes = designcraft_idml::export_idml(&s.doc().unwrap().doc);
-        let back = import_idml_linking(&bytes, None).unwrap();
+        let back = import_idml_linking(&bytes, None).unwrap().0;
         let name = back.styles.resolve_para_style("R3Q").0.grep_styles[0].style.clone();
         assert_eq!(rule_face(&back, "R3Q", &name, false), pair("DC R3C", "Bold"));
         // The parent keeps its own face too, though every font of the file is now installed.
         let parent = back.styles.resolve_para_style("R3P").0.grep_styles[0].style.clone();
         assert_eq!(rule_face(&back, "R3P", &parent, false), pair("DC R3A", "Bold"));
-        let again = import_idml_linking(&designcraft_idml::export_idml(&back), None).unwrap();
+        let again = import_idml_linking(&designcraft_idml::export_idml(&back), None).unwrap().0;
         let copies: Vec<_> = again.styles.character.iter().filter(|c| c.name.ends_with(" 2)")).map(|c| &c.name).collect();
         assert!(copies.is_empty(), "{copies:?}");
     }
@@ -3870,7 +3946,7 @@ mod nested_layer_tests {
         let mut doc = (*to.doc().unwrap().doc).clone();
         let mut story = designcraft_doc::Story::with_text(designcraft_doc::StoryId(99), "abc", Default::default());
         story.paras[0].style = "R3Q".into();
-        doc.adopt_text_styles_and_swatches(&src, &mut story);
+        doc.adopt_text_styles_and_swatches(&src, &mut story).unwrap();
         let name = grep_of(&s, "R3P").0;
         let adopted = doc.styles.resolve_para_style("R3P").0.grep_styles[0].style.clone();
         assert_eq!(adopted, name);

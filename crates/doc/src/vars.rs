@@ -3,7 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::Document;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::{DocError, Document, Story};
 
 /// First character of the variable-instance range; instance `i` refers to `doc.text_variables[i]`.
 pub const VAR_BASE: u32 = 0xE100;
@@ -96,6 +99,56 @@ impl TextVariable {
     pub fn new(name: &str, kind: VarKind) -> TextVariable {
         TextVariable { name: name.into(), kind, before: String::new(), after: String::new() }
     }
+}
+
+impl TextVariable {
+    /// Whether `other` is of the same type, whatever its settings and text.
+    fn same_type(&self, other: &TextVariable) -> bool {
+        match (&self.kind, &other.kind) {
+            (VarKind::Imported { variable_type: a, .. }, VarKind::Imported { variable_type: b, .. }) => a == b,
+            (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+        }
+    }
+}
+
+/// Nesting limit for tables in cells and notes (hostile documents).
+const MAX_DEPTH: usize = 32;
+
+/// Collects the variable indices of the instances in `st` and in its tables' cells and its notes.
+pub(crate) fn used_variables(st: &Story, depth: usize, used: &mut BTreeSet<usize>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    used.extend(st.text.chars().filter_map(var_index));
+    for c in st.tables.values().flat_map(|t| &t.cells) {
+        used_variables(&c.text, depth + 1, used);
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        used_variables(&n.text, depth + 1, used);
+    }
+}
+
+/// Gives the instances [`used_variables`] finds in `st` the variable indices `map` has for theirs.
+/// Tables and notes without one stay shared. Every instance is three bytes long, so text
+/// positions stay as they are.
+pub(crate) fn renumber_variables(st: &mut Story, map: &BTreeMap<usize, usize>, depth: usize) {
+    let holds = |st: &Story| {
+        let mut used = BTreeSet::new();
+        used_variables(st, depth, &mut used);
+        used.iter().any(|i| map.contains_key(i))
+    };
+    if map.is_empty() || !holds(st) {
+        return;
+    }
+    let renumbered = |c: char| var_index(c).and_then(|i| var_char(*map.get(&i)?)).unwrap_or(c);
+    st.text = st.text.chars().map(renumbered).collect();
+    for t in st.tables.values_mut().filter(|t| t.cells.iter().any(|c| holds(&c.text))) {
+        Arc::make_mut(t).cells.iter_mut().for_each(|c| renumber_variables(&mut c.text, map, depth + 1));
+    }
+    for n in st.notes.iter_mut().chain(&mut st.endnotes).filter(|n| holds(&n.text)) {
+        renumber_variables(&mut Arc::make_mut(n).text, map, depth + 1);
+    }
+    st.rev = st.rev.wrapping_add(1);
 }
 
 /// InDesign's predefined variables.
@@ -294,6 +347,50 @@ impl Document {
 
     pub fn variable(&self, name: &str) -> Option<usize> {
         self.text_variables.iter().position(|v| v.name == name)
+    }
+
+    /// This document's variables for the variables `used` of `src`, whose text is pasted here, as
+    /// a map of the indices that differ: the variable this document has of the same name and type,
+    /// else `src`'s definition, added. Where the name is taken by another type the definition gets
+    /// a free name that no variable in `used` has, and a later paste finds it again. An index
+    /// `src` has no variable for gets one that this document has none for either. An error when
+    /// this document has no room for a definition.
+    pub(crate) fn adopt_variables(&mut self, src: &Document, used: &BTreeSet<usize>) -> Result<BTreeMap<usize, usize>, DocError> {
+        let wanted: Vec<(usize, &TextVariable)> = used.iter().filter_map(|&i| Some((i, src.text_variables.get(i)?))).collect();
+        // What this document has, before any definition is added.
+        let mut map: BTreeMap<usize, usize> = wanted.iter().filter_map(|&(i, v)| Some((i, self.variable_like(i, v)?))).collect();
+        for (i, v) in wanted.iter().copied() {
+            if map.contains_key(&i) {
+                continue;
+            }
+            if self.text_variables.len() >= VAR_MAX {
+                let msg = format!("the text variable \"{}\" can't come along: this document already has {VAR_MAX} text variables", v.name);
+                return Err(DocError::Invalid(msg));
+            }
+            let taken = |n: &str| self.variable(n).is_some() || (n != v.name && wanted.iter().any(|(_, w)| w.name == n));
+            let name = crate::Styles::unique_name(taken, &v.name);
+            self.text_variables.push(TextVariable { name, ..v.clone() });
+            map.insert(i, self.text_variables.len() - 1);
+        }
+        let n = self.text_variables.len();
+        map.extend(used.iter().filter(|&&i| i >= src.text_variables.len() && i < n && n < VAR_MAX).map(|&i| (i, VAR_MAX - 1)));
+        map.retain(|from, to| from != to);
+        Ok(map)
+    }
+
+    /// This document's variable for `v`, variable `i` of another document: `v` itself, at the same
+    /// index in the same document or a copy of it; the one of its name and type; or, where another
+    /// type has the name, `v`'s definition under a numbered name that an earlier paste gave it.
+    fn variable_like(&self, i: usize, v: &TextVariable) -> Option<usize> {
+        let k = self.variable(&v.name)?;
+        if self.text_variables.get(i) == Some(v) {
+            return Some(i);
+        }
+        if self.text_variables[k].same_type(v) {
+            return Some(k);
+        }
+        let numbered = |name: &str| name.strip_prefix(&v.name).and_then(|n| n.strip_prefix(' ')).is_some_and(|n| n.parse::<usize>().is_ok());
+        self.text_variables.iter().position(|x| numbered(&x.name) && TextVariable { name: v.name.clone(), ..x.clone() } == *v)
     }
 }
 

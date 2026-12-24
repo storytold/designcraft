@@ -1,4 +1,4 @@
-use super::color::{PLATE, RICH_BLACK, blend_space_view, rect_overlaps};
+use super::color::{PLATE, RICH_BLACK, blend_space_view, proof_pass, rect_overlaps};
 use super::decode::now;
 use super::draw::wanted_images;
 use super::types::{Frame, FrameStats, MAX_PAGE_PIXELS, MAX_SIDE, Placed, RenderOptions, Rendered, default_threads};
@@ -20,6 +20,12 @@ impl Renderer {
             images_pending: false,
             kept: Default::default(),
             bare: false,
+            casting_depth: 0,
+            #[cfg(test)]
+            nested_silhouette_passes: 0,
+            #[cfg(test)]
+            coverage_redraws: 0,
+            proxy: None,
             #[cfg(test)]
             cmyk_passes: 0,
             #[cfg(test)]
@@ -55,6 +61,17 @@ impl Renderer {
     /// Render the given spreads into a `width`×`height` image with `view` (canvas → pixels).
     pub fn render(&mut self, doc: &Document, cache: &Cache, spreads: &[Placed], size: (u32, u32), view: Affine, opts: &RenderOptions) -> Rendered {
         let start = now();
+        let mut image = self.render_view(doc, cache, spreads, size, view, opts);
+        // Proofed here, after the kept CMYK view, so the kept view stays unproofed.
+        if let Some(setup) = &opts.proof {
+            proof_pass(&mut image, setup, self.threads);
+            self.stats.micros = now().saturating_sub(start);
+        }
+        image
+    }
+
+    fn render_view(&mut self, doc: &Document, cache: &Cache, spreads: &[Placed], size: (u32, u32), view: Affine, opts: &RenderOptions) -> Rendered {
+        let start = now();
         let (width, height) = size;
         // Capture before drawing: publication during a render must not tag earlier fallback
         // pixels as catalog-complete when the viewport is inserted below.
@@ -64,6 +81,12 @@ impl Renderer {
         self.kept.begin(doc);
         // A render that panicked inside a group's silhouette pass left this set.
         self.bare = false;
+        self.casting_depth = 0;
+        #[cfg(test)]
+        {
+            self.nested_silhouette_passes = 0;
+            self.coverage_redraws = 0;
+        }
         // A kept view had every image drawn.
         self.images_pending = false;
         if let Some(hit) = self.cmyk_view.as_ref().filter(|entry| entry.matches(doc, spreads, width, height, view, opts, inputs)) {
@@ -177,7 +200,7 @@ impl Renderer {
                 let Some(sp) = doc.spread(pl.spread) else { continue };
                 if blendspace::uses_rgb_proof(doc, pl.spread, opts) {
                     let r = (view * pl.xf).transform_rect_bbox(sp.bounds());
-                    blend_space_view(&mut img, r);
+                    blend_space_view(&mut img, r, self.threads);
                 }
             }
             pixels = img.pixels;

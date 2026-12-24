@@ -433,6 +433,8 @@ pub enum OverlayRole {
     MarkedText,
     /// The line between a gradient's two ends.
     GradientAxis,
+    /// The table cell the loaded place cursor places into: the selection colour, drawn wider.
+    PlaceTarget,
 }
 
 /// Visual feedback (canvas coordinates) drawn by the UI.
@@ -515,6 +517,8 @@ pub enum Cursor {
     Arrow,
     ArrowHollow,
     Move,
+    /// A drag that drops copies (Alt held while dragging whole table rows or columns).
+    Copy,
     Crosshair,
     ResizeH,
     ResizeV,
