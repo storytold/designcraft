@@ -1706,6 +1706,17 @@ fn a_literal_id_partial_para_delimiter_round_trips() {
     assert_eq!(back.xref_format("Id").unwrap().definition, definition);
 }
 
+/// A custom text that is exactly `$ID/`, IDML's value for no text, survives the round trip, both
+/// between tags and at the end of a format.
+#[test]
+fn a_literal_id_custom_text_round_trips() {
+    let mut d = Document::new(&NewDocument::default());
+    let definition = "<pageNum />$ID/<chapNum />$ID/";
+    d.xref_formats.push(designcraft_doc::XrefFormat { name: "Id".into(), definition: definition.into() });
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(back.xref_format("Id").unwrap().definition, definition);
+}
+
 /// A cross-reference source sits either inside a character range (holding the text directly) or at
 /// paragraph level around a range. Both give the generated text the paragraph's and the range's
 /// attributes, so both set the same text at the same width.

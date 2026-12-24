@@ -211,6 +211,13 @@ impl<'a> Ex<'a> {
 
 pub(super) const CONTAINER: &str = craft_idml::CONTAINER_XML;
 
+/// The custom text blocks for `text`. A block reading exactly `$ID/` means no text in IDML, so
+/// that literal is split over two blocks.
+fn custom_text_parts(text: &str) -> impl Iterator<Item = &str> {
+    let parts = if text == "$ID/" { [Some("$ID"), Some("/")] } else { [Some(text), None] };
+    parts.into_iter().flatten()
+}
+
 /// A cross-reference format as InDesign building blocks.
 fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> El {
     let me = xref_format_self(i);
@@ -232,7 +239,9 @@ fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> El {
     while let Some(start) = rest.find('<') {
         let Some(end) = designcraft_doc::xref::tag_end(&rest[start..]) else { break };
         if start > 0 {
-            push_block(&mut el, "CustomStringBuildingBlock", &rest[..start], "", false);
+            for part in custom_text_parts(&rest[..start]) {
+                push_block(&mut el, "CustomStringBuildingBlock", part, "", false);
+            }
         }
         let tag = rest[start + 1..start + end].trim().trim_end_matches('/').trim();
         match tag.split_whitespace().next().unwrap_or("") {
@@ -258,7 +267,9 @@ fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> El {
         rest = &rest[start + end + 1..];
     }
     if !rest.is_empty() {
-        push_block(&mut el, "CustomStringBuildingBlock", rest, "", false);
+        for part in custom_text_parts(rest) {
+            push_block(&mut el, "CustomStringBuildingBlock", part, "", false);
+        }
     }
     el
 }
