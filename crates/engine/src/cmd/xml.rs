@@ -1150,12 +1150,16 @@ fn common_ends(a: &str, b: &str) -> (usize, usize) {
 /// `s` as tokens (byte ranges): runs of letters and digits, every other character on its own.
 fn tokens(s: &str) -> Vec<std::ops::Range<usize>> {
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    // Whether the last token is a run of letters and digits: no scan over the growing token.
+    let mut prev_alnum = false;
     for (i, c) in s.char_indices() {
         let end = i + c.len_utf8();
+        let alnum = c.is_alphanumeric();
         match out.last_mut() {
-            Some(last) if c.is_alphanumeric() && last.end == i && s[last.clone()].chars().all(char::is_alphanumeric) => last.end = end,
+            Some(last) if alnum && prev_alnum => last.end = end,
             _ => out.push(i..end),
         }
+        prev_alnum = alnum;
     }
     out
 }
@@ -1165,6 +1169,8 @@ const MAX_DIFF_CELLS: usize = 250_000;
 
 /// What turns `old` into `new`: (byte range of `old`, its replacement), in order, apart from each
 /// other, so text the two share between changes stays as it is (with its format).
+/// Above [`MAX_DIFF_CELLS`] everything between the common ends is one replacement, so text shared
+/// between two changes of such a paragraph takes the format of the first character replaced.
 fn hunks<'a>(old: &str, new: &'a str) -> Vec<(std::ops::Range<usize>, &'a str)> {
     let (mut pre, mut suf) = common_ends(old, new);
     // Whole words: the common ends stop where a word does.
@@ -1456,6 +1462,19 @@ mod tests {
         assert_eq!(h("Enthält: 300", "Contains: 300"), [("Enthält".to_string(), "Contains".to_string())]);
         assert_eq!(h("ab", "ab cd"), [(String::new(), " cd".to_string())]);
     }
+
+    /// A long run of letters is one token, found in one pass: scanning the growing token for
+    /// every character took quadratic time, minutes for a run this long.
+    #[test]
+    fn tokens_of_a_long_word_take_linear_time() {
+        let word = "a".repeat(400_000);
+        let s = format!("{word} é1-{word}");
+        let t = super::tokens(&s);
+        let texts: Vec<&str> = t.iter().map(|r| &s[r.clone()]).collect();
+        assert_eq!(texts, [word.as_str(), " ", "é1", "-", word.as_str()]);
+        assert_eq!(super::hunks(&format!("{word}b"), &format!("{word}c")).len(), 1);
+    }
+
     #[test]
     fn import_xml_splits_lines_inside_a_child_element() {
         let mut s = Session::new();
