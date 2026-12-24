@@ -30,7 +30,11 @@ fn main() {
     if lines.first().is_none_or(|l| l.get("empty").is_none()) {
         let _ = app.run("file.newSample", serde_json::json!({}));
     }
+    // The craft UI framework's runtime goes on the context before its first pass, as the desktop shell does.
+    let ctx = egui::Context::default();
+    app.install_framework(&ctx);
     let mut harness = egui_kittest::Harness::builder()
+        .with_context(ctx)
         .with_size(egui::vec2(1440.0, 900.0))
         .with_step_dt(1.0 / 60.0)
         .with_pixels_per_point(2.0)
@@ -81,7 +85,7 @@ fn main() {
             step_n(&mut harness, 2);
         }
         // Frames that aren't rendered keep their texture changes for the next render: a script
-        // that edits a long document (every edit redraws the Pages panel's thumbnails) without
+        // that edits a long document (an edit redraws the Pages panel thumbnails it affects) without
         // screenshots piled them up until the shot's render timed out on the GPU. Render each line.
         if l.get("shot").is_none() {
             let _ = harness.render();
