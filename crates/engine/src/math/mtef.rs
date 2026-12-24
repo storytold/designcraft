@@ -606,7 +606,25 @@ fn plain_upright_char(mtcode: u16, char8: Option<u8>, char16: Option<u16>) -> Op
     Some(ch)
 }
 
+fn is_slot(node: &MtefNode) -> bool {
+    matches!(node, MtefNode::Line(_) | MtefNode::Pile { .. })
+}
+
 fn emit_script_slots(selector: u8, slots: &[MtefNode], out: &mut String) -> Option<()> {
+    if !(1..=2).contains(&slots.len()) || !slots.iter().all(is_slot) {
+        return None;
+    }
+    // A slot the selector has no use for must be empty, or its content would be lost.
+    let unused = match (selector, slots.len()) {
+        (27, _) => slots.get(1),
+        (28, 2) => slots.first(),
+        _ => None,
+    };
+    if let Some(node) = unused
+        && !slot_str(node)?.is_empty()
+    {
+        return None;
+    }
     // In 2-slot ScrBoxClass, slot 0 is always subscript and slot 1 is always superscript.
     // For 1-slot simplified fixtures, TM_SUP (28) uses slot 0 as superscript.
     let (sub_slot, sup_slot) = match (selector, slots.len()) {
@@ -688,25 +706,48 @@ fn emit_tmpl(selector: u8, variation: u16, slots: &[MtefNode], out: &mut String)
     }
 }
 
-/// The leading LINE/PILE slots of a template's object list, if nothing but up to `max_chars` CHAR
-/// records (its fence or operator symbols) follows them. The template emits its own symbols, so
-/// these are dropped: each must be a plain character that [`emit_char`] maps.
-fn split_slots(objects: &[MtefNode], max_chars: usize) -> Option<&[MtefNode]> {
-    let count = objects.iter().take_while(|o| matches!(o, MtefNode::Line(_) | MtefNode::Pile { .. })).count();
-    let (slots, chars) = objects.split_at_checked(count)?;
-    let supported = |c: &MtefNode| match c {
-        MtefNode::Char { mtcode, char8, char16, typeface, embells } => {
-            embells.is_empty() && emit_char(*mtcode, *char8, *char16, *typeface).is_some_and(|s| !s.is_empty())
+/// The leading LINE/PILE slots of a template's object list and the characters that follow them
+/// (its fence or operator symbols), if nothing but plain characters that [`emit_char`] maps
+/// follows. The template emits its own symbols, so the caller drops these after checking that
+/// they are the ones it emits.
+fn split_slots(objects: &[MtefNode]) -> Option<(&[MtefNode], Vec<char>)> {
+    let count = objects.iter().take_while(|o| is_slot(o)).count();
+    let (slots, rest) = objects.split_at_checked(count)?;
+    let symbol = |c: &MtefNode| match c {
+        MtefNode::Char { mtcode, char8, char16, typeface, embells } if embells.is_empty() => {
+            emit_char(*mtcode, *char8, *char16, *typeface).filter(|s| !s.is_empty())?;
+            let code = if *mtcode != 0 { *mtcode } else { char8.map(u16::from).or(*char16)? };
+            char::from_u32(u32::from(code))
         }
-        _ => false,
+        _ => None,
     };
-    (chars.len() <= max_chars && chars.iter().all(supported)).then_some(slots)
+    Some((slots, rest.iter().map(symbol).collect::<Option<_>>()?))
+}
+
+/// The opening and closing characters of a fence template.
+fn fence_symbols(selector: u8) -> Option<(&'static [char], &'static [char])> {
+    Some(match selector {
+        0 => (&['\u{2329}', '\u{27E8}', '\u{3008}'], &['\u{232A}', '\u{27E9}', '\u{3009}']),
+        1 => (&['('], &[')']),
+        2 => (&['{'], &['}']),
+        3 => (&['['], &[']']),
+        4 => (&['|', '\u{2223}'], &['|', '\u{2223}']),
+        5 => (&['\u{2016}', '\u{2225}'], &['\u{2016}', '\u{2225}']),
+        _ => return None,
+    })
 }
 
 fn emit_fence(selector: u8, variation: u16, objects: &[MtefNode], out: &mut String) -> Option<()> {
     // ParBoxClass: main slot, then the optional left and right fence characters.
-    let slots = split_slots(objects, 2)?;
-    if slots.len() != 1 {
+    let (slots, symbols) = split_slots(objects)?;
+    let (opening, closing) = fence_symbols(selector)?;
+    let symbols_match = match symbols.as_slice() {
+        [] => true,
+        [c] => opening.contains(c) || closing.contains(c),
+        [l, r] => opening.contains(l) && closing.contains(r),
+        _ => false,
+    };
+    if slots.len() != 1 || !symbols_match {
         return None;
     }
     let (open, close) = fence_delims(selector, variation)?;
@@ -753,8 +794,14 @@ fn emit_frac(slots: &[MtefNode], out: &mut String) -> Option<()> {
 fn emit_big_op(selector: u8, variation: u16, objects: &[MtefNode], out: &mut String) -> Option<()> {
     // BigOpBoxClass slot order: slot 0 = main body, slot 1 = upper limit, slot 2 = lower limit,
     // then the operator character.
-    let slots = split_slots(objects, 1)?;
-    if !(1..=3).contains(&slots.len()) {
+    let (slots, symbols) = split_slots(objects)?;
+    let operators: &[char] = match selector {
+        15 => &['\u{222B}', '\u{222E}'],
+        16 => &['\u{2211}'],
+        17 => &['\u{220F}'],
+        _ => return None,
+    };
+    if !(1..=3).contains(&slots.len()) || symbols.len() > 1 || !symbols.iter().all(|c| operators.contains(c)) {
         return None;
     }
     let op = match selector {
@@ -793,7 +840,11 @@ fn emit_big_op(selector: u8, variation: u16, objects: &[MtefNode], out: &mut Str
     Some(())
 }
 
-fn emit_limit(slots: &[MtefNode], out: &mut String) -> Option<()> {
+fn emit_limit(objects: &[MtefNode], out: &mut String) -> Option<()> {
+    let (slots, symbols) = split_slots(objects)?;
+    if !(1..=3).contains(&slots.len()) || !symbols.is_empty() {
+        return None;
+    }
     let main = opt_slot_str(slots.first())?;
     let sub = opt_slot_str(slots.get(1))?;
     let sup = opt_slot_str(slots.get(2))?;
@@ -1632,6 +1683,82 @@ mod tests {
             assert_eq!(emit(selector, symbol(0xF000, vec![])), None, "unmapped PUA, selector {selector}");
             assert_eq!(emit(selector, symbol(0, vec![])), None, "no character, selector {selector}");
             assert_eq!(emit(selector, symbol(ok, vec![9])), None, "embellished, selector {selector}");
+        }
+    }
+
+    #[test]
+    fn script_and_limit_templates_with_unsupported_slots_keep_the_graphic() {
+        let emit = |selector: u8, slots: Vec<Vec<u8>>| {
+            let mut v = mtef_header();
+            v.extend(mtef_line(&mtef_tmpl(selector, 0, &slots)));
+            v.push(0);
+            mtef_to_latex(&v).is_some()
+        };
+        let a = || mtef_line(&mtef_char('a'));
+        // LINE with mtefOPT_LINE_NULL: an absent slot.
+        let empty = || vec![1, 1];
+        for (selector, slots, converts) in [
+            (29u8, vec![a(), a()], true),
+            (29, vec![a(), a(), a()], false),
+            (29, vec![], false),
+            (29, vec![a(), mtef_char('b')], false),
+            (27, vec![a()], true),
+            (27, vec![a(), empty()], true),
+            (27, vec![a(), a()], false),
+            (28, vec![a()], true),
+            (28, vec![empty(), a()], true),
+            (28, vec![a(), a()], false),
+            (23, vec![a()], true),
+            (23, vec![a(), a()], true),
+            (23, vec![a(), a(), a()], true),
+            (23, vec![], false),
+            (23, vec![a(), a(), a(), a()], false),
+            (23, vec![a(), a(), a(), mtef_char('b')], false),
+        ] {
+            let n = slots.len();
+            assert_eq!(emit(selector, slots), converts, "selector {selector}, {n} objects");
+        }
+        // A script attached to the preceding atom shares the check.
+        let mut v = mtef_header();
+        let mut body = mtef_char('x');
+        body.extend(mtef_tmpl(27, 0, &[a(), a()]));
+        v.extend(mtef_line(&body));
+        v.push(0);
+        assert_eq!(mtef_to_latex(&v), None, "attached subscript with a superscript slot");
+    }
+
+    #[test]
+    fn a_trailing_symbol_of_another_template_keeps_the_graphic() {
+        let emit = |selector: u8, symbols: &str| {
+            let mut slots = vec![mtef_line(&mtef_char('x'))];
+            slots.extend(symbols.chars().map(|c| mtef_char_tf(c, 22)));
+            let mut v = mtef_header();
+            v.extend(mtef_line(&mtef_tmpl(selector, 0, &slots)));
+            v.push(0);
+            mtef_to_latex(&v).is_some()
+        };
+        for (selector, symbols, converts) in [
+            (16u8, "\u{2211}", true),
+            (16, "\u{220F}", false),
+            (16, "a", false),
+            (17, "\u{220F}", true),
+            (17, "\u{2211}", false),
+            (15, "\u{222B}", true),
+            (15, "\u{222E}", true),
+            (15, "\u{2211}", false),
+            (1, "()", true),
+            (1, "(", true),
+            (1, "[]", false),
+            (1, ")(", false),
+            (0, "\u{2329}\u{232A}", true),
+            (0, "\u{27E8}\u{27E9}", true),
+            (0, "\u{3008}\u{3009}", true),
+            (2, "{}", true),
+            (3, "[]", true),
+            (4, "|\u{2223}", true),
+            (5, "\u{2016}\u{2225}", true),
+        ] {
+            assert_eq!(emit(selector, symbols), converts, "selector {selector}, {symbols:?}");
         }
     }
 
