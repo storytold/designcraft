@@ -403,10 +403,12 @@ impl Cache {
             story,
             on,
             &neighbours,
-            &|sid, st| self.var_uses(sid, st),
-            || self.number_starts(doc),
-            || self.xref_part(doc, sid, story),
-            || self.running_index(doc).fingerprint() as usize,
+            &Sources {
+                var_uses: &|sid, st| self.var_uses(sid, st),
+                number_starts: &|| self.number_starts(doc),
+                xref_part: &|| self.xref_part(doc, sid, story),
+                running_part: &|| self.running_index(doc).fingerprint() as usize,
+            },
         );
         // Anchored frames compose where their host story places them, so the host is composed
         // first and the placements are part of the signature.
@@ -512,21 +514,13 @@ impl Cache {
         let story = doc.stories.get(&sid)?;
         let neighbours = crate::wrap::neighbours(doc, sid);
         let numbering = Cache::new();
-        let uses = |_: StoryId, st: &Arc<Story>| -> Arc<[usize]> { crate::vars::var_uses(st).into() };
-        Some(
-            composition_signature(
-                doc,
-                sid,
-                story,
-                ShownOn::Own,
-                &neighbours,
-                &uses,
-                || numbering.number_starts(doc),
-                || doc_signature(doc) as usize,
-                || doc_signature(doc) as usize,
-            )
-            .sig,
-        )
+        let sources = Sources {
+            var_uses: &|_, st| crate::vars::var_uses(st).into(),
+            number_starts: &|| numbering.number_starts(doc),
+            xref_part: &|| doc_signature(doc) as usize,
+            running_part: &|| doc_signature(doc) as usize,
+        };
+        Some(composition_signature(doc, sid, story, ShownOn::Own, &neighbours, &sources).sig)
     }
 
     /// The cached composition of `sid` made from exactly this version of `doc` (the current
@@ -679,8 +673,13 @@ impl Cache {
         {
             return None;
         }
-        let Signature { sig, keep_items, keep_stories, .. } =
-            composition_signature(doc, sid, story, ShownOn::Own, &[], &|sid, st| self.var_uses(sid, st), || self.number_starts(doc), || usize::MAX - 7, || usize::MAX - 8);
+        let sources = Sources {
+            var_uses: &|sid, st| self.var_uses(sid, st),
+            number_starts: &|| self.number_starts(doc),
+            xref_part: &|| usize::MAX - 7,
+            running_part: &|| usize::MAX - 8,
+        };
+        let Signature { sig, keep_items, keep_stories, .. } = composition_signature(doc, sid, story, ShownOn::Own, &[], &sources);
         if let Some((s, _, out)) = self.plain.lock().unwrap_or_else(PoisonError::into_inner).get(&sid)
             && *s == sig
         {
@@ -844,6 +843,18 @@ struct Signature {
     starts: Option<Arc<NumberStarts>>,
 }
 
+/// What [`composition_signature`] asks its caller for, each only when the story needs it.
+struct Sources<'a> {
+    /// The text variables a story shows ([`crate::vars::var_uses`]).
+    var_uses: &'a dyn Fn(StoryId, &Arc<Story>) -> Arc<[usize]>,
+    /// The document's numbering, when the story or a neighbour continues it.
+    number_starts: &'a dyn Fn() -> Arc<NumberStarts>,
+    /// What the story's cross-references show, as one value.
+    xref_part: &'a dyn Fn() -> usize,
+    /// What the story's running headers show, as one value.
+    running_part: &'a dyn Fn() -> usize,
+}
+
 /// The page-number name a story shown `on` a page reads, and the absolute page for its variables.
 fn shown_page(doc: &Document, on: ShownOn) -> (Option<String>, Option<usize>) {
     match on {
@@ -855,19 +866,9 @@ fn shown_page(doc: &Document, on: ShownOn) -> (Option<String>, Option<usize>) {
 
 /// Every input of a story's composition that does not depend on other compositions: the cache's key
 /// and the engine's comparison ([`Cache::inputs_of`]) share it, so neither needs a composition.
-/// `var_uses` gives the text variables a story shows ([`crate::vars::var_uses`]), and
-/// `number_starts` the document's numbering when the story or a neighbour continues it.
-fn composition_signature(
-    doc: &Document,
-    sid: StoryId,
-    story: &Arc<Story>,
-    on: ShownOn,
-    neighbours: &[StoryId],
-    var_uses: &dyn Fn(StoryId, &Arc<Story>) -> Arc<[usize]>,
-    number_starts: impl FnOnce() -> Arc<NumberStarts>,
-    xref_part: impl FnOnce() -> usize,
-    running_part: impl FnOnce() -> usize,
-) -> Signature {
+/// `sources` gives what the story takes from the rest of the document.
+fn composition_signature(doc: &Document, sid: StoryId, story: &Arc<Story>, on: ShownOn, neighbours: &[StoryId], sources: &Sources) -> Signature {
+    let Sources { var_uses, number_starts, xref_part, running_part } = *sources;
     let (mut sig, mut keep_items) = signature(doc, story);
     // Numbering that continues from stories on earlier pages: this story's, and its
     // neighbours' (their numbers move their text, and with it the objects that wrap this one).
