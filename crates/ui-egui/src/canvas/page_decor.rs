@@ -260,6 +260,16 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
     }
 }
 
+/// What the Flattener Preview highlight of `sp` can cover: the pages, what the spread's items paint and,
+/// when Export PDF takes in the document `bleed`, the bleed the page images extend into.
+fn highlight_reach(sp: &designcraft_doc::Spread, bleed: Option<[f64; 4]>) -> DRect {
+    let reach = sp.items.iter().fold(sp.bounds(), |r, it| {
+        let out = designcraft_render::effect_outset(it) + it.stroke.extent();
+        r.union(it.bounds().inflate(out, out))
+    });
+    bleed.and_then(|b| sp.bleed_rect(b.map(|v| v.max(0.0)))).map_or(reach, |b| reach.union(b))
+}
+
 /// Flattener Preview (View menu and Window › Output): the highlight the panel picks over each
 /// spread in view: objects that involve transparency, the objects export draws into the
 /// flattener's images, or the areas it rasterises, at the panel's preset.
@@ -275,10 +285,7 @@ pub(super) fn draw_flattener_preview(app: &DesignApp, painter: &egui::Painter, x
             continue;
         }
         let painter = painter.with_clip_rect(slot_clip);
-        let reach = sp.items.iter().fold(sp.bounds(), |r, it| {
-            let out = designcraft_render::effect_outset(it) + it.stroke.extent();
-            r.union(it.bounds().inflate(out, out))
-        });
+        let reach = highlight_reach(sp, app.ui.pdf_export.bleed.then_some(doc.settings.bleed));
         if !in_view(xf, slot_clip, slot.xf.transform_rect_bbox(reach), 0.0) {
             continue;
         }
@@ -310,5 +317,25 @@ pub(super) fn draw_flattener_preview(app: &DesignApp, painter: &egui::Painter, x
                 painter.rect_filled(xf.rect(r), 0.0, FLATTENER_HIGHLIGHT);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::DesignApp;
+
+    /// A view panned past the page edge onto the bleed still draws the areas rasterised there.
+    #[test]
+    fn the_highlight_reach_takes_in_the_rasterised_bleed() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 1, "facingPages": false, "width": 240, "height": 240, "bleed": 12})).unwrap();
+        let glass = app.run("frame.create", json!({"spread": {"kind": "parent", "index": 0}, "rect": [10, 10, 90, 90]})).unwrap()["id"].clone();
+        app.run("object.opacity", json!({"ids": [glass], "opacity": 0.5})).unwrap();
+        let d = &app.session.doc().unwrap().doc;
+        let regions = designcraft_engine::flattener::preview_spread(d, 0, 72.0, true).regions;
+        let reach = super::highlight_reach(&d.spreads[0], Some(d.settings.bleed));
+        assert!(!regions.is_empty() && regions.iter().all(|r| reach.union(*r) == reach), "{regions:?} {reach:?}");
     }
 }
