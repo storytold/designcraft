@@ -746,7 +746,8 @@ fn emit_fence(selector: u8, variation: u16, objects: &[MtefNode], out: &mut Stri
     let (left, right) = (open != ".", close != ".");
     let symbols_match = match symbols.as_slice() {
         [] => true,
-        [c] => (left && opening.contains(c)) || (right && closing.contains(c)),
+        // One character is enough only when one side is shown.
+        [c] => left != right && ((left && opening.contains(c)) || (right && closing.contains(c))),
         [l, r] => left && right && opening.contains(l) && closing.contains(r),
         _ => false,
     };
@@ -1678,15 +1679,16 @@ mod tests {
     #[test]
     fn unsupported_trailing_symbols_keep_the_graphic() {
         let symbol = |mtcode: u16, embells: Vec<u8>| MtefNode::Char { mtcode, char8: None, char16: None, typeface: 22, embells };
-        let emit = |selector: u8, last: MtefNode| {
+        let emit = |selector: u8, variation: u16, last: MtefNode| {
             let slot = MtefNode::Line(vec![MtefNode::Char { mtcode: u16::from(b'x'), char8: None, char16: None, typeface: 3, embells: vec![] }]);
-            emit_node(&MtefNode::Tmpl { selector, variation: 0, slots: vec![slot, last] }, &mut String::new())
+            emit_node(&MtefNode::Tmpl { selector, variation, slots: vec![slot, last] }, &mut String::new())
         };
-        for (selector, ok) in [(1u8, u16::from(b')')), (16, 0x2211)] {
-            assert_eq!(emit(selector, symbol(ok, vec![])), Some(()), "control, selector {selector}");
-            assert_eq!(emit(selector, symbol(0xF000, vec![])), None, "unmapped PUA, selector {selector}");
-            assert_eq!(emit(selector, symbol(0, vec![])), None, "no character, selector {selector}");
-            assert_eq!(emit(selector, symbol(ok, vec![9])), None, "embellished, selector {selector}");
+        // Variation 2 shows only the right parenthesis, so one stored character is enough.
+        for (selector, variation, ok) in [(1u8, 2u16, u16::from(b')')), (16, 0, 0x2211)] {
+            assert_eq!(emit(selector, variation, symbol(ok, vec![])), Some(()), "control, selector {selector}");
+            assert_eq!(emit(selector, variation, symbol(0xF000, vec![])), None, "unmapped PUA, selector {selector}");
+            assert_eq!(emit(selector, variation, symbol(0, vec![])), None, "no character, selector {selector}");
+            assert_eq!(emit(selector, variation, symbol(ok, vec![9])), None, "embellished, selector {selector}");
         }
     }
 
@@ -1751,7 +1753,7 @@ mod tests {
             (15, "\u{222E}", false),
             (15, "\u{2211}", false),
             (1, "()", true),
-            (1, "(", true),
+            (1, "(", false),
             (1, "[]", false),
             (1, ")(", false),
             (0, "\u{2329}\u{232A}", true),
@@ -1785,6 +1787,10 @@ mod tests {
             (1, 2, "(", false),
             (1, 2, "()", false),
             (1, 0, "()", true),
+            // With both sides shown, one stored character says too little.
+            (1, 0, "(", false),
+            (1, 3, "()", true),
+            (1, 3, "(", false),
             // A bar is both an opener and a closer.
             (4, 1, "|", true),
             (4, 2, "|", true),

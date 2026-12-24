@@ -1030,6 +1030,7 @@ pub(crate) fn is_math_svg(doc: &designcraft_doc::Document, it: &designcraft_doc:
 }
 
 /// Whether `a` is an SVG typeset by `math.insert`, whatever the object's alt text says.
+/// A placed file with this name and type is treated as a generated equation.
 pub(crate) fn is_generated_svg(a: &designcraft_doc::Asset) -> bool {
     a.mime == "image/svg+xml" && a.name == "math.svg"
 }

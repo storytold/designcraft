@@ -149,14 +149,15 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             if super::object::path_editable(d, id, "math.insert").is_err() {
                 return Err(bad("math.insert", "the object, its group or its layer is locked"));
             }
+            let generated = old.graphic().and_then(|g| d.assets.get(&g.asset)).is_some_and(|a| is_generated_svg(a));
             // The new graphic would show what the clipping path of a placed one hides.
-            if !is_math_svg(d, old) && old.graphic().is_some_and(|g| g.clip.is_some()) {
+            if !generated && old.graphic().is_some_and(|g| g.clip.is_some()) {
                 return Err(bad("math.insert", "the graphic has a clipping path"));
             }
-            if !is_math_svg(d, old) && old.graphic().is_some_and(crate::math::is_turned) {
+            if !generated && old.graphic().is_some_and(crate::math::is_turned) {
                 return Err(bad("math.insert", "the graphic is rotated, sheared or flipped in its frame"));
             }
-            if !is_math_svg(d, old) && old.graphic().is_some_and(|g| crate::math::frame_hides_part(old, g)) {
+            if !generated && old.graphic().is_some_and(|g| crate::math::frame_hides_part(old, g)) {
                 return Err(bad("math.insert", "the frame shows only part of the graphic"));
             }
             // Whatever else keeps `math.convert` from reading a placed file keeps it here too. A
@@ -240,6 +241,25 @@ mod tests {
         let it = d.item(id).unwrap();
         assert_eq!(it.alt_text, "y");
         assert_eq!(it.graphic().unwrap().source_asset, None);
+    }
+
+    #[test]
+    fn an_equation_with_cleared_alt_text_stays_editable_in_a_smaller_frame() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("math.insert", &json!({"latex": "x", "x": 100, "y": 100})).unwrap();
+        let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        s.execute("object.altText", &json!({"text": "", "ids": [id.0]})).unwrap();
+        s.edit(|d, _| {
+            let it = d.item_mut(id).unwrap();
+            let r = it.inner_bounds();
+            let half = designcraft_geom::Rect::new(r.x0, r.y0, r.x0 + r.width() / 2.0, r.y1);
+            it.path = designcraft_geom::shapes::rectangle(half);
+            Ok(serde_json::Value::Null)
+        })
+        .unwrap();
+        s.execute("math.insert", &json!({"id": id.0, "latex": "y"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(id).unwrap().alt_text, "y");
     }
 
     #[test]
