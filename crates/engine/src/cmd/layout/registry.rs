@@ -8,9 +8,7 @@ use super::margins::{
     move_column_guide, scale_columns, set_margins_columns, set_page_width, shift_page_boxes_for_repagination,
 };
 use super::pages::{document_setup, page_options, page_size};
-use super::parents::{
-    parent_label_taken, parent_name_param, parent_options, parent_page_size, parent_page_target, parent_prefix_param, parent_ref, parent_spread_index,
-};
+use super::parents::{new_parent, parent_options, parent_page_size, parent_page_target, parent_ref, parent_spread_index};
 use super::sections::{ChapterEdit, SectionEdit, chapter_numbering, start_number};
 use super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Margins, Result, SpreadId, Value, bad, cmd, has_doc, json, ok, str_param};
 
@@ -305,40 +303,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Parent…",
             ["Layout", "Pages"],
             None,
-            "{prefix?: 1–4 characters without `-` (default: the next free letter), name?: \"Parent\", basedOn?: id|\"A-Parent\"|\"A\"|null} → {id, prefix}",
+            "{prefix?: 1–4 characters without `-` (default: the next free letter), name?: \"Parent\", basedOn?: id|\"A-Parent\"|\"A\"|null, pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} → {id, prefix}",
             has_doc,
-            |s, p| {
-                const ID: &str = "layout.parents.new";
-                let name = parent_name_param(ID, p)?.unwrap_or_else(|| "Parent".into());
-                let prefix = parent_prefix_param(ID, p)?;
-                let base = parent_ref(ID, &s.doc()?.doc, p.get("basedOn"))?.flatten();
-                s.edit(|d, _| {
-                    let prefix = prefix.unwrap_or_else(|| d.next_parent_prefix());
-                    let label = designcraft_doc::ParentInfo { prefix: prefix.clone(), name: name.clone(), based_on: None }.label();
-                    if parent_label_taken(d, &label, None) {
-                        return Err(bad(ID, format!("a parent named {label} exists")));
-                    }
-                    let src = d.page(0).cloned();
-                    let (columns, margins) = src
-                        .as_ref()
-                        .map_or_else(|| (designcraft_doc::Columns::default(), Margins::uniform(36.0)), |p| (p.columns.clone(), p.margins));
-                    let id = d.add_parent(&prefix, &name, columns.count, columns.gutter, margins);
-                    // Dragged column guides carry over to the parent pages they still fit, mirrored
-                    // on the parent page across the spine from the first page.
-                    if let (Some(src), Some(sp)) = (&src, d.parents.iter_mut().find(|x| x.id == id)) {
-                        for pg in &mut std::sync::Arc::make_mut(sp).pages {
-                            let columns = pg.columns_from(src);
-                            if columns.valid_positions(pg.margin_rect().width()).is_some() {
-                                pg.columns.positions = columns.positions;
-                            }
-                        }
-                    }
-                    if let Some(info) = d.parents.iter_mut().find(|x| x.id == id).map(std::sync::Arc::make_mut).and_then(|x| x.parent.as_mut()) {
-                        info.based_on = base;
-                    }
-                    Ok(json!({"id": id.0, "prefix": prefix}))
-                })
-            }
+            new_parent
         ),
         cmd!(
             "layout.parents.duplicate",
@@ -378,8 +345,11 @@ pub fn specs() -> Vec<CommandSpec> {
                     ok()
                 })?;
                 let st = s.doc_mut()?;
-                if st.doc.parents.is_empty() {
+                if st.doc.parents.is_empty() && st.editing_parents {
+                    // Back on the document's pages: the local overrides kept as items there may
+                    // reach past a page's stored pasteboard, as on any other view switch.
                     st.editing_parents = false;
+                    st.refresh_pasteboards();
                 }
                 ok()
             }
@@ -406,6 +376,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let on = p.get("on").and_then(Value::as_bool).unwrap_or(parent.is_some() || !was);
                 st.editing_parents = on;
                 st.selection = Default::default();
+                st.refresh_pasteboards();
                 st.bump_revision();
                 // The parent to show: the one asked for, or the first when editing starts.
                 let index = match parent {
@@ -425,7 +396,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Parent Options…",
             [],
             None,
-            "{parent: id|\"B-Parent\"|\"B\", prefix?: 1–4 characters without `-`, name?, basedOn?: id|\"A-Parent\"|\"A\"|null (= [None])} — rename the parent; with a base it shows the base's items under its own, and so do the pages that use it → {parent, prefix, name, basedOn}",
+            "{parent: id|\"B-Parent\"|\"B\", prefix?: 1–4 characters without `-`, name?, basedOn?: id|\"A-Parent\"|\"A\"|null (= [None]), pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} — edit a parent spread's name, base, page count, size and orientation → {parent, prefix, name, basedOn}",
             has_doc,
             parent_options
         ),
@@ -1016,22 +987,42 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             set_layer
         ),
-        cmd!("layer.delete", "Delete Layer", [], None, "{id}", has_doc, |s, p| {
-            let id = LayerId(p.get("id").and_then(Value::as_u64).unwrap_or(0));
-            s.edit(|d, sel| {
-                if d.layers.len() < 2 {
-                    return Err(bad("layer.delete", "a document needs at least one layer"));
-                }
-                let doomed: Vec<_> =
-                    d.spreads.iter().chain(d.parents.iter()).flat_map(|sp| sp.items.iter().filter(|i| i.layer == id).map(|i| i.id)).collect();
-                for i in doomed {
-                    let _ = d.remove_item(i);
-                }
-                d.layers.retain(|l| l.id != id);
-                *sel = Default::default();
-                ok()
-            })
-        }),
+        cmd!(
+            "layer.delete",
+            "Delete Layer",
+            [],
+            None,
+            "{id?: layer id, ids?: [layer ids]} — exactly one of them → {deleted}; their objects go too, and a document keeps at least one layer",
+            has_doc,
+            |s, p| {
+                let ids = layer_ids_param(p)?;
+                s.edit(|d, sel| {
+                    if ids.iter().any(|id| d.layer(*id).is_none()) {
+                        return Err(bad("layer.delete", "no such layer"));
+                    }
+                    if d.layers.len() <= ids.len() {
+                        return Err(bad("layer.delete", "a document needs at least one layer"));
+                    }
+                    // Group members on a deleted layer go too; one inside a group that already went is gone with it.
+                    let mut doomed = Vec::new();
+                    for sp in d.spreads.iter().chain(d.parents.iter()) {
+                        for it in &sp.items {
+                            it.walk(&mut |i| {
+                                if ids.contains(&i.layer) {
+                                    doomed.push(i.id);
+                                }
+                            });
+                        }
+                    }
+                    for i in doomed {
+                        let _ = d.remove_item(i);
+                    }
+                    d.layers.retain(|l| !ids.contains(&l.id));
+                    *sel = Default::default();
+                    Ok(json!({"deleted": ids.len()}))
+                })
+            }
+        ),
         cmd!(
             "layer.merge",
             "Merge Layers",
@@ -1175,10 +1166,11 @@ pub(super) fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Ve
             if trimmed.is_empty() {
                 return Err(bad(id, "empty page range (use \"all\" or a 1-based range like \"1-5, 8\")"));
             }
-            if !trimmed.eq_ignore_ascii_case("all") && trimmed.split(',').any(|part| matches!(part.trim(), "" | "-")) {
+            if !trimmed.eq_ignore_ascii_case("all") && trimmed.split([',', ';']).any(|part| matches!(part.trim(), "" | "-")) {
                 return Err(bad(id, format!("bad page range `{s}`")));
             }
-            let pages = designcraft_pdf::parse_page_range(trimmed, count).map_err(|e| bad(id, e.to_string()))?;
+            let pages = designcraft_doc::page_range::resolve_page_range(None, trimmed, count, designcraft_doc::page_range::PageNumbering::Absolute)
+                .map_err(|e| bad(id, e.to_string()))?;
             if pages.is_empty() {
                 return Err(bad(id, format!("bad page range `{s}`")));
             }
@@ -1388,6 +1380,24 @@ fn unlock_single_pages(d: &mut designcraft_doc::Document) {
     }
 }
 
+/// `layer.delete`'s targets: `id` or `ids`, exactly one of them, each a layer id (duplicates count once).
+fn layer_ids_param(p: &Value) -> Result<Vec<LayerId>> {
+    let give = || bad("layer.delete", "give id or ids");
+    let entries: Vec<&Value> = match (p.get("id"), p.get("ids")) {
+        (Some(id), None) => vec![id],
+        (None, Some(ids)) => ids.as_array().filter(|a| !a.is_empty()).ok_or_else(give)?.iter().collect(),
+        _ => return Err(give()),
+    };
+    let mut ids: Vec<LayerId> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = entry.as_u64().map(LayerId).ok_or_else(|| bad("layer.delete", "no such layer"))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
 #[cfg(test)]
 mod page_index_tests {
     use serde_json::json;
@@ -1537,6 +1547,7 @@ mod page_index_tests {
             json!("1,,3"),
             json!("-"),
             json!("1, -"),
+            json!("1;-"),
             json!("0"),
             json!("0-2"),
             json!("4-2"),

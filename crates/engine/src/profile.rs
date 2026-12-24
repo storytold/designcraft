@@ -24,6 +24,16 @@ pub fn root() -> Option<OsString> {
     root_with(|key| std::env::var_os(key), executable_dir().as_deref())
 }
 
+/// Whether this is a portable install whose data folder is in use: its settings stay beside it,
+/// apart from the user's profile. Not while `DESIGNCRAFT_CONFIG_DIR` is set: that folder is used instead.
+pub fn is_portable() -> bool {
+    is_portable_with(|key| std::env::var_os(key), executable_dir().as_deref())
+}
+
+fn is_portable_with(env: impl Fn(&str) -> Option<OsString>, exe_dir: Option<&Path>) -> bool {
+    env("DESIGNCRAFT_CONFIG_DIR").is_none() && exe_dir.and_then(portable_dir).is_some()
+}
+
 /// The data folder of a portable install that could not be used because it is not writable, for
 /// the start-up warning. None when `DESIGNCRAFT_CONFIG_DIR` is set: the portable folder is not
 /// wanted then.

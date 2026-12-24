@@ -5,7 +5,7 @@ use designcraft_doc::SpreadRef;
 use designcraft_geom::{BezPath, Point};
 use serde_json::json;
 
-use crate::{Action, Cursor, Mods, Overlay, PointerEvent, PointerKind, Tool, ToolContext};
+use crate::{Action, Cursor, Mods, Overlay, OverlayRole, PointerEvent, PointerKind, Tool, ToolContext};
 
 #[derive(Default)]
 pub struct PencilTool {
@@ -62,8 +62,8 @@ impl Tool for PencilTool {
             }
         }
         // In the colour of the layer the path goes on, as InDesign draws it.
-        let color = cx.doc.layer(cx.layer).map_or([60, 120, 220], |l| l.color);
-        vec![Overlay::Path { path, color, dashed: false }]
+        let role = cx.doc.layer(cx.layer).map_or(OverlayRole::StrokeDefault, |l| OverlayRole::Layer(l.color));
+        vec![Overlay::Path { path, role, dashed: false }]
     }
 
     fn cursor(&self, _cx: &ToolContext, _p: Point, _m: Mods) -> Cursor {
@@ -132,7 +132,7 @@ impl Tool for PathDragTool {
                 path.line_to(p);
             }
         }
-        vec![Overlay::Path { path, color: if self.erase { [220, 60, 60] } else { [60, 120, 220] }, dashed: true }]
+        vec![Overlay::Path { path, role: if self.erase { OverlayRole::Erase } else { OverlayRole::StrokeDefault }, dashed: true }]
     }
 
     fn cursor(&self, _cx: &ToolContext, _p: Point, _m: Mods) -> Cursor {

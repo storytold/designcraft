@@ -1,6 +1,8 @@
+use designcraft_doc::Fitting;
+
 use super::selection::cell_at;
 use super::target::{clamp_selection, edit_table, target};
-use super::{CellRange, Result, Session, TableSel, Value, bad, json};
+use super::{CellAddr, CellRange, Result, Selection, Session, TableSel, TextSel, Value, bad, json};
 
 pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "table.dropCells";
@@ -10,6 +12,7 @@ pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(designcraft_geom::Point::new(a.first().and_then(Value::as_f64).unwrap_or(0.0), a.get(1).and_then(Value::as_f64).unwrap_or(0.0)))
     };
     let (from, to) = (pt("from")?, pt("to")?);
+    let copy = crate::cmd::bool_or(p, "copy", false);
     let sel = s.doc()?.selection.cells;
     let hit_from = cell_at(s, frame, from);
     let hit_to = cell_at(s, frame, to);
@@ -17,10 +20,10 @@ pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
         && ts.story == sid
         && ts.table == tid
         && tid2 == tid
-        && s.doc()?.doc.story(sid).and_then(|st| st.tables.get(&tid)).is_some_and(|t| t.selected_owners(ts.range).binary_search(&(fr, fc)).is_ok())
+        && s.doc()?.doc.story(sid).and_then(|st| st.find_table(tid)).is_some_and(|t| t.selected_owners(ts.range).binary_search(&(fr, fc)).is_ok())
     {
         let (nr, nc) = {
-            let t = s.doc()?.doc.story(sid).and_then(|st| st.tables.get(&tid)).ok_or_else(|| bad(ID, "no table"))?;
+            let t = s.doc()?.doc.story(sid).and_then(|st| st.find_table(tid)).ok_or_else(|| bad(ID, "no table"))?;
             (t.nrows(), t.ncols())
         };
         let r = ts.range;
@@ -29,23 +32,29 @@ pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
         if rows || cols {
             let (lo, hi, target) = if rows { (r.r0, r.r1, tr) } else { (r.c0, r.c1, tc) };
             if target >= lo && target <= hi {
-                return Ok(json!({"moved": 0}));
+                return Ok(if copy { json!({"copied": 0}) } else { json!({"moved": 0}) });
+            }
+            if copy {
+                return copy_tracks(s, ts, rows, lo, hi, target);
             }
             let n = hi - lo + 1;
             let r2 = s.edit(|d, selm| {
-                let t = d.story_mut(sid).and_then(|st| st.table_mut(tid)).ok_or_else(|| bad(ID, "no table"))?;
+                let styles = std::sync::Arc::clone(&d.styles);
+                let t = d.story_mut(sid).and_then(|st| st.find_table_mut(tid)).ok_or_else(|| bad(ID, "no table"))?;
                 let mv = |t: &mut designcraft_doc::Table, a: usize, b: usize| if rows { t.move_row(a, b) } else { t.move_col(a, b) };
-                let new_lo = if target > hi {
-                    for _ in 0..n {
-                        mv(t, lo, target).map_err(|e| bad(ID, e))?;
-                    }
-                    target + 1 - n
-                } else {
-                    for k in 0..n {
-                        mv(t, lo + k, target + k).map_err(|e| bad(ID, e))?;
-                    }
-                    target
-                };
+                let new_lo = styles.keep_region_styles(t, |t| -> Result<usize> {
+                    Ok(if target > hi {
+                        for _ in 0..n {
+                            mv(t, lo, target).map_err(|e| bad(ID, e))?;
+                        }
+                        target + 1 - n
+                    } else {
+                        for k in 0..n {
+                            mv(t, lo + k, target + k).map_err(|e| bad(ID, e))?;
+                        }
+                        target
+                    })
+                })?;
                 let range =
                     if rows { CellRange::new(new_lo, r.c0, new_lo + n - 1, r.c1) } else { CellRange::new(r.r0, new_lo, r.r1, new_lo + n - 1) };
                 selm.cells = Some(TableSel { range, ..ts });
@@ -59,6 +68,43 @@ pub(super) fn drop_cells(s: &mut Session, p: &Value) -> Result<Value> {
     s.execute("text.extendTo", &json!({"frame": frame.0, "point": [to.x, to.y]}))
 }
 
+/// `table.dropCells {copy}`: copies of whole tracks `lo..=hi` (rows when `rows`) go before track
+/// `target` when it comes before them, else after it, and become the selection. Their cells are
+/// adopted as pasted text is, so anchored objects, graphics and nested tables get fresh ids.
+fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, target: usize) -> Result<Value> {
+    const ID: &str = "table.dropCells";
+    let doc = s.doc()?.doc.clone();
+    let t = doc.story(ts.story).and_then(|st| st.find_table(ts.table)).ok_or_else(|| bad(ID, "no table"))?;
+    if t.merged_cross_tracks(!rows, lo, hi) {
+        return Err(bad(ID, "unmerge the cells that cross the selection's edge first"));
+    }
+    let part = t.extract_tracks(!rows, lo, hi);
+    let regions = doc.styles.region_names(t, t.track_range(!rows, lo, hi - lo + 1));
+    let source = crate::cmd::edit::track_source(&doc, &part);
+    let at = if target < lo { target } else { target + 1 };
+    let frame = s.doc()?.selection.text.filter(|t| t.story == ts.story).and_then(|t| t.frame);
+    s.edit(|d, selm| {
+        let (mut part, from) = crate::cmd::edit::adopt_tracks(d, part, &source)?;
+        let chains = from.copied_chains(&regions, &part.cells);
+        d.fresh_cell_table_ids(ts.story, &mut part);
+        let styles = std::sync::Arc::clone(&d.styles);
+        let t = d.story_mut(ts.story).and_then(|st| st.find_table_mut(ts.table)).ok_or_else(|| bad(ID, "no table"))?;
+        let n = styles
+            .keep_region_styles_inserting(t, &mut part, &chains, |t, part| t.insert_track_table(!rows, at, target, part, false))
+            .map_err(|e| bad(ID, e))?;
+        // The copies become the selection, with the caret in their first cell: rows inserted
+        // above would otherwise leave the caret's row number naming a different row.
+        let range = t.track_range(!rows, at, n);
+        let (row, col) = t.owner(range.r0, range.c0);
+        *selm = Selection {
+            cells: Some(TableSel { range, ..ts }),
+            text: Some(TextSel { story: ts.story, anchor: 0, focus: 0, frame, cell: Some(CellAddr { table: ts.table, row, col }) }),
+            ..Default::default()
+        };
+        Ok(json!({"copied": n, "to": at}))
+    })
+}
+
 pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "table.placeGraphic";
     let g = target(s, p, ID)?;
@@ -66,44 +112,31 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = &source.bytes;
     let (pw, ph) = designcraft_render::image_size(bytes).ok_or_else(|| bad(ID, designcraft_render::unreadable_reason(bytes)))?;
     let (nw, nh) = designcraft_render::natural_size(bytes, 0).ok_or_else(|| bad(ID, "invalid image dimensions"))?;
-    let fill = p.get("fit").and_then(Value::as_str) == Some("fill");
+    let fit = match p.get("fit").and_then(Value::as_str) {
+        Some("fill") => Fitting::FillProportionally,
+        Some("none") => Fitting::None,
+        _ => Fitting::FitProportionally,
+    };
     // Compute fitting before the edit: a small EPS can overflow in a huge cell.
-    let t = s.doc()?.doc.story(g.story).and_then(|st| st.tables.get(&g.table)).ok_or_else(|| bad(ID, "no table"))?;
+    let t = s.doc()?.doc.story(g.story).and_then(|st| st.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
     let (r, c) = t.owner(g.range.r0, g.range.c0);
-    let cell = t.cell(r, c).ok_or_else(|| bad(ID, "no cell"))?;
-    let (rs, cs) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
-    let w: f64 = t.columns.get(c..c.saturating_add(cs).min(t.ncols())).ok_or_else(|| bad(ID, "invalid cell span"))?.iter().map(|x| x.width).sum();
-    let h: f64 = t.rows.get(r..r.saturating_add(rs).min(t.nrows())).ok_or_else(|| bad(ID, "invalid cell span"))?.iter().map(|x| x.height).sum();
-    let ins = cell.insets;
-    let (bw, bh) = ((w - ins[1] - ins[3]).max(1.0), (h - ins[0] - ins[2]).max(1.0));
-    let k = if fill { (bw / nw).max(bh / nh) } else { (bw / nw).min(bh / nh) };
-    let xf = designcraft_geom::Affine::translate(((bw - nw * k) / 2.0, (bh - nh * k) / 2.0)) * designcraft_geom::Affine::scale(k);
-    crate::cmd::file::validate_placement((nw, nh), designcraft_geom::Rect::new(0.0, 0.0, bw, bh), xf, ID)?;
+    let xf = fit_in_cell(t, (r, c), (nw, nh), fit, ID)?;
     let mut asset = designcraft_doc::Asset {
         name: source.name.clone(),
         mime: designcraft_render::image_mime(bytes).to_string(),
         pixels: Some((pw, ph)),
         ..Default::default()
     };
+    // The colour policy applies as it does to file.place.
+    let color = crate::cmd::file::policy_color(bytes);
     let pending = source.give(&mut asset, crate::cmd::file::document_of(s).as_deref());
     let placed = s.edit(|d, sel| {
         let fresh = designcraft_doc::AssetId(d.alloc());
         let aid = d.add_asset(designcraft_doc::Asset { id: fresh, ..asset });
         let st = d.story_mut(g.story).ok_or_else(|| bad(ID, "no story"))?;
-        let t = st.table_mut(g.table).ok_or_else(|| bad(ID, "no table"))?;
+        let t = st.find_table_mut(g.table).ok_or_else(|| bad(ID, "no table"))?;
         let cell = t.cell_mut(r, c).ok_or_else(|| bad(ID, format!("no cell {r},{c}")))?;
-        cell.graphic = Some(designcraft_doc::Graphic {
-            layer_options: None,
-            asset: aid,
-            size: (nw, nh),
-            xf,
-            clip: None,
-            auto_fit: if fill { designcraft_doc::Fitting::FillProportionally } else { designcraft_doc::Fitting::FitProportionally },
-            fit_align: 4,
-            crop: [0.0; 4],
-            wrap: Default::default(),
-            fill: Default::default(),
-        });
+        cell.graphic = Some(designcraft_doc::Graphic { color, ..cell_graphic(aid, (nw, nh), xf, fit) });
         clamp_selection(d, sel);
         Ok(json!({"asset": aid.0, "row": r, "col": c}))
     })?;
@@ -111,41 +144,188 @@ pub(super) fn place_graphic(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(placed)
 }
 
+/// The transform that places a picture of natural size `natural` in the graphic content box of the
+/// cell at `at` of `t` with `fit`. In rows that grow (At Least) both fits scale it to the box's
+/// width; in a fixed row it fits or fills the box, centred, and `Fitting::None` keeps its size.
+/// Refuses a cell span the table doesn't have and a placement that would overflow (a small EPS in
+/// a huge cell).
+pub(crate) fn fit_in_cell(
+    t: &designcraft_doc::Table,
+    at: (usize, usize),
+    natural: (f64, f64),
+    fit: Fitting,
+    cmd: &str,
+) -> Result<designcraft_geom::Affine> {
+    let ((r, c), (nw, nh)) = (at, natural);
+    let cell = t.cell(r, c).ok_or_else(|| bad(cmd, "no cell"))?;
+    let (rs, cs) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
+    let w: f64 = t.columns.get(c..c.saturating_add(cs).min(t.ncols())).ok_or_else(|| bad(cmd, "invalid cell span"))?.iter().map(|x| x.width).sum();
+    let rows = t.rows.get(r..r.saturating_add(rs).min(t.nrows())).ok_or_else(|| bad(cmd, "invalid cell span"))?;
+    let ins = cell.graphic_box_insets();
+    let bw = (w - ins[1] - ins[3]).max(1.0);
+    let (k, bh, centred) = if rows.iter().all(|x| x.mode == designcraft_doc::RowHeightMode::AtLeast) {
+        // The row grows to the image, so both fits scale it to the content-box width.
+        let k = if fit == Fitting::None { 1.0 } else { bw / nw };
+        (k, nh * k, false)
+    } else {
+        // A fixed row: fit the image to the box its stored row heights leave.
+        let bh = (rows.iter().map(|x| x.height).sum::<f64>() - ins[0] - ins[2]).max(1.0);
+        let k = match fit {
+            Fitting::FillProportionally => (bw / nw).max(bh / nh),
+            Fitting::None => 1.0,
+            _ => (bw / nw).min(bh / nh),
+        };
+        (k, bh, fit != Fitting::None)
+    };
+    let at = if centred { ((bw - nw * k) / 2.0, (bh - nh * k) / 2.0) } else { (0.0, 0.0) };
+    let xf = designcraft_geom::Affine::translate(at) * designcraft_geom::Affine::scale(k);
+    crate::cmd::file::validate_placement((nw, nh), designcraft_geom::Rect::new(0.0, 0.0, bw, bh), xf, cmd)?;
+    Ok(xf)
+}
+
+/// A cell graphic showing `asset` at `xf` from [`fit_in_cell`], with the fitting it was placed with.
+pub(crate) fn cell_graphic(
+    asset: designcraft_doc::AssetId,
+    natural: (f64, f64),
+    xf: designcraft_geom::Affine,
+    fit: Fitting,
+) -> designcraft_doc::Graphic {
+    designcraft_doc::Graphic {
+        layer_options: None,
+        asset,
+        size: natural,
+        xf,
+        clip: None,
+        auto_fit: fit,
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Default::default(),
+        transparency: Default::default(),
+        color: None,
+    }
+}
+
 pub(super) fn sort_rows(s: &mut Session, p: &Value) -> Result<Value> {
-    let g = target(s, p, "table.sortRows")?;
-    let col = p.get("column").and_then(Value::as_u64).map_or(g.range.c0, |c| c as usize);
+    const ID: &str = "table.sortRows";
+    let g = target(s, p, ID)?;
+    let col = sort_column(p, "column")?.unwrap_or(g.range.c0);
     let desc = p.get("descending").and_then(Value::as_bool).unwrap_or(false);
-    edit_table(s, &g, "table.sortRows", |t| {
+    let then = sort_column(p, "thenBy")?.map(|c| (c, p.get("thenDescending").and_then(Value::as_bool).unwrap_or(false)));
+    let range = g.range;
+    {
+        let t = s.doc()?.doc.story(g.story).and_then(|st| st.find_table(g.table)).ok_or_else(|| bad(ID, "no table"))?;
         let (nr, nc) = (t.nrows(), t.ncols());
-        if col >= nc {
-            return Err(bad("table.sortRows", format!("no column {col}")));
+        if let Some(c) = std::iter::once(col).chain(then.map(|(c, _)| c)).find(|&c| c >= nc) {
+            return Err(bad(ID, format!("no column {c}")));
         }
-        if t.cells.iter().any(|c| c.row_span > 1) {
-            return Err(bad("table.sortRows", "unmerge cells that span rows first"));
+        let (h, body_end) = (t.header_rows(), nr.saturating_sub(t.footer_rows()));
+        let (lo, hi) = sort_scope(h, body_end, range.r0, range.r1);
+        // One body row or none is already in order: nothing to edit, so no undo step.
+        if hi < lo + 1 {
+            return Ok(json!({"sorted": body_end.saturating_sub(h)}));
         }
+    }
+    edit_table(s, &g, ID, |t| {
+        let (nr, nc) = (t.nrows(), t.ncols());
         let (h, f) = (t.header_rows(), t.footer_rows());
-        let body: Vec<usize> = (h..nr - f).collect();
-        let key = |r: usize| t.cell(r, col).map(|c| c.text.text.trim().to_string()).unwrap_or_default();
-        let mut order = body.clone();
+        let (lo, hi) = sort_scope(h, nr.saturating_sub(f), range.r0, range.r1);
+        let spans_into = |r: usize, span: u32| r <= hi && r + span as usize > lo;
+        if (0..nr).any(|r| (0..nc).any(|c| t.cell(r, c).is_some_and(|x| x.row_span > 1 && spans_into(r, x.row_span)))) {
+            return Err(bad(ID, "unmerge cells that span rows first"));
+        }
+        let owners = t.owners();
+        let key = |r: usize, c: usize| {
+            let (orow, ocol) = owners.get(r * nc + c).copied().unwrap_or((r, c));
+            SortKey::of(t.cell(orow, ocol).map_or("", |x| x.text.text.as_str()))
+        };
+        let mut order: Vec<(usize, SortKey, Option<SortKey>)> = (lo..=hi).map(|r| (r, key(r, col), then.map(|(c, _)| key(r, c)))).collect();
+        // `sort_by` is stable: rows with equal keys keep their order.
         order.sort_by(|a, b| {
-            let (ka, kb) = (key(*a), key(*b));
-            let o = match (ka.replace(',', "").parse::<f64>(), kb.replace(',', "").parse::<f64>()) {
-                (Ok(x), Ok(y)) => x.total_cmp(&y),
-                _ => ka.to_lowercase().cmp(&kb.to_lowercase()),
-            };
-            if desc { o.reverse() } else { o }
+            let first = a.1.cmp_in(&b.1, desc);
+            match (&a.2, &b.2, then) {
+                (Some(x), Some(y), Some((_, then_desc))) => first.then_with(|| x.cmp_in(y, then_desc)),
+                _ => first,
+            }
         });
         let rows = t.rows.clone();
         let cells = t.cells.clone();
-        for (k, src) in order.iter().enumerate() {
-            let dst = body[k];
+        for (k, (src, _, _)) in order.iter().enumerate() {
+            let dst = lo + k;
             t.rows[dst] = rows[*src].clone();
-            for c in 0..nc {
-                t.cells[dst * nc + c] = cells[src * nc + c].clone();
-            }
+            t.cells[dst * nc..(dst + 1) * nc].clone_from_slice(&cells[src * nc..(src + 1) * nc]);
         }
-        Ok(json!({"sorted": body.len()}))
+        Ok(json!({"sorted": order.len()}))
     })
+}
+
+/// The column number in `key`, if given (`null` counts as not given, as the Sort dialog's Then By None sends it).
+fn sort_column(p: &Value, key: &str) -> Result<Option<usize>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|c| usize::try_from(c).ok())
+            .map(Some)
+            .ok_or_else(|| bad("table.sortRows", format!("`{key}` must be a column number"))),
+    }
+}
+
+/// The rows Sort reorders, `lo..=hi`: the body rows (`body_start..body_end`) inside the target rows `r0..=r1` when they
+/// are two or more, else every body row. `hi < lo + 1` when there are fewer than two.
+fn sort_scope(body_start: usize, body_end: usize, r0: usize, r1: usize) -> (usize, usize) {
+    let last = body_end.saturating_sub(1);
+    let (a, b) = (r0.max(body_start), r1.min(last));
+    if b > a { (a, b) } else { (body_start, last) }
+}
+
+/// One cell's sort key: its trimmed text read as a number, as text, or empty.
+#[derive(Debug, PartialEq)]
+enum SortKey {
+    Number(f64),
+    Text(String),
+    Empty,
+}
+
+impl SortKey {
+    fn of(text: &str) -> SortKey {
+        let text = text.trim();
+        if text.is_empty() {
+            return SortKey::Empty;
+        }
+        let plain = text.replace(',', "");
+        if is_decimal(&plain)
+            && let Ok(n) = plain.parse::<f64>()
+        {
+            return SortKey::Number(n);
+        }
+        SortKey::Text(text.to_lowercase())
+    }
+
+    /// Numbers by value, then text, then empty cells; descending reverses numbers and text and keeps empty cells last.
+    /// A total order, so sorting with it never panics.
+    fn cmp_in(&self, other: &SortKey, descending: bool) -> std::cmp::Ordering {
+        use SortKey::{Empty, Number, Text};
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let o = match (self, other) {
+            (Empty, Empty) => return Equal,
+            (Empty, _) => return Greater,
+            (_, Empty) => return Less,
+            (Number(a), Number(b)) => a.total_cmp(b),
+            (Number(_), Text(_)) => Less,
+            (Text(_), Number(_)) => Greater,
+            (Text(a), Text(b)) => a.cmp(b),
+        };
+        if descending { o.reverse() } else { o }
+    }
+}
+
+/// An optional sign, digits, and an optional `.` with digits: `-12`, `1250.5`; not `1e5`, `inf`, `NaN` or `.5`.
+fn is_decimal(s: &str) -> bool {
+    let s = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let (int, frac) = s.split_once('.').map_or((s, None), |(i, f)| (i, Some(f)));
+    let digits = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+    digits(int) && frac.is_none_or(digits)
 }
 
 #[cfg(test)]
@@ -383,6 +563,6 @@ mod sort_tests {
         // The limit `table.insert` has: the table used to grow by as many rows as were asked for.
         s.execute("table.options", &json!({"headerRows": 5000, "footerRows": 5000})).unwrap();
         let t = table(&s);
-        assert_eq!((t.header_rows(), t.footer_rows(), t.nrows()), (100, 100, 201));
+        assert_eq!((t.header_rows(), t.footer_rows(), t.nrows()), (100, 100, 202), "the two body rows stay");
     }
 }

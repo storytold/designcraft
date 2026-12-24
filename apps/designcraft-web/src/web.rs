@@ -1,14 +1,16 @@
 //! The browser shell: web `Services`, drag-and-drop, and the eframe web runner.
 
 use super::browser_policy::{deliver_dropped_folder, has_package_extension, has_query_flag, mime_for, route_drop};
-use super::prefs_store::{self, PrefsSync};
+use super::prefs_store;
 use crate::graphics::{GraphicsState, RecoveryDocument, recovery_documents};
 use designcraft_engine::Session;
-use designcraft_ui_egui::{DesignApp, ImportRequest, ImportedFile, Inbox, Services, next_import_batch};
+use designcraft_ui_egui::{DesignApp, ImportRequest, ImportedFile, Inbox, PrefsSync, Services, next_import_batch};
 use wasm_bindgen::JsCast as _;
 
 /// What Open… offers: the documents, and a zipped package (a document with its Document Fonts).
 const DOC_EXTS: &[&str] = &["designcraft", "idml", "indd", "indt", "zip"];
+/// What Import… in the preset manager offers: a preset file, or a document whose embedded presets it takes.
+const PRESET_EXTS: &[&str] = &["json", "designcraft", "dcdoc"];
 const IMAGE_EXTS: &[&str] = &[
     "png",
     "jpg",
@@ -88,6 +90,29 @@ pub fn start() {
                         app.session.prefs = prefs;
                     }
                     let prefs_sync = PrefsSync::new(stored);
+                    // Named presets in local storage; the legacy lists in the stored preferences move there once.
+                    app.session.set_preset_place(designcraft_engine::presets::Place::Sections(std::sync::Arc::new(
+                        crate::sections::LocalSections::default(),
+                    )));
+                    designcraft_engine::presets::migrate_legacy(&mut app.session);
+                    // The interface preferences, before the theme key below so that key keeps winning for the theme.
+                    let ui_stored = local_storage().and_then(|s| s.get_item(prefs_store::UI_KEY).ok().flatten());
+                    let ui_intact = match prefs_store::decode_ui(ui_stored.as_deref()) {
+                        Some(read) => {
+                            app.ui = read.ui;
+                            app.sync_keymap();
+                            read.intact
+                        }
+                        None => ui_stored.is_none(),
+                    };
+                    // The interface theme chosen in an earlier visit; a browser never kept the old `brightness`.
+                    let theme_stored = local_storage().and_then(|s| s.get_item(THEME_KEY).ok().flatten());
+                    app.ui.theme = theme_stored.as_deref().and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
+                    app.ui.theme.theme_migrated = true;
+                    // Stored interface preferences that couldn't be read in full are kept until the next real
+                    // change, as the desktop keeps `ui.json`: the baseline is then what was loaded, taken once the
+                    // first passes have settled it (the theme sets the brightness), not the text.
+                    let ui_sync = PrefsSync::new(if ui_intact { ui_stored } else { None });
 
                     // The craft UI framework's runtime, before the context's first pass (it refuses to install inside
                     // one): the whole interface is the framework's, in the browser as on the desktop.
@@ -95,7 +120,18 @@ pub fn start() {
                     if has_query_flag(&query(), "sample") {
                         let _ = app.run("file.newSample", serde_json::json!({}));
                     }
-                    Ok(Box::new(WebShell { app, inbox, loose_drops, read_errors: Default::default(), graphics: creator_graphics, prefs_sync }))
+                    Ok(Box::new(WebShell {
+                        app,
+                        inbox,
+                        loose_drops,
+                        read_errors: Default::default(),
+                        graphics: creator_graphics,
+                        prefs_sync,
+                        ui_sync,
+                        ui_baseline_due: !ui_intact,
+                        drawn: false,
+                        theme_stored,
+                    }))
                 }),
             )
             .await;
@@ -153,7 +189,7 @@ fn create_error_panel(document: &web_sys::Document) -> Result<(), wasm_bindgen::
     panel.set_attribute("aria-labelledby", ERROR_TITLE_ID)?;
     panel.set_attribute("aria-describedby", ERROR_MESSAGE_ID)?;
     // DOM content remains visible when the GPU can no longer paint the egui canvas.
-    let colors = designcraft_ui_egui::theme::Tokens::for_brightness(designcraft_ui_egui::theme::Brightness::Dark);
+    let colors = error_panel_colors();
     panel.style().set_css_text(&format!(
         "position:fixed;inset:0;z-index:1;display:none;flex-direction:column;align-items:center;justify-content:safe center;box-sizing:border-box;padding:24px;overflow:auto;background:{};color:{};font:14px system-ui,sans-serif;gap:12px;",
         css_color(colors.app_bar), css_color(colors.text),
@@ -240,6 +276,13 @@ fn add_dom_event_listener(
     Ok(())
 }
 
+/// The colours of the interface theme the user chose, for the DOM panel that shows when the canvas can't paint.
+fn error_panel_colors() -> designcraft_ui_egui::theme::Tokens {
+    let stored = local_storage().and_then(|s| s.get_item(THEME_KEY).ok().flatten());
+    let dark = web_sys::window().and_then(|w| w.match_media("(prefers-color-scheme: light)").ok().flatten()).is_none_or(|q| !q.matches());
+    designcraft_ui_egui::appearance::tokens_of_stored(stored.as_deref(), dark)
+}
+
 fn css_color(color: egui::Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
 }
@@ -247,7 +290,7 @@ fn css_color(color: egui::Color32) -> String {
 fn recovery_button(document: &web_sys::Document) -> Result<web_sys::HtmlElement, wasm_bindgen::JsValue> {
     let button: web_sys::HtmlElement = document.create_element("button")?.dyn_into()?;
     button.set_attribute("type", "button")?;
-    let colors = designcraft_ui_egui::theme::Tokens::for_brightness(designcraft_ui_egui::theme::Brightness::Dark);
+    let colors = error_panel_colors();
     button.style().set_css_text(&format!(
         "box-sizing:border-box;max-width:100%;padding:6px 12px;border:1px solid {};border-radius:{}px;background:{};color:{};font:inherit;white-space:normal;overflow-wrap:anywhere;cursor:pointer;",
         css_color(colors.field_border), colors.radius, css_color(colors.button), css_color(colors.text),
@@ -375,6 +418,48 @@ struct WebShell {
     graphics: GraphicsState,
     /// Writes the preferences to local storage when they change.
     prefs_sync: PrefsSync,
+    /// Writes the interface preferences to local storage when they change.
+    ui_sync: PrefsSync,
+    /// The stored interface preferences couldn't be read in full: the first pass after one has drawn, with no
+    /// Preferences window open, takes the interface as it is for what is stored, without writing it.
+    ui_baseline_due: bool,
+    /// A UI pass has run.
+    drawn: bool,
+    /// The interface theme choice as last written to local storage.
+    theme_stored: Option<String>,
+}
+
+/// The local storage key of the interface theme choice (`UiState::theme`).
+const THEME_KEY: &str = "designcraft.theme";
+
+impl WebShell {
+    /// The interface theme choice goes to local storage when it changed, so it survives a reload (the suite is in
+    /// memory in a browser).
+    fn store_theme(&mut self) {
+        let Ok(json) = serde_json::to_string(&self.app.ui.theme) else { return };
+        if self.theme_stored.as_deref() == Some(json.as_str()) {
+            return;
+        }
+        match local_storage().map(|storage| storage.set_item(THEME_KEY, &json)) {
+            Some(Ok(())) => self.theme_stored = Some(json),
+            Some(Err(e)) => log::warn!("couldn't keep the interface theme in local storage: {e:?}"),
+            None => {}
+        }
+    }
+}
+
+/// Writes `json` under `key` in local storage; whether it was written.
+fn write_local(key: &str, json: &str, what: &str) -> bool {
+    match local_storage() {
+        Some(storage) => match storage.set_item(key, json) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("couldn't keep the {what} in local storage: {e:?}");
+                false
+            }
+        },
+        None => false,
+    }
 }
 
 impl eframe::App for WebShell {
@@ -385,6 +470,15 @@ impl eframe::App for WebShell {
             self.app.status(error);
         }
         let _ = graphics.run_if_healthy(|| self.app.logic(ctx));
+        // The baseline is taken in the first pass after one has drawn, before a Preferences window opened later can
+        // put its live preview into it.
+        let previewing = self.app.ui.dialog.as_ref().is_some_and(|d| d.id == "preferences");
+        if self.ui_baseline_due && self.drawn && !previewing {
+            self.ui_baseline_due = false;
+            if let Some(json) = self.ui_sync.changed(&self.app.ui) {
+                self.ui_sync.stored(json);
+            }
+        }
         // Changed preferences go to local storage, so they survive a reload.
         let now = ctx.input(|i| i.time);
         if let Some(wait) = self.prefs_sync.wait(now) {
@@ -392,23 +486,31 @@ impl eframe::App for WebShell {
             if let Ok(d) = std::time::Duration::try_from_secs_f64(wait) {
                 ctx.request_repaint_after(d);
             }
-        } else if self.prefs_sync.due(now)
-            && let Some(json) = self.prefs_sync.changed(&self.app.session.prefs)
-        {
-            // Counted as stored only once written; otherwise it's tried again at the next check.
-            let written = match local_storage() {
-                Some(storage) => match storage.set_item(prefs_store::KEY, &json) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        log::warn!("couldn't keep the preferences in local storage: {e:?}");
-                        false
-                    }
-                },
-                None => false,
-            };
-            if written {
-                self.prefs_sync.stored(json);
-            } else if let Some(d) = self.prefs_sync.wait(now).and_then(|w| std::time::Duration::try_from_secs_f64(w).ok()) {
+        } else if self.prefs_sync.due(now) {
+            self.store_theme();
+            let mut pending = false;
+            if let Some(json) = self.prefs_sync.changed(&self.app.session.prefs) {
+                // Counted as stored only once written; otherwise it's tried again at the next check.
+                if write_local(prefs_store::KEY, &json, "preferences") {
+                    self.prefs_sync.stored(json);
+                } else {
+                    pending = true;
+                }
+            }
+            // While Preferences is open its live preview (the language) isn't saved; the check after it closes saves
+            // what OK kept.
+            let previewing = self.app.ui.dialog.as_ref().is_some_and(|d| d.id == "preferences");
+            if !previewing
+                && !self.ui_baseline_due
+                && let Some(json) = self.ui_sync.changed(&self.app.ui)
+            {
+                if write_local(prefs_store::UI_KEY, &json, "interface preferences") {
+                    self.ui_sync.stored(json);
+                } else {
+                    pending = true;
+                }
+            }
+            if pending && let Some(d) = self.prefs_sync.wait(now).and_then(|w| std::time::Duration::try_from_secs_f64(w).ok()) {
                 // Still pending: a frame at the next check retries, even if the app is idle.
                 ctx.request_repaint_after(d);
             }
@@ -437,6 +539,7 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let _ = self.graphics.run_if_healthy(|| self.app.ui(ui));
+        self.drawn = true;
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -513,6 +616,7 @@ impl DroppedPlainFile {
 
 fn services(inbox: Inbox, ctx: egui::Context) -> Services {
     let open_inbox = inbox.clone();
+    let copy_ctx = ctx.clone();
     let (folder_inbox, folder_ctx) = (inbox.clone(), ctx.clone());
     Services {
         pick_folder: Some(Box::new(move |request: ImportRequest| {
@@ -529,6 +633,8 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 rfd::AsyncFileDialog::new().add_filter("Swatch Exchange (ASE)", &["ase"])
             } else if request.purpose == "shortcuts" {
                 rfd::AsyncFileDialog::new().add_filter("Shortcut set (JSON, InDesign text)", &["json", "txt"])
+            } else if request.purpose.starts_with("presets:") {
+                rfd::AsyncFileDialog::new().add_filter("DesignCraft presets", PRESET_EXTS)
             } else if request.purpose.starts_with("relink") {
                 rfd::AsyncFileDialog::new().add_filter("Graphics", GRAPHIC_EXTS)
             } else if request.purpose == "place" {
@@ -571,6 +677,13 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
         write: Some(Box::new(|name: &str, bytes: &[u8]| download(name, bytes))),
         download: Some(Box::new(|name: &str, bytes: &[u8]| download(name, bytes))),
         inbox: Some(inbox),
+        // The browser's clipboard takes copied text.
+        clipboard_write: Some(Box::new(move |formats: designcraft_engine::cmd::ClipboardFormats, _| {
+            if let Some(text) = formats.text {
+                copy_ctx.copy_text(text);
+                copy_ctx.request_repaint();
+            }
+        })),
         ..Default::default()
     }
 }

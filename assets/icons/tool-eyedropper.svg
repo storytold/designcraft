@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+     stroke-width="1" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+  <g transform="rotate(45 8 8)">
+    <polygon points="6.25,5.5 6.25,1 7,-0.5 9,-0.5 9.75,1 9.75,5.5" fill="currentColor" stroke="none"/>
+    <rect x="5" y="5" width="6" height="2" fill="currentColor" stroke="none"/>
+    <path d="M6.75 6.5V13.5L8 16L9.25 13.5V6.5"/>
+  </g>
+</svg>

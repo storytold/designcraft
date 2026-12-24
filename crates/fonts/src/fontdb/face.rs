@@ -327,6 +327,13 @@ impl FontFace {
         self.skrifa().and_then(|f| f.charmap().map(c)).map(|g| g.to_u32()).unwrap_or(0)
     }
 
+    /// Does the font class its glyphs (GDEF glyph classes), so [`Self::glyph_is_mark`] can tell its
+    /// marks? AAT fonts often have no GDEF table.
+    pub fn has_glyph_classes(&self) -> bool {
+        use skrifa::raw::TableProvider;
+        self.skrifa().and_then(|f| f.gdef().ok()).is_some_and(|gdef| gdef.glyph_class_def().is_some_and(|c| c.is_ok()))
+    }
+
     /// GDEF identifies marks even when shaping merges their source cluster with a base.
     pub fn glyph_is_mark(&self, gid: u32) -> bool {
         use skrifa::raw::TableProvider;
