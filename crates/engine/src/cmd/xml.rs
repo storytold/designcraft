@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use designcraft_doc::{
-    Content, Document, Item, ItemId, PRESET_TAGS, Story, StoryId, StructNode, StructRole, XmlContent, XmlElement, XmlSettings, XmlTag,
-    preset, struct_role,
+    Content, Document, Item, ItemId, PRESET_TAGS, Story, StoryId, StructNode, StructRole, XmlContent, XmlElement, XmlSettings, XmlTag, preset,
+    struct_role,
 };
 use serde_json::{Value, json};
 
@@ -2608,7 +2608,8 @@ mod tests {
         s.execute("text.thread", &json!({"from": a["id"], "to": b["id"]})).unwrap();
         let photo = s.execute("frame.create", &json!({"rect": [72, 400, 300, 600], "content": "graphic"})).unwrap();
         let r = s.execute("xml.autoTag", &json!({})).unwrap();
-        let tags: Vec<(u64, &str)> = r["tagged"].as_array().unwrap().iter().map(|t| (t["id"].as_u64().unwrap(), t["tag"].as_str().unwrap())).collect();
+        let tags: Vec<(u64, &str)> =
+            r["tagged"].as_array().unwrap().iter().map(|t| (t["id"].as_u64().unwrap(), t["tag"].as_str().unwrap())).collect();
         assert_eq!(tags, [(a["id"].as_u64().unwrap(), "text_1"), (photo["id"].as_u64().unwrap(), "image_1")]);
         let d = &s.doc().unwrap().doc;
         let tag = |v: &serde_json::Value| d.item(ItemId(v["id"].as_u64().unwrap())).unwrap().xml_tag.clone();
@@ -2790,7 +2791,12 @@ mod tests {
         s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
         let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
         s.execute("xml.tag", &json!({"tag": "body", "ids": [f["id"]]})).unwrap();
-        let table = |text: &str| format!("<Table xmlns:aid=\"{}\" aid:table=\"table\" aid:trows=\"1\" aid:tcols=\"1\"><Cell aid:table=\"cell\">{text}</Cell></Table>", super::AID);
+        let table = |text: &str| {
+            format!(
+                "<Table xmlns:aid=\"{}\" aid:table=\"table\" aid:trows=\"1\" aid:tcols=\"1\"><Cell aid:table=\"cell\">{text}</Cell></Table>",
+                super::AID
+            )
+        };
         let xml = format!("<Root><body>Intro {}\n{}</body></Root>", table("WRONG"), table("RIGHT"));
         s.execute("file.importXml", &json!({"text": xml})).unwrap();
         let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
@@ -2806,7 +2812,9 @@ mod tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
-        let f = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "Title\nIntro\n\nClose", "caret": false})).unwrap();
+        let f = s
+            .execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "Title\nIntro\n\nClose", "caret": false}))
+            .unwrap();
         let sid = StoryId(f["story"].as_u64().unwrap());
         s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
         s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
@@ -2825,7 +2833,11 @@ mod tests {
         assert!(x.contains("<H>Title</H>") && x.contains(">one</Cell>"), "{x}");
         let state = |s: &Session| {
             let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
-            (st.text.clone(), st.paras.iter().map(|p| p.style.clone()).collect::<Vec<_>>(), st.tables[&tid].cells.iter().map(|c| c.text.text.clone()).collect::<Vec<_>>())
+            (
+                st.text.clone(),
+                st.paras.iter().map(|p| p.style.clone()).collect::<Vec<_>>(),
+                st.tables[&tid].cells.iter().map(|c| c.text.text.clone()).collect::<Vec<_>>(),
+            )
         };
         let before = state(&s);
         // The same XML changes nothing: every paragraph, the empty one too, keeps its place.
