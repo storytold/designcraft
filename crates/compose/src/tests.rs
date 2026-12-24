@@ -19013,3 +19013,27 @@ fn non_left_tab_gets_no_close_up_room() {
         assert_eq!(trimmed_lines(&text, measure, para)[0], "a a a a a", "{align:?}");
     }
 }
+
+#[test]
+fn world_ready_line_ending_in_a_nonbreaking_space_does_not_overrun_by_a_letter_gap() {
+    let head = "aaaa\u{a0}bbbb\u{a0}";
+    let text = format!("{head}\u{2028}cccc");
+    let (w_head, space) = natural_width_and_space(head);
+    let para = ParaAttrs {
+        word_space_min: Some(0.8),
+        word_space_desired: Some(1.0),
+        letter_space_min: Some(-0.2),
+        letter_space_desired: Some(0.0),
+        world_ready: Some(true),
+        ..single_line_justified()
+    };
+    // The line can shrink by two word spaces and the seven letter gaps inside the words.
+    for (gaps, whole) in [(8.5, true), (9.5, false)] {
+        let measure = w_head - gaps * 0.2 * space;
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 500.0), para.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let line = all_lines(&cs)[0];
+        assert_eq!(text[line.range.clone()].contains('\u{2028}'), whole, "{gaps}");
+        assert!(line.end_x <= line.x1 + 0.01, "{gaps}: {} > {}", line.end_x, line.x1);
+    }
+}

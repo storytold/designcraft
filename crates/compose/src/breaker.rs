@@ -1614,6 +1614,12 @@ impl GreedyElastic {
         None
     }
 
+    /// Letter-spacing shrink a line ending at `g` can't use: its own gap, or for a justify space
+    /// (U+00A0) the gap still counted before it (see [`GreedyElastic::last_gap`]).
+    fn end_gap_shrink(&self, g: &Glyph, box_sh: [f64; 3]) -> f64 {
+        if g.is_justify_space() { self.last_gap[1] } else { box_sh[1] }
+    }
+
     /// How far past its shrink the line may run to take `g`. A non-left tab ends close-up for its
     /// line, so it gets no room from it.
     fn under_room(&self, g: &Glyph, tab_left: Option<bool>) -> f64 {
@@ -1777,7 +1783,7 @@ pub(crate) fn greedy_with_tab_align(
             let end_shrink = end_el[1];
             let (box_st, box_sh) = sp.box_elastic(g, glyphs.get(i + 1));
             // A line ending at this glyph has no letter gap after it to shrink.
-            let available = shrink + box_sh.iter().sum::<f64>() - box_sh[1] + end_shrink;
+            let available = shrink + box_sh.iter().sum::<f64>() - el.end_gap_shrink(g, box_sh) + end_shrink;
             // InDesign tolerates a ragged line overrunning its measure by 1% of the word being
             // completed together with the space before it. A CJK character is a word of its own,
             // so a CJK run after the space counts from its last character, not as one long word.
