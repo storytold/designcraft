@@ -151,7 +151,11 @@ mod tests {
             assert_eq!(name, format!("{}.designcraft", expected.title));
             assert!(bytes.starts_with(b"PK"));
             let reopened = designcraft_engine::cmd::from_bytes(&bytes).unwrap();
-            assert_eq!(reopened, *expected, "snapshots must retain every document and its embedded asset bytes");
+            // The file stores the ids the session has handed out for the document, undone ones
+            // included, so it opens with that counter.
+            let mut expected = (*expected).clone();
+            expected.next_id = expected.id_base();
+            assert_eq!(reopened, expected, "snapshots must retain every document and its embedded asset bytes");
             assert!(!reopened.assets.is_empty());
             assert!(reopened.assets.values().all(|asset| !asset.data.is_empty()));
         }

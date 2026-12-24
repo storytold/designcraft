@@ -123,9 +123,15 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     let dir = temp_dir("lossy");
     let mut s = Session::new();
     document_with(&mut s, "Has a note");
-    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 0, "endnotes": 0, "hyphenationExceptions": 0}));
+    assert_eq!(
+        s.execute("file.idmlLosses", &json!({})).unwrap(),
+        json!({"editorialNotes": 0, "endnotes": 0, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "composeUsing": false})
+    );
     s.execute("note.new", &json!({"text": "Check this"})).unwrap();
-    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0}));
+    assert_eq!(
+        s.execute("file.idmlLosses", &json!({})).unwrap(),
+        json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "composeUsing": false})
+    );
 
     let path = dir.join("Notes.idml");
     let copy = dir.join("Copy.idml");
@@ -143,13 +149,27 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     s.execute("file.saveAs", &json!({"path": path.to_string_lossy(), "allowLoss": true})).unwrap();
     assert!(designcraft_idml::is_idml(&std::fs::read(&path).unwrap()));
     s.execute("endnote.insert", &json!({"text": "An endnote."})).unwrap();
-    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0}));
+    assert_eq!(
+        s.execute("file.idmlLosses", &json!({})).unwrap(),
+        json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0, "brokenCellLinks": 0, "colorProfiles": false, "outputSettings": 0, "inkSettings": 0, "removedWords": 0, "composeUsing": false})
+    );
     assert!(s.execute("file.save", &json!({})).is_err());
     assert!(s.doc().unwrap().is_dirty());
     s.execute("file.save", &json!({"allowLoss": true})).unwrap();
     assert!(!s.doc().unwrap().is_dirty());
     s.execute("file.saveACopy", &json!({"path": copy.to_string_lossy(), "allowLoss": true})).unwrap();
     assert!(copy.exists());
+
+    // Output settings stored with the document aren't written either.
+    let mut s = Session::new();
+    document_with(&mut s, "Has settings");
+    s.execute("document.outputSettings", &json!({"kind": "pdfExport", "settings": {"spreads": true}})).unwrap();
+    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap()["outputSettings"], 1);
+    let settings = dir.join("Settings.idml");
+    let e = s.execute("file.saveAs", &json!({"path": settings.to_string_lossy()})).unwrap_err();
+    assert!(e.to_string().starts_with(super::bytes::LOSSY_IDML_SAVE), "{e}");
+    assert!(e.to_string().contains("output settings") && !e.to_string().contains("editorial"), "names only the losses it has: {e}");
+    assert!(!settings.exists(), "nothing written");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -172,5 +192,62 @@ fn hyphenation_exceptions_are_reported_as_an_idml_loss() {
     let exported = s.execute("file.exportIdml", &json!({})).unwrap();
     let warnings = |v: &serde_json::Value| v["warnings"].to_string().matches("hyphenation exception").count();
     assert!(warnings(&exported) > warnings(&clean), "{}", exported["warnings"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// IDML can't say that a cell's link to its table style is broken. The save asks for `allowLoss`
+/// when such a cell would follow a style again on opening, in a nested table too, and only then.
+#[test]
+fn a_broken_cell_link_is_reported_as_an_idml_loss_only_when_it_comes_back() {
+    let dir = temp_dir("celllinks");
+    let mut s = Session::new();
+    document_with(&mut s, "Table");
+    for (name, insets) in [("Body", 6), ("Note", 9)] {
+        s.execute("style.cell.create", &json!({"name": name, "insets": insets})).unwrap();
+    }
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body"})).unwrap();
+    let outer = s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    let inner = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": inner})).unwrap();
+    let lost = |s: &mut Session| s.execute("file.idmlLosses", &json!({})).unwrap()["brokenCellLinks"].clone();
+    let warned = |s: &mut Session| s.execute("file.exportIdml", &json!({})).unwrap()["warnings"].to_string().contains("broken style link");
+
+    // The outer table's style gives its cells no style: a cell reads back the same without the link.
+    s.execute("style.cell.apply", &json!({"name": "Note", "table": outer, "row": 1, "col": 0})).unwrap();
+    s.execute("style.cell.breakLink", &json!({"table": outer, "row": 1, "col": 0})).unwrap();
+    assert!(s.doc().unwrap().doc.stories.values().any(|st| st.find_table(outer).is_some_and(|t| t.cell(1, 0).unwrap().unlinked)));
+    assert_eq!(lost(&mut s), 0);
+    assert!(!warned(&mut s));
+    let same = dir.join("Same.idml");
+    s.execute("file.saveACopy", &json!({"path": same.to_string_lossy()})).unwrap();
+
+    s.execute("style.cell.breakLink", &json!({"table": inner, "row": 0, "col": 1})).unwrap();
+    assert_eq!(lost(&mut s), 1);
+    assert!(warned(&mut s));
+    let path = dir.join("Linked.idml");
+    let e = s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap_err();
+    assert!(e.to_string().starts_with(super::bytes::LOSSY_IDML_SAVE), "{e}");
+    assert!(!path.exists(), "nothing written");
+    s.execute("file.saveACopy", &json!({"path": path.to_string_lossy(), "allowLoss": true})).unwrap();
+
+    // Opened again, the counted cell follows its table style's cell style, and the other cell none.
+    let insets_after_an_edit = |file: &std::path::Path, rows: usize, (r, c): (usize, usize)| {
+        let mut s = Session::new();
+        s.execute("file.open", &json!({"path": file.to_string_lossy()})).unwrap();
+        for name in ["Body", "Note"] {
+            s.execute("style.cell.edit", &json!({"name": name, "insets": 15})).unwrap();
+        }
+        fn find(st: &designcraft_doc::Story, rows: usize) -> Option<&designcraft_doc::Table> {
+            st.tables.values().find_map(|t| if t.nrows() == rows { Some(&**t) } else { t.cells.iter().find_map(|c| find(&c.text, rows)) })
+        }
+        let d = &s.doc().unwrap().doc;
+        d.stories.values().find_map(|st| find(st, rows)).unwrap().cell(r, c).unwrap().insets
+    };
+    assert_eq!(insets_after_an_edit(&path, 1, (0, 1)), [15.0; 4]);
+    assert_eq!(insets_after_an_edit(&same, 2, (1, 0)), [9.0; 4]);
+
+    // With the whole table's link broken too, no style is left to follow.
+    s.execute("style.table.breakLink", &json!({"table": inner})).unwrap();
+    assert_eq!(lost(&mut s), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -18,7 +18,7 @@ use crate::transitions::{Xref, find, int_after, object, rfind};
 
 mod fonts;
 
-/// [`print_settings_and_profile`] without the ICC bytes, kept for tests.
+/// [`print_settings_and_profile_with`] without the ICC bytes, kept for tests.
 #[cfg(test)]
 pub(crate) fn print_settings_with(cms: &designcraft_color::cms::Cms, intent: bool) -> crate::Result<(krilla::SerializeSettings, Option<String>)> {
     let (settings, _, warning) = print_settings_and_profile_with(cms, intent)?;
@@ -26,15 +26,10 @@ pub(crate) fn print_settings_with(cms: &designcraft_color::cms::Cms, intent: boo
 }
 
 /// The serialization settings for CMYK print output: DeviceCMYK and CMYK blending groups in the
-/// document's CMYK working space (Coated FOGRA39 when it has none or its profile can't be
+/// CMYK space of `cms`, the document's (Coated FOGRA39 when it has none or its profile can't be
 /// written), together with the validated ICC profile bytes actually used. With `intent` (PDF/X),
-/// the working space is also the `GTS_PDFX` output intent, with `/Trapped /False`. The third
-/// value is a warning when the working space's profile was replaced.
-pub(crate) fn print_settings_and_profile(intent: bool) -> crate::Result<(krilla::SerializeSettings, Vec<u8>, Option<String>)> {
-    print_settings_and_profile_with(&designcraft_color::cms::active(), intent)
-}
-
-/// [`print_settings_and_profile`] for the working spaces of `cms`.
+/// that space is also the `GTS_PDFX` output intent, with `/Trapped /False`. The third value is a
+/// warning when its profile was replaced.
 pub(crate) fn print_settings_and_profile_with(
     cms: &designcraft_color::cms::Cms,
     intent: bool,

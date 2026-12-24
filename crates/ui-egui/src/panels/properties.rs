@@ -29,7 +29,9 @@ pub(crate) use document::{PAGE_PRESETS, preset_name};
 use document::{document_sections, page_sections};
 pub use flex::flex_panel;
 use flex::flex_properties;
-pub(crate) use links::run_update_links;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use links::relink_to_folder;
+pub(crate) use links::{edited_linked_stories, run_update_links};
 pub use links::{info_panel, links_panel, preflight_panel, update_links};
 #[cfg(test)]
 pub(crate) use object::align_to_icon;
@@ -56,6 +58,7 @@ use typography::{axis_step, usable_axes, variable_font_style};
 /// bar as well as this panel.
 pub(crate) use {
     object::framework::{corner_shape_select, reference_point, stroke_type_select},
+    object::transform_anchors,
     text::framework::{kerning_field, language_select},
 };
 

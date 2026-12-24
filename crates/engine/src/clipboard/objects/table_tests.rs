@@ -116,6 +116,36 @@ fn a_table_round_trips_with_merges_header_edges_fill_and_run_formatting() {
     }
 }
 
+#[test]
+fn a_cell_gradient_keeps_its_angle_through_copy_and_paste() {
+    use designcraft_color::{Gradient, GradientKind, GradientStop};
+    let mut d = Document::new(&NewDocument::default());
+    let fade = Gradient {
+        kind: GradientKind::Linear,
+        stops: vec![GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)), GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0))],
+    };
+    d.swatches.push(Swatch { name: "Fade".into(), value: SwatchValue::Gradient { gradient: fade }, locked: false, named: true, hidden: false });
+    let layer = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 436.0, 436.0), layer, "", ParaFormat::default()).unwrap();
+    let mut source = Table::new(7, 2, 2, 0, 0, 300.0);
+    let cell = source.cell_mut(0, 0).unwrap();
+    (cell.fill, cell.gradient_angle) = ("Fade".into(), Some(90.0));
+    d.story_mut(sid).unwrap().insert_table(0, source.clone());
+
+    let cache = designcraft_compose::Cache::new();
+    let mut w = Writer::new(&d, &cache, co::Generator { app: "DesignCraft".into(), version: "test".into() });
+    let (written, _) = table_out(&mut w, sid, &source);
+    let node = w.node(co::NodeKind::Table(written));
+    w.payload.nodes.push(node);
+    let decoded = bundle::decode(&bundle::encode(&w.payload, &Limits::DEFAULT).expect("encodes"), &Limits::DEFAULT).expect("decodes");
+    let mut r = Reader::new(Document::new(&NewDocument::default()), &decoded.payload, decoded.report.clone());
+    let co::NodeKind::Table(pasted) = &decoded.payload.nodes[0].kind else { panic!("a table node") };
+    let t = table_in(&mut r, pasted, 9).expect("reads");
+    assert!(!r.report.dropped().contains(&co::Feature::Gradient), "{:?}", r.report.dropped());
+    let angle = t.cell(0, 0).unwrap().gradient_angle;
+    assert!(angle.is_some_and(|a| (a - 90.0).abs() < 1e-6), "the pasted cell keeps its angle: {angle:?}");
+}
+
 /// Every node of `nodes` and of their groups.
 fn walk<'a>(nodes: &'a [co::Node], out: &mut Vec<&'a co::Node>) {
     for n in nodes {
@@ -137,7 +167,7 @@ fn a_copied_text_frame_writes_its_table_in_the_text_flow_and_outlines_it() {
         .add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 436.0, 436.0), layer, "Before the table.\nAfter the table.", ParaFormat::default())
         .unwrap();
     d.story_mut(sid).unwrap().insert_table(before.len(), table(false));
-    let snap = crate::clipboard::ClipSnapshot { doc: Arc::new(d), origin: 0.0 };
+    let snap = crate::clipboard::ClipSnapshot { doc: Arc::new(d), origin: 0.0, source: None, copy: None };
     let payload = super::to_objects(&snap, &designcraft_compose::Cache::new());
     let bytes = bundle::encode(&payload, &Limits::DEFAULT).expect("encodes");
     let p = bundle::decode(&bytes, &Limits::DEFAULT).expect("decodes").payload;
@@ -175,6 +205,47 @@ fn a_copied_text_frame_writes_its_table_in_the_text_flow_and_outlines_it() {
     assert!(paths.iter().any(|p| !p.strokes.is_empty() && p.fills.is_empty()), "the edges");
     let glyphs = paths.iter().filter(|p| !p.fills.is_empty() && p.strokes.is_empty() && !tinted(p)).count();
     assert!(glyphs > 2, "the cell text is outlined beside the story's two lines ({glyphs} glyph paths)");
+}
+
+/// The outline fallback clips a table nested in a cell to that cell, as the renderer does, though the
+/// cell's text is not clipped.
+#[test]
+fn the_outline_fallback_clips_a_nested_table_to_its_cell() {
+    let mut d = Document::new(&NewDocument::default());
+    d.swatches.push(swatch("Sky", Color::rgb(0.25, 0.5, 1.0)));
+    let layer = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 436.0, 436.0), layer, "", ParaFormat::default()).unwrap();
+    // Twice as wide as its cell; its tinted fills tell its cells from everything else.
+    let mut inner = Table::new(78, 1, 2, 0, 0, 180.0);
+    for c in 0..2 {
+        let cell = inner.cell_mut(0, c).unwrap();
+        cell.fill = "Sky".into();
+        cell.fill_tint = 0.5;
+    }
+    let mut outer = Table::new(77, 1, 2, 0, 0, 200.0);
+    assert!(!outer.cell(0, 0).unwrap().clip_text);
+    outer.cell_mut(0, 0).unwrap().text.insert_table(0, inner);
+    d.story_mut(sid).unwrap().insert_table(0, outer);
+    let snap = crate::clipboard::ClipSnapshot { doc: Arc::new(d), origin: 0.0, source: None, copy: None };
+    let p = super::to_objects(&snap, &designcraft_compose::Cache::new());
+    let mut all = Vec::new();
+    walk(&p.nodes, &mut all);
+    let text = all.iter().find(|n| matches!(n.kind, co::NodeKind::Text(_))).expect("the text node");
+    let Some(co::Fallback::Nodes(fallback)) = &text.fallback else { panic!("an outline fallback") };
+    // Each tinted fill path, and whether a clipping group holds it.
+    fn tinted(nodes: &[co::Node], clipped: bool, out: &mut Vec<bool>) {
+        for n in nodes {
+            match &n.kind {
+                co::NodeKind::Group(g) => tinted(&g.children, clipped || g.clip == co::ClipMode::Outline, out),
+                co::NodeKind::Path(p) if p.fills.iter().any(|f| matches!(f, co::Paint::Solid(s) if s.tint.is_some())) => out.push(clipped),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    tinted(fallback, false, &mut found);
+    assert_eq!(found.len(), 2, "the nested table's two fills");
+    assert!(found.iter().all(|&c| c), "the nested table is clipped to its cell: {found:?}");
 }
 
 /// The craft-libs sample, pasted as objects.
