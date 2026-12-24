@@ -3,12 +3,26 @@ name = "designcraft-textimport"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "DesignCraft text import: plain text, Word (.docx) and RTF into stories"
+description = "DesignCraft text import: plain text, Word (.docx), RTF and HTML into stories"
 
 [lints]
 workspace = true
 
 [dependencies]
 designcraft-doc = { workspace = true }
-quick-xml = { workspace = true }
+craft-rtf = { workspace = true }
+craft-xlsx = { workspace = true }
+craft-drawingml = { workspace = true }
+craft-ods = { workspace = true }
+craft-opc = { workspace = true }
+craft-xls = { workspace = true }
+craft-docx = { workspace = true }
+craft-wordmodel = { workspace = true }
+craft-markdown = { workspace = true }
+craft-html = { workspace = true, features = ["flow"] }
+craft-idml = { workspace = true }
+craft-file-formats = { workspace = true }
+
+[dev-dependencies]
+craft-xls = { workspace = true, features = ["test-support"] }
 zip = { workspace = true }

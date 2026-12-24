@@ -17,6 +17,7 @@ use vello_cpu::RenderContext;
 use vello_cpu::kurbo;
 use vello_cpu::peniko;
 
+use crate::color::overprints;
 use crate::{Frame, Renderer, color_of, rect_overlaps, screen_color};
 
 /// A text colour: solid, or a gradient swatch laid across the frame (InDesign spans a gradient on
@@ -260,6 +261,48 @@ fn line_box(l: &Line) -> Option<Rect> {
     Some(Rect::new(x0 - pad, l.baseline - l.ascent - pad, x1 + pad, bottom + pad))
 }
 
+/// Note anchors' marks: orange.
+const NOTE_COLOR: [u8; 3] = [243, 144, 32];
+
+/// Each note anchor of the composed frame, with its line.
+fn note_anchors<'a>(
+    st: &'a designcraft_doc::Story,
+    ft: &'a FrameText,
+) -> impl Iterator<Item = (&'a Line, &'a designcraft_compose::PlacedGlyph)> + 'a {
+    ft.lines.iter().flat_map(move |l| {
+        l.glyphs
+            .iter()
+            .filter(|g| !g.list_label && st.text.get(g.byte..).is_some_and(|t| t.starts_with(designcraft_doc::NOTE_MARK)))
+            .map(move |g| (l, g))
+    })
+}
+
+/// The orange hourglass at a note anchor at line x `x`, as tall as the line. It is drawn before
+/// the glyphs, so the text stays on top of it.
+fn note_hourglass(l: &Line, x: f64) -> BezPath {
+    let asc = l.ascent.max(4.0);
+    let (top, bot) = (l.baseline - asc * 1.08, l.baseline + l.descent.max(asc * 0.25));
+    let mid = (top + bot) / 2.0;
+    let w = (top - bot).abs() * 0.12;
+    let bulge = w * 0.3;
+    let mut p = BezPath::new();
+    p.move_to((x - w, top));
+    p.quad_to((x, top - bulge), (x + w, top));
+    p.line_to((x, mid));
+    p.line_to((x + w, bot));
+    p.quad_to((x, bot + bulge), (x - w, bot));
+    p.line_to((x, mid));
+    p.close_path();
+    p
+}
+
+/// The note anchors' hourglasses of type on a path, in frame space: each at its anchor's place
+/// along the path, turned with the path there.
+fn path_note_marks(st: &designcraft_doc::Story, ft: &FrameText, path: &BezPath, pt: &designcraft_doc::PathType) -> Vec<BezPath> {
+    let map = designcraft_compose::PathTextMap::on_path(path, pt, ft);
+    note_anchors(st, ft).filter_map(|(l, g)| Some(map.place(g.x)? * note_hourglass(l, g.x))).collect()
+}
+
 fn draw_text_indicators(ctx: &mut RenderContext, f: &Frame, cs: &ComposedStory, ft: &FrameText, m: Affine) {
     // Text in fonts that aren't installed: pink behind the glyphs (screen only).
     if f.opts.highlight_missing_fonts && cs.styles.iter().any(|s| s.missing_font) {
@@ -340,20 +383,10 @@ fn draw_text_indicators(ctx: &mut RenderContext, f: &Frame, cs: &ComposedStory, 
     if f.opts.note_indicators
         && let Some(st) = f.doc.story(cs.story).filter(|st| !st.editorial.is_empty())
     {
-        // A small flag at each note anchor, in the notes' amber.
         ctx.set_transform(m);
-        ctx.set_paint(screen_color([232, 160, 32], 255));
-        for l in &ft.lines {
-            for g in l.glyphs.iter().filter(|g| st.text.get(g.byte..).is_some_and(|t| t.starts_with(designcraft_doc::NOTE_MARK))) {
-                let h = l.ascent.max(4.0);
-                let mut p = BezPath::new();
-                p.move_to((g.x - h * 0.25, l.baseline - h));
-                p.line_to((g.x + h * 0.25, l.baseline - h));
-                p.line_to((g.x, l.baseline - h * 0.55));
-                p.close_path();
-                ctx.fill_path(&p);
-                ctx.fill_rect(&kurbo::Rect::new(g.x - h * 0.03, l.baseline - h * 0.6, g.x + h * 0.03, l.baseline + l.descent * 0.5));
-            }
+        ctx.set_paint(screen_color(NOTE_COLOR, 255));
+        for (l, g) in note_anchors(st, ft) {
+            ctx.fill_path(&note_hourglass(l, g.x));
         }
     }
     if f.opts.condition_indicators && !f.doc.conditions.is_empty() && cs.styles.iter().any(|s| s.condition.is_some()) {
@@ -373,6 +406,22 @@ fn draw_text_indicators(ctx: &mut RenderContext, f: &Frame, cs: &ComposedStory, 
 
 impl Renderer {
     pub(crate) fn draw_text(&mut self, ctx: &mut RenderContext, f: &Frame, cs: &Arc<ComposedStory>, ft: &FrameText, xf: Affine) {
+        self.draw_text_clipped(ctx, f, cs, ft, xf, None);
+    }
+
+    /// [`Self::draw_text`] with the frame's tables clipped to `table_clip`: a rectangle in the
+    /// space of the given transform. A cell holding nested tables passes its own rectangle, so a
+    /// nested table wider than the cell shows only the part inside it. The cell's text and
+    /// objects keep their own clipping.
+    fn draw_text_clipped(
+        &mut self,
+        ctx: &mut RenderContext,
+        f: &Frame,
+        cs: &Arc<ComposedStory>,
+        ft: &FrameText,
+        xf: Affine,
+        table_clip: Option<(Affine, Rect)>,
+    ) {
         let doc = f.doc;
         let m = f.view * xf;
         // Visible area in frame space.
@@ -395,7 +444,14 @@ impl Renderer {
             }
         }
         if !ft.tables.is_empty() {
+            if let Some((cxf, r)) = table_clip {
+                ctx.set_transform(f.view * cxf);
+                ctx.push_clip_layer(&r.to_path(0.1));
+            }
             self.draw_tables(ctx, f, ft, xf);
+            if table_clip.is_some() {
+                ctx.pop_layer();
+            }
         }
         // Anchored objects ride on their lines, under the frame's text (as InDesign draws them):
         // a picture whose frame reaches into the next line doesn't hide that line.
@@ -484,10 +540,24 @@ impl Renderer {
     fn draw_tables(&mut self, ctx: &mut RenderContext, f: &Frame, ft: &FrameText, xf: Affine) {
         let doc = f.doc;
         for t in &ft.tables {
-            for c in &t.cells {
-                if let Some((sw, tint)) = &c.fill {
+            let fill_overprints =
+                |c: &designcraft_compose::PlacedCell| c.fill.as_ref().is_some_and(|(sw, tint)| overprints(f, sw, *tint, c.fill_overprint));
+            // Overprinting fills multiply into what is beneath, all in one layer, so the overlaps
+            // between neighbours don't darken.
+            for multiply in [false, true] {
+                let mut fills = t.cells.iter().filter(|c| c.fill.is_some() && fill_overprints(c) == multiply).peekable();
+                if fills.peek().is_none() {
+                    continue;
+                }
+                ctx.set_transform(f.view * xf);
+                if multiply {
+                    push_multiply(ctx);
+                }
+                for c in fills {
+                    let Some((sw, tint)) = &c.fill else { continue };
                     ctx.set_transform(f.view * xf);
-                    let fill = designcraft_doc::Fill { swatch: sw.clone(), tint: *tint, ..designcraft_doc::Fill::none() };
+                    let fill =
+                        designcraft_doc::Fill { swatch: sw.clone(), tint: *tint, gradient_angle: c.fill_angle, ..designcraft_doc::Fill::none() };
                     // Overlap neighbours by half a device pixel so adjacent fills show no seams.
                     let h = 0.5 * f.px;
                     // All cells share the table's gradient space; it must not restart at a cell edge.
@@ -496,45 +566,189 @@ impl Renderer {
                     }
                     ctx.reset_paint_transform();
                 }
+                if multiply {
+                    ctx.pop_layer();
+                }
             }
             for c in &t.cells {
-                if let Some(g) = &c.graphic {
+                if !c.diagonals_in_front {
+                    draw_cell_diagonals(ctx, f, xf, c);
+                }
+                if c.clip_contents {
                     ctx.set_transform(f.view * xf);
-                    ctx.push_clip_layer(&c.clip.to_path(0.1));
-                    self.draw_graphic(ctx, f, g, xf * Affine::translate((c.clip.x0, c.clip.y0)));
+                    ctx.push_clip_layer(&c.rect.to_path(0.1));
+                }
+                if let Some(g) = &c.graphic {
+                    self.draw_cell_graphic(ctx, f, xf, c, g);
+                } else if let Some(cft) = c.text.frames.first() {
+                    self.draw_text_clipped(ctx, f, &c.text, cft, xf * c.text_xf(), Some((xf, c.rect)));
+                }
+                if c.clip_contents {
                     ctx.set_transform(f.view * xf);
                     ctx.pop_layer();
-                } else if let Some(cft) = c.text.frames.first() {
-                    self.draw_text(ctx, f, &c.text, cft, xf * Affine::translate(c.origin.to_vec2()));
+                }
+                if c.diagonals_in_front {
+                    draw_cell_diagonals(ctx, f, xf, c);
                 }
             }
             ctx.set_transform(f.view * xf);
             for s in &t.strokes {
-                let Some(col) = doc.resolve_color(&s.stroke.color, s.stroke.tint) else { continue };
-                let kind = doc.stroke_kind(&s.stroke.kind);
-                let line = kurbo::Line::new(s.a, s.b).to_path(0.1);
-                // Butt-ended fills close the table's corners the way square caps do.
-                let (ca, cb) = t.corner_capped(s);
-                let capped = kurbo::Line::new(ca, cb).to_path(0.1);
-                // Gap colour under dashes, dots and stripes: the whole edge, solid.
-                if !matches!(kind, designcraft_doc::StrokeType::Solid)
-                    && let Some(gap) = doc.resolve_color(&s.stroke.gap_color, s.stroke.gap_tint)
-                {
-                    ctx.set_paint(color_of(&gap, 1.0));
-                    ctx.set_stroke(kurbo::Stroke::new(s.stroke.weight).with_caps(kurbo::Cap::Butt));
-                    ctx.stroke_path(&capped);
-                }
-                ctx.set_paint(color_of(&col, 1.0));
-                // Stripes, wavy and hash types are fills along the edge.
-                if let Some(o) = kind.outline(&capped, s.stroke.weight, 0.05 * f.px) {
-                    ctx.fill_path(&o);
-                    continue;
-                }
-                ctx.set_stroke(cell_stroke(&kind, s.stroke.weight, s.a.distance(s.b)));
-                ctx.stroke_path(&line);
+                draw_cell_stroke(ctx, f, s, t.corner_capped(s));
             }
         }
     }
+}
+
+/// A cell's diagonal lines, clipped to the cell so their caps stay inside it.
+impl Renderer {
+    /// Cell `c`'s graphic `g` at its content box's top left. With Clip Contents to Cell on, Fill
+    /// Proportionally crops it to that box, as graphic cells always did; off, it overhangs.
+    fn draw_cell_graphic(
+        &mut self,
+        ctx: &mut RenderContext,
+        f: &Frame,
+        xf: Affine,
+        c: &designcraft_compose::PlacedCell,
+        g: &designcraft_doc::Graphic,
+    ) {
+        let crop = c.clip_contents && g.auto_fit == designcraft_doc::Fitting::FillProportionally;
+        if crop {
+            ctx.set_transform(f.view * xf);
+            ctx.push_clip_layer(&c.clip.to_path(0.1));
+        }
+        self.draw_graphic(ctx, f, g, xf * Affine::translate((c.clip.x0, c.clip.y0)));
+        if crop {
+            ctx.set_transform(f.view * xf);
+            ctx.pop_layer();
+        }
+    }
+}
+
+fn draw_cell_diagonals(ctx: &mut RenderContext, f: &Frame, xf: Affine, c: &designcraft_compose::PlacedCell) {
+    if c.diagonals.is_empty() {
+        return;
+    }
+    ctx.set_transform(f.view * xf);
+    ctx.push_clip_layer(&c.rect.to_path(0.1));
+    for s in &c.diagonals {
+        draw_cell_stroke(ctx, f, s, (s.a, s.b));
+    }
+    ctx.pop_layer();
+}
+
+/// One cell edge or diagonal: the gap color, then the stroke type. `capped` holds the ends the
+/// butt-ended fills (stripes, wavy, hash, the gap color) run between.
+fn draw_cell_stroke(ctx: &mut RenderContext, f: &Frame, s: &designcraft_compose::StrokeSeg, capped: (kurbo::Point, kurbo::Point)) {
+    let doc = f.doc;
+    let st = &s.stroke;
+    let Some(col) = doc.resolve_color(&st.color, st.tint) else { return };
+    let gap_col = doc.resolve_color(&st.gap_color, st.gap_tint);
+    let stroke_op = overprints(f, &st.color, st.tint, st.overprint);
+    let gap_op = overprints(f, &st.gap_color, st.gap_tint, st.gap_overprint);
+    for mark in edge_marks(doc, s, capped, 0.05 * f.px) {
+        let (paint, op) = match &mark {
+            EdgeMark::Gap(..) => match &gap_col {
+                Some(g) => (g, gap_op),
+                None => continue,
+            },
+            _ => (&col, stroke_op),
+        };
+        if op {
+            push_multiply(ctx);
+        }
+        ctx.set_paint(color_of(paint, 1.0));
+        match mark {
+            EdgeMark::Gap(a, b) => {
+                ctx.set_stroke(kurbo::Stroke::new(st.weight).with_caps(kurbo::Cap::Butt));
+                ctx.stroke_path(&kurbo::Line::new(a, b).to_path(0.1));
+            }
+            EdgeMark::Fill(outline) => ctx.fill_path(&outline),
+            EdgeMark::Line(a, b, line) => {
+                ctx.set_stroke(line.stroke(st.weight));
+                ctx.stroke_path(&kurbo::Line::new(a, b).to_path(0.1));
+            }
+        }
+        if op {
+            ctx.pop_layer();
+        }
+    }
+}
+
+/// Overprint Preview: what is drawn until the matching `pop_layer` multiplies into what is
+/// beneath, as overprinting frame fills and strokes do.
+fn push_multiply(ctx: &mut RenderContext) {
+    ctx.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Multiply, peniko::Compose::SrcOver)), None, None, None);
+}
+
+/// How a table edge's line is drawn, its stroke type resolved.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EdgeLine {
+    /// A solid line with square caps.
+    Solid,
+    /// Butt-capped dashes of this pattern.
+    Dashed(Vec<f64>),
+    /// Round dots as wide as the edge, one every two weights.
+    Dotted,
+}
+
+impl EdgeLine {
+    /// The line of a table edge `length` points long of resolved stroke type `kind`: a pattern
+    /// that can't be expanded along the edge draws solid, and so do the types drawn as fills.
+    pub fn of(kind: &designcraft_doc::StrokeType, weight: f64, length: f64) -> Self {
+        use designcraft_doc::StrokeType;
+        match kind {
+            StrokeType::Dashed { .. } => match kind.dashes(weight).filter(|p| StrokeType::expandable_dashes(p, length)) {
+                Some(p) => EdgeLine::Dashed(p),
+                None => EdgeLine::Solid,
+            },
+            StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, weight * 2.0], length) => EdgeLine::Dotted,
+            _ => EdgeLine::Solid,
+        }
+    }
+
+    /// The kurbo stroke that draws this line `weight` wide.
+    pub fn stroke(&self, weight: f64) -> kurbo::Stroke {
+        let st = kurbo::Stroke::new(weight).with_caps(kurbo::Cap::Square);
+        match self {
+            EdgeLine::Solid => st,
+            EdgeLine::Dashed(p) => st.with_caps(kurbo::Cap::Butt).with_dashes(0.0, p.iter().copied()),
+            EdgeLine::Dotted => super::stroke::dotted(st, weight),
+        }
+    }
+}
+
+/// One thing a table edge paints, in its stroke's weight.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EdgeMark {
+    /// The gap colour: a solid butt-capped line between two points.
+    Gap(kurbo::Point, kurbo::Point),
+    /// The stroke colour filling an outline (stripes, wavy and hashed edges).
+    Fill(BezPath),
+    /// The stroke colour along a line between two points.
+    Line(kurbo::Point, kurbo::Point, EdgeLine),
+}
+
+/// What drawing table edge or diagonal `s` paints, in order: the gap colour under dashes, dots and
+/// stripes (when it resolves to a colour), then the stroke type. `capped` holds the ends the
+/// butt-ended fills (stripes, wavy, hash, the gap colour) run between, so they close the table's
+/// corners the way square caps do; `tolerance` flattens the fills' outlines. The caller paints
+/// the marks, and leaves them out when the stroke colour resolves to nothing.
+pub fn edge_marks(
+    doc: &designcraft_doc::Document,
+    s: &designcraft_compose::StrokeSeg,
+    capped: (kurbo::Point, kurbo::Point),
+    tolerance: f64,
+) -> Vec<EdgeMark> {
+    let kind = doc.stroke_kind(&s.stroke.kind);
+    let mut marks = Vec::new();
+    if !matches!(kind, designcraft_doc::StrokeType::Solid) && doc.resolve_color(&s.stroke.gap_color, s.stroke.gap_tint).is_some() {
+        marks.push(EdgeMark::Gap(capped.0, capped.1));
+    }
+    match kind.outline(&kurbo::Line::new(capped.0, capped.1).to_path(0.1), s.stroke.weight, tolerance) {
+        Some(o) => marks.push(EdgeMark::Fill(o)),
+        None => marks.push(EdgeMark::Line(s.a, s.b, EdgeLine::of(&kind, s.stroke.weight, s.a.distance(s.b)))),
+    }
+    marks
 }
 
 /// A run's stroke colour, if it has one.
@@ -615,19 +829,6 @@ fn paint_glyphs(
     }
 }
 
-/// Kurbo stroke for a table edge `length` points long of a resolved stroke type.
-pub(crate) fn cell_stroke(kind: &designcraft_doc::StrokeType, weight: f64, length: f64) -> kurbo::Stroke {
-    use designcraft_doc::StrokeType;
-    let st = kurbo::Stroke::new(weight).with_caps(kurbo::Cap::Square);
-    match kind {
-        StrokeType::Dashed { pattern } if StrokeType::expandable_dashes(pattern, length) => {
-            st.with_caps(kurbo::Cap::Butt).with_dashes(0.0, pattern.iter().copied())
-        }
-        StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, weight * 2.0], length) => super::stroke::dotted(st, weight),
-        _ => st,
-    }
-}
-
 impl Renderer {
     /// Type on a path: glyphs follow the frame's path.
     #[allow(clippy::too_many_arguments)]
@@ -645,6 +846,14 @@ impl Renderer {
         ctx.set_transform(f.view * xf);
         // A gradient on type on a path spans the path's box.
         let area = path.bounding_box();
+        if f.opts.note_indicators
+            && let Some(st) = doc.story(cs.story).filter(|st| !st.editorial.is_empty())
+        {
+            ctx.set_paint(screen_color(NOTE_COLOR, 255));
+            for mark in path_note_marks(st, ft, path, pt) {
+                ctx.fill_path(&mark);
+            }
+        }
         for (si, bp) in designcraft_compose::path_glyphs(cs, ft, path, pt) {
             let st = &cs.styles[si as usize];
             let fill = TextPaint::of(doc, &st.fill, st.fill_tint).map(|c| (c, false));

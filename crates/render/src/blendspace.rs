@@ -12,7 +12,15 @@ use crate::{Frame, Placed, RenderOptions, Rendered, Renderer};
 use designcraft_color::BlendMode as DcBlend;
 use designcraft_doc::{Document, Item, SpreadRef};
 use designcraft_geom::{Affine, Rect, Shape};
+use vello_cpu::color::PremulRgba8;
 use vello_cpu::{RenderContext, peniko};
+
+/// Rendering inputs outside the document, captured before drawing a viewport.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ViewInputs {
+    pub threads: u16,
+    pub font_cataloged: bool,
+}
 
 /// At most one viewport, capped at 64 MiB. The snapshot shares the document's large Arcs;
 /// comparisons use their identity without scanning text or image bytes. Keeping it prevents address reuse.
@@ -26,8 +34,11 @@ pub(crate) struct CachedView {
     view: Affine,
     image: Rendered,
     stats: crate::FrameStats,
-    threads: u16,
+    inputs: ViewInputs,
 }
+/// Rounds [`transparent_area`](Renderer::transparent_area) grows the blend area by joining touching objects.
+const MAX_AREA_ROUNDS: usize = 64;
+
 impl CachedView {
     pub(crate) const MAX_BYTES: usize = 64 << 20;
     #[allow(clippy::too_many_arguments)]
@@ -39,14 +50,14 @@ impl CachedView {
         height: u32,
         view: Affine,
         opts: &RenderOptions,
-        threads: u16,
+        inputs: ViewInputs,
     ) -> bool {
         self.image.width == width.clamp(1, crate::MAX_SIDE)
             && self.image.height == height.clamp(1, crate::MAX_SIDE)
             && self.view == view
             && self.opts == *opts
             && self.spreads == spreads
-            && self.threads == threads
+            && self.inputs == inputs
             && self.settings == designcraft_color::cms::active_settings()
             && same_document(&self.doc, doc)
     }
@@ -63,7 +74,7 @@ impl CachedView {
         opts: &RenderOptions,
         image: &Rendered,
         stats: crate::FrameStats,
-        threads: u16,
+        inputs: ViewInputs,
     ) -> Self {
         Self {
             doc: doc.clone(),
@@ -73,7 +84,7 @@ impl CachedView {
             view,
             image: image.clone(),
             stats,
-            threads,
+            inputs,
         }
     }
 }
@@ -95,7 +106,9 @@ fn same_document(old: &Document, new: &Document) -> bool {
         xml,
         articles,
         stroke_styles,
+        presets,
         inks,
+        color_profiles,
         endnote_options,
         endnote_story,
         conditions,
@@ -104,8 +117,11 @@ fn same_document(old: &Document, new: &Document) -> bool {
         data_merge,
         bookmarks,
         user_words,
+        removed_words,
         hyphenation_exceptions,
-        toc,
+        dictionaries,
+        tocs,
+        toc_styles,
         text_variables,
         footnote_options,
         xref_formats,
@@ -113,7 +129,12 @@ fn same_document(old: &Document, new: &Document) -> bool {
         created,
         modified,
         next_id,
+        // Which ids new objects get: nothing drawn depends on it.
+        id_floor: _,
+        // How the cells of a file just read say how they got their styles: it draws nothing.
+        cell_style_direct: _,
         font_scope,
+        alpha_outlines,
     } = new;
     let same_spreads = |a: &[std::sync::Arc<designcraft_doc::Spread>], b: &[std::sync::Arc<designcraft_doc::Spread>]| {
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
@@ -125,6 +146,8 @@ fn same_document(old: &Document, new: &Document) -> bool {
         && old.stories.iter().zip(stories).all(|((a, x), (b, y))| a == b && std::sync::Arc::ptr_eq(x, y))
         && old.assets.len() == assets.len()
         && old.assets.iter().zip(assets).all(|((a, x), (b, y))| a == b && std::sync::Arc::ptr_eq(x, y))
+        && old.alpha_outlines.len() == alpha_outlines.len()
+        && old.alpha_outlines.iter().zip(alpha_outlines).all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
         && old.title == *title
         && old.file_info == *file_info
         && old.settings == *settings
@@ -134,7 +157,9 @@ fn same_document(old: &Document, new: &Document) -> bool {
         && old.xml == *xml
         && old.articles == *articles
         && old.stroke_styles == *stroke_styles
+        && old.presets == *presets
         && old.inks == *inks
+        && old.color_profiles == *color_profiles
         && old.endnote_options == *endnote_options
         && old.endnote_story == *endnote_story
         && old.conditions == *conditions
@@ -143,8 +168,11 @@ fn same_document(old: &Document, new: &Document) -> bool {
         && old.data_merge == *data_merge
         && old.bookmarks == *bookmarks
         && old.user_words == *user_words
+        && old.removed_words == *removed_words
         && old.hyphenation_exceptions == *hyphenation_exceptions
-        && old.toc == *toc
+        && old.dictionaries == *dictionaries
+        && old.tocs == *tocs
+        && old.toc_styles == *toc_styles
         && old.text_variables == *text_variables
         && old.footnote_options == *footnote_options
         && old.xref_formats == *xref_formats
@@ -157,6 +185,17 @@ fn same_document(old: &Document, new: &Document) -> bool {
 
 fn supported(mode: DcBlend) -> bool {
     !matches!(mode, DcBlend::Hue | DcBlend::Saturation | DcBlend::Color | DcBlend::Luminosity)
+}
+/// Whether every effect that is on blends in a mode the ink passes can evaluate.
+fn effects_supported(e: &designcraft_doc::Effects) -> bool {
+    [
+        (e.drop_shadow.on, e.drop_shadow.mode),
+        (e.inner_shadow.on, e.inner_shadow.mode),
+        (e.outer_glow.on, e.outer_glow.mode),
+        (e.inner_glow.on, e.inner_glow.mode),
+    ]
+    .into_iter()
+    .all(|(on, mode)| !on || supported(mode))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pipeline {
@@ -191,21 +230,11 @@ fn pipeline(doc: &Document, sr: SpreadRef, opts: &RenderOptions) -> Pipeline {
             return Pipeline::Proof;
         }
     }
-    if let SpreadRef::Doc(si) = sr {
-        let first = doc.first_page_of_spread(si);
-        for (pi, page) in sp.pages.iter().enumerate() {
-            if !page.show_parent_items {
-                continue;
-            }
-            let Some((ppi, ppage)) = doc.parent_page_for(first.saturating_add(pi)) else { continue };
-            let Some(parent) = doc.parents.get(ppi) else { continue };
-            for item in &parent.items {
-                if page.overridden.contains(&item.id) || parent.pages.len() > 1 && parent.page_at_x(item.bounds().center().x) != Some(ppage) {
-                    continue;
-                }
-                if !inspect(item) {
-                    return Pipeline::Proof;
-                }
+    // The parent items behind each page, through the based-on chain (as drawing places them).
+    for pi in 0..sp.pages.len() {
+        for shown in doc.shown_parent_items(sr, pi) {
+            if !inspect(shown.item) {
+                return Pipeline::Proof;
             }
         }
     }
@@ -217,10 +246,21 @@ fn inspect_item(doc: &Document, it: &Item, opts: &RenderOptions, depth: usize, t
     if it.hidden || opts.hidden.contains(&it.id) || opts.printing_only && it.nonprinting {
         return true;
     }
-    if depth >= 64 || !supported(it.blend) {
+    // As drawing does, a Fill level with no fill and a Stroke level with no stroke paint nothing.
+    let paints = |l: &designcraft_doc::Level| match l {
+        designcraft_doc::Level::Fill => !it.fill.is_none(),
+        designcraft_doc::Level::Stroke => !it.stroke.is_none(),
+        _ => true,
+    };
+    let mut levels = crate::fx::PART_LEVELS.into_iter().filter(paints).filter_map(|l| crate::fx::level_of(it, l));
+    if depth >= 64
+        || !supported(it.blend)
+        || !effects_supported(&it.effects)
+        || levels.clone().any(|t| !supported(t.blend) || !effects_supported(&t.effects))
+    {
         return false;
     }
-    *transparent |= it.opacity < 1.0 || it.blend != DcBlend::Normal || it.effects.any() || it.knockout;
+    *transparent |= it.opacity < 1.0 || it.blend != DcBlend::Normal || it.effects.any() || it.knockout || levels.any(|t| t.any());
     if let Some(text) = it.text_frame()
         && let Some(story) = doc.story(text.story)
     {
@@ -281,6 +321,58 @@ fn srgb_in(table: &[[f32; 3]], cmyk: [f32; 4]) -> [f32; 3] {
     out
 }
 
+/// Rows of the ink passes' area one conversion thread takes at least; the last band can hold fewer.
+const MIN_BAND_ROWS: usize = 32;
+
+/// The blended inks, the C/M/Y complements in `cmy` and the K complement in `black` (`width`
+/// pixels a row), converted to screen colours in `cmy`. With render threads, bands of rows are
+/// converted on that many threads at once. Returns the number of bands.
+fn inks_to_screen(cmy: &mut [PremulRgba8], black: &[PremulRgba8], width: usize, rich_black: bool, threads: u16) -> usize {
+    let table = srgb_table();
+    let convert = |cmy: &mut [PremulRgba8], black: &[PremulRgba8]| {
+        for (c, k) in cmy.iter_mut().zip(black) {
+            if c.a == 0 {
+                continue;
+            }
+            let a = c.a as f32;
+            let inks = [1.0 - c.r as f32 / a, 1.0 - c.g as f32 / a, 1.0 - c.b as f32 / a, 1.0 - k.r as f32 / a];
+            let rgb = if rich_black && inks[0..3].iter().all(|v| *v <= 1e-3) && inks[3] >= 0.999 { [0.0; 3] } else { srgb_in(&table, inks) };
+            let [r, g, b] = rgb.map(|v| (v.clamp(0.0, 1.0) * a).round() as u8);
+            (c.r, c.g, c.b) = (r, g, b);
+        }
+    };
+    let rows = cmy.len().checked_div(width).unwrap_or(0);
+    let bands = usize::from(threads).min(rows / MIN_BAND_ROWS).max(1);
+    if cfg!(target_arch = "wasm32") || bands == 1 {
+        convert(cmy, black);
+        return 1;
+    }
+    let chunk = rows.div_ceil(bands) * width;
+    let mut parts: Vec<(&mut [PremulRgba8], &[PremulRgba8])> = cmy.chunks_mut(chunk).zip(black.chunks(chunk)).collect();
+    let convert = &convert;
+    let mut failed = Vec::new();
+    std::thread::scope(|s| {
+        let mut each = parts.iter_mut().enumerate();
+        let first = each.next();
+        for (i, (c, k)) in each {
+            if let Err(e) = std::thread::Builder::new().spawn_scoped(s, move || convert(c, k)) {
+                log::warn!("CMYK view: a conversion thread did not start ({e})");
+                failed.push(i);
+            }
+        }
+        if let Some((_, (c, k))) = first {
+            convert(c, k);
+        }
+    });
+    // A band whose thread did not start is converted here.
+    for i in failed {
+        if let Some((c, k)) = parts.get_mut(i) {
+            convert(c, k);
+        }
+    }
+    parts.len()
+}
+
 impl Renderer {
     /// The view pixels the spread's transparency can change: the union of its transparent
     /// objects (opacity, blend, effects, knockout, also nested or anchored) with their effects'
@@ -295,27 +387,24 @@ impl Renderer {
             inspect_item(doc, item, f.opts, 0, &mut t);
             t
         };
-        if let SpreadRef::Doc(si) = sr {
-            let first = doc.first_page_of_spread(si);
-            for (pi, page) in sp.pages.iter().enumerate() {
-                if !page.show_parent_items {
-                    continue;
-                }
-                let Some((ppi, _)) = doc.parent_page_for(first.saturating_add(pi)) else { continue };
-                if doc
-                    .parents
-                    .get(ppi)
-                    .is_some_and(|parent| parent.items.iter().any(|it| visible(it) && !page.overridden.contains(&it.id) && transparent(it)))
-                {
-                    return None;
-                }
+        for pi in 0..sp.pages.len() {
+            if doc.shown_parent_items(sr, pi).iter().any(|shown| visible(shown.item) && transparent(shown.item)) {
+                return None;
             }
         }
         // What an object can paint on the spread: its bounds with its (and its children's)
-        // strokes and effects.
+        // strokes and effects, which are drawn through each one's transform and grow with it.
+        fn outset(it: &Item, outer: Affine, o: &mut f64) {
+            let xf = outer * it.xf;
+            let scale = crate::fx::max_scale(xf).unwrap_or(1.0);
+            *o = o.max(crate::fx::outset_scaled(it, scale) + it.stroke.extent() * scale);
+            for c in it.children() {
+                outset(c, xf, o);
+            }
+        }
         let reach = |it: &Item| {
             let mut o: f64 = 0.0;
-            it.walk(&mut |c| o = o.max(crate::fx::outset(c) + c.stroke.extent()));
+            outset(it, Affine::IDENTITY, &mut o);
             it.bounds().inflate(o + 2.0, o + 2.0)
         };
         let items: Vec<(Rect, bool)> = sp.items.iter().filter(|it| visible(it)).map(|it| (reach(it), transparent(it))).collect();
@@ -326,12 +415,19 @@ impl Renderer {
         // Objects the area touches join it whole, so none is drawn partly through the ink passes
         // and partly through the ordinary drawing (their colour conversions differ slightly).
         let Some(mut area) = area else { return Some(Rect::ZERO) };
-        for _ in 0..items.len() {
+        // A chain of overlapping objects joins one more per round (a pass over every item each), so the
+        // rounds are capped; past that the area is everything, a larger area the passes blend exactly.
+        let mut settled = false;
+        for _ in 0..MAX_AREA_ROUNDS.min(items.len()) {
             let grown = items.iter().filter(|(r, _)| r.intersect(area).area() > 0.0).fold(area, |a, (r, _)| a.union(*r));
             if grown == area {
+                settled = true;
                 break;
             }
             area = grown;
+        }
+        if !settled && items.len() > MAX_AREA_ROUNDS {
+            area = items.iter().fold(area, |a, (r, _)| a.union(*r));
         }
         Some(f.view.transform_rect_bbox(area))
     }
@@ -403,16 +499,10 @@ impl Renderer {
         crate::PLATE.with(|p| p.set(f.opts.plate));
         self.stats.items = (self.stats.items - stats.items) / 2 + stats.items;
         self.stats.glyphs = (self.stats.glyphs - stats.glyphs) / 2 + stats.glyphs;
-        let table = srgb_table();
-        for (c, k) in cmy.data_mut().iter_mut().zip(black.data()) {
-            if c.a == 0 {
-                continue;
-            }
-            let a = c.a as f32;
-            let inks = [1.0 - c.r as f32 / a, 1.0 - c.g as f32 / a, 1.0 - c.b as f32 / a, 1.0 - k.r as f32 / a];
-            let rgb = if f.opts.rich_black && inks[0..3].iter().all(|v| *v <= 1e-3) && inks[3] >= 0.999 { [0.0; 3] } else { srgb_in(&table, inks) };
-            let [r, g, b] = rgb.map(|v| (v.clamp(0.0, 1.0) * a).round() as u8);
-            (c.r, c.g, c.b) = (r, g, b);
+        let _bands = inks_to_screen(cmy.data_mut(), black.data(), usize::from(aw), f.opts.rich_black, threads);
+        #[cfg(test)]
+        {
+            self.cmyk_convert_bands = _bands;
         }
         ctx.set_transform(Affine::translate((area.x0, area.y0)));
         ctx.set_paint(vello_cpu::Image { image: vello_cpu::ImageSource::Pixmap(std::sync::Arc::new(cmy)), sampler: peniko::ImageSampler::default() });
@@ -494,6 +584,28 @@ mod tests {
         assert_eq!(hidden.pixel(70, 50), [255; 4]);
     }
 
+    /// Blending items on parent A show through parent B based on A as they do through A: the
+    /// blend-space check looked at the page's own parent only, so they were drawn in RGB. B's
+    /// page overriding the blending item takes it out, as drawing does.
+    #[test]
+    fn cmyk_blends_on_a_base_parent_follow_the_based_on_chain() {
+        let mut doc = document();
+        let black = dodge(&mut doc, SpreadRef::Parent(0));
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        let direct = draw(&doc, &mut renderer);
+        let a = doc.parents[0].id;
+        let b = doc.add_parent("B", "Opening", 1, 12.0, designcraft_doc::Margins::uniform(0.0));
+        Arc::make_mut(&mut doc.parents[1]).parent.as_mut().unwrap().based_on = Some(a);
+        doc.apply_parent(&[0], Some(b)).unwrap();
+        let through_b = draw(&doc, &mut renderer);
+        white(through_b.pixel(70, 50));
+        assert_eq!(through_b.pixels, direct.pixels);
+        Arc::make_mut(&mut doc.parents[1]).pages[0].overridden.push(black);
+        let overridden = draw(&doc, &mut renderer);
+        assert_ne!(overridden.pixel(70, 50), through_b.pixel(70, 50));
+    }
+
     #[test]
     fn cmyk_blending_continues_across_trim_and_keeps_paper_out_of_backdrop() {
         let mut doc = document();
@@ -539,6 +651,39 @@ mod tests {
         assert!(mixed[0] < 100 && mixed[1] < 100 && mixed[2] > 100, "cyan times magenta is blue, not magenta: {mixed:?}");
         renderer.threads = 2;
         assert_eq!(draw(&doc, &mut renderer).pixels, rgb.pixels);
+    }
+
+    /// A hardened outer glow is stroked through the object's transform, and through its group's,
+    /// so the ink-pass area grows by the scaled growth: the square at 30..60 glows out to -30.
+    #[test]
+    fn cmyk_area_holds_a_scaled_objects_glow() {
+        for nested in [false, true] {
+            let mut doc = document();
+            let mut item = Item::new(
+                ItemId(doc.alloc()),
+                doc.default_layer(),
+                Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(Rect::new(10.0, 10.0, 20.0, 20.0)),
+            );
+            item.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+            let g = &mut item.effects.outer_glow;
+            (g.on, g.color, g.opacity, g.size, g.spread) = (true, designcraft_color::swatch::BLACK.into(), 1.0, 20.0, 100.0);
+            if nested {
+                let mut group = Item::new(ItemId(doc.alloc()), doc.default_layer(), Shape::Group, Default::default());
+                group.xf = Affine::scale(3.0);
+                group.content = Content::Group { items: vec![Arc::new(item)] };
+                doc.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+            } else {
+                item.xf = Affine::scale(3.0);
+                doc.insert_item(SpreadRef::Doc(0), item, None).unwrap();
+            }
+            let cache = Cache::new();
+            let opts = RenderOptions::default();
+            let f =
+                Frame { doc: &doc, cache: &cache, view: Affine::IDENTITY, visible: Rect::new(-1e4, -1e4, 1e4, 1e4), px: 1.0, opts: &opts, mt: false };
+            let area = Renderer::new().transparent_area(&f, SpreadRef::Doc(0)).unwrap();
+            assert!(area.x0 <= -30.0, "nested {nested}: the area {area:?} holds the glow out to -30");
+        }
     }
 
     #[test]
@@ -659,6 +804,44 @@ mod tests {
         }
     }
 
+    /// With render threads, the ink passes' colours are converted in that many bands of rows at
+    /// once, each band by its own thread, and the result is the same as converting on one thread.
+    #[test]
+    fn ink_colours_convert_in_a_band_per_render_thread() {
+        let mut doc = document();
+        rectangle(&mut doc, SpreadRef::Doc(0), Rect::new(-20.0, -5.0, 180.0, 125.0), "C=100 M=0 Y=0 K=0", DcBlend::Multiply);
+        let render = |threads: u16| {
+            let mut renderer = Renderer::new();
+            renderer.threads = threads;
+            let image = renderer.render(
+                &doc,
+                &Cache::new(),
+                &[Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }],
+                (400, 300),
+                Affine::scale(2.0) * Affine::translate((30.0, 10.0)),
+                &RenderOptions { blend_space_view: true, background: Some([180, 180, 180, 255]), ..Default::default() },
+            );
+            (image, renderer.cmyk_convert_bands)
+        };
+        let (one, bands) = render(0);
+        assert_eq!(bands, 1);
+        let (four, bands) = render(4);
+        assert_eq!(bands, 4, "a band per render thread");
+        assert_eq!(four.pixels, one.pixels);
+    }
+
+    /// The returned count is the number of bands converted: 1,281 rows on 40 threads split into
+    /// bands of 33 rows, which makes 39 bands.
+    #[test]
+    fn ink_conversion_returns_the_bands_it_converted() {
+        let rows = 1281;
+        let mut cmy = vec![PremulRgba8 { r: 0, g: 255, b: 255, a: 255 }; rows];
+        let black = vec![PremulRgba8 { r: 255, g: 255, b: 255, a: 255 }; rows];
+        assert_eq!(inks_to_screen(&mut cmy, &black, 1, false, 40), 39);
+        assert!(cmy.iter().all(|c| *c == cmy[0]), "every band is converted");
+        assert_ne!(cmy[0], PremulRgba8 { r: 0, g: 255, b: 255, a: 255 });
+    }
+
     #[test]
     fn cmyk_nonseparable_modes_use_the_existing_rgb_approximation() {
         let mut doc = document();
@@ -671,5 +854,39 @@ mod tests {
         doc.item_mut(id).unwrap().blend = DcBlend::ColorDodge;
         draw(&doc, &mut renderer);
         assert_eq!(renderer.cmyk_passes, 2);
+    }
+
+    /// A nonseparable mode in a level's effect falls back like one in the level's own blend.
+    #[test]
+    fn cmyk_nonseparable_effect_modes_on_a_level_use_the_rgb_approximation() {
+        let mut doc = document();
+        let id = dodge(&mut doc, SpreadRef::Doc(0));
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        let shadow = &mut doc.item_mut(id).unwrap().levels.fill.effects.inner_shadow;
+        shadow.on = true;
+        shadow.mode = DcBlend::Hue;
+        draw(&doc, &mut renderer);
+        assert_eq!(renderer.cmyk_passes, 0, "a Hue inner shadow must not be evaluated on CMY channels");
+        doc.item_mut(id).unwrap().levels.fill.effects.inner_shadow.mode = DcBlend::Multiply;
+        draw(&doc, &mut renderer);
+        assert!(renderer.cmyk_passes > 0, "a separable inner shadow keeps the ink passes");
+    }
+
+    /// With no fill the Fill level draws nothing, so its effect's mode doesn't take the spread
+    /// off the ink passes.
+    #[test]
+    fn an_effect_mode_on_a_level_that_paints_nothing_keeps_the_ink_passes() {
+        let mut doc = document();
+        let id = dodge(&mut doc, SpreadRef::Doc(0));
+        let it = doc.item_mut(id).unwrap();
+        it.fill = Fill::none();
+        let shadow = &mut it.levels.fill.effects.inner_shadow;
+        shadow.on = true;
+        shadow.mode = DcBlend::Hue;
+        let mut renderer = Renderer::new();
+        renderer.threads = 0;
+        draw(&doc, &mut renderer);
+        assert!(renderer.cmyk_passes > 0, "the unpainted Fill level's Hue inner shadow must not force the RGB approximation");
     }
 }

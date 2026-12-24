@@ -3,7 +3,7 @@ use super::{CanvasLayout, DRect, DVec2, DesignApp, Document, Point, Pos2, Rect, 
 /// Fit the current spread (or page) in the canvas.
 pub fn fit(app: &mut DesignApp, rect: Rect, what: &str) {
     let Some(st) = app.session.active() else { return };
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let cur = current_slot(app, &layout).unwrap_or(0);
     let Some(slot) = layout.slots.get(cur) else { return };
     let mut b = slot.bounds;
@@ -51,7 +51,7 @@ fn fit_bounds(app: &mut DesignApp, rect: Rect, b: DRect) {
 /// Before the canvas has a size, the next frame fits whatever spread is current.
 pub fn show_spread(app: &mut DesignApp, r: SpreadRef) {
     let Some(st) = app.session.active() else { return };
-    let Some(b) = CanvasLayout::new(&st.doc, st.editing_parents).slot(r).map(|s| s.bounds) else { return };
+    let Some(b) = st.canvas_layout().slot(r).map(|s| s.bounds) else { return };
     match app.canvas_rect {
         Some(rect) => fit_bounds(app, rect, b),
         None => {
@@ -62,34 +62,84 @@ pub fn show_spread(app: &mut DesignApp, r: SpreadRef) {
     }
 }
 
-/// Index of the slot nearest the view centre.
+/// Index of the slot nearest the view centre; the first one while the view has never been placed.
 pub fn current_slot(app: &DesignApp, layout: &CanvasLayout) -> Option<usize> {
-    let v = app.view()?;
-    let r = app.canvas_rect?;
+    let (view, rect) = (app.view()?, app.canvas_rect?);
+    if *view == View::default() {
+        // A new document's view points nowhere in particular yet: it opens on the first spread.
+        return Some(0);
+    }
+    slot_near_centre(view, rect, layout)
+}
+
+/// Index of the slot nearest the centre of `view` shown in a canvas of size `r`.
+fn slot_near_centre(v: &View, r: Rect, layout: &CanvasLayout) -> Option<usize> {
     let c = Point::new(v.origin.x + r.width() as f64 / 2.0 / v.zoom, v.origin.y + r.height() as f64 / 2.0 / v.zoom);
+    let dist = |pb: DRect| {
+        if c.y < pb.y0 {
+            pb.y0 - c.y
+        } else if c.y > pb.y1 {
+            c.y - pb.y1
+        } else {
+            0.0
+        }
+    };
     layout
         .slots
         .iter()
         .enumerate()
         .min_by(|a, b| {
-            let da = (a.1.bounds.center().y - c.y).abs();
-            let db = (b.1.bounds.center().y - c.y).abs();
-            da.total_cmp(&db)
+            dist(a.1.pasteboard)
+                .total_cmp(&dist(b.1.pasteboard))
+                .then_with(|| (a.1.bounds.center().y - c.y).abs().total_cmp(&(b.1.bounds.center().y - c.y).abs()))
         })
         .map(|(i, _)| i)
+}
+
+/// Document `uid` has had its pasteboards refreshed, so its spreads may sit elsewhere on the canvas
+/// than in `old` (its layout before): move each pane's view by how far the spread nearest its centre
+/// moved, so it keeps showing the same part of the document.
+pub fn keep_views_in_place(app: &mut DesignApp, uid: u64, old: &CanvasLayout) {
+    let Some(new) = app.session.documents().iter().find(|d| d.uid == uid).map(|d| d.canvas_layout()) else { return };
+    for pane in 0..2u8 {
+        let key = if pane == 1 { uid ^ (1 << 63) } else { uid };
+        let rect = if app.pane == pane { app.canvas_rect } else { app.other_pane.as_ref().and_then(|o| o.1) };
+        let Some((view, rect)) = app.views.get(&key).zip(rect) else { continue };
+        let Some(before) = slot_near_centre(view, rect, old).and_then(|i| old.slots.get(i)) else { continue };
+        let Some(after) = new.slot(before.spread) else { continue };
+        let delta = after.bounds.origin() - before.bounds.origin();
+        if delta.x == 0.0 && delta.y == 0.0 || !delta.x.is_finite() || !delta.y.is_finite() {
+            continue;
+        }
+        if let Some(v) = app.views.get_mut(&key) {
+            v.origin += delta;
+        }
+        if let Some((pk, pv)) = app.ui.presentation_view.as_mut()
+            && *pk == key
+        {
+            pv.origin += delta;
+        }
+    }
+}
+
+/// Keep the views of documents the engine refreshed pasteboards of (a switch or a close) in place.
+pub fn apply_view_shifts(app: &mut DesignApp) {
+    for (uid, old) in std::mem::take(&mut app.session.view_shifts) {
+        keep_views_in_place(app, uid, &old);
+    }
 }
 
 /// The spread under the view centre (a parent spread while parents are edited).
 pub fn current_spread(app: &DesignApp) -> Option<SpreadRef> {
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     Some(layout.slots.get(current_slot(app, &layout)?)?.spread)
 }
 
 /// The spread nearest the view centre and the centre in that spread's coordinates.
 pub fn view_centre(app: &DesignApp) -> Option<(SpreadRef, Point)> {
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let slot = layout.slots.get(current_slot(app, &layout)?)?;
     let v = app.view()?;
     let r = app.canvas_rect?;
@@ -103,14 +153,13 @@ pub fn drop_point(app: &DesignApp, screen: Option<Pos2>) -> Option<(SpreadRef, P
     let rect = app.canvas_rect?;
     let Some(pos) = screen.filter(|p| rect.contains(*p)) else { return view_centre(app) };
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
-    layout.spread_at(Xf::new(rect, app.view()?).to_canvas(pos))
+    st.canvas_layout().spread_at(Xf::new(rect, app.view()?).to_canvas(pos))
 }
 
 /// Absolute page index under the view centre.
 pub fn current_page(app: &DesignApp) -> Option<usize> {
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let i = current_slot(app, &layout)?;
     let slot = layout.slots.get(i)?;
     let SpreadRef::Doc(si) = slot.spread else { return None };
@@ -124,7 +173,7 @@ pub fn current_page(app: &DesignApp) -> Option<usize> {
 /// The Page tool selection, or the page in view, without crossing canvas modes.
 pub fn page_target(app: &DesignApp) -> Option<(SpreadRef, usize)> {
     let st = app.session.active()?;
-    let selected = CanvasLayout::new(&st.doc, st.editing_parents).selected_page(&st.doc, &st.selection);
+    let selected = st.canvas_layout().selected_page(&st.doc, &st.selection);
     if st.editing_parents && st.selection.parent_page.is_some() {
         return selected;
     }
@@ -135,7 +184,7 @@ pub fn page_target(app: &DesignApp) -> Option<(SpreadRef, usize)> {
 /// commands that act "on the page I am working on" should go.
 pub fn current_spread_page(app: &DesignApp) -> Option<(SpreadRef, usize)> {
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let i = current_slot(app, &layout)?;
     let slot = layout.slots.get(i)?;
     let v = app.view()?;
@@ -208,11 +257,83 @@ pub fn go_to_page(app: &mut DesignApp, abs: usize) {
 
 fn centre_page(app: &mut DesignApp, abs: usize) {
     let Some(st) = app.session.active() else { return };
-    let layout = CanvasLayout::new(&st.doc, false);
+    let layout = st.canvas_layout_for(false);
     let Some(pr) = layout.page_rect(&st.doc, abs) else { return };
     let Some(rect) = app.canvas_rect else { return };
     if let Some(v) = app.view_mut() {
         v.origin = Point::new(pr.center().x - rect.width() as f64 / 2.0 / v.zoom, pr.center().y - rect.height() as f64 / 2.0 / v.zoom);
+    }
+}
+
+/// Scroll so `r`, a rectangle on spread `spread` as the canvas lays it out now, is in the middle of
+/// the view from top to bottom, and from side to side when no part of it is in view across (keeps
+/// zoom). A jump Go Back can return from.
+pub fn go_to_spread_rect(app: &mut DesignApp, spread: SpreadRef, r: DRect) {
+    note_jump(app, false);
+    centre_spread_rect(app, spread, r);
+    note_jump(app, true);
+}
+
+fn centre_spread_rect(app: &mut DesignApp, spread: SpreadRef, r: DRect) {
+    let Some(st) = app.session.active() else { return };
+    let layout = st.canvas_layout();
+    let Some(b) = layout.slot(spread).map(|s| s.xf.transform_rect_bbox(r)) else { return };
+    let Some(rect) = app.canvas_rect else { return };
+    if let Some(v) = app.view_mut() {
+        let (w, h) = (rect.width() as f64 / v.zoom, rect.height() as f64 / v.zoom);
+        let x = if b.x1 > v.origin.x && b.x0 < v.origin.x + w { v.origin.x } else { b.center().x - w / 2.0 };
+        v.origin = Point::new(x, b.center().y - h / 2.0);
+    }
+}
+
+/// Screen points kept between the caret and the edge of the view when the view follows it.
+const CARET_MARGIN: f32 = 8.0;
+
+/// Keep the caret in sight. When it has moved (typing, the arrow keys, a command that takes it into a
+/// note, undo) to where its line isn't wholly in view, scroll just enough to show the whole line (as
+/// InDesign does), keeping zoom. Scrolling by hand doesn't move the caret, so it never pulls the view
+/// back; nor does showing another document. `rect` is the unrotated view, as `Xf::new` takes it.
+pub(crate) fn follow_caret(app: &mut DesignApp, ctx: &egui::Context, rect: Rect) {
+    let Some(st) = app.session.active() else { return };
+    // Where the caret is, not the whole selection: Select All moves only the anchor, and the caret
+    // that did not move keeps the view where it is.
+    let caret = st.selection.text.map(|t| designcraft_doc::TextSel { anchor: t.focus, ..t });
+    let now = (st.uid, st.editing_parents, caret);
+    let key = egui::Id::unique("canvas-caret-seen").with(app.pane);
+    let seen = ctx.data(|d| d.get_temp::<(u64, bool, Option<designcraft_doc::TextSel>)>(key));
+    if seen == Some(now) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, now));
+    // A document (or its parent pages) just shown keeps its view. In a split, only the pane with the
+    // keyboard follows the caret; the other keeps its place, and having recorded the caret, it
+    // doesn't jump when it takes the keyboard.
+    if seen.is_none_or(|(uid, parents, _)| (uid, parents) != (now.0, now.1)) || now.2.is_none() || !super::input::keyboard_pane(app) {
+        return;
+    }
+    let Some(v) = app.view().copied().filter(|v| v.fitted) else { return };
+    let Some((top, bottom)) = app.session.text_caret(app.view_info()) else { return };
+    let xf = Xf::new(rect, &v);
+    let (a, b) = (xf.unrotate(xf.to_screen(top)), xf.unrotate(xf.to_screen(bottom)));
+    let area = rect.shrink(CARET_MARGIN);
+    // How far the line's ends stand outside the area along one axis; a line longer than the area
+    // shows from its start.
+    let shift = |lo: f32, hi: f32, min: f32, max: f32| {
+        if lo < min || hi - lo > max - min {
+            lo - min
+        } else if hi > max {
+            hi - max
+        } else {
+            0.0
+        }
+    };
+    let dx = shift(a.x.min(b.x), a.x.max(b.x), area.min.x, area.max.x);
+    let dy = shift(a.y.min(b.y), a.y.max(b.y), area.min.y, area.max.y);
+    if (dx == 0.0 && dy == 0.0) || !dx.is_finite() || !dy.is_finite() || v.zoom <= 0.0 {
+        return;
+    }
+    if let Some(v) = app.view_mut() {
+        v.origin = Point::new(v.origin.x + f64::from(dx) / v.zoom, v.origin.y + f64::from(dy) / v.zoom);
     }
 }
 
@@ -228,7 +349,7 @@ pub(crate) fn page_in_view(app: &DesignApp) -> Option<(designcraft_doc::ids::Pag
     let (v, r) = (app.view().filter(|v| v.fitted)?, app.canvas_rect?);
     let abs = current_page(app)?;
     let id = st.doc.page(abs)?.id;
-    let pr = CanvasLayout::new(&st.doc, false).page_rect(&st.doc, abs)?;
+    let pr = st.canvas_layout_for(false).page_rect(&st.doc, abs)?;
     let c = Point::new(v.origin.x + r.width() as f64 / 2.0 / v.zoom, v.origin.y + r.height() as f64 / 2.0 / v.zoom);
     Some((id, c - pr.center()))
 }
@@ -267,7 +388,7 @@ pub fn go_through_history(app: &mut DesignApp, step: isize) {
     let Some(ids) = app.session.active().filter(|st| !st.editing_parents).map(|st| page_ids(&st.doc)) else { return };
     let Some((id, offset)) = app.page_history_mut().and_then(|h| h.go(step, |id| ids.contains(&id))) else { return };
     let Some(st) = app.session.active() else { return };
-    let Some(pr) = ids.iter().position(|p| *p == id).and_then(|abs| CanvasLayout::new(&st.doc, false).page_rect(&st.doc, abs)) else { return };
+    let Some(pr) = ids.iter().position(|p| *p == id).and_then(|abs| st.canvas_layout_for(false).page_rect(&st.doc, abs)) else { return };
     let Some(rect) = app.canvas_rect else { return };
     let c = pr.center() + offset;
     if let Some(v) = app.view_mut() {
@@ -278,7 +399,7 @@ pub fn go_through_history(app: &mut DesignApp, step: isize) {
 /// Presentation: the spread in view, centred and as large as `rect` allows.
 pub(super) fn present_fit(app: &mut DesignApp, rect: Rect) {
     let Some(st) = app.session.active() else { return };
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let Some(b) = current_slot(app, &layout).and_then(|i| layout.slots.get(i)).map(|s| s.bounds) else { return };
     if b.width() <= 0.0 || b.height() <= 0.0 {
         return;
@@ -308,7 +429,7 @@ pub fn step_spread(app: &mut DesignApp, delta: isize) {
 /// The slot in view and the one `delta` spreads after (or before) it, stopping at the ends.
 fn spread_step(app: &DesignApp, delta: isize) -> Option<(usize, usize)> {
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let cur = current_slot(app, &layout)?;
     Some((cur, cur.saturating_add_signed(delta).min(layout.slots.len().saturating_sub(1))))
 }
@@ -316,7 +437,7 @@ fn spread_step(app: &DesignApp, delta: isize) -> Option<(usize, usize)> {
 fn centre_spread(app: &mut DesignApp, delta: isize) {
     let Some((_, to)) = spread_step(app, delta) else { return };
     let Some(st) = app.session.active() else { return };
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let Some(b) = layout.slots.get(to).map(|s| s.bounds) else { return };
     let Some(rect) = app.canvas_rect else { return };
     if let Some(v) = app.view_mut() {

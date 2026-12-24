@@ -8,8 +8,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
+use designcraft_geom::Rect;
+
 use crate::story::Story;
-use crate::{Asset, AssetId, Content, Document, Item};
+use crate::{Asset, AssetId, Cell, Column, Content, Document, Fingerprint, Graphic, Item, Row, RowHeightMode};
 
 /// Nesting limit for groups, anchored objects, table cells and notes. A document nested deeper
 /// is treated as using every asset, so nothing it references is merged away or pruned.
@@ -82,15 +84,33 @@ impl Document {
 }
 
 impl Asset {
-    /// Whether `other` holds the same file: the same type, PDF page and crop, link and bytes. Files at
+    /// Link the asset to another file, or to none (embedded). The size and time kept with a link
+    /// ([`Asset::link_fingerprint`]) never outlive it: `loaded` is the new file's when `data` was
+    /// read from it, and `None` when it wasn't (a copy of the bytes, a file found again by name).
+    pub fn set_link(&mut self, link: Option<String>, loaded: Option<Fingerprint>) {
+        self.link_fingerprint = loaded.filter(|_| link.is_some());
+        self.link = link;
+    }
+
+    /// Whether `other` holds the same file: the same type, PDF page and crop (with the crop's
+    /// recorded box), link, bytes and following of the file ([`Asset::auto_embedded`]). Files at
     /// different paths stay apart even with identical bytes, since each can be updated or
-    /// relinked on its own. Assets without bytes (a link that couldn't be read) are the same only
-    /// when they link to the same path.
+    /// relinked on its own; so do a graphic that follows its file and one embedded by choice.
+    /// Files without a link stay apart when their names differ: the name is all that tells them
+    /// apart. Assets without bytes (a link that couldn't be read) are the same only when they link
+    /// to the same path.
     pub fn same_file(&self, other: &Asset) -> bool {
         if self.mime != other.mime || self.page != other.page || self.pdf_crop != other.pdf_crop {
             return false;
         }
-        if self.link != other.link {
+        if self.auto_embedded != other.auto_embedded {
+            return false;
+        }
+        // Each placement was sized against its own recorded box: one asset per box.
+        if self.pdf_recorded_box != other.pdf_recorded_box {
+            return false;
+        }
+        if self.link != other.link || self.unlinked_name() != other.unlinked_name() {
             return false;
         }
         match (self.data.is_empty(), other.data.is_empty()) {
@@ -100,8 +120,28 @@ impl Asset {
         }
     }
 
+    /// The name, when it identifies the file: a linked file is identified by its path.
+    fn unlinked_name(&self) -> Option<&str> {
+        self.link.is_none().then_some(self.name.as_str())
+    }
+
+    /// The same bytes: the same version, or equal embedded bytes. Linked bytes aren't read here.
     fn same_bytes(&self, other: &Asset) -> bool {
-        Arc::ptr_eq(&self.data, &other.data) || (self.data.len() == other.data.len() && *self.data == *other.data)
+        if self.data.key() == other.data.key() {
+            return true;
+        }
+        match (self.data.embedded_bytes(), other.data.embedded_bytes()) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || (a.len() == b.len() && **a == **b),
+            _ => false,
+        }
+    }
+
+    /// A hash that is equal for assets with [`Asset::same_bytes`].
+    fn bytes_hash(&self, state: &std::collections::hash_map::RandomState) -> u64 {
+        match self.data.embedded_bytes() {
+            Some(b) => state.hash_one(b.as_slice()),
+            None => state.hash_one(self.data.key()),
+        }
     }
 }
 
@@ -124,7 +164,7 @@ pub fn insert_asset(assets: &mut BTreeMap<AssetId, Arc<Asset>>, mut asset: Asset
     if !asset.data.is_empty()
         && let Some(a) = assets.values().find(|a| a.same_bytes(&asset))
     {
-        asset.data = Arc::clone(&a.data);
+        asset.data = a.data.clone();
     }
     let id = asset.id;
     assets.insert(id, Arc::new(asset));
@@ -137,8 +177,8 @@ pub fn insert_asset(assets: &mut BTreeMap<AssetId, Arc<Asset>>, mut asset: Asset
 #[derive(Debug, Default)]
 pub struct AssetIndex {
     fingerprint: std::collections::hash_map::RandomState,
-    /// Candidates for [`Asset::same_file`]: (bytes fingerprint, type, page, link).
-    files: HashMap<(u64, String, u32, Option<String>), Vec<AssetId>>,
+    /// Candidates for [`Asset::same_file`]: (bytes fingerprint, type, page, link, unlinked name).
+    files: HashMap<(u64, String, u32, Option<String>, Option<String>), Vec<AssetId>>,
     /// One asset per distinct non-empty byte content, for buffer sharing.
     bytes: HashMap<u64, Vec<AssetId>>,
 }
@@ -157,15 +197,15 @@ impl AssetIndex {
             assets.insert(id, Arc::new(asset));
             return id;
         }
-        let hash = self.fingerprint.hash_one(asset.data.as_slice());
-        let key = (hash, asset.mime.clone(), asset.page, asset.link.clone());
+        let hash = asset.bytes_hash(&self.fingerprint);
+        let key = (hash, asset.mime.clone(), asset.page, asset.link.clone(), asset.unlinked_name().map(str::to_string));
         if let Some(id) = self.files.get(&key).and_then(|ids| ids.iter().copied().find(|id| assets.get(id).is_some_and(|a| a.same_file(&asset)))) {
             return id;
         }
         if !asset.data.is_empty() {
             let bucket = self.bytes.entry(hash).or_default();
             match bucket.iter().find_map(|id| assets.get(id).filter(|a| a.same_bytes(&asset))) {
-                Some(a) => asset.data = Arc::clone(&a.data),
+                Some(a) => asset.data = a.data.clone(),
                 None => bucket.push(asset.id),
             }
         }
@@ -188,7 +228,8 @@ fn item_refs(it: &Item, f: &mut impl FnMut(AssetId), depth: usize) -> bool {
     if let Some(p) = it.media.as_ref().and_then(|m| m.poster) {
         f(p);
     }
-    it.children().iter().all(|c| item_refs(c, f, depth + 1))
+    // Every child, even after one too deep: its siblings are still visited.
+    it.children().iter().fold(true, |complete, c| item_refs(c, f, depth + 1) & complete)
 }
 
 /// Asset references in a story's anchored objects, graphic cells and notes (recursively).
@@ -196,7 +237,7 @@ fn story_refs(st: &Story, f: &mut impl FnMut(AssetId), depth: usize) -> bool {
     if depth > MAX_DEPTH {
         return false;
     }
-    let mut complete = st.objects.iter().all(|o| item_refs(&o.item, f, depth + 1));
+    let mut complete = st.objects.iter().fold(true, |complete, o| item_refs(&o.item, f, depth + 1) & complete);
     for t in st.tables.values() {
         for c in &t.cells {
             if let Some(g) = &c.graphic {
@@ -292,6 +333,98 @@ fn remap_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, depth: usize) {
     }
 }
 
+/// Calls `f` with each graphic of `map`'s keys in `it` and its children, copying only the shared
+/// items that change.
+fn graphics_item(it: &mut Arc<Item>, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox), depth: usize) {
+    if depth > MAX_DEPTH || !item_uses(it, map) {
+        return;
+    }
+    graphics_in(Arc::make_mut(it), map, f, depth);
+}
+
+fn graphics_in(it: &mut Item, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox), depth: usize) {
+    let frame = it.inner_bounds();
+    if let Content::Graphic(g) = &mut it.content
+        && map.contains_key(&g.asset)
+    {
+        f(g, GraphicBox::Fixed(frame));
+    }
+    if let Some(kids) = it.children_mut() {
+        for k in kids {
+            graphics_item(k, map, f, depth + 1);
+        }
+    }
+}
+
+fn graphics_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox), depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for o in &mut st.objects {
+        if item_uses(&o.item, map) {
+            graphics_in(&mut Arc::make_mut(o).item, map, f, depth + 1);
+        }
+    }
+    for t in st.tables.values_mut() {
+        if !t.cells.iter().any(|c| c.graphic.as_ref().is_some_and(|g| map.contains_key(&g.asset)) || story_uses(&c.text, map)) {
+            continue;
+        }
+        let t = Arc::make_mut(t);
+        let (rows, columns) = (&t.rows, &t.columns);
+        let ncols = columns.len().max(1);
+        for (k, c) in t.cells.iter_mut().enumerate() {
+            if c.graphic.as_ref().is_some_and(|g| map.contains_key(&g.asset)) {
+                let area = cell_box(rows, columns, k / ncols, k % ncols, c);
+                if let Some(g) = c.graphic.as_mut() {
+                    f(g, area);
+                }
+            }
+            graphics_story(&mut c.text, map, f, depth + 1);
+        }
+    }
+    for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+        if story_uses(&n.text, map) {
+            graphics_story(&mut Arc::make_mut(n).text, map, f, depth + 1);
+        }
+    }
+}
+
+/// The content box of the cell at row `r`, column `c`, in its graphic's space: the columns it
+/// spans less its graphic insets, from the origin, as Table › Place Graphic fits it. Rows that all
+/// grow (At Least) take the picture's depth; otherwise the box is as deep as the rows it spans.
+fn cell_box(rows: &[Row], columns: &[Column], r: usize, c: usize, cell: &Cell) -> GraphicBox {
+    let w: f64 = columns.iter().skip(c).take(cell.col_span.max(1) as usize).map(|x| x.width).sum();
+    let spanned = || rows.iter().skip(r).take(cell.row_span.max(1) as usize);
+    let [top, left, bottom, right] = cell.graphic_box_insets();
+    let width = (w - left - right).max(1.0);
+    if spanned().all(|x| x.mode == RowHeightMode::AtLeast) {
+        return GraphicBox::Grows { width };
+    }
+    let h: f64 = spanned().map(|x| x.height).sum();
+    GraphicBox::Fixed(Rect::new(0.0, 0.0, width, (h - top - bottom).max(1.0)))
+}
+
+/// The box a placement's transform maps into, as [`Document::graphics_of_mut`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GraphicBox {
+    /// A frame's inner bounds, or a graphic cell's content box in rows of set height.
+    Fixed(Rect),
+    /// A graphic cell's content box in rows that all grow (At Least): `width` wide, and as deep
+    /// as the picture scaled to that width, since the rows grow to it.
+    Grows { width: f64 },
+}
+
+impl GraphicBox {
+    /// The box a picture of natural size `natural` fits: for rows that grow, the content width by
+    /// the depth the picture takes at that width, so every fit scales it to the width.
+    pub fn for_natural(self, (nw, nh): (f64, f64)) -> Rect {
+        match self {
+            Self::Fixed(r) => r,
+            Self::Grows { width } => Rect::new(0.0, 0.0, width, if nw > 0.0 { nh * width / nw } else { 0.0 }),
+        }
+    }
+}
+
 impl Document {
     /// Add a placed file, reusing the asset of an identical file already in the document;
     /// returns the id to reference.
@@ -323,7 +456,26 @@ impl Document {
         for st in self.stories.values() {
             complete &= story_refs(st, f, 0);
         }
+        // ICC bytes of the document's profiles.
+        for p in [&self.color_profiles.rgb, &self.color_profiles.cmyk].into_iter().flatten() {
+            if let Some(a) = p.asset {
+                f(AssetId(a));
+            }
+        }
         complete
+    }
+
+    /// Number of references to one asset across page items, media posters, anchored/inline
+    /// objects, table cells and notes. `None` when a hostile/deep document exceeds the traversal
+    /// budget, so callers can conservatively avoid assuming the asset has a single owner.
+    pub fn asset_ref_count(&self, target: AssetId) -> Option<usize> {
+        let mut count = 0;
+        self.asset_refs(&mut |a| {
+            if a == target {
+                count += 1;
+            }
+        })
+        .then_some(count)
     }
 
     /// The assets something in the document references. When the document nests deeper than
@@ -355,6 +507,84 @@ impl Document {
                 remap_story(Arc::make_mut(st), map, 0);
             }
         }
+        let profiles = &mut self.color_profiles;
+        for p in [&mut profiles.rgb, &mut profiles.cmyk].into_iter().flatten() {
+            if let Some(to) = p.asset.and_then(|a| map.get(&AssetId(a))) {
+                p.asset = Some(to.0);
+            }
+        }
+    }
+
+    /// Calls `f` with every placement of `aids`, on spreads, in anchored objects, table cells and
+    /// notes, and the box its transform maps into: its frame's inner bounds, or a graphic cell's
+    /// content box. False, changing nothing, when a graphic of `aids` nests deeper than the
+    /// traversal limit and couldn't be reached. Nesting that holds none of them doesn't matter.
+    pub fn graphics_of_mut(&mut self, aids: &BTreeSet<AssetId>, f: &mut dyn FnMut(&mut Graphic, GraphicBox)) -> bool {
+        if aids.is_empty() {
+            return true;
+        }
+        if !self.asset_refs(&mut |_| {}) && self.uses_past_depth_limit(aids) {
+            return false;
+        }
+        let map: HashMap<AssetId, AssetId> = aids.iter().map(|&a| (a, a)).collect();
+        for sp in self.spreads.iter_mut().chain(self.parents.iter_mut()) {
+            if sp.items.iter().any(|it| item_uses(it, &map)) {
+                for it in &mut Arc::make_mut(sp).items {
+                    graphics_item(it, &map, f, 0);
+                }
+            }
+        }
+        for st in self.stories.values_mut() {
+            if story_uses(st, &map) {
+                graphics_story(Arc::make_mut(st), &map, f, 0);
+            }
+        }
+        true
+    }
+
+    /// Drop the layer options (InDesign's Object Layer Options) of every graphic of `aids`: for
+    /// files with no layers to choose. False, changing nothing, as [`Self::graphics_of_mut`].
+    pub fn drop_layer_options(&mut self, aids: &BTreeSet<AssetId>) -> bool {
+        self.graphics_of_mut(aids, &mut |g, _| g.layer_options = None)
+    }
+
+    /// Whether a graphic or poster of `aids` sits where the depth-limited traversal doesn't
+    /// reach. Walks with a stack of its own, so a hostile nesting can't overflow the call stack.
+    fn uses_past_depth_limit(&self, aids: &BTreeSet<AssetId>) -> bool {
+        enum Node<'a> {
+            Item(&'a Item),
+            Story(&'a Story),
+        }
+        let mut stack: Vec<(Node, usize)> = Vec::new();
+        for sp in self.spreads.iter().chain(&self.parents) {
+            stack.extend(sp.items.iter().map(|it| (Node::Item(it), 0)));
+        }
+        stack.extend(self.stories.values().map(|st| (Node::Story(st), 0)));
+        while let Some((node, depth)) = stack.pop() {
+            let past = depth > MAX_DEPTH;
+            match node {
+                Node::Item(it) => {
+                    if past
+                        && (it.graphic().is_some_and(|g| aids.contains(&g.asset))
+                            || it.media.as_ref().and_then(|m| m.poster).is_some_and(|p| aids.contains(&p)))
+                    {
+                        return true;
+                    }
+                    stack.extend(it.children().iter().map(|c| (Node::Item(c), depth + 1)));
+                }
+                Node::Story(st) => {
+                    stack.extend(st.objects.iter().map(|o| (Node::Item(&o.item), depth + 1)));
+                    for c in st.tables.values().flat_map(|t| &t.cells) {
+                        if past && c.graphic.as_ref().is_some_and(|g| aids.contains(&g.asset)) {
+                            return true;
+                        }
+                        stack.push((Node::Story(&c.text), depth + 1));
+                    }
+                    stack.extend(st.notes.iter().chain(&st.endnotes).map(|n| (Node::Story(&n.text), depth + 1)));
+                }
+            }
+        }
+        false
     }
 
     /// Merge assets holding the same file into the first of them (lowest id), rewriting the
@@ -373,8 +603,8 @@ impl Document {
             if a.data.is_empty() && a.link.is_none() {
                 continue;
             }
-            let hash = *hashes.entry(Arc::as_ptr(&a.data)).or_insert_with(|| fingerprint.hash_one(a.data.as_slice()));
-            let bucket = reps.entry((hash, a.mime.as_str(), a.page, a.link.as_deref())).or_default();
+            let hash = *hashes.entry(a.data.key()).or_insert_with(|| a.bytes_hash(&fingerprint));
+            let bucket = reps.entry((hash, a.mime.as_str(), a.page, a.link.as_deref(), a.unlinked_name())).or_default();
             // A fingerprint only selects candidates; equality still checks the actual file.
             match bucket.iter().find(|r| r.same_file(a)) {
                 Some(r) => {
@@ -403,7 +633,13 @@ mod tests {
     use designcraft_geom::{Affine, Rect, shapes};
 
     fn asset(id: u64, data: &[u8]) -> Asset {
-        Asset { id: AssetId(id), name: "p.png".into(), mime: "image/png".into(), data: Arc::new(data.to_vec()), ..Default::default() }
+        Asset {
+            id: AssetId(id),
+            name: "p.png".into(),
+            mime: "image/png".into(),
+            data: crate::AssetData::embedded(data.to_vec()),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -418,7 +654,7 @@ mod tests {
         assert_eq!(d.merge_duplicate_assets(), 256);
         assert_eq!(d.assets.len(), 256);
         for id in 1..=256u64 {
-            assert_eq!(d.assets[&AssetId(id)].data[1016..], id.to_le_bytes());
+            assert_eq!(d.assets[&AssetId(id)].data.embedded_bytes().unwrap()[1016..], id.to_le_bytes());
         }
     }
 
@@ -472,6 +708,7 @@ mod tests {
     fn graphic_item(id: u64, asset: u64, crop: f64) -> Item {
         let mut it = Item::new(ItemId(id), LayerId(1), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: AssetId(asset),
             size: (10.0, 10.0),
@@ -482,6 +719,7 @@ mod tests {
             crop: [crop; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         it
     }
@@ -539,7 +777,10 @@ mod tests {
             assert_eq!(s, i);
         }
         assert_eq!(scanned.keys().collect::<Vec<_>>(), indexed.keys().collect::<Vec<_>>());
-        assert!(Arc::ptr_eq(&indexed[&AssetId(5)].data, &indexed[&AssetId(6)].data), "identical bytes share one buffer");
+        assert!(
+            Arc::ptr_eq(indexed[&AssetId(5)].data.embedded_bytes().unwrap(), indexed[&AssetId(6)].data.embedded_bytes().unwrap()),
+            "identical bytes share one buffer"
+        );
     }
 
     /// Many empty unlinked placements (graphics with neither bytes nor a link) insert without
@@ -561,6 +802,30 @@ mod tests {
         assert_eq!(indexed.len(), 20_000);
     }
 
+    /// Without a link the name is all that tells two copies of a file apart.
+    #[test]
+    fn unlinked_files_with_different_names_stay_separate_assets() {
+        let named = |id, name: &str| Asset { name: name.into(), ..asset(id, b"same") };
+        let mut d = Document::new(&Default::default());
+        let a = d.add_asset(named(1, "a.svg"));
+        let b = d.add_asset(named(2, "b.svg"));
+        assert_ne!(a, b);
+        assert_eq!(d.add_asset(named(3, "b.svg")), b, "the same file placed again");
+        assert_eq!(d.merge_duplicate_assets(), 0);
+        assert_eq!(d.assets[&a].name, "a.svg");
+        assert_eq!(d.assets[&b].name, "b.svg");
+        assert!(
+            Arc::ptr_eq(d.assets[&a].data.embedded_bytes().unwrap(), d.assets[&b].data.embedded_bytes().unwrap()),
+            "identical bytes share one buffer"
+        );
+
+        let mut indexed = BTreeMap::new();
+        let mut index = AssetIndex::new();
+        assert_eq!(index.insert_asset(&mut indexed, named(1, "a.svg")), AssetId(1));
+        assert_eq!(index.insert_asset(&mut indexed, named(2, "b.svg")), AssetId(2));
+        assert_eq!(index.insert_asset(&mut indexed, named(3, "b.svg")), AssetId(2));
+    }
+
     #[test]
     fn files_at_different_paths_stay_separate_assets() {
         let mut d = Document::new(&Default::default());
@@ -573,7 +838,10 @@ mod tests {
         assert!(embedded != a && a != b && embedded != b);
         assert_eq!(d.assets[&embedded].link, None);
         assert_eq!(d.assets[&b].link.as_deref(), Some("/q/b.png"));
-        assert!(Arc::ptr_eq(&d.assets[&a].data, &d.assets[&b].data), "identical bytes share one buffer");
+        assert!(
+            Arc::ptr_eq(d.assets[&a].data.embedded_bytes().unwrap(), d.assets[&b].data.embedded_bytes().unwrap()),
+            "identical bytes share one buffer"
+        );
     }
 
     #[test]
@@ -595,5 +863,57 @@ mod tests {
         assert_eq!(d.assets.keys().copied().collect::<Vec<_>>(), vec![AssetId(1), AssetId(3)]);
         let crops: Vec<(AssetId, f64)> = d.spreads[0].items.iter().filter_map(|i| i.graphic().map(|g| (g.asset, g.crop[0]))).collect();
         assert_eq!(crops, vec![(AssetId(1), 1.0), (AssetId(1), 2.0)]);
+    }
+
+    /// A group holding `first` nested past [`MAX_DEPTH`] and a shallow graphic of asset 1 after it.
+    fn deep_then_shallow(first: u64) -> Document {
+        let mut d = Document::new(&Default::default());
+        let group = |id: u64, kid: Item| {
+            let mut g = Item::new(ItemId(id), LayerId(1), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
+            g.content = Content::Group { items: vec![Arc::new(kid)] };
+            g
+        };
+        let with_options = |mut it: Item| {
+            if let Content::Graphic(g) = &mut it.content {
+                g.layer_options = Some(Default::default());
+            }
+            it
+        };
+        let mut deep = with_options(graphic_item(100, first, 0.0));
+        for k in 0..MAX_DEPTH as u64 + 2 {
+            deep = group(200 + k, deep);
+        }
+        let mut root = group(10, deep);
+        root.children_mut().unwrap().push(Arc::new(with_options(graphic_item(11, 1, 0.0))));
+        Arc::make_mut(d.spreads.first_mut().unwrap()).items.push(Arc::new(root));
+        d
+    }
+
+    fn shallow(d: &Document) -> &Graphic {
+        d.spreads[0].items[0].children()[1].graphic().unwrap()
+    }
+
+    /// A reference nested too deeply to visit doesn't hide its shallow siblings.
+    #[test]
+    fn a_too_deep_branch_does_not_hide_its_siblings() {
+        let mut d = deep_then_shallow(2);
+        d.remap_assets(&HashMap::from([(AssetId(1), AssetId(3))]));
+        assert_eq!(shallow(&d).asset, AssetId(3));
+    }
+
+    /// Layer options that can't all be reached are left as they were, and the caller is told.
+    #[test]
+    fn dropping_layer_options_past_the_depth_limit_reports_it() {
+        let mut d = deep_then_shallow(1);
+        assert!(!d.drop_layer_options(&BTreeSet::from([AssetId(1)])));
+        assert!(shallow(&d).layer_options.is_some(), "nothing changes when some can't be reached");
+    }
+
+    /// A branch too deep to visit that holds another asset doesn't stop the drop.
+    #[test]
+    fn a_too_deep_branch_of_another_asset_doesnt_stop_dropping() {
+        let mut d = deep_then_shallow(2);
+        assert!(d.drop_layer_options(&BTreeSet::from([AssetId(1)])));
+        assert!(shallow(&d).layer_options.is_none());
     }
 }

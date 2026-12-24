@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use designcraft_doc::{Asset, AssetId, Content, Document, Graphic, Item, ItemId, Shape, SpreadRef, build::NewDocument};
 use designcraft_geom::{Affine, Rect, shapes};
 use hayro_syntax::{
@@ -93,12 +91,19 @@ pub fn document(bytes: Vec<u8>, hidden_sets: &[&[&str]]) -> Document {
         id: asset,
         name: "layers.pdf".into(),
         mime: "application/pdf".into(),
-        data: Arc::new(bytes),
+        data: designcraft_doc::AssetData::embedded(bytes),
         link: None,
+        link_fingerprint: None,
+        link_relative: None,
+        link_hash: None,
+        storage: Default::default(),
+        proxy: None,
         pixels: None,
         page: 0,
         pdf_crop: Default::default(),
         pdf_box: None,
+        pdf_recorded_box: None,
+        auto_embedded: false,
     });
     for (index, hidden) in hidden_sets.iter().enumerate() {
         let x = 100.0 * f64::from(u32::try_from(index).unwrap());
@@ -106,6 +111,7 @@ pub fn document(bytes: Vec<u8>, hidden_sets: &[&[&str]]) -> Document {
         item.xf = Affine::translate((x, 0.0));
         item.pdf_hidden_layers = hidden.iter().map(|name| (*name).to_owned()).collect();
         item.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             asset,
             size: (100.0, 100.0),
             xf: Affine::IDENTITY,
@@ -116,6 +122,7 @@ pub fn document(bytes: Vec<u8>, hidden_sets: &[&[&str]]) -> Document {
             wrap: Default::default(),
             fill: Default::default(),
             layer_options: None,
+            color: None,
         });
         doc.insert_item(SpreadRef::Doc(0), item, None).unwrap();
     }

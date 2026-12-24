@@ -10,6 +10,7 @@ mod linked_paths;
 mod params;
 mod roots;
 mod table;
+mod table_nesting;
 
 fn session() -> Session {
     let mut s = Session::new();
@@ -32,6 +33,40 @@ fn create_frame_type_and_undo() {
     s.execute("edit.undo", &json!({})).unwrap();
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(s.doc().unwrap().doc.stories.is_empty());
+}
+
+/// Content › Unassigned on an empty graphic frame leaves only its lines: a selection click inside
+/// it passes through, while placing into it still finds it. Content › Graphic makes it a
+/// placeholder picked across its area again. Each is one undo step.
+#[test]
+fn unassigned_content_makes_an_empty_graphic_frame_click_through() {
+    let mut s = session();
+    let id = designcraft_doc::ItemId(
+        s.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "graphic"})).unwrap()["id"].as_u64().unwrap(),
+    );
+    let inside = s.doc().unwrap().doc.item(id).unwrap().bounds().center();
+    let picked = |s: &Session| s.doc().unwrap().doc.pick_stack(designcraft_doc::SpreadRef::Doc(0), inside, 2.0, &[]).next() == Some(id);
+    let hit = |s: &Session| s.doc().unwrap().doc.hit_stack(designcraft_doc::SpreadRef::Doc(0), inside, 2.0).next() == Some(id);
+    assert!(picked(&s) && hit(&s));
+    s.execute("object.content", &json!({"type": "unassigned"})).unwrap();
+    assert!(!picked(&s), "a click inside passes through");
+    assert!(hit(&s), "placing into it still finds it");
+    s.execute("object.content", &json!({"type": "graphic"})).unwrap();
+    assert!(picked(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!picked(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(picked(&s));
+
+    // A text frame made unassigned, then graphic, becomes an empty graphic frame too.
+    let text = s.execute("frame.create", &json!({"rect": [36, 300, 300, 460], "content": "text"})).unwrap()["id"].clone();
+    let at = s.doc().unwrap().doc.item(designcraft_doc::ItemId(text.as_u64().unwrap())).unwrap().bounds().center();
+    let picks_text =
+        |s: &Session| s.doc().unwrap().doc.pick_stack(designcraft_doc::SpreadRef::Doc(0), at, 2.0, &[]).next().map(|i| i.0) == text.as_u64();
+    s.execute("object.content", &json!({"ids": [text], "type": "unassigned"})).unwrap();
+    assert!(!picks_text(&s), "an emptied text frame is only lines");
+    s.execute("object.content", &json!({"ids": [text], "type": "graphic"})).unwrap();
+    assert!(picks_text(&s), "and a graphic frame again");
 }
 
 #[test]
@@ -126,6 +161,148 @@ fn cmd_borrows_the_last_used_selection_tool() {
     assert_eq!(borrowed(&mut s), Some("directSelection"));
 }
 
+/// Escape during a drag puts the selection back to what it was at the press, also when the press
+/// itself selected the object (or its frame) before the drag began.
+#[test]
+fn escape_in_a_drag_restores_the_selection_from_the_press() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    let fid = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    let x0 = |s: &Session| s.doc().unwrap().doc.item(fid).unwrap().bounds().x0;
+    let before = x0(&s);
+    s.execute("selection.set", &json!({"ids": []})).unwrap();
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    assert_ne!(x0(&s), before, "the drag moved it");
+    assert_eq!(s.doc().unwrap().selection.items, vec![fid]);
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert_eq!(x0(&s), before);
+    assert!(s.doc().unwrap().selection.items.is_empty(), "the press selected it; Escape goes back to nothing selected");
+    s.pointer(&PointerEvent::new(PointerKind::Up, 200.0, 150.0), v).unwrap();
+    assert_eq!(x0(&s), before, "the release commits nothing");
+    assert!(s.doc().unwrap().selection.items.is_empty());
+}
+
+/// A drag that carries on after another document became active is cancelled in the document it
+/// began in, and the other document's own gesture is not the one Escape ends.
+#[test]
+fn escape_after_a_document_switch_cancels_the_drag_in_its_own_document() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    let fid = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    let moved = s.doc().unwrap().doc.item(fid).unwrap().bounds().x0;
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    assert_eq!(s.docs.len(), 2);
+    // A dialog's preview open in the new document is not the drag's to end.
+    s.begin_interaction("Dialog").unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert!(s.docs[0].interaction.is_none(), "the drag's own document is rolled back");
+    assert!(s.docs[0].doc.item(fid).unwrap().bounds().x0 < moved, "the move is undone there");
+    assert!(s.docs[1].interaction.is_some(), "the other document's preview is left alone");
+}
+
+/// A command that edits while a drag is open ends the drag first, as its release would: Escape
+/// afterwards, and the release, leave both the move and the command's edit in place, each its own
+/// undo step.
+#[test]
+fn a_command_during_a_drag_settles_it_and_escape_does_not_drop_the_edit() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    let fid = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    let x0 = |s: &Session| s.doc().unwrap().doc.item(fid).unwrap().bounds().x0;
+    let start = x0(&s);
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    let moved = x0(&s);
+    assert_ne!(moved, start);
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.execute("transform.move", &json!({"ids": [fid.0], "dx": 7, "dy": 0})).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none(), "the drag ended before the command");
+    let nudged = x0(&s);
+    assert!((nudged - (moved + 7.0)).abs() < 1e-6, "{moved} → {nudged}");
+    // The drag's later events and its Escape do nothing more.
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 220.0, 150.0), v).unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    s.pointer(&PointerEvent::new(PointerKind::Up, 220.0, 150.0), v).unwrap();
+    assert_eq!(x0(&s), nudged, "the command's edit stays");
+    // The command is a step of its own, then the move.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(x0(&s), moved);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(x0(&s), start);
+    // A later drag works as usual.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    assert_ne!(x0(&s), start);
+    s.pointer(&PointerEvent::new(PointerKind::Up, 200.0, 150.0), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+}
+
+/// The move a drag previewed is no transform to repeat once Escape cancelled it, also from another
+/// document; a transform recorded in the other document since stays.
+#[test]
+fn escape_after_a_document_switch_takes_the_cancelled_move_out_of_transform_again() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    assert!(!s.transforms.0.is_empty(), "the drag's move is recorded for Transform Again");
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("frame.create", &json!({"rect": [100, 100, 300, 200]})).unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert!(s.docs[0].interaction.is_none(), "the drag's own document is rolled back");
+    assert!(s.transforms.0.is_empty(), "the cancelled move is not repeated: {:?}", s.transforms.0);
+    assert!(s.execute("transform.again", &json!({})).is_err());
+
+    // A transform recorded in the active document since is not the cancelled gesture's.
+    let mut s = session();
+    s.execute("frame.create", &json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Hello"})).unwrap();
+    s.set_tool("selection");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 170.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [100, 100, 300, 200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("transform.move", &json!({"ids": [b], "dx": 10, "dy": 0})).unwrap();
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    assert!(s.docs[0].interaction.is_none());
+    assert_eq!(s.transforms.0.len(), 1, "B's own move stays");
+}
+
+/// A tool's Cancel ends the gesture the tool began, not a dialog's open preview.
+#[test]
+fn a_tool_cancel_leaves_a_dialog_preview_open() {
+    let mut s = session();
+    s.begin_interaction("Dialog").unwrap();
+    s.run_actions(vec![designcraft_tools::Action::Cancel]).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    assert!(s.run_actions(vec![designcraft_tools::Action::Begin("Move".into())]).is_err(), "the dialog's preview refuses the gesture");
+    s.run_actions(vec![designcraft_tools::Action::Cancel]).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some(), "the refused gesture's cancel leaves the dialog alone");
+    s.cancel_interaction();
+    assert!(s.doc().unwrap().interaction.is_none());
+}
+
 #[test]
 fn tool_gesture_creates_one_undo_step() {
     let mut s = session();
@@ -158,6 +335,95 @@ fn tool_gesture_creates_one_undo_step() {
     // The visible edge lands on the 36 pt margin.
     let it = &s.doc().unwrap().doc.spreads[0].items[0];
     assert!((it.visible_bounds().x0 - 36.0).abs() < 1e-6, "visible {:?} path {:?}", it.visible_bounds(), it.bounds());
+}
+
+/// A tool's drag while a dialog's preview is open is refused: the preview stays for the dialog to
+/// keep or cancel, and the drag leaves no change without an undo step.
+#[test]
+fn a_tool_drag_leaves_a_dialogs_preview_alone() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let before = s.doc().unwrap().doc.clone();
+    s.begin_interaction("Create Guides").unwrap();
+    s.preview("layout.createGuides", json!({"rows": 2, "columns": 2})).unwrap();
+    let previewed = s.doc().unwrap().doc.clone();
+    assert_ne!(previewed, before, "previewed");
+    s.set_tool("rectangle");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    let err = s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap_err().to_string();
+    assert!(err.contains("Create Guides is in progress"), "{err}");
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 250.0, 200.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 250.0, 200.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert_eq!(st.interaction.as_ref().map(|it| it.label.as_str()), Some("Create Guides"));
+    assert_eq!(st.doc, previewed, "the drag drew nothing");
+    assert!(st.history.undo.is_empty());
+    s.cancel_interaction();
+    assert_eq!(s.doc().unwrap().doc, before, "Cancel takes the guides away");
+    // With the preview gone, the next drag draws as before.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 200.0, 150.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert_eq!(st.doc.spreads[0].items.len(), 1);
+    assert_eq!(st.history.undo.len(), 1);
+}
+
+/// A dialog's preview does not start while a tool's drag is open, and a drag whose release never
+/// came is kept as its own undo step when the tool's next one begins.
+#[test]
+fn an_open_tool_drag_is_not_replaced() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.set_tool("rectangle");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 10.0, 10.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 100.0, 55.0), v).unwrap();
+    let label = s.doc().unwrap().interaction.as_ref().map(|it| it.label.clone()).expect("the drag is open");
+    let err = s.begin_interaction("Create Guides").unwrap_err().to_string();
+    assert_eq!(err, format!("{label} is in progress"));
+    assert_eq!(s.doc().unwrap().interaction.as_ref().map(|it| it.label.clone()), Some(label));
+    // No release: the next press starts another drag.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 200.0, 200.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 300.0, 300.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 300.0, 300.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert!(st.interaction.is_none());
+    assert_eq!(st.doc.spreads[0].items.len(), 2);
+    assert_eq!(st.history.undo.len(), 2, "one undo step for each drag");
+}
+
+/// A drag left open in one document stays that document's: a finished drag in another document
+/// does not take it over, and the next drag back in the first one keeps it as its own undo step.
+#[test]
+fn an_open_tool_drag_stays_with_its_document() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.execute("file.new", &json!({})).unwrap();
+    s.set_active(0);
+    s.set_tool("rectangle");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 10.0, 10.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 100.0, 55.0), v).unwrap();
+    // No release: the other document's drag begins and ends.
+    s.set_active(1);
+    s.pointer(&PointerEvent::new(PointerKind::Down, 10.0, 10.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 100.0, 55.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 100.0, 55.0), v).unwrap();
+    s.set_active(0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, 200.0, 200.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 300.0, 300.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 300.0, 300.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert!(st.interaction.is_none());
+    assert_eq!(st.doc.spreads[0].items.len(), 2);
+    assert_eq!(st.history.undo.len(), 2, "one undo step for each drag");
+    s.set_active(1);
+    let st = s.doc().unwrap();
+    assert!(st.interaction.is_none());
+    assert_eq!(st.doc.spreads[0].items.len(), 1);
+    assert_eq!(st.history.undo.len(), 1);
 }
 
 /// A command that runs another one (Cut runs Clear) recorded an undo step for each, so the
@@ -217,24 +483,24 @@ fn a_command_that_fails_partway_strands_no_edits() {
     assert_eq!(s.doc().unwrap().history.undo.len(), 1);
 }
 
-/// The same for a command that fails after a command it ran changed the document: that one
-/// leaves the step to it, so it has to record one.
+/// The same for a command that fails after a command it ran changed the document: that one leaves the
+/// step to it, so it has to record one. `test.nestedFailure` is test-only scaffolding (`cmd.rs`): no
+/// shipping command fails after a nested edit, now that Fill with Placeholder Text checks its target
+/// before converting a frame.
 #[test]
 fn a_command_that_fails_after_the_one_it_ran_can_be_undone() {
     let mut s = session();
     let empty = s.execute("frame.create", &json!({"rect": [36, 36, 136, 136], "content": "unassigned"})).unwrap()["id"].clone();
-    let text = s.execute("frame.create", &json!({"rect": [36, 300, 300, 400], "content": "text", "text": "abc"})).unwrap()["id"].clone();
-    s.execute("selection.set", &json!({"ids": [text]})).unwrap();
     let (before, steps) = {
         let st = s.doc().unwrap();
         (st.doc.clone(), st.history.undo.len())
     };
-    // Fill with Placeholder Text turns the empty frame into a text frame, then finds no such story.
-    assert!(s.execute("type.fillWithPlaceholder", &json!({"frame": empty, "story": 99999})).is_err());
+    // It turns the empty frame into a text frame, then fails.
+    assert!(s.execute("test.nestedFailure", &json!({"ids": [empty]})).is_err());
     let st = s.doc().unwrap();
     assert_ne!(st.doc, before, "the frame was converted");
     assert_eq!(st.history.undo.len(), steps + 1);
-    assert_eq!(st.history.undo.last().unwrap().label, "Fill with Placeholder Text");
+    assert_eq!(st.history.undo.last().unwrap().label, "Nested Failure");
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap().doc, before);
 }
@@ -270,6 +536,8 @@ fn shift_move_does_not_take_the_other_axis() {
     use designcraft_tools::{PointerEvent, PointerKind};
     let mut s = session();
     s.execute("frame.create", &json!({"rect": [80.0, 100.0, 140.0, 140.0], "content": "unassigned"})).unwrap();
+    // Filled, so the press inside the unselected frame picks it.
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
     s.execute("guide.add", &json!({"orientation": "horizontal", "position": 102.0, "page": 0})).unwrap();
     s.set_tool("selection");
     let v = ViewInfo::at_zoom(1.0);
@@ -287,6 +555,8 @@ fn cmd_move_does_not_snap() {
     use designcraft_tools::{PointerEvent, PointerKind};
     let mut s = session();
     s.execute("frame.create", &json!({"rect": [80.0, 100.0, 140.0, 140.0], "content": "unassigned"})).unwrap();
+    // Filled, so the press inside the unselected frame picks it.
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
     s.execute("guide.add", &json!({"orientation": "horizontal", "position": 102.0, "page": 0})).unwrap();
     s.set_tool("selection");
     let v = ViewInfo::at_zoom(1.0);
@@ -327,6 +597,8 @@ fn shift_move_on_a_turned_spread_stays_on_the_line() {
     use designcraft_tools::{PointerEvent, PointerKind};
     let mut s = session();
     s.execute("frame.create", &json!({"rect": [80.0, 100.0, 140.0, 140.0], "content": "unassigned"})).unwrap();
+    // Filled, so the press inside the unselected frame picks it.
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
     s.execute("layout.rotateSpreadView", &json!({"angle": 90})).unwrap();
     // Vertical guide sits on the spread axis that a screen-horizontal Shift lock must not offer.
     s.execute("guide.add", &json!({"orientation": "vertical", "position": 82.0, "page": 0})).unwrap();
@@ -434,6 +706,87 @@ fn pen_draws_and_direct_selection_edits() {
     // The pen placed this anchor on the baseline at y 96. Dragging toward (90, 80)
     // proposes y 76, and the baseline at 72 is inside the zone, so the anchor lands at (90, 72).
     assert_eq!(a, designcraft_geom::Point::new(90.0, 72.0));
+}
+
+/// #4276: closing a path leaves it selected, yet the pen must immediately start a second path;
+/// the same holds when any other object (including an open path) is already selected.
+#[test]
+fn pen_draws_a_second_path_after_closing_and_with_existing_selection() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.set_tool("pen");
+    let click = |s: &mut Session, x: f64, y: f64| {
+        s.pointer(&PointerEvent::new(PointerKind::Down, x, y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, x, y), v).unwrap();
+    };
+
+    // First closed path (stays selected after closing).
+    click(&mut s, 80.0, 80.0);
+    click(&mut s, 160.0, 80.0);
+    click(&mut s, 120.0, 150.0);
+    click(&mut s, 80.0, 80.0);
+    let first_id = s.doc().unwrap().doc.spreads[0].items[0].id;
+    let first_path = s.doc().unwrap().doc.item(first_id).unwrap().path.clone();
+    assert_eq!(s.doc().unwrap().selection.items, vec![first_id]);
+    assert!(first_path.subpaths[0].closed);
+
+    // Immediately draw a second closed path without deselecting (including a dragged smooth 2nd point).
+    click(&mut s, 260.0, 80.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, 360.0, 80.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 390.0, 110.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 390.0, 110.0), v).unwrap();
+    click(&mut s, 310.0, 170.0);
+    click(&mut s, 260.0, 80.0);
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 2, "second closed path created");
+    let second = &s.doc().unwrap().doc.spreads[0].items[1];
+    assert_ne!(second.id, first_id);
+    assert!(second.path.subpaths[0].closed);
+    assert_eq!(second.path.subpaths[0].anchors.len(), 3);
+    assert_eq!(s.doc().unwrap().doc.item(first_id).unwrap().path, first_path, "first path untouched");
+
+    // With an open path selected, clicking elsewhere starts a new path instead of mutating it.
+    let open_id = designcraft_doc::ItemId(
+        s.execute("path.create", &json!({"anchors": [{"p": [80, 260]}, {"p": [160, 260]}]})).unwrap()["id"].as_u64().unwrap(),
+    );
+    let open_path = s.doc().unwrap().doc.item(open_id).unwrap().path.clone();
+    assert_eq!(s.doc().unwrap().selection.items, vec![open_id]);
+    click(&mut s, 260.0, 260.0);
+    click(&mut s, 360.0, 260.0);
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 4, "new path created alongside selected open path");
+    assert_eq!(s.doc().unwrap().doc.item(open_id).unwrap().path, open_path, "selected open path untouched");
+}
+
+/// Direct Selection shows a selected object's text wrap outline points and drags them; the pen
+/// adds points on that outline. The object's own path stays as it was.
+#[test]
+fn direct_selection_and_pen_edit_a_text_wrap_outline() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let id = designcraft_doc::ItemId(
+        s.execute("frame.create", &json!({"rect": [100, 100, 200, 200], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap(),
+    );
+    s.execute("object.textWrap", &json!({"ids": [id.0], "mode": "boundingBox", "offset": 20})).unwrap();
+    let frame_path = s.doc().unwrap().doc.item(id).unwrap().path.clone();
+    let wrap = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().wrap.path.clone();
+    s.set_tool("directSelection");
+    s.execute("selection.set", &json!({"ids": [id.0]})).unwrap();
+    // The outline's top-left point, 20 pt out from the frame's corner.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 80.0, 80.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 50.0, 80.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 50.0, 80.0), v).unwrap();
+    let b = wrap(&s).expect("a user-modified outline").bounds().unwrap();
+    assert!(b.x0 < 70.0, "{b:?}");
+    assert_eq!(s.doc().unwrap().doc.item(id).unwrap().path, frame_path);
+    assert_eq!(s.doc().unwrap().selection.wrap_anchors.len(), 1, "the dragged point is selected");
+    // The pen on the outline's bottom edge adds a point there.
+    let n = wrap(&s).unwrap().anchor_count();
+    s.set_tool("pen");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 150.0, 220.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 150.0, 220.0), v).unwrap();
+    assert_eq!(wrap(&s).unwrap().anchor_count(), n + 1);
+    assert_eq!(s.doc().unwrap().doc.item(id).unwrap().path, frame_path);
 }
 
 #[test]
@@ -687,6 +1040,65 @@ fn object_styles_create_and_apply() {
 }
 
 #[test]
+fn deleting_an_object_style_moves_every_reference_to_the_replacement() {
+    use designcraft_doc::{BASIC_GRAPHICS_FRAME, ItemId, NO_OBJECT_STYLE};
+    let mut s = session();
+    let frame = |s: &mut Session, x: f64| {
+        s.execute("frame.create", &json!({"rect": [x, 36, x + 100.0, 136], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap()
+    };
+    let a = frame(&mut s, 36.0);
+    s.execute("object.stroke", &json!({"weight": 4.0, "ids": [a]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.execute("style.object.create", &json!({"name": "Heavy"})).unwrap();
+    s.execute("style.object.duplicate", &json!({"name": "Heavy"})).unwrap();
+    let d = &s.doc().unwrap().doc.styles;
+    let (heavy, copy) = (d.object_style("Heavy").unwrap().clone(), d.object_style("Heavy copy").unwrap().clone());
+    assert_eq!(heavy.stroke, copy.stroke);
+    assert_eq!(heavy.fill, copy.fill);
+
+    s.execute("style.object.create", &json!({"name": "Child", "fromSelection": false})).unwrap();
+    s.edit(|d, _| {
+        d.styles_mut().object.iter_mut().find(|o| o.name == "Child").unwrap().based_on = Some("Heavy copy".into());
+        d.styles_mut().object.iter_mut().find(|o| o.name == "Heavy copy").unwrap().based_on = Some(BASIC_GRAPHICS_FRAME.into());
+        d.styles_mut().default_graphic_frame = "Heavy copy".into();
+        Ok(())
+    })
+    .unwrap();
+    let b = frame(&mut s, 200.0);
+    s.execute("style.object.apply", &json!({"name": "Heavy copy", "ids": [b]})).unwrap();
+
+    assert!(s.execute("style.object.delete", &json!({"name": NO_OBJECT_STYLE})).is_err());
+    assert!(s.execute("style.object.delete", &json!({"name": BASIC_GRAPHICS_FRAME})).is_err());
+    assert!(s.execute("style.object.delete", &json!({"name": "Nope"})).is_err());
+    let r = s.execute("style.object.delete", &json!({"name": "Heavy copy", "replaceWith": "Heavy"})).unwrap();
+    assert_eq!(r["restyled"], 1);
+    let d = &s.doc().unwrap().doc;
+    assert!(d.styles.object_style("Heavy copy").is_none());
+    assert_eq!(d.item(ItemId(b)).unwrap().object_style, "Heavy");
+    assert_eq!(d.item(ItemId(b)).unwrap().stroke.weight, 4.0);
+    assert_eq!(d.styles.object_style("Child").unwrap().based_on.as_deref(), Some(BASIC_GRAPHICS_FRAME));
+    assert_eq!(d.styles.default_graphic_frame, "Heavy");
+
+    // [None] keeps the look and drops the style.
+    s.execute("style.object.delete", &json!({"name": "Heavy"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.item(ItemId(b)).unwrap().object_style, NO_OBJECT_STYLE);
+    assert_eq!(d.item(ItemId(b)).unwrap().stroke.weight, 4.0);
+    assert_eq!(d.styles.default_graphic_frame, BASIC_GRAPHICS_FRAME);
+    assert!(d.styles.object.iter().all(|o| o.name != "Heavy"));
+
+    // A custom name in brackets is not a built-in: it duplicates under its own name and deletes.
+    s.execute("style.object.create", &json!({"name": "[Draft] Frame", "fromSelection": false})).unwrap();
+    let r = s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame"})).unwrap();
+    assert_eq!(r["name"], "[Draft] Frame copy");
+    s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame", "to": "[Draft] Other"})).unwrap();
+    assert!(s.execute("style.object.duplicate", &json!({"name": "[Draft] Frame", "to": BASIC_GRAPHICS_FRAME})).is_err());
+    s.execute("style.object.delete", &json!({"name": "[Draft] Frame"})).unwrap();
+    assert!(s.doc().unwrap().doc.styles.object_style("[Draft] Frame").is_none());
+    assert!(s.execute("style.object.delete", &json!({"name": BASIC_GRAPHICS_FRAME})).is_err());
+}
+
+#[test]
 fn object_style_effects_follow_the_style_until_overridden() {
     use designcraft_doc::{BASIC_GRAPHICS_FRAME, ItemId};
     let mut s = session();
@@ -752,6 +1164,415 @@ fn object_style_effects_follow_the_style_until_overridden() {
     assert_eq!(s.doc().unwrap().revision, rev);
 }
 
+/// `style.object.create` and `edit` refuse an unknown swatch, a misspelled setting (a stroke type's
+/// included), a word or null for a switch, a rename that isn't a name, a corner size outside
+/// 0–10000 pt, a stroke gap tint outside 0–1, and a stroke type `object.stroke` refuses (a dash
+/// pattern of zeros or of 65 lengths, stripes that are empty, too many or past the weight, an
+/// unknown stroke style).
+#[test]
+fn object_style_parameters_are_checked() {
+    let mut s = session();
+    s.execute("style.object.create", &json!({"name": "Framed", "fromSelection": false})).unwrap();
+    for bad in [
+        json!({"fill": "Nope"}),
+        json!({"fill": {"swatch": "Nope"}}),
+        json!({"stroke": {"swatch": "Nope"}}),
+        json!({"stroke": {"wieght": 5}}),
+        json!({"fill": {"tnt": 0.5}}),
+        json!({"corners": {"shpae": "rounded"}}),
+        json!({"corners": {"size": -1}}),
+        json!({"corners": {"size": 10_001}}),
+        json!({"applyNextStyle": null}),
+        json!({"stroke": {"gapTint": -1}}),
+        json!({"stroke": {"gapTint": 1.5}}),
+        json!({"stroke": {"type": {"kind": "dashed", "pattern": [2, 2], "patern": [4, 4]}}}),
+        json!({"stroke": {"type": {"kind": "solid", "pattern": [2, 2]}}}),
+        json!({"stroke": {"type": {"bands": [[0, 0.5]]}}}),
+        json!({"stroke": {"type": {"kind": "dashed", "pattern": [0, 0]}}}),
+        json!({"stroke": {"type": {"kind": "dashed", "pattern": vec![4; 65]}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": []}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": [[0.5, 0.7]]}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": vec![[0.0, 0.01]; 65]}}}),
+        json!({"stroke": {"type": {"kind": "style", "name": "Nope"}}}),
+    ] {
+        let mut p = bad.clone();
+        p["name"] = json!("Framed");
+        assert!(s.execute("style.object.edit", &p).is_err(), "{bad}");
+        p["name"] = json!("Other");
+        assert!(s.execute("style.object.create", &p).is_err(), "{bad}");
+    }
+    let c = json!({"shape": "rounded", "size": -1});
+    assert!(s.execute("style.object.create", &json!({"name": "Odd", "corners": {"corners": [c, c, c, c]}})).is_err());
+    for from in [json!("yes"), json!(null)] {
+        assert!(s.execute("style.object.create", &json!({"name": "Other", "fromSelection": from})).is_err(), "{from}");
+    }
+    for rename in [json!(3), json!(null), json!(true)] {
+        assert!(s.execute("style.object.edit", &json!({"name": "Framed", "rename": rename})).is_err(), "{rename}");
+    }
+    let names: Vec<_> = s.doc().unwrap().doc.styles.object.iter().map(|o| o.name.clone()).collect();
+    assert!(!names.iter().any(|n| n == "Other" || n == "Odd"), "{names:?}");
+    // A stroke type the style already has is kept, even when its stroke style was deleted since.
+    s.execute("strokeStyle.new", &json!({"name": "Rails", "type": "stripes", "bands": [[0, 0.3], [0.7, 0.3]]})).unwrap();
+    let rails = json!({"kind": "style", "name": "Rails"});
+    s.execute("style.object.edit", &json!({"name": "Framed", "stroke": {"type": rails}})).unwrap();
+    s.execute("strokeStyle.delete", &json!({"name": "Rails"})).unwrap();
+    s.execute("style.object.edit", &json!({"name": "Framed", "stroke": {"type": rails, "weight": 3}})).unwrap();
+}
+
+/// An edit that leaves the style as it is answers with the same fields as one that changes it.
+#[test]
+fn an_object_style_edit_that_changes_nothing_reports_no_restyled_frames() {
+    let mut s = session();
+    s.execute("style.object.create", &json!({"name": "Framed", "fromSelection": false})).unwrap();
+    let r = s.execute("style.object.edit", &json!({"name": "Framed"})).unwrap();
+    assert_eq!((r["name"].as_str(), r["updated"].as_u64(), r["restyled"].as_u64()), (Some("Framed"), Some(0), Some(0)), "{r}");
+}
+
+/// The course's "Rounded Corner Image, White Stroke" style: made from a frame with rounded corners
+/// and a paper stroke, applied to another frame, then edited (a thicker stroke, bigger corners):
+/// the frames that follow the style change, one with its own stroke keeps it; a rename follows.
+#[test]
+fn object_styles_carry_corners_and_their_stroke_and_corners_can_be_edited() {
+    use designcraft_doc::ItemId;
+    use designcraft_geom::corners::CornerShape;
+    let mut s = session();
+    let frame = |s: &mut Session, x: f64| {
+        s.execute("frame.create", &json!({"rect": [x, 36, x + 100.0, 136], "content": "graphic"})).unwrap()["id"].as_u64().unwrap()
+    };
+    let item = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().clone();
+    let a = frame(&mut s, 36.0);
+    s.execute("object.cornerOptions", &json!({"shape": "rounded", "size": 18, "ids": [a]})).unwrap();
+    s.execute("object.stroke", &json!({"swatch": "[Paper]", "weight": 2.5, "ids": [a]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    let name =
+        s.execute("style.object.create", &json!({"name": "Rounded Corner Image, White Stroke"})).unwrap()["name"].as_str().unwrap().to_string();
+    let os = s.doc().unwrap().doc.styles.object_style(&name).cloned().unwrap();
+    assert_eq!(os.corners.unwrap().corners[0].shape, CornerShape::Rounded);
+    let (b, c) = (frame(&mut s, 200.0), frame(&mut s, 360.0));
+    s.execute("style.object.apply", &json!({"name": name, "ids": [a, b, c]})).unwrap();
+    assert_eq!((item(&s, b).corners, item(&s, b).stroke.weight, item(&s, b).stroke.swatch.as_str()), (item(&s, a).corners, 2.5, "[Paper]"));
+    s.execute("object.stroke", &json!({"weight": 1, "ids": [c]})).unwrap();
+
+    let r = s.execute("style.object.edit", &json!({"name": name, "stroke": {"weight": 6}, "corners": {"size": 30}})).unwrap();
+    assert_eq!(r["updated"], 3);
+    assert_eq!((item(&s, a).stroke.weight, item(&s, b).stroke.weight, item(&s, c).stroke.weight), (6.0, 6.0, 1.0));
+    assert_eq!(item(&s, b).stroke.swatch, "[Paper]");
+    assert!(item(&s, c).corners.corners.iter().all(|k| k.shape == CornerShape::Rounded && k.size == 30.0), "corners follow apart from the stroke");
+    s.execute("style.object.edit", &json!({"name": name, "fill": "[Black]"})).unwrap();
+    assert_eq!(item(&s, b).fill.swatch, "[Black]");
+
+    // Renamed, the items keep the style; a name in use or a built-in one is refused.
+    s.execute("style.object.edit", &json!({"name": name, "rename": "Framed"})).unwrap();
+    assert_eq!(item(&s, a).object_style, "Framed");
+    assert!(s.doc().unwrap().doc.styles.object_style(&name).is_none());
+    assert!(s.execute("style.object.edit", &json!({"name": "Framed", "rename": "[Basic Text Frame]"})).is_err());
+    assert!(s.execute("style.object.edit", &json!({"name": "[Basic Graphics Frame]", "rename": "Mine"})).is_err());
+    assert!(s.execute("style.object.edit", &json!({"name": "Framed", "corners": {"size": "big"}})).is_err());
+    // A negative stroke weight is refused when creating a style as when editing one.
+    let styles = s.doc().unwrap().doc.styles.object.len();
+    for cmd in ["style.object.create", "style.object.edit"] {
+        let e = s.execute(cmd, &json!({"name": "Framed", "stroke": {"weight": -3}})).unwrap_err();
+        assert!(e.to_string().contains("stroke weight"), "{cmd}: {e}");
+        for tint in [-1.0, 1.5] {
+            let e = s.execute(cmd, &json!({"name": "Framed", "stroke": {"tint": tint}})).unwrap_err();
+            assert!(e.to_string().contains("stroke tint"), "{cmd}: {e}");
+        }
+    }
+    assert_eq!(s.doc().unwrap().doc.styles.object.len(), styles);
+    // null: the style stops setting corners, the items keep theirs.
+    s.execute("style.object.edit", &json!({"name": "Framed", "corners": null})).unwrap();
+    assert!(s.doc().unwrap().doc.styles.object_style("Framed").unwrap().corners.is_none());
+    assert_eq!(item(&s, a).corners.corners[0].size, 30.0);
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(item(&s, a).object_style, name);
+}
+
+/// The course's chapter 39 (nested object styles): an object style carries a paragraph style,
+/// with Apply Next Style a chain of them, and text frame options. Applying it styles the frame's
+/// text; editing it moves the frames that still follow it, not one whose text took another style,
+/// which Clear Overrides puts back.
+#[test]
+fn object_styles_carry_a_paragraph_style_and_text_frame_options() {
+    use designcraft_doc::ItemId;
+    let mut s = session();
+    s.execute("style.paragraph.create", &json!({"name": "Body Text"})).unwrap();
+    s.execute(
+        "style.paragraph.create",
+        &json!({"name": "Drop Cap First Paragraph", "nextStyle": "Body Text", "para": {"dropCapLines": 3, "dropCapChars": 1}}),
+    )
+    .unwrap();
+    let name = "Text Box Drop Cap";
+    s.execute(
+        "style.object.create",
+        &json!({"name": name, "fromSelection": false, "paragraphStyle": "Drop Cap First Paragraph", "applyNextStyle": true, "textFrame": {"inset": [4, 4, 4, 4]}}),
+    )
+    .unwrap();
+    let frame = |s: &mut Session, x: f64, text: &str| {
+        let r = s.execute("frame.create", &json!({"rect": [x, 36, x + 200.0, 300], "content": "text", "text": text, "caret": false})).unwrap();
+        (r["id"].as_u64().unwrap(), r["story"].clone())
+    };
+    let ((a, _), (b, b_story)) = (frame(&mut s, 36.0, "One\nTwo\nThree"), frame(&mut s, 300.0, "Alone"));
+    s.execute("style.object.apply", &json!({"name": name, "ids": [a, b]})).unwrap();
+    let styles_of = |s: &Session, id: u64| {
+        let d = &s.doc().unwrap().doc;
+        let sid = d.item(ItemId(id)).unwrap().text_frame().unwrap().story;
+        d.story(sid).unwrap().paras.iter().map(|p| p.style.clone()).collect::<Vec<_>>()
+    };
+    let options = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().text_frame().unwrap().options.clone();
+    assert_eq!(styles_of(&s, a), ["Drop Cap First Paragraph", "Body Text", "Body Text"], "Apply Next Style");
+    assert_eq!(styles_of(&s, b), ["Drop Cap First Paragraph"]);
+    assert_eq!(options(&s, a).inset, [4.0; 4]);
+
+    // b's text takes another paragraph style: its own, kept when the object style changes.
+    s.execute("text.select", &json!({"story": b_story, "anchor": 0, "focus": 5})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Body Text"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Box Body Text"})).unwrap();
+    let r = s
+        .execute("style.object.edit", &json!({"name": name, "paragraphStyle": "Box Body Text", "applyNextStyle": false, "textFrame": {"columns": 2}}))
+        .unwrap();
+    assert_eq!((r["updated"].as_u64(), r["restyled"].as_u64()), (Some(2), Some(1)));
+    assert_eq!(styles_of(&s, a), ["Box Body Text"; 3]);
+    assert_eq!(styles_of(&s, b), ["Body Text"], "its own style stays");
+    assert_eq!((options(&s, a).columns, options(&s, a).inset, options(&s, b).columns), (2, [4.0; 4], 2));
+    s.execute("style.object.clearOverrides", &json!({"ids": [b]})).unwrap();
+    assert_eq!(styles_of(&s, b), ["Box Body Text"]);
+
+    // Refused: an unknown paragraph style, no columns, a negative inset, a word for a switch.
+    for bad in [
+        json!({"paragraphStyle": "Nope"}),
+        json!({"paragraphStyle": 3}),
+        json!({"textFrame": {"columns": 0}}),
+        json!({"textFrame": {"inset": [-1, 0, 0, 0]}}),
+        json!({"applyNextStyle": "yes"}),
+    ] {
+        let mut p = bad.clone();
+        p["name"] = json!(name);
+        assert!(s.execute("style.object.edit", &p).is_err(), "{bad}");
+        assert!(s.execute("style.object.create", &p).is_err(), "{bad}");
+    }
+    // null: the style no longer sets a paragraph style or frame options; the frames keep theirs.
+    s.execute("style.object.edit", &json!({"name": name, "paragraphStyle": null, "textFrame": null})).unwrap();
+    let os = s.doc().unwrap().doc.styles.object_style(name).cloned().unwrap();
+    assert!(os.paragraph_style.is_none() && os.text_frame.is_none());
+    assert_eq!((styles_of(&s, a), options(&s, a).columns), (vec!["Box Body Text".to_string(); 3], 2));
+}
+
+/// An object style's Text Frame General Options set the columns, insets, vertical justification
+/// and Ignore Text Wrap only: a frame keeps its auto-size and column rule, follows an edit of the
+/// style while its General options are the style's, and keeps the settings through save and open.
+/// Applying a style that changes nothing records no undo step, threaded frames share one Next
+/// Style chain, and keys outside the General options are refused.
+#[test]
+fn object_style_text_frame_general_options_leave_the_other_frame_settings() {
+    use designcraft_doc::{AutoSize, ItemId, VerticalJustification};
+    let mut s = session();
+    s.execute("style.paragraph.create", &json!({"name": "Body"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Lead", "nextStyle": "Body"})).unwrap();
+    let name = "Callout";
+    s.execute(
+        "style.object.create",
+        &json!({"name": name, "fromSelection": false, "paragraphStyle": "Lead", "applyNextStyle": true,
+                "textFrame": {"inset": 6, "verticalJustification": "center"}}),
+    )
+    .unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 156, 200], "content": "text", "text": "One\nTwo", "caret": false})).unwrap();
+    let a = r["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [200, 36, 320, 200], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.textFrameOptions", &json!({"ids": [a], "autoSize": "heightOnly", "columnRule": true})).unwrap();
+    s.execute("style.object.apply", &json!({"name": name, "ids": [a]})).unwrap();
+    let options = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().text_frame().unwrap().options.clone();
+    let o = options(&s, a);
+    assert_eq!((o.inset, o.vertical_justification), ([6.0; 4], VerticalJustification::Center));
+    assert_eq!((o.auto_size, o.column_rule), (AutoSize::HeightOnly, true), "the frame's own auto-size and column rule stay");
+
+    // Applying it again changes nothing and records no undo step.
+    let undo = |s: &Session| s.doc().unwrap().history.undo.len();
+    let before = undo(&s);
+    s.execute("style.object.apply", &json!({"name": name, "ids": [a]})).unwrap();
+    assert_eq!(undo(&s), before, "no undo step when nothing changes");
+
+    // The frame differs from the style's options only in auto-size, so it follows the edit.
+    let r = s.execute("style.object.edit", &json!({"name": name, "textFrame": {"inset": [1, 2, 3, 4], "ignoreWrap": true}})).unwrap();
+    assert_eq!(r["updated"], 1);
+    let o = options(&s, a);
+    assert_eq!((o.inset, o.ignore_wrap, o.auto_size), ([1.0, 2.0, 3.0, 4.0], true, AutoSize::HeightOnly));
+    // Each option follows on its own: the frame's own inset stays and the new column count arrives.
+    s.execute("object.textFrameOptions", &json!({"ids": [a], "inset": 9})).unwrap();
+    s.execute("style.object.edit", &json!({"name": name, "textFrame": {"columns": 3}})).unwrap();
+    let o = options(&s, a);
+    assert_eq!((o.columns, o.inset), (3, [9.0; 4]));
+
+    // Threaded frames: the story's paragraphs take one Next Style chain across both frames.
+    s.execute("text.thread", &json!({"from": a, "to": b})).unwrap();
+    s.execute("style.object.apply", &json!({"name": name, "ids": [a, b]})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let sid = d.item(ItemId(a)).unwrap().text_frame().unwrap().story;
+    assert_eq!(d.item(ItemId(b)).unwrap().text_frame().unwrap().story, sid);
+    assert_eq!(d.story(sid).unwrap().paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Lead", "Body"]);
+
+    // Save and open keep the style's General options and Apply Next Style.
+    let bytes = s.execute("file.serialize", &json!({})).unwrap();
+    let mut back = Session::new();
+    back.execute("file.openBytes", &json!({"name": "copy", "base64": bytes["base64"]})).unwrap();
+    let os = back.doc().unwrap().doc.styles.object_style(name).cloned().unwrap();
+    assert!(os.apply_next_style);
+    assert_eq!(os.text_frame.map(|t| (t.inset, t.ignore_wrap)), Some(([1.0, 2.0, 3.0, 4.0], true)));
+
+    // Keys outside the General options, a misspelled key and a word for the inset are refused.
+    for bad in [json!({"autoSize": "heightOnly"}), json!({"insets": 4}), json!({"inset": "wide"}), json!({"verticalJustification": "middle"})] {
+        let p = json!({"name": name, "textFrame": bad});
+        assert!(s.execute("style.object.edit", &p).is_err(), "{bad}");
+    }
+    // A style that already holds 60 columns (as a file can give it) takes other edits, and 60
+    // given again is refused.
+    {
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let st = d.styles_mut().object.iter_mut().find(|o| o.name == name).unwrap();
+        st.text_frame.as_mut().unwrap().columns = 60;
+    }
+    s.execute("style.object.edit", &json!({"name": name, "textFrame": {"inset": 2}})).unwrap();
+    assert!(s.execute("style.object.edit", &json!({"name": name, "textFrame": {"columns": 60}})).is_err());
+}
+
+/// A new text frame takes every part of the default text frame style: its Text Frame General
+/// Options (insets, columns, vertical justification), its paragraph style, fill, stroke, corners
+/// and effects. A new graphic frame takes the default graphic frame style's fill, stroke, corners
+/// and effects. Each is one undo step.
+#[test]
+fn new_frames_take_their_whole_default_object_style() {
+    use designcraft_doc::{BASIC_GRAPHICS_FRAME, BASIC_TEXT_FRAME, ItemId, VerticalJustification};
+    let mut s = session();
+    s.execute("style.paragraph.create", &json!({"name": "Box Text"})).unwrap();
+    s.execute(
+        "style.object.edit",
+        &json!({"name": BASIC_TEXT_FRAME, "paragraphStyle": "Box Text", "fill": "[Paper]", "stroke": {"swatch": "[Black]", "weight": 3},
+                "corners": {"shape": "rounded", "size": 8}, "feather": 4,
+                "textFrame": {"inset": 6, "columns": 2, "verticalJustification": "center"}}),
+    )
+    .unwrap();
+    s.execute(
+        "style.object.edit",
+        &json!({"name": BASIC_GRAPHICS_FRAME, "fill": "[Paper]", "stroke": {"swatch": "[Black]", "weight": 2}, "corners": {"shape": "rounded", "size": 5}, "feather": 3}),
+    )
+    .unwrap();
+    let item = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().clone();
+    let undo = |s: &Session| s.doc().unwrap().history.undo.len();
+
+    let before = undo(&s);
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 236, 236], "content": "text", "text": "One\nTwo", "caret": false})).unwrap();
+    assert_eq!(undo(&s), before + 1);
+    let t = item(&s, r["id"].as_u64().unwrap());
+    let o = &t.text_frame().unwrap().options;
+    assert_eq!((o.inset, o.columns, o.vertical_justification), ([6.0; 4], 2, VerticalJustification::Center));
+    assert_eq!((t.fill.swatch.as_str(), t.stroke.weight, t.effects.feather), ("[Paper]", 3.0, 4.0));
+    assert!(!t.corners.is_none(), "the style's corners");
+    let d = &s.doc().unwrap().doc;
+    let st = d.story(t.text_frame().unwrap().story).unwrap();
+    assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Box Text", "Box Text"]);
+    // An oval text frame takes the style too.
+    let r = s.execute("frame.create", &json!({"rect": [300, 36, 500, 236], "content": "text", "shape": "ellipse"})).unwrap();
+    let e = item(&s, r["id"].as_u64().unwrap());
+    assert_eq!((e.text_frame().unwrap().options.columns, e.fill.swatch.as_str()), (2, "[Paper]"));
+
+    let before = undo(&s);
+    let g = s.execute("frame.create", &json!({"rect": [36, 300, 136, 400], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+    assert_eq!(undo(&s), before + 1);
+    let g = item(&s, g);
+    assert_eq!(
+        (g.object_style.as_str(), g.fill.swatch.as_str(), g.stroke.swatch.as_str(), g.stroke.weight, g.effects.feather),
+        (BASIC_GRAPHICS_FRAME, "[Paper]", "[Black]", 2.0, 3.0)
+    );
+    assert!(!g.corners.is_none(), "the style's corners");
+    // Applying the style to the new frames changes nothing: they already have all of it.
+    let rev = s.doc().unwrap().revision;
+    s.execute("style.object.apply", &json!({"name": BASIC_GRAPHICS_FRAME, "ids": [g.id.0]})).unwrap();
+    s.execute("style.object.apply", &json!({"name": BASIC_TEXT_FRAME, "ids": [t.id.0]})).unwrap();
+    assert_eq!(s.doc().unwrap().revision, rev);
+}
+
+/// In a new document the built-in graphic frame style sets no stroke, so a new graphic frame and a
+/// placed image have no border.
+#[test]
+fn new_graphic_frames_have_no_stroke_in_a_new_document() {
+    use designcraft_color::swatch::NONE as NONE_SWATCH;
+    use designcraft_doc::{BASIC_GRAPHICS_FRAME, ItemId};
+    let mut s = session();
+    let style = s.doc().unwrap().doc.styles.object_style(BASIC_GRAPHICS_FRAME).unwrap().stroke.clone();
+    assert_eq!(style.map(|st| st.swatch), Some(NONE_SWATCH.to_string()));
+    let g = s.execute("frame.create", &json!({"rect": [36, 36, 136, 136], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.item(ItemId(g)).unwrap().stroke.swatch, NONE_SWATCH);
+}
+
+/// A stroke added to a style that set none reaches a drawn shape still carrying its default 1 pt
+/// stroke and a frame with none, and leaves a shape or text frame with its own stroke.
+#[test]
+fn a_stroke_added_to_an_object_style_reaches_default_strokes() {
+    use designcraft_doc::ItemId;
+    let mut s = session();
+    s.execute("style.object.create", &json!({"name": "Boxed", "fromSelection": false})).unwrap();
+    let frame = |s: &mut Session, x: f64, content: &str| {
+        s.execute("frame.create", &json!({"rect": [x, 36, x + 50.0, 86], "content": content, "caret": false})).unwrap()["id"].as_u64().unwrap()
+    };
+    let (shape, text, own) = (frame(&mut s, 36.0, "unassigned"), frame(&mut s, 100.0, "text"), frame(&mut s, 200.0, "unassigned"));
+    let stroked_text = frame(&mut s, 300.0, "text");
+    s.execute("object.stroke", &json!({"ids": [own], "weight": 9})).unwrap();
+    s.execute("object.stroke", &json!({"ids": [stroked_text], "weight": 1})).unwrap();
+    s.execute("style.object.apply", &json!({"name": "Boxed", "ids": [shape, text, own, stroked_text]})).unwrap();
+    let r = s.execute("style.object.edit", &json!({"name": "Boxed", "stroke": {"weight": 4}})).unwrap();
+    assert_eq!(r["updated"], 2, "{r}");
+    let weight = |s: &Session, id: u64| s.doc().unwrap().doc.item(ItemId(id)).unwrap().stroke.weight;
+    assert_eq!((weight(&s, shape), weight(&s, text), weight(&s, own)), (4.0, 4.0, 9.0));
+    assert_eq!(weight(&s, stroked_text), 1.0, "a text frame's own 1 pt stroke stays");
+}
+
+/// A paragraph-style edit of an object style reaches each paragraph still in the old style, and a
+/// paragraph given another style keeps it.
+#[test]
+fn an_object_style_edit_restyles_paragraph_by_paragraph() {
+    use designcraft_doc::ItemId;
+    let mut s = session();
+    for n in ["Body", "Lead", "Own"] {
+        s.execute("style.paragraph.create", &json!({"name": n})).unwrap();
+    }
+    s.execute("style.object.create", &json!({"name": "Boxed", "fromSelection": false, "paragraphStyle": "Body"})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 336, 336], "content": "text", "text": "One\nTwo\nThree", "caret": false})).unwrap();
+    let (id, story) = (r["id"].as_u64().unwrap(), r["story"].clone());
+    s.execute("style.object.apply", &json!({"name": "Boxed", "ids": [id]})).unwrap();
+    s.execute("text.select", &json!({"story": story, "anchor": 4, "focus": 7})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Own"})).unwrap();
+    s.execute("style.object.edit", &json!({"name": "Boxed", "paragraphStyle": "Lead"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let sid = d.item(ItemId(id)).unwrap().text_frame().unwrap().story;
+    assert_eq!(d.story(sid).unwrap().paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Lead", "Own", "Lead"]);
+}
+
+/// A text frame anchored in a story (as IDML import places one) takes a new paragraph style of
+/// its object style like a frame on the page.
+#[test]
+fn an_object_style_edit_restyles_an_anchored_text_frame() {
+    use designcraft_doc::ItemId;
+    let mut s = session();
+    s.execute("style.paragraph.create", &json!({"name": "Body"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Lead"})).unwrap();
+    s.execute("style.object.create", &json!({"name": "Sidebar", "fromSelection": false, "paragraphStyle": "Body"})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 136, 86], "content": "text", "text": "Inner", "caret": false})).unwrap();
+    let (inner, inner_story) = (ItemId(r["id"].as_u64().unwrap()), designcraft_doc::StoryId(r["story"].as_u64().unwrap()));
+    s.execute("style.object.apply", &json!({"name": "Sidebar", "ids": [inner.0]})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 200, 400, 400], "content": "text", "text": "Before after.", "caret": false})).unwrap();
+    let host = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+    {
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let it = d.item(inner).unwrap().clone();
+        std::sync::Arc::make_mut(&mut d.spreads[0]).items.retain(|i| i.id != inner);
+        d.story_mut(host).unwrap().insert_object(7, designcraft_doc::AnchoredObject::new(it, Default::default()));
+    }
+    let r = s.execute("style.object.edit", &json!({"name": "Sidebar", "paragraphStyle": "Lead"})).unwrap();
+    assert_eq!(r["restyled"], 1, "{r}");
+    assert_eq!(s.doc().unwrap().doc.story(inner_story).unwrap().paras[0].style, "Lead");
+}
+
 #[test]
 fn object_style_effects_reach_grouped_and_anchored_items() {
     use designcraft_doc::ItemId;
@@ -790,8 +1611,39 @@ fn object_style_effects_reach_grouped_and_anchored_items() {
     assert_eq!(back.doc().unwrap().doc.styles.object_style("Photo").unwrap().effects.as_ref().unwrap().drop_shadow.opacity, 1.0);
 }
 
+/// `png` (a PNG file's bytes) made larger than the auto-embed limit for small bitmaps (48 KiB) by
+/// a private ancillary chunk of noise before `IEND`, which decoders skip: placed or relinked from
+/// disk, it links instead of being kept in the document. Its pixels stay as they were, so two
+/// files of one length stay of one length.
+pub(crate) fn past_auto_embed(png: &[u8]) -> Vec<u8> {
+    const PAD: u32 = 64 * 1024;
+    let iend = png.len().checked_sub(12).filter(|&at| png.starts_with(b"\x89PNG\r\n\x1a\n") && &png[at + 4..at + 8] == b"IEND");
+    let at = iend.expect("a PNG ending in IEND");
+    let crc32 = |bytes: &[u8]| {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    };
+    // Ancillary, private, safe to copy; xorshift bytes, which don't compress.
+    let mut body = b"dcPd".to_vec();
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    body.extend((0..PAD).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()[0]
+    }));
+    let crc = crc32(&body);
+    [&png[..at], &PAD.to_be_bytes()[..], &body[..], &crc.to_be_bytes()[..], &png[at..]].concat()
+}
+
 /// Unicode text per page, through hayro's interpreter (ToUnicode / ActualText).
-fn pdf_text(bytes: &[u8]) -> Vec<String> {
+pub(crate) fn pdf_text(bytes: &[u8]) -> Vec<String> {
     use hayro_interpret::font::Glyph;
     use hayro_interpret::{
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
@@ -856,6 +1708,33 @@ fn export_pdf_of_the_sample() {
     assert!(s.execute("file.exportPdf", &json!({"standard": "bogus"})).is_err());
 }
 
+/// A value the object (or the new-shape default) already has records no undo step.
+#[test]
+fn unchanged_object_values_add_no_undo_step() {
+    let mut s = session();
+    let id = s.execute("frame.create", &json!({"rect": [36, 36, 300, 200]})).unwrap()["id"].as_u64().unwrap();
+    let steps = |s: &Session| s.doc().unwrap().history.undo.len();
+    for ids in [json!([id]), json!([])] {
+        s.execute("selection.set", &json!({"ids": ids})).unwrap();
+        let before = steps(&s);
+        for (k, (cmd, params)) in [("object.fill", json!({"swatch": "[Black]"})), ("object.defaultFillStroke", json!({}))].iter().enumerate() {
+            s.execute(cmd, params).unwrap();
+            assert_eq!(steps(&s), before + k + 1, "{cmd} {ids}");
+            let doc = s.doc().unwrap().doc.clone();
+            s.execute(cmd, params).unwrap();
+            assert_eq!(steps(&s), before + k + 1, "{cmd} {ids} again");
+            assert!(std::sync::Arc::ptr_eq(&doc, &s.doc().unwrap().doc), "{cmd} {ids}");
+        }
+    }
+    // Hiding a hidden object changes nothing either, but still deselects it.
+    s.execute("object.hide", &json!({"ids": [id]})).unwrap();
+    s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+    let before = steps(&s);
+    s.execute("object.hide", &json!({"ids": [id]})).unwrap();
+    assert_eq!(steps(&s), before);
+    assert!(s.doc().unwrap().selection.items.is_empty());
+}
+
 #[test]
 fn object_set_flags_and_wrap_invert() {
     let mut s = session();
@@ -871,7 +1750,7 @@ fn object_set_flags_and_wrap_invert() {
     s.execute("selection.set", &json!({"ids": [id]})).unwrap();
     s.execute("object.textWrap", &json!({"mode": "boundingBox", "invert": true})).unwrap();
     assert!(item(&s).wrap.invert);
-    // Side and contour type keep the mode; contour types that need the image aren't accepted.
+    // Side and contour type keep the mode; unknown contour types aren't accepted.
     s.execute("object.textWrap", &json!({"mode": "contour"})).unwrap();
     s.execute("object.textWrap", &json!({"side": "largestArea", "contour": "graphicFrame"})).unwrap();
     let w = item(&s).wrap;
@@ -879,7 +1758,7 @@ fn object_set_flags_and_wrap_invert() {
         (w.mode, w.side, w.contour),
         (designcraft_doc::WrapMode::Contour, designcraft_doc::WrapSide::LargestArea, designcraft_doc::ContourType::GraphicFrame)
     );
-    assert!(s.execute("object.textWrap", &json!({"contour": "detectEdges"})).is_err());
+    assert!(s.execute("object.textWrap", &json!({"contour": "imagePath"})).is_err());
     assert!(s.execute("object.textWrap", &json!({"side": "middle"})).is_err());
 }
 
@@ -918,12 +1797,12 @@ fn custom_wrap_path_follows_resize_and_yields_to_offsets() {
     ));
     s.edit(|d, _| {
         if let Some(it) = d.item_mut(id) {
-            it.wrap.path = Some(custom.clone());
+            it.wrap.path = Some(Box::new(custom.clone()));
         }
         Ok(())
     })
     .unwrap();
-    let wrap_path = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().wrap.path.clone();
+    let wrap_path = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().wrap.path.as_deref().cloned();
     // Side and mode keep the boundary.
     s.execute("object.textWrap", &json!({"side": "rightSide"})).unwrap();
     s.execute("object.textWrap", &json!({"mode": "contour"})).unwrap();
@@ -956,7 +1835,7 @@ fn gridify_while_drawing_frames() {
     }
     s.pointer(&PointerEvent::new(PointerKind::Up, 312.0, 212.0), v).unwrap();
     let d = &s.doc().unwrap().doc;
-    let new: Vec<_> = d.spreads[0].items[n0..].iter().map(|i| i.bounds()).collect();
+    let new: Vec<_> = d.spreads[0].items.iter().skip(n0).map(|i| i.bounds()).collect();
     assert_eq!(new.len(), 4, "2 columns × 2 rows");
     assert!((new[0].width() - 100.0).abs() < 1e-6 && (new[1].x0 - 212.0).abs() < 1e-6, "12 pt gutters: {new:?}");
     s.execute("edit.undo", &json!({})).unwrap();
@@ -1721,6 +2600,298 @@ fn a_line_fits_when_its_baseline_does() {
     assert!(overset(&mut s, 50.0), "a baseline below the frame still oversets the line");
 }
 
+/// Clear Overrides puts a text frame's story back in its object style's paragraph style, as
+/// applying the style does; and a style's feather choke is kept to 0–100 %, as IDML reads it.
+#[test]
+fn object_style_clear_overrides_restores_the_paragraph_style_and_choke_is_clamped() {
+    let mut s = session();
+    s.execute("style.paragraph.create", &json!({"name": "Caption"})).unwrap();
+    s.execute("style.object.create", &json!({"name": "Captioned", "fromSelection": false, "paragraphStyle": "Caption"})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text", "text": "One\nTwo"})).unwrap();
+    let (id, sid) = (f["id"].as_u64().unwrap(), designcraft_doc::StoryId(f["story"].as_u64().unwrap()));
+    s.execute("style.object.apply", &json!({"name": "Captioned", "ids": [id]})).unwrap();
+    let styles = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().paras.iter().map(|p| p.style.clone()).collect::<Vec<_>>();
+    assert_eq!(styles(&s), ["Caption", "Caption"]);
+    {
+        let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let st = std::sync::Arc::make_mut(doc.stories.get_mut(&sid).unwrap());
+        st.paras[1].style = designcraft_doc::BASIC_PARAGRAPH.into();
+    }
+    let r = s.execute("style.object.clearOverrides", &json!({"ids": [id]})).unwrap();
+    assert_eq!(r["changed"], 1);
+    assert_eq!(styles(&s), ["Caption", "Caption"]);
+    let r = s.execute("style.object.clearOverrides", &json!({"ids": [id]})).unwrap();
+    assert_eq!(r["changed"], 0, "nothing left to clear");
+
+    s.execute("style.object.create", &json!({"name": "Soft", "fromSelection": false, "effects": {"feather": 4, "featherOptions": {"choke": 150}}}))
+        .unwrap();
+    let fx = s.doc().unwrap().doc.styles.object_style("Soft").unwrap().effects.clone().unwrap();
+    assert_eq!(fx.feather_options.choke, 100.0);
+}
+
+#[test]
+fn free_transform_scales_with_contents_rotates_reflects_shears_and_moves() {
+    // The Free Transform tool as InDesign documents it (and Chris Nielsen's "The Adobe InDesign
+    // Toolbox", 13:23–13:48): inside the box it moves, a handle scales (contents too; Shift keeps
+    // proportions, Alt from the centre), past the opposite edge it reflects, outside the box it
+    // rotates (Shift: 45° steps), and Cmd during a side handle's drag shears (Alt+Cmd: from the centre; a corner handle scales).
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("place.load", &json!({"base64": cmd::base64_encode(&png)})).unwrap();
+    s.execute("place.drop", &json!({"frame": f})).unwrap();
+    s.execute("selection.set", &json!({"ids": [f]})).unwrap();
+    let item = |s: &Session| s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).unwrap().clone();
+    // The frame's corners on the spread, and the picture's width there.
+    let corners = |s: &Session| {
+        let it = item(s);
+        it.path.subpaths[0].anchors.iter().map(|a| it.xf * a.p).collect::<Vec<_>>()
+    };
+    let graphic_w = |it: &designcraft_doc::Item| (it.xf * it.graphic().unwrap().xf).as_coeffs()[0];
+    let w0 = graphic_w(&item(&s));
+    s.set_tool("freeTransform");
+    assert_eq!(s.tool_id(), "freeTransform");
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let drag = |s: &mut Session, a: designcraft_geom::Point, b: designcraft_geom::Point, mods: Mods| {
+        s.pointer(&PointerEvent::new(PointerKind::Down, a.x, a.y).with_mods(mods), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, (a.x + b.x) / 2.0, (a.y + b.y) / 2.0).with_mods(mods), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, b.x, b.y).with_mods(mods), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Up, b.x, b.y).with_mods(mods), v).unwrap();
+    };
+    let none = Mods::default();
+    let near = |a: designcraft_geom::Point, x: f64, y: f64| (a.x - x).abs() < 1e-6 && (a.y - y).abs() < 1e-6;
+    // Scale: the right handle to x = 400, half as wide again, the picture with it.
+    drag(&mut s, at(300.0, 200.0), at(400.0, 200.0), none);
+    let it = item(&s);
+    assert!((it.bounds().width() - 300.0).abs() < 1e-6, "{:?}", it.bounds());
+    assert!((graphic_w(&it) / w0 - 1.5).abs() < 1e-6, "the graphic scales with its frame: {w0} → {}", graphic_w(&it));
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Reflect: the right handle dragged past the left edge, to x = 0.
+    drag(&mut s, at(300.0, 200.0), at(0.0, 200.0), none);
+    let it = item(&s);
+    assert!((it.bounds().x0 - 0.0).abs() < 1e-6 && (it.bounds().x1 - 100.0).abs() < 1e-6, "{:?}", it.bounds());
+    assert!(corners(&s)[0].x > corners(&s)[1].x, "the frame reflects: {:?}", corners(&s));
+    assert!(graphic_w(&it) < 0.0, "the graphic reflects: {:?}", it.xf);
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Rotate: just outside the top-right corner; Shift keeps to 45° steps.
+    drag(&mut s, at(308.0, 92.0), at(330.0, 160.0), none);
+    assert!(item(&s).xf.as_coeffs()[1].abs() > 1e-3, "rotated: {:?}", item(&s).xf);
+    s.execute("edit.undo", &json!({})).unwrap();
+    drag(&mut s, at(308.0, 92.0), at(330.0, 160.0), Mods { shift: true, ..none });
+    let [a, b, ..] = item(&s).xf.as_coeffs();
+    let angle = b.atan2(a).to_degrees().abs();
+    assert!(angle > 1e-3 && (angle % 45.0) < 1e-6, "a nonzero 45° step: {:?}", item(&s).xf);
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Shear: Cmd on the top handle slides the top edge, the bottom one stays.
+    drag(&mut s, at(200.0, 100.0), at(300.0, 100.0), Mods { cmd: true, ..none });
+    let c = corners(&s);
+    assert!(near(c[0], 200.0, 100.0) && near(c[1], 400.0, 100.0), "the top edge moved 100: {c:?}");
+    assert!(near(c[2], 300.0, 300.0) && near(c[3], 100.0, 300.0), "the bottom edge stayed: {c:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    // A press off the handle's centre must not add that offset to the shear.
+    drag(&mut s, at(203.0, 100.0), at(303.0, 100.0), Mods { cmd: true, ..none });
+    let c = corners(&s);
+    assert!(near(c[0], 200.0, 100.0) && near(c[1], 400.0, 100.0), "the pointer moved 100, not 103: {c:?}");
+    assert!(near(c[2], 300.0, 300.0) && near(c[3], 100.0, 300.0), "the bottom edge stayed: {c:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Alt+Cmd on the right handle: from the centre, both sides slide.
+    drag(&mut s, at(300.0, 200.0), at(300.0, 250.0), Mods { cmd: true, alt: true, ..none });
+    let c = corners(&s);
+    assert!(near(c[1], 300.0, 150.0) && near(c[0], 100.0, 50.0), "right side down 50, left side up 50: {c:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Move: inside the box.
+    drag(&mut s, at(200.0, 200.0), at(200.0, 250.0), none);
+    assert!(near(corners(&s)[0], 100.0, 150.0), "{:?}", corners(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(near(corners(&s)[0], 100.0, 100.0) && (item(&s).bounds().width() - 200.0).abs() < 1e-6, "every gesture undoes in one step");
+    // A turned frame scales along its own axes, the picture with it.
+    s.execute("transform.rotate", &json!({"ids": [f], "angle": 30})).unwrap();
+    let spread_graphic_w = |s: &Session| {
+        let it = item(s);
+        let [a, b, ..] = (it.xf * it.graphic().unwrap().xf).as_coeffs();
+        a.hypot(b)
+    };
+    let (turned, g0) = (item(&s).xf, spread_graphic_w(&s));
+    let from = turned * designcraft_geom::Point::new(300.0, 200.0);
+    let to = turned * designcraft_geom::Point::new(400.0, 200.0);
+    drag(&mut s, at(from.x, from.y), at(to.x, to.y), none);
+    assert!(spread_graphic_w(&s) > g0 * 1.2, "the picture in a turned frame scales with it: {g0} → {}", spread_graphic_w(&s));
+    s.execute("edit.undo", &json!({})).unwrap();
+    // Cmd on its top handle shears along its own axes: the top edge slides, the bottom one stays.
+    let own = |x: f64, y: f64| turned * designcraft_geom::Point::new(x, y);
+    let (grab, drop) = (own(200.0, 100.0), own(300.0, 100.0));
+    drag(&mut s, at(grab.x, grab.y), at(drop.x, drop.y), Mods { cmd: true, ..none });
+    let c = corners(&s);
+    let at_spread = |a: designcraft_geom::Point, b: designcraft_geom::Point| (a - b).hypot() < 1e-6;
+    assert!(at_spread(c[0], own(200.0, 100.0)) && at_spread(c[1], own(400.0, 100.0)), "the top edge slid along its own axis: {c:?}");
+    assert!(at_spread(c[2], own(300.0, 300.0)) && at_spread(c[3], own(100.0, 300.0)), "the bottom edge stayed: {c:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    // The picture selected (Direct Selection), then Free Transform: the frame's handles work.
+    s.set_tool("directSelection");
+    s.execute("selection.set", &json!({"ids": [f], "content": true})).unwrap();
+    s.set_tool("freeTransform");
+    assert!(!s.doc().unwrap().selection.content, "Free Transform works on the frame");
+    drag(&mut s, at(300.0, 200.0), at(400.0, 200.0), none);
+    assert!((item(&s).bounds().width() - 300.0).abs() < 1e-6, "{:?}", item(&s).bounds());
+    s.execute("edit.undo", &json!({})).unwrap();
+    // A double click on the frame keeps the frame selected.
+    s.pointer(&PointerEvent::new(PointerKind::Down, at(200.0, 200.0).x, at(200.0, 200.0).y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, at(200.0, 200.0).x, at(200.0, 200.0).y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Down, at(200.0, 200.0).x, at(200.0, 200.0).y).with_clicks(2), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, at(200.0, 200.0).x, at(200.0, 200.0).y), v).unwrap();
+    assert!(!s.doc().unwrap().selection.content);
+}
+
+#[test]
+fn free_transform_shear_repeats_about_the_reference_point_and_is_named_for_what_it_commits() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [500, 400, 700, 600]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.set_tool("freeTransform");
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let cmd = Mods { cmd: true, ..Mods::default() };
+    let (top, moved) = (at(200.0, 100.0), at(300.0, 100.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, top.x, top.y).with_mods(cmd), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, moved.x, moved.y).with_mods(cmd), v).unwrap();
+    // Cmd released mid-drag: the gesture ends as a resize, not a shear.
+    let (x, y) = (moved.x, moved.y - 20.0);
+    s.pointer(&PointerEvent::new(PointerKind::Drag, x, y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, x, y), v).unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    assert!(s.execute("transform.again", &json!({})).is_err(), "a resize is not a transform to repeat");
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    assert_eq!(s.execute("edit.undo", &json!({})).unwrap()["undone"], "Resize");
+
+    // A shear drag: undo is named for it, and Transform Again shears the next selection about its
+    // own bottom middle, not about the point the drag used.
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Down, top.x, top.y).with_mods(cmd), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, moved.x, moved.y).with_mods(cmd), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, moved.x, moved.y).with_mods(cmd), v).unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    let before = s.doc().unwrap().doc.item(designcraft_doc::ItemId(b)).unwrap().bounds();
+    s.execute("transform.again", &json!({})).unwrap();
+    let after = s.doc().unwrap().doc.item(designcraft_doc::ItemId(b)).unwrap().bounds();
+    assert!((after.y1 - before.y1).abs() < 1e-6 && (after.y0 - before.y0).abs() < 1e-6, "the shear keeps its height");
+    // The bottom edge stays where it was (the shear is about this frame's own bottom middle) and
+    // the top edge slides right.
+    assert!((after.x0 - before.x0).abs() < 1e-6, "the bottom edge stayed: {before:?} → {after:?}");
+    assert!(after.x1 > before.x1 + 1.0, "the top edge slid: {before:?} → {after:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.execute("edit.undo", &json!({})).unwrap()["undone"], "Shear");
+}
+
+#[test]
+fn transform_again_repeats_an_own_axis_shear_along_the_turned_frames_own_axes() {
+    let mut s = session();
+    let a = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300]})).unwrap()["id"].as_u64().unwrap();
+    for id in [a, b] {
+        s.execute("transform.rotate", &json!({"ids": [id], "angle": 30})).unwrap();
+    }
+    let xf = |s: &Session, id: u64| s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().xf.as_coeffs();
+    assert_eq!(xf(&s, a), xf(&s, b));
+    let inner = s.doc().unwrap().doc.item(designcraft_doc::ItemId(a)).unwrap().inner_bounds();
+    // The drag: a turned frame's top handle, shearing along its own axes about its bottom middle.
+    s.execute("selection.set", &json!({"ids": [a]})).unwrap();
+    s.execute(
+        "transform.shear",
+        &json!({"ids": [a], "angle": 14.0, "axis": "horizontal", "origin": [inner.center().x, inner.y1], "ref": 7, "own": true}),
+    )
+    .unwrap();
+    s.execute("selection.set", &json!({"ids": [b]})).unwrap();
+    s.execute("transform.again", &json!({})).unwrap();
+    let (xa, xb) = (xf(&s, a), xf(&s, b));
+    assert!(xa.iter().zip(xb).all(|(p, q)| (p - q).abs() < 1e-9), "the repeat shears as the drag did: {xa:?} vs {xb:?}");
+}
+
+#[test]
+fn undo_and_redo_keep_free_transform_on_the_frame() {
+    let mut s = session();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool("directSelection");
+    s.execute("selection.set", &json!({"ids": [f], "content": true})).unwrap();
+    s.execute("transform.move", &json!({"ids": [f], "dx": 10, "dy": 0})).unwrap();
+    s.set_tool("freeTransform");
+    assert!(!s.doc().unwrap().selection.content);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().selection.content, "undo restores a selection with the graphic selected");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().selection.content);
+}
+
+#[test]
+fn undo_keeps_a_text_selection_from_leaving_free_transform_without_handles() {
+    let mut s = session();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "text", "text": "Hello"})).unwrap();
+    let (id, sid) = (f["id"].as_u64().unwrap(), f["story"].as_u64().unwrap());
+    s.execute("text.select", &json!({"story": sid, "anchor": 1, "focus": 3})).unwrap();
+    s.execute("type.char", &json!({"attrs": {"size": 20}})).unwrap();
+    s.set_tool("freeTransform");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.redo", &json!({})).unwrap();
+    let sel = &s.doc().unwrap().selection;
+    assert!(sel.text.is_none() && sel.items.iter().any(|i| i.0 == id), "the frame is selected, not the text: {sel:?}");
+}
+
+#[test]
+fn free_transform_moves_path_text_frame_without_editing_its_brackets() {
+    use designcraft_tools::{Overlay, PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("type.onPath", &json!({"id": f, "text": "Path text", "start": 50})).unwrap();
+    s.execute("selection.set", &json!({"ids": [f]})).unwrap();
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    s.set_tool("selection");
+    assert!(s.overlays(v).iter().any(|o| matches!(o, Overlay::Line { .. })), "Selection exposes path brackets");
+    s.set_tool("freeTransform");
+    assert!(!s.overlays(v).iter().any(|o| matches!(o, Overlay::Line { .. })), "Free Transform hides path brackets");
+    let layout = s.layout();
+    let at = |x| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, 100.0));
+    let a = at(150.0);
+    let b = at(180.0);
+    let undo = s.doc().unwrap().history.undo.len();
+    for (kind, p) in [(PointerKind::Down, a), (PointerKind::Drag, b), (PointerKind::Up, b)] {
+        s.pointer(&PointerEvent::new(kind, p.x, p.y), v).unwrap();
+    }
+    let item = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).unwrap();
+    assert!((item.bounds().x0 - 130.0).abs() < 1e-6, "the frame moved: {:?}", item.bounds());
+    let designcraft_doc::Content::Text(tf) = &item.content else { panic!("text frame") };
+    assert_eq!(tf.options.path.as_ref().unwrap().start, 50.0, "the text start stays unchanged");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).unwrap().bounds().x0, 100.0);
+}
+
+#[test]
+fn free_transform_moves_at_the_selection_corner_widget_without_editing_corners() {
+    use designcraft_tools::{Overlay, PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let f = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("selection.set", &json!({"ids": [f]})).unwrap();
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    s.set_tool("selection");
+    let widget = s.overlays(v).into_iter().find_map(|o| if let Overlay::LiveCornerWidget(p) = o { Some(p) } else { None }).unwrap();
+    s.set_tool("freeTransform");
+    assert!(!s.overlays(v).iter().any(|o| matches!(o, Overlay::LiveCornerWidget(_) | Overlay::LiveCornerDiamond(_))));
+    let before = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).unwrap().clone();
+    let end = widget + designcraft_geom::Vec2::new(20.0, 20.0);
+    for (kind, p) in [(PointerKind::Down, widget), (PointerKind::Drag, end), (PointerKind::Up, end)] {
+        s.pointer(&PointerEvent::new(kind, p.x, p.y), v).unwrap();
+    }
+    let item = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f)).unwrap();
+    assert_eq!(item.corners, before.corners);
+    assert_eq!(item.bounds().origin(), before.bounds().origin() + designcraft_geom::Vec2::new(20.0, 20.0));
+}
+
 #[test]
 fn parent_resize_tool_previews_cancels_commits_and_undoes_on_the_selected_spread() {
     use designcraft_tools::{Mods, Overlay, PointerEvent, PointerKind};
@@ -1963,6 +3134,39 @@ fn direct_selection_pulls_one_corner_of_an_unselected_frame() {
     assert!(corners(&s).iter().zip(&before).all(|(p, q)| (p.y - q.y - 50.0).abs() < 1e-6), "{:?}", corners(&s));
 }
 
+/// Issue #2564: with Direct Selection, pressing a point of a path that isn't selected selects
+/// that point (drawn solid), whether the press is a click or a drag.
+#[test]
+fn direct_selection_press_on_an_unselected_path_selects_the_point() {
+    use designcraft_tools::{PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let id = s.execute("path.create", &json!({"anchors": [{"p": [100, 300]}, {"p": [300, 400]}]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool("directSelection");
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let item = designcraft_doc::ItemId(id);
+    // A click on the end point.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let p = at(300.0, 400.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, p.x, p.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, p.x, p.y), v).unwrap();
+    let sel = s.doc().unwrap().selection.clone();
+    assert_eq!(sel.items, [item]);
+    assert_eq!(sel.anchors, [(item, 0, 1)], "the clicked point is selected");
+    // A drag from the start point: it moves and stays selected.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let (a, b) = (at(100.0, 300.0), at(100.0, 250.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, a.x, a.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, a.x, a.y - 20.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, b.x, b.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, b.x, b.y), v).unwrap();
+    let st = s.doc().unwrap();
+    let it = st.doc.item(item).unwrap();
+    assert!((it.xf * it.path.subpaths[0].anchors[0].p - designcraft_geom::Point::new(100.0, 250.0)).hypot() < 1e-6);
+    assert_eq!(st.selection.anchors, [(item, 0, 0)], "the dragged point is selected");
+}
+
 #[test]
 fn direct_selection_on_a_selected_frame_deletes_only_its_image() {
     use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
@@ -2008,6 +3212,252 @@ fn direct_selection_on_a_selected_frame_deletes_only_its_image() {
     s.pointer(&PointerEvent::new(PointerKind::Up, 340.0, 140.0), v).unwrap();
     let st = s.doc().unwrap();
     assert!(st.selection.content && st.selection.items == [designcraft_doc::ItemId(holder)], "the pasted-in items are selected: {:?}", st.selection);
+}
+
+/// Beside an object with text on both sides, every line stays within its segment, however many
+/// lines the paragraph needs (the breaker's segment estimate can run out on narrow segments; a
+/// line it set for the whole column ran across the object).
+#[test]
+fn every_line_beside_a_wrap_stays_within_its_segment() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"facingPages": false})).unwrap();
+    // Placeholder text: paragraphs of a few sentences, some of them starting beside the object.
+    let t = s.execute("frame.create", &json!({"rect": [36, 36, 576, 756], "content": "text", "text": ""})).unwrap();
+    s.execute("type.fillWithPlaceholder", &json!({})).unwrap();
+    s.execute("selection.set", &json!({"ids": []})).unwrap();
+    s.execute("frame.create", &json!({"rect": [196, 160, 416, 490]})).unwrap();
+    s.execute("object.textWrap", &json!({"mode": "boundingBox", "offset": 6})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    let c = s.cache.get(d, designcraft_doc::StoryId(t["story"].as_u64().unwrap()), None);
+    let mut beside = 0;
+    for l in c.frames.iter().flat_map(|f| &f.lines) {
+        let end = l.glyphs.iter().filter(|g| g.visible).map(|g| g.x + g.adv).fold(l.x0, f64::max);
+        assert!(end <= l.x1 + 0.5, "line at {} runs to {end}, past its segment {}..{}", l.baseline, l.x0, l.x1);
+        beside += usize::from(l.x1 < 400.0 || l.x0 > 400.0);
+    }
+    assert!(beside > 20, "lines on both sides of the object: {beside}");
+}
+
+fn load_test_images(s: &mut Session, count: usize) {
+    let sources: Vec<_> = (0..count)
+        .map(|i| {
+            let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![(i % 255) as u8; 40 * 20 * 4] }.to_png();
+            json!({"base64": cmd::base64_encode(&png), "name": format!("{i}.png")})
+        })
+        .collect();
+    s.execute("place.load", &json!({"files": sources})).unwrap();
+}
+
+#[test]
+fn image_queue_places_in_order_and_retains_remainder() {
+    let mut s = session();
+    load_test_images(&mut s, 5);
+    let first = s.loaded.unwrap().asset;
+    s.execute("place.drop", &json!({"x": 10, "y": 20})).unwrap();
+    assert_eq!(s.tool_id(), "placeGun");
+    let item = s.doc().unwrap().doc.spreads[0].items.last().unwrap();
+    assert!(matches!(&item.content, designcraft_doc::Content::Graphic(g) if g.asset == first));
+    let r = s.execute("place.grid", &json!({"rect": [0, 0, 206, 50], "columns": 2, "rows": 1})).unwrap();
+    assert_eq!(r["remaining"], 2);
+    let id = designcraft_doc::ItemId(r["ids"][1].as_u64().unwrap());
+    let item = s.doc().unwrap().doc.item(id).unwrap();
+    assert_eq!(item.bounds(), designcraft_geom::Rect::new(106.0, 0.0, 206.0, 50.0));
+    if let designcraft_doc::Content::Graphic(g) = &item.content {
+        assert_eq!(s.doc().unwrap().doc.assets[&g.asset].name, "2.png");
+    } else {
+        panic!("expected graphic");
+    }
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().doc.item(id).is_none(), "the whole grid is one undo step");
+    s.execute("place.cancel", &json!({})).unwrap();
+    assert!(s.loaded.is_none() && s.loaded_queue.is_empty());
+    assert_eq!(s.tool_id(), "selection");
+}
+
+#[test]
+fn image_grid_and_load_fail_atomically() {
+    let mut s = session();
+    load_test_images(&mut s, 3);
+    let before = s.doc().unwrap().doc.clone();
+    let first = s.loaded.unwrap().asset;
+    assert!(s.execute("place.load", &json!({"files": [{"base64": "bad"}]})).is_err());
+    assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+    assert_eq!(s.loaded.unwrap().asset, first);
+    for params in [
+        json!({"columns": 0}),
+        json!({"columns": 101}),
+        json!({"rows": 1.5}),
+        json!({"gutter": -1}),
+        json!({"columnGutter": -1}),
+        json!({"rowGutter": "bad"}),
+        json!({"columns": 3, "gutter": 1000}),
+        json!({"columns": 2, "columnGutter": 100}),
+        json!({"rows": 2, "rowGutter": 100}),
+    ] {
+        let mut p = params;
+        p["rect"] = json!([0, 0, 100, 100]);
+        assert!(s.execute("place.grid", &p).is_err());
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        assert_eq!(s.loaded_queue.len(), 2);
+    }
+    assert!(s.execute("place.contactSheet", &json!({"margin": 10000})).is_err());
+    assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+}
+
+#[test]
+fn contact_sheet_adds_pages_and_undoes_as_one_edit() {
+    let mut s = session();
+    load_test_images(&mut s, 25);
+    let pages = s.doc().unwrap().doc.page_count();
+    let r = s.execute("place.contactSheet", &json!({"columns": 3, "rows": 4})).unwrap();
+    assert_eq!(r["pages"], 3);
+    assert_eq!(r["images"], 25);
+    let doc = &s.doc().unwrap().doc;
+    assert_eq!(doc.page_count(), pages + 3);
+    for page_index in pages..pages + 3 {
+        let (si, pi) = doc.page_loc(page_index).unwrap();
+        let bounds = doc.spreads[si].pages[pi].bounds();
+        let items: Vec<_> = doc.spreads[si].items.iter().filter(|i| bounds.contains(i.bounds().center())).collect();
+        assert_eq!(items.len(), if page_index == pages + 2 { 1 } else { 12 });
+        for item in items {
+            assert!(bounds.contains(item.bounds().origin()));
+        }
+    }
+    assert!(s.loaded.is_none() && s.loaded_queue.is_empty());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.page_count(), pages);
+}
+
+#[test]
+fn place_drag_arrows_make_three_by_four_grid_and_escape_cancels() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    load_test_images(&mut s, 13);
+    let v = ViewInfo::at_zoom(1.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    for key in [ToolKey::Right, ToolKey::Right, ToolKey::Up, ToolKey::Up, ToolKey::Up] {
+        s.tool_key(key, Mods::default(), v).unwrap();
+    }
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 500.0, 600.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 500.0, 600.0), v).unwrap();
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 12);
+    assert!(s.loaded.is_some() && s.loaded_queue.is_empty());
+    s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap();
+    assert!(s.loaded.is_none());
+}
+
+#[test]
+fn place_drag_cmd_and_ctrl_arrows_adjust_grid_spacing() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    load_test_images(&mut s, 4);
+    let v = ViewInfo::at_zoom(1.0);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let ctrl = Mods { ctrl: true, ..Default::default() };
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 300.0, 300.0), v).unwrap();
+    s.tool_key(ToolKey::Right, Mods::default(), v).unwrap();
+    s.tool_key(ToolKey::Up, Mods::default(), v).unwrap();
+    // Widen horizontal gap with Cmd+Right, narrow vertical gap with Ctrl+Down.
+    for _ in 0..4 {
+        assert!(s.tool_key(ToolKey::Right, cmd, v).unwrap());
+    }
+    for _ in 0..2 {
+        assert!(s.tool_key(ToolKey::Down, ctrl, v).unwrap());
+    }
+    s.pointer(&PointerEvent::new(PointerKind::Up, 300.0, 300.0), v).unwrap();
+    let items = &s.doc().unwrap().doc.spreads[0].items;
+    assert_eq!(items.len(), 4);
+    let col_gap = items[1].bounds().x0 - items[0].bounds().x1;
+    let row_gap = items[2].bounds().y0 - items[0].bounds().y1;
+    assert!(col_gap > 6.0, "expected widened column gap, got {col_gap}");
+    assert!((0.0..6.0).contains(&row_gap), "expected narrowed row gap, got {row_gap}");
+    assert!(s.loaded.is_none() && s.loaded_queue.is_empty());
+    assert_eq!(s.tool_id(), "selection");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().doc.spreads[0].items.is_empty(), "grid placement is one undo step");
+}
+
+/// With several images loaded, a release under the drag threshold is still a click: arrows set
+/// no grid then, and the next queued image lands at actual size where the press was.
+#[test]
+fn a_place_click_with_a_queue_places_the_next_image_without_a_grid() {
+    use designcraft_tools::{Cursor, Mods, Overlay, PointerEvent, PointerKind, ToolKey};
+    let mut s = session();
+    load_test_images(&mut s, 3);
+    let v = ViewInfo::at_zoom(1.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 500.0), v).unwrap();
+    s.tool_key(ToolKey::Right, Mods::default(), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 101.0, 501.0), v).unwrap();
+    assert!(s.overlays(v).is_empty(), "no frame or grid under the threshold");
+    assert_eq!(s.cursor(designcraft_geom::Point::new(101.0, 501.0), Mods::default(), v), Cursor::LoadedGraphic);
+    s.pointer(&PointerEvent::new(PointerKind::Up, 101.0, 501.0), v).unwrap();
+    let items = &s.doc().unwrap().doc.spreads[0].items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].bounds(), designcraft_geom::Rect::new(100.0, 500.0, 140.0, 520.0), "actual size at the press");
+    assert_eq!(s.loaded_queue.len(), 1, "the next image is loaded");
+    // Past the threshold the arrows' grid shows, one cell per column.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    s.tool_key(ToolKey::Right, Mods::default(), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 306.0, 150.0), v).unwrap();
+    assert_eq!(s.overlays(v).iter().filter(|o| matches!(o, Overlay::Marquee(_))).count(), 2);
+    assert_eq!(s.cursor(designcraft_geom::Point::new(306.0, 150.0), Mods::default(), v), Cursor::Crosshair);
+}
+
+#[test]
+fn undoing_loaded_assets_cancels_every_placement_cursor() {
+    for command in ["place.drop", "place.grid", "place.contactSheet"] {
+        let mut s = session();
+        load_test_images(&mut s, 3);
+        s.execute("edit.undo", &json!({})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let params = if command == "place.contactSheet" { json!({}) } else { json!({"rect": [0, 0, 200, 200]}) };
+        assert!(s.execute(command, &params).is_err(), "{command}");
+        assert!(s.loaded.is_none(), "{command}");
+        assert!(s.loaded_queue.is_empty(), "{command}");
+        assert_eq!(s.tool_id(), "selection");
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        load_test_images(&mut s, 2);
+        assert!(s.execute("place.drop", &json!({"x": 0, "y": 0})).is_ok());
+    }
+}
+
+/// Switching, opening or closing a document empties the place cursor and leaves its tool: a click
+/// on the canvas then selects, instead of failing with nothing loaded. Another tool stays.
+#[test]
+fn changing_documents_unloads_the_place_cursor_and_its_tool() {
+    let changes: [fn(&mut Session); 3] = [
+        |s| s.set_active(0),
+        |s| {
+            s.execute("file.new", &json!({})).unwrap();
+        },
+        |s| s.close_document(1),
+    ];
+    for (n, change) in changes.into_iter().enumerate() {
+        let mut s = session();
+        s.execute("file.new", &json!({})).unwrap();
+        load_test_images(&mut s, 3);
+        assert_eq!(s.tool_id(), "placeGun");
+        change(&mut s);
+        assert!(s.loaded.is_none() && s.loaded_queue.is_empty(), "change {n}");
+        assert_eq!(s.tool_id(), "selection", "change {n}");
+        // Holding another tool, the change keeps it.
+        s.execute("file.new", &json!({})).unwrap();
+        s.set_tool("rectangle");
+        s.set_active(0);
+        assert_eq!(s.tool_id(), "rectangle", "change {n}");
+    }
+}
+
+/// Closing a background document leaves the active document's place cursor loaded.
+#[test]
+fn closing_a_background_document_keeps_the_place_cursor() {
+    let mut s = session();
+    s.execute("file.new", &json!({})).unwrap();
+    load_test_images(&mut s, 2);
+    s.close_document(0);
+    assert!(s.loaded.is_some() && s.loaded_queue.len() == 1);
+    assert_eq!(s.tool_id(), "placeGun");
 }
 
 /// Issue #1637: with several objects selected, a click on one of them (no drag) makes it the key
@@ -2158,4 +3608,486 @@ fn deleting_the_active_layer_moves_to_a_usable_layer() {
     s.active_mut().unwrap().active_layer = bottom;
     s.execute("layer.delete", &json!({"id": bottom.0})).unwrap();
     assert_eq!(s.doc().unwrap().active_layer, artwork);
+}
+
+/// A preview that fails leaves the gesture's starting document with the revision it began at,
+/// so a cache keyed by revision does not show the previous preview's contents.
+#[test]
+fn a_failed_preview_puts_back_the_revision_the_gesture_began_at() {
+    let mut s = session();
+    let id = s.execute("frame.create", &json!({"rect": [36, 36, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let (start, before) = (s.doc().unwrap().doc.clone(), s.doc().unwrap().revision);
+    s.begin_interaction("Move").unwrap();
+    s.preview("transform.move", json!({"ids": [id], "dx": 30, "dy": 0})).unwrap();
+    let moved = s.doc().unwrap().revision;
+    assert_ne!(moved, before);
+    assert!(s.preview("transform.move", json!({"ids": [9999], "dx": 60, "dy": 0})).is_err());
+    let st = s.doc().unwrap();
+    assert!(Arc::ptr_eq(&st.doc, &start), "the document is the one the gesture began with");
+    assert_eq!(st.revision, before, "not {moved}, the revision of the previous preview");
+}
+
+#[test]
+fn dragging_a_frame_across_its_spread_renumbers_continuing_lists() {
+    // Regression: the composition cache keyed list numbering by spread address, and each preview of
+    // a drag frees the last preview's spread, so the next copy reused its address and the numbers
+    // kept the order from before the drag.
+    use designcraft_doc::{ListType, NumberStyle, NumberedList, ParaAttrs, ParaFormat, SpreadRef};
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+    let (fa, a, b, dx) = {
+        let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let lid = d.default_layer();
+        d.settings.lists.push(NumberedList { name: "Steps".into(), continue_across_stories: true });
+        let para = ParaAttrs {
+            list_type: Some(ListType::Numbers),
+            list_name: Some("Steps".into()),
+            number_style: Some(NumberStyle::Arabic),
+            number_expression: Some("^#.".into()),
+            ..Default::default()
+        };
+        let fmt = ParaFormat { para, ..Default::default() };
+        let (left, right) = (d.spreads[1].pages[0].x, d.spreads[1].pages[1].x);
+        let rect = |x: f64| designcraft_geom::Rect::new(x + 36.0, 36.0, x + 200.0, 200.0);
+        // `b` (lower id) on the right page, `a` on the left page: `a` numbers first.
+        let (_, b) = d.add_text_frame(SpreadRef::Doc(1), rect(right), lid, "b1\nb2", fmt.clone()).unwrap();
+        let (fa, a) = d.add_text_frame(SpreadRef::Doc(1), rect(left), lid, "a1\na2", fmt).unwrap();
+        (fa, a, b, right - left)
+    };
+    let cache = designcraft_compose::Cache::new();
+    let numbers = |s: &Session, sid| -> String {
+        let cs = cache.get(&s.doc().unwrap().doc, sid, None);
+        cs.frames
+            .iter()
+            .flat_map(|f| &f.lines)
+            .flat_map(|l| &l.glyphs)
+            .filter(|g| g.len == 0 && g.visible)
+            .map(|g| g.rendered_char)
+            .filter(char::is_ascii_digit)
+            .collect()
+    };
+    assert_eq!((numbers(&s, a), numbers(&s, b)), ("12".into(), "34".into()));
+    // Drag `a` onto the right page, where `b` comes first by id; the cache sees every preview.
+    s.begin_interaction("Move").unwrap();
+    for k in 1..=10 {
+        s.preview("transform.move", json!({"dx": dx * f64::from(k) / 10.0, "dy": 0, "ids": [fa.0]})).unwrap();
+        numbers(&s, a);
+        numbers(&s, b);
+    }
+    s.commit_interaction().unwrap();
+    assert_eq!((numbers(&s, b), numbers(&s, a)), ("12".into(), "34".into()));
+}
+
+#[test]
+fn selection_tool_drag_and_double_click_at_top_keeps_bottom_aligned_text_in_place() {
+    use designcraft_doc::{ItemId, SpreadRef};
+    use designcraft_geom::{Point, Rect};
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = session();
+    let r = s.execute("frame.create", &json!({"rect": [100, 100, 500, 300], "content": "text", "text": "Line one\nLine two"})).unwrap();
+    let id = ItemId(r["id"].as_u64().unwrap());
+    let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+    s.execute("object.textFrameOptions", &json!({"ids": [id.0], "verticalJustification": "bottom"})).unwrap();
+    s.execute("selection.set", &json!({"ids": [id.0]})).unwrap();
+    s.set_tool("selection");
+
+    let baselines = |s: &Session| {
+        let d = &s.doc().unwrap().doc;
+        let cs = s.cache.get(d, sid, None);
+        (!cs.is_overset(), cs.frame(id).unwrap().lines.iter().map(|l| l.baseline).collect::<Vec<_>>())
+    };
+    let (ok0, lines0) = baselines(&s);
+    assert!(ok0 && lines0.len() == 2);
+    let original = Rect::new(100.0, 100.0, 500.0, 300.0);
+
+    let v = ViewInfo { snap: designcraft_tools::SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let canvas_pt = |s: &Session, x: f64, y: f64| s.layout().to_canvas(SpreadRef::Doc(0), Point::new(x, y));
+
+    // Drag the top-center handle down to y = 200: bottom edge and text stay anchored.
+    let top = canvas_pt(&s, 300.0, 100.0);
+    let mid = canvas_pt(&s, 300.0, 200.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, top.x, top.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, mid.x, mid.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, mid.x, mid.y), v).unwrap();
+    let dragged = s.doc().unwrap().doc.item(id).unwrap().bounds();
+    let (ok1, lines1) = baselines(&s);
+    assert!(ok1 && (dragged.y0 - 200.0).abs() < 1e-6 && (dragged.y1 - 300.0).abs() < 1e-9, "{dragged:?}");
+    assert!((lines1[0] - lines0[0]).abs() < 1e-6 && (lines1[1] - lines0[1]).abs() < 1e-6, "{lines0:?} vs {lines1:?}");
+
+    // Undo and drag near the bottom edge (triggering the 1e-3 clamp): y1 still does not drift.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.item(id).unwrap().bounds(), original);
+    let top = canvas_pt(&s, 300.0, 100.0);
+    let near_bottom = canvas_pt(&s, 300.0, 299.99);
+    s.pointer(&PointerEvent::new(PointerKind::Down, top.x, top.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, near_bottom.x, near_bottom.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, near_bottom.x, near_bottom.y), v).unwrap();
+    let clamped = s.doc().unwrap().doc.item(id).unwrap().bounds();
+    assert!((clamped.y1 - 300.0).abs() < 1e-9, "bottom edge drifted on clamped drag: {clamped:?}");
+
+    // Undo and double-click the top-center handle: aligns flush with the text while bottom stays pinned.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.item(id).unwrap().bounds(), original);
+    let top = canvas_pt(&s, 300.0, 100.0);
+    let undo_before = s.doc().unwrap().history.undo.len();
+    s.pointer(&PointerEvent::new(PointerKind::DoubleClick, top.x, top.y), v).unwrap();
+    let fitted = s.doc().unwrap().doc.item(id).unwrap().bounds();
+    let (ok2, lines2) = baselines(&s);
+    assert!(ok2 && (fitted.y1 - 300.0).abs() < 1e-9 && fitted.y0 > 200.0 && fitted.x0 == 100.0 && fitted.x1 == 500.0, "{fitted:?}");
+    assert!((lines2[0] - lines0[0]).abs() < 1e-6 && (lines2[1] - lines0[1]).abs() < 1e-6, "{lines0:?} vs {lines2:?}");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.item(id).unwrap().bounds(), original);
+}
+
+/// The Eyedropper clicked on a shape while text is selected gives the text the shape's fill colour
+/// (#3497); the text frame keeps its own fill.
+#[test]
+fn the_eyedropper_on_a_shape_colours_the_selected_text() {
+    use designcraft_doc::{ItemId, SpreadRef};
+    use designcraft_geom::Point;
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = session();
+    s.execute("swatch.create", &json!({"name": "Blue", "color": {"c": 100, "m": 60, "y": 0, "k": 0}})).unwrap();
+    let shape = s.execute("frame.create", &json!({"rect": [36, 36, 136, 136]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.fill", &json!({"swatch": "Blue", "ids": [shape]})).unwrap();
+    let body = s.execute("frame.create", &json!({"rect": [36, 200, 400, 300], "content": "text", "text": "Body copy"})).unwrap();
+    let body_id = ItemId(body["id"].as_u64().unwrap());
+    s.set_tool("type");
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 0, "focus": 4})).unwrap();
+    s.execute("tool.select", &json!({"tool": "eyedropper"})).unwrap();
+
+    let pt = s.layout().to_canvas(SpreadRef::Doc(0), Point::new(80.0, 80.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, pt.x, pt.y), ViewInfo::at_zoom(1.0)).unwrap();
+    let story = s.doc().unwrap().doc.item(body_id).unwrap().text_frame().unwrap().story;
+    let st = s.doc().unwrap().doc.story(story).unwrap().clone();
+    assert_eq!(st.format_after(0).over.fill.as_deref(), Some("Blue"));
+    assert_ne!(st.format_after(5).over.fill.as_deref(), Some("Blue"), "unselected text keeps its colour");
+    assert!(s.doc().unwrap().doc.item(body_id).unwrap().fill.is_none(), "the text frame keeps its fill");
+}
+
+/// Choosing the Eyedropper while text is selected keeps the text selection active so clicking
+/// another text frame copies its formatting onto the selected text (#3264).
+#[test]
+fn switching_to_eyedropper_keeps_text_selection_and_copies_formatting() {
+    use designcraft_doc::{ItemId, SpreadRef};
+    use designcraft_geom::Point;
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = session();
+    let head = s.execute("frame.create", &json!({"rect": [36, 36, 400, 100], "content": "text", "text": "Heading"})).unwrap();
+    s.execute("text.select", &json!({"story": head["story"], "anchor": 0, "focus": 7})).unwrap();
+    s.execute("type.char", &json!({"attrs": {"fontStyle": "Bold", "size": 18}})).unwrap();
+    s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+
+    let body = s.execute("frame.create", &json!({"rect": [36, 200, 400, 300], "content": "text", "text": "Body copy"})).unwrap();
+    let body_id = ItemId(body["id"].as_u64().unwrap());
+    s.set_tool("type");
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 0, "focus": 4})).unwrap();
+    assert!(s.wants_text());
+
+    // Switching to the Eyedropper keeps the text selection active without capturing typing keys.
+    s.execute("tool.select", &json!({"tool": "eyedropper"})).unwrap();
+    let sel = s.doc().unwrap().selection.text;
+    assert_eq!(sel.map(|t| (t.story.0, t.anchor, t.focus)), Some((body["story"].as_u64().unwrap(), 0, 4)));
+    assert!(!s.wants_text());
+
+    // Clicking the header frame copies its character and paragraph formatting to the selected text.
+    let pt = s.layout().to_canvas(SpreadRef::Doc(0), Point::new(80.0, 50.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, pt.x, pt.y), ViewInfo::at_zoom(1.0)).unwrap();
+    let a = s.execute("type.selectionAttrs", &json!({})).unwrap();
+    assert_eq!((&a["chars"]["fontStyle"], &a["chars"]["size"], &a["para"]["align"]), (&json!("Bold"), &json!(18.0), &json!("center")), "{a}");
+    assert_eq!(s.doc().unwrap().selection.text, sel);
+
+    // Unselected characters in the body frame keep their original size.
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 5, "focus": 9})).unwrap();
+    assert_eq!(s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["size"], json!(12.0));
+
+    // Switching between Type, Vertical Type and Eyedropper keeps the text selection; leaving for
+    // Selection exits text selection and selects the text frame.
+    s.set_tool("type");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("verticalType");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("eyedropper");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("selection");
+    assert!(s.doc().unwrap().selection.text.is_none());
+    assert_eq!(s.doc().unwrap().selection.items, vec![body_id]);
+}
+
+/// Post-edit passes pruned by `ItemFlags` (auto-size, live captions, flex layout) still run when
+/// enabled on frames sitting in later chunks of a large spread (#3342).
+#[test]
+fn multi_chunk_spread_runs_autosize_and_live_caption_passes() {
+    let mut s = session();
+    for i in 0..140u32 {
+        let x = 20 + (i % 20) * 12;
+        let y = 20 + (i / 20) * 12;
+        s.execute("frame.create", &json!({"rect": [x, y, x + 10, y + 10], "shape": "rectangle", "content": "unassigned"})).unwrap();
+    }
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 140);
+
+    // Auto-size text frame created past the second 64-item leaf still grows when text is added.
+    let tf = s.execute("frame.create", &json!({"rect": [20, 200, 120, 220], "content": "text", "text": "Hi"})).unwrap();
+    let tf_id = designcraft_doc::ItemId(tf["id"].as_u64().unwrap());
+    s.execute("object.textFrameOptions", &json!({"ids": [tf_id.0], "autoSize": "heightOnly"})).unwrap();
+    let h_before = s.doc().unwrap().doc.item(tf_id).unwrap().bounds().height();
+    s.execute("text.insert", &json!({"text": "\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6"})).unwrap();
+    let h_after = s.doc().unwrap().doc.item(tf_id).unwrap().bounds().height();
+    assert!(h_after > h_before, "auto-size frame in a later chunk must grow ({h_before} -> {h_after})");
+
+    // Live caption created on a multi-chunk spread still updates when its source label changes.
+    let src = s.execute("frame.create", &json!({"rect": [200, 200, 260, 260], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.label", &json!({"ids": [src], "label": "First"})).unwrap();
+    let cap = s.execute("object.caption", &json!({"ids": [src], "text": "{label}", "live": true})).unwrap();
+    let cap_id = designcraft_doc::ItemId(cap["ids"][0].as_u64().unwrap());
+    let cap_story = s.doc().unwrap().doc.item(cap_id).unwrap().text_frame().unwrap().story;
+    assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "First");
+    s.execute("object.label", &json!({"ids": [src], "label": "Updated"})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "Updated");
+}
+
+/// Per-spread pasteboards do not enlarge while moving objects in the margins, enlarge after
+/// switching to another view and coming back (for both document and parent spreads), and shrink
+/// back to a reasonable size when a far-away object is moved back or deleted (#4071).
+#[test]
+fn spread_pasteboards_enlarge_on_view_switch_and_shrink_when_distant_items_leave() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
+    let base = s.layout();
+    assert_eq!(base.slots.len(), 3);
+    assert_eq!(base.slots[0].pasteboard.y1, base.slots[1].pasteboard.y0);
+    assert_eq!(base.slots[1].pasteboard.y1, base.slots[2].pasteboard.y0);
+
+    // Create a large object reaching past spread 1's bottom pasteboard margin.
+    let r = s.execute("frame.create", &json!({"spread": 1, "rect": [100, 820, 300, 1250], "content": "unassigned"})).unwrap();
+    let id = r["id"].as_u64().unwrap();
+    // Moving/creating in the margins does NOT enlarge the pasteboard in the current view.
+    let during = s.layout();
+    assert_eq!(during.slots[1].pasteboard, base.slots[1].pasteboard);
+    assert_eq!(during.slots[2].bounds, base.slots[2].bounds);
+
+    // Switching to another view (parents) and coming back enlarges spread 1's pasteboard.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    // Parent spreads also have their own pasteboard and enlarge only after switching away and back.
+    let parent_base = s.layout();
+    assert!(!parent_base.slots.is_empty());
+    s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [100, 820, 300, 1200], "content": "unassigned"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_base.slots[0].pasteboard);
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+
+    let grown = s.layout();
+    assert!(grown.slots[1].pasteboard.height() > base.slots[1].pasteboard.height());
+    assert!(grown.slots[2].bounds.y0 > base.slots[2].bounds.y0);
+    assert_eq!(grown.slots[1].pasteboard.y1, grown.slots[2].pasteboard.y0);
+
+    // Moving the distant object partway back shrinks spread 1's pasteboard smoothly while keeping
+    // the object inside it, and moving it back onto the page returns to the base size.
+    s.execute("transform.move", &json!({"ids": [id], "dx": 0, "dy": -200})).unwrap();
+    let partway = s.layout();
+    assert!(partway.slots[1].pasteboard.height() < grown.slots[1].pasteboard.height());
+    assert!(partway.slots[1].pasteboard.height() > base.slots[1].pasteboard.height());
+    s.execute("transform.move", &json!({"ids": [id], "dx": 0, "dy": -500})).unwrap();
+    let moved_back = s.layout();
+    assert_eq!(moved_back.slots[1].pasteboard, base.slots[1].pasteboard);
+    assert_eq!(moved_back.slots[2].bounds, base.slots[2].bounds);
+
+    // Switching back to parents shows the parent spread's enlarged pasteboard, and deleting its
+    // far-away item returns that parent pasteboard to its base size.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    let parent_grown = s.layout();
+    assert!(parent_grown.slots[0].pasteboard.height() > parent_base.slots[0].pasteboard.height());
+    let pid = s.doc().unwrap().doc.parents[0].items[0].id.0;
+    s.execute("selection.set", &json!({"ids": [pid]})).unwrap();
+    s.execute("edit.clear", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_base.slots[0].pasteboard);
+
+    // Undo after deleting an expanded distant item restores its enlarged pasteboard; redo shrinks it again.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_grown.slots[0].pasteboard);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_base.slots[0].pasteboard);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_grown.slots[0].pasteboard);
+
+    // Back on document spreads: undo moves the distant item back out and restores the enlarged
+    // pasteboard; a bleed-only documentSetup repagination must preserve that expanded pasteboard.
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let restored = s.layout();
+    assert_eq!(restored.slots[1].pasteboard, grown.slots[1].pasteboard);
+    let old_sp_id = s.doc().unwrap().doc.spreads[1].id;
+    s.execute("layout.documentSetup", &json!({"bleed": [9, 9, 9, 9]})).unwrap();
+    assert_ne!(s.doc().unwrap().doc.spreads[1].id, old_sp_id, "documentSetup repaginates spreads");
+    assert!(s.layout().slots[1].pasteboard.height() > base.slots[1].pasteboard.height(), "expanded pasteboard survives repagination");
+
+    // Activating another document while an interaction preview temporarily moves the distant item
+    // onto the page must not shrink the committed pasteboard snapshot when cancelled.
+    let expanded_before_preview = s.layout().slots[1].pasteboard;
+    s.begin_interaction("Move").unwrap();
+    s.preview("transform.move", json!({"ids": [id], "dx": 0, "dy": -700})).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.set_active(0);
+    s.cancel_interaction();
+    assert_eq!(s.layout().slots[1].pasteboard, expanded_before_preview);
+}
+
+#[test]
+fn closing_document_refreshes_newly_active_pasteboard() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let base_a = s.layout().slots[0].pasteboard;
+    s.execute("frame.create", &json!({"rect": [100, 900, 200, 1200], "content": "unassigned"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, base_a);
+
+    // Open B, create C with a distant item, then close B in background: C stays active and unrefreshed.
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let base_c = s.layout().slots[0].pasteboard;
+    s.execute("frame.create", &json!({"rect": [100, 900, 200, 1200], "content": "unassigned"})).unwrap();
+    s.close_document(1);
+    assert_eq!(s.active_index(), Some(1));
+    assert_eq!(s.layout().slots[0].pasteboard, base_c, "background close must not refresh active doc");
+
+    // Closing active C returns to A and refreshes A's pasteboard.
+    s.close_document(1);
+    assert_eq!(s.active_index(), Some(0));
+    assert!(s.layout().slots[0].pasteboard.height() > base_a.height(), "returning to A via close must enlarge pasteboard");
+
+    // Closing index 0 when active switches index 0 to the next doc (same index, different uid) and refreshes it.
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let base_next = s.layout().slots[0].pasteboard;
+    s.execute("frame.create", &json!({"rect": [100, 900, 200, 1200], "content": "unassigned"})).unwrap();
+    s.set_active(0);
+    s.close_document(0);
+    assert_eq!(s.active_index(), Some(0));
+    assert!(s.layout().slots[0].pasteboard.height() > base_next.height());
+}
+
+#[test]
+fn autosize_shrink_updates_pasteboard_and_skips_previews() {
+    let mut s = session();
+    let base_pb = s.layout().slots[0].pasteboard;
+    let long_text = "Line\n".repeat(40);
+    let tf = s.execute("frame.create", &json!({"rect": [50, 700, 180, 760], "content": "text", "text": long_text})).unwrap();
+    let tf_id = designcraft_doc::ItemId(tf["id"].as_u64().unwrap());
+    let sid = s.doc().unwrap().doc.item(tf_id).unwrap().text_frame().unwrap().story;
+    s.execute("object.textFrameOptions", &json!({"ids": [tf_id.0], "autoSize": "heightOnly"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, base_pb);
+
+    // Switch view and back to enlarge the pasteboard around the auto-sized tall frame.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+    let grown_pb = s.layout().slots[0].pasteboard;
+    assert!(grown_pb.height() > base_pb.height());
+
+    // A preview interaction that shrinks text must not shrink the pasteboard until committed.
+    let len = s.doc().unwrap().doc.story(sid).unwrap().text.len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": len})).unwrap();
+    s.begin_interaction("Edit").unwrap();
+    s.preview("text.insert", json!({"text": "Hi"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+    s.cancel_interaction();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+
+    // Replacing the story with short text shrinks the heightOnly frame and updates the pasteboard immediately.
+    let len = s.doc().unwrap().doc.story(sid).unwrap().text.len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": len})).unwrap();
+    s.execute("text.insert", &json!({"text": "Hi"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, base_pb, "pasteboard must shrink after autosize_changed");
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+}
+
+#[test]
+fn transform_resize_on_autosize_frame_defers_pasteboard_shrink() {
+    let mut s = session();
+    let base_pb = s.layout().slots[0].pasteboard;
+    let prose = "Word ".repeat(160);
+    let tf = s.execute("frame.create", &json!({"rect": [50, 700, 180, 760], "content": "text", "text": prose})).unwrap();
+    let tf_id = designcraft_doc::ItemId(tf["id"].as_u64().unwrap());
+    s.execute("object.textFrameOptions", &json!({"ids": [tf_id.0], "autoSize": "heightOnly", "autoSizeReference": "topLeft"})).unwrap();
+
+    // Refresh pasteboards via view switch so the tall auto-sized frame expands the pasteboard.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+    let grown_pb = s.layout().slots[0].pasteboard;
+    assert!(grown_pb.height() > base_pb.height());
+
+    // Temporarily shortening the frame via transform.resize at the same width: autosize restores
+    // the text-driven height, so the pasteboard must retain its pre-command expansion.
+    let b = s.doc().unwrap().doc.item(tf_id).unwrap().bounds();
+    s.execute("transform.resize", &json!({"ids": [tf_id.0], "from": [b.x0, b.y0, b.x1, b.y1], "to": [b.x0, b.y0, b.x1, 760.0]})).unwrap();
+    let after_same_w = s.doc().unwrap().doc.item(tf_id).unwrap().bounds();
+    assert!((after_same_w.y1 - b.y1).abs() < 1.0, "autosize must restore tall frame height");
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb, "intermediate resize must not discard needed pasteboard expansion");
+
+    // Widening the frame lets the text wrap into fewer lines so the final frame is genuinely
+    // shorter, and the pasteboard must shrink to match it.
+    s.execute("transform.resize", &json!({"ids": [tf_id.0], "from": [after_same_w.x0, after_same_w.y0, after_same_w.x1, after_same_w.y1], "to": [after_same_w.x0, after_same_w.y0, after_same_w.x0 + 480.0, 760.0]}))
+        .unwrap();
+    let after_wide = s.doc().unwrap().doc.item(tf_id).unwrap().bounds();
+    assert!(after_wide.height() < after_same_w.height(), "widened frame must end up shorter");
+    assert!(s.layout().slots[0].pasteboard.height() < grown_pb.height(), "genuinely shorter final frame must shrink pasteboard");
+
+    // Undo restores the pre-command expanded pasteboard.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+}
+
+/// The canvas layout is computed once per document and pasteboard state, and every way the state
+/// changes gives the layout a fresh computation would: a command, undo and redo, a document
+/// changed in place, new pasteboard extents, and parent spreads beside document spreads.
+#[test]
+fn canvas_layout_follows_every_change_of_its_inputs() {
+    use designcraft_tools::CanvasLayout;
+    fn agrees(s: &Session, step: &str) {
+        let st = s.doc().unwrap();
+        for parents in [false, true] {
+            let fresh = CanvasLayout::with_extents(&st.doc, parents, Some(&st.pasteboard_bounds));
+            assert_eq!(*st.canvas_layout_for(parents), fresh, "{step}, parents {parents}");
+        }
+    }
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    agrees(&s, "new document");
+    let first = s.doc().unwrap().canvas_layout();
+    assert!(Arc::ptr_eq(&first, &s.doc().unwrap().canvas_layout()), "an unchanged state reuses its layout");
+
+    s.execute("layout.pageSize", &json!({"pages": [1], "width": 900, "height": 300})).unwrap();
+    agrees(&s, "page size command");
+    assert_ne!(*s.doc().unwrap().canvas_layout(), *first, "the command changed the layout");
+    s.execute("edit.undo", &json!({})).unwrap();
+    agrees(&s, "undo");
+    s.execute("edit.redo", &json!({})).unwrap();
+    agrees(&s, "redo");
+
+    // A document nothing else holds, changed through `Arc::make_mut` after its layout was cached.
+    let st = s.doc_mut().unwrap();
+    st.doc = Arc::new((*st.doc).clone());
+    let before = st.canvas_layout();
+    assert_eq!(Arc::strong_count(&st.doc), 1, "the document is changed in place");
+    let pb = &mut Arc::make_mut(&mut st.doc).settings.pasteboard;
+    pb.1 += 500.0;
+    agrees(&s, "document changed in place");
+    assert_ne!(*s.doc().unwrap().canvas_layout(), *before);
+
+    let st = s.doc_mut().unwrap();
+    let id = st.doc.spreads[0].id;
+    let base = st.doc.spreads[0].bounds();
+    let before = st.canvas_layout();
+    let mut grown = (*st.pasteboard_bounds).clone();
+    grown.insert(id, base.union(base + designcraft_geom::Vec2::new(0.0, base.height() * 3.0)));
+    st.pasteboard_bounds = Arc::new(grown);
+    agrees(&s, "pasteboards grown");
+    assert_ne!(*s.doc().unwrap().canvas_layout(), *before);
+
+    let st = s.doc_mut().unwrap();
+    st.editing_parents = true;
+    assert_eq!(*st.canvas_layout(), *st.canvas_layout_for(true), "editing parents lays out the parents");
 }

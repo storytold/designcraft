@@ -52,7 +52,11 @@ pub fn specs() -> Vec<CommandSpec> {
                             continue;
                         }
                         let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-                        unvar(st, i, n, &value, 0);
+                        let mut replacements = Vec::new();
+                        unvar(st, i, n, &value, 0, &mut |pos, len, ins| replacements.push((pos, len, ins)));
+                        for (pos, tlen, ins) in replacements {
+                            d.adjust_text_ranges(sid, pos..pos + tlen, ins);
+                        }
                     }
                     d.text_variables.remove(i);
                     Ok(Value::Null)
@@ -217,13 +221,21 @@ fn convert_selection(s: &mut Session, _: &Value) -> Result<Value> {
         let anchor = match t.cell {
             None => None,
             Some(c) if c.table == designcraft_doc::FOOTNOTE_TABLE => st.note_anchor(c.row as u64),
-            Some(c) => table_anchor(st, c.table),
+            Some(c) => st.outer_table(c.table).and_then(|o| table_anchor(st, o)),
         };
         let cs = s.cache.get(d, t.story, None);
+        // A nested cell can be on a later page than its outer table's anchor: it shows the page of
+        // the frame it is composed in.
+        let cell_page = t
+            .cell
+            .filter(|c| st.table_depth(c.table).is_some_and(|n| n > 1))
+            .and_then(|c| designcraft_compose::find_cell_placed(&cs, c.table, c.row, c.col))
+            .and_then(|f| cs.frames.get(f.frame))
+            .and_then(|ft| d.page_of_item(ft.frame));
         let mut pv = PageValues { doc: d, running: s.cache.running_index(d), pages: Default::default() };
         let at = instances(&text.text, range.clone(), None);
         let values: std::collections::HashMap<usize, String> =
-            at.iter().map(|&(pos, i)| (pos, pv.get(i, shown_page(d, &cs, anchor.unwrap_or(pos))))).collect();
+            at.iter().map(|&(pos, i)| (pos, pv.get(i, cell_page.or_else(|| shown_page(d, &cs, anchor.unwrap_or(pos)))))).collect();
         (at, values)
     };
     if at.is_empty() {
@@ -288,7 +300,10 @@ fn convert_plan(d: &mut designcraft_doc::Document, sel: &mut designcraft_doc::Se
     {
         let value = match c.footnote_id() {
             Some(id) => d.story(plan.sid).and_then(|st| st.notes.iter().position(|n| n.id == id)).and_then(|k| plan.notes.get(k)),
-            None => plan.tables.iter().find(|(id, _)| *id == c.table).map(|(_, v)| v),
+            // `plan.tables` holds the story's own tables; a nested cell takes its outer table's value.
+            None => {
+                d.story(plan.sid).and_then(|st| st.outer_table(c.table)).and_then(|o| plan.tables.iter().find(|(id, _)| *id == o)).map(|(_, v)| v)
+            }
         };
         if let Some(v) = value
             && let Some(text) = d.text_story_mut(plan.sid, Some(c))
@@ -352,18 +367,30 @@ fn needs_unvar(st: &designcraft_doc::Story, i: usize, depth: usize) -> bool {
 /// `i + 1..n` down by one, including table cells and foot/endnotes nested in the story. Only
 /// touches (and unshares) the parts that hold such instances; a story whose nested text changed
 /// gets a new revision.
-fn unvar(st: &mut designcraft_doc::Story, i: usize, n: usize, value: &str, depth: usize) {
+fn unvar(st: &mut designcraft_doc::Story, i: usize, n: usize, value: &str, depth: usize, on_replace: &mut dyn FnMut(usize, usize, usize)) {
     if depth > MAX_DEPTH {
         return;
     }
     if st.text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some_and(|k| k >= i)) {
+        // The instances as they are now, replaced last first so earlier positions stay valid:
+        // text put in isn't searched again (a value holding the marker would never end).
+        let instances = |text: &str, target: &str| {
+            let mut at: Vec<usize> = text.match_indices(target).map(|(pos, _)| pos).collect();
+            at.reverse();
+            at
+        };
         let target = var_char(i).unwrap_or(' ').to_string();
-        while let Some(pos) = st.text.find(&target) {
-            st.replace(pos..pos + target.len(), value);
+        let at = instances(&st.text, &target);
+        if !at.is_empty() {
+            let value = var_char(i).map_or_else(|| value.to_string(), |c| value.replace(c, ""));
+            for pos in at {
+                st.replace(pos..pos + target.len(), &value);
+                on_replace(pos, target.len(), value.len());
+            }
         }
         for k in i + 1..n {
             let (from, to) = (var_char(k).unwrap_or(' ').to_string(), var_char(k - 1).unwrap_or(' ').to_string());
-            while let Some(pos) = st.text.find(&from) {
+            for pos in instances(&st.text, &from) {
                 st.replace(pos..pos + from.len(), &to);
             }
         }
@@ -375,14 +402,14 @@ fn unvar(st: &mut designcraft_doc::Story, i: usize, n: usize, value: &str, depth
         }
         for c in &mut std::sync::Arc::make_mut(t).cells {
             if needs_unvar(&c.text, i, depth + 1) {
-                unvar(&mut c.text, i, n, value, depth + 1);
+                unvar(&mut c.text, i, n, value, depth + 1, &mut |_, _, _| {});
             }
         }
         nested = true;
     }
     for note in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
         if needs_unvar(&note.text, i, depth + 1) {
-            unvar(&mut std::sync::Arc::make_mut(note).text, i, n, value, depth + 1);
+            unvar(&mut std::sync::Arc::make_mut(note).text, i, n, value, depth + 1, &mut |_, _, _| {});
             nested = true;
         }
     }

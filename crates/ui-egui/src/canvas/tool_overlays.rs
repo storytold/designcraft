@@ -1,14 +1,35 @@
 use super::frames::{item_canvas_xf, selection_color};
+use super::marks::{LIVE_CORNER, MEASURE_BG, MEASURE_TEXT, SMART_GUIDE};
 use super::page_decor::dashed;
 use super::render::c32;
-use super::{CanvasLayout, Color32, Content, DesignApp, Document, Overlay, Point, Pos2, Rect, Stroke, StrokeKind, Tokens, Xf, pos2, vec2};
+use super::{
+    CanvasLayout, Color32, Content, DesignApp, Document, Overlay, OverlayRole, Point, Pos2, Rect, Stroke, StrokeKind, Tokens, Xf, pos2, vec2,
+};
 
-pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, xf: &Xf) {
+/// Width in screen pixels of the outline round the table cell the loaded place cursor places into,
+/// wider than other previews so the target reads without its colour.
+const PLACE_TARGET_WIDTH: f32 = 2.0;
+
+/// The colour a tool's preview line or path is drawn in.
+fn overlay_color(role: OverlayRole) -> Color32 {
+    match role {
+        OverlayRole::Selection | OverlayRole::PlaceTarget => super::marks::SELECTION,
+        OverlayRole::Layer(rgb) => c32(rgb),
+        OverlayRole::ObjectDefault => super::marks::OBJECT_PREVIEW,
+        OverlayRole::StrokeDefault => super::marks::STROKE_PREVIEW,
+        OverlayRole::Erase => super::marks::ERASE,
+        OverlayRole::MarkedText | OverlayRole::GradientAxis => Color32::BLACK,
+    }
+}
+
+/// The active tool's overlays. `hovered`: the pointer is over this canvas; the place cursor's
+/// target outline follows the pointer, so it shows only then (tools hear no pointer leaving).
+pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, xf: &Xf, hovered: bool) {
     if let (Some((z, c)), Some(rect)) = (app.power_zoom, app.canvas_rect) {
         // The view that releasing returns to.
         let (w, h) = (rect.width() as f64 / z, rect.height() as f64 / z);
         let r = xf.rect(designcraft_geom::Rect::new(c.x - w / 2.0, c.y - h / 2.0, c.x + w / 2.0, c.y + h / 2.0));
-        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.5, Color32::from_rgb(230, 40, 40)), egui::StrokeKind::Middle);
+        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.5, super::marks::PAGE_TOOL), egui::StrokeKind::Middle);
     }
     let tok = Tokens::get(painter.ctx());
     let ov = app.session.overlays(app.view_info());
@@ -19,14 +40,14 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
         match o {
             Overlay::Marquee(r) => {
                 let r = xf.rect(r);
-                painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(80, 140, 255, 30));
+                painter.rect_filled(r, 0.0, super::marks::MARQUEE_FILL);
                 for (a, b) in [
                     (r.left_top(), r.right_top()),
                     (r.right_top(), r.right_bottom()),
                     (r.right_bottom(), r.left_bottom()),
                     (r.left_bottom(), r.left_top()),
                 ] {
-                    dashed(painter, a, b, Stroke::new(1.0, Color32::from_gray(200)), 3.0, 3.0);
+                    dashed(painter, a, b, Stroke::new(1.0, super::marks::MARQUEE_DASH), 3.0, 3.0);
                 }
             }
             Overlay::Measure { p, text } => {
@@ -36,8 +57,8 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                 painter.rect_filled(r, 3.0, tok.readout_bg);
                 painter.galley(r.min + vec2(5.0, 3.0), g, tok.readout_text);
             }
-            Overlay::Line { a, b, color, dashed: d } => {
-                let st = Stroke::new(1.0, c32(color));
+            Overlay::Line { a, b, role, dashed: d } => {
+                let st = Stroke::new(1.0, overlay_color(role));
                 if d {
                     dashed(painter, xf.to_screen(a), xf.to_screen(b), st, 3.0, 3.0);
                 } else {
@@ -45,18 +66,22 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                 }
             }
             Overlay::Guide { a, b } => {
-                painter.line_segment([xf.to_screen(a), xf.to_screen(b)], Stroke::new(1.0, tok.smart_guide));
+                painter.line_segment([xf.to_screen(a), xf.to_screen(b)], Stroke::new(1.0, SMART_GUIDE));
             }
             Overlay::Gap { a, b, label } => {
                 let (a, b) = (xf.to_screen(a), xf.to_screen(b));
-                painter.line_segment([a, b], Stroke::new(1.0, tok.smart_guide));
+                painter.line_segment([a, b], Stroke::new(1.0, SMART_GUIDE));
                 let s = a + (b - a) * 0.5;
-                let g = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), tok.measure_text);
+                let g = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), MEASURE_TEXT);
                 let r = Rect::from_min_size(s, g.size() + vec2(10.0, 6.0));
-                painter.rect_filled(r, 3.0, tok.measure_bg);
-                painter.galley(r.min + vec2(5.0, 3.0), g, tok.measure_text);
+                painter.rect_filled(r, 3.0, MEASURE_BG);
+                painter.galley(r.min + vec2(5.0, 3.0), g, MEASURE_TEXT);
             }
-            Overlay::Path { path, color, dashed: d } => draw_path_overlay(painter, xf, &path, c32(color), d),
+            Overlay::Path { role: OverlayRole::PlaceTarget, .. } if !hovered => {}
+            Overlay::Path { path, role, dashed: d } => {
+                let width = if role == OverlayRole::PlaceTarget { PLACE_TARGET_WIDTH } else { 1.0 };
+                draw_path_overlay(painter, xf, &path, Stroke::new(width, overlay_color(role)), d);
+            }
             Overlay::ContentGhost(id) => {
                 if let Some(doc) = &doc {
                     draw_content_ghost(painter, xf, doc, &layout, id);
@@ -64,43 +89,43 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
             }
             Overlay::LiveCornerWidget(p) => {
                 let r = Rect::from_center_size(xf.to_screen(p), vec2(6.0, 6.0));
-                painter.rect_filled(r, 0.0, tok.live_corner);
+                painter.rect_filled(r, 0.0, LIVE_CORNER);
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0, sel_color), StrokeKind::Inside);
             }
             Overlay::LiveCornerDiamond(p) => {
                 let c = xf.to_screen(p);
                 let h = 4.5;
                 let pts = vec![c + vec2(0.0, -h), c + vec2(h, 0.0), c + vec2(0.0, h), c + vec2(-h, 0.0)];
-                painter.add(egui::Shape::convex_polygon(pts, tok.live_corner, Stroke::new(1.0, sel_color)));
+                painter.add(egui::Shape::convex_polygon(pts, LIVE_CORNER, Stroke::new(1.0, sel_color)));
             }
             Overlay::PageHandles(r) => {
                 // The Page tool's selected page: outline and eight handles, as InDesign draws them.
                 let r = xf.rect(r);
-                let col = Color32::from_rgb(79, 153, 255);
+                let col = super::marks::SELECTION;
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0, col), StrokeKind::Middle);
                 for i in (0..9).filter(|i| *i != 4) {
                     let c = pos2(r.min.x + r.width() * (i % 3) as f32 / 2.0, r.min.y + r.height() * (i / 3) as f32 / 2.0);
                     let h = Rect::from_center_size(c, vec2(7.0, 7.0));
-                    painter.rect_filled(h, 0.0, Color32::WHITE);
+                    painter.rect_filled(h, 0.0, super::marks::HANDLE_FILL);
                     painter.rect_stroke(h, 0.0, Stroke::new(1.0, col), StrokeKind::Inside);
                 }
             }
             Overlay::Tag { p, text } => {
                 let text = crate::i18n::tr(&app.ui.language, &text).to_owned();
                 let s = xf.to_screen(p);
-                let g = painter.layout_no_wrap(text, egui::FontId::proportional(10.0), tok.measure_text);
+                let g = painter.layout_no_wrap(text, egui::FontId::proportional(10.0), MEASURE_TEXT);
                 let r = Rect::from_min_size(s - vec2(0.0, g.size().y + 4.0), g.size() + vec2(8.0, 4.0));
-                painter.rect_filled(r, 2.0, tok.measure_bg);
-                painter.rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_rgb(79, 153, 255)), StrokeKind::Inside);
-                painter.galley(r.min + vec2(4.0, 2.0), g, tok.measure_text);
+                painter.rect_filled(r, 2.0, MEASURE_BG);
+                painter.rect_stroke(r, 2.0, Stroke::new(1.0, super::marks::SELECTION), StrokeKind::Inside);
+                painter.galley(r.min + vec2(4.0, 2.0), g, MEASURE_TEXT);
             }
             Overlay::Tip { p, text } => {
                 let text = crate::i18n::tr(&app.ui.language, &text).to_owned();
                 let s = xf.to_screen(p) + vec2(14.0, 14.0);
-                let g = painter.layout(text, egui::FontId::proportional(11.0), tok.measure_text, 260.0);
+                let g = painter.layout(text, egui::FontId::proportional(11.0), MEASURE_TEXT, 260.0);
                 let r = Rect::from_min_size(s, g.size() + vec2(10.0, 6.0));
-                painter.rect_filled(r, 3.0, tok.measure_bg);
-                painter.galley(r.min + vec2(5.0, 3.0), g, tok.measure_text);
+                painter.rect_filled(r, 3.0, MEASURE_BG);
+                painter.galley(r.min + vec2(5.0, 3.0), g, MEASURE_TEXT);
             }
             Overlay::LiquidPins { object, page, pins, resize } => draw_liquid_pins(painter, xf.rect(object), xf.rect(page), pins, resize),
         }
@@ -109,9 +134,8 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
 
 /// A path overlay (canvas coordinates; the Pencil's stroke while drawing, the Smooth and Erase
 /// drags) as screen polylines, its curves flattened to about a quarter of a screen pixel.
-fn draw_path_overlay(painter: &egui::Painter, xf: &Xf, path: &designcraft_geom::BezPath, color: Color32, dashed_line: bool) {
+fn draw_path_overlay(painter: &egui::Painter, xf: &Xf, path: &designcraft_geom::BezPath, stroke: Stroke, dashed_line: bool) {
     use designcraft_geom::PathEl;
-    let stroke = Stroke::new(1.0, color);
     let mut runs: Vec<Vec<Pos2>> = Vec::new();
     designcraft_geom::kurbo::flatten(path, 0.25 / xf.zoom.max(1e-9), |el| match el {
         PathEl::MoveTo(p) => runs.push(vec![xf.to_screen(p)]),
@@ -173,21 +197,8 @@ fn draw_content_ghost(painter: &egui::Painter, xf: &Xf, doc: &Document, layout: 
 /// A screen-resolution proxy of a placed graphic for the ghost, cached per asset.
 fn ghost_texture(ctx: &egui::Context, doc: &Document, g: &designcraft_doc::Graphic) -> Option<egui::TextureHandle> {
     let asset = doc.assets.get(&g.asset)?;
-    let key = egui::Id::unique(("content_ghost", std::sync::Arc::as_ptr(&asset.data) as usize, asset.data.len(), asset.page));
-    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
-        return Some(t);
-    }
     // A 72 ppi proxy is enough for a faint preview.
-    let pm = designcraft_render::images::mip(&asset.data, asset.page, g.size.0, 1.0)?;
-    let (pw, ph) = (pm.width() as usize, pm.height() as usize);
-    if pw == 0 || ph == 0 {
-        return None;
-    }
-    let ci = egui::ColorImage::from_rgba_premultiplied([pw, ph], pm.data_as_u8_slice());
-    let max = ctx.input(|i| i.max_texture_side).min(4096);
-    let t = ctx.load_texture("content_ghost", crate::widgets::fit_texture(ci, max), egui::TextureOptions::LINEAR);
-    ctx.data_mut(|d| d.insert_temp(key, t.clone()));
-    Some(t)
+    super::proxy_texture(ctx, "content_ghost", &asset.data, asset.page, g.size.0, 1.0, 4096)
 }
 
 /// An object's liquid controls on an object-based page, as InDesign draws them in orange: a
@@ -219,7 +230,7 @@ fn draw_liquid_pins(painter: &egui::Painter, o: Rect, page: Rect, pins: [bool; 4
     // Padlocks: the width lock right of the centre, the height lock above it.
     for (at, locked) in [(c + vec2(lo, 0.0), !resize[0]), (c + vec2(0.0, -lo), !resize[1])] {
         let body = Rect::from_center_size(at + vec2(0.0, 2.0), vec2(8.0, 6.0));
-        painter.rect_filled(body.expand(1.0), 1.0, Color32::WHITE);
+        painter.rect_filled(body.expand(1.0), 1.0, super::marks::HANDLE_FILL);
         painter.rect_filled(body, 1.0, col);
         // The shackle: over the body when locked, swung open when not.
         let base = if locked { body.center().x } else { body.center().x + 3.0 };
