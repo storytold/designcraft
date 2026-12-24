@@ -1452,11 +1452,15 @@ mod tests {
 
     /// A one-page PDF whose content is an MTEF comment, with `catalog` added to its catalog.
     fn mathtype_pdf(catalog: &str) -> Vec<u8> {
+        mathtype_pdf_with(catalog, "")
+    }
+
+    fn mathtype_pdf_with(catalog: &str, page: &str) -> Vec<u8> {
         let comment = encode_mathtype_text(&sample_fraction_mtef());
         let objects = [
             format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
             "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] /Contents 4 0 R >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] {page} /Contents 4 0 R >>"),
             format!("<< /Length {} >>\nstream\n{comment}\nendstream", comment.len() + 1),
             "<< /Type /OCG /Name (Math) >>".to_string(),
         ];
@@ -1561,6 +1565,23 @@ mod tests {
             for n in bad {
                 assert_eq!(emit(selector, n), None, "selector {selector}, {n} slots");
             }
+        }
+    }
+
+    #[test]
+    fn a_page_cropped_inside_its_media_box_keeps_the_graphic() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        for (page, converts) in [("/CropBox [0 0 60 24]", true), ("/CropBox [-9 -9 99 99]", true), ("/CropBox [0 0 30 24]", false)] {
+            let r = place_pdf(&mut s, &mathtype_pdf_with("", page), serde_json::json!({"equation": true}));
+            assert_eq!(r.get("equation").is_some(), converts, "place: {page}");
+            if converts {
+                continue;
+            }
+            let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+            assert_eq!(crate::math::equation(&s.doc().unwrap().doc, id), None, "dialog: {page}");
+            let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+            assert_eq!(conv["converted"], serde_json::json!([]), "convert: {page}");
         }
     }
 }

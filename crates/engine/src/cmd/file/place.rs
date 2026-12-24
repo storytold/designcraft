@@ -261,8 +261,9 @@ fn try_place_equation(
     (want_w, nw, nh): (Option<f64>, f64, f64),
     (spread, lid, px, py): (designcraft_doc::SpreadRef, designcraft_doc::LayerId, Option<f64>, Option<f64>),
 ) -> Result<Option<Value>> {
-    // Optional content may hide what the MathType data describes.
-    if mime == "application/pdf" && designcraft_render::pdf_may_hide_content(bytes) {
+    // Optional content or a crop box may hide what the MathType data describes.
+    if mime == "application/pdf" && (designcraft_render::pdf_may_hide_content(bytes) || designcraft_render::pdf_page_may_be_cropped(bytes, pdf_page))
+    {
         return Ok(None);
     }
     let Some(latex) = crate::math::mtef::graphic_to_latex(mime, bytes, pdf_page) else {

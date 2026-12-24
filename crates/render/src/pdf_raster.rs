@@ -30,6 +30,15 @@ pub fn unreadable_reason(bytes: &[u8]) -> &'static str {
 /// [`unreadable_reason`] for a PDF that opens only with a password.
 pub const PASSWORD_PROTECTED: &str = "the PDF is password-protected; save a copy without the password and place that";
 
+/// Whether PDF page `page` (0-based) shows less than its whole media box, or it cannot be opened
+/// to tell.
+pub fn pdf_page_may_be_cropped(bytes: &[u8], page: usize) -> bool {
+    let Some(pdf) = craft_pdf::open_slice(bytes, None).ok() else { return true };
+    let Some(p) = pdf.pages().get(page) else { return true };
+    let (shown, media) = (p.intersected_crop_box(), p.media_box());
+    [shown.x0 - media.x0, shown.y0 - media.y0, shown.x1 - media.x1, shown.y1 - media.y1].iter().any(|d| d.is_nan() || d.abs() > 0.01)
+}
+
 /// Size of PDF page `page` (0-based), in points, as it shows (crop box, rotation applied).
 pub fn pdf_page_size(bytes: &[u8], page: usize) -> Option<(f64, f64)> {
     let pdf = craft_pdf::open_slice(bytes, None).ok()?;
