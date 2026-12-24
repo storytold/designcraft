@@ -21,6 +21,7 @@ pub(super) fn place(d: &mut Document, name: &str, data: Vec<u8>, size: (f64, f64
     let r = Rect::new(at.0, at.1, at.0 + 100.0, at.1 + 50.0);
     let mut it = Item::new(id, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
     it.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size,
@@ -31,6 +32,7 @@ pub(super) fn place(d: &mut Document, name: &str, data: Vec<u8>, size: (f64, f64
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
 }

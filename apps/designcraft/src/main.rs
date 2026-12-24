@@ -19,7 +19,7 @@ mod apple_events;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
-mod clipboard_image;
+mod clipboard;
 mod control_server;
 mod gpu;
 mod gpu_limits;
@@ -232,8 +232,9 @@ fn load_prefs(app: &mut DesignApp) {
     // Engine preferences (Preferences dialog, favourites…) live beside the UI state.
     if let Some(p) = prefs_path().map(|p| p.with_file_name("prefs.json"))
         && let Ok(bytes) = std::fs::read(&p)
-        && let Ok(prefs) = serde_json::from_slice::<designcraft_engine::Prefs>(&bytes)
+        && let Ok(mut prefs) = serde_json::from_slice::<designcraft_engine::Prefs>(&bytes)
     {
+        prefs.sanitize();
         app.session.prefs = prefs;
     }
 }
@@ -264,6 +265,7 @@ fn save_prefs(app: &DesignApp) {
 fn services(ctx: &egui::Context, opener_failures: &OpenerFailures) -> Services {
     let (ctx, failures) = (ctx.clone(), opener_failures.clone());
     use designcraft_engine::file_access::{check_read, check_write};
+    let clip = clipboard::SystemClip::new();
     // An agent's request runs inside its agent folders (`designcraft_ui_egui::agents`): files read
     // and written through these services are checked as the engine's own are. The person's own
     // actions run with no folders in force, so nothing is checked for them.
@@ -276,7 +278,27 @@ fn services(ctx: &egui::Context, opener_failures: &OpenerFailures) -> Services {
             check_write(p)?;
             designcraft_engine::atomic::write_atomic(std::path::Path::new(p), b).map_err(|e| e.to_string())
         })),
-        clipboard_text: Some(Box::new(|| arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok())),
+        clipboard_text: Some(Box::new({
+            let clip = clip.clone();
+            move || clip.text()
+        })),
+        clipboard_svg: Some(Box::new({
+            let clip = clip.clone();
+            move |wait| clip.svg(wait)
+        })),
+        clipboard_image: Some(Box::new({
+            let clip = clip.clone();
+            move |wait| clip.image(wait)
+        })),
+        clipboard_write: Some(Box::new({
+            let clip = clip.clone();
+            move |formats, own| clip.write(formats, own)
+        })),
+        clipboard_own: Some(Box::new({
+            let clip = clip.clone();
+            move || clip.own()
+        })),
+        clipboard_objects: Some(Box::new(move |mimes, wait| clip.objects(mimes, wait))),
         // Edit › Edit Original and Edit With.
         launch: Some(Box::new(designcraft_ui_egui::edit_original::system_launch)),
         #[cfg(target_os = "macos")]
@@ -284,9 +306,6 @@ fn services(ctx: &egui::Context, opener_failures: &OpenerFailures) -> Services {
         // Links › Reveal in Finder (Explorer, the file manager).
         reveal: Some(Box::new(designcraft_ui_egui::reveal::system_reveal)),
         open_path: Some(Box::new(move |path: &std::path::Path, reveal: bool| open_path(path, reveal, &failures, &ctx))),
-        clipboard_image: Some(Box::new(clipboard_image::read)),
-        #[cfg(target_os = "macos")]
-        clipboard_change: Some(Box::new(clipboard_image::change_count)),
         #[cfg(target_os = "macos")]
         pointer: Some(Box::new(pointer::screen_position)),
         open_in_background: true,
@@ -736,6 +755,16 @@ fn main() -> std::process::ExitCode {
                     app.status(format!("Recovered {n} unsaved document{} from the last session.", if n == 1 { "" } else { "s" }));
                 }
                 load_prefs(&mut app);
+                // Before the files below open, so their open follows the saved colour policies and Ask toggles.
+                app.apply_saved_color_settings();
+                // Named presets live in files beside the preferences; the legacy lists in prefs.json move there once.
+                // Without saved preferences or a config folder they stay in the session's in-memory place.
+                if !no_prefs()
+                    && let Some(dir) = profile::config_dir()
+                {
+                    app.session.set_preset_place(designcraft_engine::presets::Place::Folder(Some(dir)));
+                    designcraft_engine::presets::migrate_legacy(&mut app.session);
+                }
                 // The theme the Craft apps share; without saved preferences it stays in memory.
                 if !no_prefs() {
                     app.appearance = designcraft_ui_egui::appearance::Appearance::open(&cc.egui_ctx);

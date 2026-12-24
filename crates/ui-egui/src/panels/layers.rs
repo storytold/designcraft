@@ -24,31 +24,59 @@ pub fn item_label(doc: &Document, it: &Item) -> String {
     }
     if let Content::Text(tf) = &it.content
         && let Some(story) = doc.story(tf.story)
+        && let Some(words) = first_words(&story.text, LABEL_CHARS)
     {
-        let words: String =
-            story.text.chars().map(|c| if c.is_control() || (c as u32) >= 0xE000 && (c as u32) <= 0xF8FF { ' ' } else { c }).collect();
-        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !words.is_empty() {
-            // Whole words up to about 24 characters.
-            let mut short = String::new();
-            for w in words.split(' ') {
-                if !short.is_empty() && short.chars().count() + 1 + w.chars().count() > 24 {
-                    break;
-                }
-                if !short.is_empty() {
-                    short.push(' ');
-                }
-                short.push_str(w);
-            }
-            let short: String = short.chars().take(24).collect();
-            let ell = if short.chars().count() < words.chars().count() { "…" } else { "" };
-            return format!("<{short}{ell}>");
-        }
+        return format!("<{words}>");
     }
     if let Some(name) = it.graphic().and_then(|g| doc.assets.get(&g.asset)).map(|a| a.name.trim()).filter(|n| !n.is_empty()) {
         return format!("<{name}>");
     }
     it.default_label().to_string()
+}
+
+/// Characters of a story a text frame's label shows.
+const LABEL_CHARS: usize = 24;
+
+/// The first whole words of `text` that fit in `max` characters (the first word cut to `max` when
+/// it alone is longer), with "…" when more text follows; `None` when the text has no words.
+/// Control characters and private-use characters (markers) separate words like spaces. Reads
+/// only as far as the label needs, plus any run of separators after it, so a long story costs no
+/// more than a short one.
+fn first_words(text: &str, max: usize) -> Option<String> {
+    let sep = |c: char| c.is_whitespace() || c.is_control() || ('\u{E000}'..='\u{F8FF}').contains(&c);
+    let mut chars = text.chars().peekable();
+    let mut out = String::new();
+    let mut len = 0;
+    loop {
+        while chars.next_if(|c| sep(*c)).is_some() {}
+        if chars.peek().is_none() {
+            return (len > 0).then_some(out);
+        }
+        // The room this word has: after a space, unless it is the first.
+        let room = if len == 0 { max } else { max.saturating_sub(len + 1) };
+        let mut word = String::new();
+        let mut n = 0;
+        while n <= room
+            && let Some(c) = chars.next_if(|c| !sep(*c))
+        {
+            word.push(c);
+            n += 1;
+        }
+        if n > room {
+            // Too long for what is left: a first word is cut, a later one dropped.
+            if len == 0 {
+                out = word.chars().take(max).collect();
+            }
+            out.push('…');
+            return Some(out);
+        }
+        if len > 0 {
+            out.push(' ');
+            len += 1;
+        }
+        out.push_str(&word);
+        len += n;
+    }
 }
 
 fn c32(c: [u8; 3]) -> Color32 {
@@ -150,6 +178,7 @@ mod framework {
 
     use super::{Document, DropAt, Item, ItemId, LayerId, LayersDrag, MAX_DEPTH, SpreadRef, c32, drop_command, item_label};
     use crate::DesignApp;
+    use crate::list_select::{self, ListSelection, NameSelect};
 
     const EYE: ColumnKey = ColumnKey::new("eye");
     const LOCK: ColumnKey = ColumnKey::new("lock");
@@ -182,8 +211,20 @@ mod framework {
         revealed: Vec<u64>,
         /// The row keyboard navigation moves from.
         lead: Option<LayerKey>,
-        /// The layer whose menu the last request was for.
-        menu: Option<LayerId>,
+        /// What the last menu request was for.
+        menu: Option<MenuFor>,
+        /// Where the list was last shown: an Alt+Cmd press there arms select-by-name.
+        list_rect: Option<Rect>,
+    }
+
+    /// What a menu of the list is for.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum MenuFor {
+        Layer(LayerId),
+        /// An object row: only Select by Name.
+        Object,
+        /// The list's empty space: only Select by Name.
+        Empty,
     }
 
     impl Memory {
@@ -390,6 +431,10 @@ mod framework {
             })
         }
 
+        fn selected_ids(&self) -> Vec<u64> {
+            self.selected.iter().map(|i| i.0).collect()
+        }
+
         /// The top-level objects of the selection: an object selected inside a closed group shows as its group.
         fn shown(&self) -> Vec<ItemId> {
             self.selected.iter().map(|i| self.doc.top_level_of(*i).unwrap_or(*i)).collect()
@@ -433,6 +478,64 @@ mod framework {
         }
         let lead = lead.filter(|key| items.contains(key)).or_else(|| items.first().copied());
         Selection::new(items, lead, lead)
+    }
+
+    /// The rows the list shows selected: the layer rows picked over the current object selection, else the objects.
+    fn shown_selection(panel: &Panel, lines: &Lines, picked: &mut ListSelection<LayerId>, lead: Option<LayerKey>) -> Selection<LayerKey> {
+        if picked.is_empty() {
+            return list_selection(panel, lines, lead);
+        }
+        let layers = picked.bound();
+        let key = |id: &LayerId| LayerKey::Layer(*id);
+        Selection::new(layers.items.iter().map(key).collect(), layers.lead.as_ref().map(key), layers.anchor.as_ref().map(key))
+    }
+
+    fn is_layer(key: &LayerKey) -> bool {
+        matches!(key, LayerKey::Layer(_))
+    }
+
+    /// What a change of the list's selection leaves selected, kept to one kind of row, and the command it runs. A toggle
+    /// of the other kind starts a selection of that row alone; otherwise, with both kinds present, the lead's kind wins.
+    /// Layer rows activate the lead's layer and leave the object selection alone; object rows select their objects.
+    fn one_kind(
+        before: &Selection<LayerKey>,
+        after: &Selection<LayerKey>,
+        change: &SelectionChange<LayerKey>,
+    ) -> (Selection<LayerKey>, Option<Command>) {
+        let objects = |keys: &[LayerKey]| -> Vec<u64> {
+            keys.iter()
+                .filter_map(|key| match key {
+                    LayerKey::Object(id) => Some(id.0),
+                    LayerKey::Layer(_) => None,
+                })
+                .collect()
+        };
+        let kept = match change {
+            SelectionChange::Toggle(key) if after.contains(key) && before.items.iter().any(|other| is_layer(other) != is_layer(key)) => {
+                Selection::single(*key)
+            }
+            _ => {
+                let lead = after.lead.filter(|lead| after.contains(lead)).or_else(|| after.items.last().copied());
+                let Some(layers) = lead.map(|lead| is_layer(&lead)).or_else(|| match change {
+                    SelectionChange::Toggle(key) => Some(is_layer(key)),
+                    _ => None,
+                }) else {
+                    return (Selection::default(), None);
+                };
+                let items: Vec<LayerKey> = after.items.iter().copied().filter(|key| is_layer(key) == layers).collect();
+                let anchor = after.anchor.filter(|anchor| items.contains(anchor)).or_else(|| items.first().copied());
+                Selection::new(items, lead, anchor)
+            }
+        };
+        let command = match (kept.lead, change) {
+            (Some(LayerKey::Layer(id)), _) => Some(("layer.activate", json!({"id": id.0}))),
+            (_, SelectionChange::Toggle(LayerKey::Object(id))) if before.items.iter().all(|key| !is_layer(key)) => {
+                Some(("selection.toggle", json!({"id": id.0})))
+            }
+            (Some(LayerKey::Object(_)), _) => Some(("selection.set", json!({"ids": objects(&kept.items)}))),
+            (None, _) => None,
+        };
+        (kept, command)
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -654,7 +757,13 @@ mod framework {
         let remaining: Vec<&Line> = lines.rows.iter().filter(|r| !mv.keys.contains(&r.key)).collect();
         let to = mv.to.min(remaining.len());
         let id = match mv.grabbed {
-            LayerKey::Layer(src) => return layer_landing(&panel.doc, src, &remaining, to),
+            // Only the grabbed layer moves, so the gap is placed among every row but its own.
+            LayerKey::Layer(src) => {
+                let next = remaining.get(to).map(|r| r.key);
+                let others: Vec<&Line> = lines.rows.iter().filter(|r| r.key != mv.grabbed).collect();
+                let at = next.and_then(|key| others.iter().position(|r| r.key == key)).unwrap_or(others.len());
+                return layer_landing(&panel.doc, src, &others, at);
+            }
             LayerKey::Object(id) => id,
         };
         let grabbed = lines.line(&mv.grabbed)?;
@@ -687,31 +796,6 @@ mod framework {
 
     // ---------------------------------------------------------------------------------------------------------------
     // What the list reports
-
-    /// The command a change of the list's selection runs: objects select, a layer row activates its layer.
-    fn selection_command(change: SelectionChange<LayerKey>) -> Option<Command> {
-        match change {
-            SelectionChange::Set(keys) => {
-                let ids: Vec<u64> = keys
-                    .iter()
-                    .filter_map(|key| match key {
-                        LayerKey::Object(id) => Some(id.0),
-                        LayerKey::Layer(_) => None,
-                    })
-                    .collect();
-                if !ids.is_empty() {
-                    return Some(("selection.set", json!({"ids": ids})));
-                }
-                keys.iter().rev().find_map(|key| match key {
-                    LayerKey::Layer(id) => Some(("layer.activate", json!({"id": id.0}))),
-                    LayerKey::Object(_) => None,
-                })
-            }
-            SelectionChange::Toggle(LayerKey::Object(id)) => Some(("selection.toggle", json!({"id": id.0}))),
-            SelectionChange::Toggle(LayerKey::Layer(id)) => Some(("layer.activate", json!({"id": id.0}))),
-            _ => None,
-        }
-    }
 
     /// The command a flipped eye or lock cell runs; none while the cell already holds the state it landed on.
     fn toggle_command(lines: &Lines, key: LayerKey, eye: bool, on: bool) -> Option<Command> {
@@ -764,8 +848,12 @@ mod framework {
     /// What one pass of the list asks for, in the order the list reported it.
     struct Reported {
         commands: Vec<Command>,
-        /// A right-click asked for a menu: the layer it is for, `None` where the panel has no menu.
-        menu: Option<Option<LayerId>>,
+        /// A right-click asked for a menu: what it is for.
+        menu: Option<MenuFor>,
+        /// The rows a pick left selected, when the pass changed the selection.
+        picked: Option<Selection<LayerKey>>,
+        /// What the status line says.
+        status: Option<&'static str>,
     }
 
     /// The value a gesture ended with: a one-step change or a commit.
@@ -776,39 +864,57 @@ mod framework {
         }
     }
 
-    /// Remembers the row a pick made the lead and returns the command it runs.
-    fn pick(memory: &mut Memory, change: SelectionChange<LayerKey>) -> Option<Command> {
-        match &change {
-            SelectionChange::Set(keys) => memory.lead = keys.last().copied(),
-            SelectionChange::Toggle(key) => memory.lead = Some(*key),
-            _ => {}
-        }
-        selection_command(change)
+    /// The list's selection before and after the pass.
+    struct Picks<'a> {
+        before: &'a Selection<LayerKey>,
+        after: &'a Selection<LayerKey>,
     }
 
-    /// The commands the list's events run, and the memory they change.
+    /// The commands the list's events run, and the memory they change. The selection runs one command, for the pass's
+    /// last change, from what the pass left selected.
     fn apply(
         ctx: &egui::Context,
         panel: &Panel,
         lines: &Lines,
         memory: &mut Memory,
+        picks: Picks<'_>,
         events: Vec<Event>,
         keyboard_reorder: Option<usize>,
     ) -> Reported {
-        let mut reported = Reported { commands: Vec::new(), menu: None };
+        let mut reported = Reported { commands: Vec::new(), menu: None, picked: None, status: None };
         let mut toggles: Vec<(LayerKey, bool, bool)> = Vec::new();
+        let last_pick = events.iter().rposition(|event| matches!(event, CollectionEvent::Selection { .. }));
         for (index, event) in events.into_iter().enumerate() {
             match event {
-                CollectionEvent::Selection { change, .. } => reported.commands.extend(pick(memory, change)),
+                CollectionEvent::Selection { change, .. } => {
+                    match &change {
+                        SelectionChange::Set(keys) => memory.lead = keys.last().copied(),
+                        SelectionChange::Toggle(key) => memory.lead = Some(*key),
+                        _ => {}
+                    }
+                    if Some(index) == last_pick {
+                        let (kept, command) = one_kind(picks.before, picks.after, &change);
+                        reported.commands.extend(command);
+                        reported.picked = Some(kept);
+                    }
+                }
                 CollectionEvent::LeadMoved { key, .. } => memory.lead = Some(key),
-                CollectionEvent::Activate(LayerKey::Layer(id)) => reported.commands.push(("app.layerOptionsDialog", json!({"id": id.0}))),
+                // Enter or a double click; Shift or Cmd only select, and Enter on several rows has no one layer to open.
+                CollectionEvent::Activate(LayerKey::Layer(id)) if list_select::applies(ctx) => {
+                    if picks.after.items.iter().filter(|key| is_layer(key)).count() > 1 {
+                        list_select::select_one_to_apply(ctx, &panel.language);
+                        reported.status = Some(list_select::SELECT_ONE_TO_APPLY);
+                    } else {
+                        reported.commands.push(("app.layerOptionsDialog", json!({"id": id.0})));
+                    }
+                }
                 CollectionEvent::Open(change) => open_rows(lines, memory, &change),
                 CollectionEvent::Toggle(edit) => toggles.extend(edit.landed().map(|cell| (cell.key, cell.column == EYE, cell.on))),
                 CollectionEvent::Rename(edit) => {
                     reported.commands.extend(settled(edit).and_then(|renamed| rename_command(panel, &renamed.key, &renamed.name)));
                 }
-                CollectionEvent::ContextMenu(request) => reported.menu = Some(menu_layer(request.key)),
-                CollectionEvent::EmptyContextMenu { .. } => reported.menu = Some(None),
+                CollectionEvent::ContextMenu(request) => reported.menu = Some(menu_for(request.key)),
+                CollectionEvent::EmptyContextMenu { .. } => reported.menu = Some(MenuFor::Empty),
                 CollectionEvent::Reorder(edit) => reported.commands.extend(settled(edit).and_then(|mv| {
                     let mv = Reorder { grabbed: mv.key, keys: &mv.keys, to: mv.to, parent: Some(mv.parent) };
                     let force =
@@ -827,11 +933,11 @@ mod framework {
         reported
     }
 
-    /// The layer a menu request on `key` is for.
-    fn menu_layer(key: LayerKey) -> Option<LayerId> {
+    /// What a menu request on `key` is for.
+    fn menu_for(key: LayerKey) -> MenuFor {
         match key {
-            LayerKey::Layer(id) => Some(id),
-            LayerKey::Object(_) => None,
+            LayerKey::Layer(id) => MenuFor::Layer(id),
+            LayerKey::Object(_) => MenuFor::Object,
         }
     }
 
@@ -885,7 +991,16 @@ mod framework {
         lines.rows.iter().map(|r| r.key).find(|key| matches!(key, LayerKey::Object(id) if panel.selected.contains(id) || shown.contains(id)))
     }
 
-    fn list(ui: &mut Ui, panel: &Panel, lines: &Lines, selection: &mut Selection<LayerKey>, reveal: Option<LayerKey>) -> Listed {
+    /// What the list is shown with beside the panel's rows.
+    struct Shows<'a> {
+        /// The list's id: the focus stop select-by-name arms.
+        id: egui::Id,
+        names: &'a NameSelect,
+        reveal: Option<LayerKey>,
+    }
+
+    fn list(ui: &mut Ui, panel: &Panel, lines: &Lines, selection: &mut Selection<LayerKey>, shows: Shows<'_>) -> Listed {
+        let reveal = shows.reveal;
         let words = Words::of(&panel.language);
         let squares: RefCell<Vec<LayerKey>> = RefCell::new(Vec::new());
         let accepted_keyboard_reorder = Cell::new(false);
@@ -893,8 +1008,8 @@ mod framework {
         let shown = panel.shown();
         let objects_selected = !panel.selected.is_empty();
         let sel_layers: Vec<LayerId> = panel.selected.iter().filter_map(|i| panel.doc.item(*i).map(|it| it.layer)).collect();
-        let mut widget = List::<LayerKey>::new(crate::i18n::tr(&panel.language, "Layers").to_owned())
-            .id_salt(("layers", panel.identity))
+        let mut widget = list_select::multi(List::<LayerKey>::new(crate::i18n::tr(&panel.language, "Layers").to_owned()), shows.names)
+            .id(shows.id)
             .tree(true)
             .natural_height(true)
             .sizing(Sizing::FillWidth)
@@ -902,6 +1017,9 @@ mod framework {
             .columns(columns())
             .rename(true)
             .slow_click_rename(true)
+            // A right-click opens the row's menu and picks nothing: a pick activates its layer, and the menu of a row
+            // that isn't the active layer offers Merge into Active Layer.
+            .primary_picks(true)
             .reorder(ReorderRule::new().into_groups())
             .selection(Bind::bound(selection))
             .can_rename(|key: &LayerKey| matches!(key, LayerKey::Object(_)))
@@ -949,26 +1067,45 @@ mod framework {
     // ---------------------------------------------------------------------------------------------------------------
     // The layer menu
 
-    /// A row of the layer menu.
+    /// A row of the list's menu.
     enum MenuEntry {
         Rule,
         Item(String, Command),
+        /// Arms select-by-name.
+        SelectByName(String),
     }
 
-    /// The menu of `layer`.
-    fn menu_entries(panel: &Panel, layer: &designcraft_doc::Layer) -> Vec<MenuEntry> {
+    /// What a row of the list's menu asked for.
+    enum MenuRan {
+        Command(Command),
+        SelectByName,
+    }
+
+    /// The menu of `layer`. With several layer rows selected and `layer` among them, Delete Layer and Merge Layers act on
+    /// all of them.
+    fn menu_entries(panel: &Panel, layer: &designcraft_doc::Layer, picked: &ListSelection<LayerId>) -> Vec<MenuEntry> {
         let tr = |text: &str| crate::i18n::tr(&panel.language, text).to_owned();
         let id = layer.id.0;
         let named = |text: &str| tr(text).replace("{name}", &layer.name);
+        let targets: Vec<u64> = picked.targets(&layer.id, |l| Some(l.0));
+        let delete = if targets.len() > 1 {
+            MenuEntry::Item(tr("Delete {n} Layers").replace("{n}", &targets.len().to_string()), ("layer.delete", json!({"ids": targets})))
+        } else {
+            MenuEntry::Item(tr("Delete Layer"), ("layer.delete", json!({"id": id})))
+        };
         let mut entries = vec![
             MenuEntry::Item(named("Layer Options for \"{name}\"…"), ("app.layerOptionsDialog", json!({"id": id}))),
             MenuEntry::Rule,
             MenuEntry::Item(named("Duplicate Layer \"{name}\""), ("layer.duplicate", json!({"id": id}))),
-            MenuEntry::Item(tr("Delete Layer"), ("layer.delete", json!({"id": id}))),
+            delete,
             MenuEntry::Item(tr("Move Selection Here"), ("object.setLayer", json!({"layer": id}))),
             MenuEntry::Rule,
         ];
-        if panel.active != layer.id {
+        if picked.len() > 1 && picked.contains(&layer.id) {
+            let into = if picked.contains(&panel.active) { Some(panel.active) } else { picked.first_picked().copied() };
+            let ids: Vec<u64> = picked.keys().iter().map(|l| l.0).collect();
+            entries.push(MenuEntry::Item(tr("Merge Layers"), ("layer.merge", json!({"ids": ids, "into": into.map(|l| l.0)}))));
+        } else if panel.active != layer.id {
             let merge = json!({"ids": [panel.active.0, id], "into": panel.active.0});
             entries.push(MenuEntry::Item(tr("Merge into Active Layer"), ("layer.merge", merge)));
         }
@@ -976,21 +1113,27 @@ mod framework {
             entries.push(MenuEntry::Item(tr(label), ("layer.others", json!({"id": id, key: true}))));
         }
         entries.push(MenuEntry::Item(tr("Delete Unused Layers"), ("layer.deleteUnused", json!({}))));
+        entries.push(MenuEntry::Rule);
+        entries.push(MenuEntry::SelectByName(tr(list_select::SELECT_BY_NAME)));
         entries
     }
 
-    /// Shows the menu of `layer` from the list's response and returns the command a row of it ran.
-    fn layer_menu(ui: &mut Ui, panel: &Panel, layer: LayerId, opener: &Response) -> Option<Command> {
-        let layer = panel.doc.layer(layer)?;
-        let entries = menu_entries(panel, layer);
-        let shown = Menu::context(crate::i18n::tr(&panel.language, "Layer").to_owned(), opener).show(ui, |ui, _| {
+    /// Shows the menu `menu` asked for from the list's response and returns what a row of it ran: a layer row's menu, or
+    /// Select by Name alone for an object row and the empty space.
+    fn list_menu(ui: &mut Ui, panel: &Panel, picked: &ListSelection<LayerId>, menu: MenuFor, opener: &Response) -> Option<MenuRan> {
+        let tr = |text: &str| crate::i18n::tr(&panel.language, text).to_owned();
+        let (title, entries) = match menu {
+            MenuFor::Layer(layer) => (tr("Layer"), menu_entries(panel, panel.doc.layer(layer)?, picked)),
+            MenuFor::Object | MenuFor::Empty => (tr("Layers"), vec![MenuEntry::SelectByName(tr(list_select::SELECT_BY_NAME))]),
+        };
+        let shown = Menu::context(title, opener).show(ui, |ui, _| {
             let mut ran = None;
             for (at, entry) in entries.iter().enumerate() {
                 match entry {
                     MenuEntry::Rule => {
                         Divider::horizontal().show(ui);
                     }
-                    MenuEntry::Item(label, _) => {
+                    MenuEntry::Item(label, _) | MenuEntry::SelectByName(label) => {
                         if MenuItem::new(label.clone()).show(ui).ran {
                             ran = Some(at);
                         }
@@ -1000,7 +1143,8 @@ mod framework {
             ran
         });
         match shown.inner.flatten().and_then(|at| entries.into_iter().nth(at)) {
-            Some(MenuEntry::Item(_, command)) => Some(command),
+            Some(MenuEntry::Item(_, command)) => Some(MenuRan::Command(command)),
+            Some(MenuEntry::SelectByName(_)) => Some(MenuRan::SelectByName),
             _ => None,
         }
     }
@@ -1008,14 +1152,17 @@ mod framework {
     // ---------------------------------------------------------------------------------------------------------------
     // The footer
 
-    /// The footer bar: the page and layer count at its start, Delete Layer and Create New Layer at its end. A layer row
-    /// dropped on Create New Layer is duplicated.
-    fn footer(ui: &mut Ui, panel: &Panel) -> Vec<Command> {
+    /// The footer bar: the page and layer count at its start, Delete Layer and Create New Layer at its end. Delete Layer
+    /// deletes the selected layer rows, else the active layer. A layer row dropped on Create New Layer is duplicated.
+    fn footer(ui: &mut Ui, panel: &Panel, picked: &ListSelection<LayerId>) -> Vec<Command> {
         let tr = |text: &str| crate::i18n::tr(&panel.language, text).to_owned();
         let layers = crate::i18n::count_label(&panel.language, if panel.doc.layers.len() == 1 { "layer" } else { "layers" }, panel.doc.layers.len());
         let status = if panel.location.is_empty() { layers } else { format!("{}, {layers}", panel.location) };
         let actions = [
-            FooterAction::new(IconSpec::svg(crate::icons::id("trash")), tr("Delete Layer")),
+            FooterAction::new(
+                IconSpec::svg(crate::icons::id("trash")),
+                if picked.len() > 1 { tr("Delete {n} Layers").replace("{n}", &picked.len().to_string()) } else { tr("Delete Layer") },
+            ),
             FooterAction::new(IconSpec::svg(crate::icons::id("plus")), tr("Create New Layer")).accepts_drops::<DragLayer>(|_| true),
         ];
         let (bar, _) = FooterBar::actions(actions).id_salt("layers_footer").show_footer_leading(ui, |ui, _| {
@@ -1023,7 +1170,8 @@ mod framework {
         });
         let mut commands = Vec::new();
         match bar.picked {
-            Some(0) => commands.push(("layer.delete", json!({"id": panel.active.0}))),
+            Some(0) if picked.is_empty() => commands.push(("layer.delete", json!({"id": panel.active.0}))),
+            Some(0) => commands.push(("layer.delete", json!({"ids": picked.keys().iter().map(|l| l.0).collect::<Vec<_>>()}))),
             Some(1) => commands.push(("layer.new", json!({}))),
             _ => {}
         }
@@ -1044,26 +1192,75 @@ mod framework {
         let mut memory: Memory = ui.data(|d| d.get_temp(memory_id)).unwrap_or_default();
         let reveal = reveal_selection(&panel, &mut memory);
         let lines = Lines::build(&panel.doc, &panel.spread, &memory, panel.active);
-        let mut selection = list_selection(&panel, &lines, memory.lead);
+        // Picked layer rows stay shown until the object selection they were picked over or the active layer changes (a
+        // new layer, Undo), so Delete Layer never takes rows the user no longer sees as the target.
+        let over = panel.selected_ids();
+        let lists = &mut app.ui.lists;
+        let picked = lists.layers.of(panel.identity);
+        let base = lists.layer_picks.entry(panel.identity).or_default();
+        if !picked.is_empty() && !base.holds(&over, panel.active) {
+            picked.clear();
+        }
+        picked.settle(|id| panel.doc.layer(*id).is_some());
+        let mut selection = shown_selection(&panel, &lines, picked, memory.lead);
+        let before = selection.clone();
         let reveal = reveal.then(|| reveal_key(&panel, &lines)).flatten();
-        let listed = list(ui, &panel, &lines, &mut selection, reveal);
+        let list_id = egui::Id::unique(("layers_list", panel.identity));
+        let mut names = NameSelect::load(ui.ctx(), list_id, &panel.language);
+        let held = names.before(ui, memory.list_rect.unwrap_or(Rect::NOTHING), list_id);
+        let mut listed = list(ui, &panel, &lines, &mut selection, Shows { id: list_id, names: &names, reveal });
+        names.after(ui, held, before.clone(), &mut selection, &mut listed.events);
+        if held {
+            listed.squares.clear();
+        }
+        memory.list_rect = Some(listed.response.rect);
         if let Some(rect) = listed.revealed {
             ui.scroll_to_rect(rect, Some(egui::Align::Center));
         }
         let mods = craft_ui_widgets::runtime::pointer::mods(ui.ctx());
         let mut commands: Vec<Command> = listed.squares.iter().map(|key| square_command(&panel, *key, mods.shift || mods.cmd)).collect();
-        let reported = apply(ui.ctx(), &panel, &lines, &mut memory, listed.events, listed.keyboard_reorder);
+        let picks = Picks { before: &before, after: &selection };
+        let reported = apply(ui.ctx(), &panel, &lines, &mut memory, picks, listed.events, listed.keyboard_reorder);
         commands.extend(reported.commands);
+        let picked = app.ui.lists.layers.of(panel.identity);
+        if let Some(kept) = reported.picked {
+            if kept.items.iter().all(is_layer) && !kept.items.is_empty() {
+                let id = |key: &LayerKey| match key {
+                    LayerKey::Layer(id) => Some(*id),
+                    LayerKey::Object(_) => None,
+                };
+                *picked.bound() =
+                    Selection::new(kept.items.iter().filter_map(id).collect(), kept.lead.as_ref().and_then(id), kept.anchor.as_ref().and_then(id));
+                // The pick's own `layer.activate` makes its lead the active layer.
+                let active = picked.lead().copied();
+                app.ui.lists.layer_picks.insert(panel.identity, crate::list_select::LayerPick { over, active });
+            } else {
+                picked.clear();
+            }
+        }
+        let picked = app.ui.lists.layers.of(panel.identity);
+        picked.settle(|id| panel.doc.layer(*id).is_some());
         if let Some(menu) = reported.menu {
-            memory.menu = menu;
+            memory.menu = Some(menu);
         }
-        if let Some(layer) = memory.menu {
-            commands.extend(layer_menu(ui, &panel, layer, &listed.response));
+        if let Some(menu) = memory.menu {
+            match list_menu(ui, &panel, &app.ui.lists.layers, menu, &listed.response) {
+                Some(MenuRan::Command(command)) => commands.push(command),
+                Some(MenuRan::SelectByName) => names.arm(ui.ctx(), list_id),
+                None => {}
+            }
         }
-        commands.extend(footer(ui, &panel));
+        commands.extend(footer(ui, &panel, &app.ui.lists.layers));
+        names.keep(ui.ctx());
         ui.data_mut(|d| d.insert_temp(memory_id, memory));
+        if let Some(status) = reported.status {
+            app.status(crate::i18n::tr(&panel.language, status));
+        }
         for (id, params) in commands {
-            let _ = app.run(id, params);
+            // A refusal (deleting every layer) says why on the status line.
+            if let Err(e) = app.run(id, params) {
+                app.status_error(crate::i18n::tr(&panel.language, "Layers"), e);
+            }
         }
     }
 
@@ -1230,6 +1427,59 @@ mod tests {
         assert_eq!(item_label(doc, tf), "<Every page begins as an…>");
         let rr = doc.item(ItemId(rect["id"].as_u64().unwrap())).unwrap();
         assert_eq!(item_label(doc, rr), "<rectangle>");
+    }
+
+    /// The label reads the story only as far as it needs and still shows what a scan of the
+    /// whole text would: the same words and the same "…".
+    #[test]
+    fn first_words_match_a_scan_of_the_whole_text() {
+        fn whole(text: &str, max: usize) -> Option<String> {
+            let mapped: String = text.chars().map(|c| if c.is_control() || ('\u{E000}'..='\u{F8FF}').contains(&c) { ' ' } else { c }).collect();
+            let words = mapped.split_whitespace().collect::<Vec<_>>().join(" ");
+            if words.is_empty() {
+                return None;
+            }
+            let mut short = String::new();
+            for w in words.split(' ') {
+                if !short.is_empty() && short.chars().count() + 1 + w.chars().count() > max {
+                    break;
+                }
+                if !short.is_empty() {
+                    short.push(' ');
+                }
+                short.push_str(w);
+            }
+            let short: String = short.chars().take(max).collect();
+            let ell = if short.chars().count() < words.chars().count() { "…" } else { "" };
+            Some(format!("{short}{ell}"))
+        }
+        let long_word = "x".repeat(40);
+        let exact = "y".repeat(LABEL_CHARS);
+        let texts = [
+            String::new(),
+            "   \n\t ".into(),
+            "One".into(),
+            "Every page begins as an empty field of possibility".into(),
+            "  leading and trailing   \r\n  ".into(),
+            "tab\tand\u{2029}paragraph\u{2028}line\u{000B}breaks".into(),
+            "marker\u{E000}between\u{F8FF}words\u{FEFF}".into(),
+            "\u{0}\u{1}nul start".into(),
+            long_word.clone(),
+            format!("{long_word} after"),
+            format!("short {long_word}"),
+            exact.clone(),
+            format!("{exact} more"),
+            format!("{exact}   \n "),
+            format!("{} z", "w".repeat(LABEL_CHARS - 2)),
+            format!("{} zz", "w".repeat(LABEL_CHARS - 2)),
+            "éèà ünïcödé wörds änd möre wörds hérë".into(),
+            "漢字のテキストはスペースなしで続くことがよくありますがこれは長いです".into(),
+            "emoji 🎉🎉 in 👩‍👩‍👧 a run of text that goes on".into(),
+            "a b c d e f g h i j k l m n o p q r s t u v w x y z".into(),
+        ];
+        for t in &texts {
+            assert_eq!(first_words(t, LABEL_CHARS), whole(t, LABEL_CHARS), "{t:?}");
+        }
     }
 }
 
@@ -1567,6 +1817,77 @@ mod framework_tests {
         assert_eq!(doc(&h).layers.len(), 2, "the active layer goes");
     }
 
+    fn cmd_click(h: &mut Window, at: egui::Pos2) {
+        event(h, Event::ModifiersChanged(Modifiers::COMMAND));
+        event(h, Event::PointerMoved(at));
+        event(h, button(at, PointerButton::Primary, true, Modifiers::COMMAND));
+        event(h, button(at, PointerButton::Primary, false, Modifiers::COMMAND));
+        event(h, Event::ModifiersChanged(Modifiers::NONE));
+        steps(h, 3);
+    }
+
+    /// The layer rows `ui.inspect` reports selected in the Layers list.
+    fn picked_layers(h: &Window) -> Vec<LayerId> {
+        let st = h.state().session.active().unwrap();
+        let report = h.state().ui.lists.report(Some(st));
+        report["layers"].as_array().unwrap().iter().filter_map(serde_json::Value::as_u64).map(LayerId).collect()
+    }
+
+    fn row_selected(h: &Window, label: &str) -> bool {
+        h.query_all_by_label(label)
+            .any(|n| n.accesskit_node().role() == egui::accesskit::Role::TreeItem && n.accesskit_node().is_selected() == Some(true))
+    }
+
+    /// Guards layer rows picked over an object selection: they stay selected together without touching the objects,
+    /// Delete Layer removes them in one undo step, and a new object selection takes the list back to the objects.
+    #[test]
+    fn layer_rows_picked_over_objects_delete_together_and_give_way_to_a_new_object_selection() {
+        let (mut app, art, a) = two_layers();
+        let ink = LayerId(app.run("layer.new", json!({"name": "Ink"})).unwrap()["id"].as_u64().unwrap());
+        let b = frame(&mut app);
+        name(&mut app, b, "B");
+        app.run("selection.set", json!({"ids": [a.0]})).unwrap();
+        let mut h = open(app);
+        let objects = |h: &Window| h.state().session.active().unwrap().selection.items.clone();
+        let pick_both = |h: &mut Window| {
+            let at = center(h, "Art");
+            click_at(h, at);
+            let at = center(h, "Ink");
+            cmd_click(h, at);
+        };
+
+        pick_both(&mut h);
+        let picked = picked_layers(&h);
+        assert!(picked.len() == 2 && picked.contains(&art) && picked.contains(&ink), "both layer rows read selected: {picked:?}");
+        assert_eq!(objects(&h), [a], "picking layer rows leaves the object selection alone");
+
+        h.state_mut().run("selection.set", json!({"ids": [b.0]})).unwrap();
+        steps(&mut h, 3);
+        assert!(picked_layers(&h).is_empty(), "a new object selection drops the picked layer rows");
+        assert!(row_selected(&h, "B"), "and the list follows the objects again");
+
+        pick_both(&mut h);
+        let before = doc(&h).layers.len();
+        let at = center(&h, "Delete 2 Layers");
+        click_at(&mut h, at);
+        assert!(doc(&h).layer(art).is_none() && doc(&h).layer(ink).is_none(), "both picked layers go");
+        assert!(doc(&h).item(a).is_some(), "the layer that was not picked stays with its object");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(doc(&h).layers.len(), before, "one undo step brings both back");
+
+        // A new layer becomes the active one without touching the objects: the picked rows give way to it.
+        steps(&mut h, 3);
+        pick_both(&mut h);
+        let fresh = LayerId(h.state_mut().run("layer.new", json!({"name": "Fresh"})).unwrap()["id"].as_u64().unwrap());
+        assert!(picked_layers(&h).is_empty(), "ui.inspect drops the picked rows before the list draws again");
+        steps(&mut h, 3);
+        assert!(picked_layers(&h).is_empty(), "a change of the active layer drops the picked rows");
+        let at = center(&h, "Delete Layer");
+        click_at(&mut h, at);
+        assert!(doc(&h).layer(fresh).is_none(), "Delete Layer takes the new active layer");
+        assert!(doc(&h).layer(art).is_some() && doc(&h).layer(ink).is_some(), "and leaves the rows picked before it");
+    }
+
     /// Layers Art (active) and Layer 1 with `A`, and `X` on Art; both layers are open for the drags.
     fn objects_on_two_layers() -> (Window, ItemId, ItemId, LayerId, LayerId) {
         let (mut app, art, a) = two_layers();
@@ -1902,5 +2223,18 @@ mod framework_tests {
         let at = center(&h, "A");
         click_with(&mut h, at, PointerButton::Secondary);
         assert!(!shows(&h, "Delete Unused Layers"));
+    }
+
+    #[test]
+    fn a_right_click_on_another_layer_leaves_the_active_layer_and_offers_merge_into_it() {
+        let (app, art, a) = two_layers();
+        let mut h = open(app);
+        let at = center(&h, "Layer 1");
+        click_with(&mut h, at, PointerButton::Secondary);
+        assert_eq!(h.state().session.active().unwrap().active_layer, art, "a right-click doesn't activate its layer");
+        let at = center(&h, "Merge into Active Layer");
+        click_at(&mut h, at);
+        assert_eq!(layer_names(&h), ["Art"]);
+        assert_eq!(layer_of(&h, a), art, "Layer 1's object moved into the active layer");
     }
 }
