@@ -31,7 +31,22 @@ impl<'r> Importer<'r> {
             literal_marks: 0,
         };
         self.walk_story_nodes(&source.children, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
-        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, table_breaks, literal_marks, .. } = b;
+        let StoryBuilder {
+            text,
+            mut paras,
+            runs,
+            last,
+            tables: tbls,
+            notes,
+            anchors,
+            xrefs,
+            index_refs,
+            objects,
+            link_srcs,
+            table_breaks,
+            literal_marks,
+            ..
+        } = b;
         if literal_marks > 0 {
             self.warnings.push(format!("{literal_marks} private-use character(s) that DesignCraft uses as text markers were left out of a story"));
         }
@@ -586,10 +601,7 @@ fn content_node(parts: &[craft_idml::model::ContentPart], b: &mut StoryBuilder, 
         match part {
             craft_idml::model::ContentPart::Text(text) => {
                 // U+FEFF stays: InDesign keeps it in the text, and so does a file written from it.
-                let text: String = text
-                    .chars()
-                    .map(|c| if c == '\n' || c == '\r' || c == '\u{2029}' { st::FORCED_LINE_BREAK } else { c })
-                    .collect();
+                let text: String = text.chars().map(|c| if c == '\n' || c == '\r' || c == '\u{2029}' { st::FORCED_LINE_BREAK } else { c }).collect();
                 b.push_literal(&text, cf);
             }
             craft_idml::model::ContentPart::Ace(ace) => {

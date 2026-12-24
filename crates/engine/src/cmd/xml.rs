@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use designcraft_doc::{
-    Content, Document, Item, ItemId, PRESET_TAGS, Story, StoryId, StructNode, StructRole, XmlContent, XmlElement, XmlSettings, XmlTag,
-    preset, struct_role,
+    Content, Document, Item, ItemId, PRESET_TAGS, Story, StoryId, StructNode, StructRole, XmlContent, XmlElement, XmlSettings, XmlTag, preset,
+    struct_role,
 };
 use serde_json::{Value, json};
 
@@ -28,7 +28,9 @@ fn safe_name(n: &str, fallback: &str) -> String {
 fn written_tag(n: &StructNode) -> String {
     match n.content {
         XmlContent::Story { .. } | XmlContent::Item { .. } => safe_name(&n.tag, "Object"),
-        XmlContent::None | XmlContent::Unknown | XmlContent::Table { .. } | XmlContent::Cell { .. } | XmlContent::Text => safe_name(&n.tag, "Element"),
+        XmlContent::None | XmlContent::Unknown | XmlContent::Table { .. } | XmlContent::Cell { .. } | XmlContent::Text => {
+            safe_name(&n.tag, "Element")
+        }
     }
 }
 
@@ -1507,7 +1509,6 @@ mod tests {
         assert!(s.execute("xml.validate", &json!({})).is_err());
     }
 
-
     #[test]
     fn export_xml_drops_forbidden_control_chars() {
         let mut s = Session::new();
@@ -1519,7 +1520,6 @@ mod tests {
         let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
         assert!(x.contains("<story>ABC</story>"), "{x:?}");
     }
-
 
     #[test]
     fn export_xml_replaces_invalid_names_from_the_document() {
@@ -1543,7 +1543,6 @@ mod tests {
         assert!(x.contains("<Root>") && x.contains("<Object>") && x.contains("<Paragraph><Span>Hello</Span></Paragraph>"), "{x}");
     }
 
-
     #[test]
     fn map_style_rejects_invalid_tag_name() {
         let mut s = Session::new();
@@ -1556,7 +1555,6 @@ mod tests {
         s.execute("xml.mapStyle", &json!({"style": "Head", "tag": "title"})).unwrap();
         assert_eq!(s.doc().unwrap().doc.xml.style_map.len(), 1);
     }
-
 
     #[test]
     fn import_xml_keeps_text_of_inline_tags_in_mapped_paragraphs() {
@@ -1579,14 +1577,12 @@ mod tests {
         assert_eq!(d.stories[&designcraft_doc::StoryId(a["story"].as_u64().unwrap())].text, "See the glossary entry");
     }
 
-
     #[test]
     fn parse_keeps_text_nested_below_a_child_element() {
         let els = super::parse("<root><story><note>See the <term>x</term> y</note></story></root>").unwrap();
         assert_eq!(els.len(), 1);
         assert_eq!(els[0].children, vec![("note".to_string(), "See the x y".to_string())]);
     }
-
 
     #[test]
     fn tag_export_and_import_xml() {
@@ -1658,7 +1654,6 @@ mod tests {
         assert!(marked > plain + 10, "{plain} {marked}");
     }
 
-
     /// A Layers name another frame already has, as a tag or as a name, isn't given again: that
     /// frame gets a numbered tag. `kinds` picks which frames are tagged.
     #[test]
@@ -1685,7 +1680,6 @@ mod tests {
         assert!(s.doc().unwrap().doc.item(designcraft_doc::ItemId(photo.as_u64().unwrap())).unwrap().xml_tag.is_empty(), "only text frames");
     }
 
-
     #[test]
     fn href_paths() {
         use super::{href_path, percent_decode};
@@ -1710,7 +1704,6 @@ mod tests {
         assert_eq!(percent_decode("%C3%A4%41"), "äA");
     }
 
-
     #[test]
     fn image_attrs_read_href_and_xlink_href() {
         let attrs = |xml: &str| {
@@ -1726,7 +1719,6 @@ mod tests {
         );
         assert_eq!(attrs("<photo/>"), None);
     }
-
 
     /// Frames in a group take the group's place: a group moved from the pasteboard onto a page
     /// brings its frames, which autoTag then tags.
@@ -1747,7 +1739,6 @@ mod tests {
         let tagged: Vec<serde_json::Value> = r["tagged"].as_array().unwrap().iter().map(|t| t["id"].clone()).collect();
         assert_eq!(tagged, vec![a, b], "{r}");
     }
-
 
     #[test]
     fn import_xml_keeps_the_frames_character_formatting() {
@@ -1789,7 +1780,6 @@ mod tests {
         assert_eq!(size(&st, 0), Some(20.0));
         assert_eq!(st.paras.len(), 2);
     }
-
 
     #[test]
     fn auto_tag_names_text_and_graphic_frames() {
@@ -1837,7 +1827,6 @@ mod tests {
         assert_eq!(super::frame_kind(s.doc().unwrap().doc.item(designcraft_doc::ItemId(converted.as_u64().unwrap())).unwrap()), None);
     }
 
-
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn import_xml_image_fit_attribute() {
@@ -1874,7 +1863,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-
     /// Hostile nesting is refused, not walked: deeper than the limit is an error.
     #[test]
     fn deep_nesting_is_refused() {
@@ -1887,7 +1875,6 @@ mod tests {
         assert!(s.execute("file.importXml", &json!({"text": deep})).is_err());
     }
 
-
     /// A frame takes an image only once it is placed: after a failed href, the next element of
     /// the tag goes into the frame that stayed empty.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1898,7 +1885,6 @@ mod tests {
             assert_eq!(super::href_path(&format!("file://{}", super::href_escape(path)), None), path);
         }
     }
-
 
     /// A fit asked for on a locked frame can't happen: the image is reported, not placed.
     #[test]
@@ -1920,7 +1906,6 @@ mod tests {
         assert!(r["failed"][0]["error"].as_str().is_some_and(|e| e.contains("locked")), "{r}");
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 
     /// A locked frame doesn't hold back the next frame of its tag.
     #[test]
@@ -1945,7 +1930,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-
     #[test]
     fn a_failed_image_leaves_its_frame_to_the_next_element() {
         use designcraft_doc::{Content, ItemId};
@@ -1965,7 +1949,6 @@ mod tests {
         assert!(matches!(s.doc().unwrap().doc.item(first).unwrap().content, Content::Graphic(_)), "the second image fills the frame");
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -2028,7 +2011,8 @@ mod tests {
         s.execute("text.thread", &json!({"from": a["id"], "to": b["id"]})).unwrap();
         let photo = s.execute("frame.create", &json!({"rect": [72, 400, 300, 600], "content": "graphic"})).unwrap();
         let r = s.execute("xml.autoTag", &json!({})).unwrap();
-        let tags: Vec<(u64, &str)> = r["tagged"].as_array().unwrap().iter().map(|t| (t["id"].as_u64().unwrap(), t["tag"].as_str().unwrap())).collect();
+        let tags: Vec<(u64, &str)> =
+            r["tagged"].as_array().unwrap().iter().map(|t| (t["id"].as_u64().unwrap(), t["tag"].as_str().unwrap())).collect();
         assert_eq!(tags, [(a["id"].as_u64().unwrap(), "text_1"), (photo["id"].as_u64().unwrap(), "image_1")]);
         let d = &s.doc().unwrap().doc;
         let tag = |v: &serde_json::Value| d.item(ItemId(v["id"].as_u64().unwrap())).unwrap().xml_tag.clone();
