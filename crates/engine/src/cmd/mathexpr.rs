@@ -7,7 +7,7 @@ use designcraft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
-use crate::math::is_math_svg;
+use crate::math::{is_generated_svg, is_math_svg};
 use crate::{Result, Session};
 
 pub(crate) fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f64, lid: designcraft_doc::LayerId, at: (f64, f64)) -> Item {
@@ -82,10 +82,10 @@ fn replace_content(d: &mut Document, id: ItemId, mut new: Item, cmd: &'static st
     let old = d.item(id).ok_or_else(|| bad(cmd, "no such object"))?;
     // An equation whose alt text was cleared keeps its source too: its own `math.svg` isn't one.
     // A linked file has no bytes to keep, and referencing it would leave a link nothing shows.
-    let is_math = is_math_svg(d, old);
+    let generated = |a: &AssetId| d.assets.get(a).is_some_and(|a| is_generated_svg(a));
     let source = old
         .graphic()
-        .and_then(|g| g.source_asset.or_else(|| (!is_math).then_some(g.asset)))
+        .and_then(|g| g.source_asset.or_else(|| (!generated(&g.asset)).then_some(g.asset)))
         .filter(|a| d.assets.get(a).is_some_and(|a| a.storage == Storage::Embedded));
     if let Content::Graphic(g) = &mut new.content {
         g.source_asset = source;
@@ -161,10 +161,10 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // Whatever else keeps `math.convert` from reading a placed file keeps it here too. A
             // `math.svg` is let through by name: an equation with cleared alt text stays editable.
-            let placed_file = old.graphic().and_then(|g| d.assets.get(&g.asset)).is_some_and(|a| {
-                matches!(a.mime.as_str(), "application/postscript" | "application/pdf" | "image/svg+xml")
-                    && !(a.mime == "image/svg+xml" && a.name == "math.svg")
-            });
+            let placed_file = old
+                .graphic()
+                .and_then(|g| d.assets.get(&g.asset))
+                .is_some_and(|a| matches!(a.mime.as_str(), "application/postscript" | "application/pdf" | "image/svg+xml") && !is_generated_svg(a));
             if placed_file && crate::math::equation(d, id).is_none() {
                 return Err(bad("math.insert", "the graphic can't be converted to an equation"));
             }
@@ -225,6 +225,21 @@ mod tests {
         for size in [1e9, 1e300] {
             assert_eq!(dims(&mut s, size), (w400, h400), "size {size}");
         }
+    }
+
+    #[test]
+    fn an_equation_with_cleared_alt_text_is_not_kept_as_its_own_source() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("math.insert", &json!({"latex": "x", "x": 100, "y": 100})).unwrap();
+        let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        s.execute("object.altText", &json!({"text": "", "ids": [id.0]})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.item(id).unwrap().alt_text, "", "control: alt text cleared");
+        s.execute("math.insert", &json!({"id": id.0, "latex": "y"})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        let it = d.item(id).unwrap();
+        assert_eq!(it.alt_text, "y");
+        assert_eq!(it.graphic().unwrap().source_asset, None);
     }
 
     #[test]

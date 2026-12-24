@@ -741,16 +741,18 @@ fn emit_fence(selector: u8, variation: u16, objects: &[MtefNode], out: &mut Stri
     // ParBoxClass: main slot, then the optional left and right fence characters.
     let (slots, symbols) = split_slots(objects)?;
     let (opening, closing) = fence_symbols(selector)?;
+    let (open, close) = fence_delims(selector, variation)?;
+    // A stored character must be on a side the delimiters show.
+    let (left, right) = (open != ".", close != ".");
     let symbols_match = match symbols.as_slice() {
         [] => true,
-        [c] => opening.contains(c) || closing.contains(c),
-        [l, r] => opening.contains(l) && closing.contains(r),
+        [c] => (left && opening.contains(c)) || (right && closing.contains(c)),
+        [l, r] => left && right && opening.contains(l) && closing.contains(r),
         _ => false,
     };
     if slots.len() != 1 || !symbols_match {
         return None;
     }
-    let (open, close) = fence_delims(selector, variation)?;
     let body = opt_slot_str(slots.first())?;
     push_bounded(out, r"\left")?;
     push_bounded(out, open)?;
@@ -796,7 +798,9 @@ fn emit_big_op(selector: u8, variation: u16, objects: &[MtefNode], out: &mut Str
     // then the operator character.
     let (slots, symbols) = split_slots(objects)?;
     let operators: &[char] = match selector {
-        15 => &['\u{222B}', '\u{222E}'],
+        // Variation bit 2 selects the contour integral, so only its sign may be stored.
+        15 if variation & 0x04 != 0 => &['\u{222E}'],
+        15 => &['\u{222B}'],
         16 => &['\u{2211}'],
         17 => &['\u{220F}'],
         _ => return None,
@@ -1744,7 +1748,7 @@ mod tests {
             (17, "\u{220F}", true),
             (17, "\u{2211}", false),
             (15, "\u{222B}", true),
-            (15, "\u{222E}", true),
+            (15, "\u{222E}", false),
             (15, "\u{2211}", false),
             (1, "()", true),
             (1, "(", true),
@@ -1759,6 +1763,38 @@ mod tests {
             (5, "\u{2016}\u{2225}", true),
         ] {
             assert_eq!(emit(selector, symbols), converts, "selector {selector}, {symbols:?}");
+        }
+    }
+
+    #[test]
+    fn a_stored_symbol_must_match_the_sides_the_variation_shows() {
+        let emit = |selector: u8, variation: u8, symbols: &str| {
+            let mut slots = vec![mtef_line(&mtef_char('x'))];
+            slots.extend(symbols.chars().map(|c| mtef_char_tf(c, 22)));
+            let mut v = mtef_header();
+            v.extend(mtef_line(&mtef_tmpl(selector, variation, &slots)));
+            v.push(0);
+            mtef_to_latex(&v).is_some()
+        };
+        for (selector, variation, symbols, converts) in [
+            // Fences: bit 0 shows the left one, bit 1 the right one.
+            (1u8, 1u8, "(", true),
+            (1, 1, ")", false),
+            (1, 1, "()", false),
+            (1, 2, ")", true),
+            (1, 2, "(", false),
+            (1, 2, "()", false),
+            (1, 0, "()", true),
+            // A bar is both an opener and a closer.
+            (4, 1, "|", true),
+            (4, 2, "|", true),
+            // Integrals: bit 2 selects the contour sign.
+            (15, 0, "\u{222B}", true),
+            (15, 0, "\u{222E}", false),
+            (15, 4, "\u{222E}", true),
+            (15, 4, "\u{222B}", false),
+        ] {
+            assert_eq!(emit(selector, variation, symbols), converts, "selector {selector}, variation {variation}, {symbols:?}");
         }
     }
 

@@ -1026,9 +1026,12 @@ pub(crate) fn frame_hides_part(it: &designcraft_doc::Item, g: &designcraft_doc::
 
 /// Whether `it` already is an equation: a `math.svg` graphic with its LaTeX as alt text.
 pub(crate) fn is_math_svg(doc: &designcraft_doc::Document, it: &designcraft_doc::Item) -> bool {
-    it.graphic()
-        .and_then(|g| doc.assets.get(&g.asset))
-        .is_some_and(|a| a.mime == "image/svg+xml" && a.name == "math.svg" && !it.alt_text.trim().is_empty())
+    it.graphic().and_then(|g| doc.assets.get(&g.asset)).is_some_and(|a| is_generated_svg(a) && !it.alt_text.trim().is_empty())
+}
+
+/// Whether `a` is an SVG typeset by `math.insert`, whatever the object's alt text says.
+pub(crate) fn is_generated_svg(a: &designcraft_doc::Asset) -> bool {
+    a.mime == "image/svg+xml" && a.name == "math.svg"
 }
 
 /// Estimate the point size of a LaTeX equation from its rendered height.
