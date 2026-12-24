@@ -1408,7 +1408,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import XML…",
             ["File"],
             None,
-            "{path | text, imageDir?} — each element's content goes into the next text frame with that tag (child elements of mapped tags become paragraphs in their style); an element with `href` (a file:// URL or path; relative ones against imageDir, else the XML file's folder) places that image into the next graphic frame with its tag (`fit`: an object.fit mode, default fillProportionally; `crop`: a PDF box such as contentVisible) → {placed, unmatched, unmatchedTags: [tags without a free frame], lostCells: the XML's table cells with no cell to go into (an id the table hasn't, a table the story has no place for), failed: [{tag, href, error}]}",
+            "{path | text, imageDir?} — each element's content goes into the next text frame with that tag (child elements of mapped tags become paragraphs in their style); an element with `href` (a file:// URL or path; relative ones against imageDir, else the XML file's folder; given as `text` without imageDir they are not placed) places that image into the next graphic frame with its tag (`fit`: an object.fit mode, default fillProportionally; `crop`: a PDF box such as contentVisible) → {placed, unmatched, unmatchedTags: [tags without a free frame], lostCells: the XML's table cells with no cell to go into (an id the table hasn't, a table the story has no place for), failed: [{tag, href, error}]}",
             has_doc,
             import_xml
         ),
@@ -1880,7 +1880,21 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         };
         let frame = slot.1;
-        let path = href_path(&image.href, base.as_deref());
+        // The href is a path stored in a file: it is resolved as a document's links are (none to
+        // another computer or a device), against the base folder when there is one. Without
+        // one a relative path names no file.
+        let stored = href_path(&image.href, None);
+        let resolved = match base.as_deref() {
+            Some(folder) => crate::io::folder_path(&stored, folder),
+            None => crate::io::document_path(&stored, None),
+        };
+        let path = match resolved {
+            Ok(p) => p.to_string_lossy().to_string(),
+            Err(e) => {
+                failed.push(json!({"tag": tag, "href": image.href, "error": bad(ID, format!("{}: {e}", image.href)).to_string()}));
+                continue;
+            }
+        };
         // The file the frame holds already (as export wrote it): unchanged, nothing to place.
         let holds = {
             let d = &s.doc()?.doc;
@@ -1895,8 +1909,7 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
         // is there to load instead.
         let holds = holds.and_then(|(link, name)| link.or_else(|| (!crate::io::exists(&path)).then_some(name)));
         // As export wrote it: the href decoded, before any base folder.
-        let plain = href_path(&image.href, None);
-        if image.fit.is_none() && image.crop.is_none() && holds.is_some_and(|l| plain == l || path == l) {
+        if image.fit.is_none() && image.crop.is_none() && holds.is_some_and(|l| stored == l || path == l) {
             slot.2 = true;
             placed += 1;
             continue;
@@ -3321,5 +3334,24 @@ mod tests {
         assert_eq!(st.text, format!("Wirt und Text{OBJECT_MARK}\nSecond"));
         assert_eq!(st.objects.len(), 1);
         assert!(s.doc().unwrap().doc.anchored_item(inner).is_some(), "the anchored frame is still there");
+    }
+
+    /// An href is resolved as a path stored in a document is: one to another computer is
+    /// refused, and so is a relative one when there is no folder to resolve it against.
+    #[test]
+    fn image_hrefs_follow_the_stored_path_policy() {
+        use designcraft_doc::{Content, ItemId};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = ItemId(s.execute("frame.create", &json!({"rect": [72, 72, 272, 272], "content": "graphic"})).unwrap()["id"].as_u64().unwrap());
+        s.execute("xml.tag", &json!({"tag": "photo", "ids": [f.0]})).unwrap();
+        for href in ["logo.png", "img/logo.png", "\\\\server\\share\\logo.png"] {
+            let xml = format!("<Root><photo href=\"{href}\"/></Root>");
+            let (r, touched) = crate::io::touched(|| s.execute("file.importXml", &json!({"text": xml})).unwrap());
+            assert_eq!(r["placed"].as_u64(), Some(0), "{href}: {r}");
+            assert_eq!(r["failed"].as_array().map(Vec::len), Some(1), "{href}: {r}");
+            assert!(touched.is_empty(), "{href}: no file is asked for: {touched:?}");
+        }
+        assert!(!matches!(s.doc().unwrap().doc.item(f).unwrap().content, Content::Graphic(_)));
     }
 }
