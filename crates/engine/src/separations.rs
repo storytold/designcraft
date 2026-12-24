@@ -79,7 +79,7 @@ pub struct Print {
 /// the document bleed, without printer's marks) and separates it at `dpi`, clamped to
 /// [`MIN_DPI`]–[`MAX_DPI`]. A spread larger than [`craft_prepress::MAX_PLATE_PIXELS`] at that
 /// resolution is separated at a lower one; `plates.dpi` says which, and a warning says it was
-/// lowered (#2945).
+/// lowered (#2945). A request outside that range is clamped, and a warning says that too.
 pub fn separate(doc: &Document, cache: &Cache, si: usize, dpi: f32, print: &Print) -> Result<Sheet> {
     let sp = doc.spreads.get(si).ok_or_else(|| EngineError::Other(format!("spread {si} does not exist")))?;
     let first = doc.first_page_of_spread(si);
@@ -94,6 +94,7 @@ pub fn separate(doc: &Document, cache: &Cache, si: usize, dpi: f32, print: &Prin
         ..PdfOptions::default()
     };
     let report = crate::cmd::print_pdf(doc, cache, &opts, print.flatten)?;
+    let asked = dpi;
     let dpi = if dpi.is_finite() { dpi.clamp(MIN_DPI, MAX_DPI) } else { MIN_DPI };
     let (fallback, cms) = printing_condition();
     let plates = craft_prepress::plates(&report.bytes, 0, dpi, &Options { overprint: true, fallback })
@@ -101,22 +102,42 @@ pub fn separate(doc: &Document, cache: &Cache, si: usize, dpi: f32, print: &Prin
     let mut warnings = report.warnings;
     // Total-ink checks depend on resolution (a thin rich-black rule averages under the limit at a
     // low one), so a resolution lowered to fit the plate size is said, not only reported.
-    if plates.dpi < dpi - 0.5 {
+    // More than a tenth of a dpi lower, so the two values differ at one decimal place.
+    if plates.dpi < dpi - 0.1 {
+        // A request outside the range was clamped first; that one is said too.
+        let wanted = if asked == dpi { format!("the {dpi:.1} dpi asked for") } else { format!("{dpi:.1} dpi ({asked} dpi was asked for)") };
         warnings.push(format!(
-            "separated at {:.0} dpi, not the {:.0} dpi asked for: at that resolution the spread would be more than {:.0} megapixels per plate or 8192 pixels a side",
+            "separated at {:.1} dpi, not {wanted}: at that resolution the spread would be more than {:.0} megapixels per plate or 8192 pixels a side",
             plates.dpi,
-            dpi,
             craft_prepress::MAX_PLATE_PIXELS / 1.0e6
         ));
+    } else if asked != dpi {
+        // Clamped to the supported range and kept there: the plate size isn't the reason.
+        let bound = if dpi >= MAX_DPI { "the most" } else { "the least" };
+        warnings.push(format!("separated at {dpi:.1} dpi, {bound} supported: {asked} dpi was asked for"));
     }
     Ok(Sheet { spread: si, area, plates, cms, warnings })
 }
 
+/// The process ink a plate name denotes in any case, after [`craft_prepress::normalize_name`].
+fn process_in_any_case(name: &str) -> Option<Process> {
+    let name = craft_prepress::normalize_name(name);
+    Process::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(&name))
+}
+
 impl Sheet {
-    /// The ink a plate name denotes: a process ink by its name in any case (`cyan`), or a spot
-    /// ink by name.
+    /// The ink a plate name denotes: the plate of that exact name (after
+    /// [`craft_prepress::normalize_name`]: process `Cyan`, or a spot named `cyan`), else a process
+    /// ink by its name in any case (`cyan` when no spot has that name).
     pub fn ink(&self, name: &str) -> Option<InkId> {
-        Process::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(name)).map(InkId::process).or_else(|| self.plates.inks.lookup(name))
+        self.plates.inks.lookup(name).or_else(|| process_in_any_case(name).map(InkId::process))
+    }
+
+    /// The ink a stored plate name names: the plate of that exact name (after
+    /// [`craft_prepress::normalize_name`]), with no any-case process fallback, so a hidden spot
+    /// `cyan` names nothing on a spread without it rather than process Cyan.
+    pub fn named(&self, name: &str) -> Option<InkId> {
+        self.plates.inks.lookup(name)
     }
 
     /// Every plate: name and whether it's a spot ink, process inks first.
@@ -124,14 +145,49 @@ impl Sheet {
         self.plates.inks.iter().map(|(_, ink)| (ink.name().to_string(), ink.is_spot())).collect()
     }
 
-    /// The preview as opaque RGBA8 (`plates.width` × `plates.height`): every ink composited,
-    /// or with `plate` one ink alone as gray film (black is 100%). With `ink_limit` (percent of
-    /// total ink) the image is gray and the areas over the limit show in [`OVER_LIMIT`].
-    pub fn image(&self, plate: Option<InkId>, ink_limit: Option<f32>) -> Vec<u8> {
+    /// Which plates a view shows, indexed by [`InkId::index`] with one entry per ink of the sheet:
+    /// with `plate`, that ink alone; otherwise every ink not in `hidden`. `plate` and `hidden` hold
+    /// stored names, read as [`Sheet::named`] reads them, so a picked spot `cyan` never shows
+    /// process Cyan on a spread without that spot. A hidden name the sheet doesn't print is
+    /// ignored; a `plate` the sheet doesn't print shows every ink, as the composite, whatever
+    /// `hidden` holds.
+    pub fn shown(&self, plate: Option<&str>, hidden: &[String]) -> Vec<bool> {
+        let n = self.plates.inks.len();
+        if let Some(plate) = plate {
+            return match self.named(plate) {
+                Some(id) => (0..n).map(|i| i == id.index()).collect(),
+                None => vec![true; n],
+            };
+        }
+        let mut shown = vec![true; n];
+        for id in hidden.iter().filter_map(|name| self.named(name)) {
+            if let Some(s) = shown.get_mut(id.index()) {
+                *s = false;
+            }
+        }
+        shown
+    }
+
+    /// The preview as opaque RGBA8 (`plates.width` × `plates.height`) of the inks `shown`
+    /// marks (as [`Sheet::shown`] gives it; inks past its end are shown, so `&[]` shows every
+    /// ink): one ink alone as gray film (black is 100%), several in their own colours, every ink
+    /// as the composite, and none as paper white. With `ink_limit` (percent of total ink) that
+    /// image turns gray and the areas over the limit show in [`OVER_LIMIT`]; the limit counts
+    /// every ink, shown or not, as the press lays them all down.
+    pub fn image(&self, shown: &[bool], ink_limit: Option<f32>) -> Vec<u8> {
         let p = &self.plates;
-        let mut rgb = match plate.and_then(|id| p.plane(id)) {
-            Some(plane) => plane.iter().flat_map(|t| [255 - t; 3]).collect(),
-            None => p.composite(&[], &self.cms),
+        let on: Vec<InkId> = p.inks.iter().map(|(id, _)| id).filter(|id| shown.get(id.index()).copied().unwrap_or(true)).collect();
+        let mut rgb = if on.len() == p.inks.len() {
+            p.composite(&[], &self.cms)
+        } else if on.is_empty() {
+            let len = (p.width as usize).checked_mul(p.height as usize).and_then(|n| n.checked_mul(3)).unwrap_or(0);
+            vec![255; len]
+        } else if let [id] = on[..]
+            && let Some(plane) = p.plane(id)
+        {
+            plane.iter().flat_map(|t| [255 - t; 3]).collect()
+        } else {
+            p.composite(shown, &self.cms)
         };
         if let Some(limit) = ink_limit.filter(|l| l.is_finite()) {
             for px in rgb.as_chunks_mut::<3>().0 {
@@ -198,7 +254,7 @@ mod tests {
         assert!(tint(&sheet, "cyan", 350.0, 122.0) > 250);
 
         // The Gold plate alone: film only where the Gold square is.
-        let img = sheet.image(sheet.ink("Gold"), None);
+        let img = sheet.image(&sheet.shown(Some("Gold"), &[]), None);
         let at = |x: f64, y: f64| {
             let k = f64::from(sheet.plates.dpi) / 72.0;
             let i = (((y - sheet.area.y0) * k) as usize * sheet.plates.width as usize + ((x - sheet.area.x0) * k) as usize) * 4;
@@ -230,10 +286,34 @@ mod tests {
         assert_eq!(lowered(&a3), 1, "{a3}");
         let text =
             a3["warnings"].as_array().and_then(|ws| ws.iter().filter_map(|w| w.as_str()).find(|w| w.contains("dpi asked for"))).unwrap_or_default();
-        assert!(text.contains(&format!("{used:.0} dpi")) && text.contains("300 dpi"), "{text}");
+        assert!(text.contains(&format!("separated at {used:.1} dpi, not the 300.0 dpi asked for")), "{text}");
         let a5 = run("A5", 72);
         assert_eq!(a5["dpi"].as_f64(), Some(72.0));
         assert_eq!(lowered(&a5), 0, "{a5}");
+        // A caller of `separate` asking for more than MAX_DPI is told what it asked for, and what
+        // that was clamped to.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"preset": "A3", "facingPages": false, "pages": 1})).unwrap();
+        let sheet = separate(&s.doc().unwrap().doc, &s.cache, 0, 600.0, &Print::default()).unwrap();
+        let text = sheet.warnings.iter().find(|w| w.contains("dpi was asked for")).cloned().unwrap_or_default();
+        assert!(
+            text.starts_with(&format!("separated at {:.1} dpi, not 300.0 dpi (600 dpi was asked for)", sheet.plates.dpi)),
+            "{:?}",
+            sheet.warnings
+        );
+        // A request outside the range that the plates then keep is said too, without the plate size.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"preset": "A6", "facingPages": false, "pages": 1})).unwrap();
+        for (asked, said) in [
+            (600.0, "separated at 300.0 dpi, the most supported: 600 dpi was asked for"),
+            (4.0, "separated at 9.0 dpi, the least supported: 4 dpi was asked for"),
+        ] {
+            let sheet = separate(&s.doc().unwrap().doc, &s.cache, 0, asked, &Print::default()).unwrap();
+            let clamped: Vec<_> = sheet.warnings.iter().filter(|w| w.contains("was asked for")).collect();
+            assert_eq!(clamped, [said], "{asked}: {:?}", sheet.warnings);
+        }
+        let sheet = separate(&s.doc().unwrap().doc, &s.cache, 0, 300.0, &Print::default()).unwrap();
+        assert!(!sheet.warnings.iter().any(|w| w.contains("dpi")), "a request in range that fits says nothing: {:?}", sheet.warnings);
     }
 
     #[test]
@@ -248,7 +328,7 @@ mod tests {
         assert!(r["inks"].as_array().unwrap().iter().any(|i| i["name"] == "Gold" && i["spot"] == true));
 
         let sheet = sheet(&s);
-        let img = sheet.image(None, Some(300.0));
+        let img = sheet.image(&[], Some(300.0));
         let k = f64::from(sheet.plates.dpi) / 72.0;
         let at = |x: f64, y: f64| {
             let i = (((y - sheet.area.y0) * k) as usize * sheet.plates.width as usize + ((x - sheet.area.x0) * k) as usize) * 4;
@@ -257,6 +337,39 @@ mod tests {
         assert_eq!(at(122.0, 450.0), OVER_LIMIT);
         let gray = at(350.0, 122.0);
         assert!(gray[0] == gray[1] && gray[1] == gray[2], "under the limit the preview is gray: {gray:?}");
+    }
+
+    /// PRE-008: two plates of five shown are a composite of those two inks in their colours,
+    /// unlike one plate alone (gray film) or every ink.
+    #[test]
+    fn two_shown_plates_composite_in_their_own_colours() {
+        let mut s = document();
+        // A Gold square overprinting the cyan square, so Cyan and Gold both print there.
+        let id = s.execute("frame.create", &json!({"rect": [300, 72, 400, 172]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"swatch": "Gold", "ids": [id]})).unwrap();
+        s.execute("object.attributes", &json!({"overprintFill": true, "ids": [id]})).unwrap();
+        let sheet = sheet(&s);
+        let two = sheet.shown(None, &["Cyan".to_string(), "Magenta".to_string(), "Yellow".to_string()]);
+        assert_eq!(two.iter().filter(|s| **s).count(), 2, "Black and Gold: {two:?}");
+        let k = f64::from(sheet.plates.dpi) / 72.0;
+        let at = |img: &[u8]| {
+            let i = (((122.0 - sheet.area.y0) * k) as usize * sheet.plates.width as usize + ((350.0 - sheet.area.x0) * k) as usize) * 4;
+            [img[i], img[i + 1], img[i + 2]]
+        };
+        let shown = at(&sheet.image(&two, None));
+        let alone = at(&sheet.image(&sheet.shown(Some("Gold"), &[]), None));
+        let all = at(&sheet.image(&[], None));
+        let apart = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).any(|(x, y)| x.abs_diff(y) > 20);
+        assert!(apart(shown, alone) && apart(shown, all), "two shown {shown:?}, Gold alone {alone:?}, every ink {all:?}");
+        assert!(shown[0].abs_diff(shown[2]) > 20, "Gold shows in its colour, not gray: {shown:?}");
+    }
+
+    #[test]
+    fn a_plate_the_sheet_does_not_print_shows_every_ink_whatever_is_hidden() {
+        let sheet = sheet(&document());
+        let hidden = ["Cyan".to_string()];
+        assert!(sheet.shown(Some("Silver"), &hidden).iter().all(|s| *s), "{:?}", sheet.shown(Some("Silver"), &hidden));
+        assert!(!sheet.shown(None, &hidden).iter().all(|s| *s), "without a plate, hidden applies");
     }
 
     #[test]
