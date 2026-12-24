@@ -36,7 +36,9 @@ pub fn pdf_page_may_be_cropped(bytes: &[u8], page: usize) -> bool {
     let Some(pdf) = craft_pdf::open_slice(bytes, None).ok() else { return true };
     let Some(p) = pdf.pages().get(page) else { return true };
     let (shown, media) = (p.intersected_crop_box(), p.media_box());
-    [shown.x0 - media.x0, shown.y0 - media.y0, shown.x1 - media.x1, shown.y1 - media.y1].iter().any(|d| d.is_nan() || d.abs() > 0.01)
+    // Exact: a user unit can be many points (`/UserUnit`), and a crop box that covers the media
+    // box intersects to the media box's own numbers.
+    [shown.x0, shown.y0, shown.x1, shown.y1] != [media.x0, media.y0, media.x1, media.y1]
 }
 
 /// Size of PDF page `page` (0-based), in points, as it shows (crop box, rotation applied).

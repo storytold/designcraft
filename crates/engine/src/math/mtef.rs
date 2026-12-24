@@ -1716,7 +1716,12 @@ mod tests {
     fn a_page_cropped_inside_its_media_box_keeps_the_graphic() {
         let mut s = crate::Session::new();
         s.execute("file.new", &serde_json::json!({})).unwrap();
-        for (page, converts) in [("/CropBox [0 0 60 24]", true), ("/CropBox [-9 -9 99 99]", true), ("/CropBox [0 0 30 24]", false)] {
+        for (page, converts) in [
+            ("/CropBox [0 0 60 24]", true),
+            ("/CropBox [-9 -9 99 99]", true),
+            ("/CropBox [0 0 30 24]", false),
+            ("/UserUnit 1000 /CropBox [0 0 59.995 24]", false),
+        ] {
             let r = place_pdf(&mut s, &mathtype_pdf_with("", page), serde_json::json!({"equation": true}));
             assert_eq!(r.get("equation").is_some(), converts, "place: {page}");
             if converts {
