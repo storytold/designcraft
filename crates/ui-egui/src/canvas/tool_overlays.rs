@@ -92,6 +92,25 @@ pub(super) fn draw_tool_overlays(app: &mut DesignApp, painter: &egui::Painter, x
                 painter.rect_filled(r, 0.0, LIVE_CORNER);
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0, sel_color), StrokeKind::Inside);
             }
+            Overlay::AnchoredBadge(p) => {
+                let r = Rect::from_center_size(xf.to_screen(p), vec2(9.0, 9.0));
+                painter.rect_filled(r, 1.0, Color32::from_rgb(0x2F, 0x80, 0xED));
+                painter.rect_stroke(r, 1.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+            }
+            Overlay::AnchoredSymbol(p) => {
+                let c = xf.to_screen(p);
+                let r = Rect::from_center_size(c, vec2(11.0, 11.0));
+                painter.rect_filled(r, 1.5, Color32::from_rgb(0x2F, 0x80, 0xED));
+                painter.rect_stroke(r, 1.5, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+                let s = Stroke::new(1.2, Color32::WHITE);
+                // Vertical stem
+                painter.line_segment([c + vec2(0.0, -3.0), c + vec2(0.0, 3.0)], s);
+                // Crossbar
+                painter.line_segment([c + vec2(-2.2, -1.2), c + vec2(2.2, -1.2)], s);
+                // Flukes at bottom
+                painter.line_segment([c + vec2(-3.0, 1.2), c + vec2(0.0, 3.2)], s);
+                painter.line_segment([c + vec2(3.0, 1.2), c + vec2(0.0, 3.2)], s);
+            }
             Overlay::LiveCornerDiamond(p) => {
                 let c = xf.to_screen(p);
                 let h = 4.5;

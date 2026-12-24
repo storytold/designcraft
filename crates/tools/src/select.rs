@@ -96,6 +96,24 @@ enum Drag {
         spread: SpreadRef,
         to: Option<(Rect, Point, bool)>,
     },
+    /// Moving a custom-positioned anchored object: its X and Y offsets follow the pointer, so it
+    /// stays anchored and the text flows around its new place. `moved` is set once the pointer
+    /// passes the drag threshold; a plain click leaves it false and commits nothing.
+    AnchoredMove {
+        sel: designcraft_doc::AnchoredSel,
+        start: Point,
+        spread: SpreadRef,
+        from: Rect,
+        delta: designcraft_geom::Vec2,
+    },
+    /// Dragging the blue anchor badge onto a text frame to anchor (or re-anchor) at that point.
+    AnchorToText {
+        item: Option<ItemId>,
+        anchored: Option<designcraft_doc::AnchoredSel>,
+        start: Point,
+        cur: Point,
+        target: Option<(designcraft_doc::StoryId, usize, Point)>,
+    },
     Marquee {
         start: Point,
         cur: Point,
@@ -717,6 +735,58 @@ fn content_handle_at(cx: &ToolContext, p: Point) -> Option<(ItemId, usize)> {
 }
 
 /// The selected anchored object (not turned by its frame) and the handle of it under `p`.
+fn anchor_badge_hit(cx: &ToolContext, p: Point) -> Option<(Point, Option<ItemId>, Option<designcraft_doc::AnchoredSel>)> {
+    if let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored) {
+        let inset = (10.0 / cx.zoom.max(0.01)).min(pl.hit_rect.height() * 0.5);
+        let bp = Point::new(pl.hit_rect.x1, pl.hit_rect.y0 + inset);
+        if (bp - p).hypot() <= cx.tol(8.0) {
+            return Some((bp, None, Some(pl.sel)));
+        }
+    } else if cx.selection.items.len() == 1 {
+        let id = cx.selection.items[0];
+        if let Some(loc) = cx.doc.find(id)
+            && let Some(item) = cx.doc.item(id)
+        {
+            let r = cx.layout.xf(loc.spread).transform_rect_bbox(item.bounds());
+            let inset = (24.0 / cx.zoom.max(0.01)).min(r.height() * 0.5);
+            let bp = Point::new(r.x1, r.y0 + inset);
+            if (bp - p).hypot() <= cx.tol(8.0) {
+                return Some((bp, Some(id), None));
+            }
+        }
+    }
+    None
+}
+
+fn text_target_at(cx: &ToolContext, p: Point) -> Option<(designcraft_doc::StoryId, usize, Point)> {
+    let (sr, id) = cx.pick(p)?;
+    let item = cx.doc.item(id)?;
+    if let Content::Text(tf) = &item.content {
+        let lp = item.xf.inverse() * cx.layout.to_spread(sr, p);
+        let cs = cx.cache.get(cx.doc, tf.story, None);
+        let (pos, anchor_local) = cs
+            .frames
+            .iter()
+            .find(|ft| ft.frame == id)
+            .map(|ft| {
+                ft.lines
+                    .iter()
+                    .min_by(|a, b| {
+                        let ax = (lp.x < a.x0 || lp.x > a.x1) as u8;
+                        let bx = (lp.x < b.x0 || lp.x > b.x1) as u8;
+                        ax.cmp(&bx).then_with(|| (a.baseline - lp.y).abs().total_cmp(&(b.baseline - lp.y).abs()))
+                    })
+                    .map(|l| (l.range.start, Point::new(0.0, l.baseline)))
+                    .unwrap_or((ft.range.start, Point::new(0.0, 0.0)))
+            })
+            .unwrap_or((0, Point::new(0.0, 0.0)));
+        let anchor_canvas = cx.layout.to_canvas(sr, item.xf * anchor_local);
+        Some((tf.story, pos, anchor_canvas))
+    } else {
+        None
+    }
+}
+
 fn anchored_handle_at(cx: &ToolContext, p: Point) -> Option<(crate::anchored::Placed, usize)> {
     let pl = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)?;
     let tol = cx.tol(5.0);
@@ -1536,6 +1606,29 @@ impl SelectionTool {
                     vec![]
                 }
             }
+            movement @ Drag::AnchorToText { .. } => {
+                let Drag::AnchorToText { item, anchored, start, .. } = movement else { return vec![] };
+                let target = text_target_at(cx, p);
+                self.drag = Drag::AnchorToText { item, anchored, start, cur: p, target };
+                vec![]
+            }
+            movement @ Drag::AnchoredMove { .. } => {
+                let Drag::AnchoredMove { sel, start, spread, from, .. } = movement else { return vec![] };
+                let mut d = cx.layout.to_spread(spread, p) - cx.layout.to_spread(spread, start);
+                if d.hypot() < 1.0 {
+                    return vec![];
+                }
+                // Shift keeps the move to one axis.
+                if ev.mods.shift {
+                    if d.x.abs() > d.y.abs() {
+                        d.y = 0.0;
+                    } else {
+                        d.x = 0.0;
+                    }
+                }
+                self.drag = Drag::AnchoredMove { sel, start, spread, from, delta: d };
+                vec![]
+            }
             movement @ Drag::Move { .. } => self.pointer_drag_move(cx, ev, movement),
             Drag::Resize { handle, start, from, spread } => {
                 let pointer = cx.layout.to_spread(spread, p);
@@ -1795,6 +1888,16 @@ impl Tool for SelectionTool {
         }
         if !self.direct
             && !self.free
+            && matches!(ev.kind, PointerKind::Down)
+            && ev.click_count() < 2
+            && self.loaded.is_none()
+            && let Some((bp, item, anchored)) = anchor_badge_hit(cx, p)
+        {
+            self.drag = Drag::AnchorToText { item, anchored, start: bp, cur: p, target: None };
+            return vec![];
+        }
+        if !self.direct
+            && !self.free
             && let Some(actions) = self.thread_pointer(cx, ev)
         {
             return actions;
@@ -1848,10 +1951,23 @@ impl Tool for SelectionTool {
                 })
             {
                 self.drag = Drag::None;
-                if cx.selection.anchored == Some(pl.sel) {
-                    return vec![Action::Handled];
+                let custom = pl.sel.object(cx.doc).is_some_and(|o| matches!(o.position, designcraft_doc::AnchorPosition::Custom { .. }));
+                let select = (cx.selection.anchored != Some(pl.sel)).then(|| anchored_select(&pl));
+                if custom {
+                    // The press starts a move; a click without movement leaves the selection only.
+                    self.drag = Drag::AnchoredMove {
+                        sel: pl.sel,
+                        start: p,
+                        spread: pl.spread,
+                        from: cx.layout.xf(pl.spread).inverse().transform_rect_bbox(pl.hit_rect),
+                        delta: designcraft_geom::Vec2::ZERO,
+                    };
+                    return select.into_iter().collect();
                 }
-                return vec![anchored_select(&pl)];
+                if let Some(a) = select {
+                    return vec![a];
+                }
+                return vec![Action::Handled];
             }
         }
         // The second press of a double click on a selection handle: Fit Frame to Content, along
@@ -1915,6 +2031,40 @@ impl Tool for SelectionTool {
                     Drag::Anchor { wrap, .. } if anchor_release.is_some() => {
                         vec![Action::Commit, Action::Exec("selection.set".into(), released_point_selection(cx, wrap, anchor_release))]
                     }
+                    Drag::AnchoredMove { sel, delta, .. } if delta.hypot() > 0.0 => {
+                        let mut params = crate::anchored::params(sel);
+                        params["dx"] = json!(delta.x);
+                        params["dy"] = json!(delta.y);
+                        vec![Action::Exec("anchored.moveBy".into(), params)]
+                    }
+                    Drag::AnchoredMove { .. } => vec![],
+                    Drag::AnchorToText { item, anchored, target: Some((story, pos, _)), .. } => {
+                        if let Some(id) = item {
+                            vec![Action::Exec(
+                                "anchored.insert".into(),
+                                json!({ "ids": [id.0], "story": story.0, "pos": pos, "position": "custom", "xRelative": "anchor", "yRelative": "anchor", "refPoint": 0, "preservePosition": true }),
+                            )]
+                        } else if let Some(sel) = anchored {
+                            let mut rel = crate::anchored::params(sel);
+                            rel["story"] = json!(sel.story.0);
+                            if let Some(obj) = sel.object(cx.doc) {
+                                vec![
+                                    Action::Begin("Re-anchor".into()),
+                                    Action::Exec("anchored.release".into(), rel),
+                                    Action::Exec(
+                                        "anchored.insert".into(),
+                                        json!({ "ids": [obj.item.id.0], "story": story.0, "pos": pos, "position": "custom", "xRelative": "anchor", "yRelative": "anchor", "refPoint": 0, "preservePosition": true }),
+                                    ),
+                                    Action::Commit,
+                                ]
+                            } else {
+                                vec![]
+                            }
+                        } else {
+                            vec![]
+                        }
+                    }
+                    Drag::AnchorToText { .. } => vec![],
                     Drag::Move { .. }
                     | Drag::AnchoredContent { .. }
                     | Drag::Resize { .. }
@@ -2074,8 +2224,26 @@ impl Tool for SelectionTool {
             }
         }
         // A selected anchored object: Delete and Backspace delete it (with its place in the
-        // text), Escape deselects it. It flows with the text, so the arrows don't move it.
+        // text), Escape deselects it. The arrows move a custom-positioned one by its offsets; an
+        // inline or above-line one flows with the text, so the arrows don't move it.
         if cx.selection.anchored.is_some() && cx.selection.items.is_empty() {
+            if let Some(sel) = cx.selection.anchored
+                && sel.object(cx.doc).is_some_and(|o| matches!(o.position, designcraft_doc::AnchorPosition::Custom { .. }))
+            {
+                let delta = match key {
+                    ToolKey::Left => Some((-inc, 0.0)),
+                    ToolKey::Right => Some((inc, 0.0)),
+                    ToolKey::Up => Some((0.0, -inc)),
+                    ToolKey::Down => Some((0.0, inc)),
+                    _ => None,
+                };
+                if let Some((dx, dy)) = delta {
+                    let mut params = crate::anchored::params(sel);
+                    params["dx"] = json!(dx);
+                    params["dy"] = json!(dy);
+                    return vec![Action::Exec("anchored.moveBy".into(), params)];
+                }
+            }
             return match key {
                 ToolKey::Delete | ToolKey::Backspace => vec![Action::Exec("edit.clear".into(), json!({}))],
                 ToolKey::Escape => vec![Action::Exec("selection.set".into(), json!({"ids": []}))],
@@ -2141,11 +2309,32 @@ impl Tool for SelectionTool {
                     },
                 ]
             }
+            Drag::AnchoredMove { spread, from, delta, .. } if delta.hypot() > 0.0 => {
+                let moved = Rect::new(from.x0 + delta.x, from.y0 + delta.y, from.x1 + delta.x, from.y1 + delta.y);
+                let r = cx.layout.xf(*spread).transform_rect_bbox(moved);
+                vec![Overlay::Path { path: designcraft_geom::Shape::to_path(&r, 0.1), role: OverlayRole::Selection, dashed: false }]
+            }
             Drag::None | Drag::Bracket { .. } if !self.free => brackets(cx),
+            Drag::AnchorToText { start, cur, .. } => {
+                vec![Overlay::Line { a: *start, b: *cur, role: OverlayRole::Selection, dashed: true }]
+            }
             _ => vec![],
         };
         // The loaded text cursor places text: the frame's corners aren't edited meanwhile.
         if !self.direct && !self.free && self.loaded.and_then(|l| l.resolve(cx.doc)).is_none() {
+            if let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored) {
+                let inset = (10.0 / cx.zoom.max(0.01)).min(pl.hit_rect.height() * 0.5);
+                out.push(Overlay::AnchoredSymbol(Point::new(pl.hit_rect.x1, pl.hit_rect.y0 + inset)));
+            } else if cx.selection.items.len() == 1 {
+                let id = cx.selection.items[0];
+                if let Some(loc) = cx.doc.find(id)
+                    && let Some(item) = cx.doc.item(id)
+                {
+                    let r = cx.layout.xf(loc.spread).transform_rect_bbox(item.bounds());
+                    let inset = (24.0 / cx.zoom.max(0.01)).min(r.height() * 0.5);
+                    out.push(Overlay::AnchoredBadge(Point::new(r.x1, r.y0 + inset)));
+                }
+            }
             if let Some(f) = self.live_corners(cx) {
                 out.extend(f.diamonds(cx.zoom).into_iter().map(Overlay::LiveCornerDiamond));
             } else if let Some(f) = corners::live_frame(cx) {
@@ -2156,7 +2345,7 @@ impl Tool for SelectionTool {
     }
 
     fn cursor(&self, cx: &ToolContext, p: Point, mods: Mods) -> Cursor {
-        if matches!(self.drag, Drag::Move { content: true, .. } | Drag::AnchoredContent { .. }) {
+        if matches!(self.drag, Drag::Move { content: true, .. } | Drag::AnchoredContent { .. } | Drag::AnchoredMove { .. }) {
             return Cursor::HandGrab;
         }
         if matches!(self.drag, Drag::Bracket { .. })
@@ -2172,6 +2361,15 @@ impl Tool for SelectionTool {
             && let Some((_, h)) = anchored_handle_at(cx, p)
         {
             return handle_cursor(h);
+        }
+        // Over a selected custom-positioned anchored object the press starts a move.
+        if !self.direct
+            && matches!(self.drag, Drag::None)
+            && let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored)
+            && pl.hit_rect.contains(p)
+            && pl.sel.object(cx.doc).is_some_and(|o| matches!(o.position, designcraft_doc::AnchorPosition::Custom { .. }))
+        {
+            return Cursor::Move;
         }
         if matches!(self.drag, Drag::None)
             && !(self.direct && anchor_at(cx, p).is_some())

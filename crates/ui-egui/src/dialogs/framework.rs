@@ -333,6 +333,17 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         crate::package_dialog::ID => Some(crate::package_dialog::FORM),
         crate::export_batch_dialog::ID => Some(crate::export_batch_dialog::FORM),
         "newDocument" => Some(crate::new_document::FORM),
+        "anchoredOptions" => Some(Form {
+            show: super::draw_anchored_options,
+            width: 440.0,
+            extra: &[],
+            footer: None,
+            opens_at_width: true,
+            actions: &[],
+            button_place: Default::default(),
+            fixed_size: false,
+            initial_focus: None,
+        }),
         crate::package_dialog::INSTRUCTIONS => Some(crate::package_dialog::INSTRUCTIONS_FORM),
         _ => None,
     }

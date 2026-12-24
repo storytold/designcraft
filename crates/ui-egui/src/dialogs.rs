@@ -160,6 +160,19 @@ impl Dialog {
             }
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0, "headerColumns": 0, "headerColumnsSide": "left"}),
+            "anchoredOptions" => json!({
+                "position": "custom",
+                "refPoint": 4,
+                "xRelative": "anchor",
+                "yRelative": "anchor",
+                "xOffset": 0.0,
+                "yOffset": 0.0,
+                "keepWithinColumn": true,
+                "spineRelative": false,
+                "align": "left",
+                "spaceBefore": 0.0,
+                "spaceAfter": 0.0
+            }),
             "convertTextToTable" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph", "columns": 1}),
             "convertTableToText" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph"}),
             "insertXref" => json!({"linkTo": "paragraph", "style": "", "target": "", "format": ""}),
@@ -3717,6 +3730,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         // Without a text caret the same dialog makes the table's frame too.
         "insertTable" if d.b("create") => crate::i18n::tr(&app.ui.language, "Create Table"),
         "insertTable" => crate::i18n::tr(&app.ui.language, "Insert Table…").trim_end_matches('…').trim_end(),
+        "anchoredOptions" => crate::i18n::tr(&app.ui.language, "Anchored Object Options"),
         // The menu items' translations (every language has them), without the ellipsis.
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
         "convertTableToText" => crate::i18n::tr(&app.ui.language, "Convert Table to Text…").trim_end_matches('…').trim_end(),
@@ -4580,6 +4594,7 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         "insertTable" => table_forms::confirm_insert_table(app, d),
+        "anchoredOptions" => confirm_anchored_options(app, d),
         "numberingSection" => {
             // On an error the dialog stays open to be corrected.
             let r = crate::section_options::confirm(app, &d);
@@ -7486,4 +7501,169 @@ fn store_picked(d: &mut Dialog, p: &Picked) {
     d.fields.insert("hex".into(), json!(p.hex()));
     d.fields.insert("_hsb".into(), json!(p.hsb));
     d.fields.insert("_lab".into(), json!(p.lab));
+}
+
+pub fn open_anchored_options(app: &mut DesignApp) {
+    app.ui.dialog = Some(Dialog::new("anchoredOptions", Value::Null));
+}
+fn confirm_anchored_options(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let pos = d.s("position");
+    let mut params = json!({ "position": pos });
+    match pos.as_str() {
+        "inline" => {
+            params["yOffset"] = json!(d.fields.get("yOffset").and_then(Value::as_f64).unwrap_or(0.0));
+        }
+        "aboveLine" => {
+            params["align"] = json!(d.s("align"));
+            params["spaceBefore"] = json!(d.fields.get("spaceBefore").and_then(Value::as_f64).unwrap_or(0.0));
+            params["spaceAfter"] = json!(d.fields.get("spaceAfter").and_then(Value::as_f64).unwrap_or(0.0));
+        }
+        _ => {
+            params["refPoint"] = json!(d.fields.get("refPoint").and_then(Value::as_u64).unwrap_or(4));
+            params["xRelative"] = json!(d.s("xRelative"));
+            params["yRelative"] = json!(d.s("yRelative"));
+            params["xOffset"] = json!(d.fields.get("xOffset").and_then(Value::as_f64).unwrap_or(0.0));
+            params["yOffset"] = json!(d.fields.get("yOffset").and_then(Value::as_f64).unwrap_or(0.0));
+            params["keepWithinColumn"] = json!(d.b("keepWithinColumn"));
+            params["spineRelative"] = json!(d.b("spineRelative"));
+        }
+    }
+    app.run("anchored.options", params)
+}
+
+pub(crate) fn draw_anchored_options(_app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) -> Option<bool> {
+    ui.horizontal(|ui| {
+        ui.label("Book Presets:");
+        if ui.button("Side Margin").clicked() {
+            d.fields.insert("position".into(), json!("custom"));
+            d.fields.insert("xRelative".into(), json!("pageMargin"));
+            d.fields.insert("yRelative".into(), json!("anchor"));
+            d.fields.insert("xOffset".into(), json!(-12.0));
+            d.fields.insert("yOffset".into(), json!(0.0));
+            d.fields.insert("keepWithinColumn".into(), json!(true));
+        }
+        if ui.button("Inline with Text").clicked() {
+            d.fields.insert("position".into(), json!("inline"));
+            d.fields.insert("yOffset".into(), json!(0.0));
+        }
+        if ui.button("Above Paragraph").clicked() {
+            d.fields.insert("position".into(), json!("aboveLine"));
+            d.fields.insert("align".into(), json!("center"));
+            d.fields.insert("spaceBefore".into(), json!(4.0));
+            d.fields.insert("spaceAfter".into(), json!(4.0));
+        }
+    });
+    ui.separator();
+
+    let mut pos = d.s("position");
+    ui.horizontal(|ui| {
+        ui.label("Position:");
+        egui::ComboBox::from_id_salt("anchored_pos")
+            .selected_text(match pos.as_str() {
+                "inline" => "Inline",
+                "aboveLine" => "Above Line",
+                _ => "Custom",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut pos, "inline".into(), "Inline");
+                ui.selectable_value(&mut pos, "aboveLine".into(), "Above Line");
+                ui.selectable_value(&mut pos, "custom".into(), "Custom");
+            });
+    });
+    d.fields.insert("position".into(), json!(pos));
+
+    match pos.as_str() {
+        "inline" => {
+            let mut y = d.fields.get("yOffset").and_then(Value::as_f64).unwrap_or(0.0);
+            ui.horizontal(|ui| {
+                ui.label("Y Offset (pt):");
+                ui.add(egui::DragValue::new(&mut y).speed(0.5));
+            });
+            d.fields.insert("yOffset".into(), json!(y));
+        }
+        "aboveLine" => {
+            let mut align = d.s("align");
+            ui.horizontal(|ui| {
+                ui.label("Alignment:");
+                egui::ComboBox::from_id_salt("anchored_align")
+                    .selected_text(align.as_str())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut align, "left".into(), "Left");
+                        ui.selectable_value(&mut align, "center".into(), "Center");
+                        ui.selectable_value(&mut align, "right".into(), "Right");
+                    });
+            });
+            d.fields.insert("align".into(), json!(align));
+            let mut sb = d.fields.get("spaceBefore").and_then(Value::as_f64).unwrap_or(0.0);
+            let mut sa = d.fields.get("spaceAfter").and_then(Value::as_f64).unwrap_or(0.0);
+            ui.horizontal(|ui| {
+                ui.label("Space Before (pt):");
+                ui.add(egui::DragValue::new(&mut sb).speed(0.5));
+                ui.label("Space After (pt):");
+                ui.add(egui::DragValue::new(&mut sa).speed(0.5));
+            });
+            d.fields.insert("spaceBefore".into(), json!(sb));
+            d.fields.insert("spaceAfter".into(), json!(sa));
+        }
+        _ => {
+            let mut rp = d.fields.get("refPoint").and_then(Value::as_u64).unwrap_or(4) as usize;
+            ui.horizontal(|ui| {
+                ui.label("Reference Point:");
+                egui::Grid::new("anchored_ref_grid").spacing([2.0, 2.0]).show(ui, |ui| {
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            let idx = row * 3 + col;
+                            if ui.selectable_label(rp == idx, "■").clicked() {
+                                rp = idx;
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            d.fields.insert("refPoint".into(), json!(rp));
+
+            let mut xr = d.s("xRelative");
+            let mut yr = d.s("yRelative");
+            ui.horizontal(|ui| {
+                ui.label("X Relative To:");
+                egui::ComboBox::from_id_salt("anchored_xr")
+                    .selected_text(xr.as_str())
+                    .show_ui(ui, |ui| {
+                        for v in ["anchor", "textFrame", "columnEdge", "pageMargin", "pageEdge"] {
+                            ui.selectable_value(&mut xr, v.into(), v);
+                        }
+                    });
+                ui.label("Y Relative To:");
+                egui::ComboBox::from_id_salt("anchored_yr")
+                    .selected_text(yr.as_str())
+                    .show_ui(ui, |ui| {
+                        for v in ["anchor", "textFrame", "columnEdge", "pageMargin", "pageEdge"] {
+                            ui.selectable_value(&mut yr, v.into(), v);
+                        }
+                    });
+            });
+            d.fields.insert("xRelative".into(), json!(xr));
+            d.fields.insert("yRelative".into(), json!(yr));
+
+            let mut xo = d.fields.get("xOffset").and_then(Value::as_f64).unwrap_or(0.0);
+            let mut yo = d.fields.get("yOffset").and_then(Value::as_f64).unwrap_or(0.0);
+            ui.horizontal(|ui| {
+                ui.label("X Offset (pt):");
+                ui.add(egui::DragValue::new(&mut xo).speed(0.5));
+                ui.label("Y Offset (pt):");
+                ui.add(egui::DragValue::new(&mut yo).speed(0.5));
+            });
+            d.fields.insert("xOffset".into(), json!(xo));
+            d.fields.insert("yOffset".into(), json!(yo));
+
+            let mut keep = d.b("keepWithinColumn");
+            let mut spine = d.b("spineRelative");
+            ui.checkbox(&mut keep, "Keep within Top/Bottom Column Boundaries");
+            ui.checkbox(&mut spine, "Relative to Spine");
+            d.fields.insert("keepWithinColumn".into(), json!(keep));
+            d.fields.insert("spineRelative".into(), json!(spine));
+        }
+    }
+    None
 }
