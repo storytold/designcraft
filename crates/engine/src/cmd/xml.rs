@@ -1523,7 +1523,9 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
         // A linked image by its file; an embedded one (no link) by its name only while no such file
         // is there to load instead.
         let holds = holds.and_then(|(link, name)| link.or_else(|| (!crate::io::exists(&path)).then_some(name)));
-        if image.fit.is_none() && image.crop.is_none() && holds.is_some_and(|l| image.href == format!("file://{l}") || path == l) {
+        // As export wrote it: the href decoded, before any base folder.
+        let plain = href_path(&image.href, None);
+        if image.fit.is_none() && image.crop.is_none() && holds.is_some_and(|l| plain == l || path == l) {
             slot.2 = true;
             placed += 1;
             continue;
@@ -2401,5 +2403,32 @@ mod tests {
         let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
         assert!(st.text.starts_with("Introduction") && st.tables.contains_key(&tid), "{:?}", st.text);
         assert_eq!(st.tables[&tid].cells[1].text.text, "Design 498");
+    }
+
+    /// An embedded image whose name has a space is written with the space escaped: importing the
+    /// export from a file takes the frame as holding it and places nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_embedded_image_with_a_space_in_its_name_is_held() {
+        use designcraft_doc::ItemId;
+        let dir = std::env::temp_dir().join(format!("dc-xml-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = designcraft_render::Rendered { width: 20, height: 20, pixels: vec![200u8; 20 * 20 * 4] }.to_png();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = ItemId(s.execute("frame.create", &json!({"rect": [72, 72, 272, 272], "content": "graphic"})).unwrap()["id"].as_u64().unwrap());
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&png), "name": "cover photo.png", "frame": f.0})).unwrap();
+        s.execute("xml.tag", &json!({"tag": "photo", "ids": [f.0]})).unwrap();
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(x.contains("href=\"file://cover%20photo.png\""), "{x}");
+        let path = dir.join("content.xml");
+        std::fs::write(&path, &x).unwrap();
+        let before = s.doc().unwrap().doc.item(f).unwrap().content.clone();
+        let r = s.execute("file.importXml", &json!({"path": path.to_string_lossy()})).unwrap();
+        assert_eq!(r["placed"].as_u64(), Some(1), "{r}");
+        assert_eq!(r["failed"].as_array().map(Vec::len), Some(0), "{r}");
+        assert_eq!(s.doc().unwrap().doc.item(f).unwrap().content, before, "the frame keeps its image");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
