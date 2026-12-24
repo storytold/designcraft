@@ -505,11 +505,12 @@ impl Cache {
         out
     }
 
-    /// What a story's composition is made from under the composition cache's conservative
-    /// invalidation policy: two documents give equal values exactly when the cache would treat
-    /// the story's inputs as the same. This neither composes nor changes cache state; a document
-    /// retains the allocations whose identities appear in the value, so keep it only along with
-    /// the document.
+    /// What a story's composition is made from, at least as strict as the composition cache's
+    /// key: where two documents give equal values the cache would treat the story's inputs as
+    /// the same. Not the other way round for a story with cross-references or running headers:
+    /// the cache keys those by what they show, which takes the indexes, and this by the whole
+    /// document. This neither composes nor changes cache state; a document retains the
+    /// allocations whose identities appear in the value, so keep it only along with the document.
     pub fn inputs_of(doc: &Document, sid: StoryId) -> Option<Vec<usize>> {
         let story = doc.stories.get(&sid)?;
         let neighbours = crate::wrap::neighbours(doc, sid);
@@ -884,8 +885,9 @@ fn shown_page(doc: &Document, on: ShownOn) -> (Option<String>, Option<usize>) {
     }
 }
 
-/// Every input of a story's composition that does not depend on other compositions: the cache's key
-/// and the engine's comparison ([`Cache::inputs_of`]) share it, so neither needs a composition.
+/// Every input of a story's composition but where its anchored frames are placed: the cache's key
+/// and the engine's comparison ([`Cache::inputs_of`]) share it. Nothing here composes; the cache's
+/// own `sources` do, for what a story's cross-references and running headers show (the indexes).
 /// `sources` gives what the story takes from the rest of the document.
 fn composition_signature(doc: &Document, sid: StoryId, story: &Arc<Story>, on: ShownOn, neighbours: &[StoryId], sources: &Sources) -> Signature {
     let Sources { var_uses, number_starts, xref_part, running_part } = *sources;
