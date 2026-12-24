@@ -7735,3 +7735,56 @@ fn nested_line_style_conditions_and_ruby_stay_on_their_lines() {
     assert_eq!(over("alpha"), (Some("ru".into()), Some(vec!["Draft".into()])));
     assert_eq!(over("omega"), (None, None));
 }
+
+/// A document whose "Lines" paragraph style nests `nested`; "Lead" supplies ruby.
+fn nested_line_ruby_doc(nested: Vec<designcraft_doc::NestedLineStyle>) -> Document {
+    let mut d = Document::new(&NewDocument::default());
+    let mut styles = (*d.styles).clone();
+    styles.character.push(designcraft_doc::CharacterStyle {
+        name: "Lead".into(),
+        based_on: None,
+        chars: CharAttrs { ruby: Some("ru".into()), ..Default::default() },
+        shortcut: String::new(),
+    });
+    styles.paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "Lines".into(),
+        based_on: None,
+        next_style: None,
+        para: designcraft_doc::ParaAttrs { nested_line_styles: Some(nested), ..Default::default() },
+        chars: CharAttrs::default(),
+        shortcut: String::new(),
+    });
+    d.styles = std::sync::Arc::new(styles);
+    d
+}
+
+fn line_warnings(d: &Document) -> usize {
+    export_idml_report(d, &ExportOptions::default()).1.iter().filter(|w| w.starts_with("nested line styles:")).count()
+}
+
+#[test]
+fn nested_line_styles_in_a_table_cell_warn() {
+    let mut d = nested_line_ruby_doc(vec![designcraft_doc::NestedLineStyle { style: "Lead".into(), lines: 1 }]);
+    let layer = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 300.0), layer, "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(7, 1, 1, 0, 0, 300.0);
+    let cell = &mut t.cell_mut(0, 0).unwrap().text;
+    cell.insert(0, "alpha beta");
+    cell.format_paras(0..0, |p| p.style = "Lines".into());
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    assert_eq!(line_warnings(&d), 1);
+}
+
+/// No line style on the first lines, or none reached: nothing is left unwritten.
+#[test]
+fn laid_out_nested_line_styles_after_none_do_not_warn() {
+    let none = designcraft_doc::NestedLineStyle { style: designcraft_doc::NO_CHAR_STYLE.into(), lines: 1 };
+    let lead = designcraft_doc::NestedLineStyle { style: "Lead".into(), lines: 1 };
+    for text in ["alpha beta gamma delta epsilon zeta eta theta iota kappa omega", "alpha"] {
+        let mut d = nested_line_ruby_doc(vec![none.clone(), lead.clone()]);
+        let layer = d.default_layer();
+        let para = ParaFormat { style: "Lines".into(), ..Default::default() };
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 140.0, 400.0), layer, text, para).unwrap();
+        assert_eq!(line_warnings(&d), 0, "{text}");
+    }
+}

@@ -4502,10 +4502,6 @@ fn compose_run(
             cursor: &cur,
         });
         boxes[pi] = shaped.para_box;
-        // A paragraph laid again replaces its earlier ranges.
-        if out.line_style_ranges.last().is_some_and(|(r, _)| r.start >= prange.start) {
-            out.line_style_ranges.retain(|(r, _)| !prange.contains(&r.start));
-        }
         let ShapedParagraph {
             line_styles,
             sub_objects,
@@ -5218,12 +5214,14 @@ struct Snapshot {
     lines: usize,
     decos: usize,
     tables: usize,
+    line_styles: usize,
 }
 
 impl Snapshot {
     fn take(out: &ComposedStory, cur: &Cursor, list_counter: &ListCounter) -> Snapshot {
         let (lines, decos, tables) = out.frames.get(cur.fi).map_or((0, 0, 0), |f| (f.lines.len(), f.decos.len(), f.tables.len()));
-        Snapshot { cur: cur.clone(), list_counter: list_counter.clone(), lines, decos, tables }
+        let line_styles = out.line_style_ranges.len();
+        Snapshot { cur: cur.clone(), list_counter: list_counter.clone(), lines, decos, tables, line_styles }
     }
     fn restore(&self, out: &mut ComposedStory, cur: &mut Cursor, list_counter: &mut ListCounter) {
         let fi = self.cur.fi;
@@ -5234,6 +5232,7 @@ impl Snapshot {
             f.tables.truncate(t);
             f.objects.retain(|o| o.line < l);
         }
+        out.line_style_ranges.truncate(self.line_styles);
         *cur = self.cur.clone();
         *list_counter = self.list_counter.clone();
         out.overset_at = None;

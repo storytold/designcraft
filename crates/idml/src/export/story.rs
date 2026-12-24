@@ -251,37 +251,47 @@ impl<'a> Ex<'a> {
         ranges.into_iter().enumerate().map(|(pi, r)| self.story_para(s, pi, r, pi + 1 == n, &runs, &marks)).collect()
     }
 
-    /// The ranges of `s`'s nested line styles that supply ruby or conditions. IDML keeps neither
+    /// The ranges of `s`'s nested line styles that supply ruby or conditions, by paragraph (empty
+    /// when none has such a style). IDML keeps neither
     /// on a character style, and the lines are only known to composition, so the story is
     /// composed when one of its paragraphs has such a style.
-    fn line_style_overlays(&mut self, s: &Story) -> Vec<(std::ops::Range<usize>, String)> {
+    fn line_style_overlays(&mut self, s: &Story) -> Vec<Vec<(std::ops::Range<usize>, String)>> {
         let styles = &self.d.styles;
-        let wanted: Vec<usize> = s
-            .para_ranges()
-            .into_iter()
+        let paras = s.para_ranges();
+        let wanted: Vec<usize> = paras
+            .iter()
             .zip(&s.paras)
-            .filter(|(r, pf)| {
+            .enumerate()
+            .filter(|(_, (r, pf))| {
                 !r.is_empty()
                     && styles.resolve_para(pf).0.nested_line_styles.iter().any(|n| {
                         let a = styles.char_style_attrs(&n.style);
                         n.lines > 0 && (a.ruby.is_some() || a.conditions.is_some())
                     })
             })
-            .map(|(r, _)| r.start)
+            .map(|(pi, _)| pi)
             .collect();
         if wanted.is_empty() {
             return Vec::new();
         }
         // Table cells and notes hold their own stories, which can't be composed by id.
-        let ranges = if self.d.story(s.id).is_some_and(|top| std::ptr::eq(top, s)) {
-            designcraft_compose::compose_story(self.d, s.id, &Default::default()).line_style_ranges
+        let composed = if self.d.story(s.id).is_some_and(|top| std::ptr::eq(top, s)) {
+            designcraft_compose::compose_story(self.d, s.id, &Default::default())
         } else {
-            Vec::new()
+            Default::default()
         };
-        if wanted.iter().any(|at| !ranges.iter().any(|(r, _)| r.start == *at)) {
+        let mut by_para = vec![Vec::new(); paras.len()];
+        for range in composed.line_style_ranges {
+            if let Some(para) = by_para.get_mut(paras.partition_point(|p| p.end <= range.0.start)) {
+                para.push(range);
+            }
+        }
+        // A laid out paragraph may have no range: its first lines take no style, and it ends there.
+        let laid = |pi: usize| composed.frames.iter().any(|f| f.lines.iter().any(|l| l.para == pi));
+        if wanted.iter().any(|&pi| by_para.get(pi).is_none_or(Vec::is_empty) && !laid(pi)) {
             self.warnings.push("nested line styles: ruby text and conditions are not written for text that isn't laid out here".into());
         }
-        ranges
+        by_para
     }
 
     fn paragraph_runs(
@@ -354,8 +364,9 @@ impl<'a> Ex<'a> {
         // Nested line styles first: composition lays the others over them.
         let overlays: Vec<(std::ops::Range<usize>, String)> = marks
             .line_styles
-            .iter()
-            .filter(|(rr, _)| r.contains(&rr.start))
+            .get(pi)
+            .into_iter()
+            .flatten()
             .cloned()
             .chain(designcraft_compose::paragraph_style_overlays(&s.text, r.clone(), &pp, s.vertical))
             .filter(|(rr, st)| {
@@ -757,13 +768,13 @@ pub(super) fn with_list_tab(mut a: ParaAttrs, resolved: impl FnOnce() -> (design
 }
 
 /// Byte offsets of a story's anchor, object, index and cross-reference markers, in text order,
-/// and its nested line style ranges.
+/// and its nested line style ranges by paragraph.
 pub(super) struct Marks {
     anchor: Vec<usize>,
     object: Vec<usize>,
     index: Vec<usize>,
     xref: Vec<usize>,
-    line_styles: Vec<(std::ops::Range<usize>, String)>,
+    line_styles: Vec<Vec<(std::ops::Range<usize>, String)>>,
 }
 
 impl Marks {

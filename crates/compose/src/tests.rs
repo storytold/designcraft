@@ -17225,3 +17225,24 @@ fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
     let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
     assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }
+
+/// Balancing lays paragraphs again: only the ranges of the final lines remain.
+#[test]
+fn laying_paragraphs_again_keeps_one_nested_line_style_range_each() {
+    let (mut d, sid, _) = balance_doc(4, 2, Rect::new(0.0, 0.0, 400.0, 600.0), true);
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "Lead".into(),
+        based_on: None,
+        chars: designcraft_doc::CharAttrs { fill: Some("[Registration]".into()), ..Default::default() },
+        shortcut: String::new(),
+    });
+    let len = d.story(sid).unwrap().len();
+    d.story_mut(sid).unwrap().format_paras(0..len, |p| {
+        p.para.nested_line_styles = Some(vec![designcraft_doc::NestedLineStyle { style: "Lead".into(), lines: 1 }]);
+    });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let starts: Vec<usize> = cs.line_style_ranges.iter().map(|(r, _)| r.start).collect();
+    let paras: Vec<usize> = d.story(sid).unwrap().para_ranges().iter().map(|r| r.start).collect();
+    assert_eq!(starts, paras);
+}
