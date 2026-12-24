@@ -1475,6 +1475,9 @@ struct GreedyElastic {
     under: (f64, f64),
     last_ok_ratio: f64,
     disabled_after_tab: bool,
+    /// Letter-spacing stretch and shrink of the gap after the last added glyph. A line that ends
+    /// at that glyph has no such gap: layout does not distribute into it.
+    last_gap: [f64; 2],
 }
 
 impl GreedyElastic {
@@ -1490,6 +1493,7 @@ impl GreedyElastic {
             under: (0.0, 0.0),
             last_ok_ratio: INF,
             disabled_after_tab: false,
+            last_gap: [0.0; 2],
         }
     }
 
@@ -1510,6 +1514,7 @@ impl GreedyElastic {
         self.ws_shrink = 0.0;
         self.under = (0.0, 0.0);
         self.last_ok_ratio = INF;
+        self.last_gap = [0.0; 2];
     }
 
     fn add_space(&mut self, g: &Glyph) {
@@ -1529,6 +1534,7 @@ impl GreedyElastic {
             self.reset_at_tab(!left, shrink);
             return;
         }
+        self.last_gap = [box_st[1], box_sh[1]];
         if !self.active() {
             return;
         }
@@ -1554,11 +1560,13 @@ impl GreedyElastic {
             *last_ok = Some(cand);
             return true;
         }
-        let y_end = [(self.y[0] + c.edge[0]).max(0.0), self.y[1], self.y[2]];
-        let z_end = [(self.z[0] + c.edge[1]).max(0.0), self.z[1], self.z[2]];
+        // A drawn hyphen follows the last glyph, so the gap between them stays.
+        let [gap_st, gap_sh] = if c.hyphen { [0.0; 2] } else { self.last_gap };
+        let y_end = [(self.y[0] + c.edge[0]).max(0.0), self.y[1] - gap_st, self.y[2]];
+        let z_end = [(self.z[0] + c.edge[1]).max(0.0), self.z[1] - gap_sh, self.z[2]];
         let ov = if self.over > 1e-9 || self.has_space_box { self.over } else { self.cjk_over };
         let (r, ok) = tiered_ratio(c.w - c.x_line, y_end, z_end, ov, self.under);
-        if c.x_line <= c.w + c.shrink_avail.max(0.0) + c.eps || (ok && r.abs() < self.last_ok_ratio) {
+        if c.x_line <= c.w + (c.shrink_avail - gap_sh).max(0.0) + c.eps || (ok && r.abs() < self.last_ok_ratio) {
             *last_ok = Some(cand);
             self.last_ok_ratio = r.abs();
             true
@@ -1759,7 +1767,8 @@ pub(crate) fn greedy_with_tab_align(
             let end_el = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
             let end_shrink = end_el[1];
             let (box_st, box_sh) = sp.box_elastic(g, glyphs.get(i + 1));
-            let available = shrink + box_sh.iter().sum::<f64>() + end_shrink;
+            // A line ending at this glyph has no letter gap after it to shrink.
+            let available = shrink + box_sh.iter().sum::<f64>() - box_sh[1] + end_shrink;
             // InDesign tolerates a ragged line overrunning its measure by 1% of the word being
             // completed together with the space before it. A CJK character is a word of its own,
             // so a CJK run after the space counts from its last character, not as one long word.

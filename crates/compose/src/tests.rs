@@ -17975,6 +17975,32 @@ fn justified_paragraph_and_single_line_composers_close_up_past_min_word_spacing(
 }
 
 #[test]
+fn single_line_close_up_does_not_count_the_gap_after_the_last_glyph() {
+    let text = "aaaa aaaa aaaa aaaa";
+    let (w_three, space) = natural_width_and_space("aaaa aaaa aaaa");
+    // Three words fit this measure only if the letter gap after the third one could shrink too.
+    let measure = w_three - 2.08 * space;
+    let para = ParaAttrs {
+        align: Some(Align::LeftJustified),
+        hyphenate: Some(false),
+        composer: Some(Composer::SingleLine),
+        world_ready: Some(false),
+        word_space_min: Some(0.8),
+        word_space_desired: Some(1.0),
+        word_space_max: Some(1.33),
+        letter_space_min: Some(-0.05),
+        letter_space_desired: Some(0.0),
+        letter_space_max: Some(0.0),
+        ..Default::default()
+    };
+    let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, measure, 500.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&cs)[0];
+    let width = line.end_x - line.x0;
+    assert!(width <= measure + 1e-6, "{:?} is {width} wide in a measure of {measure}", &text[line.range.clone()]);
+}
+
+#[test]
 fn single_line_composer_only_closes_up_past_min_when_it_beats_stretching() {
     let head = "aaaa bbbb cccc dddd eeee";
     let full = "aaaa bbbb cccc dddd eeee ffff";
