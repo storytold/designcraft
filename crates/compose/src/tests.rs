@@ -19037,3 +19037,25 @@ fn world_ready_line_ending_in_a_nonbreaking_space_does_not_overrun_by_a_letter_g
         assert!(line.end_x <= line.x1 + 0.01, "{gaps}: {} > {}", line.end_x, line.x1);
     }
 }
+
+#[test]
+fn world_ready_mid_line_nonbreaking_space_keeps_the_letter_gap_before_it() {
+    let head = "aaaa\u{a0}'";
+    let text = format!("{head}\u{2028}cccc");
+    let (w_head, space) = natural_width_and_space(head);
+    let para = ParaAttrs {
+        word_space_min: Some(0.8),
+        word_space_desired: Some(1.0),
+        letter_space_min: Some(-1.0),
+        letter_space_desired: Some(0.0),
+        world_ready: Some(true),
+        ..single_line_justified()
+    };
+    // The line can shrink by one word space (0.2 space) and four letter gaps (1 space each).
+    let measure = w_head - 20.5 * 0.2 * space;
+    let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, measure, 500.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&cs)[0];
+    assert!(text[line.range.clone()].contains('\u{2028}'), "{:?}", &text[line.range.clone()]);
+    assert!(line.end_x <= line.x1 + 0.01, "{} > {}", line.end_x, line.x1);
+}

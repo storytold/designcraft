@@ -1615,9 +1615,9 @@ impl GreedyElastic {
     }
 
     /// Letter-spacing shrink a line ending at `g` can't use: its own gap, or for a justify space
-    /// (U+00A0) the gap still counted before it (see [`GreedyElastic::last_gap`]).
-    fn end_gap_shrink(&self, g: &Glyph, box_sh: [f64; 3]) -> f64 {
-        if g.is_justify_space() { self.last_gap[1] } else { box_sh[1] }
+    /// (U+00A0) that `ends_line` the gap still counted before it (see [`GreedyElastic::last_gap`]).
+    fn end_gap_shrink(&self, g: &Glyph, box_sh: [f64; 3], ends_line: bool) -> f64 {
+        if g.is_justify_space() && ends_line { self.last_gap[1] } else { box_sh[1] }
     }
 
     /// How far past its shrink the line may run to take `g`. A non-left tab ends close-up for its
@@ -1656,6 +1656,18 @@ fn greedy_overflow_break(
         Some((p, h)) => (p, h, false),
         None => (emergency_split(glyphs, start, i), false, false),
     }
+}
+
+/// Whether a line ending in the justify space `i` shows nothing after it: no visible glyph
+/// follows before the next break. `scanned` is kept across calls, so a long run of spaces is
+/// scanned once: nothing in it is visible or ends a line.
+fn ends_line_at(glyphs: &[Glyph], i: usize, scanned: &mut std::ops::Range<usize>) -> bool {
+    let ends = |a: &Glyph| is_break_space(a) || is_forced(a.ch);
+    if !scanned.contains(&i) {
+        let stop = glyphs.iter().enumerate().skip(i + 1).find(|(_, a)| ends(a) || (!a.is_justify_space() && a.adv > 0.0));
+        *scanned = i..stop.map_or(glyphs.len(), |(j, _)| j);
+    }
+    glyphs.get(scanned.end).is_none_or(ends)
 }
 
 fn greedy_tab_step(g: &Glyph, line: usize, x: f64, i: usize, tab: &dyn Fn(usize, f64, usize) -> (f64, bool)) -> (f64, Option<bool>) {
@@ -1698,6 +1710,7 @@ pub(crate) fn greedy_with_tab_align(
     let mut line = 0;
     let mut hyphens = 0u32;
     let mut hy_cache = Vec::new();
+    let mut scanned = 0..0;
     if n == 0 {
         return vec![Break { start: 0, end: 0, next: 0, hyphen: false, forced: true }];
     }
@@ -1782,8 +1795,9 @@ pub(crate) fn greedy_with_tab_align(
             let end_el = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
             let end_shrink = end_el[1];
             let (box_st, box_sh) = sp.box_elastic(g, glyphs.get(i + 1));
+            let ends_line = g.is_justify_space() && ends_line_at(glyphs, i, &mut scanned);
             // A line ending at this glyph has no letter gap after it to shrink.
-            let available = shrink + box_sh.iter().sum::<f64>() - el.end_gap_shrink(g, box_sh) + end_shrink;
+            let available = shrink + box_sh.iter().sum::<f64>() - el.end_gap_shrink(g, box_sh, ends_line) + end_shrink;
             // InDesign tolerates a ragged line overrunning its measure by 1% of the word being
             // completed together with the space before it. A CJK character is a word of its own,
             // so a CJK run after the space counts from its last character, not as one long word.
