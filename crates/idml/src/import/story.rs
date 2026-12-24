@@ -272,18 +272,35 @@ impl<'r> Importer<'r> {
         cf: &CharFormat,
         brk: Option<&str>,
     ) {
-        let container_el = crate::xml::from_craft(container.to_el());
-        let (id, inline) = self.xml_element_begin(&container_el);
+        let (id, inline) = self.xml_element_open(container);
         if inline {
-            let mut ncf = cf.clone();
+            // Boxed: this frame repeats once per nesting level.
+            let mut ncf = Box::new(cf.clone());
             ncf.over.xml_element = Some(id);
-            let mut npchars = pchars.clone();
+            let mut npchars = Box::new(pchars.clone());
             npchars.xml_element = Some(id);
             self.walk_story_nodes(&container.children, b, pf, &npchars, &ncf, brk);
         } else {
             self.walk_story_nodes(&container.children, b, pf, pchars, cf, brk);
         }
         self.xml_element_end();
+    }
+
+    /// Registers the `XMLElement` `container`; see [`Importer::xml_element_begin`]. Apart from the
+    /// walk, which repeats once per nesting level, so that what this needs is off the stack by then.
+    #[inline(never)]
+    fn xml_element_open(&mut self, container: &craft_idml::model::Container) -> (u64, bool) {
+        // Only the element itself and its attributes: its content is walked by the caller, and
+        // elements nest deeply, so nothing here copies what is inside.
+        let mut el = crate::xml::from_craft(container.values.element(&container.name));
+        for child in &container.children {
+            if let craft_idml::model::TextNode::Other(other) = child
+                && other.name == "XMLAttribute"
+            {
+                el.children.push(crate::xml::Node::El(crate::xml::from_craft(other.clone())));
+            }
+        }
+        self.xml_element_begin(&el)
     }
 
     fn footnote_node(&mut self, container: &craft_idml::model::Container, b: &mut StoryBuilder, cf: &CharFormat) {
