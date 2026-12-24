@@ -49,7 +49,7 @@ pub(crate) struct Outcome {
 }
 
 /// A job's state, written by the exporting thread and read by `file.export.progress`.
-struct Shared {
+pub(crate) struct Shared {
     /// The `DocState.uid` that was exported, so the session can freeze it while the job runs.
     doc_uid: u64,
     /// Set by `file.export.cancel`; the worker checks it between pages.
@@ -68,7 +68,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(doc_uid: u64) -> Self {
+    pub(crate) fn new(doc_uid: u64) -> Self {
         Self {
             doc_uid,
             cancel: AtomicBool::new(false),
@@ -141,8 +141,9 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    /// Remember `shared` under a new id and return it.
-    fn insert(&mut self, shared: Arc<Shared>) -> u64 {
+    /// Remember `shared` under a new id and return it. `pub(crate)` so engine modules can build a
+    /// running job without starting the worker, e.g. to book-gate against a never-finishing export.
+    pub(crate) fn insert(&mut self, shared: Arc<Shared>) -> u64 {
         let id = self.next;
         self.next = self.next.saturating_add(1);
         self.jobs.insert(id, shared);
@@ -173,6 +174,12 @@ impl Jobs {
     /// Is a background export of document `uid` still running?
     pub(crate) fn is_running(&self, uid: u64) -> bool {
         self.jobs.values().any(|s| s.doc_uid == uid && s.outcome().is_none())
+    }
+
+    /// Is any background export still running? Used to gate book updates such as
+    /// `book.paginate` and `book.syncStyles` while an export is in flight.
+    pub(crate) fn any_running(&self) -> bool {
+        self.jobs.values().any(|s| s.outcome().is_none())
     }
 
     /// Ask job `id` to stop: `Some(true)` when it was running and no file had been started,

@@ -162,6 +162,7 @@ fn writable_chapter(s: &Session, path: &str, command: &'static str) -> Result<()
 
 #[cfg(not(target_arch = "wasm32"))]
 fn paginate(s: &Session) -> Result<Value> {
+    s.check_not_exporting_any().map_err(|_| bad("book.paginate", crate::cmd::EXPORTING))?;
     let b = s.book.as_ref().ok_or_else(no_book)?;
     if b.documents.is_empty() {
         return Ok(json!({"pages": 0, "chapters": []}));
@@ -200,6 +201,7 @@ fn keep_last<T>(list: &[T], name: impl Fn(&T) -> &str) -> Vec<&T> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn sync_styles(s: &Session) -> Result<Value> {
+    s.check_not_exporting_any().map_err(|_| bad("book.syncStyles", crate::cmd::EXPORTING))?;
     let b = s.book.as_ref().ok_or_else(no_book)?;
     let mut batch = ChapterBatch::new(b.documents.len(), "book.syncStyles")?;
     let paths = chapters(b)?;
@@ -486,6 +488,31 @@ mod tests {
         // A fresh session reopens the book.
         let mut t = Session::new();
         assert_eq!(t.execute("book.open", &json!({"path": p("book.dcbook")})).unwrap()["documents"], 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_book_update_is_refused_while_any_export_runs() {
+        // An in-flight background export of any document must block book.paginate and
+        // book.syncStyles (both stay noundo rather than noundo_mut), so a book update cannot
+        // interrupt an export.
+        let dir = std::env::temp_dir().join(format!("dc-book-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().to_string();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3})).unwrap();
+        s.execute("file.saveAs", &json!({"path": p("a.designcraft")})).unwrap();
+        s.execute("file.close", &json!({})).unwrap();
+        s.execute("book.new", &json!({"path": p("book.dcbook")})).unwrap();
+        s.execute("book.add", &json!({"path": p("a.designcraft")})).unwrap();
+        // Start a job that stays running for the whole test (never finished).
+        let shared = crate::export_job::Shared::new(s.doc().unwrap().uid);
+        let _job = s.export_jobs.insert(std::sync::Arc::new(shared));
+        assert!(s.export_jobs.any_running(), "the job is running");
+        for cmd in ["book.paginate", "book.syncStyles"] {
+            let r = s.execute(cmd, &json!({}));
+            assert!(r.is_err(), "{cmd} must be refused while any export runs: {r:?}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

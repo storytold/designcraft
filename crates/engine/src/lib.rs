@@ -654,6 +654,11 @@ impl Session {
     pub fn check_not_exporting(&self) -> std::result::Result<(), String> {
         if self.exporting_active() { Err(crate::cmd::EXPORTING.into()) } else { Ok(()) }
     }
+    /// Same as [`Self::check_not_exporting`] but for *any* background export, not just the active
+    /// document's: used to gate `book.paginate` and `book.syncStyles` while an export is running.
+    pub fn check_not_exporting_any(&self) -> std::result::Result<(), String> {
+        if self.export_jobs.any_running() { Err(crate::cmd::EXPORTING.into()) } else { Ok(()) }
+    }
     /// Release the transient Find/Change domain when its caller starts or closes a search.
     pub fn reset_find_scope(&mut self) {
         self.find_context = None;
