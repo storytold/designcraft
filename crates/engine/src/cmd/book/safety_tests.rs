@@ -265,3 +265,34 @@ fn a_transition_warning_names_only_chapters_whose_exported_pages_had_one() {
     let w = lost(None);
     assert!(w.len() == 1 && w[0].contains("a.designcraft"), "{w:?}");
 }
+
+/// The export reads an IDML chapter's graphic that is over the limit of the other chapter reads.
+#[test]
+fn an_export_keeps_an_idml_chapters_large_linked_graphic() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let png = designcraft_render::Rendered { width: 2, height: 2, pixels: vec![255; 16] }.to_png();
+    s.execute("file.place", &json!({"base64": crate::cmd::file::base64_encode(&png), "name": "big.png"})).unwrap();
+    s.edit(|doc, _| {
+        let asset = doc.assets.values_mut().next().unwrap();
+        Arc::make_mut(asset).link = Some("/original-computer/Links/big.png".into());
+        Ok(serde_json::Value::Null)
+    })
+    .unwrap();
+    let options = designcraft_idml::ExportOptions { embed_images: false, ..Default::default() };
+    let idml = designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &options);
+    s.execute("file.close", &json!({})).unwrap();
+    let chapter = dir.path().join("a.idml");
+    std::fs::write(&chapter, idml).unwrap();
+    std::fs::create_dir(dir.path().join("Links")).unwrap();
+    let big = dir.path().join("Links").join("big.png");
+    std::fs::write(&big, &png).unwrap();
+    // One byte over 256 MiB, without writing them.
+    std::fs::OpenOptions::new().write(true).open(&big).unwrap().set_len(256 * 1024 * 1024 + 1).unwrap();
+    // `book.add` takes no IDML file, but a Book's manifest may already name one.
+    let manifest = dir.path().join("book.dcbook").to_string_lossy().into_owned();
+    s.book = Some(Book { path: manifest, documents: vec![chapter.to_string_lossy().into_owned()], ..Default::default() });
+    let r = s.execute("book.exportPdf", &json!({})).unwrap();
+    assert!(!r["warnings"].to_string().contains("is missing"), "{}", r["warnings"]);
+}

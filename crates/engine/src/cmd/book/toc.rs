@@ -141,6 +141,15 @@ impl Snapshot {
         Self::load_with(s, writing, None)
     }
     fn load_with(s: &Session, writing: bool, candidate: Option<(Document, designcraft_doc::Selection)>) -> Result<Self> {
+        Self::load_reading(s, writing, candidate, load)
+    }
+    /// [`Self::load_with`] reading IDML chapters with `read_idml`.
+    fn load_reading(
+        s: &Session,
+        writing: bool,
+        candidate: Option<(Document, designcraft_doc::Selection)>,
+        read_idml: fn(&str) -> Result<Document>,
+    ) -> Result<Self> {
         let live = if let Some((_, selection)) = &candidate {
             let st = s.doc()?;
             let path = st.path.as_ref().ok_or_else(|| bad(REFRESH, "Save this document before creating an Entire Book Table of Contents."))?;
@@ -186,7 +195,7 @@ impl Snapshot {
             if idml && writing && !is_live {
                 return Err(bad(REFRESH, format!("{path} is an IDML file and can't be rewritten. Save it in the native format first.")));
             }
-            let mut doc = if idml { load(&path)? } else { super::super::file::from_bytes(&bytes)? };
+            let mut doc = if idml { read_idml(&path)? } else { super::super::file::from_bytes(&bytes)? };
             let original = value(&doc)?;
             if is_live {
                 doc = candidate.as_ref().ok_or_else(|| bad(REFRESH, "live TOC candidate missing"))?.0.clone();
@@ -619,7 +628,8 @@ pub(super) fn freshness(s: &Session, check: bool) -> Value {
 /// The checked Book snapshot an export reads every chapter from, for a Book with an Entire Book
 /// table of contents.
 pub(super) fn export_snapshot(s: &Session) -> Result<Snapshot> {
-    let mut snapshot = Snapshot::load(s, false).map_err(|e| bad("book.exportPdf", format!("{STALE} {e}")))?;
+    let mut snapshot = Snapshot::load_reading(s, false, None, |path| super::load_for_export(path, 0))
+        .map_err(|e| bad("book.exportPdf", format!("{STALE} {e}")))?;
     snapshot.check_fresh(s).map_err(|e| bad("book.exportPdf", format!("{STALE} {e}")))?;
     Ok(snapshot)
 }
