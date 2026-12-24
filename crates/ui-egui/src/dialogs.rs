@@ -7504,7 +7504,17 @@ fn store_picked(d: &mut Dialog, p: &Picked) {
 }
 
 pub fn open_anchored_options(app: &mut DesignApp) {
-    app.ui.dialog = Some(Dialog::new("anchoredOptions", Value::Null));
+    let mut d = Dialog::new("anchoredOptions", Value::Null);
+    if let Some(st) = app.session.active()
+        && let Some(sel) = st.selection.anchored
+        && let Some(obj) = sel.object(&st.doc)
+        && let Ok(Value::Object(m)) = serde_json::to_value(&obj.position)
+    {
+        for (k, v) in m {
+            d.fields.insert(k, v);
+        }
+    }
+    app.ui.dialog = Some(d);
 }
 fn confirm_anchored_options(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     let pos = d.s("position");
@@ -7520,6 +7530,9 @@ fn confirm_anchored_options(app: &mut DesignApp, d: Dialog) -> Result<Value, Str
         }
         _ => {
             params["refPoint"] = json!(d.fields.get("refPoint").and_then(Value::as_u64).unwrap_or(4));
+            if let Some(op) = d.fields.get("objectPoint").and_then(Value::as_u64) {
+                params["objectPoint"] = json!(op);
+            }
             params["xRelative"] = json!(d.s("xRelative"));
             params["yRelative"] = json!(d.s("yRelative"));
             params["xOffset"] = json!(d.fields.get("xOffset").and_then(Value::as_f64).unwrap_or(0.0));
@@ -7528,7 +7541,12 @@ fn confirm_anchored_options(app: &mut DesignApp, d: Dialog) -> Result<Value, Str
             params["spineRelative"] = json!(d.b("spineRelative"));
         }
     }
-    app.run("anchored.options", params)
+    let r = app.run("anchored.options", params);
+    if let Err(e) = &r {
+        app.status(e.clone());
+        app.ui.dialog = Some(d);
+    }
+    r
 }
 
 pub(crate) fn draw_anchored_options(_app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) -> Option<bool> {
@@ -7536,6 +7554,8 @@ pub(crate) fn draw_anchored_options(_app: &mut DesignApp, ui: &mut egui::Ui, d: 
         ui.label("Book Presets:");
         if ui.button("Side Margin").clicked() {
             d.fields.insert("position".into(), json!("custom"));
+            d.fields.insert("refPoint".into(), json!(3));
+            d.fields.insert("objectPoint".into(), json!(5));
             d.fields.insert("xRelative".into(), json!("pageMargin"));
             d.fields.insert("yRelative".into(), json!("anchor"));
             d.fields.insert("xOffset".into(), json!(-12.0));

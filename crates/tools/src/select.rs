@@ -2045,21 +2045,15 @@ impl Tool for SelectionTool {
                                 json!({ "ids": [id.0], "story": story.0, "pos": pos, "position": "custom", "xRelative": "anchor", "yRelative": "anchor", "refPoint": 0, "preservePosition": true }),
                             )]
                         } else if let Some(sel) = anchored {
-                            let mut rel = crate::anchored::params(sel);
-                            rel["story"] = json!(sel.story.0);
-                            if let Some(obj) = sel.object(cx.doc) {
-                                vec![
-                                    Action::Begin("Re-anchor".into()),
-                                    Action::Exec("anchored.release".into(), rel),
-                                    Action::Exec(
-                                        "anchored.insert".into(),
-                                        json!({ "ids": [obj.item.id.0], "story": story.0, "pos": pos, "position": "custom", "xRelative": "anchor", "yRelative": "anchor", "refPoint": 0, "preservePosition": true }),
-                                    ),
-                                    Action::Commit,
-                                ]
-                            } else {
-                                vec![]
-                            }
+                            let mut params = crate::anchored::params(sel);
+                            params["targetStory"] = json!(story.0);
+                            params["pos"] = json!(pos);
+                            params["position"] = json!("custom");
+                            params["xRelative"] = json!("anchor");
+                            params["yRelative"] = json!("anchor");
+                            params["refPoint"] = json!(0);
+                            params["preservePosition"] = json!(true);
+                            vec![Action::Exec("anchored.reanchor".into(), params)]
                         } else {
                             vec![]
                         }

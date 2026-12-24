@@ -69,6 +69,15 @@ pub fn specs() -> Vec<CommandSpec> {
             release
         ),
         cmd!(
+            "anchored.reanchor",
+            "Re-anchor Object",
+            [],
+            None,
+            "{story?, index?, targetStory, pos, ...} — atomically moves an anchored object to a new anchor position",
+            has_doc,
+            reanchor
+        ),
+        cmd!(
             noundo "anchored.select",
             "Select Anchored Object",
             [],
@@ -2315,4 +2324,69 @@ mod anchored_text_frame_tests {
         assert!(raw.contains("https://example.com/anchored"), "the hyperlink target is written");
         assert_eq!(designcraft_pdf::check_pdfx4(&bytes), Vec::<String>::new());
     }
+}
+
+fn reanchor(s: &mut Session, p: &Value) -> Result<Value> {
+    let a = object_ref(s, p, "anchored.reanchor")?;
+    check_unlocked(s, a, "anchored.reanchor")?;
+    let target_sid = StoryId(p.get("targetStory").and_then(Value::as_u64).ok_or_else(|| bad("anchored.reanchor", "missing targetStory"))?);
+    let mut pos = p.get("pos").and_then(Value::as_u64).map_or(usize::MAX, |v| usize::try_from(v).unwrap_or(usize::MAX));
+    let position = position_param(p, &AnchorPosition::default())?;
+    let preserve = p.get("preservePosition").and_then(Value::as_bool).unwrap_or(false);
+
+    let st = s.doc()?;
+    let old_pos = st.doc.story(a.story).and_then(|st| {
+        st.text.char_indices().filter(|(_, c)| *c == designcraft_doc::OBJECT_MARK).nth(a.index).map(|(i, _)| i)
+    });
+    if a.cell.is_none() && a.story == target_sid && old_pos.is_some_and(|op| pos > op) {
+        pos = pos.saturating_sub(designcraft_doc::OBJECT_MARK.len_utf8());
+    }
+
+    s.edit(|d, sel| {
+        let ao = a.object(d).ok_or_else(|| bad("anchored.reanchor", "no such anchored object"))?;
+        let orig_item = ao.item.clone();
+        let tid = orig_item.id;
+        // Remove old marker & object from source story
+        if let Some(src) = d.story_mut(a.story)
+            && a.index < src.objects.len()
+        {
+            src.objects.remove(a.index);
+            if let Some(old_p) = src.text.char_indices().filter(|(_, c)| *c == designcraft_doc::OBJECT_MARK).nth(a.index).map(|(i, _)| i) {
+                let mark_len = designcraft_doc::OBJECT_MARK.len_utf8();
+                src.text.replace_range(old_p..old_p + mark_len, "");
+            }
+        }
+        let end = anchor_items(d, target_sid, None, pos, vec![orig_item.clone()], &position)?;
+        if preserve && matches!(position, AnchorPosition::Custom { .. }) {
+            let orig = orig_item.bounds();
+            for _ in 0..5 {
+                let cs = designcraft_compose::compose_story(d, target_sid, &Default::default());
+                let placed = cs.frames.iter().find_map(|ft| {
+                    let host = d.item(ft.frame)?;
+                    let obj = ft.objects.iter().find(|o| {
+                        d.story(target_sid).and_then(|s| s.objects.get(o.index)).is_some_and(|ao| ao.item.id == tid)
+                    })?;
+                    let r = designcraft_geom::Rect::new(obj.origin.x, obj.origin.y, obj.origin.x + obj.size.0, obj.origin.y + obj.size.1);
+                    Some(host.xf.transform_rect_bbox(r))
+                });
+                let Some(placed) = placed else {
+                    return Err(bad("anchored.reanchor", "anchored object is overset"));
+                };
+                let dx = orig.x0 - placed.x0;
+                let dy = orig.y0 - placed.y0;
+                if dx.hypot(dy) < 0.01 {
+                    break;
+                }
+                if let Some(st) = d.story_mut(target_sid)
+                    && let Some(ao) = st.objects.iter_mut().find(|o| o.item.id == tid)
+                    && let AnchorPosition::Custom { x_offset, y_offset, .. } = &mut std::sync::Arc::make_mut(ao).position
+                {
+                    *x_offset += dx;
+                    *y_offset += dy;
+                }
+            }
+        }
+        *sel = designcraft_doc::Selection::text(TextSel { story: target_sid, anchor: end, focus: end, frame: None, cell: None });
+        Ok(json!({"story": target_sid.0, "pos": end}))
+    })
 }
