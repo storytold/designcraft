@@ -99,6 +99,12 @@ impl TypingFormat {
             || self.style.as_deref().is_some_and(|n| styles.char_style_attrs(n).position.is_some())
     }
 
+    /// The plain format of the paragraph's style with `attrs` over it, for the typing at the caret `at` of document `doc`.
+    pub(super) fn plain(doc: u64, at: TextSel, attrs: CharAttrs) -> Self {
+        let style = Some(designcraft_doc::NO_CHAR_STYLE.to_owned());
+        Self { doc, at, attrs, cleared: vec![], style, clear_inherited: true }
+    }
+
     /// Its choice of position alone, for the typing going on at the caret `at`.
     pub(super) fn position_at(&self, at: TextSel) -> Self {
         let attrs = CharAttrs { position: self.attrs.position, ..CharAttrs::default() };

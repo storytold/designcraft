@@ -1,0 +1,244 @@
+//! The Next Style of a paragraph style: typing a Return, and Apply Style, then Next Style.
+
+use designcraft_doc::{BASIC_PARAGRAPH, CharAttrs, CharFormat, ParaAttrs, Story, StoryId};
+use serde_json::{Value, json};
+
+use crate::Session;
+
+fn run(s: &mut Session, cmd: &str, p: Value) -> Value {
+    s.execute(cmd, &p).unwrap_or_else(|e| panic!("{cmd}: {e}"))
+}
+
+/// A text frame with `text` and the styles Head (its Next Style is Body), Body (Next Style: itself) and Note (none).
+fn setup(text: &str) -> (Session, Value) {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    run(&mut s, "style.paragraph.create", json!({"name": "Body", "chars": {"size": 10}}));
+    run(&mut s, "style.paragraph.edit", json!({"name": "Body", "nextStyle": "Body"}));
+    run(&mut s, "style.paragraph.create", json!({"name": "Head", "nextStyle": "Body", "chars": {"size": 30}}));
+    run(&mut s, "style.paragraph.create", json!({"name": "Note"}));
+    let story = run(&mut s, "frame.create", json!({"rect": [36, 36, 400, 600], "content": "text", "text": text}))["story"].clone();
+    (s, story)
+}
+
+fn select(s: &mut Session, story: &Value, anchor: usize, focus: usize) {
+    run(s, "text.select", json!({"story": story, "anchor": anchor, "focus": focus}));
+}
+
+fn story<'a>(s: &'a Session, id: &Value) -> &'a Story {
+    s.doc().unwrap().doc.story(StoryId(id.as_u64().unwrap())).unwrap()
+}
+
+fn styles(st: &Story) -> Vec<&str> {
+    st.paras.iter().map(|p| p.style.as_str()).collect()
+}
+
+fn type_keys(s: &mut Session, keys: &[&str]) {
+    for k in keys {
+        run(s, "text.insert", json!({"text": k}));
+    }
+}
+
+#[test]
+fn a_return_at_the_end_of_a_paragraph_starts_the_next_style() {
+    let (mut s, id) = setup("Title");
+    select(&mut s, &id, 0, 5);
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+    select(&mut s, &id, 5, 5);
+    type_keys(&mut s, &["\n", "a", "\n", "b"]);
+    assert_eq!(story(&s, &id).text, "Title\na\nb");
+    assert_eq!(styles(story(&s, &id)), ["Head", "Body", "Body"]);
+
+    for _ in 0..3 {
+        run(&mut s, "edit.undo", json!({}));
+    }
+    assert_eq!(styles(story(&s, &id)), ["Head", "Body"], "the Return and its style are one undo step");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(styles(story(&s, &id)), ["Head"]);
+}
+
+#[test]
+fn a_return_elsewhere_or_without_a_next_style_keeps_the_style() {
+    // (style, caret, what is typed, styles after)
+    for (style, at, p, want) in [
+        ("Head", 2, json!({"text": "\n"}), ["Head", "Head"]),
+        ("Head", 0, json!({"text": "\n"}), ["Head", "Head"]),
+        ("Head", 5, json!({"text": "\n", "raw": true}), ["Head", "Head"]),
+        ("Head", 5, json!({"text": "\nmore"}), ["Head", "Head"]),
+        ("Body", 5, json!({"text": "\n"}), ["Body", "Body"]),
+        ("Note", 5, json!({"text": "\n"}), ["Note", "Note"]),
+    ] {
+        let (mut s, id) = setup("Title");
+        select(&mut s, &id, 0, 5);
+        run(&mut s, "style.paragraph.apply", json!({"name": style}));
+        select(&mut s, &id, at, at);
+        run(&mut s, "text.insert", p.clone());
+        assert_eq!(styles(story(&s, &id)), want, "{style} at {at}: {p}");
+    }
+}
+
+#[test]
+fn the_new_paragraph_leaves_the_overrides_behind() {
+    // At the end of the story, and before another paragraph.
+    for text in ["Title", "Title\nNext"] {
+        let (mut s, id) = setup(text);
+        select(&mut s, &id, 0, 5);
+        run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+        run(&mut s, "style.character.create", json!({"name": "Emphasis", "chars": {"underline": true}}));
+        run(&mut s, "style.character.apply", json!({"name": "Emphasis"}));
+        run(&mut s, "type.char", json!({"size": 40}));
+        run(&mut s, "type.para", json!({"spaceAfter": 9}));
+        select(&mut s, &id, 5, 5);
+        type_keys(&mut s, &["\n"]);
+        let shown = run(&mut s, "type.selectionAttrs", json!({}));
+        assert_eq!((&shown["paragraphStyle"], &shown["chars"]["size"]), (&json!("Body"), &json!(10.0)), "{text}");
+        type_keys(&mut s, &["a"]);
+        let st = story(&s, &id);
+        assert_eq!(st.paras[0].style, "Head");
+        assert_ne!(st.paras[0].para, ParaAttrs::default());
+        assert_eq!((st.paras[1].style.as_str(), &st.paras[1].para), ("Body", &ParaAttrs::default()), "{text}");
+        assert_eq!(*st.format_after(6), CharFormat::default(), "{text}");
+        assert_ne!(st.format_after(0).over, CharAttrs::default(), "the title keeps its own");
+        if let Some(last) = st.paras.get(2) {
+            assert_eq!(last.style, BASIC_PARAGRAPH);
+        }
+    }
+}
+
+#[test]
+fn a_return_over_a_selection_and_in_a_table_cell_follows_too() {
+    let (mut s, id) = setup("Title and more");
+    select(&mut s, &id, 0, 14);
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+    select(&mut s, &id, 5, 14);
+    type_keys(&mut s, &["\n"]);
+    assert_eq!((story(&s, &id).text.as_str(), styles(story(&s, &id))), ("Title\n", vec!["Head", "Body"]));
+
+    let (mut s, id) = setup("");
+    select(&mut s, &id, 0, 0);
+    run(&mut s, "table.insert", json!({"rows": 1, "cols": 1}));
+    type_keys(&mut s, &["x"]);
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+    type_keys(&mut s, &["\n", "y"]);
+    let cell = &story(&s, &id).tables.values().next().unwrap().cell(0, 0).unwrap().text;
+    assert_eq!((cell.text.as_str(), styles(cell)), ("x\ny", vec!["Head", "Body"]));
+}
+
+#[test]
+fn a_tracked_return_follows_and_stays_tracked() {
+    let (mut s, id) = setup("Title");
+    select(&mut s, &id, 0, 5);
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+    run(&mut s, "changes.track", json!({"on": true}));
+    select(&mut s, &id, 5, 5);
+    type_keys(&mut s, &["\n", "a"]);
+    let st = story(&s, &id);
+    assert_eq!(styles(st), ["Head", "Body"]);
+    for at in [5, 6] {
+        assert_eq!(st.format_after(at).over.change, Some(designcraft_doc::ChangeMark::Inserted), "byte {at}");
+    }
+}
+
+/// Deleted text that is still there, marked, doesn't show, so the caret before it is at the end of the paragraph.
+#[test]
+fn a_return_before_tracked_deletions_follows() {
+    for (text, want) in [("Title more", vec!["Head", "Body"]), ("Title more\nNext", vec!["Head", "Body", BASIC_PARAGRAPH])] {
+        let (mut s, id) = setup(text);
+        select(&mut s, &id, 0, 10);
+        run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+        run(&mut s, "changes.track", json!({"on": true}));
+        select(&mut s, &id, 5, 10);
+        run(&mut s, "text.delete", json!({}));
+        type_keys(&mut s, &["\n", "a"]);
+        let st = story(&s, &id);
+        assert!(st.text.starts_with("Title\na more"), "{:?}", st.text);
+        assert_eq!(styles(st), want);
+        assert_eq!(st.format_after(8).over.change, Some(designcraft_doc::ChangeMark::Deleted), "the deleted text stays marked");
+    }
+}
+
+/// Conditions and XML tags say what the text is, so the new paragraph keeps them, as it does without a Next Style.
+#[test]
+fn the_new_paragraph_keeps_the_conditions_and_the_xml_tag() {
+    for text in ["Title", "Title\nNext"] {
+        let (mut s, id) = setup(text);
+        run(&mut s, "condition.new", json!({"name": "Draft"}));
+        let end = text.len().min(6);
+        select(&mut s, &id, 0, end);
+        run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+        run(&mut s, "type.char", json!({"size": 40}));
+        run(&mut s, "condition.apply", json!({"name": "Draft"}));
+        s.edit(|d, _| {
+            let st = d.story_mut(StoryId(id.as_u64().unwrap())).unwrap();
+            st.format_chars(0..end, |f| f.over.xml_tag = Some("title".into()));
+            Ok(json!({}))
+        })
+        .unwrap();
+        select(&mut s, &id, 5, 5);
+        type_keys(&mut s, &["\n", "a"]);
+        let st = story(&s, &id);
+        assert_eq!(styles(st)[..2], ["Head", "Body"]);
+        for at in 5..(end + 2).min(st.len()) {
+            assert_eq!(st.format_after(at).over.conditions, Some(vec!["Draft".to_string()]), "{text:?}, byte {at}");
+            assert_eq!(st.format_after(at).over.xml_tag.as_deref(), Some("title"), "{text:?}, byte {at}");
+        }
+        assert_eq!(st.format_after(6).over.size, None);
+    }
+}
+
+/// A Return in an empty caption above its table makes a paragraph before the caption: the caption keeps its style.
+#[test]
+fn an_empty_caption_above_its_table_keeps_its_style() {
+    for tracked in [false, true] {
+        let (mut s, id) = setup("");
+        select(&mut s, &id, 0, 0);
+        let table = run(&mut s, "table.insert", json!({"rows": 1, "cols": 1}))["table"].clone();
+        run(&mut s, "table.options", json!({"story": id, "table": table, "caption": {"paragraphs": 1, "position": "before"}}));
+        let at = story(&s, &id).paras.iter().position(|p| p.caption_of.is_some()).unwrap();
+        let pos = story(&s, &id).para_ranges()[at].start;
+        select(&mut s, &id, pos, pos);
+        run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+        run(&mut s, "changes.track", json!({"on": tracked}));
+        type_keys(&mut s, &["\n"]);
+        let caption = story(&s, &id).paras.iter().find(|p| p.caption_of.is_some()).unwrap();
+        assert_eq!(caption.style, "Head", "tracked: {tracked}");
+    }
+}
+
+/// With Track Changes on, a Return over a selection goes after the deleted text, which can end in another paragraph.
+/// The style it follows is still that of the paragraph it was typed in.
+#[test]
+fn a_tracked_return_over_two_paragraphs_follows_the_first() {
+    let (mut s, id) = setup("Title more\nOld");
+    for (name, at) in [("Head", 0), ("Note", 11)] {
+        select(&mut s, &id, at, at);
+        run(&mut s, "style.paragraph.apply", json!({"name": name}));
+    }
+    run(&mut s, "changes.track", json!({"on": true}));
+    select(&mut s, &id, 5, 14);
+    type_keys(&mut s, &["\n", "a"]);
+    assert_eq!((story(&s, &id).text.as_str(), styles(story(&s, &id))), ("Title more\nOld\na", vec!["Head", "Note", "Body"]));
+    run(&mut s, "changes.acceptAll", json!({}));
+    assert_eq!((story(&s, &id).text.as_str(), styles(story(&s, &id))), ("Title\na", vec!["Head", "Body"]));
+}
+
+#[test]
+fn apply_then_next_style_follows_the_chain_over_the_selection() {
+    let (mut s, id) = setup("One\n\nThree\nFour\nFive");
+    // From inside the first paragraph to inside the fourth; Note comes third and has no Next Style.
+    run(&mut s, "style.paragraph.edit", json!({"name": "Body", "nextStyle": "Note"}));
+    select(&mut s, &id, 1, 13);
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head", "thenNextStyle": true}));
+    assert_eq!(styles(story(&s, &id)), ["Head", "Body", "Note", "Note", BASIC_PARAGRAPH]);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(styles(story(&s, &id)), [BASIC_PARAGRAPH; 5]);
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head"}));
+    assert_eq!(styles(story(&s, &id)), ["Head", "Head", "Head", "Head", BASIC_PARAGRAPH]);
+
+    // Clear Overrides reaches every paragraph of the selection.
+    select(&mut s, &id, 0, 21);
+    run(&mut s, "type.char", json!({"size": 40}));
+    run(&mut s, "style.paragraph.apply", json!({"name": "Head", "thenNextStyle": true, "clearOverrides": true}));
+    assert_eq!(styles(story(&s, &id)), ["Head", "Body", "Note", "Note", "Note"]);
+    assert!(story(&s, &id).chars.iter().all(|r| r.format.over == CharAttrs::default()));
+}

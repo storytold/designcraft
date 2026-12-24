@@ -1,5 +1,5 @@
 use super::caret::{StoryTarget, next_char, next_word, prev_code_point, prev_word, story_of, story_target};
-use super::format::{apply_typing_format, format_targets, live_typing_format};
+use super::format::{TypingFormat, apply_typing_format, format_targets, live_typing_format};
 use super::{Result, Session, TextSel, Value, bad, bool_or, compose, floor_char_boundary, json, ok, str_param};
 #[cfg(test)]
 use designcraft_doc::StoryId;
@@ -81,6 +81,12 @@ fn row_start_of(text: &str) -> Option<designcraft_doc::StartParagraph> {
     chars.next().is_none().then_some(start)
 }
 
+/// Whether a Return at `at` ends its paragraph and starts a new one. In an empty caption above its table (`caption`) the
+/// new paragraph is the caption, which stays as it was.
+fn return_starts_next(st: &designcraft_doc::Story, at: usize, caption: Option<designcraft_doc::CaptionPosition>) -> bool {
+    caption != Some(designcraft_doc::CaptionPosition::Before) && st.at_para_end(at)
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = crate::cmd::text_param(p, "text");
     let raw = p.get("raw").and_then(Value::as_bool).unwrap_or(false);
@@ -110,8 +116,12 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     // A position chosen for the typing wins over the one a note reference before the caret gives.
     let chosen_position = typing.as_ref().is_some_and(|f| s.active().is_some_and(|a| f.sets_position(&a.doc.styles)));
     let mut follows_ref = false;
+    // A typed Return at the end of a paragraph starts the next one in the style's Next Style.
+    let is_return = text == "\n" && !raw;
+    let mut next_style = None;
     let result = s.edit(|d, sel| {
         let t = sel.text.ok_or_else(|| bad("text.insert", "no insertion point"))?;
+        let styles = std::sync::Arc::clone(&d.styles);
         let footnote_position = d.footnote_options.ref_position;
         let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         let r = t.range();
@@ -182,6 +192,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             let after_ref = after_ref.filter(|_| !chosen_position);
             fmt.over.change = Some(designcraft_doc::ChangeMark::Inserted);
             let caption = if r.is_empty() && text.contains('\n') { st.prepare_caption_typing(at) } else { None };
+            let at_end = return_starts_next(st, at, caption);
             st.insert_with(at, &text, fmt);
             if let Some(c) = caption {
                 st.finish_caption_typing(c, at, &text);
@@ -190,6 +201,9 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
                 raise_after_note_ref(st, at, &text, after);
             }
             let pos = at + text.len() - trail;
+            if is_return && at_end {
+                next_style = st.follow_next_style(&styles, r.start, pos);
+            }
             sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
 
             for rr in removed {
@@ -206,6 +220,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let after_ref = after_ref.filter(|_| !chosen_position);
         // A return at a table caption's outer end types past the caption.
         let caption = if r.is_empty() && text.contains('\n') { st.prepare_caption_typing(r.start) } else { None };
+        let at_end = return_starts_next(st, r.end, caption);
         st.replace(r.clone(), &text);
         if let Some(c) = caption {
             st.finish_caption_typing(c, r.start, &text);
@@ -221,6 +236,9 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             raise_after_note_ref(st, r.start, &text, after);
         }
         let pos = r.start + text.len() - trail;
+        if is_return && at_end {
+            next_style = st.follow_next_style(&styles, r.start, pos);
+        }
         sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
         // Typed text goes into the caret's cell; the cells selected before are left, so a
         // following Backspace edits that text instead of emptying them.
@@ -240,7 +258,12 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         // A position chosen after a note reference stays chosen at the new caret: where it is the one the
         // reference gives, the next space would otherwise be taken to end the raised word.
         let caret = s.active().and_then(|d| d.selection.text);
-        s.typing_format = typing.filter(|_| chosen_position && follows_ref).zip(caret).map(|(f, at)| f.position_at(at));
+        s.typing_format = if let Some(attrs) = next_style {
+            // The last paragraph of a story has no mark to hold its format.
+            s.active().map(|d| d.uid).zip(caret).map(|(doc, at)| TypingFormat::plain(doc, at, attrs))
+        } else {
+            typing.filter(|_| chosen_position && follows_ref).zip(caret).map(|(f, at)| f.position_at(at))
+        };
     }
     result
 }

@@ -131,17 +131,8 @@ impl ObjectStyle {
     /// paragraph style for all of them, or with Apply Next Style that one first and then each
     /// one's Next Style. `None` when the style sets no paragraph style.
     pub fn paragraph_styles(&self, styles: &Styles, n: usize) -> Option<Vec<String>> {
-        let mut cur = self.paragraph_style.clone()?;
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            out.push(cur.clone());
-            if self.apply_next_style
-                && let Some(next) = styles.para(&cur).and_then(|s| s.next_style.clone())
-            {
-                cur = next;
-            }
-        }
-        Some(out)
+        let first = self.paragraph_style.as_deref()?;
+        Some(if self.apply_next_style { styles.next_style_chain(first, n) } else { vec![first.to_owned(); n] })
     }
 
     /// Whether a story's paragraphs are in the paragraph styles this style gives them (they
@@ -928,6 +919,17 @@ impl Styles {
             out.merge(style);
         }
         out
+    }
+
+    /// The Next Style of paragraph style `name`; `None` when that is `name` itself ([Same style]) or a style
+    /// the document doesn't have.
+    pub fn next_para_style(&self, name: &str) -> Option<&str> {
+        self.para(name)?.next_style.as_deref().filter(|next| *next != name && self.para(next).is_some())
+    }
+
+    /// The styles of `n` paragraphs of which the first has `first` and each one after it the Next Style of the one before.
+    pub fn next_style_chain(&self, first: &str, n: usize) -> Vec<String> {
+        std::iter::successors(Some(first), |cur| Some(self.next_para_style(cur).unwrap_or(cur))).take(n).map(str::to_owned).collect()
     }
 
     pub fn para(&self, name: &str) -> Option<&ParagraphStyle> {

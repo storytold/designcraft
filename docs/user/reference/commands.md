@@ -4145,7 +4145,7 @@ How to read an entry:
 **Apply Paragraph Style**
 
 ```text
-{name, clearOverrides?: bool}
+{name, clearOverrides?: bool, thenNextStyle?: bool (the first paragraph takes the style, each one after it the Next Style of the one before)}
 ```
 
 ### `style.paragraph.create`
@@ -4903,7 +4903,7 @@ How to read an entry:
 **Type**
 
 ```text
-{text, raw?: bool (no typographer's quotes)} — replaces the selected text; a lone break character in a body cell of a table in a story's text sets the row's Start Row instead
+{text, raw?: bool (no typographer's quotes, no Next Style)} — replaces the selected text; a lone \n at the end of a paragraph starts the next one in the style's Next Style; a lone break character in a body cell of a table in a story's text sets the row's Start Row instead
 ```
 
 ### `text.move`

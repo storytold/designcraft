@@ -690,6 +690,32 @@ impl Story {
         self.insert_with(range.start, text, fmt);
     }
 
+    /// Whether `pos` is at the end of its paragraph. Tracked deletions after it don't count, since they don't show.
+    pub fn at_para_end(&self, pos: usize) -> bool {
+        let next = self.runs().find(|(r, f)| r.end > pos && f.over.change != Some(crate::ChangeMark::Deleted));
+        next.is_none_or(|(r, _)| self.text.as_bytes().get(r.start.max(pos)) == Some(&b'\n'))
+    }
+
+    /// The paragraph a Return just started at `pos`, empty but for tracked deletions, takes the Next Style of the
+    /// paragraph of `typed_at`, where the Return was typed, without the overrides the Return copied. (Tracked deletions
+    /// of whole paragraphs can lie between the two.) Returns the attributes to type there with: the Return's own that
+    /// aren't formatting. `None` when that paragraph's style has no Next Style, and the new one stays a copy.
+    pub fn follow_next_style(&mut self, styles: &crate::Styles, typed_at: usize, pos: usize) -> Option<CharAttrs> {
+        let next = self.paras.get(self.para_at(typed_at)).and_then(|p| styles.next_para_style(&p.style))?;
+        let pi = self.para_at(pos);
+        let p = self.paras.get_mut(pi)?;
+        p.style = next.to_owned();
+        p.para = ParaAttrs::default();
+        p.chars = CharAttrs::default();
+        // The paragraph's mark, which sets the height of the empty line.
+        if let Some(mark) = self.text.get(pos..).and_then(|t| t.find('\n')).map(|i| pos + i) {
+            self.format_chars(mark..mark + 1, |f| *f = CharFormat { over: f.over.not_formatting(), ..CharFormat::default() });
+        }
+        self.rev = self.rev.wrapping_add(1);
+        let typed = pos.checked_sub(1).map(|at| self.format_after(at).over.not_formatting()).unwrap_or_default();
+        Some(CharAttrs { change: None, ..typed })
+    }
+
     /// Format of the character *starting* at `pos`.
     pub fn format_after(&self, pos: usize) -> &CharFormat {
         let mut start = 0;

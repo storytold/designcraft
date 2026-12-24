@@ -670,13 +670,14 @@ pub(crate) mod framework {
         reveal_current(app, kind, identity, current.as_deref());
         let lang = app.ui.language.clone();
         let Some(st) = app.session.active() else { return };
-        let kit = Kit::new(&st.doc.styles, kind, &app.ui.style_groups_open, &lang);
+        let styles = std::sync::Arc::clone(&st.doc.styles);
+        let kit = Kit::new(&styles, kind, &app.ui.style_groups_open, &lang);
         // Each style's shortcut as menus show it and as a screen reader names it, by style name.
         let platform = app.keymap.platform();
         let held: Vec<(&String, &String)> = if para {
-            st.doc.styles.paragraph.iter().map(|s| (&s.name, &s.shortcut)).collect()
+            styles.paragraph.iter().map(|s| (&s.name, &s.shortcut)).collect()
         } else {
-            st.doc.styles.character.iter().map(|s| (&s.name, &s.shortcut)).collect()
+            styles.character.iter().map(|s| (&s.name, &s.shortcut)).collect()
         };
         let shortcuts: HashMap<String, (String, String)> = held
             .into_iter()
@@ -776,6 +777,7 @@ pub(crate) mod framework {
                                 lang: &lang,
                                 para,
                                 current: state,
+                                has_next: para && styles.next_para_style(n).is_some(),
                                 groups: &kit.groups,
                                 copies: store.targets(&row, |k| k.style().filter(|n| duplicable(kind, n)).map(str::to_owned)),
                                 targets: names,
@@ -853,6 +855,8 @@ pub(crate) mod framework {
         /// The text's style, and whether the text overrides it.
         current: (Option<&'a str>, bool),
         groups: &'a [String],
+        /// The style has a Next Style other than itself.
+        has_next: bool,
         /// The styles Move to Group and Delete take: every selected style but the built-in ones when the menu's row is
         /// selected, else the row's.
         targets: Vec<String>,
@@ -879,6 +883,9 @@ pub(crate) mod framework {
             }
             if item(ui, "apply", format!("{} \"{}\"", tr("Apply"), label), true) {
                 acts.push(Act::Run(apply, json!({"name": n})));
+            }
+            if m.has_next && item(ui, "apply_next", tr("Apply \"{name}\", then Next Style").replace("{name}", label), true) {
+                acts.push(Act::Run(apply, json!({"name": n, "thenNextStyle": true})));
             }
             if editable && is_current && item(ui, "redefine", tr("Redefine Style"), true) {
                 let command = if para { "style.paragraph.redefine" } else { "style.character.redefine" };
@@ -1280,6 +1287,31 @@ mod tests {
         text_style_steps(&mut h, 3);
         let weight = |h: &Harness<DesignApp>| h.state().session.active().unwrap().doc.item(designcraft_doc::ItemId(b)).unwrap().stroke.weight;
         assert_eq!(weight(&h), 3.0);
+    }
+
+    /// Only a style with a Next Style offers it in the row's menu.
+    #[test]
+    fn apply_then_next_style_from_the_row_menu() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36,36,300,200], "content": "text", "text": "Title\nFirst\nSecond"})).unwrap();
+        app.run("style.paragraph.create", json!({"name": "Body"})).unwrap();
+        app.run("style.paragraph.create", json!({"name": "Header", "nextStyle": "Body"})).unwrap();
+        app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 18})).unwrap();
+        let mut h = panel_harness(app, vec2(460.0, 400.0), true, paragraph);
+        text_style_steps(&mut h, 3);
+        text_style_row_press(&mut h, "Body", egui::PointerButton::Secondary, egui::Modifiers::NONE);
+        assert!(h.query_by_label("Apply \"Body\", Clear Overrides").is_some(), "the menu is open");
+        assert!(h.query_by_label("Apply \"Body\", then Next Style").is_none());
+        h.key_press(egui::Key::Escape);
+        text_style_steps(&mut h, 3);
+        text_style_row_press(&mut h, "Header", egui::PointerButton::Secondary, egui::Modifiers::NONE);
+        text_style_click_item(&mut h, "Apply \"Header\", then Next Style");
+        text_style_steps(&mut h, 3);
+        let story = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+        let doc = &h.state().session.active().unwrap().doc;
+        let styles: Vec<&str> = doc.story(story).unwrap().paras.iter().map(|p| p.style.as_str()).collect();
+        assert_eq!(styles, ["Header", "Body", "Body"]);
     }
 
     #[test]

@@ -458,6 +458,23 @@ fn apply_para_in_story(
     }
 }
 
+/// The parts of `r` that Apply Style, then Next Style gives one style each, from `name` on. Paragraphs in a row with the
+/// same style are one part.
+fn next_style_ranges(st: &designcraft_doc::Story, styles: &Styles, name: &str, r: &std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, String)> {
+    let paras = st.paras_touching(r.clone());
+    let chain = styles.next_style_chain(name, paras.len());
+    let mut out: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for ((_, range), style) in paras.into_iter().zip(chain) {
+        // With its return, which is part of the paragraph, as far as it is selected.
+        let end = (range.end + 1).min(r.end);
+        match out.last_mut() {
+            Some((part, last)) if *last == style => part.end = end,
+            _ => out.push((range.start.max(r.start)..end, style)),
+        }
+    }
+    out
+}
+
 /// Paragraph style `name` applied to the paragraphs of `r` in `st`: the paragraphs' and their
 /// text's overrides that the style now gives go (all of them with `clear`).
 pub(crate) fn apply_para_style(st: &mut designcraft_doc::Story, styles: &Styles, name: &str, r: &std::ops::Range<usize>, clear: bool) {
@@ -468,13 +485,13 @@ pub(crate) fn apply_para_style(st: &mut designcraft_doc::Story, styles: &Styles,
 pub(super) fn apply_para(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.paragraph.apply", "missing name"))?.to_string();
     let clear = p.get("clearOverrides").and_then(Value::as_bool).unwrap_or(false);
+    let then_next = p.get("thenNextStyle").and_then(Value::as_bool).unwrap_or(false);
     if s.doc()?.doc.styles.para(&name).is_none() {
         return Err(bad("style.paragraph.apply", format!("no paragraph style `{name}`")));
     }
     let targets = crate::cmd::text::format_targets_pub(s);
     s.edit(|d, _| {
         let styles = d.styles.clone();
-        let (style_para, style_chars) = styles.resolve_para_style(&name);
         // Minimum ≤ Desired ≤ Maximum holds in each justification row the style changes in a
         // paragraph, over the overrides the paragraph keeps.
         let mut refused = None;
@@ -483,7 +500,13 @@ pub(super) fn apply_para(s: &mut Session, p: &Value) -> Result<Value> {
                 let last = if t.range.is_empty() { t.range.start } else { t.range.end.saturating_sub(1) };
                 let touched = st.para_at(t.range.start)..=st.para_at(last);
                 let before: Vec<_> = st.paras.get(touched.clone()).unwrap_or_default().iter().map(|pf| styles.resolve_para(pf).0).collect();
-                apply_para_in_story(st, &t.range, &name, clear, (&style_para, &style_chars), &styles);
+                if then_next {
+                    for (range, name) in next_style_ranges(st, &styles, &name, &t.range) {
+                        apply_para_style(st, &styles, &name, &range, clear);
+                    }
+                } else {
+                    apply_para_style(st, &styles, &name, &t.range, clear);
+                }
                 if refused.is_none() {
                     refused = st.paras.get(touched).unwrap_or_default().iter().zip(&before).find_map(|(pf, old)| {
                         let new = styles.resolve_para(pf).0;
