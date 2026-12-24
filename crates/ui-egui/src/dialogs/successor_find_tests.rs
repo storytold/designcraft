@@ -634,6 +634,32 @@ fn find_scope_form_enter_finds_next_within_retained_bounds() {
     assert_eq!(app.session.doc().unwrap().doc.story(sid).unwrap().text, "red red | red", "nothing changed");
 }
 
+/// Enter on a focused button is that button's, not Find Next: on Cancel it closes Find/Change without a search.
+#[test]
+fn find_scope_form_enter_on_a_focused_cancel_closes_without_a_search() {
+    let (mut app, ctx, screen, sid) = scope_dialog();
+    kit::steps(&mut app.0, 1);
+    app.0.query_all_by_label("Cancel").find(|node| node.accesskit_node().role() == Role::Button).expect("a Cancel button").focus();
+    kit::steps(&mut app.0, 2);
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    dialog_frame(&mut app, &ctx, screen, vec![enter]);
+    assert!(app.ui.dialog.is_none(), "Enter on Cancel closes Find/Change");
+    scope_selected(&app, sid, 0, 7);
+}
+
+/// In Object mode Enter is Find Next as well: the next object is selected and the dialog stays.
+#[test]
+fn find_scope_form_enter_in_object_mode_finds_the_next_object() {
+    let (mut app, ctx, screen, _) = scope_dialog();
+    scope_click(&mut app, &ctx, screen, "Object");
+    unfocus(&mut app);
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    dialog_frame(&mut app, &ctx, screen, vec![enter]);
+    assert!(app.ui.dialog.is_some(), "Enter does not confirm Find/Change");
+    let selection = &app.session.doc().unwrap().selection;
+    assert!(selection.text.is_none() && selection.items.len() == 1, "the text frame is selected as an object: {selection:?}");
+}
+
 /// Successor of `find_scope_dialog_control_confirm_consumes_retained_bounds`.
 #[test]
 fn find_scope_form_control_confirm_consumes_retained_bounds() {
