@@ -457,3 +457,42 @@ fn a_gradient_swatch_brings_the_swatches_of_its_stops() {
     let d = &s.doc().unwrap().doc;
     assert!(d.swatch("Fade").is_some() && d.swatch("Ink").is_some(), "the gradient and the swatch of its stop");
 }
+
+#[test]
+fn the_stand_ins_of_a_style_load_and_leave_with_it() {
+    let mut file = new_doc();
+    file.edit(|d, _| {
+        let st = d.styles_mut();
+        st.character.push(chars("Bold", None, 9.0));
+        st.character.push(chars("Bold (Body)", Some("Bold"), 9.0));
+        st.stand_ins.insert("Bold (Body)".into());
+        let mut body = para("Body", None, 10.0);
+        body.para.grep_styles = Some(vec![GrepStyle { style: "Bold".into(), pattern: "b".into() }]);
+        st.paragraph.push(body);
+        let entry = [("Bold".to_string(), "Bold (Body)".to_string())].into();
+        st.rule_names.insert("Body".into(), designcraft_doc::RuleNames { chars: entry, ..Default::default() });
+        Ok(())
+    })
+    .unwrap();
+    let mut s = new_doc();
+    s.execute("style.load", &json!({"base64": file_of(&file), "paragraph": ["Body"], "character": []})).unwrap();
+    let st = styles(&s);
+    assert!(st.char_style("Bold (Body)").is_some(), "the stand-in Body's rule shows comes with it");
+    assert!(st.stand_ins.contains("Bold (Body)"));
+    assert_eq!(st.resolve_para_style("Body").0.grep_styles[0].style, "Bold (Body)");
+
+    // The same names without stand-ins replace both the entry and the mark.
+    file.edit(|d, _| {
+        let st = d.styles_mut();
+        st.rule_names.clear();
+        st.stand_ins.clear();
+        st.para_mut("Body").unwrap().chars.size = Some(12.0);
+        st.char_style_mut("Bold (Body)").unwrap().chars.size = Some(12.0);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("style.load", &json!({"base64": file_of(&file), "paragraph": ["Body"], "character": ["Bold (Body)"]})).unwrap();
+    let st = styles(&s);
+    assert!(st.rule_names.is_empty());
+    assert!(st.stand_ins.is_empty());
+}

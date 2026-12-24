@@ -223,3 +223,36 @@ fn a_transition_warning_names_only_chapters_whose_exported_pages_had_one() {
     let w = lost(None);
     assert!(w.len() == 1 && w[0].contains("a.designcraft"), "{w:?}");
 }
+
+/// The source's paragraph and character styles bring the stand-ins of their rules, and a
+/// chapter's own for a replaced style go.
+#[test]
+fn synchronized_styles_carry_the_stand_ins_of_their_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.character.create", &json!({"name": "Bold"})).unwrap();
+    s.execute("style.character.create", &json!({"name": "Bold (Body)"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Body"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
+    let mut source = (*s.doc().unwrap().doc).clone();
+    let mut chapter = source.clone();
+    let names = |from: &str, to: &str| designcraft_doc::RuleNames { chars: [(from.to_string(), to.to_string())].into(), ..Default::default() };
+    let st = Arc::make_mut(&mut source.styles);
+    st.rule_names.insert("Body".into(), names("Bold", "Bold (Body)"));
+    st.stand_ins.insert("Bold (Body)".into());
+    let st = Arc::make_mut(&mut chapter.styles);
+    st.rule_names.insert("Head".into(), names("Bold", "Bold (Body)"));
+    st.stand_ins.insert("Bold".into());
+    let paths = [dir.path().join("source.designcraft"), dir.path().join("chapter.designcraft")];
+    std::fs::write(&paths[0], designcraft_format::save(&source).unwrap()).unwrap();
+    std::fs::write(&paths[1], designcraft_format::save(&chapter).unwrap()).unwrap();
+    s.execute("book.new", &json!({"path": dir.path().join("book.dcbook").to_string_lossy()})).unwrap();
+    for path in &paths {
+        s.execute("book.add", &json!({"path": path.to_string_lossy()})).unwrap();
+    }
+    s.execute("book.syncStyles", &json!({})).unwrap();
+    let synced = designcraft_format::load(&std::fs::read(&paths[1]).unwrap()).unwrap();
+    assert_eq!(synced.styles.rule_names, source.styles.rule_names);
+    assert_eq!(synced.styles.stand_ins, source.styles.stand_ins);
+}

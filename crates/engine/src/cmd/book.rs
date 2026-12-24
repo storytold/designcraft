@@ -640,6 +640,20 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
             st.paragraph.extend(paragraph.iter().map(|x| (*x).clone()));
             st.character.retain(|x| !character_names.contains(x.name.as_str()));
             st.character.extend(character.iter().map(|x| (*x).clone()));
+            // Their rules' stand-ins go with them, and a replaced style's old ones go.
+            for &name in &paragraph_names {
+                match styles.rule_names.get(name) {
+                    Some(names) => st.rule_names.insert(name.to_string(), names.clone()),
+                    None => st.rule_names.remove(name),
+                };
+            }
+            for &name in &character_names {
+                if styles.stand_ins.contains(name) {
+                    st.stand_ins.insert(name.to_string());
+                } else {
+                    st.stand_ins.remove(name);
+                }
+            }
         }
         // First index per name, as Document::swatch resolves colours.
         let mut at: HashMap<String, usize> = HashMap::new();
