@@ -684,7 +684,11 @@ fn untagged(d: &Document) -> Vec<Untagged> {
 /// image to place (its `href`, and how: `fit`, an `object.fit` mode, and `crop`, a PDF box).
 struct Element {
     name: String,
+    /// The element's text and tables when it has no child elements.
     body: Body,
+    /// The element's own content around its child elements, in order: `between[i]` comes before
+    /// `children[i]`, the last one after them all. Empty without child elements.
+    between: Vec<Body>,
     children: Vec<(String, Body)>,
     image: Option<Image>,
 }
@@ -785,7 +789,7 @@ fn parse(xml: &str) -> std::result::Result<Vec<Element>, String> {
     Ok(root
         .elements()
         .map(|element| {
-            let mut body = Body::default();
+            let mut between = vec![Body::default()];
             let mut children = Vec::new();
             for node in &element.children {
                 match node {
@@ -793,11 +797,18 @@ fn parse(xml: &str) -> std::result::Result<Vec<Element>, String> {
                         let mut b = Body::default();
                         body_of(child, &mut b);
                         children.push((child.name.clone(), b));
+                        between.push(Body::default());
                     }
-                    node => node_into(node, &mut body),
+                    node => {
+                        if let Some(own) = between.last_mut() {
+                            node_into(node, own);
+                        }
+                    }
                 }
             }
-            Element { name: element.name.clone(), body, children, image: image_attrs(element) }
+            // Without child elements all of it is the element's text.
+            let body = if children.is_empty() { between.pop().unwrap_or_default() } else { Body::default() };
+            Element { name: element.name.clone(), body, between, children, image: image_attrs(element) }
         })
         .collect())
 }
@@ -1469,16 +1480,22 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
         let (paras, tables): (Vec<(Option<String>, String)>, Vec<XTable>) = if el.children.is_empty() {
             (unindent(&el.body.text).split('\n').map(|l| (None, l.trim_matches(indent).to_string())).collect(), el.body.tables)
         } else {
+            // Mapped paragraphs are child elements; the unmapped ones and the tables beside
+            // them are the element's own lines between those, in order.
             let mut tables = Vec::new();
-            let paras = el
-                .children
-                .into_iter()
-                .flat_map(|(t, b)| {
-                    tables.extend(b.tables);
-                    let style = reverse.iter().find(|(tag, _)| *tag == t).map(|(_, st)| st.clone());
-                    b.text.trim().split('\n').map(|l| (style.clone(), l.trim().to_string())).collect::<Vec<_>>()
-                })
-                .collect();
+            let mut paras = Vec::new();
+            let mut own = el.between.into_iter();
+            for (t, b) in el.children {
+                if let Some(o) = own.next() {
+                    own_lines(o, &mut paras, &mut tables);
+                }
+                tables.extend(b.tables);
+                let style = reverse.iter().find(|(tag, _)| *tag == t).map(|(_, st)| st.clone());
+                paras.extend(b.text.trim().split('\n').map(|l| (style.clone(), l.trim().to_string())));
+            }
+            for o in own {
+                own_lines(o, &mut paras, &mut tables);
+            }
             (paras, tables)
         };
         fills.push((story, paras, tables));
@@ -1562,6 +1579,23 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"placed": placed, "unmatched": unmatched, "unmatchedTags": unmatched_tags, "failed": failed}))
+}
+
+/// An element's own lines between its child elements into `paras` and `tables`: the unmapped
+/// paragraphs and the tables export writes beside mapped paragraphs, each on a line of its own.
+/// The line a child element starts or ends on holds only the XML's layout, as does an empty line
+/// (export indents every line it writes): neither is a paragraph.
+fn own_lines(own: Body, paras: &mut Vec<(Option<String>, String)>, tables: &mut Vec<XTable>) {
+    let indent = |c: char| matches!(c, ' ' | '\t' | '\r');
+    let mut lines: Vec<&str> = own.text.split('\n').collect();
+    if lines.last().is_some_and(|l| l.chars().all(indent)) {
+        lines.pop();
+    }
+    if lines.first().is_some_and(|l| l.chars().all(indent)) {
+        lines.remove(0);
+    }
+    paras.extend(lines.into_iter().filter(|l| !l.trim_end_matches('\r').is_empty()).map(|l| (None, l.trim_matches(indent).to_string())));
+    tables.extend(own.tables);
 }
 
 /// An element's text without the XML's own layout around it: hand-written XML puts the text on
@@ -2453,5 +2487,46 @@ mod tests {
         let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
         assert_eq!(st.tables[&tid].cells[0].text.text, "RIGHT");
         assert!(st.text.starts_with("Intro"), "{:?}", st.text);
+    }
+
+    /// Beside mapped paragraphs export writes the unmapped ones and the tables as the element's
+    /// own lines: import puts each back in its place, the cells' text included.
+    #[test]
+    fn unmapped_paragraphs_and_tables_beside_mapped_ones_round_trip() {
+        use designcraft_doc::{ParaFormat, Story, StoryId};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "Title\nIntro\n\nClose", "caret": false})).unwrap();
+        let sid = StoryId(f["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 11, "focus": 11})).unwrap();
+        let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let t = std::sync::Arc::make_mut(d.story_mut(sid).unwrap().tables.get_mut(&tid).unwrap());
+            t.cells[0].text = Story::with_text(StoryId(0), "one", ParaFormat::default());
+            t.cells[1].text = Story::with_text(StoryId(0), "two", ParaFormat::default());
+            Ok(())
+        })
+        .unwrap();
+        s.execute("xml.tag", &json!({"tag": "body", "ids": [f["id"]]})).unwrap();
+        s.execute("xml.mapStyle", &json!({"style": "Head", "tag": "H"})).unwrap();
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(x.contains("<H>Title</H>") && x.contains(">one</Cell>"), "{x}");
+        let state = |s: &Session| {
+            let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+            (st.text.clone(), st.paras.iter().map(|p| p.style.clone()).collect::<Vec<_>>(), st.tables[&tid].cells.iter().map(|c| c.text.text.clone()).collect::<Vec<_>>())
+        };
+        let before = state(&s);
+        // The same XML changes nothing: every paragraph, the empty one too, keeps its place.
+        s.execute("file.importXml", &json!({"text": x})).unwrap();
+        assert_eq!(state(&s), before);
+        let translated = x.replace("Intro", "Einleitung").replace("Close", "Schluss").replace(">one<", ">eins<");
+        s.execute("file.importXml", &json!({"text": translated})).unwrap();
+        let after = state(&s);
+        assert_eq!(after.0, before.0.replace("Intro", "Einleitung").replace("Close", "Schluss"));
+        assert_eq!(after.1, before.1, "the paragraphs keep their styles");
+        assert_eq!(after.2, ["eins", "two"]);
     }
 }
