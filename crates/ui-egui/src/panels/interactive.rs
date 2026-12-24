@@ -734,8 +734,14 @@ mod framework {
                 let label = tr(&lang, "Auto Tag Frames");
                 let tip = tr(&lang, "Tags every untagged text and graphic frame: by its name in the Layers panel, else text_1, image_1, …");
                 let enabled = editable && tags_identity(app) == snapshot && tags_editable(ui);
-                let clicked =
-                    Button::new(label).id(actions.with("auto-tag")).enabled(enabled).size(ControlSize::Sm).variant(Variant::SECONDARY).tooltip(tip).show(ui).clicked();
+                let clicked = Button::new(label)
+                    .id(actions.with("auto-tag"))
+                    .enabled(enabled)
+                    .size(ControlSize::Sm)
+                    .variant(Variant::SECONDARY)
+                    .tooltip(tip)
+                    .show(ui)
+                    .clicked();
                 if clicked && enabled && tags_identity(app) == snapshot {
                     match app.run("xml.autoTag", json!({})) {
                         Ok(r) => {
