@@ -127,13 +127,20 @@ fn hungarian_framework_flyout_stays_usable_in_narrow_windows() {
             }
             // The shortcut shows with its row, or scrolling sideways brings it into view.
             let shortcut = crate::menus::shortcut_text(chord);
-            let shown = |h: &Win| h.query_all_by_label_contains(&shortcut).any(|node| viewport.expand(0.5).contains_rect(node.rect()));
+            // The flyout's label spells the chord out in words for the platform ("Ctrl+Option+Shift+F12" on a Mac, where the menus
+            // use glyphs); it must be that whole chord, modifiers included, not just the chord's last key.
+            let spelled = if cfg!(target_os = "macos") { "Ctrl+Option+Shift+F12" } else { "Ctrl+Alt+Shift+F12" };
+            let shown = |h: &Win| {
+                h.query_all_by_label_contains(spelled)
+                    .filter(|node| node.accesskit_node().label().is_some_and(|label| label.ends_with(spelled)))
+                    .any(|node| viewport.expand(0.5).contains_rect(node.rect()))
+            };
             if !shown(&h) {
                 wheel(&mut h, row.center(), vec2(-1000.0, 0.0));
                 assert!(
                     shown(&h),
                     "scrolling sideways makes the complete shortcut readable ({width}, double {double}); {}",
-                    shortcut_layout(&h, &shortcut, viewport, label)
+                    shortcut_layout(&h, chord, viewport, label)
                 );
             }
             assert_eq!(crate::menus::tool_shortcut_label(&h.state().app, "ellipseFrame"), Some(shortcut));

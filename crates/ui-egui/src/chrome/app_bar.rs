@@ -24,10 +24,13 @@ struct SearchState {
     previous_focus: Option<egui::Id>,
 }
 
-/// Lay out the application bar: the shell's title bar with the menus, the command search and the workspace, Share and Discord controls.
+/// Lay out the application bar: the shell's title bar with the app icon, Home, menus, command search and the workspace and Share controls.
 pub fn app_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::app_bar(app, ui);
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) use framework::app_icon_image;
 
 /// Undecorated Windows windows need resize grips as well as caption controls.
 pub(crate) fn resize_borders(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -57,16 +60,15 @@ pub(crate) fn resize_borders(app: &mut DesignApp, ui: &mut egui::Ui) {
 }
 
 /// The application bar on the framework: the shell's title bar (the window's move band, caption buttons and the room for the
-/// traffic lights follow the window's frame), the menu bar, and the command search, workspace menu, Share and Discord
-/// buttons, with the same commands.
+/// traffic lights follow the window's frame), the app icon, Home, the menu bar, and the command search, workspace menu,
+/// and Share buttons, with the same commands.
 mod framework {
     use super::{DesignApp, SearchState, json, search_id};
     use crate::menus::{self, Item};
-    use crate::panels::tabs::TabGlyph;
     use craft_ui_shell::shell::{Title, TitleBar};
     use craft_ui_widgets::buttons::{Button, IconButton};
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
-    use craft_ui_widgets::display::Divider;
+    use craft_ui_widgets::display::{Divider, Picture};
     use craft_ui_widgets::menu::{Menu, MenuBar, MenuItem, MenuTitle};
     use craft_ui_widgets::popover::Popover;
     use craft_ui_widgets::primitives::IconSpec;
@@ -74,6 +76,81 @@ mod framework {
     use craft_ui_widgets::style::Variant;
     use craft_ui_widgets::text::TextField;
     use std::cell::RefCell;
+
+    /// 128 px stable full-bleed rounded tile (`#7bb51c` field), averaged down to `ICON_TEXTURE_SIDE` when decoded.
+    const STABLE_ICON_PNG: &[u8] = include_bytes!("../../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.designcraft.png");
+    /// 256 px nightly full-bleed rounded tile (`#26400f` field), matching the window and taskbar icon, averaged down
+    /// to `ICON_TEXTURE_SIDE` when decoded.
+    const NIGHTLY_ICON_PNG: &[u8] = include_bytes!("../../../../assets/app-icon/designcraft-nightly.png");
+    const STABLE_ICON_KEY: u64 = 0x6465_7369_676e_6372;
+    const NIGHTLY_ICON_KEY: u64 = 0x6465_7369_676e_6e74;
+
+    /// The side of the icon texture in pixels: twice the bar's icon side at 1x, so the store's linear sampling blends
+    /// every source pixel there, and one texel to a pixel at 2x.
+    const ICON_TEXTURE_SIDE: usize = 32;
+
+    /// `src`, `w` x `h` premultiplied RGBA, averaged down by whole boxes of source pixels to `side` x `side`.
+    /// Sampling a large tile at icon size would skip most of its pixels; the box average keeps them all.
+    fn box_downscale(src: &[u8], w: usize, h: usize, side: usize) -> egui::ColorImage {
+        let mut pixels = Vec::with_capacity(side * side);
+        for y in 0..side {
+            let (y0, y1) = (y * h / side, ((y + 1) * h / side).max(y * h / side + 1).min(h));
+            for x in 0..side {
+                let (x0, x1) = (x * w / side, ((x + 1) * w / side).max(x * w / side + 1).min(w));
+                let mut sum = [0_u32; 4];
+                for sy in y0..y1 {
+                    for sx in x0..x1 {
+                        let at = (sy * w + sx) * 4;
+                        for (acc, v) in sum.iter_mut().zip(&src[at..at + 4]) {
+                            *acc += u32::from(*v);
+                        }
+                    }
+                }
+                let n = ((y1 - y0) * (x1 - x0)) as u32;
+                let avg = |c: u32| ((c + n / 2) / n) as u8;
+                pixels.push(egui::Color32::from_rgba_premultiplied(avg(sum[0]), avg(sum[1]), avg(sum[2]), avg(sum[3])));
+            }
+        }
+        egui::ColorImage { size: [side, side], source_size: egui::vec2(side as f32, side as f32), pixels }
+    }
+
+    fn decode_icon(png: &[u8]) -> egui::ColorImage {
+        if let Some(pm) = designcraft_render::decode_pixmap(png) {
+            let (w, h) = (usize::from(pm.width()), usize::from(pm.height()));
+            let bytes = pm.data_as_u8_slice();
+            if w >= ICON_TEXTURE_SIDE && h >= ICON_TEXTURE_SIDE && bytes.len() == w.saturating_mul(h).saturating_mul(4) {
+                return box_downscale(bytes, w, h, ICON_TEXTURE_SIDE);
+            }
+        }
+        egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT)
+    }
+
+    fn decode_stable_icon() -> egui::ColorImage {
+        decode_icon(STABLE_ICON_PNG)
+    }
+
+    fn decode_nightly_icon() -> egui::ColorImage {
+        decode_icon(NIGHTLY_ICON_PNG)
+    }
+
+    /// The app icon at the start of the bar: decorative (empty label -> `Role::None`, `Sense::empty()`),
+    /// matching PhotoCraft's title-bar mark so screen readers do not repeat the title bar's name and
+    /// the mark does not intercept focus or window-bar interaction.
+    fn app_mark(channel: crate::channel::Channel) -> Picture<'static> {
+        match channel {
+            crate::channel::Channel::Stable => Picture::new("", STABLE_ICON_KEY, decode_stable_icon),
+            crate::channel::Channel::NightlyV1 => Picture::new("", NIGHTLY_ICON_KEY, decode_nightly_icon),
+        }
+        .id_salt("app_bar_icon")
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(in super::super) fn app_icon_image(channel: crate::channel::Channel) -> egui::ColorImage {
+        match channel {
+            crate::channel::Channel::Stable => decode_stable_icon(),
+            crate::channel::Channel::NightlyV1 => decode_nightly_icon(),
+        }
+    }
 
     /// What the bar asks for, run once its components are shown.
     enum Ask {
@@ -101,7 +178,7 @@ mod framework {
                 }
                 Item::Sub(name, children) => {
                     let sub = format!("{path}/{name}");
-                    let shown = crate::i18n::tr(lang, name).to_owned();
+                    let shown = menus::row_label(crate::i18n::tr(lang, name));
                     let _ = Menu::submenu_row(ui, shown, |ui, _| {
                         if sub == menus::OPEN_RECENT {
                             for recent in menus::recent_items(app) {
@@ -113,7 +190,8 @@ mod framework {
                                             .cloned()
                                             .unwrap_or_default();
                                         let gone = !crate::chrome::recent_file_stat(ui.ctx(), &file).exists;
-                                        let row = MenuItem::new(label.clone()).id_salt(("recent", file.clone())).tooltip(file).enabled(true);
+                                        let name = menus::row_label(&label);
+                                        let row = MenuItem::new(name).id_salt(("recent", file.clone())).tooltip(file).enabled(true);
                                         // A file that is gone is dimmed (choosing it says so).
                                         let row = if gone { row.detail(crate::i18n::tr(lang, "Not found").to_owned()) } else { row };
                                         if row.show(ui).ran {
@@ -140,7 +218,8 @@ mod framework {
                         }
                         _ => crate::i18n::tr(lang, label).to_owned(),
                     };
-                    let mut row = MenuItem::new(text).id_salt(("cmd", path.to_owned(), i)).enabled(menus::menu_enabled(app, id));
+                    let text = menus::row_label(&text);
+                    let mut row = MenuItem::new(text).id_salt(("cmd", path.to_owned(), i)).enabled(menus::menu_item_enabled(app, id, params));
                     // A command that is not a toggle has no mark.
                     if let Some(on) = menus::checked(app, id, params) {
                         row = row.check(on);
@@ -160,15 +239,16 @@ mod framework {
     /// The menu bar: a title for each menu of the tree (the Windows and Linux in-window bar; macOS uses the native menu).
     fn menu_bar(app: &DesignApp, ui: &mut egui::Ui, asks: Asks<'_>) {
         let lang = app.ui.language.clone();
-        let titles: Vec<MenuTitle<'_>> = menus::menu_tree()
-            .into_iter()
-            .map(|(menu, entries)| {
-                let label = crate::i18n::tr(&lang, menu).to_owned();
+        let titles: Vec<MenuTitle<'_>> = menus::shared_menu_tree()
+            .iter()
+            .map(|&(menu, ref entries)| {
+                let label = menus::row_label(crate::i18n::tr(&lang, menu));
                 MenuTitle::new(label, move |ui: &mut egui::Ui| {
-                    let hidden = rows(app, ui, &entries, menu, asks);
+                    let hidden = rows(app, ui, entries, menu, asks);
                     if hidden > 0 && !app.ui.show_full_menus {
                         Divider::horizontal().show(ui);
-                        if MenuItem::new(crate::i18n::tr(&app.ui.language, "Show All Menu Items").to_owned()).id_salt("show_all").show(ui).ran {
+                        let show_all = menus::row_label(crate::i18n::tr(&app.ui.language, "Show All Menu Items"));
+                        if MenuItem::new(show_all).id_salt("show_all").show(ui).ran {
                             asks.borrow_mut().push(Ask::ShowAllMenuItems);
                         }
                     }
@@ -207,7 +287,7 @@ mod framework {
         let field = TextField::new(hint.clone(), Bind::bound(&mut st.query))
             .id(id)
             .placeholder(hint)
-            .leading(IconSpec::svg(craft_behavior::IconId::new("search")))
+            .leading(IconSpec::svg(crate::icons::id("search")))
             .tooltip(crate::i18n::tr(&lang, "Search commands").to_owned())
             .limit(None)
             .size(craft_theme::ControlSize::Sm)
@@ -247,7 +327,7 @@ mod framework {
                                 .show(ui);
                         }
                         for (k, it) in items.iter().enumerate() {
-                            let mut row = MenuItem::new(it.label.clone())
+                            let mut row = MenuItem::new(menus::row_label(&it.label))
                                 .id_salt(("match", k))
                                 .radio_mark(k == st.highlight)
                                 .enabled(menus::menu_enabled(app, &it.id));
@@ -299,14 +379,15 @@ mod framework {
         let customs: Vec<String> = app.ui.custom_workspaces.iter().map(|w| w.name.clone()).collect();
         let _ = Menu::new(tr("Workspace")).id_salt("app_bar_workspace_menu").opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             for w in menus::WORKSPACES.iter().map(|w| w.to_string()).chain(customs.iter().cloned()) {
-                let row = MenuItem::new(crate::i18n::workspace_name(&lang, &w).to_owned()).id_salt(("workspace", w.clone())).check(w == current);
+                let name = menus::row_label(crate::i18n::workspace_name(&lang, &w));
+                let row = MenuItem::new(name).id_salt(("workspace", w.clone())).check(w == current);
                 if row.show(ui).ran {
                     asks.borrow_mut().push(Ask::Workspace(w.clone()));
                 }
             }
             Divider::horizontal().show(ui);
             let reset = format!("{} {}", tr("Reset"), crate::i18n::workspace_name(&lang, &current));
-            if MenuItem::new(reset).id_salt("reset").show(ui).ran {
+            if MenuItem::new(menus::row_label(&reset)).id_salt("reset").show(ui).ran {
                 asks.borrow_mut().push(Ask::Run("window.resetWorkspace", json!({})));
             }
             if MenuItem::new(tr("New Workspace…")).id_salt("new").show(ui).ran {
@@ -315,7 +396,7 @@ mod framework {
             if !customs.is_empty() {
                 let _ = Menu::submenu_row(ui, tr("Delete Workspace"), |ui, _| {
                     for w in &customs {
-                        if MenuItem::new(w.clone()).id_salt(("delete", w.clone())).show(ui).ran {
+                        if MenuItem::new(menus::row_label(w)).id_salt(("delete", w.clone())).show(ui).ran {
                             asks.borrow_mut().push(Ask::DeleteWorkspace(w.clone()));
                         }
                     }
@@ -343,9 +424,9 @@ mod framework {
                 ui,
                 title,
                 |ui, _| {
+                    app_mark(crate::channel::current()).show(ui);
                     let home = {
-                        let face = TabGlyph("home");
-                        IconButton::new(IconSpec::glyph(&face))
+                        IconButton::new(IconSpec::svg(crate::icons::id("home")))
                             .id_salt("app_bar_home")
                             .label(tr("Home"))
                             .tooltip(tr("Home"))
@@ -360,13 +441,12 @@ mod framework {
                     }
                 },
                 |ui, _| {
-                    // Always one click away: the ArtCraft community Discord.
-                    if crate::about::discord_framework(ui, "Discord".to_owned(), "app_bar_discord") {
-                        asks.borrow_mut().push(Ask::Run("help.discord", json!({})));
-                    }
                     let share = {
-                        let face = TabGlyph("share");
-                        IconButton::new(IconSpec::glyph(&face)).id_salt("app_bar_share").label(tr("Share")).tooltip(tr("Share")).show(ui)
+                        IconButton::new(IconSpec::svg(crate::icons::id("share")))
+                            .id_salt("app_bar_share")
+                            .label(tr("Share"))
+                            .tooltip(tr("Share"))
+                            .show(ui)
                     };
                     if share.clicked() {
                         asks.borrow_mut().push(Ask::Share);

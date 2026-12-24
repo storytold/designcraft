@@ -16,6 +16,9 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 };
 
 pub mod about;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
+pub mod appearance;
 pub mod canvas;
 pub mod channel;
 pub mod chrome;
@@ -27,10 +30,13 @@ pub mod dock;
 pub mod effects_dialog;
 pub mod export_batch_dialog;
 pub mod i18n;
+mod icon_data;
 pub mod icons;
+mod ink_manager;
 pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 mod links_worker;
+pub mod list_select;
 pub mod menus;
 mod new_document;
 mod object_control;
@@ -41,9 +47,12 @@ mod panel_docking;
 pub mod panels;
 mod preflight_worker;
 mod prefs;
+mod presets_dialog;
 pub mod render_worker;
 mod rtl;
+mod screen_picker;
 mod section_options;
+mod selection_context;
 pub mod separations;
 mod shortcut_import;
 mod shortcuts_dialog;
@@ -53,6 +62,7 @@ pub mod theme;
 pub mod toolbar;
 pub mod updates_ui;
 pub mod widgets;
+pub mod windowing;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
@@ -64,6 +74,7 @@ use serde_json::{Value, json};
 
 pub use control::{ControlRequest, ControlResponse};
 pub use prefs::ReadPreferences;
+pub use prefs::sync::PrefsSync;
 
 mod app;
 mod clock;
@@ -93,11 +104,13 @@ pub use app::opens_as_document;
 pub use clock::now_ms;
 pub use key_names::{drop_key_name_text, is_key_name};
 pub use services::{
-    ClipboardChangeFn, ClipboardFn, ClipboardImage, ClipboardImageFn, DownloadFn, Inbox, OpenAsyncFn, PointerFn, ReadFn, Services, WindowFrameFn,
-    WriteFn,
+    CLIPBOARD_WAIT, ClipboardFn, ClipboardImage, ClipboardImageFn, ClipboardObjectsFn, ClipboardOwnFn, ClipboardSvgFn, ClipboardWriteFn, DownloadFn,
+    Inbox, OpenAsyncFn, PointerFn, ReadFn, ScreenCaptureFn, Services, WindowFrameFn, WriteFn,
 };
-pub(crate) use state::second_window_viewport;
-pub use state::{CanvasCache, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, SavedWorkspace, ScreenMode, Shown, UiState, View};
+pub use state::{
+    CanvasCache, ControlBarDock, HiddenPanels, ImportRequest, ImportedFile, PdfExportSettings, Perf, PresentationBackground, PropertiesMore,
+    SavedWorkspace, ScreenMode, Shown, UiState, View, next_import_batch,
+};
 
 /// The bounded admission policy for `ui.screenshot` captures.
 pub(crate) const SCREENSHOT_MAX_REQUESTS: usize = 4;
@@ -142,12 +155,16 @@ struct PendingDrop {
     /// Which drop this file came with: files of one raw input share it, so drops that arrive
     /// before the same UI pass stay separate.
     batch: u64,
+    // A window without a canvas (e.g. a floating panel) has different placement semantics.
+    viewport: egui::ViewportId,
     generation: InputGeneration,
 }
 
 /// One admitted `ui.screenshot` request. The token, path, deadline and epoch are app-owned; the
 /// shared capture slot only correlates one completion with this record.
 struct ShotRequest {
+    /// Without a `path`, the PNG goes in the reply (`ui.screenshot {inline: true}`).
+    inline: bool,
     token: u64,
     path: Option<String>,
     reply: Sender<ControlResponse>,
@@ -159,10 +176,29 @@ struct ShotRequest {
     slot: Option<craft_ui::runtime::windows::ScreenshotSlot>,
 }
 
+/// What a document's remembered PDF export name is keyed by (#2712): the file the document was
+/// saved under, so closing and reopening it in the session finds the name again, or the document's
+/// uid while it has no file of its own.
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) enum PdfExportNameKey {
+    File(std::path::PathBuf),
+    Open(u64),
+}
+
 /// A save that waits for the checks of document `uid`'s linked files ([`DesignApp::waiting_save`]).
 pub(crate) struct WaitingSave {
     pub(crate) uid: u64,
+    /// The folders in force when the save was asked for (an agent's): it runs inside them later.
+    pub(crate) roots: Option<std::sync::Arc<designcraft_engine::file_access::AutomationRoots>>,
     pub(crate) save: Box<dyn FnOnce(&mut DesignApp) -> Result<Value, String>>,
+}
+
+/// The session's clipboards as a Paste that asked its profile question saw them: the objects and the formatted
+/// text it was pasting, and what the pasted copy loses.
+pub(crate) struct AskedPaste {
+    pub(crate) clipboard: Option<designcraft_engine::clipboard::ClipSnapshot>,
+    pub(crate) text_clipboard: Option<designcraft_engine::clipboard::TextClip>,
+    pub(crate) dropped: Vec<String>,
 }
 
 pub struct DesignApp {
@@ -173,6 +209,10 @@ pub struct DesignApp {
     /// on a later frame (see `app/file_dialogs.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_dialogs: app::file_dialogs::Dialogs,
+    /// The panels of the framework's file service (`framework_host`): the pickers framework features ask for, such
+    /// as Import Theme… in Preferences, shown with the app's own dialogs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) file_panels: craft_dialogs::service::FilePanels,
     /// The dialogs asked for and not yet answered, in order: the same one isn't asked twice.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) asked: Vec<app::file_dialogs::AskKey>,
@@ -182,34 +222,70 @@ pub struct DesignApp {
     /// The context the dialogs' wake-up repaints, once the first frame has run.
     #[cfg(not(target_arch = "wasm32"))]
     dialog_wake: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
+    /// The id of the dialog open at the last [`DesignApp::show_file_dialogs`].
+    #[cfg(not(target_arch = "wasm32"))]
+    last_dialog: Option<String>,
+    /// The frame a dialog last closed or was replaced in: native dialogs wait until its window has gone.
+    #[cfg(not(target_arch = "wasm32"))]
+    dialog_closed_frame: Option<u64>,
     pub session: Session,
     pub ui: UiState,
     pub services: Services,
     pub views: HashMap<u64, View>,
     /// Layout ▸ Go Back / Go Forward, by view (like `views`).
     pub(crate) page_history: HashMap<u64, page_history::PageHistory>,
+    /// The file name each document's PDF export was last saved under (#2712): its next export
+    /// proposes that name instead of the document's. Keyed by the file the document was saved
+    /// under, so closing and reopening it in the session finds the name again; a document without
+    /// a file of its own is keyed by its uid, and a name remembered there moves to the file's key
+    /// when the document is first saved. Where a save is a download the name it went under is no
+    /// file, so there it stays keyed by the uid. Like `views` and `page_history`, session state, not
+    /// persisted.
+    pub(crate) pdf_export_names: HashMap<PdfExportNameKey, String>,
+    /// The canonical path each open document's file has, cached for `pdf_export_names`' key
+    /// (#2712): filled where the document was opened or saved, because resolving a path can block
+    /// on an unreachable share and the export-name proposal must not do that on the UI thread.
+    pub(crate) pdf_export_file_keys: HashMap<u64, std::path::PathBuf>,
+    /// The preset manager's rows, kept until what they show changes.
+    pub(crate) preset_rows: presets_dialog::RowCache,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).
     pub canvas: CanvasCache,
     /// Native link checks run separately because an unavailable network share may block for an
     /// operating-system timeout.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) links_worker: links_worker::State,
+    pub(crate) link_open: crate::app::link_open::LinkOpen,
+    pub(crate) find_missing: Option<Box<dialogs::find_missing::FindMissing>>,
     /// Live preflight: the issues last found for the active document.
     pub(crate) preflight: preflight_worker::State,
     pub canvas_rect: Option<egui::Rect>,
+    /// The Color Picker eyedropper's screen pick: one at a time, ticked and shown once per pass.
+    pub(crate) screen_pick: screen_picker::Picks,
     /// Window › Arrange › Split Window: two views of the document side by side.
     pub split: bool,
     /// Window › Arrange › New Window: the second view in its own window (pane 1).
     pub second_window: bool,
+    /// Where that window opened: worked out when it opens and kept while it is open, so a later pass never moves it.
+    pub(crate) second_window_place: app::SecondWindowPlace,
     /// The current pane (0 or 1): views, cache and rect refer to it.
     pub pane: u8,
     /// The pane last clicked (menu zoom and scroll go there).
     pub focus_pane: u8,
+    /// The document that was active when Home was pressed: the start screen shows over it until another document is
+    /// opened or a tab is picked.
+    pub(crate) home_over: Option<u64>,
     pub other_pane: Option<(CanvasCache, Option<egui::Rect>)>,
     /// Power Zoom in progress: the zoom to return to and the canvas point it will centre on.
     pub power_zoom: Option<(f64, designcraft_geom::Point)>,
     /// The persisted colour settings have been applied this session.
     pub color_applied: bool,
+    /// Dialogs of opens that finished while an open's profile alert waited for its answer, shown in turn once no
+    /// dialog is open: a later open never replaces or answers an earlier one's question. Each holds the document
+    /// `(uid, identity_epoch)` it is about, if any.
+    pub(crate) queued_open_dialogs: std::collections::VecDeque<(Option<(u64, u64)>, dialogs::Dialog)>,
+    /// What a Paste that asked its profile question took from the clipboard, so its answer pastes that copy even
+    /// when the clipboard holds another one by then.
+    pub(crate) asked_paste: Option<AskedPaste>,
     pub perf: Perf,
     pub synthetic: Vec<egui::Event>,
     /// Control input stays separate from native-menu input until its frame is processed.
@@ -222,9 +298,21 @@ pub struct DesignApp {
     host_order_frame: Option<u64>,
     control_input_frame: std::sync::Arc<std::sync::atomic::AtomicBool>,
     clipboard_guard_installed: bool,
+    /// What control requests copy to and paste from, in place of the system clipboard.
+    control_clipboard: app::control_clipboard::ControlClipboard,
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
+    /// The Story Editor's table views and focus moves.
+    pub story_editor_view: story_editor::EditorView,
+    /// The spelling section of the text context menu, worked out at the right-click.
+    pub spelling_context: Option<menus::SpellingContext>,
     control_rx: Option<Receiver<ControlRequest>>,
+    /// Agents in the open window through the ArtCraft Launcher's switch ([`agents::Agents`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<agents::Agents>,
+    /// The folders of the agent whose queued input is still being applied: what that input runs is
+    /// the agent's, and stays inside them ([`DesignApp::logic`], [`DesignApp::ui`]).
+    agent_input_roots: Option<std::sync::Arc<designcraft_engine::file_access::AutomationRoots>>,
     pending_shots: Vec<ShotRequest>,
     queued_shots: Vec<(u64, f64, u32)>,
     shot_token: u64,
@@ -265,6 +353,8 @@ pub struct DesignApp {
     /// being cataloged: the fonts are installed again when they are).
     fonts_system: bool,
     pub restyle: bool,
+    /// The suite's theme selection and the look it resolves to.
+    pub appearance: appearance::Appearance,
     fonts_ready: bool,
     /// Files the operating system asked to open (macOS Finder, Dock, Open With), opened once the
     /// window is ready; see [`DesignApp::open_documents_later`].
@@ -273,6 +363,8 @@ pub struct DesignApp {
     /// The desktop host uses our caption controls and window drag/resize regions (Windows).
     pub custom_titlebar: bool,
     pub(crate) window_maximized: bool,
+    /// The main window was checked against its monitor (`fit_window_once`).
+    window_fitted: bool,
     pub(crate) pending_window_commands: Vec<egui::ViewportCommand>,
     /// The host installed a native menu bar (macOS): don't draw menus in the window.
     pub native_menu: bool,
@@ -294,21 +386,30 @@ pub struct DesignApp {
     /// Recovery data is being written in the background: poll for it, and keep repainting.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) recovery_writing: bool,
-    /// The egui context (set by the first UI pass): copied text goes to the system clipboard through it.
+    /// The egui context (set by the first UI pass).
     egui_ctx: Option<egui::Context>,
     /// A control-channel request is being handled: commands it runs never read or write the
     /// user's system clipboard (a control client must not see or replace it).
     pub(crate) in_control: bool,
-    /// The system clipboard's text that stands for the last object copy: what that copy put there
-    /// (no native menu: without it the paste keys produce no paste event), or what it held then
-    /// (native menu). It is never pasted as text: Paste with it pastes the copied objects.
+    /// The session's clipboards hold what a paste brought from another process, not a copy made here
+    /// ([`DesignApp::keeping_copies`]).
+    copy_from_elsewhere: bool,
+    /// The last copy's rendered clipboard formats, being made on a worker thread; they are written
+    /// when they arrive ([`DesignApp::poll_copy`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    copying: Option<app::clipboard::Copying>,
+    /// Web only: the text the last object copy put on the browser clipboard, which has no owner
+    /// signal. Paste with exactly this text pastes the copied objects. Stands in until the shared
+    /// clipboard covers the web.
+    #[cfg(target_arch = "wasm32")]
     object_clip_text: Option<String>,
-    /// The clipboard's change count at the last object copy (native menu). While it is unchanged,
-    /// Paste pastes the copied objects rather than an image the clipboard held before the copy.
-    object_clip_change: Option<i64>,
     /// The marked text the system IME last sent (`None` once it commits or clears). When the
     /// composition ends some other way (a click, a tool switch), the IME is told to drop it.
     pub(crate) ime_marked: Option<String>,
+    /// The keyboard input source the system has selected, as the host last read it (macOS: its
+    /// ID, such as `com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese`). `None` where the host
+    /// can't tell: see [`Self::set_input_source`].
+    pub(crate) input_source: Option<String>,
     /// The system IME must drop its marked text (see [`Self::take_ime_discard`]).
     pub(crate) ime_discard: bool,
     /// The canvas asked for the system IME in the last frame (the web build's text input has the
@@ -357,6 +458,9 @@ pub struct DesignApp {
     /// the geometry a test needs to say whether the keyboard landed on the component or beside it.
     pub(crate) framework_opacity_component_stops: Vec<(usize, egui::Rect)>,
     pub(crate) updates_rt: updates_ui::Runtime,
+    /// What the Data Merge panel's last command reported (a refusal or warnings), shown in the panel.
+    pub(crate) data_merge_notice: Option<panels::datamerge::Notice>,
+    pub(crate) clipboard_size_status: Option<app::clipboard::BitmapSizeStatus>,
 }
 
 /// The preview a panel opened with `edit.preview`: it stays open while a panel holds it each frame.
@@ -372,6 +476,11 @@ struct QuitState {
     pending: Option<u64>,
     /// The document whose Save answer went to a save dialog that hasn't answered yet.
     saving: Option<u64>,
+    /// The open book whose unsaved changes are being asked about, as `book_mark` gives it.
+    book_pending: Option<(String, Vec<u8>)>,
+    /// The book whose answer was Don't Save, as it was then: a change since needs its own answer (a Save that worked
+    /// leaves nothing unsaved to ask about).
+    book_discarded: Option<(String, Vec<u8>)>,
 }
 
 /// Whether CJK-only interface is shown (Preferences › Type › Show CJK Features): the explicit
@@ -400,7 +509,8 @@ pub fn rtl_features(app: &DesignApp) -> bool {
 
 /// Whether a right-to-left control is shown: under [`rtl_features`], or when what it sets is
 /// already right to left (a right-to-left bound document, table or paragraph), so the preference
-/// never hides a setting the document uses.
+/// never hides a setting the document uses. Paragraph direction also shows for a paragraph that
+/// holds right-to-left text, where someone typing Arabic or Hebrew looks for it.
 pub fn show_rtl_control(app: &DesignApp, already_right_to_left: bool) -> bool {
     already_right_to_left || rtl_features(app)
 }
@@ -410,6 +520,9 @@ mod tests;
 
 #[cfg(test)]
 mod window_frame_tests;
+
+#[cfg(test)]
+pub(crate) mod test_clipboard;
 
 /// The whole window in a headless test harness, at a chosen window size.
 #[cfg(test)]
@@ -429,6 +542,7 @@ pub(crate) mod test_window {
         ctx.set_embed_viewports(true);
         crate::framework_transform::install(&ctx);
         crate::cursors::install(&ctx);
+        crate::menus::window_fields::install(&ctx);
         // The framework's services get a frame to route keys and focus in, as `DesignApp::raw_input_hook` gives them
         // each frame in the shipping window; a test that calls the hook replaces it each frame.
         craft_ui_widgets::runtime::frame::set_input(

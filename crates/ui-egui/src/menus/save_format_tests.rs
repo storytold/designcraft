@@ -1,4 +1,4 @@
-//! Preferences › File Handling › Save documents as.
+//! Preferences › File Handling: Save documents as, and the Links options.
 
 use std::sync::{Arc, Mutex};
 
@@ -20,13 +20,14 @@ fn choosing_idml_makes_save_suggest_and_write_idml() {
     assert_eq!(app.session.prefs.save_format, designcraft_engine::SaveFormat::Idml);
     // Save: the dialog suggests a .idml name; a name typed without an extension gets .idml.
     let dir = tempfile::tempdir().unwrap();
-    let typed = dir.path().join("Brochure").to_string_lossy().to_string();
+    let typed = dir.path().join("Brochure");
     let suggested = Arc::new(Mutex::new(String::new()));
     let seen = suggested.clone();
     app.answer_dialogs(move |request| {
         let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        assert_eq!(dialog.kind, craft_dialogs::Kind::Save);
         *seen.lock().unwrap() = dialog.file_name.clone().unwrap_or_default();
-        craft_dialogs::Answer::Paths(vec![typed.clone().into()])
+        craft_dialogs::Answer::Saved { path: typed.clone(), filter: None }
     });
     app.run("app.save", json!({})).unwrap();
     app.settle_dialogs();
@@ -51,6 +52,28 @@ fn choosing_idml_makes_save_suggest_and_write_idml() {
     // Started beside the saved file.
     let suggested = suggested.lock().unwrap().clone();
     assert_eq!(std::path::Path::new(&suggested).file_name().unwrap(), "Brochure.designcraft", "{suggested}");
+}
+
+/// OK sends the four Links options with the rest of Preferences, in its one `prefs.set`.
+#[test]
+fn link_options_apply_on_ok() {
+    use designcraft_engine::{FindMissingLinks, RelinkFolder};
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("app.preferences", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    for (key, value) in [
+        ("relinkPreservesDimensions", json!(false)),
+        ("relinkFolder", json!("recent")),
+        ("findMissingLinks", json!("ask")),
+        ("checkLinksOnOpen", json!(false)),
+    ] {
+        d.fields.insert(key.into(), value);
+    }
+    crate::dialogs::confirm(&mut app).unwrap();
+    let prefs = &app.session.prefs;
+    assert!(!prefs.relink_preserves_dimensions && !prefs.check_links_on_open);
+    assert_eq!((prefs.relink_folder, prefs.find_missing_links), (RelinkFolder::Recent, FindMissingLinks::Ask));
 }
 
 #[test]
@@ -90,10 +113,13 @@ fn a_download_save_follows_the_save_format() {
     }
 }
 
-/// Answers every file dialog with `path` (as typed in it).
+/// Answers file dialogs with `path` using the response of the corresponding native panel.
 fn answer_with(app: &mut DesignApp, path: &std::path::Path) {
     let path = path.to_path_buf();
     app.answer_dialogs(move |request| match request {
+        craft_dialogs::Request::File(dialog) if dialog.kind == craft_dialogs::Kind::Save => {
+            craft_dialogs::Answer::Saved { path: path.clone(), filter: None }
+        }
         craft_dialogs::Request::File(_) => craft_dialogs::Answer::Paths(vec![path.clone()]),
         _ => craft_dialogs::Answer::Cancelled,
     });
@@ -256,4 +282,17 @@ fn dont_ask_again_holds_for_the_document_in_this_session() {
     app.run("app.saveDialog", json!({"path": dir.path().join("Other.idml").to_string_lossy()})).unwrap();
     assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("idmlLoss"));
     crate::dialogs::cancel(&mut app);
+}
+
+/// Hyphenation exceptions alone are enough for the IDML loss question.
+#[test]
+fn an_idml_save_that_would_lose_hyphenation_exceptions_asks_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"title": "Words"})).unwrap();
+    app.run("hyphenation.addException", json!({"word": "Zu~ckerkuchen"})).unwrap();
+    let path = dir.path().join("Words.idml");
+    app.run("app.saveDialog", json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("idmlLoss"));
+    assert!(!path.exists());
 }

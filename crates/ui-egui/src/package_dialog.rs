@@ -44,6 +44,8 @@ pub fn open(app: &mut DesignApp) -> Result<(), String> {
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .iter()
+        // Fonts only unused styles name are not in the document's text.
+        .filter(|f| f["inStylesOnly"] != true)
         .map(|f| {
             let status = font_status(f);
             let name = format!("{} {}", f["family"].as_str().unwrap_or(""), f["style"].as_str().unwrap_or("")).trim().to_string();
@@ -62,14 +64,15 @@ pub fn open(app: &mut DesignApp) -> Result<(), String> {
             json!({"name": l["name"].as_str().unwrap_or(""), "page": page, "status": l["status"].as_str().unwrap_or("ok")})
         })
         .collect();
-    // Spot inks print on their own plates unless the Ink Manager makes them process.
+    // Spot inks, of swatches and of placed graphics (`other`), print on their own plates unless
+    // the Ink Manager makes them process.
     let inks = app.session.execute("ink.list", &json!({})).unwrap_or_default();
     let all_process = inks["allToProcess"].as_bool().unwrap_or(false);
     let spot: Vec<Value> = inks["inks"]
         .as_array()
         .map(|a| {
             a.iter()
-                .filter(|i| !all_process && !i["process"].as_bool().unwrap_or(false))
+                .filter(|i| !all_process && i["kind"] != "process" && !i["process"].as_bool().unwrap_or(false))
                 .filter_map(|i| i["name"].as_str())
                 .map(|n| json!(n))
                 .collect()
@@ -713,7 +716,7 @@ mod framework_tests {
                 }
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }

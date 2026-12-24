@@ -1,6 +1,14 @@
-use super::caret::story_of;
+use super::caret::validated_story_of;
 use super::format::{Target, effective_char_format, format_targets};
-use super::{ItemId, Result, Session, StoryId, Value, bad, bool_or, json};
+use super::{Result, Session, StoryId, Value, bad, bool_or, json};
+
+/// Target stories for a story-wide command: explicit `story`/`frame` if provided, else the current selection.
+pub(super) fn target_stories(s: &Session, p: &Value, cmd: &str) -> Result<Vec<StoryId>> {
+    if p.get("story").is_some_and(|v| !v.is_null()) || p.get("frame").is_some_and(|v| !v.is_null()) {
+        return Ok(validated_story_of(s, p, cmd)?.into_iter().collect());
+    }
+    Ok(s.doc()?.selected_story_ids())
+}
 
 /// Type ▸ Story: the story-wide options (Optical Margin Alignment and its size).
 pub(super) fn story_options(s: &mut Session, p: &Value) -> Result<Value> {
@@ -20,28 +28,7 @@ pub(super) fn story_options(s: &mut Session, p: &Value) -> Result<Value> {
     if on.is_none() && size.is_none() {
         return Err(bad(CMD, "nothing to set: give opticalMargin or opticalMarginSize"));
     }
-    let explicit = |key| p.get(key).filter(|v| !v.is_null());
-    let stories = if explicit("story").is_some() || explicit("frame").is_some() {
-        // Explicit targets must not silently fall back to the current selection.
-        let doc = &s.doc()?.doc;
-        for key in ["story", "frame"] {
-            if let Some(value) = explicit(key) {
-                let id = value.as_u64().ok_or_else(|| bad(CMD, format!("`{key}` must be an unsigned integer")))?;
-                let sid = if key == "story" {
-                    StoryId(id)
-                } else {
-                    let item = doc.item(ItemId(id)).ok_or_else(|| bad(CMD, format!("no such frame {id}")))?;
-                    item.text_frame().ok_or_else(|| bad(CMD, format!("frame {id} holds no text")))?.story
-                };
-                if doc.story(sid).is_none() {
-                    return Err(bad(CMD, format!("no such story {}", sid.0)));
-                }
-            }
-        }
-        vec![story_of(s, p).ok_or_else(|| bad(CMD, "no such story"))?]
-    } else {
-        s.doc()?.selected_story_ids()
-    };
+    let stories = target_stories(s, p, CMD)?;
     if stories.is_empty() {
         return Err(bad(CMD, "no story: select text or a text frame, or give story or frame"));
     }
@@ -115,10 +102,22 @@ pub(super) fn selection_attrs(s: &mut Session, p: &Value) -> Result<Value> {
     own.merge(&cf.over);
     // The selected text (its start, on one line), for previews such as the font menu's.
     let selected = selected_text_preview(story.text.get(r.start..r.end).unwrap_or_default().chars());
+    // Whether the paragraph at the start of the selection, in any target, holds right-to-left
+    // letters, so the interface can offer paragraph direction where it hides it otherwise. Only that
+    // paragraph is read, as the paragraph controls do, so a whole selected story costs no more than a
+    // caret: the panels ask for these attributes many times per repaint.
+    let rtl_text = targets.iter().any(|t| {
+        st.doc.text_story(t.story, t.cell).is_some_and(|story| {
+            story
+                .paras_touching(t.range.start..t.range.start)
+                .into_iter()
+                .any(|(_, pr)| story.text.get(pr).unwrap_or_default().chars().any(|c| c.is_alphabetic() && designcraft_fonts::is_rtl(c)))
+        })
+    });
     let mut out = json!({"story": sid.0, "paragraphStyle": pf.style, "characterStyle": cf.style, "para": pp, "chars": cp, "ownChars": own,
         "paraOverrides": style_para.delta(&pp).count() + style_chars.delta(&base).count(),
         "charOverrides": char_delta.count(), "characterStyleOverrides": character_style_overrides,
-        "selectedText": selected.trim()});
+        "selectedText": selected.trim(), "rightToLeftText": rtl_text});
     let mut stories = s.doc()?.selected_story_ids();
     if stories.is_empty() {
         stories.push(sid);
@@ -130,17 +129,23 @@ pub(super) fn selection_attrs(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
-/// The story options of `stories`, as story.options names them; a value that differs between
-/// the stories is null.
+/// The story options of `stories` (`opticalMargin` and `opticalMarginSize` as story.options names
+/// them, plus the story's `direction`, set by story.setDirection, and `vertical`, set by
+/// type.storyDirection); a value that differs between the stories is null.
 fn story_options_of(doc: &designcraft_doc::Document, stories: &[StoryId]) -> Value {
-    let mut values = stories.iter().filter_map(|sid| doc.story(*sid)).map(|st| st.optical_margin);
-    let Some(first) = values.next() else { return json!({"opticalMargin": null, "opticalMarginSize": null}) };
-    let (mut on, mut size) = (Some(first.on), Some(first.size));
-    for om in values {
-        on = on.filter(|v| *v == om.on);
-        size = size.filter(|v| *v == om.size);
+    let mut values = stories.iter().filter_map(|sid| doc.story(*sid));
+    let Some(first) = values.next() else {
+        return json!({"opticalMargin": null, "opticalMarginSize": null, "direction": null, "vertical": null});
+    };
+    let (mut on, mut size, mut dir, mut vert) =
+        (Some(first.optical_margin.on), Some(first.optical_margin.size), Some(first.direction), Some(first.vertical));
+    for st in values {
+        on = on.filter(|v| *v == st.optical_margin.on);
+        size = size.filter(|v| *v == st.optical_margin.size);
+        dir = dir.filter(|v| *v == st.direction);
+        vert = vert.filter(|v| *v == st.vertical);
     }
-    json!({"opticalMargin": on, "opticalMarginSize": size})
+    json!({"opticalMargin": on, "opticalMarginSize": size, "direction": dir, "vertical": vert})
 }
 
 /// The paragraph attributes whose resolved values differ across the paragraphs of `targets`.
@@ -298,13 +303,31 @@ mod story_options_tests {
         let a = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "One"})).unwrap();
         let b = s.execute("frame.create", &json!({"rect": [0, 300, 300, 500], "content": "text", "text": "Two"})).unwrap();
         let options = |s: &mut Session| s.execute("type.selectionAttrs", &json!({})).unwrap()["storyOptions"].clone();
-        assert_eq!(options(&mut s), json!({"opticalMargin": false, "opticalMarginSize": 12.0}));
+        assert_eq!(options(&mut s), json!({"opticalMargin": false, "opticalMarginSize": 12.0, "direction": "leftToRight", "vertical": false}));
         s.execute("story.options", &json!({"story": b["story"], "opticalMargin": true, "opticalMarginSize": 18})).unwrap();
-        assert_eq!(options(&mut s), json!({"opticalMargin": true, "opticalMarginSize": 18.0}), "the selected frame's story");
+        assert_eq!(
+            options(&mut s),
+            json!({"opticalMargin": true, "opticalMarginSize": 18.0, "direction": "leftToRight", "vertical": false}),
+            "the selected frame's story"
+        );
         s.execute("selection.set", &json!({"ids": [a["id"], b["id"]]})).unwrap();
-        assert_eq!(options(&mut s), json!({"opticalMargin": null, "opticalMarginSize": null}));
+        assert_eq!(options(&mut s), json!({"opticalMargin": null, "opticalMarginSize": null, "direction": "leftToRight", "vertical": false}));
         s.execute("story.options", &json!({"opticalMarginSize": 18})).unwrap();
-        assert_eq!(options(&mut s), json!({"opticalMargin": null, "opticalMarginSize": 18.0}));
+        assert_eq!(options(&mut s), json!({"opticalMargin": null, "opticalMarginSize": 18.0, "direction": "leftToRight", "vertical": false}));
+    }
+
+    #[test]
+    fn selection_attrs_report_right_to_left_text_in_any_selected_frame() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "Latin"})).unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [0, 300, 300, 500], "content": "text", "text": "שלום"})).unwrap();
+        let mark = s.execute("frame.create", &json!({"rect": [0, 600, 300, 700], "content": "text", "text": "Latin\u{200f}"})).unwrap();
+        let rtl = |s: &mut Session| s.execute("type.selectionAttrs", &json!({})).unwrap()["rightToLeftText"].clone();
+        s.execute("selection.set", &json!({"ids": [a["id"], mark["id"]]})).unwrap();
+        assert_eq!(rtl(&mut s), false, "a Right-to-Left Mark is no right-to-left letter");
+        s.execute("selection.set", &json!({"ids": [a["id"], b["id"]]})).unwrap();
+        assert_eq!(rtl(&mut s), true, "the Hebrew frame counts though the Latin one comes first");
     }
 }
 

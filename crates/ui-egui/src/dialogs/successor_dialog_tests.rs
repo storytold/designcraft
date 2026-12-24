@@ -678,6 +678,79 @@ fn preferences_form_with_no_document_sets_the_units_of_new_documents() {
     assert!(!kit::draft(&h).b("defaults"));
 }
 
+/// Preferences with no document open edits what new documents start with beyond the units: OK saves a Grids value and a
+/// guide colour without making a document, and the next new document has them.
+#[test]
+fn preferences_form_with_no_document_sets_the_grids_and_guide_colours_of_new_documents() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("app.preferences", json!({"section": "grids"})).unwrap();
+    let factory = designcraft_doc::DocSettings::default();
+    let subdivisions = factory.grid.subdivisions + 2;
+    let margin = [10u8, 120, 30];
+    assert_ne!(margin, factory.margin_color);
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    assert!(kit::shows(&h, "Document Grid"), "Grids opens with no document");
+    let d = h.state_mut().ui.dialog.as_mut().unwrap();
+    d.fields.insert("grid.subdivisions".into(), json!(subdivisions));
+    d.fields.insert("marginColor".into(), json!(margin));
+    kit::steps(&mut h, 2);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert!(h.state().session.active().is_none(), "no document made, so no undo step");
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!((st.grid.subdivisions, st.margin_color), (subdivisions, margin), "the new document starts with them");
+}
+
+/// With no document open and inch rulers for new documents, a bare number typed into a Grids measure is read in
+/// inches, the unit the page shows its measures in.
+#[test]
+fn preferences_with_no_document_read_a_bare_measure_in_the_default_unit() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("prefs.set", json!({"defaultUnits": {"horizontalUnits": "inches"}})).unwrap();
+    app.run("app.preferences", json!({"section": "grids"})).unwrap();
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("grid.horizontal".into(), json!("2"));
+    kit::steps(&mut h, 2);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!(st.grid.horizontal, 2.0 * 72.0, "2 in, not 2 pc");
+}
+
+/// A no-document Preferences draft that names only some fields (as `ui.dialog.open` makes one) saves those and keeps
+/// the other saved new-document defaults: a Subdivisions change keeps a saved grid colour, and a Start change alone is
+/// taken without the Relative To it doesn't name.
+#[test]
+fn preferences_with_no_document_save_only_the_fields_a_draft_names() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    let factory = designcraft_doc::DocSettings::default();
+    let color = [10u8, 120, 30];
+    assert_ne!(color, factory.grid.color);
+    app.run("prefs.set", json!({"documentDefaults": {"grid": {"color": color}}})).unwrap();
+    let subdivisions = factory.grid.subdivisions + 2;
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    for (draft, what) in [
+        (json!({"defaults": true, "section": "grids", "grid.subdivisions": subdivisions}), "subdivisions"),
+        (json!({"defaults": true, "section": "grids", "bg.start": "4p0"}), "start"),
+    ] {
+        h.state_mut().ui.dialog = Some(Dialog::new("preferences", draft));
+        kit::steps(&mut h, 3);
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        assert!(h.state().ui.dialog.is_none(), "accepted: {what}");
+    }
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!(st.grid.subdivisions, subdivisions, "the named field is saved");
+    assert_eq!(st.grid.color, color, "the saved colour the draft doesn't name stays");
+    assert_ne!(st.baseline_grid.start, factory.baseline_grid.start, "Start is saved");
+    assert_eq!(st.baseline_grid.relative_to, factory.baseline_grid.relative_to);
+}
+
 /// Successor of `file_handling_shows_the_recent_items_count_as_a_whole_number`: File Handling shows the number of recent items
 /// as 20, without a decimal.
 #[test]
@@ -1201,4 +1274,255 @@ fn layer_options_form_locks_the_layers_guides() {
     let doc = &h.state().session.active().unwrap().doc;
     let l = doc.layers.iter().find(|l| l.name == "Grid").unwrap();
     assert!(l.lock_guides && !l.locked);
+}
+
+/// #3317: Character Style Options › Basic Character Formats offers a visible `— (Clear)` option for
+/// Font Family (kept even while searching), shows `Leading::Auto` as `Auto` instead of blank, and
+/// commits cleared `Size`, `Leading`, and `Tracking` before OK so applying the style preserves the
+/// target text's existing formatting.
+#[test]
+fn character_style_options_form_clears_font_family_auto_leading_and_numeric_fields_before_ok() {
+    let mut app = kit::app(1, false);
+    app.run(
+        "style.paragraph.create",
+        json!({"name": "Body", "chars": {"fontFamily": "Source Sans 3", "size": 9.0, "leading": {"kind": "points", "value": 15.0}, "tracking": 10.0}}),
+    )
+    .unwrap();
+    let f = app.run("frame.create", json!({"rect": [36, 36, 400, 300], "content": "text", "text": "Hello World"})).unwrap();
+    app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 11})).unwrap();
+    app.run("style.paragraph.apply", json!({"name": "Body"})).unwrap();
+    app.run(
+        "style.character.create",
+        json!({
+            "name": "Accent",
+            "chars": {
+                "fontFamily": "Liberation Serif",
+                "fontStyle": "Bold",
+                "size": 12.0,
+                "leading": {"kind": "auto"},
+                "tracking": 0.0
+            }
+        }),
+    )
+    .unwrap();
+    app.ui.dialog = Some(Dialog::new("characterStyleOptions", json!({"name": "Accent", "section": "chars"})));
+    let mut h = kit::harness_sized(app, vec2(1000.0, 800.0));
+
+    // Leading::Auto must display "Auto" rather than looking blank.
+    let leading_node = h.get_by_role_and_label(Role::SpinButton, "Leading:");
+    assert_eq!(leading_node.value().as_deref(), Some("Auto"));
+
+    // 1) Direct Clear button beside Font Family clears a pre-filled mid-alphabet family immediately.
+    kit::click(&mut h, &[Role::Button], "Clear", 0);
+    assert_eq!(kit::draft(&h).fields.get("c.fontFamily"), Some(&Value::Null));
+    assert!(h.query_by_role_and_label(Role::Button, "Clear").is_none(), "Clear button hides once unset");
+
+    // 2) Re-set Font Family and clear via the dropdown's search-kept "— (Clear)" item.
+    h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("c.fontFamily".into(), json!("Liberation Serif"));
+    kit::steps(&mut h, 3);
+    kit::click(&mut h, &[Role::ComboBox], "Font Family:", 0);
+    kit::steps(&mut h, 3);
+    // Typing in the search box narrows the list while keeping "— (Clear)" visible and clickable.
+    kit::type_text(&mut h, "zzz_no_font");
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "— (Clear)").is_some(), "— (Clear) stays visible while searching Font Family");
+    kit::click(&mut h, &[Role::ListBoxOption], "— (Clear)", 0);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "— (Clear)").is_none(), "clicking — (Clear) closes the Font Family popup");
+    assert_eq!(kit::draft(&h).fields.get("c.fontFamily"), Some(&Value::Null));
+
+    // 2) Clear Leading ("Auto") via its presets list's "— (Clear)" item.
+    kit::click(&mut h, kit::FIELD, "Leading:", 0);
+    kit::key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "— (Clear)").is_some());
+    kit::click(&mut h, &[Role::ListBoxOption], "— (Clear)", 0);
+    assert_eq!(kit::draft(&h).fields.get("c.leading"), Some(&Value::Null));
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Leading:").value().as_deref(), Some(""));
+
+    // 3) Clear Size and Tracking by emptying the fields and clicking OK directly without blurring first.
+    let clear_focused = |h: &mut egui_kittest::Harness<'_, DesignApp>, label: &str| {
+        kit::click(h, kit::FIELD, label, 0);
+        kit::key(h, Key::A, Modifiers::COMMAND);
+        kit::key(h, Key::Backspace, Modifiers::NONE);
+    };
+    clear_focused(&mut h, "Size:");
+    clear_focused(&mut h, "Tracking:");
+    // Click OK immediately while Tracking still holds focus.
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+
+    let app = h.state_mut();
+    assert!(app.ui.dialog.is_none(), "OK must close the dialog");
+    let st = app.session.doc().unwrap().doc.styles.char_style("Accent").unwrap();
+    assert_eq!(st.chars.font_family, None);
+    assert_eq!(st.chars.font_style.as_deref(), Some("Bold"));
+    assert_eq!(st.chars.size, None);
+    assert_eq!(st.chars.leading, None);
+    assert_eq!(st.chars.tracking, None);
+
+    // 4) Applying "Accent" to text in "Body" preserves the text's font family, size, leading, and tracking.
+    app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 5})).unwrap();
+    app.run("style.character.apply", json!({"name": "Accent"})).unwrap();
+    let a = app.run("type.selectionAttrs", json!({})).unwrap();
+    assert_eq!(a["characterStyle"], "Accent");
+    assert_eq!(a["chars"]["fontFamily"], "Source Sans 3");
+    assert_eq!(a["chars"]["fontStyle"], "Bold");
+    assert_eq!(a["chars"]["size"], 9.0);
+    assert_eq!(a["chars"]["leading"], json!({"kind": "points", "value": 15.0}));
+    assert_eq!(a["chars"]["tracking"], 10.0);
+}
+
+/// #3317: Leading shows `Auto` in both Character and Paragraph Style Options, emptying `Leading`
+/// commits when switching sections before blurring, and Paragraph Style Options can switch back to `Auto`.
+#[test]
+fn style_options_form_leading_auto_roundtrips_and_commits_on_section_switch() {
+    let mut app = kit::app(1, false);
+    app.run("style.character.create", json!({"name": "AutoLead", "chars": {"leading": {"kind": "auto"}}})).unwrap();
+    app.ui.dialog = Some(Dialog::new("characterStyleOptions", json!({"name": "AutoLead", "section": "chars"})));
+    let mut h = kit::harness_sized(app, vec2(1000.0, 800.0));
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Leading:").value().as_deref(), Some("Auto"));
+    kit::click(&mut h, kit::FIELD, "Leading:", 0);
+    kit::key(&mut h, Key::A, Modifiers::COMMAND);
+    kit::key(&mut h, Key::Backspace, Modifiers::NONE);
+    // Switch directly to General without blurring Leading first.
+    kit::click_first(&mut h, "General");
+    assert_eq!(kit::draft(&h).fields.get("c.leading"), Some(&Value::Null));
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(h.state().session.doc().unwrap().doc.styles.char_style("AutoLead").unwrap().chars.leading, None);
+
+    // Paragraph Style Options: fixed leading switches back to Auto without offering sparse Clear.
+    h.state_mut().run("style.paragraph.create", json!({"name": "Copy", "chars": {"leading": {"kind": "points", "value": 16.0}}})).unwrap();
+    h.state_mut().ui.dialog = Some(Dialog::new("paragraphStyleOptions", json!({"name": "Copy", "section": "chars"})));
+    kit::steps(&mut h, 3);
+    kit::click(&mut h, kit::FIELD, "Leading:", 0);
+    kit::key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "— (Clear)").is_none(), "paragraph styles do not offer sparse Clear");
+    kit::click(&mut h, &[Role::ListBoxOption], "Auto", 0);
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Leading:").value().as_deref(), Some("Auto"));
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(h.state().session.doc().unwrap().doc.styles.para("Copy").unwrap().chars.leading, Some(designcraft_doc::Leading::Auto));
+}
+
+/// PR #3337 review: typing a valid numeric prefix (`12`) and then making it invalid (`12+`) across
+/// frames before clicking OK or switching sections must NOT commit the intermediate prefix `12`;
+/// the original value must be preserved.
+#[test]
+fn character_style_options_form_malformed_numeric_edit_after_valid_prefix_keeps_original() {
+    let mut app = kit::app(1, false);
+    app.run(
+        "style.character.create",
+        json!({
+            "name": "Tracked",
+            "chars": {
+                "size": 11.0,
+                "leading": {"kind": "points", "value": 14.0},
+                "tracking": 10.0
+            }
+        }),
+    )
+    .unwrap();
+    app.ui.dialog = Some(Dialog::new("characterStyleOptions", json!({"name": "Tracked", "section": "chars"})));
+    let mut h = kit::harness_sized(app, vec2(1000.0, 800.0));
+
+    // Type a valid prefix ("12"), let frames settle, then make it invalid ("+") and click OK directly.
+    kit::click(&mut h, kit::FIELD, "Tracking:", 0);
+    kit::key(&mut h, Key::A, Modifiers::COMMAND);
+    kit::type_text(&mut h, "12");
+    kit::type_text(&mut h, "+");
+    // `Dialog::footer` disables OK while an unparseable draft (`12+`) is open. Clicking the
+    // disabled button neither closes the dialog nor takes the focus, so the draft stays until
+    // Tab leaves the field, which rejects it and re-enables OK for confirm.
+    assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK waits while `12+` does not parse");
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_some(), "clicking disabled OK keeps the dialog open");
+    assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK still waits while `12+` stays in Tracking");
+    kit::key(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(!kit::disabled(&h, &[Role::Button], "OK", 0), "rejecting `12+` on blur re-enables OK");
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(
+        h.state().session.doc().unwrap().doc.styles.char_style("Tracked").unwrap().chars.tracking,
+        Some(10.0),
+        "malformed `12+` must not leave valid prefix `12` in Tracking"
+    );
+
+    // Same valid-prefix -> invalid sequence on Leading before OK, and on Tracking before section switch.
+    h.state_mut().ui.dialog = Some(Dialog::new("characterStyleOptions", json!({"name": "Tracked", "section": "chars"})));
+    kit::steps(&mut h, 3);
+    kit::click(&mut h, kit::FIELD, "Tracking:", 0);
+    kit::key(&mut h, Key::A, Modifiers::COMMAND);
+    kit::type_text(&mut h, "25");
+    kit::type_text(&mut h, "+");
+    kit::click_first(&mut h, "General");
+    assert_ne!(kit::draft(&h).fields.get("c.tracking"), Some(&json!(25.0)));
+    kit::click_first(&mut h, "Basic Character Formats");
+    kit::click(&mut h, kit::FIELD, "Leading:", 0);
+    kit::key(&mut h, Key::A, Modifiers::COMMAND);
+    kit::type_text(&mut h, "18");
+    kit::type_text(&mut h, "+");
+    assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK waits while `18+` does not parse");
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_some(), "clicking disabled OK keeps the dialog open");
+    assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK still waits while `18+` stays in Leading");
+    kit::key(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(!kit::disabled(&h, &[Role::Button], "OK", 0), "rejecting `18+` on blur re-enables OK");
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    let st = h.state().session.doc().unwrap().doc.styles.char_style("Tracked").unwrap();
+    assert_eq!(st.chars.tracking, Some(10.0), "section switch after `25+` must keep original Tracking");
+    assert_eq!(st.chars.leading, Some(designcraft_doc::Leading::Points(14.0)), "OK after `18+` must keep original Leading");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Drop Caps
+
+/// Types `text` in the field named "Lines:" and leaves it with Tab, returning the live-region announcements of every frame.
+fn type_lines(h: &mut egui_kittest::Harness<'_, DesignApp>, text: &str) -> Vec<String> {
+    kit::type_into(h, "Lines:", 0, text);
+    let mut out = craft_ui::runtime::frame::take_output(&h.ctx).announcements;
+    for pressed in [true, false] {
+        kit::event(h, egui::Event::Key { key: Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+    }
+    for _ in 0..3 {
+        kit::steps(h, 1);
+        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+    }
+    out
+}
+
+/// Lines set in the Drop Caps section bring one character when there is none, and say so; Lines back to 0 take that
+/// character back, so OK leaves no edit of Characters.
+#[test]
+fn drop_cap_lines_bring_a_character_and_going_back_to_zero_takes_it_back() {
+    let mut app = kit::app(1, false);
+    let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Drop"})).unwrap();
+    app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 0})).unwrap();
+    kit::open(&mut app, "app.nestedStylesDialog");
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    let announced = type_lines(&mut h, "3");
+    assert_eq!(kit::draft(&h).fields.get("p.dropCapLines"), Some(&json!(3)));
+    assert_eq!(kit::draft(&h).fields.get("p.dropCapChars"), Some(&json!(1)), "the lines brought a character");
+    assert_eq!(announced.iter().filter(|a| *a == "Characters set to 1").count(), 1, "{announced:?}");
+    let announced = type_lines(&mut h, "0");
+    assert!(kit::draft(&h).fields.get("p.dropCapChars").is_none(), "no lines: the character they brought is gone");
+    assert_eq!(announced.iter().filter(|a| *a == "Characters set to 0").count(), 1, "{announced:?}");
+}
+
+/// What Lines brought is the open dialog's: after the dialog closes, a later one on a paragraph whose drop cap really has
+/// one character takes none back and announces nothing when Lines go to 0.
+#[test]
+fn drop_cap_characters_brought_by_lines_are_forgotten_when_the_dialog_closes() {
+    let mut app = kit::app(1, false);
+    let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Drop"})).unwrap();
+    app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 0})).unwrap();
+    kit::open(&mut app, "app.nestedStylesDialog");
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    type_lines(&mut h, "3");
+    kit::key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().run("type.para", json!({"attrs": {"dropCapLines": 2, "dropCapChars": 1}})).unwrap();
+    kit::reopen(&mut h, "app.nestedStylesDialog");
+    let announced = type_lines(&mut h, "0");
+    assert!(kit::draft(&h).fields.get("p.dropCapChars").is_none(), "Characters is not an edit");
+    assert!(announced.is_empty(), "nothing changed, nothing announced: {announced:?}");
 }

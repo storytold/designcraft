@@ -28,8 +28,13 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
         || old.swatches != new.swatches
         || old.layers != new.layers
         || old.settings != new.settings
+        // Assigning a profile (without converting) changes how every colour displays.
+        || old.color_profiles != new.color_profiles
         || old.sections != new.sections
+        || old.title != new.title
         || old.text_variables != new.text_variables
+        // Their exceptions hyphenate text.
+        || old.dictionaries != new.dictionaries
         || old.footnote_options != new.footnote_options
         || old.xref_formats != new.xref_formats
         || old.spreads.len() != new.spreads.len()
@@ -75,7 +80,8 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
                 stories.extend(text_stories(o));
             }
         }
-        let order = |v: &[Arc<Item>]| v.iter().map(|i| i.id).filter(|id| olds.contains_key(id) && news.contains_key(id)).collect::<Vec<_>>();
+        let order =
+            |v: &designcraft_doc::ItemList| v.iter().map(|i| i.id).filter(|id| olds.contains_key(id) && news.contains_key(id)).collect::<Vec<_>>();
         if order(&a.items) != order(&b.items) {
             // Reordered: repaint every item whose rank changed (cheap to over-approximate).
             for it in b.items.iter() {
@@ -124,8 +130,7 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
             }
         }
     }
-    // Other stories can show this text (cross-references, running headers) or its pages.
-    if changed_text && new.stories.values().any(|s| shows_other_text(new, s)) {
+    if reaches_other_stories(old, new, &stories, changed_text) {
         return None;
     }
     // Parent-page frames aren't in `out` (parents are compared above); anything on a parent
@@ -134,6 +139,23 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
         return None;
     }
     Some(out)
+}
+
+/// Can the changed stories (`moved`: text or frames changed) change what other, unchanged stories
+/// show? Other stories can show their text (cross-references, running headers) or their pages,
+/// which a reflow without an edit (a resized frame) moves too. Footnote numbers run through the
+/// document in the order the stories start: moving a footnoted story's first frame renumbers
+/// the other footnoted stories.
+fn reaches_other_stories(old: &Document, new: &Document, moved: &std::collections::BTreeSet<StoryId>, changed_text: bool) -> bool {
+    if (changed_text || !moved.is_empty()) && new.stories.values().any(|s| shows_other_text(new, s)) {
+        return true;
+    }
+    if !moved.iter().any(|sid| [old, new].iter().any(|d| d.story(*sid).is_some_and(|s| !s.notes.is_empty()))) {
+        return false;
+    }
+    // One numbering walk for each document, not one per footnoted story.
+    let (before, after) = (old.number_starts(), new.number_starts());
+    new.stories.values().filter(|s| !s.notes.is_empty()).any(|s| before.footnote(s.id) != after.footnote(s.id))
 }
 
 /// Stories of the text frames in an item (groups included).
@@ -149,7 +171,16 @@ fn text_stories(it: &Item) -> Vec<StoryId> {
 
 /// Does the story show text generated from other stories or pages?
 fn shows_other_text(d: &Document, s: &Story) -> bool {
-    !s.xrefs.is_empty() || s.text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) || d.toc.as_ref().is_some_and(|t| t.story == s.id)
+    !s.xrefs.is_empty()
+        || s.text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some_and(|i| !static_variable(d, i)))
+        || d.toc_of_story(s.id).is_some()
+}
+
+/// A variable whose value comes only from its definition (compared above), never from other
+/// stories or pages: custom text and imported results.
+fn static_variable(d: &Document, i: usize) -> bool {
+    use designcraft_doc::vars::VarKind;
+    d.text_variables.get(i).is_some_and(|v| matches!(v.kind, VarKind::Custom { .. } | VarKind::Imported { .. }))
 }
 
 /// Area an item paints (spread coordinates), or None when it can't be bounded cheaply.
@@ -158,7 +189,7 @@ fn item_area(it: &Item) -> Option<Rect> {
     it.walk(&mut |i| {
         // Text wrap reflows other frames. A nested item's effects are drawn through its parents'
         // transforms, which can scale how far they reach.
-        if i.has_wrap() || !std::ptr::eq(i, it) && i.effects.any() {
+        if i.has_wrap() || !std::ptr::eq(i, it) && i.any_effects() {
             ok = false;
         }
     });
@@ -170,24 +201,31 @@ fn item_area(it: &Item) -> Option<Rect> {
     // and feathers stay inside the shape.
     let scale = max_scale(it.xf)?;
     let stroke = it.stroke.extent().max(0.0) * scale;
-    let pad = stroke + 2.0 + if it.is_text_frame() { 24.0 } else { 0.0 } + crate::fx::outset_scaled(it, scale);
+    let pad = stroke + 2.0 + crate::fx::outset_scaled(it, scale);
     if !pad.is_finite() {
         return None;
     }
     Some(painted_bounds(it)?.inflate(pad, pad))
 }
 
+/// How far a text frame's glyphs paint past its text box: descenders below a frame fitted to its
+/// last baseline, italics, swashes and big initials.
+const GLYPH_OVERHANG: f64 = 24.0;
+
 /// An item's bounds, grown to its text: text is composed in the box around the frame's path in
 /// the frame's own coordinates, which a sheared then rotated frame turns past its path's bounds.
-/// Its children's bounds include their strokes. None when a child's transform is not finite.
+/// Its children's bounds include their strokes and, for text frames, their glyphs' overhang. None
+/// when a child's transform is not finite.
 fn painted_bounds(it: &Item) -> Option<Rect> {
     let mut b = it.bounds();
     if it.is_text_frame() {
-        b = b.union(it.xf.transform_rect_bbox(it.inner_bounds()));
+        // The allowance applies in the frame's own axes: a turned frame's ink reaches past its
+        // turned box's bounding box, which a pad applied after the transform would miss.
+        b = b.union(it.xf.transform_rect_bbox(it.inner_bounds().inflate(GLYPH_OVERHANG, GLYPH_OVERHANG)));
     }
     for c in it.children() {
-        let stroke = c.stroke.extent().max(0.0) * max_scale(c.xf)?;
-        b = b.union(it.xf.transform_rect_bbox(painted_bounds(c)?.inflate(stroke, stroke)));
+        let pad = c.stroke.extent().max(0.0) * max_scale(c.xf)?;
+        b = b.union(it.xf.transform_rect_bbox(painted_bounds(c)?.inflate(pad, pad)));
     }
     Some(b)
 }
@@ -215,9 +253,11 @@ fn changed_frame_areas(old: &Document, new: &Document, f: ItemId) -> Option<Vec<
 fn frame_area(d: &Document, f: ItemId) -> Option<(SpreadRef, Rect)> {
     let loc = d.find(f)?;
     let it = d.item_at(&loc)?;
-    let b = d.parent_xf(&loc).transform_rect_bbox(painted_bounds(it)?);
+    let pxf = d.parent_xf(&loc);
+    let b = pxf.transform_rect_bbox(painted_bounds(it)?);
     // Overhang of italics, swashes and big initials, and anchored objects pinned to lines.
-    Some((loc.spread, b.inflate(24.0 + 0.1 * b.width().max(b.height()), 24.0)))
+    let glyph = GLYPH_OVERHANG * max_scale(pxf * it.xf)?.max(1.0);
+    Some((loc.spread, b.inflate(glyph + 0.1 * b.width().max(b.height()), glyph)))
 }
 
 #[cfg(test)]
@@ -273,6 +313,7 @@ mod tests {
             designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)),
         );
         it.content = Content::Graphic(Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (100.0, 100.0),
@@ -283,6 +324,7 @@ mod tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         Arc::make_mut(&mut d.spreads[0]).items.push(Arc::new(it));
         let old = d.clone();
@@ -461,6 +503,59 @@ mod tests {
         let dmg = damage_with(&old, &d, Some(&cache)).unwrap();
         let spreads: Vec<SpreadRef> = dmg.iter().map(|(r, _)| *r).collect();
         assert!(spreads.contains(&SpreadRef::Doc(1)), "{dmg:?}");
+        // A story on another page showing a variable (page numbers, running headers) follows that
+        // reflow: the resize damages everything.
+        let var = designcraft_doc::vars::var_char(0).unwrap();
+        d.add_text_frame(SpreadRef::Doc(2), Rect::new(72.0, 400.0, 300.0, 450.0), lid, &format!("See {var}"), ParaFormat::default()).unwrap();
+        let old = d.clone();
+        let _ = cache.get(&d, sid, None);
+        d.item_mut(f1).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(72.0, 72.0, 300.0, 120.0));
+        assert!(damage_with(&old, &d, Some(&cache)).is_none());
+    }
+
+    /// A custom variable shows the same text wherever it sits: moving a text frame elsewhere still
+    /// damages only that frame.
+    #[test]
+    fn a_custom_variable_does_not_make_a_move_damage_everything() {
+        use designcraft_doc::vars::{TextVariable, VarKind, var_char};
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+        let lid = d.default_layer();
+        d.text_variables.push(TextVariable::new("Client", VarKind::Custom { text: "Acme".into() }));
+        let var = var_char(d.text_variables.len() - 1).unwrap();
+        let (f, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 72.0, 300.0, 200.0), lid, "Moved", ParaFormat::default()).unwrap();
+        d.add_text_frame(SpreadRef::Doc(1), Rect::new(72.0, 72.0, 300.0, 200.0), lid, &format!("For {var}"), ParaFormat::default()).unwrap();
+        let old = d.clone();
+        d.item_mut(f).unwrap().xf = designcraft_geom::Affine::translate((50.0, 0.0));
+        let dmg = damage(&old, &d).expect("bounded damage");
+        assert!(dmg.iter().all(|(r, _)| *r == SpreadRef::Doc(0)), "{dmg:?}");
+    }
+
+    /// Footnotes are numbered through the document in the order the stories start: moving a
+    /// footnoted story past another renumbers that one, wherever it is.
+    #[test]
+    fn moving_a_footnoted_story_past_another_damages_everything() {
+        let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+        let lid = d.default_layer();
+        assert_eq!(d.spreads[1].pages.len(), 2);
+        let (left, right) = (d.spreads[1].pages[0].x, d.spreads[1].pages[1].x);
+        // B is made first (its id sorts first), on the right page; A on the left page.
+        let (_, b) =
+            d.add_text_frame(SpreadRef::Doc(1), Rect::new(right + 72.0, 72.0, right + 300.0, 200.0), lid, "B", ParaFormat::default()).unwrap();
+        let (fa, a) =
+            d.add_text_frame(SpreadRef::Doc(1), Rect::new(left + 72.0, 72.0, left + 300.0, 200.0), lid, "A", ParaFormat::default()).unwrap();
+        for sid in [a, b] {
+            d.story_mut(sid).unwrap().insert_note(1, "note", ParaFormat::default()).unwrap();
+        }
+        assert_eq!(d.footnote_start(b), 2);
+        // A moves onto B's page: now B comes first.
+        let old = d.clone();
+        d.item_mut(fa).unwrap().xf = designcraft_geom::Affine::translate((right - left, 0.0));
+        assert_eq!(d.footnote_start(b), 1);
+        assert!(damage(&old, &d).is_none());
+        // Moving it within its page keeps the numbers: bounded damage.
+        let old = d.clone();
+        d.item_mut(fa).unwrap().xf = designcraft_geom::Affine::translate((right - left + 10.0, 0.0));
+        assert!(damage(&old, &d).is_some());
     }
 
     /// Moving an object with a drop shadow or an outer glow damages where its effect was and is,
@@ -489,8 +584,8 @@ mod tests {
             let changed = changed_pixels_in_damage(&old, &d);
             assert!(changed.iter().any(|p| !Rect::new(98.0, 98.0, 312.0, 242.0).contains(*p)), "glow {glow}: the effect paints outside the object");
         }
-        // A hardened glow on a scaled object: its growth is stroked through the transform, so it
-        // reaches three times as far on the spread as the glow's size says.
+        // A hardened glow on a scaled object: its growth is a dilation that grows with the item's
+        // transform, so it reaches three times as far on the spread as the glow's size says.
         let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
         let lid = d.default_layer();
         let id = ItemId(d.alloc());
@@ -560,9 +655,68 @@ mod tests {
         assert!(changed.iter().any(|p| p.x < 70.0), "the child's stroke paints its scaled width");
     }
 
+    /// Text in a group paints its descenders below its frame, as a lone frame's do, and moving the
+    /// group damages them where they were and where they are (#3193). The canvas passes its
+    /// composition cache, which finds the text unchanged by the move, so only the group's own
+    /// area covers its text.
+    /// A turned text frame inside a group reaches the glyph allowance at its box's corners, which
+    /// the turn swings outside a pad applied after the child's transform.
+    #[test]
+    fn a_turned_text_frame_in_a_group_damages_its_glyph_allowance_corners() {
+        use designcraft_geom::{Affine, Point};
+        let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+        let lid = d.default_layer();
+        let (f, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 200.0, 450.0, 400.0), lid, "gjpqy", ParaFormat::default()).unwrap();
+        let turned = Affine::translate((150.0, 60.0)) * Affine::rotate(45f64.to_radians());
+        d.item_mut(f).unwrap().xf = turned;
+        let inner = d.item(f).unwrap().inner_bounds();
+        let ink = turned.transform_rect_bbox(inner.inflate(GLYPH_OVERHANG, GLYPH_OVERHANG));
+        let i = d.spreads[0].items.iter().position(|it| it.id == f).unwrap();
+        let frame = Arc::make_mut(&mut d.spreads[0]).items.remove(i);
+        let gid = ItemId(d.alloc());
+        let mut group = Item::new(gid, lid, designcraft_doc::Shape::Group, Default::default());
+        group.content = designcraft_doc::Content::Group { items: vec![frame] };
+        d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+        let area = item_area(d.item(gid).unwrap()).expect("a group has a damaging area");
+        for p in [Point::new(ink.x0, ink.y0), Point::new(ink.x1, ink.y0), Point::new(ink.x0, ink.y1), Point::new(ink.x1, ink.y1)] {
+            assert!(area.contains(p), "the group's damage misses the glyph allowance at {p:?}");
+        }
+    }
+
+    #[test]
+    fn moving_a_group_damages_its_text_below_the_frame() {
+        let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+        let lid = d.default_layer();
+        let text = "gjpqy gjpqy";
+        let (f, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 200.0, 450.0, 400.0), lid, text, ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |c| c.over.size = Some(48.0));
+        // Fit Frame to Content: the frame ends at the baseline, the descenders below it.
+        let baseline = designcraft_compose::Cache::new().get(&d, sid, None).frame(f).unwrap().lines[0].baseline;
+        let bottom = baseline + 1.0;
+        d.item_mut(f).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(100.0, 200.0, 450.0, bottom));
+        let i = d.spreads[0].items.iter().position(|it| it.id == f).unwrap();
+        let frame = Arc::make_mut(&mut d.spreads[0]).items.remove(i);
+        let gid = ItemId(d.alloc());
+        let mut group = Item::new(gid, lid, designcraft_doc::Shape::Group, Default::default());
+        group.content = designcraft_doc::Content::Group { items: vec![frame] };
+        d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+        // The canvas has composed the version it shows.
+        let cache = designcraft_compose::Cache::new();
+        let _ = cache.get(&d, sid, None);
+        let old = d.clone();
+        d.item_mut(gid).unwrap().xf = designcraft_geom::Affine::translate((0.0, -80.0));
+        let dmg = damage_with(&old, &d, Some(&cache)).expect("bounded damage");
+        let changed = changed_pixels_in(&old, &d, &dmg);
+        assert!(changed.iter().any(|p| p.y > bottom), "the descenders paint below the frame");
+    }
+
     /// The pixels a page render changes from `old` to `new`, each checked to lie in the damage.
     fn changed_pixels_in_damage(old: &Document, new: &Document) -> Vec<designcraft_geom::Point> {
-        let dmg = damage(old, new).expect("bounded damage");
+        changed_pixels_in(old, new, &damage(old, new).expect("bounded damage"))
+    }
+
+    /// The pixels a page render changes from `old` to `new`, each checked to lie in `dmg`.
+    fn changed_pixels_in(old: &Document, new: &Document, dmg: &[(SpreadRef, Rect)]) -> Vec<designcraft_geom::Point> {
         let cache = designcraft_compose::Cache::new();
         let mut r = crate::Renderer::new();
         r.threads = 0;
@@ -581,5 +735,17 @@ mod tests {
             }
         }
         changed
+    }
+
+    /// #3258: saving under a new name changes `doc.title` without touching spreads or stories;
+    /// damage reports a full repaint so File Name variables on document and parent pages redraw.
+    #[test]
+    fn renaming_document_damages_canvas() {
+        let mut d = Document::new(&NewDocument { pages: 1, title: "Untitled-1".into(), ..Default::default() });
+        let old = d.clone();
+        let cache = designcraft_compose::Cache::new();
+        d.title = "CatalogEdition".into();
+        assert!(damage(&old, &d).is_none());
+        assert!(damage_with(&old, &d, Some(&cache)).is_none());
     }
 }

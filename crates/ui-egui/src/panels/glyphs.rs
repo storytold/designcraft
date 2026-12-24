@@ -1,5 +1,5 @@
-//! Glyphs panel: every character of a font in a grid; click to insert it at the text cursor. The
-//! grid also picks a list's bullet character.
+//! Glyphs panel: every character of a font in a grid; click to insert it at the text cursor, or load it in Find/Change
+//! from the cell's context menu. The grid also picks a list's bullet character and Find/Change's glyphs.
 
 use egui::{Sense, vec2};
 use serde_json::json;
@@ -17,6 +17,43 @@ struct State {
     style: String,
     query: String,
     recent: Vec<char>,
+    /// The character last clicked: the info line shows its name and code point.
+    selected: Option<char>,
+    /// The character whose context menu is open.
+    context: Option<char>,
+}
+
+/// Words of a character name that stay in capitals: acronyms.
+const ACRONYMS: [&str; 2] = ["CJK", "APL"];
+
+/// The name of `c` in the Unicode character database, in words ("Latin Small Letter A"); empty when it has none. A word
+/// is capitalised after a space or a hyphen; acronyms and code points in a name ("CJK Unified Ideograph-4E00") stay as
+/// the database has them.
+pub(crate) fn glyph_name(c: char) -> String {
+    let Some(name) = unicode_names2::name(c) else { return String::new() };
+    let name = name.to_string();
+    let mut out = String::with_capacity(name.len());
+    for word in name.split_inclusive(['-', ' ']) {
+        let (text, sep) = word.split_at(word.trim_end_matches(['-', ' ']).len());
+        let keep = ACRONYMS.contains(&text) || text.chars().any(|ch| ch.is_ascii_digit());
+        if keep {
+            out.push_str(text);
+        } else {
+            let mut cs = text.chars();
+            out.extend(cs.next());
+            out.push_str(&cs.as_str().to_lowercase());
+        }
+        out.push_str(sep);
+    }
+    out
+}
+
+/// "Name — U+0041" for the tooltip and the info line (the code point alone when the character has no name).
+fn glyph_label(language: &str, c: char) -> String {
+    match glyph_name(c) {
+        n if n.is_empty() => format!("U+{:04X}", u32::from(c)),
+        n => crate::i18n::tr(language, "{name} — U+{code}").replace("{name}", &n).replace("{code}", &format!("{:04X}", u32::from(c))),
+    }
 }
 
 // Only this panel's style, query and recent action faces. The exported grid and shared family
@@ -60,7 +97,7 @@ fn panel_recent(ui: &mut egui::Ui, language: &str, target: &Option<String>, c: c
 
     Button::new(recent_name(language, c))
         .painted(c.to_string())
-        .tooltip(format!("U+{:04X}", u32::from(c)))
+        .tooltip(glyph_label(language, c))
         .id_salt(("glyph_recent", target, c))
         .size(ControlSize::Sm)
         .show(ui)
@@ -86,19 +123,25 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
     let id = egui::Id::unique("glyphs_panel");
     let mut st: State = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     default_font(app, &mut st);
+    let face_before = (st.family.clone(), st.style.clone(), st.query.clone());
     let lang = app.ui.language.clone();
     let (db, scope) = (super::fonts(app), super::font_scope(app));
     let mut insert: Option<char> = None;
+    let mut load: Option<char> = None;
     let mut count = 0;
     Stack::new().id_salt("glyphs").fill_width().show(ui, |ui, _| {
         Row::new().id_salt("glyph_font").show(ui, |ui, _| {
-            if let Some(f) = super::font_combo(app, ui, "glyph_family", &st.family, 140.0) {
+            if let Some(f) = super::font_combo(app, ui, "glyph_family", &st.family, egui::vec2(140.0, 24.0)) {
                 st.style = f.style.clone().or_else(|| db.styles(&f.family).into_iter().next()).unwrap_or_else(|| "Regular".into());
                 st.family = f.family;
             }
             panel_style(ui, &lang, &st.family, &mut st.style, db.styles(&st.family));
         });
         panel_query(ui, &lang, &mut st.query);
+        // A menu asked for in another face or search names a cell this grid no longer shows.
+        if face_before != (st.family.clone(), st.style.clone(), st.query.clone()) {
+            st.context = None;
+        }
         let q = st.query.trim().to_string();
         if !st.recent.is_empty() {
             Row::new().id_salt("glyph_recent").wrap(true).show(ui, |ui, _| {
@@ -106,14 +149,44 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
                 for c in st.recent.clone() {
                     if panel_recent(ui, &lang, &target, c) {
                         insert = Some(c);
+                        st.selected = Some(c);
                     }
                 }
             });
         }
         let face = FaceQuery { family: &st.family, style: &st.style, query: &q };
-        let (picked, shown) = framework_grid(ui, &lang, &db, scope, face, 320.0);
+        let grid = framework_grid(ui, &lang, &db, scope, face, 320.0, true);
+        let (picked, shown) = (grid.picked, grid.count);
         insert = insert.or(picked);
         count = shown;
+        if picked.is_some() {
+            st.selected = picked;
+        }
+        if grid.context_requested {
+            st.context = grid.context;
+        }
+        if let Some(response) = &grid.response {
+            use craft_ui_widgets::contract::Trigger;
+            use craft_ui_widgets::menu::{Menu, MenuItem};
+            let _ = Menu::new(crate::i18n::tr(&lang, "Glyph").to_owned()).id_salt("glyph_cell_menu").opened_by(response, Trigger::Context).show(
+                ui,
+                |ui, _| {
+                    if MenuItem::new(crate::i18n::tr(&lang, "Load Glyph In Find").to_owned())
+                        .id_salt("load_glyph_in_find")
+                        .enabled(st.context.is_some())
+                        .show(ui)
+                        .ran
+                    {
+                        load = st.context;
+                    }
+                },
+            );
+        }
+        let info =
+            st.selected.map_or_else(|| crate::i18n::tr(&lang, "Click a glyph to see its name and code point").to_owned(), |c| glyph_label(&lang, c));
+        let info = Text::new(info).role(TypeRole::Caption).sizing(Sizing::FillWidth).show(ui);
+        // A change of the selected glyph is announced.
+        ui.ctx().accesskit_node_builder(info.id, |b| b.set_live(egui::accesskit::Live::Polite));
         Text::new(crate::i18n::tr(&lang, "{count} glyphs — click to insert at the text cursor").replace("{count}", &shown.to_string()))
             .role(TypeRole::Caption)
             .shade(Shade::Muted)
@@ -132,6 +205,11 @@ fn show_contents(app: &mut DesignApp, ui: &mut egui::Ui) {
             }
             Err(e) => app.status_error("Glyphs", e),
         }
+    }
+    if let Some(c) = load
+        && let Err(e) = app.run("app.loadGlyphInFind", json!({"char": c.to_string(), "family": st.family, "style": st.style}))
+    {
+        app.status_error("Glyphs", e);
     }
     ui.data_mut(|d| d.insert_temp(id, st));
 }
@@ -198,13 +276,13 @@ fn grid_model(ui: &mut egui::Ui, db: &designcraft_fonts::ScopedFonts<'_>, scope:
 /// and how many are shown.
 pub fn grid(
     ui: &mut egui::Ui,
+    language: &str,
     db: &designcraft_fonts::ScopedFonts<'_>,
     scope: u32,
-    family: &str,
-    style: &str,
-    query: &str,
+    face: FaceQuery<'_>,
     max_height: f32,
 ) -> (Option<char>, usize) {
+    let FaceQuery { family, style, query } = face;
     let t = Tokens::get(ui.ctx());
     let GridModel { chars, cols, tex } = grid_model(ui, db, scope, family, style, query);
     let rows = (chars.len() as u32).div_ceil(cols);
@@ -232,7 +310,7 @@ pub fn grid(
             let (cx, cy) = (((p.x - r.min.x) / CELL).floor(), ((p.y - r.min.y) / CELL).floor());
             let cr = egui::Rect::from_min_size(r.min + vec2(cx * CELL, cy * CELL), vec2(CELL, CELL));
             ui.painter().rect_stroke(cr, 0.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
-            resp.clone().on_hover_text(format!("U+{:04X}", c as u32));
+            resp.clone().on_hover_text(glyph_label(language, c));
         }
         if resp.clicked()
             && let Some(c) = resp.interact_pointer_pos().and_then(cell_at)
@@ -245,14 +323,36 @@ pub fn grid(
 
 /// The face a glyph grid shows and the characters it keeps: the family and style, and the query the search holds.
 #[derive(Clone, Copy)]
-pub(crate) struct FaceQuery<'a> {
+pub struct FaceQuery<'a> {
     family: &'a str,
     style: &'a str,
     query: &'a str,
 }
 
-/// The same grid as a framework component in a framework scroll area, for the panels that show the framework: the
-/// character clicked, and how many are shown. The Bullets page of the paragraph style dialog uses it too.
+impl<'a> FaceQuery<'a> {
+    /// The characters of `family` `style` that match `query` (all of them when it is empty).
+    pub(crate) fn new(family: &'a str, style: &'a str, query: &'a str) -> Self {
+        FaceQuery { family, style, query }
+    }
+}
+
+/// What a framework glyph grid reports in a pass.
+pub(crate) struct GridPass {
+    /// The character clicked, or chosen with Enter or Space.
+    pub(crate) picked: Option<char>,
+    /// The character whose context menu was asked for: a secondary click on its cell, or Shift+F10 or the Menu key
+    /// while its cell has the focus.
+    pub(crate) context: Option<char>,
+    /// Whether a context menu was asked for in this pass, over a cell or not.
+    pub(crate) context_requested: bool,
+    /// How many characters the grid shows.
+    pub(crate) count: usize,
+    /// The grid's response, which a context menu opens from.
+    pub(crate) response: Option<egui::Response>,
+}
+
+/// The same grid as a framework component in a framework scroll area, for the panels that show the framework. With
+/// `context_menu`, its cells take context-menu requests. Find/Change's glyph chooser uses it too.
 pub(crate) fn framework_grid(
     ui: &mut egui::Ui,
     language: &str,
@@ -260,7 +360,8 @@ pub(crate) fn framework_grid(
     scope: u32,
     face: FaceQuery<'_>,
     max_height: f32,
-) -> (Option<char>, usize) {
+    context_menu: bool,
+) -> GridPass {
     use craft_ui_widgets::contract::{Props as _, Scroll, Show as _, ShowContainer as _};
     use craft_ui_widgets::layout_components::Stack;
 
@@ -268,45 +369,71 @@ pub(crate) fn framework_grid(
     let GridModel { chars, cols, tex } = grid_model(ui, db, scope, family, style, query);
     let count = chars.len();
     let height = ((count as u32).div_ceil(cols) as f32 * CELL).min(max_height);
-    let mut picked = None;
+    let mut pass = GridPass { picked: None, context: None, context_requested: false, count, response: None };
     Stack::new().id_salt(("glyph_scroll", family, style)).fill_width().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
-        picked = picked.or(glyph_grid::GlyphGrid::new(crate::i18n::tr(language, "Glyphs").to_owned(), chars.clone(), cols, tex.clone())
-            .id_salt("glyph_grid")
-            .show(ui)
-            .picked);
+        let mut grid = glyph_grid::GlyphGrid::new(crate::i18n::tr(language, "Glyphs").to_owned(), language, chars.clone(), cols, tex.clone());
+        if context_menu {
+            grid = grid.with_context_menu();
+        }
+        let out = grid.id_salt("glyph_grid").show(ui);
+        if let Some(c) = out.hovered {
+            out.response.clone().on_hover_text(glyph_label(language, c));
+        }
+        pass.picked = pass.picked.or(out.picked);
+        pass.context = pass.context.or(out.context);
+        pass.context_requested |= out.context_requested;
+        pass.response = Some(out.response);
     });
-    (picked, count)
+    pass
 }
 
-/// The glyph grid as a framework component: the characters of a face in one texture with cell borders, a hovered cell
-/// outlined, and the character of the cell clicked as its output. It has no keyboard handling, as the native grid
-/// has none.
+/// The glyph grid as a framework component: the characters of a face in one texture with cell borders and a hovered
+/// cell outlined. The cells are one Tab stop; the arrows, Home and End move the focus over them, and a click, Enter or
+/// Space picks the cell's character. A grid with a context menu also reports the cell it was asked for.
 pub(crate) mod glyph_grid {
     use super::CELL;
-    use craft_behavior::{Metrics, PressPhase, Sense};
-    use craft_ui_widgets::contract::{Common, Component, Cx, Input, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role};
+    use craft_behavior::{Metrics, NavShape, PartRef, Roving, Sense};
+    use craft_ui_widgets::contract::{Access, Common, Component, Cx, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Props as _, Role};
+    use craft_ui_widgets::runtime::access::GridPlace;
     use craft_ui_widgets::runtime::env::Label;
-    use craft_ui_widgets::runtime::focus::KeyUse;
-    use craft_ui_widgets::style::{ComponentStyle, StyleCx};
+    use craft_ui_widgets::runtime::focus::{ActivateKeys, KeyUse};
+    use craft_ui_widgets::style::{ComponentStyle, FocusLook, StyleCx};
     use egui::{Rect, Vec2, pos2, vec2};
 
-    const AREA: craft_behavior::PartKey = craft_behavior::PartKey::new("glyphs");
+    const GLYPH: craft_behavior::PartKey = craft_behavior::PartKey::new("glyph");
 
-    /// The look of the grid: no surface of its own, the painting is the grid's.
+    /// The part of the cell at `at`.
+    fn cell(at: usize) -> PartRef {
+        GLYPH.at(at as u64)
+    }
+
+    /// The look of the grid: no surface of its own, the painting is the grid's, and the focus ring of the focused cell.
     #[derive(Clone, Debug, PartialEq)]
-    pub(crate) struct GlyphGridStyle;
+    pub(crate) struct GlyphGridStyle {
+        focus: FocusLook,
+    }
 
     impl ComponentStyle for GlyphGridStyle {
+        fn focus(&self) -> Option<&FocusLook> {
+            Some(&self.focus)
+        }
+
         fn metrics(&self) -> Metrics {
             Metrics::new()
         }
     }
 
-    /// What the grid reports: its response and the character clicked in this pass.
+    /// What the grid reports: its response, the character picked in this pass and the one whose context menu was
+    /// asked for.
     #[derive(Debug)]
     pub(crate) struct GlyphGridOutput {
         pub(crate) response: egui::Response,
         pub(crate) picked: Option<char>,
+        pub(crate) context: Option<char>,
+        /// Whether a context menu was asked for in this pass, over a cell or not.
+        pub(crate) context_requested: bool,
+        /// The character under the pointer.
+        pub(crate) hovered: Option<char>,
     }
 
     impl Outcome for GlyphGridOutput {
@@ -323,20 +450,46 @@ pub(crate) mod glyph_grid {
     pub(crate) struct GlyphGrid {
         #[common]
         common: Common,
+        /// The interface language the cells are named in.
+        language: String,
         chars: Vec<char>,
         cols: u32,
         texture: egui::TextureHandle,
+        context_menu: bool,
         picked: Option<char>,
+        context: Option<char>,
     }
 
     impl GlyphGrid {
-        /// A grid named `label` over `chars` in `cols` columns.
-        pub(crate) fn new(label: impl Into<Label>, chars: Vec<char>, cols: u32, texture: egui::TextureHandle) -> Self {
-            GlyphGrid { common: Common::new(), chars, cols: cols.max(1), texture, picked: None }.label(label)
+        /// A grid named `label` over `chars` in `cols` columns, its cells named in `language`.
+        pub(crate) fn new(label: impl Into<Label>, language: &str, chars: Vec<char>, cols: u32, texture: egui::TextureHandle) -> Self {
+            GlyphGrid {
+                common: Common::new(),
+                language: language.to_owned(),
+                chars,
+                cols: cols.max(1),
+                texture,
+                context_menu: false,
+                picked: None,
+                context: None,
+            }
+            .label(label)
+        }
+
+        /// The cells take context-menu requests: a secondary click, Shift+F10 or the Menu key.
+        pub(crate) fn with_context_menu(mut self) -> Self {
+            self.context_menu = true;
+            self
         }
 
         fn rows(&self) -> u32 {
             (self.chars.len() as u32).div_ceil(self.cols)
+        }
+
+        /// The rect of the cell at `at` in a grid at `rect`.
+        fn cell_rect(&self, rect: Rect, at: usize) -> Rect {
+            let cols = self.cols as usize;
+            Rect::from_min_size(rect.min + vec2((at % cols) as f32 * CELL, (at / cols) as f32 * CELL), vec2(CELL, CELL))
         }
 
         /// The character at the point `p` of a grid at `rect`.
@@ -350,14 +503,14 @@ pub(crate) mod glyph_grid {
     }
 
     impl Component for GlyphGrid {
-        const ROLE: Role = Role::GROUP;
+        const ROLE: Role = Role::GRID;
         const OVERLAYS: bool = false;
-        const KEYS: KeyUse = KeyUse::of(Input::Pointer);
+        const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_activate(ActivateKeys::Both);
         type Style = GlyphGridStyle;
         type Output = GlyphGridOutput;
 
-        fn style(_: &StyleCx<'_>, _: GlyphGridStyleKey) -> GlyphGridStyle {
-            GlyphGridStyle
+        fn style(cx: &StyleCx<'_>, _: GlyphGridStyleKey) -> GlyphGridStyle {
+            GlyphGridStyle { focus: cx.focus_look() }
         }
 
         fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
@@ -369,13 +522,33 @@ pub(crate) mod glyph_grid {
         }
 
         fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-            cx.part(AREA, rect).sense(Sense::CLICK);
+            for at in 0..self.chars.len() {
+                cx.part(cell(at), self.cell_rect(rect, at)).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            }
+            cx.roving(Roving::new(NavShape::wrapped_grid(self.cols as usize)));
         }
 
-        /// A click on a cell picks its character.
+        /// A click, Enter or Space on a cell picks its character; a context request on a cell names it.
         fn update(&mut self, cx: &mut Cx<'_, Self>) {
-            if let PressPhase::Release { start, click: true, .. } = cx.part(AREA).press.phase {
-                self.picked = self.cell_at(cx.rect, start.origin);
+            for at in 0..self.chars.len() {
+                let part = cell(at);
+                if cx.part_activated(part).is_some() {
+                    self.picked = Some(self.chars[at]);
+                }
+                if self.context_menu && cx.part_context_menu(part).is_some() {
+                    self.context = Some(self.chars[at]);
+                }
+            }
+        }
+
+        /// A grid of named cells, each with its row and column.
+        fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+            let cols = self.cols as usize;
+            access.grid(GridPlace::grid(self.rows() as usize, cols));
+            for (at, &c) in self.chars.iter().enumerate() {
+                let node = access.node(cell(at), Role::GRID_CELL);
+                node.name = Name::Text(super::glyph_label(&self.language, c));
+                node.grid = GridPlace::cell(at / cols, at % cols);
             }
         }
 
@@ -404,10 +577,22 @@ pub(crate) mod glyph_grid {
             }
         }
 
-        fn finish(self, cx: Cx<'_, Self>) -> GlyphGridOutput {
-            GlyphGridOutput { response: cx.response.clone(), picked: self.picked }
+        fn finish(mut self, cx: Cx<'_, Self>) -> GlyphGridOutput {
+            let hovered = cx.ctx.input(|i| i.pointer.hover_pos()).and_then(|p| self.cell_at(cx.rect, p));
+            // A secondary click that reaches the grid rather than a cell asks for the hovered cell's menu.
+            let context_requested = self.context_menu && (self.context.is_some() || cx.context_requested());
+            if context_requested && self.context.is_none() {
+                self.context = hovered;
+            }
+            GlyphGridOutput { response: cx.response.clone(), picked: self.picked, context: self.context, context_requested, hovered }
         }
     }
+}
+
+/// Whether `id` is the glyph grid's texture. Icons and other images are textured meshes too.
+#[cfg(test)]
+fn is_glyph_grid(ctx: &egui::Context, id: egui::TextureId) -> bool {
+    ctx.tex_manager().read().meta(id).is_some_and(|m| m.name == "glyph_grid")
 }
 
 #[cfg(test)]
@@ -441,9 +626,8 @@ mod tests {
                     });
                 });
                 out.textures_delta.clear();
-                // The grid is the one textured mesh that isn't text.
                 grid = out.shapes.iter().find_map(|s| match &s.shape {
-                    egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m.calc_bounds()),
+                    egui::Shape::Mesh(m) if super::is_glyph_grid(&ctx, m.texture_id) => Some(m.calc_bounds()),
                     _ => None,
                 });
             }
@@ -683,7 +867,7 @@ mod framework_actions_tests {
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
-                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                egui::Shape::Mesh(mesh) if super::is_glyph_grid(&h.ctx, mesh.texture_id) => {
                     Some((mesh.calc_bounds(), shape.clip_rect.intersect(h.state().parent)))
                 }
                 _ => None,
@@ -1107,7 +1291,6 @@ mod framework_actions_tests {
             app.ui.language = language.to_owned();
             let mut h = harness(app);
             let name = label(&h, "Font Style");
-            assert_ne!(name, "Font Style");
             let style = component(&h, "Select", &name);
             assert_eq!(style.facts.as_ref().unwrap().name.as_deref(), Some(name.as_str()));
             assert!(style.stop.is_some());

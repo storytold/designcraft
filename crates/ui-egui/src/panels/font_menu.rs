@@ -574,7 +574,7 @@ fn star_and_arrow(
         let arrow = Rect::from_center_size(pos2(r.min.x + 28.0, cy), vec2(16.0, 16.0));
         let ar = ui.interact(arrow, ui.scope_id().with(("open", f)), Sense::click());
         ar.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, arrow_label));
-        crate::icons::paint(p, arrow.shrink(2.0), if open { "chevron-down" } else { "chevron-right" }, t.icon);
+        crate::icons::paint_in(ui, p, arrow.shrink(2.0), if open { "chevron-down" } else { "chevron-right" }, t.icon);
         arrow_hit = ar.clicked();
     }
     (sr.clicked(), arrow_hit)
@@ -737,6 +737,7 @@ pub(crate) mod framework {
         vec2,
     };
     use craft_ui_widgets::buttons::{Button, IconButton};
+    use craft_ui_widgets::contract::overlay::{OverlayFit, ViewportShare, layer_room};
     use craft_ui_widgets::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
     use craft_ui_widgets::display::{Divider, Picture, Shade, Text};
     use craft_ui_widgets::layout_components::{Row as Line, Stack};
@@ -751,7 +752,7 @@ pub(crate) mod framework {
     struct FontGlyph(&'static str);
 
     impl craft_ui_widgets::primitives::Glyph for FontGlyph {
-        fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        fn paint(&self, painter: &egui::Painter, tokens: &craft_ui_widgets::style::UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
             match self.0 {
                 "star" => paint_star(painter, rect.center(), 6.5, true, color),
                 "star-outline" => paint_star(painter, rect.center(), 6.5, false, color),
@@ -766,7 +767,7 @@ pub(crate) mod framework {
                 "clear" => {
                     painter.text(rect.center(), Align2::CENTER_CENTER, "×", FontId::proportional(14.0), color);
                 }
-                name => crate::icons::paint(painter, rect, name, color),
+                name => crate::icons::paint(painter, tokens, rect, name, color),
             }
         }
     }
@@ -800,10 +801,10 @@ pub(crate) mod framework {
         ui: &mut Ui,
         id_salt: impl std::hash::Hash + std::fmt::Debug,
         current: &str,
-        width: f32,
+        size: egui::Vec2,
     ) -> Option<FontPick> {
         let id = ui.make_persistent_id(("font_combo", id_salt));
-        let (_, slot) = ui.allocate_space(vec2(width, 24.0));
+        let slot = craft_ui_widgets::layout::place_in_flow(ui, size);
         combo_at(app, ui, id, current, slot)
     }
 
@@ -814,16 +815,19 @@ pub(crate) mod framework {
         let label = crate::i18n::tr(&app.ui.language, "Font Family").to_owned();
         let mut open: bool = ui.data(|d| d.get_temp(id)).unwrap_or(false);
         let width = slot.width();
-        // The field's own look: a boxed well in the field colours with the family at its start and the dropdown arrow at its
-        // end. The button over it is clear, so it only adds the hover, the focus and the click.
+        // The field's own look: the closed box of a dropdown (as the style select beside it has) with the family at its start
+        // and the dropdown arrow at its end. The button over it is clear, so it only adds the hover, the focus and the click.
         let t = Tokens::get(ui.ctx());
         Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| {
-            cx.painter.rect_filled(rect, 2.0, t.input);
-            cx.painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
+            let look = cx.style_cx().dropdown();
+            cx.painter.rect_filled(rect, look.radius, look.fill.off.rest.egui());
+            if let Some(edge) = &look.border {
+                cx.painter.rect_stroke(rect, look.radius, egui::Stroke::new(look.border_width, edge.off.rest.egui()), egui::StrokeKind::Inside);
+            }
             // The dropdown arrow sits at the field's end, not after the family's name.
             let side = (rect.height() - 6.0).clamp(8.0, 14.0);
             let arrow = Rect::from_center_size(pos2(rect.max.x - 4.0 - side / 2.0, rect.center().y), vec2(side, side));
-            crate::icons::paint(&cx.painter, arrow, "chevron-down", t.text_dim);
+            crate::icons::paint_with(cx, arrow, "chevron-down", t.text_dim);
         })
         .id_salt(("font_field_well", id))
         .show_at(ui, slot);
@@ -846,8 +850,8 @@ pub(crate) mod framework {
             open = !open;
         }
         let mut pick = None;
-        let _ = Popover::new(label, Bind::bound(&mut open)).id(id.with("popover")).opened_by(&opener.response).show(ui, |ui, _| {
-            pick = body(app, ui, &menu, current, width).or(pick.take());
+        let _ = font_popover(label, &mut open, &opener.response, width).id(id.with("popover")).show(ui, |ui, _| {
+            pick = body(app, ui, &menu, current).or(pick.take());
         });
         if pick.is_some() {
             open = false;
@@ -867,8 +871,8 @@ pub(crate) mod framework {
         }
         let width = field.rect.width();
         let mut pick = None;
-        let _ = Popover::new(label, Bind::bound(&mut open)).id(field.id.with("font_popover")).opened_by(field).show(ui, |ui, _| {
-            pick = body(app, ui, menu, current, width).or(pick.take());
+        let _ = font_popover(label, &mut open, field, width).id(field.id.with("font_popover")).show(ui, |ui, _| {
+            pick = body(app, ui, menu, current).or(pick.take());
         });
         if pick.is_some() {
             open = false;
@@ -884,8 +888,18 @@ pub(crate) mod framework {
         sample: Option<String>,
     }
 
+    /// Cap the layer before the fill-width children are measured. A width set on the egui body
+    /// alone does not change the room that framework children are offered in that measuring pass.
+    fn font_popover<'a>(label: String, open: &'a mut bool, field: &egui::Response, width: f32) -> Popover<'a> {
+        let room = layer_room(&field.ctx).width().max(1.0);
+        let share = (width.max(560.0) / room).min(1.0);
+        Popover::new(label, Bind::bound(open))
+            .opened_by(field)
+            .overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(share, 1.0))))
+    }
+
     /// The menu's body: the search field and filters, then the rows. Returns the font picked.
-    fn body(app: &mut DesignApp, ui: &mut Ui, menu: &[FamilyInfo], current: &str, width: f32) -> Option<FontPick> {
+    fn body(app: &mut DesignApp, ui: &mut Ui, menu: &[FamilyInfo], current: &str) -> Option<FontPick> {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
         let (fonts, scope) = (super::super::fonts(app), super::super::font_scope(app));
@@ -899,7 +913,6 @@ pub(crate) mod framework {
             st.focus_search = true;
         }
         st.frame = Some(frame);
-        ui.set_width(width.max(560.0));
         // The keys the menu uses are its own: a dialog under it never sees Return.
         let (down, up, enter) = ui.input_mut(|i| {
             let mut key = |k| i.consume_key(egui::Modifiers::NONE, k);
@@ -911,6 +924,8 @@ pub(crate) mod framework {
         // A click on a control of the menu leaves the keyboard in the search, where typing goes on.
         let mut refocus = false;
         let before = st.query.clone();
+        let before_filters = (st.class, st.only_favs, st.only_recent, st.show_classes, st.show_samples);
+        let before_similar = st.similar.clone();
         Stack::new().id_salt("font_menu_header").fill_width().show(ui, |ui, _| {
             Line::new().id_salt("font_search").fill_width().show(ui, |ui, _| {
                 // Return picks the highlighted row instead of leaving the field.
@@ -1018,7 +1033,11 @@ pub(crate) mod framework {
                 });
             }
         });
+        let mut layout_changed = st.query != before
+            || (st.class, st.only_favs, st.only_recent, st.show_classes, st.show_samples) != before_filters
+            || st.similar != before_similar;
         if let Some(i) = asks.size {
+            layout_changed |= app.ui.font_preview_size != i;
             app.ui.font_preview_size = i;
         }
         if let Some(key) = asks.sample {
@@ -1174,6 +1193,7 @@ pub(crate) mod framework {
             }
         });
         refocus |= toggle_expand.is_some() || toggle_fav.is_some() || similar.is_some();
+        layout_changed |= toggle_expand.is_some() || similar.is_some() || (toggle_fav.is_some() && st.only_favs);
         if refocus {
             st.focus_search = true;
         }
@@ -1194,6 +1214,12 @@ pub(crate) mod framework {
         ui.data_mut(|d| d.insert_temp(state_id, st));
         if favs_changed {
             let _ = app.run("prefs.set", json!({ "favoriteFonts": favs }));
+        }
+        // Filter, search and row-height changes happen in the real pass after the popover's measuring
+        // pass already ran. Re-measure in a rerun pass so `font_menu_rows` does not stamp its new
+        // extent onto the stale transcript measured before the edit.
+        if layout_changed && pick.is_none() && !ui.is_sizing_pass() && !craft_ui_widgets::runtime::measure::active(ui.ctx()) {
+            craft_ui_widgets::runtime::frame::discard_pass(ui.ctx(), "font menu layout changed");
         }
         if let Some(p) = &pick {
             remember_recent(app, &p.family);

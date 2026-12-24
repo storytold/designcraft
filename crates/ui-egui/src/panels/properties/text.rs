@@ -1,8 +1,21 @@
-use super::typography::{para_field_min, show_typography_panel};
-use super::{
-    Align, DesignApp, FIELD_H, Rect, Ui, Value, block, full_width, json, section, set_temp_bool, show_panel, sub, temp_bool, text_attrs, units, vec2,
-    widgets,
-};
+use super::typography::{para_field_min, set_drop_cap, show_typography_panel};
+use super::{Align, DesignApp, FIELD_H, Rect, Ui, Value, block, full_width, json, section, show_panel, sub, text_attrs, units, vec2, widgets};
+
+/// Whether the system's opener may be handed `file` (a link resolved against the document, so
+/// not a URL, a device or another computer's): an existing file; to open (Edit Original), one of
+/// the image and document formats File › Place takes. The error is the status line's message
+/// (untranslated).
+pub(crate) fn openable(file: &std::path::Path, reveal: bool) -> Result<(), &'static str> {
+    if !designcraft_engine::io::is_file(file) {
+        return Err("The link isn't a file on this computer");
+    }
+    if reveal {
+        return Ok(());
+    }
+    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    const PLACEABLE: [&str; 13] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "svg", "psd", "eps", "ai", "pdf"];
+    if PLACEABLE.contains(&ext.as_str()) { Ok(()) } else { Err("Edit Original opens only linked images and documents") }
+}
 
 // ---------------------------------------------------------------- Text
 //
@@ -13,9 +26,9 @@ const TEXT_STROKE_WEIGHTS: &[f64] = &[0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 3.0, 4.0, 
 /// The type sizes (and leadings) the size field's presets list offers, in points.
 const TYPE_SIZES: &[f64] = &[6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 21.0, 24.0, 30.0, 36.0, 48.0, 60.0, 72.0];
 /// The trackings the tracking field's presets list offers, in 1/1000 em.
-const TRACKING: &[f64] = &[-100.0, -75.0, -50.0, -25.0, -10.0, -5.0, 0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0];
+pub(super) const TRACKING: &[f64] = &[-100.0, -75.0, -50.0, -25.0, -10.0, -5.0, 0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0];
 /// The horizontal and vertical scales the scale fields' presets lists offer, in percent.
-const SCALES: &[f64] = &[25.0, 50.0, 75.0, 80.0, 90.0, 100.0, 110.0, 120.0, 125.0, 150.0, 200.0];
+pub(super) const SCALES: &[f64] = &[25.0, 50.0, 75.0, 80.0, 90.0, 100.0, 110.0, 120.0, 125.0, 150.0, 200.0];
 /// The paragraph alignment buttons, in InDesign's order.
 const PARA_ALIGN_BUTTONS: [(Align, &str); 9] = [
     (Align::Left, "palign-left"),
@@ -164,6 +177,7 @@ pub(crate) const LANGUAGES: &[&str] = &[
     "Swedish",
     "Norwegian: Bokmål",
     "Finnish",
+    "Estonian",
     "Polish",
     "Czech",
     "Croatian",
@@ -180,6 +194,17 @@ pub(crate) const LANGUAGES: &[&str] = &[
     "Korean",
     "Arabic",
     "Hebrew",
+    "Hindi",
+    "Marathi",
+    "Bengali",
+    "Assamese",
+    "Gujarati",
+    "Punjabi",
+    "Odia",
+    "Tamil",
+    "Telugu",
+    "Kannada",
+    "Malayalam",
     "Esperanto",
 ];
 
@@ -188,7 +213,7 @@ pub(crate) mod framework {
     use super::{
         Align, CHANGE_CASE, DesignApp, FIELD_H, INSET_FIELDS, LANGUAGES, PARA_ALIGN_BUTTONS, PARA_SPACING_ROWS, Rect, SCALES, TEXT_STROKE_WEIGHTS,
         TRACKING, TYPE_SIZES, Ui, VERTICAL_JUSTIFICATIONS, Value, block, full_width, inset_link, inset_set, json, para_field_min, section,
-        set_temp_bool, shaped_inset, show_panel, show_typography_panel, sub, temp_bool, text_attrs, text_frame_target, units, vec2, widgets,
+        set_drop_cap, shaped_inset, show_panel, show_typography_panel, sub, text_attrs, text_frame_target, units, vec2, widgets,
     };
     use crate::framework_transform::{
         Letters, MenuRow, Number, Quantity, button, button_width, check, choice, font_style_select, icon_button, icon_number, icon_tip, icon_toggle,
@@ -207,10 +232,10 @@ pub(crate) mod framework {
         ui.scope_id().with(("properties-text", key))
     }
 
-    /// The `•••` toggle under a section: whether it was clicked this pass.
-    fn more(app: &DesignApp, ui: &mut Ui, section: &'static str) -> bool {
+    /// The `•••` toggle under a section, `shown` while the section's extras are: whether it was clicked this pass.
+    fn more(app: &DesignApp, ui: &mut Ui, section: &'static str, shown: bool) -> bool {
         let id = cid(ui, ("more-options", section));
-        more_options(ui, &app.ui.language, id)
+        more_options(ui, &app.ui.language, id, Some(shown))
     }
 
     pub(in crate::panels::properties) fn text_style_section(app: &mut DesignApp, ui: &mut Ui) {
@@ -383,7 +408,7 @@ pub(crate) mod framework {
         }
         icon_tip(ui, sub(b, 0.0, 27.0, 19.0, 19.0), "kerning", crate::i18n::tr(&lang, "Kerning"), true);
         let id = cid(ui, "kerning");
-        kerning_field(app, ui, Some(sub(b, 24.0, 26.0, field_w, FIELD_H)), id, &c["kerning"]);
+        kerning_field(app, ui, Some(sub(b, 24.0, 26.0, field_w, FIELD_H)), id, &c["kerning"], None);
         let id = cid(ui, "tracking");
         let n = Number::new(crate::i18n::tr(&lang, "Tracking"), c["tracking"].as_f64(), Quantity::Plain { decimals: 0 })
             .presets(TRACKING)
@@ -394,12 +419,12 @@ pub(crate) mod framework {
             let _ = app.run("type.char", json!({"attrs": {"tracking": v}}));
         }
         // ••• shows the rest in place, as InDesign's Properties panel does.
-        let shown = temp_bool(ui, "props_char_more", false);
+        let shown = app.ui.properties_more.character;
         if shown {
             character_more(app, ui, &c, fw);
         }
-        if more(app, ui, "character") {
-            set_temp_bool(ui, "props_char_more", !shown);
+        if more(app, ui, "character", shown) {
+            app.ui.properties_more.character = !shown;
         }
     }
 
@@ -493,25 +518,25 @@ pub(crate) mod framework {
             }
         }
         // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
-        // paragraph.
+        // paragraph or one with right-to-left text.
         let para = a["para"].clone();
         let rtl = para["direction"] == "rightToLeft";
-        if crate::show_rtl_control(app, rtl) {
+        if crate::show_rtl_control(app, rtl || a["rightToLeftText"] == true) {
             let b = block(ui, 21.0);
             for (k, (on, dir)) in [(!rtl, "leftToRight"), (rtl, "rightToLeft")].into_iter().enumerate() {
                 let (icon, tip) = crate::panels::properties::direction_icon(dir);
                 let (at, id) = (sub(b, k as f32 * pitch, 0.0, pitch.min(23.0), 21.0), cid(ui, ("direction", k)));
                 if icon_toggle(ui, at, id, icon, crate::i18n::tr(&lang, tip), on) && !on {
-                    let _ = app.run("type.para", json!({"attrs": crate::panels::properties::direction_attrs(&para, dir)}));
+                    let _ = app.run("type.para", json!({"attrs": {"direction": dir}, "mirrorAlign": true}));
                 }
             }
         }
-        let shown = temp_bool(ui, "props_para_more", false);
+        let shown = app.ui.properties_more.paragraph;
         if shown {
             paragraph_more(app, ui, &a["para"], fw);
         }
-        if more(app, ui, "paragraph") {
-            set_temp_bool(ui, "props_para_more", !shown);
+        if more(app, ui, "paragraph", shown) {
+            app.ui.properties_more.paragraph = !shown;
         }
     }
 
@@ -550,7 +575,8 @@ pub(crate) mod framework {
             let label = tr(tip);
             let n = Number::new(&label, p[key].as_f64(), Quantity::Plain { decimals: 0 }).range(0.0, max as f64);
             if let Some(Some(v)) = icon_number(ui, icon_at, field_at, id, artwork, n) {
-                let _ = app.run("type.para", json!({"attrs": {key: (v.max(0.0) as u64).min(max as u64)}}));
+                let v = (v.max(0.0) as u64).min(max as u64);
+                set_drop_cap(app, ui.ctx(), key, v);
             }
         }
         ui.add_space(4.0);
@@ -755,7 +781,8 @@ pub(crate) mod framework {
 
     /// Kerning for the text selection, or at a caret for the pair at the caret, at `at` (or in the flow): Metrics,
     /// Optical or 0 from its presets list, or a manual value in 1/1000 em typed or stepped.
-    pub(crate) fn kerning_field(app: &mut DesignApp, ui: &mut Ui, at: Option<Rect>, id: egui::Id, k: &Value) {
+    /// `target` binds an unfinished edit to the text it was started for (see `text_edit_target`).
+    pub(crate) fn kerning_field(app: &mut DesignApp, ui: &mut Ui, at: Option<Rect>, id: egui::Id, k: &Value, target: Option<egui::Id>) {
         let lang = app.ui.language.clone();
         let kind = k["kind"].as_str().unwrap_or("metrics");
         let value = match (kind, k["value"].as_f64().filter(|v| v.is_finite())) {
@@ -775,6 +802,10 @@ pub(crate) mod framework {
             .step(5.0)
             .commit_decimals(0)
             .range(-1000.0..=10000.0);
+        let field = match target {
+            Some(owner) => field.edit_target(owner),
+            None => field,
+        };
         let out = match at {
             Some(at) => field.show_at(ui, at),
             None => field.show(ui),
@@ -800,6 +831,7 @@ pub(crate) mod framework {
 mod framework_tests {
     use super::super::framework_test_kit::*;
     use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
     use serde_json::json;
 
     fn properties(app: &mut crate::DesignApp, ui: &mut egui::Ui) {
@@ -880,6 +912,11 @@ mod framework_tests {
         assert_eq!(journal(&h, "object.fittingOptions").last(), Some(&json!({"autoFit": true})));
         assert!(item(&h, id).graphic().is_some_and(|g| g.auto_fit != designcraft_doc::Fitting::None));
         assert!(undo_steps(&h) > steps, "the edits are undoable");
-        assert!(has(&h, Role::Button, "Options"), "Frame Fitting Options… is beside the buttons");
+        assert!(!has(&h, Role::Button, "Options"), "Frame Fitting Options… is behind •••");
+        // Transform's ••• comes first, Frame Fitting's second.
+        let mut more: Vec<_> = h.query_all_by_role_and_label(Role::Button, "More Options").map(|n| n.rect()).collect();
+        more.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        click_at(&mut h, more[1].center());
+        assert!(has(&h, Role::Button, "Options"), "Frame Fitting Options… shows after •••");
     }
 }

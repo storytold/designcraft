@@ -116,6 +116,9 @@ fn scoped_font_jobs_and_owned_layouts_survive_close_and_same_story_reopen() {
     use designcraft_fonts::{FontDb, testing::font_with_glyph};
 
     const FAMILY: &str = "Memory Scoped Font";
+    // Composition identity assertions below need stable font inputs: publication of the initial
+    // system-font catalog legitimately recomposes cached layouts.
+    let _ = FontDb::global().families();
     let root = std::env::temp_dir().join(format!("dc-memory-scoped-fonts-{}", std::process::id()));
     let old_folder = root.join("old");
     let new_folder = root.join("new");

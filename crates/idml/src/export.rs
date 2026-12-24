@@ -25,15 +25,17 @@ mod table;
 mod text_attrs;
 
 use common::pkg_root;
-pub(crate) use common::uid;
+pub(crate) use common::{tint_value, uid};
 use designmap::{CONTAINER, metadata_xmp};
 pub(crate) use item::corner_names;
 #[cfg(test)]
 pub(crate) use item::path_to_uri;
 
 const NO_PARA_ID: &str = "ParagraphStyle/$ID/[No paragraph style]";
-const TOC_STYLE_ID: &str = "TOCStyle/Table of Contents";
-const TOC_STYLE_NAME: &str = "Table of Contents";
+/// The default TOC style, written for the first table of contents that has no saved TOC style of
+/// its own; an import keeps it as that table's settings, not as a saved style.
+const TOC_STYLE_ID: &str = "TOCStyle/$ID/DefaultTOCStyleName";
+const TOC_STYLE_NAME: &str = "$ID/DefaultTOCStyleName";
 const NO_CHAR_ID: &str = "CharacterStyle/$ID/[No character style]";
 
 /// Export options.
@@ -42,11 +44,14 @@ pub struct ExportOptions {
     /// Embed image data in the package (`<Contents>`). When false, images with a known link path
     /// are written as links only.
     pub embed_images: bool,
+    /// Resolved neutral densities by ink name (`Cyan`, a spot swatch's name). An ink without an
+    /// entry gets its typed density, else its default.
+    pub ink_densities: BTreeMap<String, f32>,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        ExportOptions { embed_images: true }
+        ExportOptions { embed_images: true, ink_densities: BTreeMap::new() }
     }
 }
 
@@ -67,7 +72,9 @@ pub fn export_idml_with(doc: &Document, opts: &ExportOptions) -> Vec<u8> {
 }
 
 /// [`export_idml_with`] and its warnings: an image written as a link only because the export's
-/// embedded-image limit was reached is named in one, so the package is not silently incomplete.
+/// embedded-image limit was reached is named in one, and so are a document with hyphenation
+/// exceptions or broken cell style links (not written to IDML) and next or previous page number
+/// markers (written as the current page number), so the package is not silently incomplete.
 pub fn export_idml_report(doc: &Document, opts: &ExportOptions) -> (Vec<u8>, Vec<String>) {
     export_with_limit(doc, opts, MAX_EMBEDDED_BYTES)
 }
@@ -76,6 +83,21 @@ pub(crate) fn export_with_limit(doc: &Document, opts: &ExportOptions, embed_limi
     let mut ex = Ex::new(doc, opts);
     ex.embed_limit = embed_limit;
     let parts = ex.build();
+    let lost = crate::unwritten(doc);
+    let exceptions = lost.hyphenation_exceptions;
+    if exceptions > 0 {
+        ex.warnings.push(format!("{exceptions} hyphenation exception(s) are not written to IDML: the words they cover can break differently"));
+    }
+    if lost.broken_cell_links > 0 {
+        ex.warnings.push(format!(
+            "the broken style link of {} table cell(s) is not written to IDML: the cells follow their table style again when the file is opened",
+            lost.broken_cell_links
+        ));
+    }
+    let markers = ex.retyped_page_markers;
+    if markers > 0 {
+        ex.warnings.push(format!("{markers} next or previous page number marker(s) are written to IDML as the current page number"));
+    }
     (zip_parts(&parts), ex.warnings)
 }
 
@@ -105,8 +127,12 @@ struct Ex<'a> {
     embed_limit: usize,
     /// Images written as links because the embed limit was reached (one line per placement).
     warnings: Vec<String>,
+    /// Next and previous page number markers written as the current page number.
+    retyped_page_markers: usize,
     /// Object style name → whether its chain or `[None]` sets corners, found once per style.
     style_corners: HashMap<String, bool>,
+    /// The TOC styles to write, with the stories generated from each.
+    toc_styles: Vec<styles::TocOut>,
 }
 
 /// Image bytes one export embeds, counting each placement (IDML holds a copy per placement): past
@@ -130,7 +156,9 @@ impl<'a> Ex<'a> {
             embedded: 0,
             embed_limit: MAX_EMBEDDED_BYTES,
             warnings: Vec::new(),
+            retyped_page_markers: 0,
             style_corners: HashMap::new(),
+            toc_styles: styles::toc_styles_out(d),
         };
         ex.assign_swatch_ids();
         for s in d.stories.values() {
