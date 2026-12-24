@@ -1256,6 +1256,40 @@ mod tests {
     }
 
     #[test]
+    fn converting_a_graphic_keeps_its_text_wrap() {
+        use designcraft_geom::{Affine, Rect, shapes};
+        let comment = encode_mathtype_text(&sample_fraction_mtef());
+        let eps = format!("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 60 24\n{comment}%%EOF\n");
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("file.place", &json!({"name": "eq.eps", "base64": b64(eps.as_bytes()), "x": 72, "y": 72})).unwrap();
+        let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        s.execute("object.textWrap", &json!({"ids": [id.0], "content": true, "mode": "boundingBox", "offset": 6})).unwrap();
+        // A scaled graphic with a custom boundary, which is in the graphic's own space.
+        s.edit(|d, _| {
+            let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content else { panic!("graphic") };
+            g.xf *= Affine::scale(0.5);
+            g.wrap.path = Some(Box::new(shapes::rectangle(Rect::new(0.0, 0.0, 60.0, 24.0))));
+            Ok(serde_json::Value::Null)
+        })
+        .unwrap();
+        let wrap = |s: &Session| {
+            let g = s.doc().unwrap().doc.item(id).unwrap().graphic().unwrap().clone();
+            let boundary = g.wrap.path.as_ref().unwrap().transformed(g.xf).bounds().unwrap();
+            (g.wrap.mode, g.wrap.offsets, boundary)
+        };
+        let before = wrap(&s);
+        assert_eq!(before.0, designcraft_doc::WrapMode::BoundingBox, "control");
+        let conv = s.execute("math.convert", &json!({"ids": [id.0]})).unwrap();
+        assert_eq!(conv["converted"], json!([id.0]));
+        let after = wrap(&s);
+        assert_eq!((after.0, after.1), (before.0, before.1));
+        for (a, b) in [(after.2.x0, before.2.x0), (after.2.y0, before.2.y0), (after.2.x1, before.2.x1), (after.2.y1, before.2.y1)] {
+            assert!((a - b).abs() < 1e-6, "{:?} -> {:?}", before.2, after.2);
+        }
+    }
+
+    #[test]
     fn place_and_convert_mathtype_graphics_with_fallback() {
         let mtef = sample_fraction_mtef();
         let comment = encode_mathtype_text(&mtef);

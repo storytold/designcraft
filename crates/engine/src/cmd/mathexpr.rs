@@ -89,7 +89,7 @@ fn content_origin(it: &Item) -> Option<(f64, f64)> {
 
 /// Turn item `id` into the equation `new` (from [`math_item`]), keeping a reference to the file a
 /// placed graphic came from when the document holds its bytes, and the old graphic's own opacity,
-/// blend mode and effects.
+/// blend mode, effects and text wrap.
 fn replace_content(d: &mut Document, id: ItemId, mut new: Item, cmd: &'static str) -> Result<()> {
     let old = d.item(id).ok_or_else(|| bad(cmd, "no such object"))?;
     // An equation whose alt text was cleared keeps its source too: its own `math.svg` isn't one.
@@ -99,11 +99,16 @@ fn replace_content(d: &mut Document, id: ItemId, mut new: Item, cmd: &'static st
         .graphic()
         .and_then(|g| g.source_asset.or_else(|| (!generated(&g.asset)).then_some(g.asset)))
         .filter(|a| d.assets.get(a).is_some_and(|a| a.storage == Storage::Embedded));
-    let transparency = old.graphic().map(|g| g.transparency.clone());
+    let kept = old.graphic().map(|g| (g.transparency.clone(), g.wrap.clone(), g.xf));
     if let Content::Graphic(g) = &mut new.content {
         g.source_asset = source;
-        if let Some(transparency) = transparency {
+        if let Some((transparency, mut wrap, old_xf)) = kept {
             g.transparency = transparency;
+            // A custom boundary is in the graphic's own space: keep it where it is in the frame.
+            if let Some(path) = &mut wrap.path {
+                path.transform(g.xf.inverse() * old_xf);
+            }
+            g.wrap = wrap;
         }
     }
     let target = d.item_mut(id).ok_or_else(|| bad(cmd, "no such object"))?;
@@ -164,6 +169,10 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             let old = d.item(id).ok_or_else(|| bad("math.insert", "no such object"))?;
             if super::object::path_editable(d, id, "math.insert").is_err() {
                 return Err(bad("math.insert", "the object, its group or its layer is locked"));
+            }
+            // An equation takes the place of a graphic or fills an empty frame, nothing else.
+            if !matches!(old.content, Content::Unassigned | Content::Graphic(_)) {
+                return Err(bad("math.insert", "a text frame or group can't become an equation"));
             }
             let generated = old.graphic().and_then(|g| d.assets.get(&g.asset)).is_some_and(|a| is_generated_svg(a));
             // The new graphic would show what the clipping path of a placed one hides.
@@ -300,6 +309,31 @@ mod tests {
         s.execute("math.insert", &json!({"id": f["id"], "latex": "y"})).unwrap();
         let framed = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f["id"].as_u64().unwrap())).unwrap().clone();
         assert_eq!((framed.alt_text.as_str(), framed.graphic().unwrap().source_asset), ("y", None));
+    }
+
+    #[test]
+    fn a_text_frame_or_group_is_not_replaced_by_an_equation() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let text = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Keep me"})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 300, 100, 340]})).unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [120, 300, 160, 340]})).unwrap();
+        let group = s.execute("object.group", &json!({"ids": [a["id"], b["id"]]})).unwrap();
+        for target in [&text["id"], &group["id"]] {
+            let id = designcraft_doc::ItemId(target.as_u64().unwrap());
+            let before = s.doc().unwrap().doc.item(id).unwrap().clone();
+            assert!(s.execute("math.insert", &json!({"id": id.0, "latex": "y"})).is_err());
+            assert_eq!(s.doc().unwrap().doc.item(id).unwrap(), &before);
+        }
+        let story = designcraft_doc::StoryId(text["story"].as_u64().unwrap());
+        assert_eq!(s.doc().unwrap().doc.stories[&story].len(), "Keep me".len());
+        // Control: an empty graphic frame takes an equation, which then edits.
+        let empty = s.execute("frame.create", &json!({"rect": [300, 300, 400, 400]})).unwrap();
+        let id = designcraft_doc::ItemId(empty["id"].as_u64().unwrap());
+        for latex in ["y", "z"] {
+            s.execute("math.insert", &json!({"id": id.0, "latex": latex})).unwrap();
+            assert_eq!(s.doc().unwrap().doc.item(id).unwrap().alt_text, latex);
+        }
     }
 
     #[test]
