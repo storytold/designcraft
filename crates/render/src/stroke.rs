@@ -369,7 +369,9 @@ impl Renderer {
             ctx.fill_path(&tri);
             return;
         }
-        if asset.data.is_empty() {
+        // With a proxy, the proxy is drawn (`pixels` falls back to it; one that doesn't decode ends
+        // at `Drawn::Nothing`, the grey box).
+        if asset.data.is_empty() && asset.proxy.is_none() {
             draw_missing_graphic(ctx, f, g, xf);
             return;
         }

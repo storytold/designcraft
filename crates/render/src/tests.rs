@@ -1495,6 +1495,25 @@ fn undrawable_graphics_show_a_grey_box_on_screen_only() {
     }
 }
 
+/// An asset without data of its own still draws its stored preview, on screen and in output: the
+/// grey box is for a graphic with nothing to show.
+#[test]
+fn a_graphic_without_data_draws_its_proxy() {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let d = graphic_over_black(designcraft_doc::Asset {
+        name: "image".into(),
+        mime: "image/png".into(),
+        pixels: Some((4, 4)),
+        proxy: Some(designcraft_doc::Proxy { mime: "image/png".into(), pixels: (4, 4), data: designcraft_doc::AssetData::embedded(png) }),
+        ..Default::default()
+    });
+    for missing in [false, true] {
+        let p = graphic_pixel(&d, missing, 130, 150);
+        assert!(p[0] > 200 && p[1] < 60 && p[2] < 60, "the red proxy (missing_graphics: {missing}): {p:?}");
+    }
+}
+
 /// A video or sound without data keeps its dark media frame, on screen and in output.
 #[test]
 fn media_without_data_keeps_its_frame() {
