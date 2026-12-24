@@ -464,16 +464,14 @@ fn fitted_includes_neighbour_anchored_wrap_exclusions() {
 
 /// A wrapping rectangle of `rect`, anchored as the whole text of story `sid`.
 fn anchor_wrap(d: &mut designcraft_doc::Document, sid: StoryId, rect: Rect) {
-    anchor_wrap_at(d, sid, 0, rect);
+    anchor_wrap_at(d, sid, 0, ItemId(9998), rect);
 }
 
-fn anchor_wrap_at(d: &mut designcraft_doc::Document, sid: StoryId, at: usize, rect: Rect) {
-    let mut item = designcraft_doc::Item::new(
-        ItemId(9998),
-        designcraft_doc::LayerId(0),
-        designcraft_doc::Shape::Rectangle,
-        designcraft_geom::shapes::rectangle(rect),
-    );
+/// A wrapping rectangle of `rect` with item id `id` (unique in `d`), anchored at byte `at` of
+/// story `sid`.
+fn anchor_wrap_at(d: &mut designcraft_doc::Document, sid: StoryId, at: usize, id: ItemId, rect: Rect) {
+    let mut item =
+        designcraft_doc::Item::new(id, designcraft_doc::LayerId(0), designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(rect));
     item.wrap = designcraft_doc::TextWrap { mode: designcraft_doc::WrapMode::BoundingBox, ..Default::default() };
     d.story_mut(sid).unwrap().insert_object(at, designcraft_doc::AnchoredObject::new(item, designcraft_doc::AnchorPosition::default()));
 }
@@ -608,10 +606,43 @@ fn grow_overset_keeps_the_frame_when_its_wrap_would_hide_table_rows_of_a_neighbo
     }
 }
 
+/// A neighbour that the frame's wrap reflows without hiding any of its text doesn't stop the growth.
+#[test]
+fn grow_overset_grows_when_a_reflowed_neighbour_loses_nothing() {
+    let mut s = session();
+    let (a, a_sid) = frame(&mut s, [30.0, 30.0, 80.0, 70.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+    let (_, b_sid) = frame(&mut s, [100.0, 30.0, 180.0, 400.0], json!({}));
+    s.execute("text.insert", &json!({"text": "Intro\n"})).unwrap();
+    s.execute("table.insert", &json!({"rows": 3, "cols": 1})).unwrap();
+    let mut d = (*s.doc().unwrap().doc).clone();
+    d.set_story_text(a_sid, "A single long line that is wider than 50 points").unwrap();
+    d.item_mut(a).unwrap().wrap.mode = designcraft_doc::WrapMode::BoundingBox;
+    // The neighbour's overset byte, table rows and table top.
+    let shown = |d: &designcraft_doc::Document| {
+        let cs = designcraft_compose::compose_story(d, b_sid, &Default::default());
+        let tables: Vec<_> = cs.frames.iter().flat_map(|f| &f.tables).collect();
+        (cs.overset_at, tables.iter().map(|t| t.rows.len()).sum::<usize>(), tables.first().map(|t| t.rect.y0))
+    };
+    let before = shown(&d);
+    assert!(before.0.is_none() && before.1 == 3, "the neighbour fits: {before:?}");
+    assert!(crate::autosize::grow_overset(&mut d));
+    let after = shown(&d);
+    assert_eq!((after.0, after.1), (before.0, before.1));
+    assert!(after.2 > before.2, "the wrap pushed the neighbour's table down: {before:?} {after:?}");
+}
+
 /// The frame's wrap can reflow a neighbour that moves its anchored wrap object on a later spread,
 /// onto a story that has no frame on the grown frame's spread.
 #[test]
 fn grow_overset_keeps_the_frame_when_a_moved_anchor_would_hide_text_on_another_spread() {
+    // The story under the moved object loses its text; one out of its reach keeps it.
+    for (x, grows) in [(100.0, false), (400.0, true)] {
+        moved_anchor_case(x, grows);
+    }
+}
+
+/// The later spread's other story starts at `x`; the frame grows if `grows`.
+fn moved_anchor_case(x: f64, grows: bool) {
     let mut s = Session::new();
     s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
     let (a, a_sid) = frame(&mut s, [30.0, 30.0, 80.0, 70.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
@@ -619,19 +650,19 @@ fn grow_overset_keeps_the_frame_when_a_moved_anchor_would_hide_text_on_another_s
     let next = s.execute("frame.create", &json!({"spread": 1, "rect": [100.0, 30.0, 180.0, 400.0], "content": "text"})).unwrap()["id"].clone();
     let threaded = s.execute("text.thread", &json!({"from": b.0, "to": next})).unwrap();
     let b_sid = StoryId(threaded["story"].as_u64().unwrap());
-    let c = s.execute("frame.create", &json!({"spread": 1, "rect": [100.0, 122.0, 180.0, 142.0], "content": "text"})).unwrap();
+    let c = s.execute("frame.create", &json!({"spread": 1, "rect": [x, 122.0, x + 80.0, 142.0], "content": "text"})).unwrap();
     let c_sid = StoryId(c["story"].as_u64().unwrap());
     let mut d = (*s.doc().unwrap().doc).clone();
     d.set_story_text(a_sid, "A single long line that is wider than 50 points").unwrap();
     d.set_story_text(b_sid, &"b\n".repeat(8)).unwrap();
     d.set_story_text(c_sid, "c").unwrap();
-    anchor_wrap_at(&mut d, b_sid, 16, Rect::new(0.0, 0.0, 80.0, 14.0));
+    anchor_wrap_at(&mut d, b_sid, 16, ItemId(9998), Rect::new(0.0, 0.0, 80.0, 14.0));
     d.item_mut(a).unwrap().wrap.mode = designcraft_doc::WrapMode::BoundingBox;
     let overset = |d: &designcraft_doc::Document, sid| designcraft_compose::compose_story(d, sid, &Default::default()).is_overset();
     assert!(overset(&d, a_sid) && !overset(&d, b_sid) && !overset(&d, c_sid));
     let before = d.item(a).unwrap().inner_bounds();
     let grew = crate::autosize::grow_overset(&mut d);
-    assert!(!overset(&d, c_sid), "the story on the other spread still fits");
-    assert!(!grew);
-    assert_eq!(d.item(a).unwrap().inner_bounds(), before);
+    assert!(!overset(&d, c_sid), "the story on the other spread still fits: {x}");
+    assert_eq!(grew, grows, "story at {x}");
+    assert_eq!(d.item(a).unwrap().inner_bounds() == before, !grows, "story at {x}");
 }

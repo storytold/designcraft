@@ -62,31 +62,28 @@ pub fn grow_overset(d: &mut Document) -> bool {
             let Some(tf) = item.text_frame() else { continue };
             let rp = tf.options.auto_size_ref;
             let old_path = item.path.clone();
-            let neighbours = neighbour_extents(d, fid, sid);
-            let (mut resized, mut cured) = (false, false);
+            // What the neighbours show before the first resize: measured only if the frame must grow.
+            let mut before = None;
+            let mut cured = false;
             // The grown frame can reach wrap the stored one didn't: measure again with it.
             for _ in 0..3 {
                 let Some(old) = d.item(fid).map(Item::inner_bounds) else { break };
                 let Some(r) = fitted(d, fid, sid) else { break };
                 let (nw, nh) = (r.width().max(old.width()), r.height().max(old.height()));
-                if (nw <= old.width() + EPS && nh <= old.height() + EPS) || !resize(d, fid, anchor_rect(old, nw, nh, rp)) {
+                if nw <= old.width() + EPS && nh <= old.height() + EPS {
                     break;
                 }
-                resized = true;
+                before.get_or_insert_with(|| neighbour_extents(d, fid, sid));
+                if !resize(d, fid, anchor_rect(old, nw, nh, rp)) {
+                    break;
+                }
                 cured = !is_overset(d, sid);
                 if cured {
                     break;
                 }
             }
-            if !resized {
-                continue;
-            }
-            if cured
-                && neighbours.iter().all(|&(other, (byte, rows))| {
-                    let (b, r) = shown_extent(d, other);
-                    b >= byte && r >= rows
-                })
-            {
+            let Some(before) = before else { continue };
+            if cured && before.iter().all(|(other, shown)| shown_extent(d, *other).shows_at_least(shown)) {
                 grew = true;
             } else if let Some(it) = d.item_mut(fid) {
                 it.path = old_path;
@@ -104,19 +101,39 @@ fn is_overset(d: &Document, sid: StoryId) -> bool {
     designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset()
 }
 
-/// How far story `sid`'s text shows: the first overset byte ([`usize::MAX`] if it all fits) and the
-/// number of table rows placed, as a split table can lose rows while the byte stays at its paragraph.
-fn shown_extent(d: &Document, sid: StoryId) -> (usize, usize) {
+/// How far a story's text shows.
+struct ShownExtent {
+    /// The first overset byte, [`usize::MAX`] if it all fits.
+    overset_byte: usize,
+    /// Table rows placed: a split table can lose rows while the byte stays at its paragraph.
+    table_rows: usize,
+}
+
+impl ShownExtent {
+    fn shows_at_least(&self, before: &Self) -> bool {
+        self.overset_byte >= before.overset_byte && self.table_rows >= before.table_rows
+    }
+}
+
+fn shown_extent(d: &Document, sid: StoryId) -> ShownExtent {
     let cs = designcraft_compose::compose_story(d, sid, &ComposeOptions::default());
-    let rows = cs.frames.iter().flat_map(|f| &f.tables).map(|t| t.rows.len()).sum();
-    (cs.overset_at.unwrap_or(usize::MAX), rows)
+    ShownExtent {
+        overset_byte: cs.overset_at.unwrap_or(usize::MAX),
+        table_rows: cs.frames.iter().flat_map(|f| &f.tables).map(|t| t.rows.len()).sum(),
+    }
 }
 
 /// The stories that resizing frame `fid` of story `sid` could hide text of, with how far each shows
-/// now: those with a frame on a spread the change can reach, when its top-level item holds text wrap
-/// or `sid` anchors wrapping objects. None otherwise. It reaches the frame's spread and, as reflow
-/// moves anchored wrap objects, every spread of a story that anchors them and is reached itself.
-fn neighbour_extents(d: &Document, fid: ItemId, sid: StoryId) -> Vec<(StoryId, (usize, usize))> {
+/// now. None unless the frame's top-level item holds text wrap or `sid` anchors wrapping objects.
+///
+/// They are the stories with a frame on the frame's spread or on a spread of a story that has a frame
+/// there and anchors wrapping objects, which reflow can move. That is one hop, as composition takes
+/// anchored wrap ([`designcraft_compose::compose_story`] composes a story's neighbours without
+/// theirs).
+///
+/// Only the overset byte and table rows are compared ([`ShownExtent`]): text clipped inside a
+/// fixed-height table cell and footnotes are not measured.
+fn neighbour_extents(d: &Document, fid: ItemId, sid: StoryId) -> Vec<(StoryId, ShownExtent)> {
     let Some(loc) = d.find(fid) else { return Vec::new() };
     let mut wraps = d.story(sid).is_some_and(wrap::has_wrapping_objects);
     if let Some(top) = loc.path.first().and_then(|&i| d.spread(loc.spread)?.items.get(i)) {
@@ -125,23 +142,16 @@ fn neighbour_extents(d: &Document, fid: ItemId, sid: StoryId) -> Vec<(StoryId, (
     if !wraps {
         return Vec::new();
     }
+    let on = |frames: &[ItemId], spreads: &[_]| frames.iter().any(|&f| d.find(f).is_some_and(|l| spreads.contains(&l.spread)));
     let mut spreads = vec![loc.spread];
-    let reached = |frames: &[ItemId], spreads: &[_]| frames.iter().any(|&f| d.find(f).is_some_and(|l| spreads.contains(&l.spread)));
-    let mut seen = 0;
-    while seen < spreads.len() {
-        seen = spreads.len();
-        for st in d.stories.values().filter(|st| wrap::has_wrapping_objects(st)) {
-            if !reached(&st.frames, &spreads) {
-                continue;
-            }
-            for l in st.frames.iter().filter_map(|&f| d.find(f)) {
-                if !spreads.contains(&l.spread) {
-                    spreads.push(l.spread);
-                }
+    for story in d.stories.values().filter(|st| wrap::has_wrapping_objects(st) && on(&st.frames, &[loc.spread])) {
+        for at in story.frames.iter().filter_map(|&f| d.find(f)) {
+            if !spreads.contains(&at.spread) {
+                spreads.push(at.spread);
             }
         }
     }
-    d.stories.iter().filter(|(id, st)| **id != sid && reached(&st.frames, &spreads)).map(|(&id, _)| (id, shown_extent(d, id))).collect()
+    d.stories.iter().filter(|(id, st)| **id != sid && on(&st.frames, &spreads)).map(|(&id, _)| (id, shown_extent(d, id))).collect()
 }
 
 /// Resize the frames `todo` to fit their text. Measuring is exact, so the second pass only
