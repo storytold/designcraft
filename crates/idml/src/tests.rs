@@ -7695,3 +7695,43 @@ fn overlay_styles_materialize_ruby_and_conditions_and_unused_styles_warn() {
     assert_eq!(plain_tail.ruby, "");
     assert!(plain_tail.conditions.is_empty());
 }
+
+/// Nested line styles follow the composed lines, and IDML has no place for a character style's
+/// conditions and ruby, so the lines' ranges carry them.
+#[test]
+fn nested_line_style_conditions_and_ruby_stay_on_their_lines() {
+    let mut d = Document::new(&NewDocument::default());
+    let mut styles = (*d.styles).clone();
+    styles.character.push(designcraft_doc::CharacterStyle {
+        name: "Lead".into(),
+        based_on: None,
+        chars: CharAttrs { ruby: Some("ru".into()), conditions: Some(vec!["Draft".into()]), ..Default::default() },
+        shortcut: String::new(),
+    });
+    styles.paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "Lines".into(),
+        based_on: None,
+        next_style: None,
+        para: designcraft_doc::ParaAttrs {
+            nested_line_styles: Some(vec![designcraft_doc::NestedLineStyle { style: "Lead".into(), lines: 1 }]),
+            ..Default::default()
+        },
+        chars: CharAttrs::default(),
+        shortcut: String::new(),
+    });
+    d.styles = std::sync::Arc::new(styles);
+    d.conditions.push(designcraft_doc::Condition { name: "Draft".into(), color: [255, 0, 0], visible: true });
+    let layer = d.default_layer();
+    let para = ParaFormat { style: "Lines".into(), ..Default::default() };
+    let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa omega";
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 140.0, 400.0), layer, text, para).unwrap();
+
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let s = back.stories.values().next().unwrap();
+    let over = |needle: &str| {
+        let pos = s.text.find(needle).unwrap();
+        s.runs().find(|(r, _)| r.contains(&pos)).map(|(_, f)| (f.over.ruby.clone(), f.over.conditions.clone())).unwrap()
+    };
+    assert_eq!(over("alpha"), (Some("ru".into()), Some(vec!["Draft".into()])));
+    assert_eq!(over("omega"), (None, None));
+}

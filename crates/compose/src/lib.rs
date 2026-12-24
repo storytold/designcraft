@@ -369,6 +369,9 @@ pub struct ComposedStory {
     pub overset_at: Option<usize>,
     pub styles: Vec<RunStyle>,
     pub text_len: usize,
+    /// The character-style ranges of nested line styles, as composition laid them over the story
+    /// text. Paragraphs that weren't reached (overset, no frame) have none.
+    pub line_style_ranges: Vec<(Range<usize>, String)>,
 }
 
 impl ComposedStory {
@@ -2358,7 +2361,8 @@ struct NestedLineStyleInput<'a, 'b, 'font> {
     cell_tab: bool,
 }
 
-fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
+/// Restyles `shaped` for its nested line styles; returns the ranges they were laid over.
+fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) -> Vec<(Range<usize>, String)> {
     let NestedLineStyleInput {
         db,
         doc,
@@ -2385,6 +2389,7 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
         shaped: sp,
         cell_tab,
     } = input;
+    let mut lines: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     if !pp.nested_line_styles.is_empty()
         && cur.fi < frames.len()
         && let Some(col) = paragraph_column(cols, cur, pp)
@@ -2392,7 +2397,6 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
         // Nested line styles: find where the first lines end in this column, restyle them, and
         // look again (the style changes the widths) until the lines settle.
         let spacing = spacing_for(pp, base_chars.size, story, cjk);
-        let mut lines: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         for _ in 0..3 {
             // The same drop cap, spacing, hyphenation and breaker as the layout below.
             let mut gl = sp.glyphs.clone();
@@ -2470,6 +2474,7 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
             );
         }
     }
+    lines
 }
 
 struct PlacementShared<'a, 'font> {
@@ -3738,6 +3743,7 @@ struct ParagraphShapeInput<'a, 'font> {
 }
 
 struct ShapedParagraph {
+    line_styles: Vec<(Range<usize>, String)>,
     sub_objects: HashMap<usize, shape::ObjectSpec>,
     base_leading: f64,
     above: (String, f32),
@@ -3844,7 +3850,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         && drop_end == prange.start
         && aligns_on_cell_tab(pp, &story.text[prange.clone()], cur_frame.is_some_and(|f| f.left_page))
         && paragraph_column(columns, cursor, pp).is_some_and(|col| cell_tab_fits(pp, &sp.glyphs, col.width()));
-    apply_nested_line_styles(NestedLineStyleInput {
+    let line_styles = apply_nested_line_styles(NestedLineStyleInput {
         db,
         doc,
         story,
@@ -4018,6 +4024,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         })
     });
     ShapedParagraph {
+        line_styles,
         sub_objects: sub.objects.clone(),
         base_leading,
         above,
@@ -4495,7 +4502,12 @@ fn compose_run(
             cursor: &cur,
         });
         boxes[pi] = shaped.para_box;
+        // A paragraph laid again replaces its earlier ranges.
+        if out.line_style_ranges.last().is_some_and(|(r, _)| r.start >= prange.start) {
+            out.line_style_ranges.retain(|(r, _)| !prange.contains(&r.start));
+        }
         let ShapedParagraph {
+            line_styles,
             sub_objects,
             base_leading,
             above,
@@ -4515,6 +4527,7 @@ fn compose_run(
             last_line_mark,
             para_box: _,
         } = shaped;
+        out.line_style_ranges.extend(line_styles);
         let bidi_info = unicode_bidi::BidiInfo::new(&bidi_text, Some(bidi_level(&pp)));
         // A paragraph set across the columns moves on to the next frame where others move on to
         // the next column.
