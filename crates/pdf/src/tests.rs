@@ -3435,6 +3435,39 @@ fn dotted_stroke_uses_three_weight_pitch_and_corner_fit() {
 }
 
 #[test]
+fn dotted_rectangle_paints_the_start_corner_once() {
+    use designcraft_doc::{Shape, Stroke, StrokeType};
+    use designcraft_geom::shapes::rectangle;
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, rectangle(Rect::new(50.0, 50.0, 150.0, 90.0)));
+    item.stroke = Stroke { weight: 3.0, kind: StrokeType::Dotted, ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), item, None).unwrap();
+    let s = uncompressed(&d, PdfOptions::default());
+
+    // Where the dots land: every `pitch` along each `[0 pitch]0 d x0 y0 m x1 y1 l` side.
+    let mut dots: Vec<(f64, f64)> = Vec::new();
+    for side in s.split("1 J[0 ").skip(1) {
+        let (pitch, ops) = side.split_once("]0 d ").expect("dash operator");
+        let pitch: f64 = pitch.parse().expect("numeric pitch");
+        let v: Vec<f64> = ops.split_whitespace().filter_map(|t| t.parse().ok()).take(4).collect();
+        let (dx, dy) = (v[2] - v[0], v[3] - v[1]);
+        let len = dx.hypot(dy);
+        let mut k = 0.0;
+        while k * pitch <= len {
+            let t = if len > 0.0 { k * pitch / len } else { 0.0 };
+            dots.push((v[0] + dx * t, v[1] + dy * t));
+            k += 1.0;
+        }
+    }
+    let at_start = dots.iter().filter(|p| (p.0 - 50.0).hypot(p.1 - 50.0) < 1.5).count();
+    assert_eq!(at_start, 1, "start corner must hold exactly one dot, got {dots:?}");
+    for (i, a) in dots.iter().enumerate() {
+        assert!(dots.iter().skip(i + 1).all(|b| (a.0 - b.0).hypot(a.1 - b.1) > 3.0), "overlapping dots at {a:?} in {dots:?}");
+    }
+}
+
+#[test]
 fn dotted_polyline_with_zero_length_trimmed_segment_does_not_hang_or_emit_zero_pitch() {
     use designcraft_doc::{Shape, Stroke, StrokeType};
     let mut d = Document::new(&NewDocument::default());

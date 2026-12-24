@@ -28,10 +28,16 @@ fn dotted_straight_segments(bp: &BezPath, weight: f64) -> Option<Vec<(Path, f32)
                 cur = Some(p);
             }
             designcraft_geom::PathEl::ClosePath => {
-                if let (Some(c), Some(s)) = (cur, start)
-                    && c.distance(s) > 1e-9
-                {
-                    seg_specs.push((c, s, seg_in_subpath > 0, seg_in_subpath > 0));
+                if let (Some(c), Some(s)) = (cur, start) {
+                    if c.distance(s) > 1e-9 {
+                        seg_specs.push((c, s, seg_in_subpath > 0, seg_in_subpath > 0));
+                    } else if seg_in_subpath > 0
+                        && let Some((.., trim_end)) = seg_specs.last_mut()
+                    {
+                        // Already back at the start (a rectangle ends with LineTo(start)):
+                        // the first segment paints that corner dot.
+                        *trim_end = true;
+                    }
                 }
                 cur = start;
                 seg_in_subpath = 0;
