@@ -3767,6 +3767,32 @@ mod nested_layer_tests {
     }
 
     #[test]
+    fn idml_a_paragraphs_own_bullet_font_draws_over_an_inherited_compensated_bullet_rule() {
+        add_font(&[(1, "DC PrbFam"), (2, "Bold"), (6, "DCPrbFam-Bold")]);
+        add_font(&[(1, "DC PrbFam Book"), (2, "Regular"), (6, "DCPrbFamBook-Regular")]);
+        add_font(&[(1, "DC PrbBul"), (2, "Light"), (6, "DCPrbBul-Light")]);
+        let fonts = fonts_xml(&[("DC PrbFam", "Book", "DCPrbFamBook-Regular"), ("DC PrbFam", "Bold", "DCPrbFam-Bold")]);
+        let mut para = para_style("PrbPara", None, Some("DC PrbFam"), Some("Book"));
+        para.para.bullet_char_style = Some("PrbBold".into());
+        let bold = char_style("PrbBold", None, Some("Bold"));
+        let mut doc = font_doc(vec![para], vec![bold], "abc", &["PrbPara"], vec![run(3, "", None)]);
+        for st in doc.stories.values_mut() {
+            let p = &mut Arc::make_mut(st).paras[0].para;
+            p.bullet_font = Some("DC PrbBul".into());
+            p.bullet_font_style = Some("Light".into());
+        }
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+        let local = doc.stories.values().next().unwrap().paras[0].clone();
+        let (pp, base) = doc.styles.resolve_para(&local);
+        assert_ne!(pp.bullet_char_style, "PrbBold", "the style's rule is compensated");
+        // As compose draws the label: the rule's style, then the bullet font over it.
+        let cp = doc.styles.resolve_char(&base, &designcraft_doc::CharFormat { style: pp.bullet_char_style.clone(), over: Default::default() });
+        let family = if pp.bullet_font.is_empty() { cp.font_family } else { pp.bullet_font.clone() };
+        let style = if pp.bullet_font.is_empty() || pp.bullet_font_style.is_empty() { cp.font_style } else { pp.bullet_font_style.clone() };
+        assert_eq!((family, style), pair("DC PrbBul", "Light"));
+    }
+
+    #[test]
     fn idml_compensated_rule_resent_by_the_child_still_follows_its_parent() {
         let mut s = r3_session();
         let grep = serde_json::json!([{"style": grep_of(&s, "R3Q").0, "pattern": "b"}]);
