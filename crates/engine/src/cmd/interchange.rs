@@ -3619,6 +3619,24 @@ mod nested_layer_tests {
     }
 
     #[test]
+    fn idml_place_leaves_a_mapping_to_a_name_the_destination_holds_as_an_ordinary_style() {
+        let s = r3_session_with_child("DC R3D", "Book");
+        let child_style = grep_of(&s, "R3Q").0;
+        assert!(s.doc().unwrap().doc.styles.stand_ins.contains(&child_style), "{child_style}");
+        let mut from = Session::new();
+        from.execute("file.new", &serde_json::json!({})).unwrap();
+        from.execute("frame.create", &serde_json::json!({"rect": [72, 72, 400, 200], "content": "text", "text": "abc"})).unwrap();
+        let mut src = (*from.doc().unwrap().doc).clone();
+        src.styles = s.doc().unwrap().doc.styles.clone();
+        let bytes = crate::cmd::file::to_bytes(&src).unwrap();
+        let mut to = Session::new();
+        to.execute("file.new", &serde_json::json!({})).unwrap();
+        to.execute("style.character.create", &serde_json::json!({"name": child_style})).unwrap();
+        to.execute("file.place", &serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "name": "r3.designcraft"})).unwrap();
+        assert_ne!(grep_of(&to, "R3Q").0, child_style);
+    }
+
+    #[test]
     fn idml_compensated_rule_resent_by_the_child_still_follows_its_parent() {
         let mut s = r3_session();
         let grep = serde_json::json!([{"style": grep_of(&s, "R3Q").0, "pattern": "b"}]);
