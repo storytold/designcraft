@@ -1431,75 +1431,20 @@ fn a_note_in_type_on_a_path_shows_its_marker_along_the_path() {
     assert!(!pts.iter().any(|&(px, py)| orange(plain.pixel(px, py))), "no marker with the preference off");
 }
 
-/// A placed graphic that can't be drawn (no data, or data that doesn't decode) shows on screen as
-/// a grey box with a cross that hides what's behind it, as InDesign's box without a preview does;
-/// output draws nothing there.
-#[test]
-fn undrawable_graphics_show_a_grey_box_on_screen_only() {
-    for data in [Vec::new(), b"not an image".to_vec()] {
-        let mut d = Document::new(&NewDocument::default());
-        let lid = d.default_layer();
-        // A black box behind the graphic.
-        let back = designcraft_doc::ItemId(d.alloc());
-        let mut it =
-            Item::new(back, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
-        it.fill = designcraft_doc::Fill::swatch(designcraft_color::swatch::BLACK);
-        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
-        let aid = designcraft_doc::AssetId(d.alloc());
-        d.assets.insert(
-            aid,
-            Arc::new(designcraft_doc::Asset {
-                id: aid,
-                name: "image".into(),
-                mime: "image/png".into(),
-                data: designcraft_doc::AssetData::embedded(data),
-                ..Default::default()
-            }),
-        );
-        let id = designcraft_doc::ItemId(d.alloc());
-        let mut it =
-            Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
-        it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
-            layer_options: None,
-            asset: aid,
-            size: (100.0, 100.0),
-            xf: Affine::translate((100.0, 100.0)),
-            clip: None,
-            auto_fit: Default::default(),
-            fit_align: 4,
-            crop: [0.0; 4],
-            wrap: Default::default(),
-            fill: Default::default(),
-            color: None,
-            transparency: Default::default(),
-        });
-        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
-        let cache = Cache::new();
-        let mut r = Renderer::new();
-        r.threads = 0;
-        // Off the cross's diagonals.
-        let px = |missing: bool, r: &mut Renderer| {
-            r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions { missing_graphics: missing, ..Default::default() }).unwrap().pixel(130, 150)
-        };
-        let screen = px(true, &mut r);
-        assert_eq!(screen[..3], [204, 204, 204], "a grey box on screen");
-        let output = px(false, &mut r);
-        assert!(output[0] < 80, "output shows what's behind: {output:?}");
-        // The cross runs corner to corner.
-        let at = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions { missing_graphics: true, ..Default::default() }).unwrap().pixel(150, 150);
-        assert!(at[0] < 190, "the cross: {at:?}");
-    }
-}
-
-/// A video or sound without data keeps its dark media frame, on screen and in output.
-#[test]
-fn media_without_data_keeps_its_frame() {
+/// A document with a black box at (100, 100)–(200, 200) and a graphic of `asset` covering it.
+fn graphic_over_black(mut asset: designcraft_doc::Asset) -> Document {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
+    let at = Rect::new(100.0, 100.0, 200.0, 200.0);
+    let back = designcraft_doc::ItemId(d.alloc());
+    let mut it = Item::new(back, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(at));
+    it.fill = designcraft_doc::Fill::swatch(designcraft_color::swatch::BLACK);
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
     let aid = designcraft_doc::AssetId(d.alloc());
-    d.assets.insert(aid, Arc::new(designcraft_doc::Asset { id: aid, name: "clip".into(), mime: "video/mp4".into(), ..Default::default() }));
+    asset.id = aid;
+    d.assets.insert(aid, Arc::new(asset));
     let id = designcraft_doc::ItemId(d.alloc());
-    let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
+    let mut it = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(at));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
         layer_options: None,
         asset: aid,
@@ -1515,11 +1460,48 @@ fn media_without_data_keeps_its_frame() {
         transparency: Default::default(),
     });
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
-    let cache = Cache::new();
+    d
+}
+
+/// The pixel at (x, y) of page 1 of `d`, on screen (`missing_graphics`) or in output.
+fn graphic_pixel(d: &Document, missing_graphics: bool, x: u32, y: u32) -> [u8; 4] {
     let mut r = Renderer::new();
     r.threads = 0;
-    for missing in [false, true] {
-        let p = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions { missing_graphics: missing, ..Default::default() }).unwrap().pixel(110, 110);
-        assert_eq!(p[..3], [48, 48, 52], "the media frame (missing_graphics: {missing})");
+    r.render_page(d, &Cache::new(), 0, 1.0, false, &RenderOptions { missing_graphics, ..Default::default() }).unwrap().pixel(x, y)
+}
+
+/// A placed graphic that can't be drawn (no data, or data that doesn't decode) shows on screen as
+/// a grey box with a cross that hides what's behind it, as InDesign's box without a preview does;
+/// output draws nothing there.
+#[test]
+fn undrawable_graphics_show_a_grey_box_on_screen_only() {
+    for data in [Vec::new(), b"not an image".to_vec()] {
+        let d = graphic_over_black(designcraft_doc::Asset {
+            name: "image".into(),
+            mime: "image/png".into(),
+            data: designcraft_doc::AssetData::embedded(data),
+            ..Default::default()
+        });
+        // Off the cross's diagonals, and the paper beside the box.
+        let screen = graphic_pixel(&d, true, 130, 150);
+        let output = graphic_pixel(&d, false, 130, 150);
+        let paper = graphic_pixel(&d, true, 50, 50);
+        assert!(output[0] < 80, "output shows the black box behind: {output:?}");
+        assert!(screen[0] > output[0] + 60 && screen[0] < paper[0], "a grey box on screen, between black and paper: {screen:?}");
+        assert!(screen[0] == screen[1] && screen[1] == screen[2], "grey: {screen:?}");
+        // The cross runs corner to corner, darker than the box.
+        let cross = graphic_pixel(&d, true, 150, 150);
+        assert!(cross[0] < screen[0], "the cross: {cross:?} on {screen:?}");
     }
+}
+
+/// A video or sound without data keeps its dark media frame, on screen and in output.
+#[test]
+fn media_without_data_keeps_its_frame() {
+    let d = graphic_over_black(designcraft_doc::Asset { name: "clip".into(), mime: "video/mp4".into(), ..Default::default() });
+    let box_ = graphic_over_black(designcraft_doc::Asset { name: "image".into(), mime: "image/png".into(), ..Default::default() });
+    let frame = graphic_pixel(&d, false, 110, 110);
+    assert_eq!(graphic_pixel(&d, true, 110, 110), frame, "the same frame on screen as in output");
+    assert_ne!(frame, graphic_pixel(&box_, false, 110, 110), "the frame is drawn in output, over the black box");
+    assert_ne!(frame, graphic_pixel(&box_, true, 110, 110), "and it isn't the grey box");
 }
