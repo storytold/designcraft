@@ -153,6 +153,9 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             if !is_math_svg(d, old) && old.graphic().is_some_and(|g| g.clip.is_some()) {
                 return Err(bad("math.insert", "the graphic has a clipping path"));
             }
+            if !is_math_svg(d, old) && old.graphic().is_some_and(crate::math::is_turned) {
+                return Err(bad("math.insert", "the graphic is rotated, sheared or flipped in its frame"));
+            }
             // The path and graphic live in the item's inner space, which `xf` maps to the spread:
             // build the new ones at the old inner corner and keep `xf`.
             let at = old.path.bounds().ok_or_else(|| bad("math.insert", "equation has no geometry"))?;

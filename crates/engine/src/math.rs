@@ -969,8 +969,9 @@ pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) ->
     let latex = if is_math_svg(doc, it) {
         it.alt_text.clone()
     } else if matches!(asset.mime.as_str(), "application/postscript" | "application/pdf" | "image/svg+xml") {
-        // MathType data is read without regard to clipping paths, layers or page boxes.
-        if g.clip.is_some() {
+        // MathType data is read without regard to clipping paths, layers or page boxes, and the
+        // equation replacing the graphic sits upright in its frame.
+        if g.clip.is_some() || is_turned(g) {
             return None;
         }
         let bytes = asset.data.load().ok()?;
@@ -994,6 +995,13 @@ pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) ->
     let scale_y = c.hypot(d);
     let target_h = if scale_y.is_finite() && scale_y > 0.0 { g.size.1 * scale_y } else { g.size.1 };
     Some((latex.clone(), estimate_size(&latex, target_h)))
+}
+
+/// Whether `g` is rotated, sheared or flipped inside its frame.
+pub(crate) fn is_turned(g: &designcraft_doc::Graphic) -> bool {
+    let [a, b, c, d, _, _] = g.xf.as_coeffs();
+    // Written so that NaN counts as turned.
+    !(a > 0.0 && d > 0.0 && b.abs() <= 1e-9 * a && c.abs() <= 1e-9 * d)
 }
 
 /// Whether `it` already is an equation: a `math.svg` graphic with its LaTeX as alt text.

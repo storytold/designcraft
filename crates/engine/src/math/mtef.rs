@@ -1608,6 +1608,36 @@ mod tests {
         assert!(latex(16, &[line('x'), sym('\u{2211}'), sym('\u{2211}')]).is_none(), "two characters");
     }
 
+    #[test]
+    fn a_graphic_turned_inside_its_frame_keeps_the_graphic() {
+        use designcraft_geom::Affine;
+        let mut s = crate::Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        // Control: a turned frame keeps its transform through conversion, so it still converts.
+        let r = place_pdf(&mut s, &mathtype_pdf(""), serde_json::json!({}));
+        let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        s.execute("transform.rotate", &serde_json::json!({"ids": [id.0], "angle": 30})).unwrap();
+        assert!(crate::math::equation(&s.doc().unwrap().doc, id).is_some(), "turned frame");
+
+        let turns = [("rotated", Affine::rotate(0.5)), ("flipped", Affine::scale_non_uniform(-1.0, 1.0)), ("sheared", Affine::skew(0.3, 0.0))];
+        for (name, turn) in turns {
+            let r = place_pdf(&mut s, &mathtype_pdf(""), serde_json::json!({}));
+            let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+            s.edit(|d, _| {
+                let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content else { panic!("graphic") };
+                g.xf *= turn;
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            let before = s.doc().unwrap().doc.item(id).unwrap().clone();
+            assert_eq!(crate::math::equation(&s.doc().unwrap().doc, id), None, "dialog {name}");
+            let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+            assert_eq!(conv["converted"], serde_json::json!([]), "convert {name}");
+            assert!(s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "x"})).is_err(), "insert {name}");
+            assert_eq!(s.doc().unwrap().doc.item(id).unwrap(), &before, "{name}");
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_directly_placed_equation_keeps_an_embedded_source() {
