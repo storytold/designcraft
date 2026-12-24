@@ -19059,3 +19059,35 @@ fn world_ready_mid_line_nonbreaking_space_keeps_the_letter_gap_before_it() {
     assert!(text[line.range.clone()].contains('\u{2028}'), "{:?}", &text[line.range.clone()]);
     assert!(line.end_x <= line.x1 + 0.01, "{} > {}", line.end_x, line.x1);
 }
+
+#[test]
+fn emergency_split_leaves_no_nonbreaking_space_overrunning_by_a_letter_gap() {
+    let head = "aaaa\u{a0}";
+    let text = format!("{head}bbbb");
+    let (w_head, space) = natural_width_and_space(head);
+    // Three letter gaps inside the word can shrink; the one before U+00A0 only when text follows it.
+    let para = ParaAttrs { word_space_min: Some(1.0), word_space_desired: Some(1.0), letter_space_min: Some(-0.2), ..single_line_justified() };
+    for (gaps, first) in [(2.5, head), (3.5, "aaaa")] {
+        let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, w_head - gaps * 0.2 * space, 500.0), para.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let line = all_lines(&cs)[0];
+        assert_eq!(&text[line.range.clone()], first, "{gaps}");
+        assert!(line.end_x <= line.x1 + 0.01, "{gaps}: {} > {}", line.end_x, line.x1);
+    }
+}
+
+#[test]
+fn text_after_a_non_left_tab_gets_no_shrink() {
+    use designcraft_doc::{TabAlign, TabStop};
+    let (w_a, _) = natural_width_and_space("a");
+    let (w_post, space) = natural_width_and_space("xxxx yyyy");
+    // The text fits only by shrinking its word space, which layout doesn't do after these tabs.
+    let measure = w_a + w_post - 0.1 * space;
+    let indent_tab = designcraft_doc::story::RIGHT_INDENT_TAB;
+    for (tab, align) in [('\t', TabAlign::Right), ('\t', TabAlign::Center), ('\t', TabAlign::Char), (indent_tab, TabAlign::Right)] {
+        let text = format!("a{tab}xxxx yyyy zzzz");
+        let stop = TabStop { position: w_a + 1.0, align, leader: String::new(), align_on: ".".into() };
+        let para = ParaAttrs { tabs: Some(vec![stop]), ..single_line_justified() };
+        assert_eq!(trimmed_lines(&text, measure, para)[0], format!("a{tab}xxxx"), "{align:?} {tab:?}");
+    }
+}

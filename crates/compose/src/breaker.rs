@@ -1479,6 +1479,8 @@ struct GreedyElastic {
     /// justify space and has width. A line ending there, or at a U+00A0 after it, has no such
     /// gap: layout does not distribute into it.
     last_gap: [f64; 2],
+    /// Whether the glyph last added is a U+00A0 that would overrun the line as its last glyph.
+    nbsp_overruns: bool,
 }
 
 impl GreedyElastic {
@@ -1495,6 +1497,7 @@ impl GreedyElastic {
             last_ok_ratio: INF,
             disabled_after_tab: false,
             last_gap: [0.0; 2],
+            nbsp_overruns: false,
         }
     }
 
@@ -1504,7 +1507,8 @@ impl GreedyElastic {
 
     fn reset_at_tab(&mut self, disable_close_up: bool, shrink: &mut f64) {
         self.disabled_after_tab = disable_close_up;
-        if self.active() {
+        // Layout doesn't justify a line whose last tab isn't a left tab: nothing shrinks.
+        if disable_close_up || self.active() {
             *shrink = 0.0;
         }
         self.y = [0.0; 3];
@@ -1518,16 +1522,20 @@ impl GreedyElastic {
         self.last_gap = [0.0; 2];
     }
 
-    fn add_space(&mut self, g: &Glyph) {
-        if !self.active() {
-            return;
-        }
+    /// Adds the space `g`; returns the shrink it gives the line, none after a tab that isn't a left
+    /// tab.
+    fn add_space(&mut self, g: &Glyph) -> f64 {
         let (st, sh) = self.sp.space_elastic(g);
+        let shrink = if self.disabled_after_tab { 0.0 } else { sh };
+        if !self.active() {
+            return shrink;
+        }
         self.y[0] += st;
         self.z[0] += sh;
         self.over += self.sp.space_overflow(g);
         self.ws_shrink += sh;
         self.under = self.sp.space_underflow(self.ws_shrink);
+        shrink
     }
 
     fn add_box(&mut self, g: &Glyph, box_st: [f64; 3], box_sh: [f64; 3], tab_left: Option<bool>, shrink: &mut f64) {
@@ -1620,6 +1628,22 @@ impl GreedyElastic {
         if g.is_justify_space() && ends_line { self.last_gap[1] } else { box_sh[1] }
     }
 
+    /// Notes, for the glyph `g` being added, whether it `overruns` a line it ends.
+    fn note_nbsp(&mut self, g: &Glyph, overruns: bool) {
+        self.nbsp_overruns = g.is_justify_space() && overruns;
+    }
+
+    /// The shrink `g` adds as a box, the shrink of a line ending at it, and that of one it ends
+    /// only because nothing more fits. None after a tab that isn't a left tab.
+    fn shrink_room(&self, g: &Glyph, tab_left: Option<bool>, box_sh: [f64; 3], ends_line: bool, shrink: f64, end_shrink: f64) -> (f64, f64, f64) {
+        if self.disabled_after_tab || tab_left == Some(false) {
+            return (0.0, 0.0, 0.0);
+        }
+        let own = box_sh.iter().sum::<f64>();
+        let ending = |ends| shrink + own - self.end_gap_shrink(g, box_sh, ends) + end_shrink;
+        (own, ending(ends_line), ending(true))
+    }
+
     /// How far past its shrink the line may run to take `g`. A non-left tab ends close-up for its
     /// line, so it gets no room from it.
     fn under_room(&self, g: &Glyph, tab_left: Option<bool>) -> f64 {
@@ -1640,21 +1664,27 @@ impl GreedyElastic {
 }
 
 fn greedy_overflow_break(
+    el: &GreedyElastic,
     last_ok: Option<(usize, bool)>,
     glyphs: &[Glyph],
-    sp: &Spacing,
     start: usize,
     i: usize,
     last_space: Option<(usize, f64)>,
     w: f64,
 ) -> (usize, bool, bool) {
+    let sp = &el.sp;
     match last_ok {
         // Hyphenation zone: break before the word if that leaves little space.
         Some((_, true)) if !sp.justify && sp.hyph_zone > 0.0 && last_space.is_some_and(|(_, xs)| w - xs < sp.hyph_zone) => {
             (last_space.map_or(i, |s| s.0), false, false)
         }
         Some((p, h)) => (p, h, false),
-        None => (emergency_split(glyphs, start, i), false, false),
+        None => {
+            let end = emergency_split(glyphs, start, i);
+            // A U+00A0 left last has no letter gap before it to shrink: it may not fit after all.
+            let end = if el.nbsp_overruns && end == i && i > start + 1 { emergency_split(glyphs, start, i - 1) } else { end };
+            (end, false, false)
+        }
     }
 }
 
@@ -1775,8 +1805,7 @@ pub(crate) fn greedy_with_tab_align(
                     break;
                 }
                 if sp.justify {
-                    shrink += sp.space_elastic(g).1;
-                    el.add_space(g);
+                    shrink += el.add_space(g);
                 }
                 last_rank = None;
                 if x - hang_before <= w + eps_before {
@@ -1797,7 +1826,8 @@ pub(crate) fn greedy_with_tab_align(
             let (box_st, box_sh) = sp.box_elastic(g, glyphs.get(i + 1));
             let ends_line = g.is_justify_space() && ends_line_at(glyphs, i, &mut scanned);
             // A line ending at this glyph has no letter gap after it to shrink.
-            let available = shrink + box_sh.iter().sum::<f64>() - el.end_gap_shrink(g, box_sh, ends_line) + end_shrink;
+            // `available` for a line ending at `g`; `terminal` for one that turns out to, after all.
+            let (own_shrink, available, terminal) = el.shrink_room(g, tab_left, box_sh, ends_line, shrink, end_shrink);
             // InDesign tolerates a ragged line overrunning its measure by 1% of the word being
             // completed together with the space before it. A CJK character is a word of its own,
             // so a CJK run after the space counts from its last character, not as one long word.
@@ -1822,11 +1852,12 @@ pub(crate) fn greedy_with_tab_align(
                 && (last_ok.is_some() || glyphs.get(i - 1).is_none_or(|p| p.break_after != Some(false) && !p.no_break))
             {
                 // Overflow: break at the last opportunity, else before this glyph.
-                brk = Some(greedy_overflow_break(last_ok, glyphs, sp, start, i, last_space, w));
+                brk = Some(greedy_overflow_break(&el, last_ok, glyphs, start, i, last_space, w));
                 break;
             }
+            el.note_nbsp(g, x + adv - hang_r > w + (terminal + under_room).max(0.0) + fit_eps);
             x += adv;
-            shrink += box_sh.iter().sum::<f64>();
+            shrink += own_shrink;
             el.add_box(g, box_st, box_sh, tab_left, &mut shrink);
             if i + 1 < n && !glyphs[i + 1].is_space() && !g.no_break && g.break_after != Some(false) {
                 if g.ch == SOFT_HYPHEN {
