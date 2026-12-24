@@ -1003,12 +1003,12 @@ impl Styles {
     }
 
     /// After styles were replaced: an entry showing a stand-in of `before` that is one no longer
-    /// gives the authored name, then [`Self::prune_rule_names`].
+    /// gives the authored name. Run it before entries from another document are installed, which
+    /// may name an ordinary style that was a stand-in here; then [`Self::prune_rule_names`].
     pub fn drop_lost_stand_ins(&mut self, before: &std::collections::BTreeSet<String>) {
         for names in self.rule_names.values_mut() {
             names.retain_held(before, &self.stand_ins);
         }
-        self.prune_rule_names();
     }
 
     /// Drop the [`Self::rule_names`] entries that change nothing: a name mapped to itself where

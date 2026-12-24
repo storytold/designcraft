@@ -585,3 +585,31 @@ fn a_load_drops_an_unselected_styles_mapping_to_a_replaced_stand_in() {
     assert!(!st.stand_ins.contains("Bold (Body)"));
     assert!(st.rule_names.is_empty(), "{:?}", st.rule_names);
 }
+
+#[test]
+fn a_load_keeps_an_incoming_mapping_to_a_style_that_was_a_stand_in_here() {
+    let mut file = new_doc();
+    file.edit(|d, _| {
+        let st = d.styles_mut();
+        st.character.push(chars("Bold", None, 9.0));
+        st.character.push(chars("Other", None, 9.0));
+        st.paragraph.push(para("Body", None, 10.0));
+        let entry = [("Bold".to_string(), "Other".to_string())].into();
+        st.rule_names.insert("Body".into(), designcraft_doc::RuleNames { chars: entry, ..Default::default() });
+        Ok(())
+    })
+    .unwrap();
+    let mut s = new_doc();
+    s.edit(|d, _| {
+        let st = d.styles_mut();
+        st.character.push(chars("Other", None, 7.0));
+        st.stand_ins.insert("Other".into());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("style.load", &json!({"base64": file_of(&file)})).unwrap();
+    let st = styles(&s);
+    assert!(!st.stand_ins.contains("Other"));
+    let mapped = st.rule_names.get("Body").and_then(|n| n.chars.get("Bold"));
+    assert_eq!(mapped.map(String::as_str), Some("Other"), "{:?}", st.rule_names);
+}

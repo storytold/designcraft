@@ -424,6 +424,9 @@ fn merge(
         n
     });
     let theirs = theirs.collect();
+    // A style of the document that did not load may show a stand-in that just stopped being one.
+    // Before the incoming entries go in: they may name the ordinary style that took its place.
+    styles.drop_lost_stand_ins(&doc.styles.stand_ins);
     for (name, mut names) in rule_names {
         names.retain_held(&theirs, &styles.stand_ins);
         if names == RuleNames::default() {
@@ -432,8 +435,7 @@ fn merge(
             styles.rule_names.insert(name, names);
         }
     }
-    // A style of the document that did not load may show a stand-in that just stopped being one.
-    styles.drop_lost_stand_ins(&doc.styles.stand_ins);
+    styles.prune_rule_names();
     let looped = based_on_loop(&styles, &loaded);
     // A loaded style keeps its shortcut only while it is a chord a style may hold and no other style holds it.
     let dropped = super::style::drop_taken_shortcuts(&mut styles, &claiming);
