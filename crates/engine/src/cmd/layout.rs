@@ -8,14 +8,20 @@ use crate::{Result, Session};
 
 mod layers;
 mod margins;
+mod other_document;
 mod pages;
 mod parents;
 mod registry;
 mod sections;
 
 pub(crate) use pages::resize_pages;
-pub use registry::specs;
 pub use sections::chapter_numbering;
+
+pub fn specs() -> Vec<CommandSpec> {
+    let mut v = registry::specs();
+    v.extend(other_document::specs());
+    v
+}
 
 #[cfg(test)]
 #[path = "parent_delete_tests.rs"]
