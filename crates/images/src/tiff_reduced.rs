@@ -6,7 +6,7 @@ use craft_image_codecs::{ChannelLayout, CodecError, InkSet, Limits, SampleType, 
 use image::RgbaImage;
 
 use crate::CmykRaster;
-use crate::colour::{DisplayColour, Pixels, to_display_rgba};
+use crate::colour::{Pixels, ReadAs};
 
 /// Largest `shrink` [`decode_reduced`] accepts: 3, an eighth of each side.
 pub(crate) const MAX_SHRINK: u8 = crate::jpeg::MAX_SHRINK;
@@ -318,7 +318,7 @@ fn accumulate_group(target: &mut AccumTarget<'_>, gx: u32, gy: u32, gw: u32, gh:
 /// Decodes a TIFF at `1 / 2^shrink` (`1..=[MAX_SHRINK]`, each side rounded up) by streaming
 /// strip/tile groups through [`TiffBands`] and averaging directly into the reduced display buffer,
 /// applying the embedded ICC profile or active working CMYK profile just like [`crate::decode_rgba`].
-pub(crate) fn decode_reduced(bytes: &[u8], shrink: u8) -> Option<RgbaImage> {
+pub(crate) fn decode_reduced(bytes: &[u8], shrink: u8, read: &ReadAs) -> Option<RgbaImage> {
     let (mut bands, rw, rh, _) = open_checked(bytes, shrink)?;
     let (w, h) = bands.dimensions();
     let step = 1u32 << shrink;
@@ -370,10 +370,9 @@ pub(crate) fn decode_reduced(bytes: &[u8], shrink: u8) -> Option<RgbaImage> {
     if is_cmyk {
         let alpha = alpha_out.iter().any(|&a| a < 255).then_some(alpha_out);
         let raster = CmykRaster { width: rw, height: rh, cmyk: pixels_out, alpha };
-        return to_display_rgba(Pixels::Cmyk(raster), icc.as_deref(), &DisplayColour::active());
+        return read.display(Pixels::Cmyk(raster), icc.as_deref());
     }
     let rgba = RgbaImage::from_raw(rw, rh, pixels_out)?;
-    let Some(icc) = icc.as_deref() else { return Some(rgba) };
     let px = if is_gray { Pixels::Gray(rgba) } else { Pixels::Rgb(rgba) };
-    to_display_rgba(px, Some(icc), &DisplayColour::active())
+    read.display(px, icc.as_deref())
 }

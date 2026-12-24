@@ -46,11 +46,15 @@ impl DesignApp {
         if !designcraft_engine::cmd::book::is_book_file(path) {
             return self.open_document(path.to_string());
         }
-        let opened = self.open_file("book.open", json!({"path": path}))?;
-        if let Err(e) = self.run("window.panel.activate", json!({"panel": "book"})) {
-            log::warn!("{path}: {e}");
-        }
-        Ok(opened)
+        let path = path.to_string();
+        // Opening replaces the open book, so its unsaved changes are asked about first.
+        crate::panels::library::with_saved_book(self, "Save the changes to {name} first?", move |app, discard| {
+            let opened = app.open_file("book.open", crate::panels::library::with_discard(json!({"path": path}), discard))?;
+            if let Err(e) = app.run("window.panel.activate", json!({"panel": "book"})) {
+                log::warn!("{path}: {e}");
+            }
+            Ok(opened)
+        })
     }
 
     /// [`Self::open_path`] for the control channel's `app.open`: a book file opens in the Book
@@ -162,27 +166,99 @@ impl DesignApp {
         self.open_named_file("place.load", json!({"files": files, "append": append}), String::new())
     }
 
-    /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`,
-    /// `character` or empty for both. A native dialog's answer opens the dialog that chooses
-    /// among the file's styles; in a browser they all load when the file arrives.
+    /// Load Styles: ask the host for a document whose styles to load; `kind` is `paragraph`, `character`, `object`,
+    /// `cell`, `table`, `tableAndCell`, or empty for paragraph and character styles. A native dialog's answer opens the
+    /// dialog that chooses among the file's styles of those kinds, with both definitions of each conflicting style read
+    /// once for its comparison; in a browser they all load when the file arrives. A file that can't be read gets an
+    /// alert.
     #[track_caller]
     pub fn pick_styles(&mut self, kind: &str) -> Result<Value, String> {
         designcraft_engine::cmd::has_doc(&self.session)?;
+        let kinds: &'static [&'static str] = match kind {
+            "" => &["paragraph", "character"],
+            "paragraph" => &["paragraph"],
+            "character" => &["character"],
+            "object" => &["object"],
+            "cell" => &["cell"],
+            "table" => &["table"],
+            "tableAndCell" => &["table", "cell"],
+            _ => return Err(format!("unknown kind of style `{kind}`")),
+        };
         if let Some(open) = self.services.open_async.as_mut() {
             let purpose = if kind.is_empty() { "styles".to_string() } else { format!("styles:{kind}") };
             open(ImportRequest { purpose, target: self.session.active().map(|d| d.uid), ..Default::default() });
             return Ok(Value::Null);
         }
-        let kind = kind.to_string();
         self.ask_open("styles", file_dialogs::Bound::Document, move |app, path| {
-            let found = app.run("style.load.list", json!({"path": path}))?;
-            let of = |k: &str| if kind.is_empty() || kind == k { found[k].clone() } else { json!([]) };
-            app.ui.dialog = Some(dialogs::Dialog::new(
-                "loadStyles",
-                json!({"path": path, "paragraph": of("paragraph"), "character": of("character"), "conflicts": "redefine"}),
-            ));
+            let found = app.run("style.load.list", json!({"path": path, "describe": true})).inspect_err(|e| app.report_styles_failed(e))?;
+            let mut fields = json!({"path": path, "conflicts": "redefine"});
+            for k in ["paragraph", "character", "object", "table", "cell"] {
+                fields[k] = if kinds.contains(&k) { found[k].clone() } else { json!([]) };
+            }
+            // Bound to the document the listing compared against: OK loads into no other.
+            let mut dialog = dialogs::Dialog::new("loadStyles", fields);
+            dialog.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            app.ui.dialog = Some(dialog);
             Ok(Value::Null)
         })
+    }
+
+    /// After a Load Styles from the window (the dialog's OK, a dropped or delivered file): the status line says how many
+    /// styles came, or, when none did, that the document's own definitions were kept (`kept`: the request kept some of
+    /// the document's styles over the incoming ones) or that the document already has them, and the polite live region
+    /// reads it; what the load could not keep (an IDML file's warnings, a shortcut not kept) opens an alert titled Load
+    /// Styles.
+    pub(crate) fn report_styles_loaded(&mut self, result: &Value, kept: bool) {
+        let n: usize = designcraft_doc::StyleKind::ALL
+            .iter()
+            .map(|kind| {
+                let r = &result[kind.id()];
+                let len = |k: &str| r[k].as_array().map_or(0, Vec::len) + r[k].as_object().map_or(0, serde_json::Map::len);
+                len("added") + len("replaced") + len("renamed")
+            })
+            .sum();
+        let text = if n == 0 && kept {
+            crate::i18n::tr(&self.ui.language, "No styles loaded: the existing definitions were kept").to_owned()
+        } else if n == 0 {
+            crate::i18n::tr(&self.ui.language, "No styles loaded: this document already has them").to_owned()
+        } else {
+            crate::i18n::tr(&self.ui.language, "Loaded {n} styles").replace("{n}", &n.to_string())
+        };
+        self.status(text.clone());
+        self.ui.style_announcement = Some(text);
+        let lines: Vec<&str> = ["warnings", "shortcutsDropped"]
+            .iter()
+            .flat_map(|k| result[*k].as_array().into_iter().flatten().filter_map(Value::as_str))
+            .filter(|line| !line.is_empty())
+            .collect();
+        if !lines.is_empty() {
+            self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": "Load Styles", "message": lines.join("\n")})));
+        }
+    }
+
+    /// A Load Styles that failed (the file can't be read, the load was refused): an alert with the reason.
+    pub(crate) fn report_styles_failed(&mut self, error: &str) {
+        self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": "Load Styles", "message": error})));
+    }
+
+    /// Save Styles… (`app.saveStyles {kind, path?}`): the document's styles of `kind`, with everything they need, to a
+    /// `.designcraft` file other documents load styles from. Without `path`, a save dialog asks where.
+    pub fn save_styles(&mut self, p: &Value) -> Result<Value, String> {
+        designcraft_engine::cmd::has_doc(&self.session)?;
+        let k = p.get("kind").and_then(Value::as_str).unwrap_or_default();
+        let kind = designcraft_doc::StyleKind::parse(k).ok_or_else(|| format!("unknown kind `{k}`"))?;
+        let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_owned) else {
+            let p = p.clone();
+            return self.ask_save("Styles.designcraft", file_dialogs::Bound::Document, move |app, path| {
+                app.save_styles(&file_dialogs::with_path(&p, "path", path))
+            });
+        };
+        let saved = self.run("style.save", json!({"kinds": [kind.id()]}))?;
+        let bytes = designcraft_engine::cmd::base64_decode(saved["base64"].as_str().unwrap_or_default());
+        match self.services.write.as_mut() {
+            Some(write) => write(&path, &bytes).map(|_| json!({"path": path, "styles": saved["styles"].clone()})),
+            None => Err("no writer".into()),
+        }
     }
 
     /// Ask an asynchronous host (web) for files for `purpose`; they arrive through the inbox.
@@ -399,6 +475,11 @@ impl DesignApp {
                 shortcut_import::import_delivered(self, &file.bytes);
                 continue;
             }
+            // The preset manager asked for it, and is open while it arrives.
+            if let Some(kind) = file.request.purpose.strip_prefix("presets:") {
+                crate::presets_dialog::import_delivered(self, kind, &file.name, &file.bytes);
+                continue;
+            }
             let placing = matches!(file.request.purpose.as_str(), "place" | "drop");
             let mut group = vec![];
             if cursor_image(&file) {
@@ -451,18 +532,48 @@ impl DesignApp {
         }
     }
 
+    /// `style.load` of a delivered file (`params`: its name and bytes) for the kinds `kind` asked for (`""` or
+    /// `":paragraph"`, `":character"`, `":object"`, `":cell"`, `":table"`, `":tableAndCell"`): paragraph and character
+    /// styles load as the command loads them by default; object, cell and table styles load by name, every one of the
+    /// kinds asked for.
+    fn load_delivered_styles(&mut self, kind: &str, mut params: Value) -> Result<Value, String> {
+        match kind {
+            ":paragraph" => params["character"] = json!([]),
+            ":character" => params["paragraph"] = json!([]),
+            ":object" | ":cell" | ":table" | ":tableAndCell" => {
+                let found = self.run("style.load.list", params.clone())?;
+                let names = |k: &str| -> Vec<String> {
+                    found[k].as_array().into_iter().flatten().filter_map(|row| row["name"].as_str()).map(str::to_string).collect()
+                };
+                params["paragraph"] = json!([]);
+                params["character"] = json!([]);
+                match kind {
+                    ":object" => params["object"] = json!(names("object")),
+                    ":cell" => params["cell"] = json!(names("cell")),
+                    ":table" => params["table"] = json!(names("table")),
+                    _ => {
+                        params["cell"] = json!(names("cell"));
+                        params["table"] = json!(names("table"));
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.run("style.load", params)
+    }
+
     /// Imports `file`; a placed one is added to the place cursor when `append`.
     fn import_file(&mut self, file: ImportedFile, append: bool) -> Result<Value, String> {
         let format = craft_file_formats::detect(&file.name, &file.bytes);
         if let Some(kind) = file.request.purpose.strip_prefix("styles") {
             self.activate_import_target(&file.request)?;
-            let mut params = json!({"name": file.name, "base64": designcraft_engine::cmd::base64_encode(&file.bytes)});
-            match kind {
-                ":paragraph" => params["character"] = json!([]),
-                ":character" => params["paragraph"] = json!([]),
-                _ => {}
+            let params = json!({"name": file.name, "base64": designcraft_engine::cmd::base64_encode(&file.bytes)});
+            let loaded = self.load_delivered_styles(kind, params);
+            match &loaded {
+                Ok(done) => self.report_styles_loaded(done, false),
+                Err(e) => self.report_styles_failed(e),
             }
-            return self.run("style.load", params);
+            return loaded;
         }
         // A zipped package (a document with its Document Fonts) opens like the document.
         let layout = opens_as_document(&file.name)
@@ -643,8 +754,57 @@ impl DesignApp {
     }
 
     /// [`Self::open_file`] for a command whose params don't name the file: `file` is shown in the
-    /// alert or warnings.
-    pub fn open_named_file(&mut self, cmd: &str, params: Value, file: String) -> Result<Value, String> {
+    /// alert or warnings. A document open asks the profile questions Color Settings turn on
+    /// (`askProfiles`); the alert shows before the warnings.
+    pub fn open_named_file(&mut self, cmd: &str, mut params: Value, file: String) -> Result<Value, String> {
+        if matches!(cmd, "file.open" | "file.openBytes" | "file.openRecent" | "file.openPackage")
+            && let Some(o) = params.as_object_mut()
+        {
+            o.entry("askProfiles").or_insert(json!(true));
+        }
+        // A profile alert waiting for its answer stays in front: what this open shows waits behind it.
+        let queue = self.profile_alert_waits();
+        let held = if queue { self.ui.dialog.take() } else { None };
+        let r = self.show_open_result(cmd, params, file);
+        if queue {
+            if let Some(shown) = self.ui.dialog.take() {
+                // What a finished open shows is about the document it opened (or placed into), which is active now.
+                let doc = r.as_ref().ok().and(self.session.active()).map(|st| (st.uid, st.identity_epoch));
+                self.queued_open_dialogs.push_back((doc, shown));
+            }
+            self.ui.dialog = held;
+        }
+        r
+    }
+
+    /// Whether an open's profile alert is waiting for its answer, shown or with dialogs of later opens queued behind
+    /// it.
+    pub(crate) fn profile_alert_waits(&self) -> bool {
+        self.ui.dialog.as_ref().is_some_and(|d| d.id == "profileAlert") || !self.queued_open_dialogs.is_empty()
+    }
+
+    /// The next dialog an open queued behind a profile alert, once no dialog is open. The document it is about comes
+    /// forward for it; a dialog whose document was closed since is dropped.
+    pub(crate) fn show_queued_open_dialog(&mut self) {
+        while self.ui.dialog.is_none()
+            && let Some((doc, d)) = self.queued_open_dialogs.pop_front()
+        {
+            if doc.is_none_or(|doc| self.activate_document(doc)) {
+                self.ui.dialog = Some(d);
+            }
+        }
+    }
+
+    /// Brings the open document `doc` (`uid`, `identity_epoch`) forward → whether it is active; false once it was
+    /// closed or replaced.
+    fn activate_document(&mut self, doc: (u64, u64)) -> bool {
+        let Some(i) = self.session.documents().iter().position(|st| (st.uid, st.identity_epoch) == doc) else { return false };
+        self.session.active_index() == Some(i) || self.run("file.activate", json!({"index": i})).is_ok()
+    }
+
+    /// [`Self::open_named_file`]'s run and the dialogs it shows: an alert for a failure, else the warnings and the
+    /// profile questions.
+    fn show_open_result(&mut self, cmd: &str, params: Value, file: String) -> Result<Value, String> {
         let r = self.run(cmd, params);
         if let Err(e) = &r {
             let title = if cmd == "file.place" || cmd == "place.load" { "Can't Place the File" } else { "Can't Open the File" };
@@ -654,8 +814,69 @@ impl DesignApp {
             self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": e})));
         } else if let Ok(result) = &r {
             self.show_warnings("Import Warnings", &file, result);
+            self.ask_open_profiles(&file, result);
         }
         r
+    }
+
+    /// The `profileQuestions` of an open in the profile alert. The dialog the open showed already
+    /// (Import Warnings, Find Font) waits behind it and shows when the alert closes.
+    fn ask_open_profiles(&mut self, file: &str, result: &Value) {
+        let Some(questions) = result.get("profileQuestions").and_then(Value::as_array).filter(|q| !q.is_empty()) else { return };
+        let after = self.ui.dialog.take().map_or(Value::Null, |d| json!({"id": d.id, "fields": d.fields}));
+        let profiles = self.session.execute("color.settings", &json!({})).map(|s| s["profiles"].clone()).unwrap_or_default();
+        let extra = json!({"file": file, "after": after, "profiles": profiles});
+        let extra = extra.as_object().cloned().unwrap_or_default();
+        self.ui.dialog = Some(dialogs::colormgmt_forms::profile_alert_dialog(self, questions.clone(), extra));
+    }
+
+    /// A Paste, Paste in Place or Paste Into chosen in the window asks before taking pasted
+    /// colours into this document's profiles, when Color Settings say so: `askProfiles` goes with
+    /// a paste that has no answers yet. `window` is false for a command a control request runs
+    /// (`engine.execute`, a script), which doesn't ask. Keys and clicks a control client sends to
+    /// the window do ask, though they paste from the control clipboard.
+    pub(super) fn ask_paste_profiles(id: &str, params: &mut Value, window: bool) {
+        if window
+            && asks_paste_profiles(id)
+            && let Some(o) = params.as_object_mut()
+            && !o.contains_key("profiles")
+        {
+            o.insert("askProfiles".into(), json!(true));
+        }
+    }
+
+    /// A paste the engine answered with a `profileQuestion` (nothing was pasted): the profile
+    /// alert asks it, and its OK runs the same paste again with the answers, over the objects and
+    /// formatted text taken from the clipboard now (`dropped`: what they lose). Returns whether it
+    /// asked.
+    pub(super) fn ask_paste_question(&mut self, id: &str, params: &Value, result: &Result<Value, String>, dropped: &[String]) -> bool {
+        let Some(question) =
+            result.as_ref().ok().and_then(|r| r.get("profileQuestion")).and_then(Value::as_object).filter(|_| asks_paste_profiles(id))
+        else {
+            return false;
+        };
+        let questions: Vec<Value> = ["rgb", "cmyk"]
+            .into_iter()
+            .filter_map(|model| {
+                let q = question.get(model)?;
+                Some(json!({"model": model, "kind": "paste", "document": q["from"], "working": q["to"]}))
+            })
+            .collect();
+        if questions.is_empty() {
+            return false;
+        }
+        let mut again = params.clone();
+        if let Some(o) = again.as_object_mut() {
+            o.remove("askProfiles");
+        }
+        self.asked_paste = Some(crate::AskedPaste {
+            clipboard: self.session.clipboard.clone(),
+            text_clipboard: self.session.text_clipboard.clone(),
+            dropped: dropped.to_vec(),
+        });
+        let extra = json!({"paste": true, "pasteCommand": id, "pasteParams": again}).as_object().cloned().unwrap_or_default();
+        self.ui.dialog = Some(dialogs::colormgmt_forms::profile_alert_dialog(self, questions, extra));
+        true
     }
 
     /// The `warnings` of an import or export `result` about `file`: in the status line, and in an
@@ -825,6 +1046,11 @@ impl DesignApp {
             ctx.send_viewport_cmd(command);
         }
     }
+}
+
+/// The paste commands that ask the profile question Paste asks.
+fn asks_paste_profiles(id: &str) -> bool {
+    matches!(id, "edit.paste" | "edit.pasteInPlace" | "edit.pasteInto")
 }
 
 /// The last component of a delivered file's name (either kind of separator).
@@ -1714,7 +1940,7 @@ pub(crate) mod browser_import_tests {
             app.services.inbox.as_ref().unwrap().lock().unwrap().push(ImportedFile { request: request.clone(), name: name.into(), bytes: png(200) });
         }
         app.drain_inbox();
-        assert_eq!(app.ui.status, "Bildimport bei geöffnetem Dialog abgebrochen");
+        assert_eq!(app.ui.status, crate::i18n::tr("de", "Image import cancelled while a dialog is open"));
         assert!(app.ui.dialog.is_some());
         assert!(app.session.loaded.is_none());
     }
@@ -1925,9 +2151,12 @@ mod load_styles_tests {
         app.settle_dialogs();
         let d = app.ui.dialog.as_mut().expect("the Load Styles dialog");
         let row = |name: &str, conflict: bool| json!({"name": name, "conflict": conflict});
+        // Each row's name and conflict; a conflicting row also carries both definitions for the comparison.
+        let rows =
+            |v: &Value| -> Vec<Value> { v.as_array().unwrap().iter().map(|r| json!({"name": r["name"], "conflict": r["conflict"]})).collect() };
         assert_eq!(d.id, "loadStyles");
-        assert_eq!(d.fields["paragraph"], json!([row("[Basic Paragraph]", false), row("Body", true), row("Head", false)]));
-        assert_eq!(d.fields["character"], json!([row("Lead", false)]));
+        assert_eq!(rows(&d.fields["paragraph"]), [row("[Basic Paragraph]", false), row("Body", true), row("Head", false)]);
+        assert_eq!(rows(&d.fields["character"]), [row("Lead", false)]);
         // Lead is unchecked; the rest loads, and Body takes the file's definition.
         d.fields["character"][0]["on"] = json!(false);
         dialogs::confirm(&mut app).unwrap();
@@ -1978,6 +2207,9 @@ mod load_styles_tests {
         let d = h.state().app.ui.dialog.as_ref().unwrap();
         assert_eq!(d.fields["paragraph"][4]["on"], false);
         assert_eq!(d.fields["paragraph"][0], 1, "what is no style row stays as it is");
+        // With a row ticked again, OK reaches the load, which can't read the file.
+        let button = h.get_by_label("Select All").rect().center();
+        test_window::click_at(&mut h, button);
         assert!(dialogs::confirm(&mut h.state_mut().app).is_err(), "there is no file `x`");
     }
 
@@ -2024,6 +2256,22 @@ mod load_styles_tests {
         assert_eq!(app.session.active_index(), Some(0));
         assert_eq!(names(&app), (vec![], vec!["Lead".to_string()]));
         assert!(app.session.documents()[1].doc.styles.char_style("Lead").is_none());
+    }
+
+    /// OK with another document in front keeps the dialog open and says why inside it, read out to
+    /// a screen reader, so a user whose focus stays in the dialog learns why nothing loaded.
+    #[test]
+    fn ok_in_another_document_says_why_inside_the_dialog() {
+        let (mut app, path) = app_and_file("other-document");
+        app.run("app.loadCharacterStyles", json!({})).unwrap();
+        app.settle_dialogs();
+        app.run("file.new", json!({})).unwrap();
+        assert!(dialogs::confirm(&mut app).is_err());
+        std::fs::remove_file(&path).unwrap();
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert_eq!(d.id, "loadStyles");
+        assert!(d.fields.get("status").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()), "the dialog's status line says why");
+        assert!(d.announce_status, "and the status is read out");
     }
 }
 
