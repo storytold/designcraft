@@ -3187,7 +3187,7 @@ How to read an entry:
 **Unlock All on Spread** · menu: Object · shortcut: `Cmd+Alt+L`
 
 ```text
-{}
+{} — the objects it unlocks become the selection, except hidden ones and those on a locked or hidden layer
 ```
 
 ## page
