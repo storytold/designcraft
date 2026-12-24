@@ -62,7 +62,7 @@ pub fn grow_overset(d: &mut Document) -> bool {
             let Some(tf) = item.text_frame() else { continue };
             let rp = tf.options.auto_size_ref;
             let old_path = item.path.clone();
-            // What the neighbours show before the first resize: measured only if the frame must grow.
+            // The document before the first resize: kept only if the frame must grow.
             let mut before = None;
             let mut cured = false;
             // The grown frame can reach wrap the stored one didn't: measure again with it.
@@ -73,7 +73,7 @@ pub fn grow_overset(d: &mut Document) -> bool {
                 if nw <= old.width() + EPS && nh <= old.height() + EPS {
                     break;
                 }
-                before.get_or_insert_with(|| neighbour_extents(d, fid, sid));
+                before.get_or_insert_with(|| d.clone());
                 if !resize(d, fid, anchor_rect(old, nw, nh, rp)) {
                     break;
                 }
@@ -83,7 +83,7 @@ pub fn grow_overset(d: &mut Document) -> bool {
                 }
             }
             let Some(before) = before else { continue };
-            if cured && before.iter().all(|(other, shown)| shown_extent(d, *other).shows_at_least(shown)) {
+            if cured && neighbours_keep_text(&before, d, fid, sid) {
                 grew = true;
             } else if let Some(it) = d.item_mut(fid) {
                 it.path = old_path;
@@ -110,6 +110,7 @@ struct ShownExtent {
 }
 
 impl ShownExtent {
+    /// Whether this shows all the text and table rows that `before` showed.
     fn shows_at_least(&self, before: &Self) -> bool {
         self.overset_byte >= before.overset_byte && self.table_rows >= before.table_rows
     }
@@ -123,35 +124,82 @@ fn shown_extent(d: &Document, sid: StoryId) -> ShownExtent {
     }
 }
 
-/// The stories that resizing frame `fid` of story `sid` could hide text of, with how far each shows
-/// now. None unless the frame's top-level item holds text wrap or `sid` anchors wrapping objects.
-///
-/// They are the stories with a frame on the frame's spread or on a spread of a story that has a frame
-/// there and anchors wrapping objects, which reflow can move. That is one hop, as composition takes
-/// anchored wrap ([`designcraft_compose::compose_story`] composes a story's neighbours without
-/// theirs).
+/// Whether the stories next to frame `fid` of story `sid` still show in `after` all they showed in
+/// `before`, the document before the frame was resized.
 ///
 /// Only the overset byte and table rows are compared ([`ShownExtent`]): text clipped inside a
 /// fixed-height table cell and footnotes are not measured.
-fn neighbour_extents(d: &Document, fid: ItemId, sid: StoryId) -> Vec<(StoryId, ShownExtent)> {
-    let Some(loc) = d.find(fid) else { return Vec::new() };
-    let mut wraps = d.story(sid).is_some_and(wrap::has_wrapping_objects);
-    if let Some(top) = loc.path.first().and_then(|&i| d.spread(loc.spread)?.items.get(i)) {
+fn neighbours_keep_text(before: &Document, after: &Document, fid: ItemId, sid: StoryId) -> bool {
+    affected_stories(before, after, fid, sid).into_iter().all(|other| shown_extent(after, other).shows_at_least(&shown_extent(before, other)))
+}
+
+/// The stories other than `sid` that resizing frame `fid` of story `sid`, from `before` to `after`,
+/// can reflow. None unless the frame's top-level item holds text wrap or `sid` anchors wrapping
+/// objects.
+///
+/// They are the stories with a frame on the frame's spread, or on a spread where an anchored wrap
+/// object of a story on the frame's spread moved, appeared or disappeared. That is one hop, as
+/// composition takes anchored wrap: [`designcraft_compose::compose_story`] composes each neighbour
+/// without its own neighbours' anchored wrap. So only the wrapping stories on the frame's spread
+/// are composed here.
+pub(crate) fn affected_stories(before: &Document, after: &Document, fid: ItemId, sid: StoryId) -> Vec<StoryId> {
+    let Some(loc) = after.find(fid) else { return Vec::new() };
+    let mut wraps = after.story(sid).is_some_and(wrap::has_wrapping_objects);
+    if let Some(top) = loc.path.first().and_then(|&i| after.spread(loc.spread)?.items.get(i)) {
         top.walk(&mut |it| wraps |= it.has_wrap());
     }
     if !wraps {
         return Vec::new();
     }
-    let on = |frames: &[ItemId], spreads: &[_]| frames.iter().any(|&f| d.find(f).is_some_and(|l| spreads.contains(&l.spread)));
+    let has_frame_on = |frames: &[ItemId], spreads: &[_]| frames.iter().any(|&f| after.find(f).is_some_and(|l| spreads.contains(&l.spread)));
     let mut spreads = vec![loc.spread];
-    for story in d.stories.values().filter(|st| wrap::has_wrapping_objects(st) && on(&st.frames, &[loc.spread])) {
-        for at in story.frames.iter().filter_map(|&f| d.find(f)) {
-            if !spreads.contains(&at.spread) {
-                spreads.push(at.spread);
+    for (&id, _) in after.stories.iter().filter(|(_, st)| wrap::has_wrapping_objects(st) && has_frame_on(&st.frames, &[loc.spread])) {
+        let (was, is) = (wrap_placements(before, id), wrap_placements(after, id));
+        let moved = was.iter().filter(|p| !is.iter().any(|q| p.same(q))).chain(is.iter().filter(|q| !was.iter().any(|p| p.same(q))));
+        for frame_loc in moved.filter_map(|p| after.find(p.frame)) {
+            if !spreads.contains(&frame_loc.spread) {
+                spreads.push(frame_loc.spread);
             }
         }
     }
-    d.stories.iter().filter(|(id, st)| **id != sid && on(&st.frames, &spreads)).map(|(&id, _)| (id, shown_extent(d, id))).collect()
+    after.stories.iter().filter(|(id, st)| **id != sid && has_frame_on(&st.frames, &spreads)).map(|(&id, _)| id).collect()
+}
+
+/// Where a wrapping anchored object is placed: the frame, and its box in that frame's inner space.
+struct WrapPlacement {
+    frame: ItemId,
+    /// Index in the story's objects.
+    index: usize,
+    rect: Rect,
+}
+
+impl WrapPlacement {
+    fn same(&self, o: &Self) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < EPS;
+        self.frame == o.frame
+            && self.index == o.index
+            && near(self.rect.x0, o.rect.x0)
+            && near(self.rect.y0, o.rect.y0)
+            && near(self.rect.x1, o.rect.x1)
+            && near(self.rect.y1, o.rect.y1)
+    }
+}
+
+/// The wrapping anchored objects of story `sid` as its neighbours see them: composed without their
+/// anchored wrap.
+fn wrap_placements(d: &Document, sid: StoryId) -> Vec<WrapPlacement> {
+    let Some(story) = d.story(sid) else { return Vec::new() };
+    let cs = wrap::compose_specs_among(d, story, &frame_specs(d, sid), &ComposeOptions::default(), &[]);
+    let mut out = Vec::new();
+    for ft in &cs.frames {
+        for o in &ft.objects {
+            if story.objects.get(o.index).is_some_and(|obj| obj.item.has_wrap() && !obj.item.hidden) {
+                let rect = Rect::new(o.origin.x, o.origin.y, o.origin.x + o.size.0, o.origin.y + o.size.1);
+                out.push(WrapPlacement { frame: ft.frame, index: o.index, rect });
+            }
+        }
+    }
+    out
 }
 
 /// Resize the frames `todo` to fit their text. Measuring is exact, so the second pass only

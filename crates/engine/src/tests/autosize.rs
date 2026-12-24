@@ -666,3 +666,33 @@ fn moved_anchor_case(x: f64, grows: bool) {
     assert_eq!(grew, grows, "story at {x}");
     assert_eq!(d.item(a).unwrap().inner_bounds() == before, !grows, "story at {x}");
 }
+
+/// A wrapping story threaded across many spreads next to the growing frame, whose growth moves none
+/// of its anchored objects: only the stories on the frame's spread are compared.
+#[test]
+fn grow_overset_compares_only_the_frames_spread_when_no_anchor_moves() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 6, "facingPages": false})).unwrap();
+    let (a, a_sid) = frame(&mut s, [30.0, 30.0, 80.0, 70.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+    let (mut last, _) = frame(&mut s, [400.0, 30.0, 480.0, 90.0], json!({}));
+    let mut b_sid = None;
+    for spread in 1..6 {
+        let next =
+            s.execute("frame.create", &json!({"spread": spread, "rect": [400.0, 30.0, 480.0, 90.0], "content": "text"})).unwrap()["id"].clone();
+        let threaded = s.execute("text.thread", &json!({"from": last.0, "to": next})).unwrap();
+        b_sid = threaded["story"].as_u64().map(StoryId);
+        last = ItemId(next.as_u64().unwrap());
+    }
+    let b_sid = b_sid.unwrap();
+    let c = s.execute("frame.create", &json!({"spread": 3, "rect": [100.0, 30.0, 180.0, 90.0], "content": "text"})).unwrap();
+    let c_sid = StoryId(c["story"].as_u64().unwrap());
+    let mut d = (*s.doc().unwrap().doc).clone();
+    d.set_story_text(a_sid, "A single long line that is wider than 50 points").unwrap();
+    d.set_story_text(b_sid, &"b\n".repeat(20)).unwrap();
+    d.set_story_text(c_sid, "c").unwrap();
+    anchor_wrap_at(&mut d, b_sid, 0, ItemId(9998), Rect::new(0.0, 0.0, 40.0, 14.0));
+    d.item_mut(a).unwrap().wrap.mode = designcraft_doc::WrapMode::BoundingBox;
+    let before = d.clone();
+    assert!(crate::autosize::grow_overset(&mut d));
+    assert_eq!(crate::autosize::affected_stories(&before, &d, a, a_sid), vec![b_sid]);
+}
