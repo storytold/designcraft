@@ -4,7 +4,7 @@ use super::{Affine, BlendMode, Compose, DcBlend, Document, Item, Mix, Rect, Rend
 const CMYK_N: usize = 17;
 
 /// The sRGB → working CMYK table for the current colour settings (17³, built once per settings,
-/// trilinear);
+/// trilinear), in the after-blending intent of the document shown;
 /// sample it with [`cmyk_in`]. Fetch it once for many pixels.
 pub(crate) fn cmyk_table() -> std::sync::Arc<Vec<[f32; 4]>> {
     const N: usize = CMYK_N;
@@ -17,9 +17,8 @@ pub(crate) fn cmyk_table() -> std::sync::Arc<Vec<[f32; 4]>> {
         _ => {
             let cms = designcraft_color::cms::active();
             let step = |i: usize| i as f32 / (N - 1) as f32;
-            let t: Vec<[f32; 4]> = (0..N * N * N)
-                .map(|i| cms.srgb_to_cmyk([step(i / (N * N)), step(i / N % N), step(i % N)], designcraft_color::cms::Intent::RelativeColorimetric))
-                .collect();
+            let t: Vec<[f32; 4]> =
+                (0..N * N * N).map(|i| cms.srgb_to_cmyk([step(i / (N * N)), step(i / N % N), step(i % N)], settings.blend_intent())).collect();
             let t = std::sync::Arc::new(t);
             *g = Some((settings, t.clone()));
             t
@@ -54,7 +53,7 @@ pub(crate) fn cmyk_in(table: &[[f32; 4]], rgb: [f32; 3]) -> [f32; 4] {
 pub(crate) fn effect_reach(doc: &Document) -> f64 {
     let mut reach = 0.0;
     let mut add = |it: &Item| {
-        if it.effects.any() {
+        if it.any_effects() {
             reach += fx::outset(it) + 144.0;
         }
     };
@@ -73,7 +72,7 @@ pub(crate) fn effect_reach(doc: &Document) -> f64 {
 /// (an anchored object in a story): then [`effect_reach`] covers it.
 pub(crate) fn image_effect_reach(doc: &Document, g: &designcraft_doc::Graphic) -> Option<f64> {
     fn find(it: &Item, g: &designcraft_doc::Graphic, around: f64, depth: usize) -> Option<f64> {
-        let reach = around + if it.effects.any() { fx::outset(it) + 144.0 } else { 0.0 };
+        let reach = around + if it.any_effects() { fx::outset(it) + 144.0 } else { 0.0 };
         if it.graphic().is_some_and(|own| std::ptr::eq(own, g)) {
             return Some(reach);
         }
@@ -314,7 +313,16 @@ pub(crate) fn spread_blends(doc: &Document, sp: &designcraft_doc::Spread) -> boo
         let fx_blends = |e: &designcraft_doc::Effects| {
             (e.outer_glow.on && e.outer_glow.mode != Default::default()) || (e.drop_shadow.on && e.drop_shadow.mode != Default::default())
         };
-        it.walk(&mut |i| any |= i.blend != Default::default() || fx_blends(&i.effects));
+        // A level with a blend mode, or whose shadow or glow has one, blends with the objects below
+        // as well when the object itself doesn't make a layer.
+        it.walk(&mut |i| {
+            any |= i.blend != Default::default()
+                || fx_blends(&i.effects)
+                || crate::fx::PART_LEVELS
+                    .into_iter()
+                    .filter_map(|l| crate::fx::level_of(i, l))
+                    .any(|t| t.blend != Default::default() || fx_blends(&t.effects))
+        });
         any
     };
     sp.items.iter().any(|i| blends(i)) || doc.parents.iter().any(|p| p.items.iter().any(|i| blends(i)))
@@ -346,44 +354,117 @@ pub fn blend_mode(b: DcBlend) -> BlendMode {
 /// View › Proof Colors: simulate the proof target (a press, another RGB space, colour-vision
 /// deficiencies) through the active colour settings' proof table.
 pub fn proof_view(img: &mut Rendered, setup: &designcraft_color::cms::ProofSetup) {
+    proof_pass(img, setup, 0);
+}
+
+/// [`proof_view`] on up to `threads` threads besides the caller's (a [`crate::Renderer`]'s).
+pub(crate) fn proof_pass(img: &mut Rendered, setup: &designcraft_color::cms::ProofSetup, threads: u16) {
     let lut = designcraft_color::cms::active().proof_lut(setup);
-    for px in img.pixels.as_chunks_mut::<4>().0 {
-        let a = px[3];
-        if a == 0 {
-            continue;
-        }
-        // Premultiplied → straight, proof, back.
-        let k = 255.0 / a as f32;
-        let rgb = [px[0], px[1], px[2]].map(|v| ((v as f32 * k).round()).min(255.0) as u8);
-        let out = lut.apply8(rgb);
-        for i in 0..3 {
-            px[i] = ((out[i] as u32 * a as u32 + 127) / 255) as u8;
-        }
+    if img.pixels.len() as u64 != u64::from(img.width) * u64::from(img.height) * 4 {
+        // Not width × height pixels: no rows to split, every pixel present still proofed.
+        lut.apply_premul(&mut img.pixels);
+        return;
     }
+    let area = Rect::new(0.0, 0.0, f64::from(img.width), f64::from(img.height));
+    lut_area(img, area, &lut, threads);
 }
 
 /// A CMYK transparency blend space on screen: the pixels of `area` (device space) through the
 /// working CMYK profile and back, as a spread composited in that space looks.
-pub(crate) fn blend_space_view(img: &mut Rendered, area: Rect) {
+pub(crate) fn blend_space_view(img: &mut Rendered, area: Rect, threads: u16) {
     use designcraft_color::cms::{ProofSetup, ProofTarget};
     let lut = designcraft_color::cms::active().proof_lut(&ProofSetup { target: ProofTarget::WorkingCmyk, ..Default::default() });
-    let (w, h) = (img.width as i64, img.height as i64);
-    let (x0, y0) = ((area.x0.floor() as i64).clamp(0, w), (area.y0.floor() as i64).clamp(0, h));
-    let (x1, y1) = ((area.x1.ceil() as i64).clamp(0, w), (area.y1.ceil() as i64).clamp(0, h));
-    for y in y0..y1 {
-        let row = &mut img.pixels[((y * w + x0) * 4) as usize..((y * w + x1) * 4) as usize];
-        for px in row.as_chunks_mut::<4>().0 {
-            let a = px[3];
-            if a == 0 {
-                continue;
-            }
-            let k = 255.0 / a as f32;
-            let rgb = [px[0], px[1], px[2]].map(|v| ((v as f32 * k).round()).min(255.0) as u8);
-            let out = lut.apply8(rgb);
-            for i in 0..3 {
-                px[i] = ((out[i] as u32 * a as u32 + 127) / 255) as u8;
+    lut_area(img, area, &lut, threads);
+}
+
+/// Fewer pixels than this go through a proof table on the calling thread alone.
+const PARALLEL_PIXELS: usize = 1 << 16;
+
+/// The pixels of `area` (device space, clamped to the image) through `lut`, in bands of rows
+/// shared by the calling thread and up to `threads` more.
+fn lut_area(img: &mut Rendered, area: Rect, lut: &designcraft_color::cms::ProofLut, threads: u16) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (w, h) = (img.width as usize, img.height as usize);
+    let clamp = |v: f64, max: usize| if v.is_nan() { 0 } else { v.clamp(0.0, max as f64) as usize };
+    let (x0, y0) = (clamp(area.x0.floor(), w), clamp(area.y0.floor(), h));
+    let (x1, y1) = (clamp(area.x1.ceil(), w), clamp(area.y1.ceil(), h));
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let Some(rows) = img.pixels.get_mut(y0 * w * 4..y1 * w * 4) else { return };
+    let proof_rows = |rows: &mut [u8]| {
+        for row in rows.chunks_exact_mut(w * 4) {
+            lut.apply_premul(&mut row[x0 * 4..x1 * 4]);
+        }
+    };
+    let n = y1 - y0;
+    let helpers = if n * (x1 - x0) < PARALLEL_PIXELS { 0 } else { usize::from(threads).min(n - 1) };
+    if helpers == 0 {
+        proof_rows(rows);
+        return;
+    }
+    // Each band is taken by whichever thread gets to it first, so a helper thread that can't be
+    // started leaves its share to the others.
+    let bands: Vec<std::sync::Mutex<&mut [u8]>> = rows.chunks_mut(n.div_ceil(helpers + 1) * w * 4).map(std::sync::Mutex::new).collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(band) = bands.get(next.fetch_add(1, Ordering::Relaxed)) {
+            proof_rows(&mut band.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..bands.len() {
+            let _ = std::thread::Builder::new().name("designcraft-proof".into()).spawn_scoped(s, work);
+        }
+        work();
+    });
+}
+
+#[cfg(test)]
+mod lut_area_tests {
+    use super::*;
+
+    /// A proof split over threads gives the one-thread result, inside its area only: bands that
+    /// don't divide the rows evenly, an area with fractional edges, partly transparent pixels
+    /// and runs of repeated pixels.
+    #[test]
+    fn a_proof_split_over_threads_matches_one_thread_inside_its_area_only() {
+        let (w, h) = (701u32, 403u32);
+        let pixels: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let j = i / 3;
+                let a = [255u32, 255, 128, 0, 254][(j % 5) as usize];
+                let rgb = [j % 256, j / 7 % 256, j / 251 % 256].map(|v| ((v * a + 127) / 255) as u8);
+                [rgb[0], rgb[1], rgb[2], a as u8]
+            })
+            .collect();
+        let original = Rendered { width: w, height: h, pixels };
+        let area = Rect::new(13.4, 7.6, 650.2, 399.0);
+        let (x0, y0, x1, y1) = (13, 7, 651, 399);
+        let mut one = original.clone();
+        blend_space_view(&mut one, area, 0);
+        let mut many = original.clone();
+        blend_space_view(&mut many, area, 5);
+        assert!(one.pixels == many.pixels, "threads change the result");
+        let mut changed = 0;
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i = (y * w as usize + x) * 4;
+                let (before, after) = (&original.pixels[i..i + 4], &one.pixels[i..i + 4]);
+                if !(x0..x1).contains(&x) || !(y0..y1).contains(&y) {
+                    assert_eq!(before, after, "({x}, {y}) is outside the area");
+                }
+                changed += usize::from(before != after);
             }
         }
+        assert!(changed > 1000, "the area was proofed");
+        // The whole image, as Proof Colors does it.
+        let setup = designcraft_color::cms::ProofSetup::default();
+        let mut one = original.clone();
+        proof_view(&mut one, &setup);
+        let mut many = original;
+        proof_pass(&mut many, &setup, 7);
+        assert!(one.pixels == many.pixels, "threads change the whole-image proof");
     }
 }
 
@@ -467,6 +548,7 @@ mod plate_tests {
         let mut d = Document::new(&NewDocument::default());
         let lid = d.default_layer();
         let graphic = |aid| designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset: aid,
             size: (100.0, 100.0),
@@ -477,6 +559,7 @@ mod plate_tests {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         };
         let item = |d: &mut Document, shadow: f64, with_graphic: bool| {
             let mut it = Item::new(

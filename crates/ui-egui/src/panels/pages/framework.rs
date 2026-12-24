@@ -39,7 +39,6 @@ use super::{
     select_spread_pages, spread_label, spread_range, thumb, tile_width, toggle_page_selection, truncate,
 };
 use crate::DesignApp;
-use crate::icons;
 use crate::theme::Tokens;
 
 /// What a [`PageCell`] is for.
@@ -330,19 +329,6 @@ impl Component for PageCell<'_> {
         PageCellOutput { response: cx.response.clone(), click: self.click, dropped: self.dropped, moved: self.moved }
     }
 }
-
-/// The glyph of one of the app's own icons.
-#[derive(craft_ui::contract::MemoProps)]
-struct PanelIcon(&'static str);
-
-impl craft_ui_widgets::primitives::Glyph for PanelIcon {
-    fn paint(&self, painter: &egui::Painter, _tokens: &craft_ui_widgets::style::UiTokens, rect: egui::Rect, color: egui::Color32, _mirrored: bool) {
-        icons::paint(painter, rect, self.0, color);
-    }
-}
-
-/// The glyph of the New Parent row.
-static NEW_PARENT_ICON: PanelIcon = PanelIcon("plus");
 
 fn full_uv() -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
@@ -677,7 +663,7 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
                 })
                 .show_items(ui, &source, &mut |key, _| {
                     if *key == ParentKey::New {
-                        return ListRow::new(new_label.clone()).icon(IconSpec::glyph(&NEW_PARENT_ICON));
+                        return ListRow::new(new_label.clone()).icon(IconSpec::svg(crate::icons::id("plus")));
                     }
                     let row = match key {
                         ParentKey::Parent(id) => p.rows.iter().find(|row| row.parent.is_some_and(|(_, held)| held == *id)),
@@ -842,13 +828,15 @@ fn parent_tile(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document
 /// stand side by side, each a column with its header.
 fn pages(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan, drop: &mut Option<PageDrop>) {
     let scroll = if p.columns { Scroll::both() } else { Scroll::vertical() };
-    Stack::new().id_salt("pages_spreads").fill_width().scroll(scroll).room_height(p.pages_h).show(ui, |ui, _| {
+    let room = Rect::from_min_size(ui.available_rect_before_wrap().min, vec2(ui.available_width(), p.pages_h));
+    Stack::new().id_salt("pages_spreads").scroll(scroll).show_at_taking_room(ui, room, |ui, _| {
         ui.add_space(4.0);
         let trailing = if p.columns { layout_columns(app, ui, doc, p, drop) } else { spreads(app, ui, doc, p, 0..doc.spreads.len(), drop) };
-        // Right-click on the empty part of the panel: the short menu.
-        let rest = ui.available_rect_before_wrap();
-        // A point short of the view, so the empty part never makes the region scroll that has nothing to scroll to.
-        let (_, empty) = ui.allocate_space(vec2(ui.available_width(), (rest.height() - 1.0).max(8.0)));
+        // Right-click on the empty part of the panel: the short menu. The content takes a strip under the last spread; the
+        // rest of the view below it is empty too, but no content, so it gives the region nothing to scroll to.
+        let (_, strip) = ui.allocate_space(vec2(0.0, 8.0));
+        let view = ui.clip_rect();
+        let empty = Rect::from_x_y_ranges(view.x_range(), strip.min.y..=strip.max.y.max(view.max.y));
         let out = PageCell::plain().id_salt("pages_empty").show_at(ui, empty);
         if let Some(line) = trailing {
             let visible_empty = empty.intersect(ui.clip_rect());
@@ -903,8 +891,7 @@ fn layout_columns(
         }
         let (_, rect) = ui.allocate_space(vec2(28.0, LAYOUT_HEADER_H));
         let label = crate::i18n::tr(&app.ui.language, "Create Alternate Layout…").to_owned();
-        let glyph = PanelIcon("plus");
-        let add = IconButton::new(IconSpec::glyph(&glyph))
+        let add = IconButton::new(IconSpec::svg(crate::icons::id("plus")))
             .label(label.clone())
             .id_salt("pages_create_layout")
             .variant(Variant::GHOST)
@@ -944,9 +931,8 @@ fn layout_header(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docume
         })
         .show_at(ui, rect);
     let label = crate::i18n::tr(&lang, "Layout Options").to_owned();
-    let glyph = PanelIcon("chevron-down");
     let arrow_at = Rect::from_min_size(pos2(rect.max.x - 20.0, rect.min.y + 4.0), vec2(18.0, LAYOUT_HEADER_H - 8.0));
-    let arrow = IconButton::new(IconSpec::glyph(&glyph))
+    let arrow = IconButton::new(IconSpec::svg(crate::icons::id("chevron-down")))
         .label(format!("{label}: {}", l.name))
         .id(header.response.id.with("menu-button"))
         .variant(Variant::GHOST)
@@ -1102,7 +1088,7 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
                     painter.rect_filled(rect, 0.0, tint);
                 }
             }
-            painter.rect_stroke(rect, 0.0, Stroke::new(0.5, Color32::from_gray(0x4a)), StrokeKind::Inside);
+            painter.rect_stroke(rect, 0.0, Stroke::new(0.5, crate::canvas::marks::PAGE_EDGE), StrokeKind::Inside);
             if let Some((prefix, left)) = prefix {
                 let galley = painter.layout_no_wrap(prefix, crate::theme::semibold(9.5), Color32::BLACK);
                 let w = galley.size().x + 2.0;
@@ -1212,8 +1198,7 @@ enum SizePick {
 
 /// An action of the footer.
 fn footer_button(ui: &mut Ui, icon: &'static str, selected: bool, enabled: bool, label: &str, id: egui::Id, popup: bool) -> egui::Response {
-    let glyph = PanelIcon(icon);
-    let mut button = IconButton::new(IconSpec::glyph(&glyph))
+    let mut button = IconButton::new(IconSpec::svg(crate::icons::id(icon)))
         .label(label.to_owned())
         .id(id)
         .size(craft_theme::ControlSize::Sm)
