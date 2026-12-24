@@ -2138,10 +2138,11 @@ fn a_mark_with_no_base_keeps_its_own_orientation_in_vertical_text() {
         assert_eq!(marks(text, true), [true], "{text:?}");
         assert_eq!(marks(text, false), [false], "{text:?}");
     }
-    // The vowel sign may be drawn as more than one glyph (a dotted circle beside it).
+    // How many glyphs these are depends on the font that draws the vowel sign: one, or more with a
+    // dotted circle beside it. The tone mark may be a glyph of its base's cluster.
     for (text, upright) in [("日\u{302E}\u{093E}", true), ("A\u{302E}\u{093E}", false)] {
         let got = marks(text, true);
-        assert!(got.len() >= 2 && got.iter().all(|u| *u == upright), "{text:?}: {got:?}");
+        assert!(!got.is_empty() && got.iter().all(|u| *u == upright), "{text:?}: {got:?}");
     }
 }
 
