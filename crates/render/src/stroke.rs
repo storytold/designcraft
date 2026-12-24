@@ -46,19 +46,31 @@ pub(crate) fn image_want(f: &Frame, asset: &designcraft_doc::Asset, g: &designcr
     let hidden = HIDDEN_LAYERS.with(|h| h.borrow().clone());
     // Linked bytes not in memory aren't loaded to ask: their type says.
     let pdf = asset.data.resident().map_or(asset.mime == "application/pdf", |b| is_pdf(&b));
-    let want = |bytes| Source::Want(images::Want { bytes, page: asset.page, width_pt: page_w, on_screen });
+    let want = |bytes, look| Source::Want(images::Want { bytes, page: asset.page, width_pt: page_w, on_screen, look });
     let source = match hidden.as_deref().filter(|_| pdf) {
         // An explicit choice (including all-on) that cannot be rewritten fails closed:
         // stale persisted/relinked choices must not reveal hidden source content.
         Some(hidden) => {
             let covered = |id| images::cached(id, asset.page, page_w, on_screen).is_some_and(|(_, exact)| exact);
             match pdf_layers::layered(&asset.data, hidden, wait, covered) {
-                pdf_layers::Layered::Ready(v) => want(v),
+                // A PDF page reads no Image Color Settings.
+                pdf_layers::Layered::Ready(v) => want(v, images::Look::STORED),
                 pdf_layers::Layered::Making(cached) => Source::Waiting { cached, page: asset.page, width_pt: page_w, on_screen },
                 pdf_layers::Layered::Failed => return None,
             }
         }
-        None => want(asset.data.clone()),
+        // A proxy with the pixels this size needs stands in for the original, which isn't
+        // decoded. Not under a fill: the proxy is in colour, so it would lose the swatch a
+        // greyscale or 1-bit image is coloured with. Nor for a graphic with Image Color Settings:
+        // the proxy's pixels were decoded as stored, so they would show the wrong colours.
+        None => match asset
+            .proxy
+            .as_ref()
+            .filter(|p| f.opts.proxies && g.fill.is_none() && g.color.is_none() && f64::from(p.pixels.0) >= page_w * on_screen)
+        {
+            Some(p) => Source::Want(images::Want { bytes: p.data.clone(), page: 0, width_pt: page_w, on_screen, look: images::Look::display() }),
+            None => want(asset.data.clone(), images::Look::of(g.color.as_ref())),
+        },
     };
     Some((source, page, page_h))
 }
@@ -78,22 +90,22 @@ enum Drawn<'a> {
 fn pixels<'a>(f: &Frame, want: &'a images::Want, proxy: Option<&'a designcraft_doc::AssetData>) -> Drawn<'a> {
     let (width_pt, on_screen) = (want.width_pt, want.on_screen);
     if !f.opts.defer_images {
-        if let Some((pm, bitmap)) = images::mip_with_bitmap(&want.bytes, want.page, width_pt, on_screen) {
+        if let Some((pm, bitmap)) = images::mip_with_bitmap_as(&want.bytes, want.page, width_pt, on_screen, &want.look) {
             return Drawn::Pixels(pm, &want.bytes, bitmap);
         }
         return proxy
             .and_then(|p| {
-                let (pm, bitmap) = images::mip_with_bitmap(p, 0, width_pt, on_screen)?;
+                let (pm, bitmap) = images::mip_with_bitmap_as(p, 0, width_pt, on_screen, &images::Look::display())?;
                 Some(Drawn::Pixels(pm, p, bitmap))
             })
             .unwrap_or(Drawn::Nothing);
     }
-    let loading = match images::mip_now_entry(&want.bytes, want.page, width_pt, on_screen) {
+    let loading = match images::mip_now_entry_as(&want.bytes, want.page, width_pt, on_screen, &want.look) {
         images::MipEntry::Ready(pm, bitmap) | images::MipEntry::Pending(Some((pm, bitmap))) => return Drawn::Pixels(pm, &want.bytes, bitmap),
         images::MipEntry::Pending(None) => true,
         images::MipEntry::Failed => false,
     };
-    match proxy.map(|p| (p, images::mip_now_entry(p, 0, width_pt, on_screen))) {
+    match proxy.map(|p| (p, images::mip_now_entry_as(p, 0, width_pt, on_screen, &images::Look::display()))) {
         Some((p, images::MipEntry::Ready(pm, bitmap) | images::MipEntry::Pending(Some((pm, bitmap))))) => Drawn::Pixels(pm, p, bitmap),
         Some((_, images::MipEntry::Pending(None))) => Drawn::Loading,
         _ if loading => Drawn::Loading,
@@ -104,9 +116,122 @@ fn pixels<'a>(f: &Frame, want: &'a images::Want, proxy: Option<&'a designcraft_d
 /// `stroke` as round dots `weight` wide, one every `2 × weight`. Kurbo's stroker drops
 /// zero-length dashes, so each dot is a dash a hair long, centred where the zero-length dash
 /// would be (so the path's ends get dots too).
-pub(crate) fn dotted(stroke: kurbo::Stroke, weight: f64) -> kurbo::Stroke {
+pub fn dotted(stroke: kurbo::Stroke, weight: f64) -> kurbo::Stroke {
     let dot = weight * 1e-3;
     stroke.with_dashes(dot / 2.0, [dot, weight * 2.0 - dot]).with_caps(kurbo::Cap::Round)
+}
+
+/// The kurbo geometry of `st`'s stroke: its caps, join and miter limit, and the dash pattern its type gives (round dots
+/// for `Dotted`, `length` bounding where a pattern can be expanded).
+pub fn stroke_geometry(st: &designcraft_doc::Stroke, kind: &designcraft_doc::StrokeType, length: f64) -> kurbo::Stroke {
+    use designcraft_doc::{Cap, Join, StrokeType};
+    let stroke = kurbo::Stroke::new(st.weight)
+        .with_caps(match st.cap {
+            Cap::Butt => kurbo::Cap::Butt,
+            Cap::Round => kurbo::Cap::Round,
+            Cap::Projecting => kurbo::Cap::Square,
+        })
+        .with_join(match st.join {
+            Join::Miter => kurbo::Join::Miter,
+            Join::Round => kurbo::Join::Round,
+            Join::Bevel => kurbo::Join::Bevel,
+        })
+        .with_miter_limit(st.miter_limit);
+    match kind {
+        StrokeType::Dashed { .. } => match kind.dashes(st.weight).filter(|p| StrokeType::expandable_dashes(p, length)) {
+            Some(p) => stroke.with_dashes(0.0, p),
+            None => stroke,
+        },
+        StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], length) => dotted(stroke, st.weight),
+        _ => stroke,
+    }
+}
+
+/// Whether the renderer paints a stroke's undashed gap band: a stroke type with a gap whose colour resolves, on a path it
+/// does not cut to one side of the outline.
+pub fn gap_band_painted(kind: &designcraft_doc::StrokeType, gap: bool, closed: bool, align: designcraft_doc::StrokeAlign) -> bool {
+    use designcraft_doc::{StrokeAlign, StrokeType};
+    gap && !matches!(kind, StrokeType::Solid) && !matches!(align, StrokeAlign::Inside | StrokeAlign::Outside if closed)
+}
+
+/// One region of a stroke's painted band, filled by the nonzero rule, kept to the inside (`Some(true)`) or outside
+/// (`Some(false)`) of the path, or everywhere (`None`).
+#[derive(Clone, Debug)]
+pub struct StrokeBand {
+    pub region: BezPath,
+    pub side: Option<bool>,
+}
+
+/// The path the renderer strokes for `it`: its corner options applied, else the path itself.
+pub fn stroked_path(it: &designcraft_doc::Item) -> BezPath {
+    if it.corners.is_none() { it.path.to_bezpath() } else { designcraft_geom::corners::apply(&it.path, &it.corners) }
+}
+
+/// The regions `it`'s stroke paints: its corners applied, its path shortened under any arrowheads, the heads
+/// themselves, and the band its type, gap colour and alignment give. A hit test asks for these; they mirror what
+/// `draw_stroke_painted` paints (it has its own code for the gap, alignment and arrowheads), so a change to one needs
+/// the same change in the other.
+pub fn stroke_bands(doc: &designcraft_doc::Document, it: &designcraft_doc::Item) -> Vec<StrokeBand> {
+    let st = &it.stroke;
+    if st.is_none() || st.weight <= 0.0 {
+        return Vec::new();
+    }
+    // The renderer paints nothing when the swatch resolves to neither a colour nor a gradient.
+    if doc.resolve_color(&st.swatch, st.tint).is_none() && designcraft_color::swatch::resolve_gradient(&doc.swatches, &st.swatch).is_none() {
+        return Vec::new();
+    }
+    let closed = it.path.is_closed();
+    let path = stroked_path(it);
+    // The renderer bounds the dash count by the path before arrowheads shorten it.
+    let length = designcraft_doc::path_length_bound(&path);
+    let gap = doc.resolve_color(&st.gap_swatch, st.gap_tint).is_some();
+    let kind = doc.stroke_kind(&st.kind);
+    // Arrowheads shorten the path under them; the heads are painted after it.
+    let (path, heads) = match designcraft_doc::arrow::apply(&path, st, closed) {
+        Some((shortened, heads)) => (shortened, heads),
+        None => (path, Vec::new()),
+    };
+    let mut bands = bands_along(st, &kind, &path, length, closed, gap);
+    for head in heads {
+        let region = match head.outline {
+            Some(width) => {
+                kurbo::stroke(head.path.iter(), &kurbo::Stroke::new(width).with_join(kurbo::Join::Miter), &kurbo::StrokeOpts::default(), 0.05)
+            }
+            None => head.path,
+        };
+        bands.push(StrokeBand { region, side: None });
+    }
+    bands
+}
+
+/// The regions `st` paints along `bp`, for a stroke's type, gap and alignment alone.
+fn bands_along(
+    st: &designcraft_doc::Stroke,
+    kind: &designcraft_doc::StrokeType,
+    bp: &BezPath,
+    length: f64,
+    closed: bool,
+    gap: bool,
+) -> Vec<StrokeBand> {
+    use designcraft_doc::StrokeAlign;
+    let stroke = stroke_geometry(st, kind, length);
+    let outline = |stroke: &kurbo::Stroke| kurbo::stroke(bp.iter(), stroke, &kurbo::StrokeOpts::default(), 0.05);
+    let mut bands = Vec::new();
+    if gap_band_painted(kind, gap, closed, st.align) {
+        let undashed = kurbo::Stroke { dash_pattern: Default::default(), start_cap: kurbo::Cap::Butt, end_cap: kurbo::Cap::Butt, ..stroke.clone() };
+        bands.push(StrokeBand { region: outline(&undashed), side: None });
+    }
+    if let Some(region) = kind.outline(bp, st.weight, 0.05) {
+        bands.push(StrokeBand { region, side: None });
+        return bands;
+    }
+    let (band, side) = match (st.align, closed) {
+        (StrokeAlign::Inside, true) => (kurbo::Stroke { width: st.weight * 2.0, ..stroke }, Some(true)),
+        (StrokeAlign::Outside, true) => (kurbo::Stroke { width: st.weight * 2.0, ..stroke }, Some(false)),
+        _ => (stroke, None),
+    };
+    bands.push(StrokeBand { region: outline(&band), side });
+    bands
 }
 
 impl Renderer {
@@ -122,29 +247,9 @@ impl Renderer {
         if f.doc.resolve_color(&st.swatch, st.tint).is_none() && designcraft_color::swatch::resolve_gradient(&f.doc.swatches, &st.swatch).is_none() {
             return;
         }
-        let mut stroke = kurbo::Stroke::new(st.weight)
-            .with_caps(match st.cap {
-                designcraft_doc::Cap::Butt => kurbo::Cap::Butt,
-                designcraft_doc::Cap::Round => kurbo::Cap::Round,
-                designcraft_doc::Cap::Projecting => kurbo::Cap::Square,
-            })
-            .with_join(match st.join {
-                designcraft_doc::Join::Miter => kurbo::Join::Miter,
-                designcraft_doc::Join::Round => kurbo::Join::Round,
-                designcraft_doc::Join::Bevel => kurbo::Join::Bevel,
-            })
-            .with_miter_limit(st.miter_limit);
         let kind = f.doc.stroke_kind(&st.kind);
         let length = designcraft_doc::path_length_bound(bp);
-        match &kind {
-            StrokeType::Dashed { .. } => {
-                if let Some(p) = kind.dashes(st.weight).filter(|p| StrokeType::expandable_dashes(p, length)) {
-                    stroke = stroke.with_dashes(0.0, p);
-                }
-            }
-            StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], length) => stroke = dotted(stroke, st.weight),
-            _ => {}
-        }
+        let stroke = stroke_geometry(st, &kind, length);
         ctx.set_transform(f.view * xf);
         if !set_fill_paint(ctx, f.doc, &paint, bounds) {
             return;
@@ -292,9 +397,26 @@ impl Renderer {
             }
         };
         let page_w = want.width_pt;
-        // A layer variant has no proxy: the asset's shows the file's default layers.
+        // A layer variant has no proxy: the asset's shows the file's default layers. With Image
+        // Color Settings the proxy (decoded as stored) still stands in while the original decodes
+        // or when its file is missing: an approximate preview beats an empty frame.
         let proxy = asset.proxy.as_ref().map(|p| &p.data).filter(|_| want.bytes.key() == asset.data.key());
-        let (pm, data, bitmap) = match pixels(f, &want, proxy) {
+        let mut drawn = pixels(f, &want, proxy);
+        // A proxy that can't be decoded (or was never stored) isn't the end of it: the file may be.
+        let original = images::Want {
+            bytes: asset.data.clone(),
+            page: asset.page,
+            width_pt: want.width_pt,
+            on_screen: want.on_screen,
+            look: images::Look::of(g.color.as_ref()),
+        };
+        if matches!(drawn, Drawn::Nothing)
+            && want.bytes.key() != asset.data.key()
+            && asset.proxy.as_ref().is_some_and(|p| want.bytes.key() == p.data.key())
+        {
+            drawn = pixels(f, &original, None);
+        }
+        let (pm, data, bitmap) = match drawn {
             Drawn::Pixels(pm, data, bitmap) => (pm, data, bitmap),
             Drawn::Loading => return loading(ctx),
             Drawn::Nothing => return,

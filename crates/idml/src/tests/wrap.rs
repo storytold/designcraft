@@ -184,3 +184,30 @@ fn contour_wrap_on_a_placed_graphic_follows_its_shown_part_on_one_side() {
         assert!(l.x0 >= r.x1 - 0.01, "{:?} vs {r:?}", (l.x0, l.x1));
     }
 }
+
+/// `$ID/` and an alpha channel's name are no saved path's name: an imported Image Path wrap
+/// follows the image's own path, and a wrap left default stays default.
+#[test]
+fn an_imported_contour_path_name_is_kept_only_for_an_image_path_wrap() {
+    use designcraft_doc::ContourType;
+    let pref = |contour: &str, name: &str| {
+        format!(
+            r#"<TextWrapPreference Inverse="false" ApplyToMasterPageOnly="false" TextWrapSide="BothSides" TextWrapMode="Contour"><ContourOption ContourType="{contour}" ContourPathName="{name}" IncludeInsideEdges="false"/></TextWrapPreference>"#
+        )
+    };
+    let wrap_of =
+        |contour: &str, name: &str| wrap_doc(&wrap_pref("None", 0.0), &pref(contour, name)).spreads[0].items[1].graphic().unwrap().wrap.clone();
+    let placeholder = wrap_of("PhotoshopPath", "$ID/");
+    assert_eq!(placeholder.contour, ContourType::PhotoshopPath);
+    assert!(placeholder.contour_path.is_empty(), "{:?}", placeholder.contour_path);
+    assert_eq!(&*wrap_of("PhotoshopPath", "Leg").contour_path, "Leg");
+    assert!(wrap_of("AlphaChannel", "Alpha 1").contour_path.is_empty(), "an alpha channel's name is not a path's");
+    // Written back for an Image Path wrap only.
+    let mut d = wrap_doc(&wrap_pref("None", 0.0), &pref("PhotoshopPath", "Leg"));
+    assert!(zip_text(&export_idml(&d), "Spreads/").contains("ContourPathName=\"Leg\""));
+    let sp = std::sync::Arc::make_mut(&mut d.spreads[0]);
+    if let designcraft_doc::Content::Graphic(g) = &mut std::sync::Arc::make_mut(&mut sp.items[1]).content {
+        g.wrap.contour = ContourType::AlphaChannel;
+    }
+    assert!(!zip_text(&export_idml(&d), "Spreads/").contains("ContourPathName"), "no path name beside another contour type");
+}

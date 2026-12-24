@@ -678,6 +678,79 @@ fn preferences_form_with_no_document_sets_the_units_of_new_documents() {
     assert!(!kit::draft(&h).b("defaults"));
 }
 
+/// Preferences with no document open edits what new documents start with beyond the units: OK saves a Grids value and a
+/// guide colour without making a document, and the next new document has them.
+#[test]
+fn preferences_form_with_no_document_sets_the_grids_and_guide_colours_of_new_documents() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("app.preferences", json!({"section": "grids"})).unwrap();
+    let factory = designcraft_doc::DocSettings::default();
+    let subdivisions = factory.grid.subdivisions + 2;
+    let margin = [10u8, 120, 30];
+    assert_ne!(margin, factory.margin_color);
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    assert!(kit::shows(&h, "Document Grid"), "Grids opens with no document");
+    let d = h.state_mut().ui.dialog.as_mut().unwrap();
+    d.fields.insert("grid.subdivisions".into(), json!(subdivisions));
+    d.fields.insert("marginColor".into(), json!(margin));
+    kit::steps(&mut h, 2);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert!(h.state().session.active().is_none(), "no document made, so no undo step");
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!((st.grid.subdivisions, st.margin_color), (subdivisions, margin), "the new document starts with them");
+}
+
+/// With no document open and inch rulers for new documents, a bare number typed into a Grids measure is read in
+/// inches, the unit the page shows its measures in.
+#[test]
+fn preferences_with_no_document_read_a_bare_measure_in_the_default_unit() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("prefs.set", json!({"defaultUnits": {"horizontalUnits": "inches"}})).unwrap();
+    app.run("app.preferences", json!({"section": "grids"})).unwrap();
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("grid.horizontal".into(), json!("2"));
+    kit::steps(&mut h, 2);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!(st.grid.horizontal, 2.0 * 72.0, "2 in, not 2 pc");
+}
+
+/// A no-document Preferences draft that names only some fields (as `ui.dialog.open` makes one) saves those and keeps
+/// the other saved new-document defaults: a Subdivisions change keeps a saved grid colour, and a Start change alone is
+/// taken without the Relative To it doesn't name.
+#[test]
+fn preferences_with_no_document_save_only_the_fields_a_draft_names() {
+    let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    let factory = designcraft_doc::DocSettings::default();
+    let color = [10u8, 120, 30];
+    assert_ne!(color, factory.grid.color);
+    app.run("prefs.set", json!({"documentDefaults": {"grid": {"color": color}}})).unwrap();
+    let subdivisions = factory.grid.subdivisions + 2;
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    for (draft, what) in [
+        (json!({"defaults": true, "section": "grids", "grid.subdivisions": subdivisions}), "subdivisions"),
+        (json!({"defaults": true, "section": "grids", "bg.start": "4p0"}), "start"),
+    ] {
+        h.state_mut().ui.dialog = Some(Dialog::new("preferences", draft));
+        kit::steps(&mut h, 3);
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        assert!(h.state().ui.dialog.is_none(), "accepted: {what}");
+    }
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let st = &h.state().session.doc().unwrap().doc.settings;
+    assert_eq!(st.grid.subdivisions, subdivisions, "the named field is saved");
+    assert_eq!(st.grid.color, color, "the saved colour the draft doesn't name stays");
+    assert_ne!(st.baseline_grid.start, factory.baseline_grid.start, "Start is saved");
+    assert_eq!(st.baseline_grid.relative_to, factory.baseline_grid.relative_to);
+}
+
 /// Successor of `file_handling_shows_the_recent_items_count_as_a_whole_number`: File Handling shows the number of recent items
 /// as 20, without a decimal.
 #[test]
@@ -1355,11 +1428,14 @@ fn character_style_options_form_malformed_numeric_edit_after_valid_prefix_keeps_
     kit::key(&mut h, Key::A, Modifiers::COMMAND);
     kit::type_text(&mut h, "12");
     kit::type_text(&mut h, "+");
-    // `Dialog::footer` disables OK while an unparseable draft (`12+`) is open; clicking the
-    // disabled button rejects the draft on blur without closing, re-enabling OK for confirm.
+    // `Dialog::footer` disables OK while an unparseable draft (`12+`) is open. Clicking the
+    // disabled button neither closes the dialog nor takes the focus, so the draft stays until
+    // Tab leaves the field, which rejects it and re-enables OK for confirm.
     assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK waits while `12+` does not parse");
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_some(), "clicking disabled OK keeps the dialog open");
+    assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK still waits while `12+` stays in Tracking");
+    kit::key(&mut h, Key::Tab, Modifiers::NONE);
     assert!(!kit::disabled(&h, &[Role::Button], "OK", 0), "rejecting `12+` on blur re-enables OK");
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_none());
@@ -1386,10 +1462,67 @@ fn character_style_options_form_malformed_numeric_edit_after_valid_prefix_keeps_
     assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK waits while `18+` does not parse");
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_some(), "clicking disabled OK keeps the dialog open");
+    assert!(kit::disabled(&h, &[Role::Button], "OK", 0), "OK still waits while `18+` stays in Leading");
+    kit::key(&mut h, Key::Tab, Modifiers::NONE);
     assert!(!kit::disabled(&h, &[Role::Button], "OK", 0), "rejecting `18+` on blur re-enables OK");
     kit::click(&mut h, &[Role::Button], "OK", 0);
     assert!(h.state().ui.dialog.is_none());
     let st = h.state().session.doc().unwrap().doc.styles.char_style("Tracked").unwrap();
     assert_eq!(st.chars.tracking, Some(10.0), "section switch after `25+` must keep original Tracking");
     assert_eq!(st.chars.leading, Some(designcraft_doc::Leading::Points(14.0)), "OK after `18+` must keep original Leading");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Drop Caps
+
+/// Types `text` in the field named "Lines:" and leaves it with Tab, returning the live-region announcements of every frame.
+fn type_lines(h: &mut egui_kittest::Harness<'_, DesignApp>, text: &str) -> Vec<String> {
+    kit::type_into(h, "Lines:", 0, text);
+    let mut out = craft_ui::runtime::frame::take_output(&h.ctx).announcements;
+    for pressed in [true, false] {
+        kit::event(h, egui::Event::Key { key: Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+    }
+    for _ in 0..3 {
+        kit::steps(h, 1);
+        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+    }
+    out
+}
+
+/// Lines set in the Drop Caps section bring one character when there is none, and say so; Lines back to 0 take that
+/// character back, so OK leaves no edit of Characters.
+#[test]
+fn drop_cap_lines_bring_a_character_and_going_back_to_zero_takes_it_back() {
+    let mut app = kit::app(1, false);
+    let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Drop"})).unwrap();
+    app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 0})).unwrap();
+    kit::open(&mut app, "app.nestedStylesDialog");
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    let announced = type_lines(&mut h, "3");
+    assert_eq!(kit::draft(&h).fields.get("p.dropCapLines"), Some(&json!(3)));
+    assert_eq!(kit::draft(&h).fields.get("p.dropCapChars"), Some(&json!(1)), "the lines brought a character");
+    assert_eq!(announced.iter().filter(|a| *a == "Characters set to 1").count(), 1, "{announced:?}");
+    let announced = type_lines(&mut h, "0");
+    assert!(kit::draft(&h).fields.get("p.dropCapChars").is_none(), "no lines: the character they brought is gone");
+    assert_eq!(announced.iter().filter(|a| *a == "Characters set to 0").count(), 1, "{announced:?}");
+}
+
+/// What Lines brought is the open dialog's: after the dialog closes, a later one on a paragraph whose drop cap really has
+/// one character takes none back and announces nothing when Lines go to 0.
+#[test]
+fn drop_cap_characters_brought_by_lines_are_forgotten_when_the_dialog_closes() {
+    let mut app = kit::app(1, false);
+    let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text", "text": "Drop"})).unwrap();
+    app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 0})).unwrap();
+    kit::open(&mut app, "app.nestedStylesDialog");
+    let mut h = kit::harness_sized(app, vec2(1178.0, 814.0));
+    type_lines(&mut h, "3");
+    kit::key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().run("type.para", json!({"attrs": {"dropCapLines": 2, "dropCapChars": 1}})).unwrap();
+    kit::reopen(&mut h, "app.nestedStylesDialog");
+    let announced = type_lines(&mut h, "0");
+    assert!(kit::draft(&h).fields.get("p.dropCapChars").is_none(), "Characters is not an edit");
+    assert!(announced.is_empty(), "nothing changed, nothing announced: {announced:?}");
 }

@@ -3,11 +3,12 @@ use std::sync::Arc;
 use designcraft_doc::{Item, Story};
 
 use super::layers::{duplicate_layer, set_layer};
-use super::margins::{adjust_layout, column_guides_unlocked, margin_boxes, move_column_guide, set_margins_columns, set_page_width};
-use super::pages::{document_setup, page_options, page_size};
-use super::parents::{
-    parent_label_taken, parent_name_param, parent_options, parent_page_size, parent_page_target, parent_prefix_param, parent_ref, parent_spread_index,
+use super::margins::{
+    AdjustOptions, adjust_layout, adjust_layout_assigned, adjust_layout_repaginated, assign_items, column_guides_unlocked, margin_boxes,
+    move_column_guide, scale_columns, set_margins_columns, set_page_width, shift_page_boxes_for_repagination,
 };
+use super::pages::{document_setup, page_options, page_size};
+use super::parents::{new_parent, parent_options, parent_page_size, parent_page_target, parent_ref, parent_spread_index};
 use super::sections::{ChapterEdit, SectionEdit, chapter_numbering, start_number};
 use super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Margins, Result, SpreadId, Value, bad, cmd, has_doc, json, ok, str_param};
 
@@ -302,40 +303,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Parent…",
             ["Layout", "Pages"],
             None,
-            "{prefix?: 1–4 characters without `-` (default: the next free letter), name?: \"Parent\", basedOn?: id|\"A-Parent\"|\"A\"|null} → {id, prefix}",
+            "{prefix?: 1–4 characters without `-` (default: the next free letter), name?: \"Parent\", basedOn?: id|\"A-Parent\"|\"A\"|null, pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} → {id, prefix}",
             has_doc,
-            |s, p| {
-                const ID: &str = "layout.parents.new";
-                let name = parent_name_param(ID, p)?.unwrap_or_else(|| "Parent".into());
-                let prefix = parent_prefix_param(ID, p)?;
-                let base = parent_ref(ID, &s.doc()?.doc, p.get("basedOn"))?.flatten();
-                s.edit(|d, _| {
-                    let prefix = prefix.unwrap_or_else(|| d.next_parent_prefix());
-                    let label = designcraft_doc::ParentInfo { prefix: prefix.clone(), name: name.clone(), based_on: None }.label();
-                    if parent_label_taken(d, &label, None) {
-                        return Err(bad(ID, format!("a parent named {label} exists")));
-                    }
-                    let src = d.page(0).cloned();
-                    let (columns, margins) = src
-                        .as_ref()
-                        .map_or_else(|| (designcraft_doc::Columns::default(), Margins::uniform(36.0)), |p| (p.columns.clone(), p.margins));
-                    let id = d.add_parent(&prefix, &name, columns.count, columns.gutter, margins);
-                    // Dragged column guides carry over to the parent pages they still fit, mirrored
-                    // on the parent page across the spine from the first page.
-                    if let (Some(src), Some(sp)) = (&src, d.parents.iter_mut().find(|x| x.id == id)) {
-                        for pg in &mut std::sync::Arc::make_mut(sp).pages {
-                            let columns = pg.columns_from(src);
-                            if columns.valid_positions(pg.margin_rect().width()).is_some() {
-                                pg.columns.positions = columns.positions;
-                            }
-                        }
-                    }
-                    if let Some(info) = d.parents.iter_mut().find(|x| x.id == id).map(std::sync::Arc::make_mut).and_then(|x| x.parent.as_mut()) {
-                        info.based_on = base;
-                    }
-                    Ok(json!({"id": id.0, "prefix": prefix}))
-                })
-            }
+            new_parent
         ),
         cmd!(
             "layout.parents.duplicate",
@@ -375,8 +345,11 @@ pub fn specs() -> Vec<CommandSpec> {
                     ok()
                 })?;
                 let st = s.doc_mut()?;
-                if st.doc.parents.is_empty() {
+                if st.doc.parents.is_empty() && st.editing_parents {
+                    // Back on the document's pages: the local overrides kept as items there may
+                    // reach past a page's stored pasteboard, as on any other view switch.
                     st.editing_parents = false;
+                    st.refresh_pasteboards();
                 }
                 ok()
             }
@@ -403,6 +376,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let on = p.get("on").and_then(Value::as_bool).unwrap_or(parent.is_some() || !was);
                 st.editing_parents = on;
                 st.selection = Default::default();
+                st.refresh_pasteboards();
                 st.bump_revision();
                 // The parent to show: the one asked for, or the first when editing starts.
                 let index = match parent {
@@ -422,7 +396,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Parent Options…",
             [],
             None,
-            "{parent: id|\"B-Parent\"|\"B\", prefix?: 1–4 characters without `-`, name?, basedOn?: id|\"A-Parent\"|\"A\"|null (= [None])} — rename the parent; with a base it shows the base's items under its own, and so do the pages that use it → {parent, prefix, name, basedOn}",
+            "{parent: id|\"B-Parent\"|\"B\", prefix?: 1–4 characters without `-`, name?, basedOn?: id|\"A-Parent\"|\"A\"|null (= [None]), pages?: 1–10, preset?: page size name, width?: points, height?: points, orientation?: portrait|landscape (applied after width/height: it puts the shorter side as width for portrait, as height for landscape, so it can swap them)} — edit a parent spread's name, base, page count, size and orientation → {parent, prefix, name, basedOn}",
             has_doc,
             parent_options
         ),
@@ -431,7 +405,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Margins and Columns…",
             ["Layout"],
             None,
-            "{pages?: [index] (default all), margins?: number|{top,bottom,inside,outside}, columns?, gutter?, adjustLayout?: bool (objects follow the margins), parent? (a parent's prefix, label or index)} — document pages take these as their own margins; with `parent` the parent's pages change instead (`pages` then indexes them), and so do the document pages without their own",
+            "{pages?: [index] (default all), margins?: number|{top,bottom,inside,outside}, columns?, gutter?, adjustLayout?: bool (unlocked objects and ruler guides follow the margins; locked items, items on locked layers and locked guides keep their size and their place on the page), parent? (a parent's prefix, label or index)} — document pages take these as their own margins; with `parent` the parent's pages change instead (`pages` then indexes them), and so do the document pages without their own",
             has_doc,
             |s, p| {
                 let pages: Option<Vec<usize>> =
@@ -485,48 +459,33 @@ pub fn specs() -> Vec<CommandSpec> {
             "Document Setup…",
             ["File"],
             Some("Cmd+Alt+P"),
-            "{width?, height?, pages?: count, startPage?: n, facingPages?, binding?: leftToRight|rightToLeft, intent?: print|web|mobile, margins?: n | {top, bottom, inside, outside} (every page and parent page), bleed?, slug?: n | [top, bottom, inside, outside], adjustLayout?: bool (objects follow the new page size and margins)} → the document setup (margins: the first page's)",
+            "{width?, height?, pages?: count, startPage?: n, facingPages?, binding?: leftToRight|rightToLeft, intent?: print|web|mobile, margins?: n | {top, bottom, inside, outside} (every page and parent page), bleed?, slug?: n | [top, bottom, inside, outside], adjustLayout?: bool (unlocked objects and ruler guides follow the new page size and margins; locked items, items on locked layers and locked guides keep their size and their place on the page)} → the document setup (margins: the first page's)",
             has_doc,
             |s, p| {
+                const ID: &str = "layout.documentSetup";
                 let p = p.clone();
                 if p.as_object().is_none_or(|o| o.is_empty()) {
                     return Ok(document_setup(&s.doc()?.doc));
                 }
-                let edges = |k: &str| -> Option<[f64; 4]> {
-                    match p.get(k)? {
-                        Value::Array(a) if a.len() == 4 => {
-                            let v: Vec<f64> = a.iter().filter_map(Value::as_f64).map(|v| v.max(0.0)).collect();
-                            (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
-                        }
-                        v => v.as_f64().map(|b| [b.max(0.0); 4]),
-                    }
-                };
-                let (bleed, slug) = (edges("bleed"), edges("slug"));
-                for k in ["width", "height"] {
-                    if let Some(v) = p.get(k)
-                        && !v.as_f64().is_some_and(|x| x > 0.0 && x <= 15552.0)
-                    {
-                        return Err(bad("layout.documentSetup", format!("{k}: page size out of range (0 < size ≤ 216 in)")));
-                    }
-                }
-                let margins: Option<Margins> = match p.get("margins") {
-                    None => None,
-                    Some(Value::Number(n)) => n.as_f64().map(Margins::uniform),
-                    Some(v) => serde_json::from_value(v.clone()).ok(),
-                };
-                if margins.is_some_and(|m| ![m.top, m.bottom, m.inside, m.outside].iter().all(|v| v.is_finite() && (0.0..=15552.0).contains(v))) {
-                    return Err(bad("layout.documentSetup", "margins: 0 to 216 in"));
-                }
-                if p.get("margins").is_some() && margins.is_none() {
-                    return Err(bad("layout.documentSetup", "margins: a number or {top, bottom, inside, outside}"));
-                }
+                let bleed = parse_edges_param(ID, &p, "bleed")?;
+                let slug = parse_edges_param(ID, &p, "slug")?;
+                let w = parse_page_dim(ID, &p, "width")?;
+                let h = parse_page_dim(ID, &p, "height")?;
+                let margins = parse_margins_param(ID, &p)?;
                 let intent: Option<designcraft_doc::Intent> = p.get("intent").and_then(|v| serde_json::from_value(v.clone()).ok());
                 let pages = p.get("pages").and_then(Value::as_u64).map(|n| n.clamp(1, 9999) as usize);
                 let adjust = p.get("adjustLayout").and_then(Value::as_bool).unwrap_or(false);
                 s.edit(|d, _| {
-                    let before = adjust.then(|| margin_boxes(d));
+                    let before_state = adjust.then(|| {
+                        let before = margin_boxes(d);
+                        let assigned = assign_items(d, &before);
+                        (before, assigned)
+                    });
                     if let Some(f) = p.get("facingPages").and_then(Value::as_bool) {
                         d.settings.facing_pages = f;
+                        if !f {
+                            unlock_single_pages(d);
+                        }
                     }
                     if let Some(b) = p.get("binding").and_then(Value::as_str) {
                         d.settings.right_to_left_binding = b == "rightToLeft";
@@ -541,7 +500,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     if let Some(i) = intent {
                         d.settings.intent = i;
                     }
-                    if let Some(n) = p.get("startPage").map(|v| start_number("layout.documentSetup", "startPage", v)).transpose()? {
+                    if let Some(n) = p.get("startPage").map(|v| start_number(ID, "startPage", v)).transpose()? {
                         if !d.sections.iter().any(|x| x.start == 0) {
                             d.sections.insert(
                                 0,
@@ -570,17 +529,30 @@ pub fn specs() -> Vec<CommandSpec> {
                             d.delete_pages(&(n..have).collect::<Vec<_>>())?;
                         }
                     }
-                    let w = p.get("width").and_then(Value::as_f64);
-                    let h = p.get("height").and_then(Value::as_f64);
+                    // A spread that lost pages to the new count may be single now.
+                    if p.get("facingPages").and_then(Value::as_bool) == Some(false) {
+                        unlock_single_pages(d);
+                    }
+                    // Adjust Layout repaginates first so it can move objects from their repaginated
+                    // pages; otherwise the pages are resized first and repaginated last, which keeps
+                    // each object at its distance from its page's left edge.
+                    let item_before = before_state.as_ref().map(|(before, _)| {
+                        d.repaginate();
+                        shift_page_boxes_for_repagination(d, before)
+                    });
                     // Pages with a liquid rule re-flow their objects (Adjust Layout aside).
-                    let liquid_before: Vec<(usize, usize, designcraft_geom::Rect)> = if adjust {
+                    // The guides count where they were with the objects, not where they moved with their page.
+                    let liquid_before: Vec<(usize, usize, designcraft_geom::Rect, Vec<f64>)> = if adjust {
                         vec![]
                     } else {
                         d.spreads
                             .iter()
                             .enumerate()
                             .flat_map(|(si, sp)| {
-                                sp.pages.iter().enumerate().filter(|(_, pg)| !pg.liquid.is_off()).map(move |(pi, pg)| (si, pi, pg.bounds()))
+                                sp.pages.iter().enumerate().filter(|(_, pg)| !pg.liquid.is_off()).map(move |(pi, pg)| {
+                                    let guides = pg.guides.iter().filter(|g| g.liquid && g.orientation == designcraft_doc::Orientation::Vertical);
+                                    (si, pi, pg.bounds(), guides.map(|g| g.position).collect())
+                                })
                             })
                             .collect()
                     };
@@ -611,13 +583,143 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.unmark_matching_local_margins();
                         d.sync_parent_margins();
                     }
-                    d.repaginate();
-                    if let Some(b) = before {
-                        adjust_layout(d, &b);
+                    if let (Some((guide_before, assigned)), Some(item_before)) = (before_state, item_before) {
+                        adjust_layout_repaginated(d, &item_before, &guide_before, &assigned);
+                    } else {
+                        d.repaginate();
                     }
-                    for (si, pi, old) in liquid_before {
-                        crate::cmd::liquid::apply(d, designcraft_doc::SpreadRef::Doc(si), pi, old);
+                    for (si, pi, old, guides) in liquid_before {
+                        crate::cmd::liquid::apply_judging_guides_at(d, designcraft_doc::SpreadRef::Doc(si), pi, old, Some(guides));
                     }
+                    Ok(document_setup(d))
+                })
+            }
+        ),
+        cmd!(
+            "layout.adjust",
+            "Adjust Layout…",
+            ["File"],
+            Some("Alt+Shift+P"),
+            "{width?: pt, height?: pt, autoAdjustMargins?: bool, margins?: n | {top, bottom, inside, outside}, bleed?: n | [top, bottom, inside, outside] (each edge 0–720 pt), adjustFontSize?: bool, fontSizeLimits?: bool (default: on when minFontSize or maxFontSize is sent), minFontSize?: pt (default 6 when limits are on), maxFontSize?: pt (default 324 when limits are on), adjustLockedContent?: bool} — the flags take true or false → the document setup",
+            has_doc,
+            |s, p| {
+                const ID: &str = "layout.adjust";
+                let p = p.clone();
+                if p.as_object().is_none_or(|o| o.is_empty()) {
+                    return Ok(document_setup(&s.doc()?.doc));
+                }
+                let w = parse_page_dim(ID, &p, "width")?;
+                let h = parse_page_dim(ID, &p, "height")?;
+                let bleed = parse_bleed_param(ID, &p)?;
+                let margins = parse_margins_param(ID, &p)?;
+                let auto_margins = parse_bool_param(ID, &p, "autoAdjustMargins")?.unwrap_or(false);
+                let adjust_font_size = parse_bool_param(ID, &p, "adjustFontSize")?.unwrap_or(false);
+                let adjust_locked_content = parse_bool_param(ID, &p, "adjustLockedContent")?.unwrap_or(false);
+                let min_font = parse_font_limit(ID, &p, "minFontSize", 6.0)?;
+                let max_font = parse_font_limit(ID, &p, "maxFontSize", 324.0)?;
+                let font_limits =
+                    parse_bool_param(ID, &p, "fontSizeLimits")?.unwrap_or_else(|| p.get("minFontSize").is_some() || p.get("maxFontSize").is_some());
+                if font_limits && min_font > max_font {
+                    let sent = |key: &str| p.get(key).is_some();
+                    let msg = match (sent("minFontSize"), sent("maxFontSize")) {
+                        (false, true) => format!("maxFontSize {max_font} is below the default minFontSize {min_font}; send minFontSize as well"),
+                        (true, false) => format!("minFontSize {min_font} is above the default maxFontSize {max_font}; send maxFontSize as well"),
+                        _ => "minFontSize must not exceed maxFontSize".to_string(),
+                    };
+                    return Err(bad(ID, msg));
+                }
+                s.edit(|d, _| {
+                    let before = margin_boxes(d);
+                    let assigned = assign_items(d, &before);
+                    const PAGE_DIM_TOLERANCE: f64 = 1e-4;
+                    let (old_w, old_h) = (d.settings.page_width, d.settings.page_height);
+                    let new_w = w.unwrap_or(old_w);
+                    let new_h = h.unwrap_or(old_h);
+                    let width_changed = w.is_some() && (new_w - old_w).abs() > PAGE_DIM_TOLERANCE;
+                    let height_changed = h.is_some() && (new_h - old_h).abs() > PAGE_DIM_TOLERANCE;
+                    let size_changed = width_changed || height_changed;
+                    let scale_margins = auto_margins && margins.is_none() && size_changed;
+                    // Scale each page's margins by its own resize ratio and preserve valid
+                    // asymmetric margins (overall fit is validated below).
+                    let scaled_margins = |cur: Margins, old_pw: f64, old_ph: f64, pw: f64, ph: f64| {
+                        let sx = if old_pw > 1e-6 { pw / old_pw } else { 1.0 };
+                        let sy = if old_ph > 1e-6 { ph / old_ph } else { 1.0 };
+                        Margins {
+                            top: (cur.top * sy).max(0.0),
+                            bottom: (cur.bottom * sy).max(0.0),
+                            inside: (cur.inside * sx).max(0.0),
+                            outside: (cur.outside * sx).max(0.0),
+                        }
+                    };
+                    // Validate every affected page's resulting margin box before mutating the document.
+                    if size_changed || margins.is_some() {
+                        for pg in d.spreads.iter().chain(d.parents.iter()).flat_map(|sp| &sp.pages) {
+                            let pw = if width_changed { new_w } else { pg.width };
+                            let ph = if height_changed { new_h } else { pg.height };
+                            let m = if let Some(m) = margins {
+                                m
+                            } else if scale_margins {
+                                scaled_margins(pg.margins, pg.width, pg.height, pw, ph)
+                            } else {
+                                pg.margins
+                            };
+                            if !m.top.is_finite()
+                                || !m.bottom.is_finite()
+                                || !m.inside.is_finite()
+                                || !m.outside.is_finite()
+                                || m.top + m.bottom >= ph - 1e-6
+                                || m.inside + m.outside >= pw - 1e-6
+                            {
+                                return Err(bad(ID, "margins must fit within the page size"));
+                            }
+                        }
+                    }
+                    if let Some(b) = bleed {
+                        d.settings.bleed = b;
+                    }
+                    if width_changed {
+                        d.settings.page_width = new_w;
+                    }
+                    if height_changed {
+                        d.settings.page_height = new_h;
+                    }
+                    if size_changed || scale_margins || margins.is_some() {
+                        for sp in d.spreads.iter_mut().chain(d.parents.iter_mut()) {
+                            let sp = std::sync::Arc::make_mut(sp);
+                            for pg in &mut sp.pages {
+                                let pw = if width_changed { new_w } else { pg.width };
+                                let ph = if height_changed { new_h } else { pg.height };
+                                let width_before = pg.margin_rect().width();
+                                if let Some(m) = margins {
+                                    pg.margins = m;
+                                } else if scale_margins {
+                                    pg.margins = scaled_margins(pg.margins, pg.width, pg.height, pw, ph);
+                                }
+                                if width_changed {
+                                    pg.width = new_w;
+                                }
+                                if height_changed {
+                                    pg.height = new_h;
+                                }
+                                scale_columns(pg, width_before);
+                            }
+                            if size_changed {
+                                sp.relayout();
+                            }
+                        }
+                    }
+                    if margins.is_some() {
+                        d.unmark_matching_local_margins();
+                    }
+                    if size_changed || margins.is_some() {
+                        d.mark_differing_margins_local();
+                    }
+                    adjust_layout_assigned(
+                        d,
+                        &before,
+                        &assigned,
+                        AdjustOptions { adjust_font_size, font_limits: font_limits.then_some((min_font, max_font)), adjust_locked_content },
+                    );
                     Ok(document_setup(d))
                 })
             }
@@ -635,6 +737,41 @@ pub fn specs() -> Vec<CommandSpec> {
                 let spread = p.get("spread").and_then(Value::as_u64).ok_or_else(|| bad("layout.pages.toSpread", "missing spread"))? as usize;
                 s.edit(|d, _| {
                     d.page_to_spread(page - 1, spread)?;
+                    Ok(json!({"spreads": d.spreads.len()}))
+                })
+            }
+        ),
+        cmd!(
+            "layout.pages.splitSpread",
+            "Split Spread into Single Pages",
+            ["Layout", "Pages"],
+            None,
+            "{spread?: 0-based, page?: 1-based page (its spread, instead of `spread`)} → {spreads} — every page of the spread becomes a spread of its own, keeping its side, margins, objects and ruler guides; facing pages stay on, and the new spreads stop shuffling. PDF export of pages then has the bleed on all four sides",
+            has_doc,
+            |s, p| {
+                // Absent or null is no selector; a value that isn't a whole number is refused, not ignored.
+                let index = |key: &str| -> Result<Option<usize>> {
+                    match p.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => v
+                            .as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .map(Some)
+                            .ok_or_else(|| bad("layout.pages.splitSpread", format!("{key} must be a whole number in range"))),
+                    }
+                };
+                let page = index("page")?;
+                if page == Some(0) {
+                    return Err(bad("layout.pages.splitSpread", "page is 1-based"));
+                }
+                let spread = index("spread")?;
+                s.edit(|d, _| {
+                    let si = match (page, spread) {
+                        (Some(n), _) => d.page_loc(n - 1).ok_or_else(|| bad("layout.pages.splitSpread", "no such page"))?.0,
+                        (None, Some(si)) => si,
+                        (None, None) => return Err(bad("layout.pages.splitSpread", "missing spread or page")),
+                    };
+                    d.split_spread(si).map_err(|e| bad("layout.pages.splitSpread", e.to_string()))?;
                     Ok(json!({"spreads": d.spreads.len()}))
                 })
             }
@@ -850,22 +987,42 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             set_layer
         ),
-        cmd!("layer.delete", "Delete Layer", [], None, "{id}", has_doc, |s, p| {
-            let id = LayerId(p.get("id").and_then(Value::as_u64).unwrap_or(0));
-            s.edit(|d, sel| {
-                if d.layers.len() < 2 {
-                    return Err(bad("layer.delete", "a document needs at least one layer"));
-                }
-                let doomed: Vec<_> =
-                    d.spreads.iter().chain(d.parents.iter()).flat_map(|sp| sp.items.iter().filter(|i| i.layer == id).map(|i| i.id)).collect();
-                for i in doomed {
-                    let _ = d.remove_item(i);
-                }
-                d.layers.retain(|l| l.id != id);
-                *sel = Default::default();
-                ok()
-            })
-        }),
+        cmd!(
+            "layer.delete",
+            "Delete Layer",
+            [],
+            None,
+            "{id?: layer id, ids?: [layer ids]} — exactly one of them → {deleted}; their objects go too, and a document keeps at least one layer",
+            has_doc,
+            |s, p| {
+                let ids = layer_ids_param(p)?;
+                s.edit(|d, sel| {
+                    if ids.iter().any(|id| d.layer(*id).is_none()) {
+                        return Err(bad("layer.delete", "no such layer"));
+                    }
+                    if d.layers.len() <= ids.len() {
+                        return Err(bad("layer.delete", "a document needs at least one layer"));
+                    }
+                    // Group members on a deleted layer go too; one inside a group that already went is gone with it.
+                    let mut doomed = Vec::new();
+                    for sp in d.spreads.iter().chain(d.parents.iter()) {
+                        for it in &sp.items {
+                            it.walk(&mut |i| {
+                                if ids.contains(&i.layer) {
+                                    doomed.push(i.id);
+                                }
+                            });
+                        }
+                    }
+                    for i in doomed {
+                        let _ = d.remove_item(i);
+                    }
+                    d.layers.retain(|l| !ids.contains(&l.id));
+                    *sel = Default::default();
+                    Ok(json!({"deleted": ids.len()}))
+                })
+            }
+        ),
         cmd!(
             "layer.merge",
             "Merge Layers",
@@ -1002,17 +1159,18 @@ fn page_indices(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
 /// The page indices `layout.pages.applyParent` was given: either a list of 0-based indices or a
 /// 1-based range string (`"1-5, 8"`, `"8-"`, `"all"`). Empty or invalid strings are refused rather
 /// than silently becoming all pages or a no-op.
-fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
+pub(super) fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
     match p.get("pages") {
         Some(Value::String(s)) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 return Err(bad(id, "empty page range (use \"all\" or a 1-based range like \"1-5, 8\")"));
             }
-            if !trimmed.eq_ignore_ascii_case("all") && trimmed.split(',').any(|part| matches!(part.trim(), "" | "-")) {
+            if !trimmed.eq_ignore_ascii_case("all") && trimmed.split([',', ';']).any(|part| matches!(part.trim(), "" | "-")) {
                 return Err(bad(id, format!("bad page range `{s}`")));
             }
-            let pages = designcraft_pdf::parse_page_range(trimmed, count).map_err(|e| bad(id, e.to_string()))?;
+            let pages = designcraft_doc::page_range::resolve_page_range(None, trimmed, count, designcraft_doc::page_range::PageNumbering::Absolute)
+                .map_err(|e| bad(id, e.to_string()))?;
             if pages.is_empty() {
                 return Err(bad(id, format!("bad page range `{s}`")));
             }
@@ -1024,11 +1182,83 @@ fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
 }
 
 /// How many pages a list of indices names, counting a repeated index once.
-fn distinct_pages(pages: &[usize]) -> usize {
+pub(super) fn distinct_pages(pages: &[usize]) -> usize {
     let mut v = pages.to_vec();
     v.sort_unstable();
     v.dedup();
     v.len()
+}
+
+/// Parses a 4-edge parameter (`bleed` or `slug`) as a uniform number or `[top, bottom, inside, outside]`.
+fn parse_edges_param(id: &str, p: &Value, key: &str) -> Result<Option<[f64; 4]>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(a)) if a.len() == 4 => {
+            let v: Vec<f64> = a.iter().filter_map(Value::as_f64).filter(|v| v.is_finite()).map(|v| v.max(0.0)).collect();
+            if v.len() == 4 { Ok(Some([v[0], v[1], v[2], v[3]])) } else { Err(bad(id, format!("{key}: expected four finite numbers"))) }
+        }
+        Some(v) => v
+            .as_f64()
+            .filter(|b| b.is_finite())
+            .map(|b| Some([b.max(0.0); 4]))
+            .ok_or_else(|| bad(id, format!("{key}: a number or [top, bottom, inside, outside]"))),
+    }
+}
+
+/// Largest bleed edge `layout.adjust` accepts, in points (the Adjust Layout dialog's limit).
+const MAX_ADJUST_BLEED: f64 = 720.0;
+
+/// Parses the `bleed` parameter of `layout.adjust`: each edge must lie within `0..=720` pt rather
+/// than being clamped.
+fn parse_bleed_param(id: &str, p: &Value) -> Result<Option<[f64; 4]>> {
+    let edges = parse_edges_param(id, p, "bleed")?;
+    let in_range = |v: &Value| v.as_f64().is_some_and(|x| (0.0..=MAX_ADJUST_BLEED).contains(&x));
+    let ok = match p.get("bleed") {
+        Some(Value::Array(a)) => a.iter().all(in_range),
+        Some(Value::Null) | None => true,
+        Some(v) => in_range(v),
+    };
+    if ok { Ok(edges) } else { Err(bad(id, format!("bleed: each edge 0 to {MAX_ADJUST_BLEED} pt"))) }
+}
+
+/// Parses an optional boolean parameter, refusing any other JSON type.
+fn parse_bool_param(id: &str, p: &Value, key: &str) -> Result<Option<bool>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(bad(id, format!("{key}: true or false"))),
+    }
+}
+
+/// Parses and validates a document `width` or `height` parameter in points.
+fn parse_page_dim(id: &str, p: &Value, key: &str) -> Result<Option<f64>> {
+    let Some(v) = p.get(key) else { return Ok(None) };
+    let x = v.as_f64().filter(|x| *x > 0.0 && *x <= 15552.0).ok_or_else(|| bad(id, format!("{key}: page size out of range (0 < size ≤ 216 in)")))?;
+    Ok(Some(x))
+}
+
+/// Parses and validates a `margins` parameter (uniform number or `{top, bottom, inside, outside}`).
+fn parse_margins_param(id: &str, p: &Value) -> Result<Option<Margins>> {
+    let margins: Option<Margins> = match p.get("margins") {
+        None => None,
+        Some(Value::Number(n)) => n.as_f64().map(Margins::uniform),
+        Some(v) => serde_json::from_value(v.clone()).ok(),
+    };
+    if margins.is_some_and(|m| ![m.top, m.bottom, m.inside, m.outside].iter().all(|v| v.is_finite() && (0.0..=15552.0).contains(v))) {
+        return Err(bad(id, "margins: 0 to 216 in"));
+    }
+    if p.get("margins").is_some() && margins.is_none() {
+        return Err(bad(id, "margins: a number or {top, bottom, inside, outside}"));
+    }
+    Ok(margins)
+}
+
+/// Parses and validates a font-size limit parameter in points.
+fn parse_font_limit(id: &str, p: &Value, key: &str, default: f64) -> Result<f64> {
+    let Some(v) = p.get(key) else { return Ok(default) };
+    v.as_f64()
+        .filter(|x| x.is_finite() && (designcraft_doc::MIN_TYPE_SIZE..=designcraft_doc::MAX_TYPE_SIZE).contains(x))
+        .ok_or_else(|| bad(id, format!("{key}: font size out of range ({}..={})", designcraft_doc::MIN_TYPE_SIZE, designcraft_doc::MAX_TYPE_SIZE)))
 }
 
 fn configure_copied_spread_pages(d: &mut designcraft_doc::Document, sp: &designcraft_doc::Spread, dst_ids: &[designcraft_doc::PageId]) {
@@ -1141,6 +1371,31 @@ fn duplicate_spreads(d: &mut designcraft_doc::Document, requested_spreads: &[usi
     }
     let page = first_copy_id.and_then(|id| d.pages().find(|(_, _, pg)| pg.id == id).map(|(abs, _, _)| abs)).unwrap_or(0);
     Ok(json!({"page": page}))
+}
+
+/// Split pages only mean something with facing pages; without them every single-page spread shuffles again.
+fn unlock_single_pages(d: &mut designcraft_doc::Document) {
+    for sp in d.spreads.iter_mut().filter(|sp| !sp.allow_shuffle && sp.pages.len() == 1) {
+        std::sync::Arc::make_mut(sp).allow_shuffle = true;
+    }
+}
+
+/// `layer.delete`'s targets: `id` or `ids`, exactly one of them, each a layer id (duplicates count once).
+fn layer_ids_param(p: &Value) -> Result<Vec<LayerId>> {
+    let give = || bad("layer.delete", "give id or ids");
+    let entries: Vec<&Value> = match (p.get("id"), p.get("ids")) {
+        (Some(id), None) => vec![id],
+        (None, Some(ids)) => ids.as_array().filter(|a| !a.is_empty()).ok_or_else(give)?.iter().collect(),
+        _ => return Err(give()),
+    };
+    let mut ids: Vec<LayerId> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = entry.as_u64().map(LayerId).ok_or_else(|| bad("layer.delete", "no such layer"))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 #[cfg(test)]
@@ -1292,6 +1547,7 @@ mod page_index_tests {
             json!("1,,3"),
             json!("-"),
             json!("1, -"),
+            json!("1;-"),
             json!("0"),
             json!("0-2"),
             json!("4-2"),
