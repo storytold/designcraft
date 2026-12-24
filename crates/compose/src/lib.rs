@@ -2353,8 +2353,8 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     let dest = (cursor.fi, cursor.col);
     let whole = out.frames.get(cursor.fi).and_then(|f| f.tables.last()).is_some_and(|t| t.first && t.last);
     let first_at = first_fragment_at(out, anchor, start_at.0);
-    if dest != start_at && props.keep_all_lines && head < paragraph && budget && first_row_replay.is_none() && !state.is_some_and(ForceTo::first_row)
-    {
+    let moved = table_moved_on(spanning, start_at, dest);
+    if moved && props.keep_all_lines && head < paragraph && budget && first_row_replay.is_none() && !state.is_some_and(ForceTo::first_row) {
         // A head that started in an earlier column and only ends where the table was is not moved
         // whole (that would leave the columns it started in empty): as in the text keep options,
         // only its last lines go on, when it can be capped before them.
@@ -5440,6 +5440,13 @@ struct ParaInfo {
     keep_all: bool,
     keep_first: usize,
     keep_last: usize,
+}
+
+/// Whether a table placed from `start` (frame, column) ended at `dest` has moved on. A table set
+/// across the columns goes below them, in column 0 of its frame: it has moved on only when the
+/// frame changed.
+fn table_moved_on(spanning: bool, start: (usize, usize), dest: (usize, usize)) -> bool {
+    if spanning { dest.0 != start.0 } else { dest != start }
 }
 
 /// Whether the first body row of `table` has a start option.

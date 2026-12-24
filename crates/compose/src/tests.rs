@@ -18571,3 +18571,70 @@ fn a_table_after_split_columns_starts_below_every_baseline() {
         }
     }
 }
+
+/// Two threaded two-column frames (300 x 100 and 300 x 200) holding `table`, set across the columns.
+fn spanning_table_in_two_frames(table: designcraft_doc::Table) -> ComposedStory {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(310.0, 0.0, 610.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(f1, f2).unwrap();
+    for f in [f1, f2] {
+        d.item_mut(f).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.insert_table(0, table);
+    let tp = (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap();
+    st.paras[tp].para.span_columns = Some(SpanColumns::Span(0));
+    d.check().unwrap();
+    compose_story(&d, sid, &ComposeOptions::default())
+}
+
+#[test]
+fn a_row_starting_in_the_next_column_of_a_spanning_table_starts_in_the_next_frame() {
+    use designcraft_doc::{RowHeightMode, StartParagraph};
+    let mut t = designcraft_doc::Table::new(77, 2, 1, 0, 0, 100.0);
+    for row in &mut t.rows {
+        row.height = 30.0;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.rows[1].start = StartParagraph::NextColumn;
+    let cs = spanning_table_in_two_frames(t);
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frames: Vec<usize> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |_| fi)).collect();
+    assert_eq!(frames, [0, 1], "the second row goes to the second frame, not the second column of the first");
+}
+
+#[test]
+fn a_spanning_table_that_goes_on_in_the_next_frame_shows_its_footer_in_each_fragment() {
+    use designcraft_doc::{Break, RowHeightMode};
+    // Three body rows and a footer row, 30 pt each: the first frame (100 pt) holds two body rows and
+    // the footer, the third row goes on in the second frame.
+    let mut t = designcraft_doc::Table::new(77, 3, 1, 0, 1, 100.0);
+    for row in &mut t.rows {
+        row.height = 30.0;
+        row.mode = RowHeightMode::Exactly;
+    }
+    t.options.footer_break = Break::OncePerFrame;
+    let cs = spanning_table_in_two_frames(t);
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    let frags: Vec<(usize, &TableFrag)> = cs.frames.iter().enumerate().flat_map(|(fi, f)| f.tables.iter().map(move |t| (fi, t))).collect();
+    assert_eq!(frags.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1], "the table goes on in the second frame");
+    assert!(frags.iter().all(|f| f.1.cell(3, 0).is_some()), "every fragment ends with the footer");
+}
+
+#[test]
+fn a_kept_heading_in_the_second_column_stays_above_a_spanning_table_that_fits_below_it() {
+    let frames = [Rect::new(0.0, 0.0, 400.0, 140.0), Rect::new(0.0, 200.0, 400.0, 340.0)];
+    let (mut d, sid, ids, i) = kept_table_story(&frames, 11, true, 2, 200.0);
+    for id in &ids {
+        d.item_mut(*id).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    d.story_mut(sid).unwrap().paras[i].para.span_columns = Some(SpanColumns::Span(0));
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert!(cs.frames[0].lines.iter().any(|l| l.para == i - 1 && l.column == 1), "the heading ends in the second column");
+    assert_eq!(frames_of_para(&cs, i - 1), vec![ids[0]], "the heading stays in the first frame");
+    assert_eq!(frames_of_table(&cs), vec![ids[0]], "the table fits below it");
+}

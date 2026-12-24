@@ -702,7 +702,8 @@ fn unrepeat_at(out: &mut ComposedStory, at: Option<(usize, usize)>, rows: std::o
 /// rows. Its neighbour is where the table continues: the next column, or where the Start Row
 /// option `to` of the row after the fragment moves it (with the document, for page parity), past
 /// columns too short for the next fragment: `body` high, plus `header` where the header rows
-/// show there.
+/// show there. A table set across the columns (`spans`) goes on in the next frame, not the next
+/// column of a frame with several.
 fn footer_shows(
     o: &designcraft_doc::TableOptions,
     frames: &[FrameSpec],
@@ -710,13 +711,18 @@ fn footer_shows(
     cur: &Cursor,
     to: Option<(StartParagraph, &Document)>,
     (header, body): (f64, f64),
+    spans: bool,
 ) -> bool {
+    let spans_in = |c: &Cursor| spans && cols[c.fi].len() > 1;
     o.repeat_footer
         && (o.footer_break == Break::EveryColumn || {
             let mut next = cur.clone();
             match to {
                 Some((start, doc)) => next.start(start, cols, frames, doc),
-                None => next.next_column(cols),
+                None => {
+                    let spans = spans_in(&next);
+                    next_place(&mut next, cols, spans)
+                }
             }
             // A column too short for the next rows takes no fragment: the table goes on past it.
             let short = |c: &Cursor| {
@@ -724,7 +730,8 @@ fn footer_shows(
                 cols[c.fi].get(c.col.min(cols[c.fi].len().saturating_sub(1))).is_none_or(|&r| c.clip(r).height() + 0.01 < need)
             };
             while skip_path_frames(&mut next, frames) && !parted(frames, o.footer_break, cur.fi, Some(next.fi)) && short(&next) {
-                next.next_column(cols);
+                let spans = spans_in(&next);
+                next_place(&mut next, cols, spans);
             }
             parted(frames, o.footer_break, cur.fi, (next.fi < frames.len()).then_some(next.fi))
         })
@@ -914,7 +921,12 @@ pub(crate) fn place_table(
     let header = table.header_rows();
     let footer = table.footer_rows();
     let body_end = nr - footer;
-    let starts = row_starts(table, opts.table_depth);
+    // A row set to start in the next column starts in the next frame in a table set across the
+    // columns, as the table's paragraph does: its columns are the frame's.
+    let starts: Vec<StartParagraph> = row_starts(table, opts.table_depth)
+        .into_iter()
+        .map(|s| if spanning && s == StartParagraph::NextColumn { StartParagraph::NextFrame } else { s })
+        .collect();
     let keep_end = keep_groups(table, &starts, &group_end, body_end);
     let sum = |a: usize, b: usize| heights[a..b].iter().sum::<f64>();
     let footer_h = sum(body_end, nr);
@@ -993,7 +1005,7 @@ pub(crate) fn place_table(
             *y += heights[r];
         }
     };
-    let footer_in = |cur: &Cursor| footer_shows(o, frames, cols, cur, None, (0.0, 0.0));
+    let footer_in = |cur: &Cursor| footer_shows(o, frames, cols, cur, None, (0.0, 0.0), spanning);
     // The fragment that ends the body shows the footer rows unless Skip Last hides them.
     let last_footer_h = if o.skip_last_footer { 0.0 } else { footer_h };
     // The footer rows of a fragment that ends before body row `next` (else the column's own
@@ -1007,7 +1019,7 @@ pub(crate) fn place_table(
     let footer_before = |cur: &Cursor, next: usize, here: bool| {
         starts.get(next).filter(|_| next < body_end).map_or(here, |&start| {
             let to = (start != StartParagraph::Anywhere).then_some((start, doc));
-            footer_shows(o, frames, cols, cur, to, need(next))
+            footer_shows(o, frames, cols, cur, to, need(next), spanning)
         })
     };
     // The footer depth a fragment ending before row `end` keeps room for.
