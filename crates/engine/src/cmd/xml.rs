@@ -1,7 +1,12 @@
 //! Structure and XML: tags on frames (Tags panel), paragraph styles mapped to tags, the structure
 //! tree, XML export and import (content flows into the frames with matching tags).
 
-use designcraft_doc::{Content, Document, Item, ItemId, Story, StoryId, XmlTag};
+use std::collections::{HashMap, HashSet};
+
+use designcraft_doc::{
+    Content, Document, Item, ItemId, PRESET_TAGS, Story, StoryId, StructNode, StructRole, XmlContent, XmlElement, XmlSettings, XmlTag,
+    preset, struct_role,
+};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, bool_or, cmd, has_doc, ids_param, ok, str_param};
@@ -10,18 +15,61 @@ use crate::{Result, Session};
 const COLORS: [[u8; 3]; 6] = [[230, 120, 40], [60, 140, 220], [70, 170, 90], [200, 70, 160], [150, 110, 220], [200, 170, 40]];
 
 fn root_name(d: &Document) -> String {
-    if d.xml.root.is_empty() { "Root".into() } else { d.xml.root.clone() }
+    safe_name(&d.xml.root, "Root")
 }
 
+/// A name from the document written into exported markup: names a file brought along are not trusted,
+/// so one that is not a valid XML name (`a><evil x="1`) is replaced by `fallback`.
+fn safe_name(n: &str, fallback: &str) -> String {
+    if valid_name(n) { n.to_string() } else { fallback.to_string() }
+}
+
+/// The name the XML export writes for a structure node.
+fn written_tag(n: &StructNode) -> String {
+    match n.content {
+        XmlContent::Story { .. } | XmlContent::Item { .. } => safe_name(&n.tag, "Object"),
+        XmlContent::None | XmlContent::Unknown => safe_name(&n.tag, "Element"),
+    }
+}
+
+/// The XML 1.0 (5th ed.) `Name` production, without `:` (no namespaces).
 fn valid_name(n: &str) -> bool {
     let mut c = n.chars();
-    c.next().is_some_and(|f| f.is_alphabetic() || f == '_') && n.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+    c.next().is_some_and(name_start_char) && c.all(name_char)
 }
 
-/// Tagged objects in reading order (pages, then top to bottom, left to right), nested ones included.
-fn tagged(d: &Document) -> Vec<ItemId> {
-    in_reading_order(d, |it| !it.xml_tag.is_empty())
+fn name_start_char(c: char) -> bool {
+    matches!(c,
+        '_' | 'A'..='Z' | 'a'..='z'
+        | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
+        | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}'
+        | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
+        | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
 }
+
+fn name_char(c: char) -> bool {
+    name_start_char(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
+}
+
+/// The colour a tag gets when it is added: a preset's own, else the next of the cycle.
+fn tag_color(d: &Document, name: &str) -> [u8; 3] {
+    preset(name).map_or(COLORS[d.xml.tags.len() % COLORS.len()], |p| p.color)
+}
+
+/// Adds tag `name` to the document's tags unless it is there.
+fn ensure_tag(d: &mut Document, name: &str) {
+    if !d.xml.tags.iter().any(|t| t.name == name) {
+        let color = tag_color(d, name);
+        d.xml.tags.push(XmlTag { name: name.to_string(), color });
+    }
+}
+
+/// Why a structure element can't take the Artifact tag: tagged PDF marks frames as decoration,
+/// not the elements that group them.
+const ARTIFACT_ON_ELEMENT: &str = "Artifact applies to frames, not structure elements";
+
+/// Attribute values longer than this (in characters) are refused.
+const MAX_ATTR_VALUE: usize = 65_536;
 
 /// Document-page objects that pass `keep`, in reading order, nested ones included.
 fn in_reading_order(d: &Document, keep: impl Fn(&Item) -> bool) -> Vec<ItemId> {
@@ -43,8 +91,8 @@ fn in_reading_order(d: &Document, keep: impl Fn(&Item) -> bool) -> Vec<ItemId> {
 }
 
 /// Objects on the document pages whose centre lies on a page, not on the pasteboard.
-fn on_pages(d: &Document) -> std::collections::HashSet<ItemId> {
-    let mut out = std::collections::HashSet::new();
+fn on_pages(d: &Document) -> HashSet<ItemId> {
+    let mut out = HashSet::new();
     for sp in &d.spreads {
         for top in &sp.items {
             // Placed by their groups' transforms: a group moved onto a page brings its frames.
@@ -59,20 +107,22 @@ fn on_pages(d: &Document) -> std::collections::HashSet<ItemId> {
     out
 }
 
-/// `text` for text frames, `image` for frames holding a graphic and empty graphic frames, `None`
-/// for anything else: a plain shape is no frame, whatever its object style (InDesign gives every
-/// rectangle the graphics frame style).
+/// `text` for text frames, `image` for frames holding a graphic and empty graphic frames (the
+/// file's content type, or the graphic frame's object style), `None` for anything else: a plain
+/// shape is no frame.
 fn frame_kind(it: &Item) -> Option<&'static str> {
     match &it.content {
         Content::Text(_) => Some("text"),
         Content::Graphic(_) => Some("image"),
-        Content::Unassigned if it.graphic_frame => Some("image"),
+        Content::Unassigned if it.graphic_type || it.is_empty_graphic_frame() => Some("image"),
         _ => None,
     }
 }
 
 /// `xml.autoTag`: tags text and graphic frames on the document pages, by their Layers panel name
-/// when that is a valid XML name no other frame has, otherwise `text_1`, `image_1`, … in reading order.
+/// when that is a valid XML name no other frame has, otherwise `text_1`, `image_1`, … in reading
+/// order. A story is tagged once: every frame it runs through gets the tag (as `xml.tag` gives
+/// it), named after the first of them on a page.
 fn auto_tag(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "xml.autoTag";
     let kinds: Vec<String> = match p.get("kinds") {
@@ -86,22 +136,27 @@ fn auto_tag(s: &mut Session, p: &Value) -> Result<Value> {
     let overwrite = bool_or(p, "overwrite", false);
     let use_names = bool_or(p, "useNames", true);
     let d = &s.doc()?.doc;
-    let wanted = |it: &Item| frame_kind(it).is_some_and(|k| kinds.iter().any(|w| w == k)) && (overwrite || it.xml_tag.is_empty());
+    // The frames a tag goes to with `it`: those of its story, or itself.
+    let frames_of = |it: &Item| it.text_frame().and_then(|tf| d.story(tf.story)).map_or_else(|| vec![it.id], |st| st.frames.clone());
+    let untagged = |it: &Item| frames_of(it).iter().all(|f| d.item(*f).is_none_or(|x| x.xml_tag.is_empty()));
+    let wanted = |it: &Item| frame_kind(it).is_some_and(|k| kinds.iter().any(|w| w == k)) && (overwrite || untagged(it));
     // Frames on the pasteboard aren't the page's: they would take numbers before frames on it.
     let on_page = on_pages(d);
-    let ids: Vec<ItemId> = in_reading_order(d, wanted).into_iter().filter(|id| on_page.contains(id)).collect();
-    let retagged: std::collections::HashSet<ItemId> = ids.iter().copied().collect();
+    let mut retagged: HashSet<ItemId> = HashSet::new();
+    let mut targets: Vec<(&Item, Vec<ItemId>)> = Vec::new();
+    for it in in_reading_order(d, wanted).into_iter().filter(|id| on_page.contains(id)).filter_map(|id| d.item(id)) {
+        let frames = frames_of(it);
+        if !frames.iter().any(|f| retagged.contains(f)) {
+            retagged.extend(frames.iter().copied());
+            targets.push((it, frames));
+        }
+    }
     // Tags that stay, so neither `text_3` nor a frame's name is given twice.
-    let mut used: std::collections::HashSet<String> = in_reading_order(d, |it| !it.xml_tag.is_empty())
-        .into_iter()
-        .filter(|i| !retagged.contains(i))
-        .filter_map(|i| d.item(i))
-        .map(|it| it.xml_tag.clone())
-        .collect();
+    let mut used: HashSet<String> =
+        d.tagged_items().into_iter().filter(|i| !retagged.contains(i)).filter_map(|i| d.item(i)).map(|it| it.xml_tag.clone()).collect();
     let mut next = [("text", 0usize), ("image", 0usize)];
-    let mut plan: Vec<(ItemId, String, &'static str)> = Vec::new();
-    for id in ids {
-        let Some(it) = d.item(id) else { continue };
+    let mut plan: Vec<(ItemId, Vec<ItemId>, String, &'static str)> = Vec::new();
+    for (it, frames) in targets {
         let Some(kind) = frame_kind(it) else { continue };
         let name = it.name.trim();
         let tag = if use_names && valid_name(name) && !used.contains(name) {
@@ -118,19 +173,26 @@ fn auto_tag(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         used.insert(tag.clone());
-        plan.push((id, tag, kind));
+        plan.push((it.id, frames, tag, kind));
     }
     s.edit(|d, _| {
-        for (id, tag, _) in &plan {
-            if !d.xml.tags.iter().any(|x| x.name == *tag) {
-                let color = COLORS[d.xml.tags.len() % COLORS.len()];
-                d.xml.tags.push(XmlTag { name: tag.clone(), color });
-            }
-            if let Some(it) = d.item_mut(*id) {
-                it.xml_tag = tag.clone();
+        // Only a document that stores its structure keeps elements up to date (as `xml.tag`).
+        let stored = !d.xml.elements.is_empty();
+        if stored {
+            d.materialize_structure();
+        }
+        for (_, frames, tag, _) in &plan {
+            ensure_tag(d, tag);
+            for f in frames {
+                if let Some(it) = d.item_mut(*f) {
+                    it.xml_tag = tag.clone();
+                }
             }
         }
-        let tagged: Vec<Value> = plan.iter().map(|(id, tag, kind)| json!({"id": id.0, "tag": tag, "kind": kind})).collect();
+        if stored {
+            d.materialize_structure();
+        }
+        let tagged: Vec<Value> = plan.iter().map(|(id, _, tag, kind)| json!({"id": id.0, "tag": tag, "kind": kind})).collect();
         Ok(json!({"tagged": tagged}))
     })
 }
@@ -154,12 +216,18 @@ fn esc(s: &str) -> String {
 
 /// A story's text with its markers dropped, forced line breaks kept.
 fn plain_keep_breaks(t: &str) -> String {
-    t.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect()
+    designcraft_doc::without_markers(t).collect()
+}
+
+/// `esc` for an attribute value: tabs and line breaks as character references, which a parser's
+/// attribute-value normalization keeps (a literal one would come back as a space).
+fn esc_attr(s: &str) -> String {
+    esc(s).replace('\t', "&#9;").replace('\n', "&#10;").replace('\r', "&#13;")
 }
 
 /// Plain text of a story (markers dropped, forced breaks as newlines).
 fn plain(t: &str) -> String {
-    t.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect()
+    designcraft_doc::without_markers(t).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect()
 }
 
 /// A paragraph's text with inline-tagged runs as elements.
@@ -174,7 +242,7 @@ fn para_xml(st: &designcraft_doc::Story, runs: &[(std::ops::Range<usize>, &desig
         if a >= b {
             continue;
         }
-        let tag = f.over.xml_tag.clone().filter(|t| !t.is_empty());
+        let tag = f.over.xml_tag.as_deref().filter(|t| !t.is_empty()).map(|t| safe_name(t, "Span"));
         if tag != open {
             if let Some(t) = open.take() {
                 out.push_str(&format!("</{t}>"));
@@ -252,46 +320,363 @@ fn table_xml(t: &designcraft_doc::Table, depth: usize) -> String {
     out
 }
 
-/// The document's tagged content as XML.
+/// The document's tagged content as XML, in structure order: structural elements nest their
+/// children, a story is written once however many tagged frames it runs through.
 pub fn export_xml(d: &Document) -> String {
     let mut out = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<{}>\n", root_name(d));
-    for id in tagged(d) {
-        let Some(it) = d.item(id) else { continue };
-        let tag = &it.xml_tag;
-        match &it.content {
-            Content::Text(tf) => {
-                let Some(st) = d.story(tf.story) else { continue };
-                let mapped = |style: &str| d.xml.style_map.iter().find(|(s, _)| s == style).map(|(_, t)| t.clone());
-                // Paragraph text with inline tags already escaped.
-                let paras: Vec<(Option<String>, String)> = {
-                    let runs: Vec<_> = st.runs().collect();
-                    st.para_ranges()
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, r)| (mapped(&st.paras[i].style), para_or_table_xml(st, &runs, i, r, 0)))
-                        .collect()
-                };
-                if paras.iter().any(|(m, _)| m.is_some()) {
-                    out.push_str(&format!("  <{tag}>\n"));
-                    for (m, text) in paras {
-                        match m {
-                            Some(t) => out.push_str(&format!("    <{t}>{text}</{t}>\n")),
-                            None => out.push_str(&format!("    {text}\n")),
-                        }
-                    }
-                    out.push_str(&format!("  </{tag}>\n"));
-                } else {
-                    out.push_str(&format!("  <{tag}>{}</{tag}>\n", paras.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n")));
-                }
-            }
-            Content::Graphic(g) => {
-                let name = d.assets.get(&g.asset).map(|a| a.link.clone().unwrap_or_else(|| a.name.clone())).unwrap_or_default();
-                out.push_str(&format!("  <{tag} href=\"file://{}\"/>\n", esc(&href_escape(&name))));
-            }
-            _ => out.push_str(&format!("  <{tag}/>\n")),
-        }
+    for n in d.structure() {
+        write_node(d, &n, 1, &mut out);
     }
     out.push_str(&format!("</{}>\n", root_name(d)));
+    out
+}
+
+/// Attributes for a start tag: `generated` first, then the element's own. Names are checked as
+/// tag names are, values escaped; a name already written is skipped, so the markup stays
+/// well-formed.
+fn attrs_xml(generated: &[(&str, String)], own: &[(String, String)]) -> String {
+    let mut seen = HashSet::new();
+    let mut out = String::new();
+    for (name, value) in
+        generated.iter().map(|(n, v)| (n.to_string(), v.as_str())).chain(own.iter().map(|(n, v)| (safe_name(n, "attribute"), v.as_str())))
+    {
+        if seen.insert(name.clone()) {
+            out.push_str(&format!(" {name}=\"{}\"", esc_attr(value)));
+        }
+    }
+    out
+}
+
+/// One structure node and what it holds. Derived nodes are written by their story.
+fn write_node(d: &Document, n: &StructNode, depth: usize, out: &mut String) {
+    if n.derived {
+        return;
+    }
+    let pad = "  ".repeat(depth);
+    match n.content {
+        XmlContent::Story { story } => {
+            let Some(st) = d.story(story) else { return };
+            let tag = written_tag(n);
+            let attrs = attrs_xml(&[], &n.attrs);
+            let mapped = |style: &str| d.xml.style_map.iter().find(|(s, _)| s == style).map(|(_, t)| safe_name(t, "Paragraph"));
+            // Paragraph text with inline tags already escaped.
+            let paras: Vec<(Option<String>, String)> = {
+                let runs: Vec<_> = st.runs().collect();
+                st.para_ranges()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, r)| (st.paras.get(i).and_then(|pf| mapped(&pf.style)), para_or_table_xml(st, &runs, i, r, 0)))
+                    .collect()
+            };
+            if paras.iter().any(|(m, _)| m.is_some()) {
+                out.push_str(&format!("{pad}<{tag}{attrs}>\n"));
+                for (m, text) in paras {
+                    match m {
+                        Some(t) => out.push_str(&format!("{pad}  <{t}>{text}</{t}>\n")),
+                        None => out.push_str(&format!("{pad}  {text}\n")),
+                    }
+                }
+                out.push_str(&format!("{pad}</{tag}>\n"));
+            } else {
+                out.push_str(&format!("{pad}<{tag}{attrs}>{}</{tag}>\n", paras.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n")));
+            }
+        }
+        XmlContent::Item { item } => {
+            let Some(it) = d.item(item) else { return };
+            let tag = written_tag(n);
+            let generated = match &it.content {
+                Content::Graphic(g) => {
+                    let name = d.assets.get(&g.asset).map(|a| a.link.clone().unwrap_or_else(|| a.name.clone())).unwrap_or_default();
+                    vec![("href", format!("file://{}", href_escape(&name)))]
+                }
+                _ => Vec::new(),
+            };
+            out.push_str(&format!("{pad}<{tag}{}/>\n", attrs_xml(&generated, &n.attrs)));
+        }
+        XmlContent::None | XmlContent::Unknown => {
+            let tag = written_tag(n);
+            let attrs = attrs_xml(&[], &n.attrs);
+            if n.children.iter().all(|c| c.derived) {
+                out.push_str(&format!("{pad}<{tag}{attrs}/>\n"));
+                return;
+            }
+            out.push_str(&format!("{pad}<{tag}{attrs}>\n"));
+            for c in &n.children {
+                write_node(d, c, depth + 1, out);
+            }
+            out.push_str(&format!("{pad}</{tag}>\n"));
+        }
+    }
+}
+
+/// The Story and Item nodes of `nodes`, in pre-order: the order `Document::structure_items` gives.
+fn leaves(nodes: &[StructNode]) -> Vec<&StructNode> {
+    fn visit<'a>(nodes: &'a [StructNode], out: &mut Vec<&'a StructNode>) {
+        for n in nodes {
+            if matches!(n.content, XmlContent::Story { .. } | XmlContent::Item { .. }) {
+                out.push(n);
+            }
+            visit(&n.children, out);
+        }
+    }
+    let mut out = Vec::new();
+    visit(nodes, &mut out);
+    out
+}
+
+/// A role as the queries report it (`"story"`, `{"heading": 2}`, …).
+fn role_json(r: StructRole) -> Value {
+    serde_json::to_value(r).unwrap_or(Value::Null)
+}
+
+/// The first 40 characters of `t`, markers dropped.
+fn snippet(t: &str) -> String {
+    plain(t).chars().take(40).collect()
+}
+
+/// `xml.structure`'s `tree` rows for `nodes` at `depth`, pre-order. Derived nodes take their
+/// snippets from `text`, their story's text, at the next of `ranges`.
+fn tree_rows(
+    d: &Document,
+    nodes: &[StructNode],
+    depth: usize,
+    text: &str,
+    ranges: &mut std::vec::IntoIter<std::ops::Range<usize>>,
+    out: &mut Vec<Value>,
+) {
+    for n in nodes {
+        let (kind, snip) = match n.content {
+            XmlContent::Story { story } => ("story", d.story(story).map(|st| snippet(&st.text))),
+            XmlContent::Item { .. } => ("item", None),
+            _ if n.derived => ("text", ranges.next().and_then(|r| text.get(r)).map(snippet)),
+            _ => ("element", None),
+        };
+        out.push(json!({
+            "element": n.element,
+            "tag": n.tag,
+            "role": role_json(n.role),
+            "depth": depth,
+            "kind": kind,
+            "text": snip,
+            "frame": n.frame.map(|f| f.0),
+            "attrs": n.attrs,
+        }));
+        match n.content {
+            XmlContent::Story { story } => {
+                let st = d.story(story).map_or("", |st| st.text.as_str());
+                tree_rows(d, &n.children, depth + 1, st, &mut d.derived_ranges(story).into_iter(), out);
+            }
+            _ => tree_rows(d, &n.children, depth + 1, text, ranges, out),
+        }
+    }
+}
+
+// ---------- the stored tree (after `Document::materialize_structure`) ----------
+
+/// The children of `parent` (0: the root).
+fn kids_mut(x: &mut XmlSettings, parent: u64) -> Option<&mut Vec<u64>> {
+    if parent == 0 { Some(&mut x.root_children) } else { x.elements.get_mut(&parent).map(|e| &mut e.children) }
+}
+
+/// Takes element `id` out of its parent's children → (parent, index it had).
+fn detach(x: &mut XmlSettings, id: u64) -> Option<(u64, usize)> {
+    let parent = x.elements.get(&id)?.parent;
+    let list = kids_mut(x, parent)?;
+    let i = list.iter().position(|c| *c == id)?;
+    list.remove(i);
+    Some((parent, i))
+}
+
+/// Puts element `id` into `parent`'s children at `index` (clamped).
+fn attach(x: &mut XmlSettings, id: u64, parent: u64, index: usize) {
+    if let Some(list) = kids_mut(x, parent) {
+        let i = index.min(list.len());
+        list.insert(i, id);
+    }
+    if let Some(e) = x.elements.get_mut(&id) {
+        e.parent = parent;
+    }
+}
+
+/// The root, or an element that holds others (not a story or a frame).
+fn is_container(x: &XmlSettings, id: u64) -> bool {
+    id == 0 || x.elements.get(&id).is_some_and(|e| e.content == XmlContent::None)
+}
+
+/// Whether element `a` is `b` or one of `b`'s ancestors.
+fn holds(x: &XmlSettings, a: u64, b: u64) -> bool {
+    let mut cur = b;
+    for _ in 0..=x.elements.len() {
+        if cur == a {
+            return true;
+        }
+        match x.elements.get(&cur) {
+            Some(e) if cur != 0 => cur = e.parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The depth `Document::structure` gives element `id`: 0 for a root child (and for the root).
+fn depth_of(x: &XmlSettings, id: u64) -> usize {
+    let mut depth = 0;
+    let mut cur = x.elements.get(&id).map_or(0, |e| e.parent);
+    while cur != 0 && depth <= x.elements.len() {
+        depth += 1;
+        cur = x.elements.get(&cur).map_or(0, |e| e.parent);
+    }
+    depth
+}
+
+/// How many levels lie below element `id` (0: it holds none). The tree is materialized, so it
+/// is no deeper than the resolver keeps.
+fn height_of(x: &XmlSettings, id: u64) -> usize {
+    x.elements.get(&id).and_then(|e| e.children.iter().map(|c| height_of(x, *c) + 1).max()).unwrap_or(0)
+}
+
+/// Refuses an edit after which an element would sit at `depth`, deeper than the resolver keeps.
+fn check_depth(depth: usize, cmd: &str) -> crate::Result<()> {
+    if depth > designcraft_doc::MAX_STRUCTURE_DEPTH {
+        return Err(bad(cmd, format!("the structure would nest deeper than {} levels", designcraft_doc::MAX_STRUCTURE_DEPTH)));
+    }
+    Ok(())
+}
+
+/// Removes element `id`; the children of a structural element take its place.
+fn remove_element(x: &mut XmlSettings, id: u64) {
+    let place = detach(x, id);
+    let Some(el) = x.elements.remove(&id) else { return };
+    let (parent, at) = place.unwrap_or((0, x.root_children.len()));
+    for (k, c) in el.children.into_iter().enumerate() {
+        attach(x, c, parent, at + k);
+    }
+}
+
+/// An id above every stored one.
+fn next_id(x: &XmlSettings) -> u64 {
+    x.next_element_id()
+}
+
+/// Stored element ids in pre-order.
+fn preorder(x: &XmlSettings) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut stack: Vec<u64> = x.root_children.iter().rev().copied().collect();
+    let mut seen = HashSet::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        out.push(id);
+        if let Some(e) = x.elements.get(&id) {
+            stack.extend(e.children.iter().rev());
+        }
+    }
+    out
+}
+
+/// The element a node reference names: `{"element": id}`, or `{"item": id}` for the node whose
+/// frame is that item or, for a text frame, whose story it shows. The structure must be
+/// materialized.
+fn resolve_ref(d: &Document, r: &Value, cmd: &str) -> crate::Result<u64> {
+    let missing = || bad(cmd, format!("no structure element {r}"));
+    if let Some(e) = r.get("element").and_then(Value::as_u64) {
+        return if e != 0 && d.xml.elements.contains_key(&e) { Ok(e) } else { Err(missing()) };
+    }
+    let item = r.get("item").and_then(Value::as_u64).map(ItemId).ok_or_else(missing)?;
+    let story = d.item(item).and_then(Item::text_frame).map(|t| t.story);
+    d.xml
+        .elements
+        .iter()
+        .find(|(_, e)| match e.content {
+            XmlContent::Story { story: s } => story == Some(s),
+            XmlContent::Item { item: i } => i == item,
+            _ => false,
+        })
+        .map(|(id, _)| *id)
+        .ok_or_else(missing)
+}
+
+/// The node reference in param `key`.
+fn node_param(d: &Document, p: &Value, key: &str, cmd: &str) -> crate::Result<u64> {
+    let r = p.get(key).ok_or_else(|| bad(cmd, format!("`{key}` required: {{element}} or {{item}}")))?;
+    resolve_ref(d, r, cmd)
+}
+
+/// An optional element id param (absent or null: `None`).
+fn element_param(p: &Value, key: &str, cmd: &str) -> crate::Result<Option<u64>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a structure element id"))),
+    }
+}
+
+/// Checks that `parent` can hold elements.
+fn check_parent(d: &Document, parent: u64, cmd: &str) -> crate::Result<()> {
+    if parent != 0 && !d.xml.elements.contains_key(&parent) {
+        return Err(bad(cmd, format!("no structure element {{\"element\":{parent}}}")));
+    }
+    if !is_container(&d.xml, parent) {
+        return Err(bad(cmd, format!("structure element {parent} holds a story or a frame, not other elements")));
+    }
+    Ok(())
+}
+
+/// Clears the tag of the frames `content` stands for: a story's frames, or the item.
+fn untag_content(d: &mut Document, content: XmlContent) {
+    let frames: Vec<ItemId> = match content {
+        XmlContent::Story { story } => d.story(story).map(|st| st.frames.clone()).unwrap_or_default(),
+        XmlContent::Item { item } => vec![item],
+        _ => Vec::new(),
+    };
+    for f in frames {
+        if let Some(it) = d.item_mut(f) {
+            it.xml_tag.clear();
+        }
+    }
+}
+
+/// What Add Untagged Items tags.
+enum Untagged {
+    Story(StoryId, Vec<ItemId>),
+    Figure(ItemId),
+}
+
+/// The top-level items Add Untagged Items tags, in layout order.
+fn untagged(d: &Document) -> Vec<Untagged> {
+    let tagged: HashSet<ItemId> = d.tagged_items().into_iter().collect();
+    let mut keyed: Vec<((usize, i64, i64), &Item)> = Vec::new();
+    for (si, sp) in d.spreads.iter().enumerate() {
+        let first = d.first_page_of_spread(si);
+        for top in &sp.items {
+            let b = top.bounds();
+            let c = b.center();
+            // Pasteboard-only items are left alone.
+            if !sp.pages.iter().any(|pg| pg.bounds().contains(c)) {
+                continue;
+            }
+            let page = first + sp.page_at_x(c.x).unwrap_or(0);
+            keyed.push(((page, (b.y0 * 10.0) as i64, (b.x0 * 10.0) as i64), &**top));
+        }
+    }
+    keyed.sort_by_key(|(k, _)| *k);
+    let mut stories: HashSet<StoryId> = HashSet::new();
+    let mut out = Vec::new();
+    for (_, it) in keyed {
+        let layer_off = d.layer(it.layer).is_some_and(|l| !l.visible || !l.printable);
+        if it.hidden || it.nonprinting || layer_off || it.export_options.artifact || !it.xml_tag.is_empty() {
+            continue;
+        }
+        if let Some(tf) = it.text_frame() {
+            let Some(st) = d.story(tf.story) else { continue };
+            if st.frames.iter().any(|f| tagged.contains(f)) || !stories.insert(tf.story) {
+                continue;
+            }
+            out.push(Untagged::Story(tf.story, st.frames.clone()));
+        } else if matches!(it.content, Content::Graphic(_)) || it.is_group() || it.has_nested_items() || !it.alt_text.is_empty() {
+            out.push(Untagged::Figure(it.id));
+        }
+    }
     out
 }
 
@@ -450,40 +835,64 @@ fn node_into(node: &craft_xml::Node, body: &mut Body) {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "xml.tags", "Tags", [], None, "{} → {root, tags: [{name, color}], styleMap: [[style, tag]], dtd: bool}", has_doc, |s, _| {
-            let d = &s.doc()?.doc;
-            Ok(json!({"root": root_name(d), "tags": d.xml.tags, "styleMap": d.xml.style_map, "dtd": !d.xml.dtd.is_empty()}))
-        }),
+        cmd!(
+            query "xml.tags",
+            "Tags",
+            [],
+            None,
+            "{} → {root, tags: [{name, color}], presets: [{name, color, role, used}], styleMap: [[style, tag]], dtd: bool} — `used`: the preset is one of the document's tags",
+            has_doc,
+            |s, _| {
+                let d = &s.doc()?.doc;
+                let presets: Vec<Value> = PRESET_TAGS
+                    .iter()
+                    .map(|p| {
+                        let stored = d.xml.tags.iter().find(|t| t.name == p.name);
+                        json!({"name": p.name, "color": stored.map_or(p.color, |t| t.color), "role": role_json(struct_role(p.name)), "used": stored.is_some()})
+                    })
+                    .collect();
+                Ok(json!({"root": root_name(d), "tags": d.xml.tags, "presets": presets, "styleMap": d.xml.style_map, "dtd": !d.xml.dtd.is_empty()}))
+            }
+        ),
         cmd!("xml.newTag", "New Tag", ["Window", "Utilities", "Tags"], None, "{name, color?: [r, g, b]}", has_doc, |s, p| {
             let name = str_param(p, "name").unwrap_or("").trim().to_string();
             if !valid_name(&name) {
                 return Err(bad("xml.newTag", format!("`{name}` isn't a valid XML name")));
             }
             s.edit(|d, _| {
-                if !d.xml.tags.iter().any(|t| t.name == name) {
-                    let color = COLORS[d.xml.tags.len() % COLORS.len()];
-                    d.xml.tags.push(XmlTag { name: name.clone(), color });
-                }
+                ensure_tag(d, &name);
                 Ok(json!({"name": name}))
             })
         }),
-        cmd!("xml.deleteTag", "Delete Tag", [], None, "{name} — tagged objects are untagged", has_doc, |s, p| {
-            let name = str_param(p, "name").unwrap_or("").to_string();
-            let ids: Vec<ItemId> = {
-                let d = &s.doc()?.doc;
-                tagged(d).into_iter().filter(|i| d.item(*i).is_some_and(|it| it.xml_tag == name)).collect()
-            };
-            s.edit(|d, _| {
-                d.xml.tags.retain(|t| t.name != name);
-                d.xml.style_map.retain(|(_, t)| *t != name);
-                for id in &ids {
-                    if let Some(it) = d.item_mut(*id) {
-                        it.xml_tag.clear();
+        cmd!(
+            "xml.deleteTag",
+            "Delete Tag",
+            [],
+            None,
+            "{name} — tagged objects are untagged; structure elements with the tag go, the children of one that holds others taking its place",
+            has_doc,
+            |s, p| {
+                let name = str_param(p, "name").unwrap_or("").to_string();
+                s.edit(|d, _| {
+                    let ids: Vec<ItemId> = d.tagged_items().into_iter().filter(|i| d.item(*i).is_some_and(|it| it.xml_tag == name)).collect();
+                    if !d.xml.elements.is_empty() {
+                        d.materialize_structure();
+                        let hit: Vec<u64> = d.xml.elements.iter().filter(|(_, e)| e.tag == name).map(|(id, _)| *id).collect();
+                        for id in hit {
+                            remove_element(&mut d.xml, id);
+                        }
                     }
-                }
-                ok()
-            })
-        }),
+                    d.xml.tags.retain(|t| t.name != name);
+                    d.xml.style_map.retain(|(_, t)| *t != name);
+                    for id in &ids {
+                        if let Some(it) = d.item_mut(*id) {
+                            it.xml_tag.clear();
+                        }
+                    }
+                    ok()
+                })
+            }
+        ),
         cmd!("xml.tagText", "Tag Text", [], None, "{tag | null (untag)} — the selected text becomes an inline element", super::has_doc, |s, p| {
             let tag = str_param(p, "tag").map(str::to_string);
             if let Some(t) = &tag
@@ -496,41 +905,21 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             if let Some(t) = &tag {
                 s.edit(|d, _| {
-                    if !d.xml.tags.iter().any(|x| x.name == *t) {
-                        let color = COLORS[d.xml.tags.len() % COLORS.len()];
-                        d.xml.tags.push(XmlTag { name: t.clone(), color });
-                    }
+                    ensure_tag(d, t);
                     ok()
                 })?;
             }
             s.execute("type.char", &json!({"xmlTag": tag.unwrap_or_default()}))
         }),
-        cmd!("xml.tag", "Tag Frame", [], None, "{tag (made if new), ids? (default: the selection)} — `tag: null` untags", has_doc, |s, p| {
-            let tag = str_param(p, "tag").map(str::to_string);
-            if let Some(t) = &tag
-                && !valid_name(t)
-            {
-                return Err(bad("xml.tag", format!("`{t}` isn't a valid XML name")));
-            }
-            let ids = ids_param(p, "ids").unwrap_or_else(|| s.active().map(|d| d.selection.items.clone()).unwrap_or_default());
-            if ids.is_empty() {
-                return Err(bad("xml.tag", "select objects to tag"));
-            }
-            s.edit(|d, _| {
-                if let Some(t) = &tag
-                    && !d.xml.tags.iter().any(|x| x.name == *t)
-                {
-                    let color = COLORS[d.xml.tags.len() % COLORS.len()];
-                    d.xml.tags.push(XmlTag { name: t.clone(), color });
-                }
-                for id in &ids {
-                    if let Some(it) = d.item_mut(*id) {
-                        it.xml_tag = tag.clone().unwrap_or_default();
-                    }
-                }
-                ok()
-            })
-        }),
+        cmd!(
+            "xml.tag",
+            "Tag Frame",
+            [],
+            None,
+            "{tag (made if new; null untags), ids? (default: the selection), element?: structure element id (retag an element that holds others)} — a text frame's tag goes to every frame of its story",
+            has_doc,
+            tag_frames
+        ),
         cmd!(
             "xml.autoTag",
             "Auto Tag Frames",
@@ -561,32 +950,40 @@ pub fn specs() -> Vec<CommandSpec> {
                 s.edit(|d, _| {
                     d.xml.style_map.retain(|(st, _)| *st != style);
                     if let Some(t) = tag {
-                        if !d.xml.tags.iter().any(|x| x.name == t) {
-                            let color = COLORS[d.xml.tags.len() % COLORS.len()];
-                            d.xml.tags.push(XmlTag { name: t.clone(), color });
-                        }
+                        ensure_tag(d, &t);
                         d.xml.style_map.push((style.clone(), t));
                     }
                     ok()
                 })
             }
         ),
-        cmd!(query "xml.structure", "Structure", [], None, "{} → {root, elements: [{tag, id, kind, text?}]} in reading order", has_doc, |s, _| {
-            let d = &s.doc()?.doc;
-            let elements: Vec<Value> = tagged(d)
-                .into_iter()
-                .filter_map(|id| d.item(id))
-                .map(|it| {
-                    let (kind, text) = match &it.content {
-                        Content::Text(tf) => ("text", d.story(tf.story).map(|st| plain(&st.text))),
-                        Content::Graphic(_) => ("graphic", None),
-                        _ => ("object", None),
-                    };
-                    json!({"tag": it.xml_tag, "id": it.id.0, "kind": kind, "text": text})
-                })
-                .collect();
-            Ok(json!({"root": root_name(d), "elements": elements}))
-        }),
+        cmd!(
+            query "xml.structure",
+            "Structure",
+            [],
+            None,
+            "{} → {root, elements: [{tag, id, kind, text?}] (tagged frames in structure order, a story once), tree: [{element, tag, role, depth, kind: story|item|element|text, text, frame, attrs: [[name, value]]}] (pre-order)}",
+            has_doc,
+            |s, _| {
+                let d = &s.doc()?.doc;
+                let nodes = d.structure();
+                let elements: Vec<Value> = leaves(&nodes)
+                    .into_iter()
+                    .filter_map(|n| d.item(n.frame?).map(|it| (n, it)))
+                    .map(|(n, it)| {
+                        let (kind, text) = match (&it.content, n.content) {
+                            (_, XmlContent::Story { story }) => ("text", d.story(story).map(|st| plain(&st.text))),
+                            (Content::Graphic(_), _) => ("graphic", None),
+                            _ => ("object", None),
+                        };
+                        json!({"tag": n.tag, "id": it.id.0, "kind": kind, "text": text})
+                    })
+                    .collect();
+                let mut tree = Vec::new();
+                tree_rows(d, &nodes, 0, "", &mut Vec::new().into_iter(), &mut tree);
+                Ok(json!({"root": root_name(d), "elements": elements, "tree": tree}))
+            }
+        ),
         cmd!(noundo "file.exportXml", "Export XML…", ["File"], None, "{path?} — the tagged content in reading order → {path, bytes} (no path: {text})", has_doc, |s, p| {
             let text = export_xml(&s.doc()?.doc);
             match str_param(p, "path") {
@@ -614,7 +1011,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     let mut known: std::collections::HashSet<String> = d.xml.tags.iter().map(|t| t.name.clone()).collect();
                     for n in &names {
                         if valid_name(n) && known.insert(n.clone()) {
-                            let color = COLORS[d.xml.tags.len() % COLORS.len()];
+                            let color = tag_color(d, n);
                             d.xml.tags.push(XmlTag { name: n.clone(), color });
                         }
                     }
@@ -665,7 +1062,298 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             import_xml
         ),
+        cmd!(
+            "xml.newElement",
+            "New Element",
+            ["Window", "Utilities", "Tags"],
+            None,
+            "{tag?: string (default Article), parent?: structure element id (default: the root), index?: position among the parent's children (default: the end), wrap?: [{element} | {item}] (these move into it, and it takes the place of the first)} → {element}",
+            has_doc,
+            new_element
+        ),
+        cmd!(
+            "xml.moveElement",
+            "Move Element",
+            [],
+            None,
+            "{node: {element} | {item}, parent?: structure element id | null (the root), index: position among the parent's children once the node is out}",
+            has_doc,
+            move_element
+        ),
+        cmd!(
+            "xml.deleteElement",
+            "Delete Element",
+            [],
+            None,
+            "{node: {element} | {item}} — an element that holds others goes and its children take its place; a story or frame is untagged",
+            has_doc,
+            delete_element
+        ),
+        cmd!(
+            "xml.setAttribute",
+            "Set Attribute",
+            [],
+            None,
+            "{node: {element} | {item}, name, value: string | null (removes it)}",
+            has_doc,
+            set_attribute
+        ),
+        cmd!(
+            "xml.addUntagged",
+            "Add Untagged Items",
+            ["Window", "Utilities", "Tags"],
+            None,
+            "{} — tags untagged text frames Story (a story once) and graphics, groups and objects with alt text Figure, in layout order, after the existing structure → {stories, figures}",
+            has_doc,
+            add_untagged
+        ),
     ]
+}
+
+fn tag_frames(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "xml.tag";
+    let tag = str_param(p, "tag").map(str::to_string);
+    if let Some(t) = &tag
+        && !valid_name(t)
+    {
+        return Err(bad(ID, format!("`{t}` isn't a valid XML name")));
+    }
+    if let Some(el) = element_param(p, "element", ID)? {
+        let Some(tag) = tag else { return Err(bad(ID, "structure elements need a tag")) };
+        if struct_role(&tag) == StructRole::Artifact {
+            return Err(bad(ID, ARTIFACT_ON_ELEMENT));
+        }
+        return s.edit(|d, _| {
+            d.materialize_structure();
+            match d.xml.elements.get_mut(&el) {
+                Some(e) if e.content == XmlContent::None => e.tag = tag.clone(),
+                Some(_) => return Err(bad(ID, format!("structure element {el} stands for a story or a frame: tag the frame"))),
+                None => return Err(bad(ID, format!("no structure element {{\"element\":{el}}}"))),
+            }
+            ensure_tag(d, &tag);
+            ok()
+        });
+    }
+    let ids = ids_param(p, "ids").unwrap_or_else(|| s.active().map(|d| d.selection.items.clone()).unwrap_or_default());
+    if ids.is_empty() {
+        return Err(bad(ID, "select objects to tag"));
+    }
+    s.edit(|d, _| {
+        if let Some(t) = &tag {
+            ensure_tag(d, t);
+        }
+        // Only a document that stores its structure keeps elements up to date; otherwise the
+        // structure follows the tags.
+        let stored = !d.xml.elements.is_empty();
+        if stored {
+            d.materialize_structure();
+        }
+        let mut frames: Vec<ItemId> = Vec::new();
+        let mut stories: Vec<StoryId> = Vec::new();
+        for id in &ids {
+            match d.item(*id).and_then(Item::text_frame).map(|t| t.story) {
+                Some(sid) => {
+                    frames.extend(d.story(sid).map_or_else(|| vec![*id], |st| st.frames.clone()));
+                    stories.push(sid);
+                }
+                None => frames.push(*id),
+            }
+        }
+        for f in &frames {
+            if let Some(it) = d.item_mut(*f) {
+                it.xml_tag = tag.clone().unwrap_or_default();
+            }
+        }
+        if stored {
+            if tag.is_none() {
+                let gone: Vec<u64> = d
+                    .xml
+                    .elements
+                    .iter()
+                    .filter(|(_, e)| match e.content {
+                        XmlContent::Story { story } => stories.contains(&story),
+                        XmlContent::Item { item } => ids.contains(&item),
+                        _ => false,
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in gone {
+                    remove_element(&mut d.xml, id);
+                }
+            }
+            // New elements at the end of the root, retagged ones with their tag.
+            d.materialize_structure();
+        }
+        ok()
+    })
+}
+
+fn new_element(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "xml.newElement";
+    let tag = str_param(p, "tag").unwrap_or("Article").trim().to_string();
+    if !valid_name(&tag) {
+        return Err(bad(ID, format!("`{tag}` isn't a valid XML name")));
+    }
+    if struct_role(&tag) == StructRole::Artifact {
+        return Err(bad(ID, ARTIFACT_ON_ELEMENT));
+    }
+    let parent = element_param(p, "parent", ID)?;
+    let index = p.get("index").and_then(Value::as_u64).map_or(usize::MAX, |i| usize::try_from(i).unwrap_or(usize::MAX));
+    let wrap: Vec<Value> = match p.get("wrap") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) => a.clone(),
+        Some(_) => return Err(bad(ID, "`wrap` must be a list of {element} or {item}")),
+    };
+    s.edit(|d, _| {
+        d.materialize_structure();
+        if let Some(pid) = parent {
+            check_parent(d, pid, ID)?;
+        }
+        let mut wrapped = Vec::new();
+        for r in &wrap {
+            wrapped.push(resolve_ref(d, r, ID)?);
+        }
+        // In pre-order, each once; one inside another wrapped node moves with it.
+        let order: HashMap<u64, usize> = preorder(&d.xml).into_iter().enumerate().map(|(i, id)| (id, i)).collect();
+        wrapped.sort_by_key(|w| order.get(w).copied().unwrap_or(usize::MAX));
+        wrapped.dedup();
+        let outer: Vec<u64> = wrapped.iter().copied().filter(|w| !wrapped.iter().any(|a| a != w && holds(&d.xml, *a, *w))).collect();
+        if let Some(pid) = parent
+            && outer.iter().any(|w| holds(&d.xml, *w, pid))
+        {
+            return Err(bad(ID, "a wrapped element can't hold the new element"));
+        }
+        // Where the new element sits: in the first wrapped node's place, or under `parent`.
+        let depth = match (parent, outer.first()) {
+            (None, Some(&first)) => depth_of(&d.xml, first),
+            (Some(pid), _) if pid != 0 => depth_of(&d.xml, pid) + 1,
+            _ => 0,
+        };
+        check_depth(depth, ID)?;
+        for w in &outer {
+            check_depth(depth + 1 + height_of(&d.xml, *w), ID)?;
+        }
+        let id = next_id(&d.xml);
+        d.xml.elements.insert(id, XmlElement { tag: tag.clone(), ..Default::default() });
+        match (parent, outer.first()) {
+            (None, Some(&first)) => {
+                let (pp, at) = detach(&mut d.xml, first).unwrap_or((0, usize::MAX));
+                attach(&mut d.xml, id, pp, at);
+            }
+            _ => {
+                for w in &outer {
+                    detach(&mut d.xml, *w);
+                }
+                attach(&mut d.xml, id, parent.unwrap_or(0), index);
+            }
+        }
+        for w in &outer {
+            detach(&mut d.xml, *w);
+            attach(&mut d.xml, *w, id, usize::MAX);
+        }
+        ensure_tag(d, &tag);
+        Ok(json!({"element": id}))
+    })
+}
+
+fn move_element(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "xml.moveElement";
+    let parent = element_param(p, "parent", ID)?.unwrap_or(0);
+    let index = p.get("index").and_then(Value::as_u64).ok_or_else(|| bad(ID, "`index` required"))?;
+    let index = usize::try_from(index).unwrap_or(usize::MAX);
+    s.edit(|d, _| {
+        d.materialize_structure();
+        let node = node_param(d, p, "node", ID)?;
+        check_parent(d, parent, ID)?;
+        if holds(&d.xml, node, parent) {
+            return Err(bad(ID, "a structure element can't move into itself"));
+        }
+        let depth = if parent == 0 { 0 } else { depth_of(&d.xml, parent) + 1 };
+        check_depth(depth + height_of(&d.xml, node), ID)?;
+        detach(&mut d.xml, node);
+        attach(&mut d.xml, node, parent, index);
+        Ok(json!({"element": node}))
+    })
+}
+
+fn delete_element(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "xml.deleteElement";
+    s.edit(|d, _| {
+        d.materialize_structure();
+        let node = node_param(d, p, "node", ID)?;
+        if let Some(content) = d.xml.elements.get(&node).map(|e| e.content) {
+            untag_content(d, content);
+        }
+        remove_element(&mut d.xml, node);
+        ok()
+    })
+}
+
+fn set_attribute(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "xml.setAttribute";
+    let name = str_param(p, "name").unwrap_or("").to_string();
+    if !valid_name(&name) {
+        return Err(bad(ID, format!("`{name}` isn't a valid XML name")));
+    }
+    let value = match p.get("value") {
+        Some(Value::Null) => None,
+        Some(Value::String(v)) => Some(v.clone()),
+        _ => return Err(bad(ID, "`value` must be a string, or null to remove the attribute")),
+    };
+    if value.as_ref().is_some_and(|v| v.chars().count() > MAX_ATTR_VALUE) {
+        return Err(bad(ID, "attribute value is too long"));
+    }
+    s.edit(|d, _| {
+        d.materialize_structure();
+        let node = node_param(d, p, "node", ID)?;
+        let Some(el) = d.xml.elements.get_mut(&node) else { return Err(bad(ID, format!("no structure element {{\"element\":{node}}}"))) };
+        match value {
+            Some(v) => match el.attrs.iter_mut().find(|(n, _)| *n == name) {
+                Some(slot) => slot.1 = v,
+                None => el.attrs.push((name.clone(), v)),
+            },
+            None => el.attrs.retain(|(n, _)| *n != name),
+        }
+        ok()
+    })
+}
+
+fn add_untagged(s: &mut Session, _: &Value) -> Result<Value> {
+    let plan = untagged(&s.doc()?.doc);
+    if plan.is_empty() {
+        return Ok(json!({"stories": 0, "figures": 0, "status": "No untagged items"}));
+    }
+    s.edit(|d, _| {
+        d.materialize_structure();
+        let (mut stories, mut figures) = (0, 0);
+        for u in &plan {
+            let (tag, frames, content) = match u {
+                Untagged::Story(sid, frames) => {
+                    stories += 1;
+                    ("Story", frames.clone(), XmlContent::Story { story: *sid })
+                }
+                Untagged::Figure(item) => {
+                    figures += 1;
+                    ("Figure", vec![*item], XmlContent::Item { item: *item })
+                }
+            };
+            for f in frames {
+                if let Some(it) = d.item_mut(f) {
+                    it.xml_tag = tag.to_string();
+                }
+            }
+            let id = next_id(&d.xml);
+            d.xml.elements.insert(id, XmlElement { tag: tag.to_string(), content, ..Default::default() });
+            d.xml.root_children.push(id);
+        }
+        if stories > 0 {
+            ensure_tag(d, "Story");
+        }
+        if figures > 0 {
+            ensure_tag(d, "Figure");
+        }
+        Ok(json!({"stories": stories, "figures": figures}))
+    })
 }
 
 /// The `text` parameter, or the file at `path`.
@@ -695,14 +1383,41 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
         str_param(p, "text").is_none().then(|| str_param(p, "path")).flatten().and_then(|x| std::path::Path::new(x).parent().map(Into::into))
     });
     let d = &s.doc()?.doc;
-    // Frames by tag, in reading order; each element takes the next free one.
-    let mut slots: Vec<(String, StoryId, bool)> =
-        tagged(d).into_iter().filter_map(|id| d.item(id)).filter_map(|it| it.text_frame().map(|tf| (it.xml_tag.clone(), tf.story, false))).collect();
-    let mut image_slots: Vec<(String, ItemId, bool)> = tagged(d)
+    // Each element under the root takes the next free slot with its name, in structure order:
+    // a story at any depth, or an element at the root. An element at the root takes the stories
+    // inside it with it (`parse` reads only the root's children), so a later element never fills
+    // them. It is matched only by an element holding one of its direct children's tags, or by
+    // an empty element when it has no children, so flat text still fills a story inside a
+    // same-named wrapper. (While the wrapper is untaken, an element whose paragraphs or inline
+    // runs carry those tags reads as it.) Tags are compared as the export writes them.
+    struct Slot {
+        tag: String,
+        story: Option<StoryId>,
+        root: usize,
+        used: bool,
+        inner: Vec<String>,
+    }
+    let structure = d.structure();
+    let mut slots = Vec::new();
+    for (root, n) in structure.iter().enumerate() {
+        if matches!(n.content, XmlContent::None | XmlContent::Unknown) {
+            let inner = n.children.iter().filter(|c| !c.derived).map(written_tag).collect();
+            slots.push(Slot { tag: written_tag(n), story: None, root, used: false, inner });
+        }
+        for leaf in leaves(std::slice::from_ref(n)) {
+            if let XmlContent::Story { story } = leaf.content {
+                slots.push(Slot { tag: written_tag(leaf), story: Some(story), root, used: false, inner: Vec::new() });
+            }
+        }
+    }
+    // The tagged graphic frames at any depth, in structure order: each image takes the next free
+    // one of its tag.
+    let mut image_slots: Vec<(String, ItemId, bool)> = leaves(&structure)
         .into_iter()
-        .filter_map(|id| d.item(id))
-        .filter(|it| frame_kind(it) == Some("image"))
-        .map(|it| (it.xml_tag.clone(), it.id, false))
+        .filter_map(|n| match n.content {
+            XmlContent::Item { item } => d.item(item).filter(|it| frame_kind(it) == Some("image")).map(|_| (written_tag(n), item, false)),
+            _ => None,
+        })
         .collect();
     let reverse: Vec<(String, String)> = d.xml.style_map.iter().map(|(st, t)| (t.clone(), st.clone())).collect();
     let mut fills: Vec<(StoryId, Vec<(Option<String>, String)>, Vec<XTable>)> = Vec::new();
@@ -732,11 +1447,22 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
             images.push((el.name, None));
             continue;
         }
-        let Some(slot) = slots.iter_mut().find(|(t, _, used)| *t == el.name && !used) else {
+        let takes = |s: &Slot| match s.story {
+            Some(_) => true,
+            None if s.inner.is_empty() => el.children.is_empty() && el.body.text.trim().is_empty(),
+            None => el.children.iter().any(|(t, _)| s.inner.contains(t)),
+        };
+        let Some(i) = slots.iter().position(|s| s.tag == el.name && !s.used && takes(s)) else {
             miss(&el.name);
             continue;
         };
-        slot.2 = true;
+        slots[i].used = true;
+        let Some(story) = slots[i].story else {
+            let root = slots[i].root;
+            slots.iter_mut().filter(|s| s.root == root).for_each(|s| s.used = true);
+            miss(&el.name);
+            continue;
+        };
         // Paragraphs, and the tables their anchors stand for, in order. Lines lose the XML's
         // indentation (spaces, tabs), not the text's own white space (no-break spaces).
         let indent = |c: char| matches!(c, ' ' | '\t' | '\r');
@@ -747,14 +1473,15 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
             let paras = el
                 .children
                 .into_iter()
-                .map(|(t, b)| {
+                .flat_map(|(t, b)| {
                     tables.extend(b.tables);
-                    (reverse.iter().find(|(tag, _)| *tag == t).map(|(_, st)| st.clone()), b.text.trim().to_string())
+                    let style = reverse.iter().find(|(tag, _)| *tag == t).map(|(_, st)| st.clone());
+                    b.text.trim().split('\n').map(|l| (style.clone(), l.trim().to_string())).collect::<Vec<_>>()
                 })
                 .collect();
             (paras, tables)
         };
-        fills.push((slot.1, paras, tables));
+        fills.push((story, paras, tables));
     }
     let mut placed = fills.len();
     if !fills.is_empty() {
@@ -1042,6 +1769,28 @@ mod tests {
     }
 
     #[test]
+    fn export_xml_replaces_invalid_names_from_the_document() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 150], "content": "text", "text": "Hello", "caret": false})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
+        s.execute("xml.tag", &json!({"tag": "story", "ids": [a["id"]]})).unwrap();
+        let evil = "a><evil x=\"1";
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 5})).unwrap();
+        s.execute("type.char", &json!({"xmlTag": evil})).unwrap();
+        let id = designcraft_doc::ItemId(a["id"].as_u64().unwrap());
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        d.xml.root = evil.into();
+        d.xml.style_map.push(("Head".into(), evil.into()));
+        d.item_mut(id).unwrap().xml_tag = evil.into();
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(!x.contains("<evil"), "{x}");
+        assert!(x.contains("<Root>") && x.contains("<Object>") && x.contains("<Paragraph><Span>Hello</Span></Paragraph>"), "{x}");
+    }
+
+    #[test]
     fn map_style_rejects_invalid_tag_name() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
@@ -1052,6 +1801,105 @@ mod tests {
         assert!(d.xml.tags.iter().all(|t| t.name != "a b><x"));
         s.execute("xml.mapStyle", &json!({"style": "Head", "tag": "title"})).unwrap();
         assert_eq!(s.doc().unwrap().doc.xml.style_map.len(), 1);
+    }
+
+    #[test]
+    fn import_xml_keeps_text_of_inline_tags_in_mapped_paragraphs() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
+        let a = s
+            .execute("frame.create", &json!({"rect": [72, 72, 400, 150], "content": "text", "text": "See the glossary entry", "caret": false}))
+            .unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
+        s.execute("xml.tag", &json!({"tag": "story", "ids": [a["id"]]})).unwrap();
+        s.execute("xml.mapStyle", &json!({"style": "Head", "tag": "title"})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 8, "focus": 16})).unwrap();
+        s.execute("xml.tagText", &json!({"tag": "term"})).unwrap();
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(x.contains("<title>See the <term>glossary</term> entry</title>"), "{x}");
+        s.execute("file.importXml", &json!({"text": x})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.stories[&designcraft_doc::StoryId(a["story"].as_u64().unwrap())].text, "See the glossary entry");
+    }
+
+    #[test]
+    fn parse_keeps_text_nested_below_a_child_element() {
+        let els = super::parse("<root><story><note>See the <term>x</term> y</note></story></root>").unwrap();
+        assert_eq!(els.len(), 1);
+        let children: Vec<(&str, &str)> = els[0].children.iter().map(|(n, b)| (n.as_str(), b.text.as_str())).collect();
+        assert_eq!(children, [("note", "See the x y")]);
+    }
+
+    #[test]
+    fn tag_export_and_import_xml() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
+        let a = s
+            .execute("frame.create", &json!({"rect": [72, 72, 400, 150], "content": "text", "text": "Title A\nBody & more", "caret": false}))
+            .unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [72, 300, 400, 350], "content": "text", "text": "Caption", "caret": false})).unwrap();
+        s.execute("xml.tag", &json!({"tag": "story", "ids": [a["id"]]})).unwrap();
+        s.execute("xml.tag", &json!({"tag": "caption", "ids": [b["id"]]})).unwrap();
+        s.execute("xml.mapStyle", &json!({"style": "Head", "tag": "title"})).unwrap();
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(
+            x.contains("<story>")
+                && x.contains("<title>Title A</title>")
+                && x.contains("Body &amp; more")
+                && x.contains("<caption>Caption</caption>"),
+            "{x}"
+        );
+        assert!(x.find("<story>").unwrap() < x.find("<caption>").unwrap(), "reading order");
+        let st = s.execute("xml.structure", &json!({})).unwrap();
+        assert_eq!(st["elements"].as_array().unwrap().len(), 2);
+        // Import new content into the same structure.
+        let r = s
+            .execute(
+                "file.importXml",
+                &json!({"text": "<Root><story><title>New title</title><p>New body</p></story><caption>New caption</caption><extra/></Root>"}),
+            )
+            .unwrap();
+        assert_eq!((r["placed"].as_u64(), r["unmatched"].as_u64()), (Some(2), Some(1)));
+        assert_eq!(r["unmatchedTags"], json!(["extra"]));
+        let d = &s.doc().unwrap().doc;
+        let sa = d.stories[&designcraft_doc::StoryId(a["story"].as_u64().unwrap())].clone();
+        assert_eq!(sa.text, "New title\nNew body");
+        assert_eq!(sa.paras[0].style, "Head", "mapped tag → paragraph style");
+        assert_eq!(d.stories[&designcraft_doc::StoryId(b["story"].as_u64().unwrap())].text, "New caption");
+        assert!(s.execute("xml.tag", &json!({"tag": "1bad", "ids": [b["id"]]})).is_err());
+        // Inline tagging: part of a paragraph becomes an element.
+        let f = s
+            .execute("frame.create", &json!({"rect": [72, 500, 400, 560], "content": "text", "text": "See the glossary entry", "caret": false}))
+            .unwrap();
+        s.execute("xml.tag", &json!({"tag": "note", "ids": [f["id"]]})).unwrap();
+        s.execute("text.select", &json!({"story": f["story"], "anchor": 8, "focus": 16})).unwrap();
+        s.execute("xml.tagText", &json!({"tag": "term"})).unwrap();
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(x.contains("<note>See the <term>glossary</term> entry</note>"), "{x}");
+        // Tag markers draw in the tag's colour (screen view only).
+        let d = s.doc().unwrap().doc.clone();
+        let col = d.xml.tags.iter().find(|t| t.name == "term").unwrap().color;
+        let mut rr = designcraft_render::Renderer::new();
+        rr.threads = 0;
+        let count = |opts: &designcraft_render::RenderOptions, rr: &mut designcraft_render::Renderer| {
+            let img = rr.render_page(&d, &s.cache, 0, 2.0, false, opts).unwrap();
+            img.pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| {
+                    (p[0] as i32 - col[0] as i32).abs() < 30 && (p[1] as i32 - col[1] as i32).abs() < 30 && (p[2] as i32 - col[2] as i32).abs() < 30
+                })
+                .count()
+        };
+        let plain = count(&Default::default(), &mut rr);
+        let marked = count(&designcraft_render::RenderOptions { tag_markers: true, ..Default::default() }, &mut rr);
+        assert!(marked > plain + 10, "{plain} {marked}");
     }
 
     /// A Layers name another frame already has, as a tag or as a name, isn't given again: that
@@ -1140,130 +1988,6 @@ mod tests {
         assert_eq!(tagged, vec![a, b], "{r}");
     }
 
-    /// Text after a table the XML leaves out goes to the paragraph after the table, and a forced
-    /// line break in a cell comes back as one, not as a second paragraph.
-    #[test]
-    fn tables_left_out_keep_the_text_after_them_in_place() {
-        use designcraft_doc::{ParaFormat, Story, StoryId};
-        let mut s = Session::new();
-        s.execute("file.new", &json!({})).unwrap();
-        let f = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "A\nB", "caret": false})).unwrap();
-        let sid = StoryId(f["story"].as_u64().unwrap());
-        s.execute("text.select", &json!({"story": sid.0, "anchor": 1, "focus": 1})).unwrap();
-        let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
-        s.edit(|d, _| {
-            let t = std::sync::Arc::make_mut(d.story_mut(sid).unwrap().tables.get_mut(&tid).unwrap());
-            t.cells[0].text = Story::with_text(StoryId(0), "x\u{2028}y", ParaFormat::default());
-            Ok(())
-        })
-        .unwrap();
-        s.execute("xml.tag", &json!({"tag": "body", "ids": [f["id"]]})).unwrap();
-        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
-        s.execute("file.importXml", &json!({"text": x})).unwrap();
-        let cell = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().tables[&tid].cells[0].text.text.clone();
-        assert_eq!(cell(&s), "x\u{2028}y", "one paragraph with its forced break");
-        let before = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
-        s.execute("file.importXml", &json!({"text": "<Root><body>A\nB translated</body></Root>"})).unwrap();
-        let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
-        assert!(st.text.ends_with("B translated"), "{:?} (was {before:?})", st.text);
-        assert!(st.tables.contains_key(&tid), "the table stays");
-    }
-
-    /// An element named `Table` without export's table marker is a mapped paragraph like any other.
-    #[test]
-    fn a_mapped_table_tag_is_text() {
-        let mut s = Session::new();
-        s.execute("file.new", &json!({})).unwrap();
-        s.execute("style.paragraph.create", &json!({"name": "Title"})).unwrap();
-        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 150], "content": "text", "text": "Old title", "caret": false})).unwrap();
-        s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
-        s.execute("style.paragraph.apply", &json!({"name": "Title"})).unwrap();
-        s.execute("xml.tag", &json!({"tag": "story", "ids": [a["id"]]})).unwrap();
-        s.execute("xml.mapStyle", &json!({"style": "Title", "tag": "Table"})).unwrap();
-        s.execute("file.importXml", &json!({"text": "<Root><story><Table>Revised title</Table></story></Root>"})).unwrap();
-        let st = s.doc().unwrap().doc.stories[&designcraft_doc::StoryId(a["story"].as_u64().unwrap())].clone();
-        assert_eq!(st.text, "Revised title");
-    }
-
-    #[test]
-    fn xml_indentation_around_text_goes_exported_blank_paragraphs_stay() {
-        assert_eq!(super::unindent("\n    Heading\n"), "    Heading", "hand-indented: one paragraph");
-        assert_eq!(super::unindent("\n    Heading\n  "), "    Heading");
-        assert_eq!(super::unindent("\nHeading\n"), "\nHeading\n", "as export writes it: the empty paragraphs stay");
-        assert_eq!(super::unindent("Heading"), "Heading");
-    }
-
-    /// An empty element and an image of the same tag take their frames in XML order.
-    #[test]
-    fn empty_and_image_elements_take_frames_in_order() {
-        use designcraft_doc::{Content, ItemId};
-        let dir = std::env::temp_dir().join(format!("dc-xml-order-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let png = designcraft_render::Rendered { width: 20, height: 20, pixels: vec![200u8; 20 * 20 * 4] }.to_png();
-        std::fs::write(dir.join("ok.png"), &png).unwrap();
-        let mut s = Session::new();
-        s.execute("file.new", &json!({})).unwrap();
-        let frame = |s: &mut Session, x: f64| {
-            ItemId(s.execute("frame.create", &json!({"rect": [x, 72.0, x + 100.0, 172.0], "content": "graphic"})).unwrap()["id"].as_u64().unwrap())
-        };
-        let (first, second) = (frame(&mut s, 72.0), frame(&mut s, 300.0));
-        s.execute("xml.tag", &json!({"tag": "photo", "ids": [first.0, second.0]})).unwrap();
-        let xml = "<Root><photo/><photo href=\"ok.png\"/></Root>";
-        let r = s.execute("file.importXml", &json!({"text": xml, "imageDir": dir.to_string_lossy()})).unwrap();
-        assert_eq!(r["placed"].as_u64(), Some(1), "{r}");
-        let holds = |id: ItemId| matches!(s.doc().unwrap().doc.item(id).unwrap().content, Content::Graphic(_));
-        assert!(!holds(first) && holds(second), "the image goes to the second frame");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Tables in a tagged frame are part of its XML: export writes them as InDesign does, import
-    /// puts the cells' texts back in place, and a table the XML leaves out stays as it is.
-    #[test]
-    fn tables_in_tagged_frames_export_and_import() {
-        use designcraft_doc::{ParaFormat, Story, StoryId};
-        let mut s = Session::new();
-        s.execute("file.new", &json!({})).unwrap();
-        let f = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "Intro", "caret": false})).unwrap();
-        let sid = StoryId(f["story"].as_u64().unwrap());
-        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
-        let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
-        s.edit(|d, _| {
-            let t = std::sync::Arc::make_mut(d.story_mut(sid).unwrap().tables.get_mut(&tid).unwrap());
-            let mut price = Story::with_text(StoryId(0), "Preis 54 ", ParaFormat::default());
-            price.format_chars(0..5, |f| f.over.font_style = Some("Bold".into()));
-            t.cells[0].text = price;
-            t.cells[1].text = Story::with_text(StoryId(0), "Motiv 498", ParaFormat::default());
-            Ok(())
-        })
-        .unwrap();
-        s.execute("xml.tag", &json!({"tag": "body", "ids": [f["id"]]})).unwrap();
-        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
-        assert!(x.contains("aid:table=\"table\" aid:trows=\"1\" aid:tcols=\"2\""), "{x}");
-        assert!(x.contains("aid:crows=\"1\" aid:ccols=\"1\""), "{x}");
-        assert!(x.contains(">Preis 54 </Cell>") && x.contains(">Motiv 498</Cell>"), "the cells' text, white space kept: {x}");
-        // The same XML changes nothing; translated cells take their text, keeping their format.
-        let cells = |s: &Session| {
-            let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
-            let t = st.tables[&tid].clone();
-            (st.text.clone(), t.cells.iter().map(|c| c.text.clone()).collect::<Vec<_>>())
-        };
-        let before = cells(&s);
-        s.execute("file.importXml", &json!({"text": x})).unwrap();
-        assert_eq!(cells(&s).1.iter().map(|c| c.chars.clone()).collect::<Vec<_>>(), before.1.iter().map(|c| c.chars.clone()).collect::<Vec<_>>());
-        let translated = x.replace(">Preis 54 <", ">Price 54 <").replace("Motiv 498", "Design 498");
-        s.execute("file.importXml", &json!({"text": translated})).unwrap();
-        let (text, after) = cells(&s);
-        assert_eq!(text, before.0, "the frame's own text and the table's place stay");
-        assert_eq!((after[0].text.as_str(), after[1].text.as_str()), ("Price 54 ", "Design 498"));
-        assert_eq!(after[0].format_after(0).over.font_style.as_deref(), Some("Bold"), "the label stays bold");
-        // XML without the table: the frame's text is put in, the table stays.
-        s.execute("file.importXml", &json!({"text": "<Root><body>Introduction</body></Root>"})).unwrap();
-        let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
-        assert!(st.text.starts_with("Introduction") && st.tables.contains_key(&tid), "{:?}", st.text);
-        assert_eq!(st.tables[&tid].cells[1].text.text, "Design 498");
-    }
-
     #[test]
     fn import_xml_keeps_the_frames_character_formatting() {
         use designcraft_doc::StoryId;
@@ -1319,15 +2043,6 @@ mod tests {
         let shape = frame(&mut s, [450, 72, 500, 120], "unassigned");
         s.execute("object.rename", &json!({"id": head, "name": "headline"})).unwrap();
         s.execute("object.rename", &json!({"id": body, "name": "not a tag"})).unwrap();
-        // A plain shape in the graphics frame style (as InDesign gives every rectangle) is no frame.
-        s.edit(|d, _| {
-            let style = d.styles.default_graphic_frame.clone();
-            if let Some(it) = d.item_mut(designcraft_doc::ItemId(shape.as_u64().unwrap())) {
-                it.object_style = style;
-            }
-            Ok(())
-        })
-        .unwrap();
         s.execute("xml.tag", &json!({"tag": "text_1", "ids": [kept]})).unwrap();
         let r = s.execute("xml.autoTag", &json!({})).unwrap();
         let tags: Vec<(serde_json::Value, String)> =
@@ -1357,7 +2072,7 @@ mod tests {
         assert!(!tagged.contains(&aside));
         // Made unassigned again, it's a plain shape.
         s.execute("object.content", &json!({"type": "unassigned", "ids": [converted]})).unwrap();
-        assert!(!s.doc().unwrap().doc.item(designcraft_doc::ItemId(converted.as_u64().unwrap())).unwrap().graphic_frame);
+        assert_eq!(super::frame_kind(s.doc().unwrap().doc.item(designcraft_doc::ItemId(converted.as_u64().unwrap())).unwrap()), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1533,102 +2248,158 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A story threaded through two frames is tagged once: both frames get the tag of the first.
     #[test]
-    fn import_xml_keeps_text_of_inline_tags_in_mapped_paragraphs() {
+    fn auto_tag_gives_a_threaded_story_one_tag() {
+        use designcraft_doc::ItemId;
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
-        s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
-        let a = s
-            .execute("frame.create", &json!({"rect": [72, 72, 400, 150], "content": "text", "text": "See the glossary entry", "caret": false}))
-            .unwrap();
-        s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
-        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
-        s.execute("xml.tag", &json!({"tag": "story", "ids": [a["id"]]})).unwrap();
-        s.execute("xml.mapStyle", &json!({"style": "Head", "tag": "title"})).unwrap();
-        s.execute("text.select", &json!({"story": a["story"], "anchor": 8, "focus": 16})).unwrap();
-        s.execute("xml.tagText", &json!({"tag": "term"})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 300, 120], "content": "text", "text": "one two", "caret": false})).unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [72, 200, 300, 250], "content": "text", "caret": false})).unwrap();
+        s.execute("text.thread", &json!({"from": a["id"], "to": b["id"]})).unwrap();
+        let photo = s.execute("frame.create", &json!({"rect": [72, 400, 300, 600], "content": "graphic"})).unwrap();
+        let r = s.execute("xml.autoTag", &json!({})).unwrap();
+        let tags: Vec<(u64, &str)> = r["tagged"].as_array().unwrap().iter().map(|t| (t["id"].as_u64().unwrap(), t["tag"].as_str().unwrap())).collect();
+        assert_eq!(tags, [(a["id"].as_u64().unwrap(), "text_1"), (photo["id"].as_u64().unwrap(), "image_1")]);
+        let d = &s.doc().unwrap().doc;
+        let tag = |v: &serde_json::Value| d.item(ItemId(v["id"].as_u64().unwrap())).unwrap().xml_tag.clone();
+        assert_eq!((tag(&a), tag(&b)), ("text_1".to_string(), "text_1".to_string()));
+        let x = super::export_xml(d);
+        assert_eq!(x.matches("<text_1>").count(), 1, "{x}");
+    }
+
+    #[test]
+    fn import_xml_splits_lines_inside_a_child_element() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "x\ny", "caret": false})).unwrap();
+        s.execute("xml.tag", &json!({"tag": "c", "ids": [f["id"]]})).unwrap();
+        s.execute("file.importXml", &json!({"text": "<Root><c><p>a\nb</p><p>c</p></c></Root>"})).unwrap();
+        let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+        assert_eq!(s.doc().unwrap().doc.stories[&sid].text, "a\nb\nc");
+    }
+
+    /// Text after a table the XML leaves out goes to the paragraph after the table, and a forced
+    /// line break in a cell comes back as one, not as a second paragraph.
+    #[test]
+    fn tables_left_out_keep_the_text_after_them_in_place() {
+        use designcraft_doc::{ParaFormat, Story, StoryId};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "A\nB", "caret": false})).unwrap();
+        let sid = StoryId(f["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 1, "focus": 1})).unwrap();
+        let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let t = std::sync::Arc::make_mut(d.story_mut(sid).unwrap().tables.get_mut(&tid).unwrap());
+            t.cells[0].text = Story::with_text(StoryId(0), "x\u{2028}y", ParaFormat::default());
+            Ok(())
+        })
+        .unwrap();
+        s.execute("xml.tag", &json!({"tag": "body", "ids": [f["id"]]})).unwrap();
         let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
-        assert!(x.contains("<title>See the <term>glossary</term> entry</title>"), "{x}");
         s.execute("file.importXml", &json!({"text": x})).unwrap();
-        let d = &s.doc().unwrap().doc;
-        assert_eq!(d.stories[&designcraft_doc::StoryId(a["story"].as_u64().unwrap())].text, "See the glossary entry");
+        let cell = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().tables[&tid].cells[0].text.text.clone();
+        assert_eq!(cell(&s), "x\u{2028}y", "one paragraph with its forced break");
+        let before = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+        s.execute("file.importXml", &json!({"text": "<Root><body>A\nB translated</body></Root>"})).unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        assert!(st.text.ends_with("B translated"), "{:?} (was {before:?})", st.text);
+        assert!(st.tables.contains_key(&tid), "the table stays");
     }
 
+    /// An element named `Table` without export's table marker is a mapped paragraph like any other.
     #[test]
-    fn parse_keeps_text_nested_below_a_child_element() {
-        let els = super::parse("<root><story><note>See the <term>x</term> y</note></story></root>").unwrap();
-        assert_eq!(els.len(), 1);
-        let children: Vec<(&str, &str)> = els[0].children.iter().map(|(n, b)| (n.as_str(), b.text.as_str())).collect();
-        assert_eq!(children, [("note", "See the x y")]);
-    }
-
-    #[test]
-    fn tag_export_and_import_xml() {
+    fn a_mapped_table_tag_is_text() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
-        s.execute("style.paragraph.create", &json!({"name": "Head"})).unwrap();
-        let a = s
-            .execute("frame.create", &json!({"rect": [72, 72, 400, 150], "content": "text", "text": "Title A\nBody & more", "caret": false}))
-            .unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Title"})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 150], "content": "text", "text": "Old title", "caret": false})).unwrap();
         s.execute("text.select", &json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
-        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
-        let b = s.execute("frame.create", &json!({"rect": [72, 300, 400, 350], "content": "text", "text": "Caption", "caret": false})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Title"})).unwrap();
         s.execute("xml.tag", &json!({"tag": "story", "ids": [a["id"]]})).unwrap();
-        s.execute("xml.tag", &json!({"tag": "caption", "ids": [b["id"]]})).unwrap();
-        s.execute("xml.mapStyle", &json!({"style": "Head", "tag": "title"})).unwrap();
-        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
-        assert!(
-            x.contains("<story>")
-                && x.contains("<title>Title A</title>")
-                && x.contains("Body &amp; more")
-                && x.contains("<caption>Caption</caption>"),
-            "{x}"
-        );
-        assert!(x.find("<story>").unwrap() < x.find("<caption>").unwrap(), "reading order");
-        let st = s.execute("xml.structure", &json!({})).unwrap();
-        assert_eq!(st["elements"].as_array().unwrap().len(), 2);
-        // Import new content into the same structure.
-        let r = s
-            .execute(
-                "file.importXml",
-                &json!({"text": "<Root><story><title>New title</title><p>New body</p></story><caption>New caption</caption><extra/></Root>"}),
-            )
-            .unwrap();
-        assert_eq!((r["placed"].as_u64(), r["unmatched"].as_u64()), (Some(2), Some(1)));
-        assert_eq!(r["unmatchedTags"], json!(["extra"]));
-        let d = &s.doc().unwrap().doc;
-        let sa = d.stories[&designcraft_doc::StoryId(a["story"].as_u64().unwrap())].clone();
-        assert_eq!(sa.text, "New title\nNew body");
-        assert_eq!(sa.paras[0].style, "Head", "mapped tag → paragraph style");
-        assert_eq!(d.stories[&designcraft_doc::StoryId(b["story"].as_u64().unwrap())].text, "New caption");
-        assert!(s.execute("xml.tag", &json!({"tag": "1bad", "ids": [b["id"]]})).is_err());
-        // Inline tagging: part of a paragraph becomes an element.
-        let f = s
-            .execute("frame.create", &json!({"rect": [72, 500, 400, 560], "content": "text", "text": "See the glossary entry", "caret": false}))
-            .unwrap();
-        s.execute("xml.tag", &json!({"tag": "note", "ids": [f["id"]]})).unwrap();
-        s.execute("text.select", &json!({"story": f["story"], "anchor": 8, "focus": 16})).unwrap();
-        s.execute("xml.tagText", &json!({"tag": "term"})).unwrap();
-        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
-        assert!(x.contains("<note>See the <term>glossary</term> entry</note>"), "{x}");
-        // Tag markers draw in the tag's colour (screen view only).
-        let d = s.doc().unwrap().doc.clone();
-        let col = d.xml.tags.iter().find(|t| t.name == "term").unwrap().color;
-        let mut rr = designcraft_render::Renderer::new();
-        rr.threads = 0;
-        let count = |opts: &designcraft_render::RenderOptions, rr: &mut designcraft_render::Renderer| {
-            let img = rr.render_page(&d, &s.cache, 0, 2.0, false, opts).unwrap();
-            img.pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .filter(|p| {
-                    (p[0] as i32 - col[0] as i32).abs() < 30 && (p[1] as i32 - col[1] as i32).abs() < 30 && (p[2] as i32 - col[2] as i32).abs() < 30
-                })
-                .count()
+        s.execute("xml.mapStyle", &json!({"style": "Title", "tag": "Table"})).unwrap();
+        s.execute("file.importXml", &json!({"text": "<Root><story><Table>Revised title</Table></story></Root>"})).unwrap();
+        let st = s.doc().unwrap().doc.stories[&designcraft_doc::StoryId(a["story"].as_u64().unwrap())].clone();
+        assert_eq!(st.text, "Revised title");
+    }
+
+    #[test]
+    fn xml_indentation_around_text_goes_exported_blank_paragraphs_stay() {
+        assert_eq!(super::unindent("\n    Heading\n"), "    Heading", "hand-indented: one paragraph");
+        assert_eq!(super::unindent("\n    Heading\n  "), "    Heading");
+        assert_eq!(super::unindent("\nHeading\n"), "\nHeading\n", "as export writes it: the empty paragraphs stay");
+        assert_eq!(super::unindent("Heading"), "Heading");
+    }
+
+    /// An empty element and an image of the same tag take their frames in XML order.
+    #[test]
+    fn empty_and_image_elements_take_frames_in_order() {
+        use designcraft_doc::{Content, ItemId};
+        let dir = std::env::temp_dir().join(format!("dc-xml-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = designcraft_render::Rendered { width: 20, height: 20, pixels: vec![200u8; 20 * 20 * 4] }.to_png();
+        std::fs::write(dir.join("ok.png"), &png).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = |s: &mut Session, x: f64| {
+            ItemId(s.execute("frame.create", &json!({"rect": [x, 72.0, x + 100.0, 172.0], "content": "graphic"})).unwrap()["id"].as_u64().unwrap())
         };
-        let plain = count(&Default::default(), &mut rr);
-        let marked = count(&designcraft_render::RenderOptions { tag_markers: true, ..Default::default() }, &mut rr);
-        assert!(marked > plain + 10, "{plain} {marked}");
+        let (first, second) = (frame(&mut s, 72.0), frame(&mut s, 300.0));
+        s.execute("xml.tag", &json!({"tag": "photo", "ids": [first.0, second.0]})).unwrap();
+        let xml = "<Root><photo/><photo href=\"ok.png\"/></Root>";
+        let r = s.execute("file.importXml", &json!({"text": xml, "imageDir": dir.to_string_lossy()})).unwrap();
+        assert_eq!(r["placed"].as_u64(), Some(1), "{r}");
+        let holds = |id: ItemId| matches!(s.doc().unwrap().doc.item(id).unwrap().content, Content::Graphic(_));
+        assert!(!holds(first) && holds(second), "the image goes to the second frame");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tables in a tagged frame are part of its XML: export writes them as InDesign does, import
+    /// puts the cells' texts back in place, and a table the XML leaves out stays as it is.
+    #[test]
+    fn tables_in_tagged_frames_export_and_import() {
+        use designcraft_doc::{ParaFormat, Story, StoryId};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "Intro", "caret": false})).unwrap();
+        let sid = StoryId(f["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+        let tid = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let t = std::sync::Arc::make_mut(d.story_mut(sid).unwrap().tables.get_mut(&tid).unwrap());
+            let mut price = Story::with_text(StoryId(0), "Preis 54 ", ParaFormat::default());
+            price.format_chars(0..5, |f| f.over.font_style = Some("Bold".into()));
+            t.cells[0].text = price;
+            t.cells[1].text = Story::with_text(StoryId(0), "Motiv 498", ParaFormat::default());
+            Ok(())
+        })
+        .unwrap();
+        s.execute("xml.tag", &json!({"tag": "body", "ids": [f["id"]]})).unwrap();
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(x.contains("aid:table=\"table\" aid:trows=\"1\" aid:tcols=\"2\""), "{x}");
+        assert!(x.contains("aid:crows=\"1\" aid:ccols=\"1\""), "{x}");
+        assert!(x.contains(">Preis 54 </Cell>") && x.contains(">Motiv 498</Cell>"), "the cells' text, white space kept: {x}");
+        // The same XML changes nothing; translated cells take their text, keeping their format.
+        let cells = |s: &Session| {
+            let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+            let t = st.tables[&tid].clone();
+            (st.text.clone(), t.cells.iter().map(|c| c.text.clone()).collect::<Vec<_>>())
+        };
+        let before = cells(&s);
+        s.execute("file.importXml", &json!({"text": x})).unwrap();
+        assert_eq!(cells(&s).1.iter().map(|c| c.chars.clone()).collect::<Vec<_>>(), before.1.iter().map(|c| c.chars.clone()).collect::<Vec<_>>());
+        let translated = x.replace(">Preis 54 <", ">Price 54 <").replace("Motiv 498", "Design 498");
+        s.execute("file.importXml", &json!({"text": translated})).unwrap();
+        let (text, after) = cells(&s);
+        assert_eq!(text, before.0, "the frame's own text and the table's place stay");
+        assert_eq!((after[0].text.as_str(), after[1].text.as_str()), ("Price 54 ", "Design 498"));
+        assert_eq!(after[0].format_after(0).over.font_style.as_deref(), Some("Bold"), "the label stays bold");
+        // XML without the table: the frame's text is put in, the table stays.
+        s.execute("file.importXml", &json!({"text": "<Root><body>Introduction</body></Root>"})).unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        assert!(st.text.starts_with("Introduction") && st.tables.contains_key(&tid), "{:?}", st.text);
+        assert_eq!(st.tables[&tid].cells[1].text.text, "Design 498");
     }
 }
