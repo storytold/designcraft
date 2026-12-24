@@ -151,6 +151,7 @@ fn shading_deco(s: &Shading, part: &Part<'_>, frames: &[FrameSpec], first_part: 
             overprint: s.overprint,
             paras: None,
             role: DecoRole::Box,
+            span: None,
         });
     }
     None
@@ -163,13 +164,24 @@ fn border_decos(bd: &Border, part: &Part<'_>, first_part: bool, last_part: bool,
     let o = Rect::new(r.x0 - l, r.y0 - t, r.x1 + rr, r.y1 + bo);
     let open_top = !first_part && !bd.display_if_splits;
     let open_bottom = !last_part && !bd.display_if_splits;
+    let start = decos.len();
     for (path, gap) in border_paths(bd, o, open_top, open_bottom) {
         let (color, tint, overprint) =
             if gap { (bd.gap_color.clone(), bd.gap_tint, bd.gap_overprint) } else { (bd.color.clone(), bd.tint, bd.overprint) };
         decos.push((
             part.fi,
             false,
-            Deco { rect: path.bounding_box(), color, tint, path: Some(path), nonprinting: false, overprint, paras: None, role: DecoRole::Box },
+            Deco {
+                rect: path.bounding_box(),
+                color,
+                tint,
+                path: Some(path),
+                nonprinting: false,
+                overprint,
+                paras: None,
+                role: DecoRole::Box,
+                span: None,
+            },
         ));
     }
     if is_plain(bd, open_top, open_bottom) {
@@ -186,9 +198,14 @@ fn border_decos(bd: &Border, part: &Part<'_>, first_part: bool, last_part: bool,
                     overprint: bd.overprint,
                     paras: None,
                     role: DecoRole::Box,
+                    span: None,
                 },
             )
         }));
+    }
+    let span = decos.iter().skip(start).map(|(_, _, d)| d.rect).reduce(|a, b| a.union(b));
+    for (_, _, d) in decos.iter_mut().skip(start) {
+        d.span = span;
     }
 }
 

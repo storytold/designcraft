@@ -305,6 +305,15 @@ pub struct Deco {
     pub paras: Option<Range<usize>>,
     /// What part of its paragraphs it draws: Justify in a table cell moves each by its role.
     pub role: DecoRole,
+    /// The whole border this is a piece of; `None` when it is drawn on its own.
+    pub span: Option<Rect>,
+}
+
+impl Deco {
+    /// The box a gradient on it spans, so that the pieces of one border share one gradient.
+    pub fn gradient_box(&self) -> Rect {
+        self.span.unwrap_or(self.rect)
+    }
 }
 
 /// What part of its paragraphs a [`Deco`] draws.
@@ -338,21 +347,6 @@ pub struct FrameText {
     pub notes: Vec<PlacedNote>,
     /// Anchored objects placed in this frame's lines.
     pub objects: Vec<PlacedObject>,
-}
-
-impl FrameText {
-    /// The box a gradient on decoration `d` spans: its own, joined by the pieces of the same box
-    /// that touch it, so the separate edges of a border share one gradient.
-    pub fn deco_span(&self, d: &Deco) -> Rect {
-        let r = d.rect;
-        self.decos
-            .iter()
-            .filter(|o| d.paras.is_some() && d.role == DecoRole::Box && o.role == d.role && o.paras == d.paras)
-            .filter(|o| o.color == d.color && o.tint == d.tint)
-            .map(|o| o.rect)
-            .filter(|o| o.x0 <= r.x1 && r.x0 <= o.x1 && o.y0 <= r.y1 && r.y0 <= o.y1)
-            .fold(r, |a, b| a.union(b))
-    }
 }
 
 /// An anchored object placed in the text.

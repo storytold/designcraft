@@ -436,7 +436,7 @@ impl Renderer {
             }
             ctx.set_transform(m);
             let fill = designcraft_doc::Fill { swatch: d.color.clone(), tint: d.tint, ..designcraft_doc::Fill::none() };
-            if crate::set_fill_paint(ctx, doc, &fill, ft.deco_span(d)) {
+            if crate::set_fill_paint(ctx, doc, &fill, d.gradient_box()) {
                 match &d.path {
                     Some(p) => ctx.fill_path(p),
                     None => ctx.fill_rect(&d.rect),
