@@ -159,6 +159,15 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             if !is_math_svg(d, old) && old.graphic().is_some_and(|g| crate::math::frame_hides_part(old, g)) {
                 return Err(bad("math.insert", "the frame shows only part of the graphic"));
             }
+            // Whatever else keeps `math.convert` from reading a placed file keeps it here too. A
+            // `math.svg` is let through by name: an equation with cleared alt text stays editable.
+            let placed_file = old.graphic().and_then(|g| d.assets.get(&g.asset)).is_some_and(|a| {
+                matches!(a.mime.as_str(), "application/postscript" | "application/pdf" | "image/svg+xml")
+                    && !(a.mime == "image/svg+xml" && a.name == "math.svg")
+            });
+            if placed_file && crate::math::equation(d, id).is_none() {
+                return Err(bad("math.insert", "the graphic can't be converted to an equation"));
+            }
             // The path and graphic live in the item's inner space, which `xf` maps to the spread:
             // build the new ones at the old inner corner and keep `xf`.
             let at = old.path.bounds().ok_or_else(|| bad("math.insert", "equation has no geometry"))?;

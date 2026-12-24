@@ -1763,6 +1763,43 @@ mod tests {
     }
 
     #[test]
+    fn math_insert_keeps_a_graphic_that_cant_be_converted() {
+        use designcraft_doc::PdfCrop;
+        let setup = |pdf: Vec<u8>| {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let r = place_pdf(&mut s, &pdf, serde_json::json!({}));
+            (s, designcraft_doc::ItemId(r["id"].as_u64().unwrap()))
+        };
+        let insert = |s: &mut crate::Session, id: designcraft_doc::ItemId| s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "x"}));
+        let (mut s, id) = setup(mathtype_pdf(""));
+        assert!(insert(&mut s, id).is_ok(), "control");
+        for (name, pdf) in [
+            ("page /Rotate 90", mathtype_pdf_with("", "/Rotate 90")),
+            ("inherited /Rotate 90", mathtype_pdf_tree("", "/Rotate 90", "")),
+            ("CropBox inside MediaBox", mathtype_pdf_with("", "/CropBox [0 0 30 24]")),
+            ("pdf_crop = Media", mathtype_pdf("")),
+            ("hidden PDF layer", mathtype_pdf("")),
+        ] {
+            let (mut s, id) = setup(pdf);
+            s.edit(|d, _| {
+                if name == "pdf_crop = Media" {
+                    let aid = d.item(id).unwrap().graphic().unwrap().asset;
+                    std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).pdf_crop = PdfCrop::Media;
+                } else if name == "hidden PDF layer" {
+                    d.item_mut(id).unwrap().pdf_hidden_layers = vec!["Math".into()];
+                }
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            let before = s.doc().unwrap().doc.item(id).unwrap().clone();
+            let err = insert(&mut s, id).expect_err(name).to_string();
+            assert!(err.contains("the graphic can't be converted to an equation"), "{name}: {err}");
+            assert_eq!(s.doc().unwrap().doc.item(id).unwrap(), &before, "{name}");
+        }
+    }
+
+    #[test]
     fn a_placement_with_any_other_pdf_box_is_not_converted() {
         use designcraft_doc::PdfCrop;
         for crop in [PdfCrop::Media, PdfCrop::ContentVisible, PdfCrop::ContentAll] {
