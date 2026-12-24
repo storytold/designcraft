@@ -11,7 +11,7 @@ use crate::link_watch::LinkState;
 use designcraft_doc::{Content, Item};
 use egui::{Align2, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
-use super::{Affine, CanvasLayout, DesignApp, Tokens, Xf};
+use super::{Affine, DesignApp, Tokens, Xf};
 
 /// The badge's side, in points on screen.
 pub const SIZE: f32 = 16.0;
@@ -40,10 +40,13 @@ pub(crate) fn badges(app: &DesignApp, xf: &Xf, screen: Rect) -> Vec<Badge> {
         return out;
     }
     let doc = &st.doc;
-    let layout = CanvasLayout::new(doc, st.editing_parents);
+    // The layout the canvas paints with, so each spread sits where its own pasteboard puts it.
+    let layout = st.canvas_layout();
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
         let mut state = |asset| w.state(st.uid, asset);
+        let pasteboard = xf.rect(slot.pasteboard);
+        let mut found = Vec::new();
         // Parent items shown on the pages (not those a page overrides), as the frame edges find them.
         for (pi, page) in sp.pages.iter().enumerate() {
             let overridden = doc.overridden_parent_items(slot.spread, pi);
@@ -55,13 +58,16 @@ pub(crate) fn badges(app: &DesignApp, xf: &Xf, screen: Rect) -> Vec<Badge> {
                     if (parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppg)) || overridden.contains(&it.id) {
                         continue;
                     }
-                    collect(doc, it, slot.xf * Affine::translate((dx, 0.0)), xf, screen, &mut state, &mut out);
+                    collect(doc, it, slot.xf * Affine::translate((dx, 0.0)), xf, screen, &mut state, &mut found);
                 }
             }
         }
         for it in &sp.items {
-            collect(doc, it, slot.xf, xf, screen, &mut state, &mut out);
+            collect(doc, it, slot.xf, xf, screen, &mut state, &mut found);
         }
+        // The canvas clips a spread's drawing to its pasteboard: a badge whose centre is outside it
+        // is hidden there and must not take clicks over a neighbouring spread.
+        out.extend(found.into_iter().filter(|b| pasteboard.contains(b.rect.center())));
     }
     out
 }

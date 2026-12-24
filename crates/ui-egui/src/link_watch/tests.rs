@@ -343,6 +343,53 @@ fn clicking_a_modified_badge_updates_the_graphic_without_selecting_it() {
     assert!(shown_badges(&h).is_empty());
 }
 
+/// A badge sits on its graphic when an object on an earlier spread has enlarged that spread's
+/// pasteboard, which pushes the later spreads down; and one whose place is outside its spread's
+/// pasteboard (clipped away there) is not shown, so it can't take clicks over the next spread.
+#[test]
+fn badges_follow_each_spreads_own_pasteboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("photo.png");
+    std::fs::write(&file, png(4)).unwrap();
+    let mut app = app();
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    let r = app.run("file.place", json!({"path": file.to_string_lossy(), "spread": 1, "x": 100, "y": 100, "width": 200})).unwrap();
+    let (frame, asset) = (r["id"].as_u64().unwrap(), r["asset"].as_u64().unwrap());
+    // An object hanging well below the first page enlarges its spread's pasteboard once the
+    // document is shown again; the second spread sits lower by what the first grew.
+    let base = app.session.doc().unwrap().canvas_layout().slots[1].xf;
+    app.run("frame.create", json!({"rect": [100, 900, 200, 1200]})).unwrap();
+    app.run("layout.parents.edit", json!({"on": true})).unwrap();
+    app.run("layout.parents.edit", json!({"on": false})).unwrap();
+    app.run("selection.set", json!({"ids": []})).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let mut h = harness(app);
+    h.run_steps(16);
+    let frame_rect = |h: &Harness<'_, DesignApp>| {
+        let app = h.state();
+        let xf = crate::canvas::Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        let st = app.session.doc().unwrap();
+        xf.rect(st.canvas_layout().slots[1].xf.transform_rect_bbox(st.doc.item(designcraft_doc::ItemId(frame)).unwrap().bounds()))
+    };
+    assert_ne!(h.state().session.doc().unwrap().canvas_layout().slots[1].xf, base, "the second spread moved down");
+    let badges = shown_badges(&h);
+    assert_eq!(badges.len(), 1);
+    let b = badges[0];
+    assert_eq!((b.asset, b.state), (asset, LinkState::Missing));
+    let fr = frame_rect(&h);
+    assert!(fr.contains(b.rect.center()), "{:?} in {fr:?}", b.rect);
+
+    // Moved so that its top-left corner is far outside its spread's pasteboard: no badge there.
+    let (top, y) = {
+        let st = h.state().session.doc().unwrap();
+        let slot = &st.canvas_layout().slots[1];
+        (slot.pasteboard.y0, slot.xf.transform_rect_bbox(st.doc.item(designcraft_doc::ItemId(frame)).unwrap().bounds()).y0)
+    };
+    h.state_mut().run("transform.move", json!({"ids": [frame], "dx": 0, "dy": top - y - 400.0})).unwrap();
+    h.run_steps(4);
+    assert!(shown_badges(&h).is_empty(), "a badge outside the pasteboard is clipped away");
+}
+
 /// A press on a badge dragged away is no click: nothing is updated, and the tool never saw the
 /// press (no frame moved or selected).
 #[test]

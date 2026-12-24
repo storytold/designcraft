@@ -1091,8 +1091,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Relative To:", "Relativt till:"),
     ("Relink to Folder…", "Länka om till mapp…"),
     ("Relink…", "Länka om…"),
-    ("Edit With", "Redigera med"),
-    ("Other…", "Annat…"),
     ("Remove Conditions from Selection", "Ta bort villkor från markeringen"),
     ("Repeat Header Rows", "Upprepa rubrikrader"),
     ("Replace With", "Ersätt med"),
