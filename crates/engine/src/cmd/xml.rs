@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use designcraft_doc::{
-    Content, Document, Item, ItemId, PRESET_TAGS, Story, StoryId, StructNode, StructRole, XmlContent, XmlElement, XmlSettings, XmlTag,
-    preset, struct_role,
+    Content, Document, Item, ItemId, PRESET_TAGS, Story, StoryId, StructNode, StructRole, XmlContent, XmlElement, XmlSettings, XmlTag, preset,
+    struct_role,
 };
 use serde_json::{Value, json};
 
