@@ -234,12 +234,17 @@ impl RuleNames {
         }
     }
 
-    /// For entries copied to another document: drop a mapping to a stand-in of the copy's source
+    /// For entries copied to another document: a mapping to a stand-in of the copy's source
     /// (`theirs`) that the document doesn't hold as one (`ours`), the name being an ordinary style
-    /// there or no style.
+    /// there or no style, gives the authored name instead. The entry stays, so that no parent's
+    /// mapping shows through; [`Styles::prune_rule_names`] then drops the ones with no parent's.
     pub fn retain_held(&mut self, theirs: &std::collections::BTreeSet<String>, ours: &std::collections::BTreeSet<String>) {
         for map in [&mut self.chars, &mut self.bullet] {
-            map.retain(|_, to| !theirs.contains(to) || ours.contains(to));
+            for (name, to) in map.iter_mut() {
+                if theirs.contains(to) && !ours.contains(to) {
+                    to.clone_from(name);
+                }
+            }
         }
     }
 

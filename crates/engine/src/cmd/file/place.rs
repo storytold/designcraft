@@ -921,6 +921,7 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
             }
             st.paragraph.extend(missing_p);
             st.character.extend(missing_c);
+            st.prune_rule_names();
         }
         let (new, story_map) = crate::cmd::object::duplicate_from_with_story_map(d, &src, &ids, to, off)?;
         if format == Some(craft_file_formats::Format::DesignCraft) {
