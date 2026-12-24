@@ -801,8 +801,10 @@ fn image_status(
     open: Option<&super::native_links::OpenLinks>,
 ) -> (&'static str, Option<Fingerprint>) {
     // Nothing was read for the image (an import that found no data for it): missing, as in
-    // Preflight, not an embedded copy: there is nothing in the document to show.
-    if a.data.is_empty() {
+    // Preflight, not an embedded copy: there is nothing in the document to show. A graphic that
+    // follows its file goes by the file below (a zero-size record whose file now holds an image
+    // is modified, so Update refreshes it).
+    if a.data.is_empty() && a.storage != Storage::Linked && !a.auto_embedded {
         return ("missing", None);
     }
     if embedded_copy(a) {

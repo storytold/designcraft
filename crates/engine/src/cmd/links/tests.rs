@@ -1013,6 +1013,28 @@ fn the_preview_keeps_an_embedded_copy_with_a_refused_link_embedded() {
     assert_eq!(status_cached(a, None, &mut Default::default()), row["status"], "the full check agrees with the preview");
 }
 
+/// A linked graphic whose record holds no bytes goes by its file, not by the empty record: with
+/// the file there it is modified, so Update reads it, not missing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_linked_image_with_an_empty_record_goes_by_its_file() {
+    let dir = TempDir(std::env::temp_dir().join(format!("dc-link-empty-linked-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("a.png");
+    std::fs::write(&path, png(10, 10)).unwrap();
+    let mut a = designcraft_doc::Asset {
+        mime: "image/png".into(),
+        link: Some(path.to_string_lossy().into_owned()),
+        storage: Storage::Linked,
+        link_fingerprint: Some(Fingerprint { size: 0, mtime: 0 }),
+        ..Default::default()
+    };
+    a.data = designcraft_doc::AssetData::linked(designcraft_doc::LinkedSource::of(&a, None).unwrap());
+    assert!(a.data.is_empty());
+    assert_eq!(status_cached(&a, None, &mut Default::default()), "modified");
+}
+
 /// A temporary folder, removed when dropped.
 #[cfg(not(target_arch = "wasm32"))]
 struct TempDir(std::path::PathBuf);
