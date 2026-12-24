@@ -7786,5 +7786,29 @@ fn laid_out_nested_line_styles_after_none_do_not_warn() {
         let para = ParaFormat { style: "Lines".into(), ..Default::default() };
         d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 140.0, 400.0), layer, text, para).unwrap();
         assert_eq!(line_warnings(&d), 0, "{text}");
+        if !text.contains(' ') {
+            continue;
+        }
+        let back = import_idml(&export_idml(&d)).unwrap();
+        let s = back.stories.values().next().unwrap();
+        let ruby = |needle: &str| {
+            let pos = s.text.find(needle).unwrap();
+            s.runs().find(|(r, _)| r.contains(&pos)).and_then(|(_, f)| f.over.ruby.clone())
+        };
+        assert_eq!(ruby("alpha"), None);
+        assert_eq!(ruby("omega"), None);
+        assert!(s.runs().any(|(_, f)| f.over.ruby.as_deref() == Some("ru")), "the second line keeps its ruby");
     }
+}
+
+/// A paragraph composition never reaches has no line style ranges, so its ruby is reported as not
+/// written.
+#[test]
+fn overset_nested_line_styles_warn() {
+    let mut d = nested_line_ruby_doc(vec![designcraft_doc::NestedLineStyle { style: "Lead".into(), lines: 1 }]);
+    let layer = d.default_layer();
+    let para = ParaFormat { style: "Lines".into(), ..Default::default() };
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 140.0, 42.0), layer, "alpha beta\ngamma delta", para).unwrap();
+    assert!(designcraft_compose::compose_story(&d, sid, &Default::default()).is_overset());
+    assert_eq!(line_warnings(&d), 1);
 }
