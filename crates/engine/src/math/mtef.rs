@@ -1475,10 +1475,15 @@ mod tests {
     }
 
     fn mathtype_pdf_with(catalog: &str, page: &str) -> Vec<u8> {
+        mathtype_pdf_tree(catalog, "", page)
+    }
+
+    /// [`mathtype_pdf_with`], with `pages` added to the page tree node the page inherits from.
+    fn mathtype_pdf_tree(catalog: &str, pages: &str, page: &str) -> Vec<u8> {
         let comment = encode_mathtype_text(&sample_fraction_mtef());
         let objects = [
             format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
-            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
+            format!("<< /Type /Pages /Count 1 /Kids [3 0 R] {pages} >>"),
             format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] {page} /Contents 4 0 R >>"),
             format!("<< /Length {} >>\nstream\n{comment}\nendstream", comment.len() + 1),
             "<< /Type /OCG /Name (Math) >>".to_string(),
@@ -1769,6 +1774,29 @@ mod tests {
             assert_eq!(crate::math::equation(&s.doc().unwrap().doc, id), None, "dialog: {page}");
             let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
             assert_eq!(conv["converted"], serde_json::json!([]), "convert: {page}");
+        }
+    }
+
+    #[test]
+    fn a_rotated_page_keeps_the_graphic() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        for (pages, page, converts) in [
+            ("", "/Rotate 0", true),
+            ("", "/Rotate 360", true),
+            ("/Rotate 90", "/Rotate 0", true),
+            ("", "/Rotate 90", false),
+            ("/Rotate 90", "", false),
+        ] {
+            let r = place_pdf(&mut s, &mathtype_pdf_tree("", pages, page), serde_json::json!({"equation": true}));
+            assert_eq!(r.get("equation").is_some(), converts, "place: {pages} {page}");
+            if converts {
+                continue;
+            }
+            let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+            assert_eq!(crate::math::equation(&s.doc().unwrap().doc, id), None, "dialog: {pages} {page}");
+            let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+            assert_eq!(conv["converted"], serde_json::json!([]), "convert: {pages} {page}");
         }
     }
 

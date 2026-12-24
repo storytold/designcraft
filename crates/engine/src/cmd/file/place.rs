@@ -271,8 +271,12 @@ fn try_place_equation(
     let Some(latex) = crate::math::mtef::graphic_to_latex(mime, bytes, pdf_page) else {
         return Ok(None);
     };
-    // Optional content or a crop box may hide what the MathType data describes.
-    if mime == "application/pdf" && (designcraft_render::pdf_may_hide_content(bytes) || designcraft_render::pdf_page_may_be_cropped(bytes, pdf_page))
+    // Optional content or a crop box may hide what the MathType data describes, and a rotated
+    // page shows it turned.
+    if mime == "application/pdf"
+        && (designcraft_render::pdf_may_hide_content(bytes)
+            || designcraft_render::pdf_page_may_be_cropped(bytes, pdf_page)
+            || designcraft_render::pdf_page_may_be_rotated(bytes, pdf_page))
     {
         return Ok(None);
     }

@@ -959,8 +959,8 @@ pub fn to_svg(latex: &str, size: f64) -> (Vec<u8>, (f64, f64)) {
 /// The LaTeX and point size of an equation placed by `math.insert` (an SVG graphic named
 /// `math.svg` whose alt text is the LaTeX), or a placed EPS, PDF, or SVG graphic carrying
 /// MathType (MTEF) data, so it can be edited. `None` for any other item, and for a PDF whose
-/// layers or page box, or any graphic whose clipping path, may show only part of what that data
-/// describes.
+/// layers, page box or page rotation, or any graphic whose clipping path, may show only part of what that data
+/// describes (or show it turned).
 pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) -> Option<(String, f64)> {
     use designcraft_doc::PdfCrop;
     let it = doc.item(id)?;
@@ -982,9 +982,14 @@ pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) ->
         if pdf && (layer_choice || other_box) {
             return None;
         }
-        // Looking for MathType data first spares other PDFs the two checks below.
+        // Looking for MathType data first spares other PDFs the checks below.
         let latex = mtef::graphic_to_latex(&asset.mime, &bytes, asset.page as usize)?;
-        if pdf && (designcraft_render::pdf_may_hide_content(&bytes) || designcraft_render::pdf_page_may_be_cropped(&bytes, asset.page as usize)) {
+        let page = asset.page as usize;
+        if pdf
+            && (designcraft_render::pdf_may_hide_content(&bytes)
+                || designcraft_render::pdf_page_may_be_cropped(&bytes, page)
+                || designcraft_render::pdf_page_may_be_rotated(&bytes, page))
+        {
             return None;
         }
         latex
