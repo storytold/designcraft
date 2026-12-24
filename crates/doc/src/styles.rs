@@ -1054,18 +1054,33 @@ impl Styles {
         chain
     }
 
-    /// Resolved paragraph attributes and the paragraph's base character attributes.
-    pub fn resolve_para(&self, p: &ParaFormat) -> (ParaProps, CharProps) {
+    /// What the styles of `chain` ([`Self::para_chain`] order) resolve to.
+    fn resolve_chain(&self, chain: &[&ParagraphStyle]) -> (ParaProps, CharProps) {
         let (mut pp, mut cp) = (ParaProps::default(), CharProps::default());
-        let chain = self.para_chain(&p.style);
-        for s in &chain {
+        for s in chain {
             pp.apply(&s.para);
             cp.apply(&s.chars);
         }
-        self.map_rule_names(&chain, &mut pp);
+        self.map_rule_names(chain, &mut pp);
+        (pp, cp)
+    }
+
+    /// Resolved paragraph attributes and the paragraph's base character attributes.
+    pub fn resolve_para(&self, p: &ParaFormat) -> (ParaProps, CharProps) {
+        let (mut pp, mut cp) = self.resolve_chain(&self.para_chain(&p.style));
         pp.apply(&p.para);
         cp.apply(&p.chars);
         (pp, cp)
+    }
+
+    /// What paragraph style `style` resolves to when based on `based`, which may not be its own
+    /// Based On yet.
+    pub fn resolve_para_over(&self, based: &str, style: &ParagraphStyle) -> (ParaProps, CharProps) {
+        let mut chain = self.para_chain(based);
+        chain.retain(|s| s.name != style.name);
+        chain.drain(..chain.len().saturating_sub(MAX_DEPTH - 1));
+        chain.push(style);
+        self.resolve_chain(&chain)
     }
 
     /// Paragraph-style-only resolution (no local overrides).
@@ -1300,5 +1315,25 @@ mod tests {
         }
         st.prune_rule_names();
         assert_eq!(st.rule_names.keys().collect::<Vec<_>>(), ["G", "M", "Q"]);
+    }
+
+    #[test]
+    fn a_style_over_a_chosen_based_on_shows_its_own_stand_ins() {
+        let mut st = Styles::default();
+        let style = |name: &str, based_on: Option<&str>| ParagraphStyle {
+            name: name.into(),
+            based_on: based_on.map(str::to_string),
+            next_style: None,
+            para: ParaAttrs::default(),
+            chars: CharAttrs::default(),
+            shortcut: String::new(),
+        };
+        let mut parent = style("P", None);
+        parent.para.grep_styles = Some(vec![crate::GrepStyle { style: "Bold".into(), pattern: "b".into() }]);
+        let child = style("Q", Some("P"));
+        st.paragraph.extend([parent, child.clone()]);
+        let chars = [("Bold".to_string(), "Bold (Q)".to_string())].into();
+        st.rule_names.insert("Q".into(), RuleNames { chars, ..Default::default() });
+        assert_eq!(st.resolve_para_over("P", &child).0.grep_styles[0].style, "Bold (Q)");
     }
 }
