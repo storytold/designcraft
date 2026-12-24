@@ -343,6 +343,17 @@ fn flattener_rasterises_spreads_with_transparency() {
         "view options"
     );
     assert!(s.execute("file.exportPdf", &json!({"pageLayout": "sideways"})).is_err());
+    // PDF/X-3:2002 is PDF 1.3: what is added after its identification stays within that.
+    for layout in ["twoUp", "twoUpCover"] {
+        let e = s.execute("file.exportPdf", &json!({"standard": "x3", "flatten": "low", "pageLayout": layout})).unwrap_err().to_string();
+        assert!(e.contains("PDF 1.3"), "{layout}: {e}");
+    }
+    s.execute("page.transition", &json!({"all": true, "kind": "fade"})).unwrap();
+    let r = s.execute("file.exportPdf", &json!({"standard": "x3", "flatten": "low", "pageLayout": "single"})).unwrap();
+    let t = String::from_utf8_lossy(&super::super::file::base64_decode(r["base64"].as_str().unwrap())).to_string();
+    assert!(t.contains("/PageLayout/SinglePage") && !t.contains("/Trans<<"), "no transition newer than the file");
+    assert!(r["warnings"].to_string().contains("page transitions were left out"), "{}", r["warnings"]);
+    s.execute("page.transition", &json!({"all": true, "kind": "none"})).unwrap();
     // Unflattened, the page blends in the document's blend space (CMYK for print).
     let r = s.execute("file.exportPdf", &json!({})).unwrap();
     let text = String::from_utf8_lossy(&super::super::file::base64_decode(r["base64"].as_str().unwrap())).to_string();

@@ -4,18 +4,29 @@
 //! never needs: craft-prepress has converted the colour to the output condition. What differs is
 //! the identification and the PDF version, 1.3 instead of 1.4. The flattened file has nothing PDF
 //! 1.3 lacks (no transparency, object streams or JBIG2 images), so the version is only its header.
+//!
+//! The output intent is PDF/X-1a's too: a registered printing condition (Coated FOGRA39, the
+//! default) is named without a profile, which PDF/X-3 allows as every color is in that condition;
+//! any other condition keeps its ICC v2 profile in the file.
 
 use craft_pdf::syntax::Pdf;
-use craft_pdf::syntax::object::{Dict, String as PdfString};
+use craft_pdf::syntax::object::{Array, Dict, Name, Object, String as PdfString};
 
 use crate::PdfError;
 use crate::pdfx1a::PageGraphics;
 use crate::transitions::{Xref, find, object};
 
-/// What PDF/X-1a:2003 writes as `GTS_PDFXVersion`, and what PDF/X-3:2002 writes: the same length,
-/// so the file is edited in place and its cross-reference table stays right.
-const X1_VERSION: &[u8] = b"PDF/X-1:2003";
+/// What PDF/X-3:2002 writes as `GTS_PDFXVersion`.
 const X3_VERSION: &[u8] = b"PDF/X-3:2002";
+/// The entry in the document information as PDF/X-1a:2003 and as PDF/X-3:2002 write it: the same
+/// length, so the file is edited in place and its cross-reference table stays right. The key is
+/// part of it: a title can hold the version's name.
+const X1_INFO: &[u8] = b"/GTS_PDFXVersion(PDF/X-1:2003)";
+const X3_INFO: &[u8] = b"/GTS_PDFXVersion(PDF/X-3:2002)";
+/// The same in the XMP, whatever the namespace prefix. (XMP text can't hold a bare `>` here: the
+/// writers escape it.)
+const X1_XMP: &[u8] = b"GTS_PDFXVersion>PDF/X-1:2003</";
+const X3_XMP: &[u8] = b"GTS_PDFXVersion>PDF/X-3:2002</";
 /// PDF/X-3 has no conformance level. Its entry's place holds the application's name, which
 /// craft-prepress doesn't write.
 const X1_CONFORMANCE: &[u8] = b"/GTS_PDFXConformance(PDF/X-1a:2003)";
@@ -30,10 +41,10 @@ pub(crate) fn flatten_x3(pdf: &[u8], dpi: f32, pages: &[PageGraphics], warnings:
     identify(bytes).ok_or_else(|| PdfError::Write("PDF/X-3: the flattened file couldn't be identified as PDF/X-3:2002".into()))
 }
 
-/// PDF/X-3:2002 checks on an exported file (empty = passes them): PDF 1.3 or lower, identified as
-/// PDF/X-3:2002 without a conformance level, and otherwise what [`crate::check_pdfx1a`] checks. That is
-/// stricter than the standard in one point: color with an ICC profile, which PDF/X-3 allows and this
-/// exporter never writes, is reported too.
+/// PDF/X-3:2002 checks on an exported file (empty = passes them): PDF 1.3 or lower, without image
+/// compression newer than that, identified as PDF/X-3:2002 without a conformance level, and
+/// otherwise what [`crate::check_pdfx1a`] checks. That is stricter than the standard in one point:
+/// color with an ICC profile, which PDF/X-3 allows and this exporter never writes, is reported too.
 pub fn check_pdfx3(pdf: &[u8]) -> Vec<String> {
     let mut issues = Vec::new();
     if !pdf.starts_with(b"%PDF-1.") || pdf.get(7).is_none_or(|v| !(b'0'..=b'3').contains(v)) {
@@ -48,10 +59,32 @@ pub fn check_pdfx3(pdf: &[u8]) -> Vec<String> {
     if info.is_some_and(|i| i.contains_key(b"GTS_PDFXConformance")) {
         issues.push("the document information names a conformance level, which PDF/X-3 doesn't have".into());
     }
+    issues.extend(file.iter().flat_map(newer_image_filters).map(|filter| format!("an image uses {filter}, which PDF 1.3 doesn't have")));
     // PDF/X-1a's own identification and version aren't PDF/X-3's: those two are checked above.
     let identification = |i: &String| i.starts_with("the document information doesn't name ") || i.starts_with("the PDF version must be ");
     issues.extend(crate::check_pdfx1a(pdf).into_iter().filter(|i| !identification(i)).map(|i| in_x3_words(&i)));
     issues
+}
+
+/// The image compressions in `file` that PDF 1.3 lacks: JBIG2 (PDF 1.4) and JPEG 2000 (PDF 1.5).
+fn newer_image_filters(file: &Pdf) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    for object in file.objects() {
+        let Object::Stream(stream) = object else { continue };
+        let dict = stream.dict();
+        if dict.get::<Name<'_>>(b"Subtype").is_none_or(|s| s.as_ref() != b"Image") {
+            continue;
+        }
+        let one = dict.get::<Name<'_>>(b"Filter");
+        let several = dict.get::<Array<'_>>(b"Filter");
+        let filters: Vec<Name<'_>> = one.into_iter().chain(several.iter().flat_map(|a| a.iter::<Name<'_>>())).collect();
+        for newer in ["JBIG2Decode", "JPXDecode"] {
+            if !found.contains(&newer) && filters.iter().any(|f| f.as_ref() == newer.as_bytes()) {
+                found.push(newer);
+            }
+        }
+    }
+    found
 }
 
 /// craft-prepress names PDF/X-1a in its messages.
@@ -79,7 +112,7 @@ fn identify(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
     }
     bytes.get_mut(..8)?.copy_from_slice(b"%PDF-1.3");
     let info = bytes.get_mut(info)?;
-    overwrite(info, X1_VERSION, X3_VERSION)?;
+    overwrite(info, X1_INFO, X3_INFO)?;
     if creator {
         blank(info, X1_CONFORMANCE)?
     } else {
@@ -88,7 +121,7 @@ fn identify(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
     // A file without the XMP identification is identified by its document information alone.
     if let Some(xmp) = metadata.and_then(|range| bytes.get_mut(range)) {
         // Named twice there, under the PDF/X-4 and the older PDF/X namespace.
-        while overwrite(xmp, X1_VERSION, X3_VERSION).is_some() {}
+        while overwrite(xmp, X1_XMP, X3_XMP).is_some() {}
         let _ = blank(xmp, X1_CONFORMANCE_XMP);
     }
     identified(&bytes).then_some(bytes)

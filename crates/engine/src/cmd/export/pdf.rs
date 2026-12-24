@@ -451,16 +451,24 @@ pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_co
             None => r.warnings.push("page timings couldn't be set".into()),
         }
     }
-    // Page transitions (each spread's first page holds them).
+    // Page transitions (each spread's first page holds them). Several kinds are newer than PDF 1.3,
+    // and a print file shows none.
     let trans: Vec<Option<designcraft_doc::PageTransition>> =
         spreads.into_iter().map(|si| doc.spreads.get(si).and_then(|sp| sp.pages.first()).and_then(|pg| pg.transition)).collect();
-    if trans.iter().any(Option::is_some) {
+    if writes_pdf_1_3(p) && trans.iter().any(Option::is_some) {
+        r.warnings.push("page transitions were left out: PDF/X-3 is a print file".into());
+    } else if trans.iter().any(Option::is_some) {
         match designcraft_pdf::add_transitions(&r.bytes, &trans) {
             Some(b) => r.bytes = b,
             None => r.warnings.push("page transitions couldn't be added to this PDF".into()),
         }
     }
     Ok(r)
+}
+
+/// Whether `p` asks for PDF/X-3:2002, whose PDF 1.3 nothing added to the finished file may exceed.
+fn writes_pdf_1_3(p: &Value) -> bool {
+    str_param(p, "standard").and_then(Standard::parse) == Some(Standard::PdfX3)
 }
 
 /// The catalog entries of the interactive view options in `p` (page mode and layout) and the
@@ -480,6 +488,10 @@ fn view_options(id: &str, p: &Value) -> Result<(String, Option<&'static str>)> {
         Some("twoUpContinuous") => cat.push_str("/PageLayout/TwoColumnRight"),
         Some(o) => return Err(bad(id, format!("unknown pageLayout `{o}`"))),
         None => {}
+    }
+    // The one layout family newer than the file: two single pages came with PDF 1.5.
+    if writes_pdf_1_3(p) && cat.contains("/PageLayout/TwoPage") {
+        return Err(bad(id, "PDF/X-3:2002 is PDF 1.3, which has no `twoUp` or `twoUpCover` page layout (use single, continuous or twoUpContinuous)"));
     }
     // The first page opens with this view (pages are objects in order, so refer by index 0).
     let dest = match str_param(p, "view") {
