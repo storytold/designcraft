@@ -461,7 +461,9 @@ impl Cache {
         let Some(story) = doc.stories.get(&sid) else { return Arc::new(ComposedStory { story: sid, ..Default::default() }) };
         let neighbours = if cross { crate::wrap::neighbours(doc, sid) } else { Vec::new() };
         let Signature { mut sig, keep_items, keep_stories, starts } =
-            composition_signature(doc, sid, story, on, &neighbours, false, &|sid, st| self.var_uses(sid, st), || self.number_starts(doc));
+            composition_signature(doc, sid, story, SignatureMode { on, layout_only: false }, &neighbours, &|sid, st| self.var_uses(sid, st), || {
+                self.number_starts(doc)
+            });
         // Anchored frames compose where their host story places them, so the host is composed
         // first and the placements are part of the signature.
         let placed = if depth < crate::placed::MAX_DEPTH {
@@ -569,7 +571,12 @@ impl Cache {
         let neighbours = crate::wrap::neighbours(doc, sid);
         let numbering = Cache::new();
         let uses = |_: StoryId, st: &Arc<Story>| -> Arc<[usize]> { crate::vars::var_uses(st).into() };
-        Some(composition_signature(doc, sid, story, ShownOn::Own, &neighbours, true, &uses, || numbering.number_starts(doc)).sig)
+        Some(
+            composition_signature(doc, sid, story, SignatureMode { on: ShownOn::Own, layout_only: true }, &neighbours, &uses, || {
+                numbering.number_starts(doc)
+            })
+            .sig,
+        )
     }
 
     /// The cached composition of `sid` made from exactly this version of `doc` (the current
@@ -835,6 +842,11 @@ fn shown_page(doc: &Document, on: ShownOn) -> (Option<String>, Option<usize>) {
     }
 }
 
+struct SignatureMode {
+    on: ShownOn,
+    layout_only: bool,
+}
+
 /// Every input of a story's composition that does not depend on other compositions: the cache's key
 /// and the engine's comparison ([`Cache::inputs_of`]) share it, so neither needs a composition.
 /// `var_uses` gives the text variables a story shows ([`crate::vars::var_uses`]), and
@@ -843,12 +855,12 @@ fn composition_signature(
     doc: &Document,
     sid: StoryId,
     story: &Arc<Story>,
-    on: ShownOn,
+    mode: SignatureMode,
     neighbours: &[StoryId],
-    layout_only: bool,
     var_uses: &dyn Fn(StoryId, &Arc<Story>) -> Arc<[usize]>,
     number_starts: impl FnOnce() -> Arc<NumberStarts>,
 ) -> Signature {
+    let SignatureMode { on, layout_only } = mode;
     // The document-wide inputs are the same for this story and its neighbours: hash them once
     // for this signature build instead of once per story signed.
     let doc_inputs = composition_inputs_hash(doc, !layout_only);
