@@ -1267,16 +1267,17 @@ fn breaks_from_positions(items: &[Item], ig: &[usize], glyphs: &[Glyph], chain: 
             }
             Kind::Glue | Kind::Box => (ig[b], false, false),
         };
-        // Trim trailing spaces from the visible range; skip leading spaces of the next line.
+        // Trim trailing spaces from the visible range; skip leading spaces of the next line, unless
+        // a forced break starts it: those spaces are typed at the start of the line.
         let mut vis_end = end;
         while vis_end > start && glyphs[vis_end - 1].is_space() {
             vis_end -= 1;
         }
+        let forced_glyph = end > 0 && end <= n && is_forced(glyphs[end - 1].ch);
         let mut next = end;
-        while next < n && glyphs[next].is_space() {
+        while !(forced || forced_glyph) && next < n && glyphs[next].is_space() {
             next += 1;
         }
-        let forced_glyph = end > 0 && end <= n && is_forced(glyphs[end - 1].ch);
         out.push(Break { start, end: vis_end, next, hyphen, forced: forced || forced_glyph });
         start = next;
     }
@@ -1467,8 +1468,9 @@ pub fn greedy(
         while vis_end > start && glyphs[vis_end - 1].is_space() {
             vis_end -= 1;
         }
+        // Spaces after a forced break are typed at the start of the next line, so they stay on it.
         let mut next = end;
-        while next < n && glyphs[next].is_space() {
+        while !forced && next < n && glyphs[next].is_space() {
             next += 1;
         }
         let next = next.max(start + 1).min(n.max(start + 1));
