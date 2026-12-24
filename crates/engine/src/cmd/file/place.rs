@@ -1064,6 +1064,8 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
     if ids.is_empty() {
         return Err(bad(ID, format!("page {page} has no objects")));
     }
+    let ids = crate::cmd::object::by_layer(&src, ids);
+    let layer = s.doc()?.active_layer;
     let to = crate::cmd::spread_param(p, ID)?;
     let off = match (p.get("x").and_then(Value::as_f64), p.get("y").and_then(Value::as_f64)) {
         (Some(x), Some(y)) => designcraft_geom::Vec2::new(x - pr.x0, y - pr.y0),
@@ -1088,6 +1090,7 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
         let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
         let copied = crate::cmd::object::duplicate_from_other_across(d, &src, &entries, &mut op, crate::cmd::object::CopyFrom::OtherDocument)?;
         let (new, story_map) = (copied.items, copied.stories);
+        crate::cmd::object::put_on_layer(d, &new, layer);
         if format == Some(craft_file_formats::Format::DesignCraft) {
             // Reconnect stories imported together without changing their copied revisions.
             for new_story in story_map.values() {

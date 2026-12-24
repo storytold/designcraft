@@ -320,6 +320,7 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
     let regions = own.map_or_else(|| source.styles.region_names(&copy, copy.track_range(false, 0, rows)), |c| (*c.regions).clone());
     let (mut slice, source) = ((**slice).clone(), source.clone());
     let story = target.story;
+    let layer = crate::cmd::object::cell_layer(s, story, designcraft_doc::CellAddr { table: target.table, row: target.r0, col: target.c0 })?;
     paste_over_with(
         s,
         &target,
@@ -335,7 +336,7 @@ fn paste_copied_cells(s: &mut Session, slice: &Arc<Story>, source: &Arc<Document
                     Arc::make_mut(t).style.clear();
                 }
             }
-            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells)?;
+            let from = super::adopt_text(d, &mut slice, &source, CopiedTables::Cells, layer)?;
             let mut copy = super::lone_table(&slice).ok_or_else(|| bad("the copied table is gone"))?;
             d.fresh_cell_table_ids(story, Arc::make_mut(&mut copy));
             let chains = from.copied_chains(&regions, &copy.cells);

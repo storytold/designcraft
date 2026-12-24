@@ -36,6 +36,8 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(bad("snippet.place", "the snippet is empty"));
     }
+    let ids = crate::cmd::object::by_layer(&src, ids);
+    let layer = s.doc()?.active_layer;
     let sr = crate::cmd::spread_param(p, "snippet.place")?;
     let bounds = ids.iter().filter_map(|i| src.item(*i).map(|it| it.bounds())).reduce(|a, b| a.union(b)).unwrap_or(Rect::ZERO);
     let off = match (p.get("x").and_then(Value::as_f64), p.get("y").and_then(Value::as_f64)) {
@@ -63,6 +65,7 @@ pub(crate) fn snippet_place(s: &mut Session, p: &Value) -> Result<Value> {
         let mut op = crate::cmd::object::CopiedFieldNames::from_source(source);
         let from = crate::cmd::object::CopyFrom::OtherDocument;
         let new = crate::cmd::object::duplicate_from_other_across(d, &src, &entries, &mut op, from)?.items;
+        crate::cmd::object::put_on_layer(d, &new, layer);
         *sel = Selection::items(new.clone());
         Ok(crate::cmd::object::with_dropped_actions(json!({"ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}), &op))
     })
