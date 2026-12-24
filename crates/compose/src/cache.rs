@@ -627,7 +627,6 @@ impl Cache {
     /// whose cross-references show the same as before composes the same, so an edit elsewhere
     /// that moves none of its destinations leaves its composition in the cache.
     fn xref_part(&self, doc: &Document, sid: StoryId, story: &Story) -> usize {
-        use std::hash::{Hash, Hasher};
         let dsig = doc_signature(doc);
         let chapter = doc.chapter_label();
         // While the index is being built a composition gets an empty one: not kept.
@@ -642,16 +641,7 @@ impl Cache {
             }
         }
         let index = self.xref_index(doc);
-        let mut targets = Vec::new();
-        crate::xref::targets(story, &mut targets);
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        // Numbering that continues across stories, once for all the destinations.
-        let starts = std::cell::OnceCell::new();
-        for t in targets {
-            let values = doc.xref_values_with(t, &|| &**starts.get_or_init(|| self.number_starts(doc)));
-            (t, format!("{values:?}"), index.page(t)).hash(&mut h);
-        }
-        let v = h.finish() as usize;
+        let v = self.xref_values_part(doc, story, Some(&index));
         if !building {
             let mut g = self.xref_parts.lock().unwrap_or_else(PoisonError::into_inner);
             if g.0 != dsig || g.1 != chapter {
@@ -662,9 +652,28 @@ impl Cache {
         v
     }
 
+    /// The values of the destinations of every cross-reference in `story`, hashed; with `index`
+    /// their pages too. Without one it covers what a composition without an index shows of them.
+    fn xref_values_part(&self, doc: &Document, story: &Story, index: Option<&crate::xref::XrefIndex>) -> usize {
+        use std::hash::{Hash, Hasher};
+        let mut targets = Vec::new();
+        crate::xref::targets(story, &mut targets);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        // The destinations' stories and the numbering that continues across stories, once for all.
+        let found = designcraft_doc::generated::XrefTargets::new(doc);
+        let starts = std::cell::OnceCell::new();
+        for t in targets {
+            let values = found.values(t, &|| &**starts.get_or_init(|| self.number_starts(doc)));
+            (t, format!("{values:?}"), index.and_then(|i| i.page(t))).hash(&mut h);
+        }
+        h.finish() as usize
+    }
+
     /// A story with cross-references composed without an index, as [`crate::xref::XrefIndex`]
-    /// builds from it; `None` where that composition takes in other stories (a wrap neighbour, a
-    /// host that places one of its frames, running headers), which the cache key doesn't cover.
+    /// builds from it. The key holds its destinations' values, which that composition shows (only
+    /// their pages need the index). `None` where the composition takes in other stories' layout
+    /// (a wrap neighbour, a host that places one of its frames, running headers), which the key
+    /// doesn't cover.
     fn plain(&self, doc: &Document, sid: StoryId) -> Option<Arc<ComposedStory>> {
         let story = doc.stories.get(&sid)?;
         if crate::vars::has_running(doc, story)
@@ -676,7 +685,7 @@ impl Cache {
         let sources = Sources {
             var_uses: &|sid, st| self.var_uses(sid, st),
             number_starts: &|| self.number_starts(doc),
-            xref_part: &|| usize::MAX - 7,
+            xref_part: &|| self.xref_values_part(doc, story, None),
             running_part: &|| usize::MAX - 8,
         };
         let Signature { sig, keep_items, keep_stories, .. } = composition_signature(doc, sid, story, ShownOn::Own, &[], &sources);
