@@ -81,7 +81,12 @@ pub fn grow_overset(d: &mut Document) -> bool {
             if !resized {
                 continue;
             }
-            if cured && neighbours.iter().all(|&(other, shown)| shown_extent(d, other) >= shown) {
+            if cured
+                && neighbours.iter().all(|&(other, (byte, rows))| {
+                    let (b, r) = shown_extent(d, other);
+                    b >= byte && r >= rows
+                })
+            {
                 grew = true;
             } else if let Some(it) = d.item_mut(fid) {
                 it.path = old_path;
@@ -99,15 +104,18 @@ fn is_overset(d: &Document, sid: StoryId) -> bool {
     designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).is_overset()
 }
 
-/// How far story `sid`'s text shows: the first overset byte, or [`usize::MAX`] if it all fits.
-fn shown_extent(d: &Document, sid: StoryId) -> usize {
-    designcraft_compose::compose_story(d, sid, &ComposeOptions::default()).overset_at.unwrap_or(usize::MAX)
+/// How far story `sid`'s text shows: the first overset byte ([`usize::MAX`] if it all fits) and the
+/// number of table rows placed, as a split table can lose rows while the byte stays at its paragraph.
+fn shown_extent(d: &Document, sid: StoryId) -> (usize, usize) {
+    let cs = designcraft_compose::compose_story(d, sid, &ComposeOptions::default());
+    let rows = cs.frames.iter().flat_map(|f| &f.tables).map(|t| t.rows.len()).sum();
+    (cs.overset_at.unwrap_or(usize::MAX), rows)
 }
 
 /// The stories that resizing frame `fid` of story `sid` could hide text of, with how far each shows
 /// now: those with a frame on its spread, when its top-level item holds text wrap or `sid` anchors
 /// wrapping objects. None otherwise.
-fn neighbour_extents(d: &Document, fid: ItemId, sid: StoryId) -> Vec<(StoryId, usize)> {
+fn neighbour_extents(d: &Document, fid: ItemId, sid: StoryId) -> Vec<(StoryId, (usize, usize))> {
     let Some(loc) = d.find(fid) else { return Vec::new() };
     let mut wraps = d.story(sid).is_some_and(wrap::has_wrapping_objects);
     if let Some(top) = loc.path.first().and_then(|&i| d.spread(loc.spread)?.items.get(i)) {

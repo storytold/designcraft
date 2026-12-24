@@ -577,3 +577,29 @@ fn grow_overset_keeps_the_frame_when_its_wrap_would_hide_more_of_an_overset_neig
     assert_eq!(visible(&d), shown);
     assert_eq!(d.item(a).unwrap().inner_bounds(), before);
 }
+
+/// An overset neighbour can lose table rows without its overset byte moving: that stays at the
+/// table's paragraph.
+#[test]
+fn grow_overset_keeps_the_frame_when_its_wrap_would_hide_table_rows_of_a_neighbour() {
+    // The neighbour under the frame's wrap loses rows; one out of its reach keeps them.
+    for (x, grows) in [(100.0, false), (400.0, true)] {
+        let mut s = session();
+        let (a, a_sid) =
+            frame(&mut s, [30.0, 30.0, 80.0, 70.0], json!({"autoSize": "widthOnly", "autoSizeReference": "topLeft", "noLineBreaks": true}));
+        let (_, b_sid) = frame(&mut s, [x, 30.0, x + 80.0, 160.0], json!({}));
+        s.execute("text.insert", &json!({"text": "Intro\n"})).unwrap();
+        s.execute("table.insert", &json!({"rows": 30, "cols": 1})).unwrap();
+        let mut d = (*s.doc().unwrap().doc).clone();
+        d.set_story_text(a_sid, "A single long line that is wider than 50 points").unwrap();
+        d.item_mut(a).unwrap().wrap.mode = designcraft_doc::WrapMode::BoundingBox;
+        let shown = |d: &designcraft_doc::Document| {
+            let cs = designcraft_compose::compose_story(d, b_sid, &Default::default());
+            (cs.overset_at, cs.frames.iter().flat_map(|f| &f.tables).map(|t| t.rows.len()).sum::<usize>())
+        };
+        let before = shown(&d);
+        assert!(before.0.is_some() && before.1 > 0, "the neighbour's table is split by overset: {before:?}");
+        assert_eq!(crate::autosize::grow_overset(&mut d), grows, "neighbour at {x}");
+        assert_eq!(shown(&d), before, "neighbour at {x}");
+    }
+}
