@@ -349,6 +349,21 @@ impl<'a> Ex<'a> {
         }
     }
 
+    /// The range a footnote reference is written in. Composition sets the reference in the
+    /// reference character style, so ruby comes from that style; conditions still hide it by the
+    /// run's.
+    fn footnote_ref_csr(&mut self, f: &CharFormat, overlays: &[String]) -> El {
+        let d = self.d;
+        let ref_style = &d.footnote_options.ref_char_style;
+        let ruby_style = if ref_style == st::NO_CHAR_STYLE { &f.style } else { ref_style };
+        let mut c = self.csr_el_with_ruby_style(f, overlays, ruby_style);
+        let pos = d.footnote_options.ref_position;
+        if pos != designcraft_doc::Position::Normal {
+            c.set("Position", names::position_out(pos));
+        }
+        c
+    }
+
     fn story_para(
         &mut self,
         s: &Story,
@@ -523,11 +538,7 @@ impl<'a> Ex<'a> {
                         csrs.push(c);
                     }
                     if let Some(n) = s.notes.get(s.notes_before(seg_start + ci)) {
-                        let mut c = self.csr_el(&f, &covering);
-                        let pos = self.d.footnote_options.ref_position;
-                        if pos != designcraft_doc::Position::Normal {
-                            c.set("Position", names::position_out(pos));
-                        }
+                        let mut c = self.footnote_ref_csr(&f, &covering);
                         c.push(self.footnote_el(&n.text));
                         csrs.push(c);
                     }
@@ -710,6 +721,11 @@ impl<'a> Ex<'a> {
     }
 
     pub(super) fn csr_el(&mut self, f: &CharFormat, overlays: &[String]) -> El {
+        self.csr_el_with_ruby_style(f, overlays, &f.style)
+    }
+
+    /// [`Self::csr_el`] for a range whose style-supplied ruby comes from `ruby_style`.
+    fn csr_el_with_ruby_style(&mut self, f: &CharFormat, overlays: &[String], ruby_style: &str) -> El {
         let id = if f.style.is_empty() || f.style == st::NO_CHAR_STYLE {
             NO_CHAR_ID.to_string()
         } else {
@@ -733,7 +749,7 @@ impl<'a> Ex<'a> {
                 }
             }
             if over.ruby.is_none() {
-                over.ruby = style_attrs.ruby.or(overlay_ruby);
+                over.ruby = self.d.styles.char_style_attrs(ruby_style).ruby.or(overlay_ruby);
             }
             if over.conditions.is_none() {
                 over.conditions = style_attrs.conditions.or(overlay_conditions);

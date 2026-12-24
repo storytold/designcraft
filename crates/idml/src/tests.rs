@@ -1764,6 +1764,34 @@ fn round_trips_footnotes_and_options() {
     assert_eq!(back.footnote_options, d.footnote_options);
 }
 
+/// Composition sets a footnote reference in the reference character style, so the ruby written on
+/// its range comes from that style, not from the run's.
+#[test]
+fn footnote_reference_takes_ruby_from_the_reference_style() {
+    let mut d = Document::new(&NewDocument::default());
+    for (name, ruby) in [("Run", "run"), ("Reference", "ref")] {
+        let chars = designcraft_doc::CharAttrs { ruby: Some(ruby.into()), ..Default::default() };
+        std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+            name: name.into(),
+            based_on: None,
+            chars,
+            shortcut: String::new(),
+        });
+    }
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Body text.", ParaFormat::default()).unwrap();
+    let s = d.story_mut(sid).unwrap();
+    s.insert_note(4, "Note.", ParaFormat::default());
+    s.format_chars(0..s.text.len(), |f| f.style = "Run".into());
+    d.footnote_options.ref_char_style = "Reference".into();
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let s = back.stories.values().find(|s| !s.notes.is_empty()).unwrap();
+    let at = s.text.find(designcraft_doc::FOOTNOTE_REF).unwrap();
+    // The format at a position is that of the character before it.
+    assert_eq!(s.char_format_at(at + designcraft_doc::FOOTNOTE_REF.len_utf8()).over.ruby.as_deref(), Some("ref"));
+    assert_eq!(s.char_format_at(0).over.ruby.as_deref(), Some("run"));
+}
+
 /// IDML has no endnote structure written yet, so each endnote reference keeps its number as
 /// superscript text: the place of the endnote isn't lost (#2753).
 #[test]
