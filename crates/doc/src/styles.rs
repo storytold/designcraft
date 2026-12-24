@@ -234,10 +234,14 @@ impl RuleNames {
         }
     }
 
-    /// Forget the entries that name character style `name` (deleted).
-    pub fn forget(&mut self, name: &str) {
+    /// Character style `name` is deleted: its own entries go, and a stand-in of that name gives
+    /// way to `replacement`.
+    pub fn forget(&mut self, name: &str, replacement: &str) {
         for map in [&mut self.chars, &mut self.bullet] {
-            map.retain(|k, v| k != name && v != name);
+            map.retain(|k, _| k != name);
+            for to in map.values_mut().filter(|to| *to == name) {
+                *to = replacement.to_string();
+            }
         }
     }
 }
@@ -930,6 +934,9 @@ impl Styles {
 
     /// Map the character styles `p`'s rules name through [`Self::rule_names`].
     fn map_rule_names(&self, chain: &[&ParagraphStyle], p: &mut ParaProps) {
+        if self.rule_names.is_empty() {
+            return;
+        }
         let map = |name: &mut String, bullet: bool| {
             if let Some(to) = self.stand_in(chain, name, bullet) {
                 name.clone_from(to);
@@ -944,7 +951,8 @@ impl Styles {
     }
 
     /// An edit of paragraph style `name` may send back a stand-in the style shows: put the
-    /// authored name back in `set`, and leave out a rule that then only echoes what is inherited.
+    /// authored name back in `set`, and, where a map entry showed it, leave out a rule that then
+    /// only echoes what is inherited.
     pub fn authored_rules(&self, name: &str, set: &mut ParaAttrs) {
         let chain = self.para_chain(name);
         let Some(own) = chain.last() else { return };
@@ -955,7 +963,7 @@ impl Styles {
             let authored = chain.iter().rev().find_map(|s| {
                 let names = self.rule_names.get(&s.name)?;
                 let map = if bullet { &names.bullet } else { &names.chars };
-                map.iter().find(|(k, v)| *v == to && self.stand_in(&chain, k, bullet) == Some(to))
+                map.iter().find(|(k, v)| *v == to && self.stand_in(&chain, k, bullet) == Some(&*to))
             });
             authored.map(|(k, _)| to.clone_from(k)).is_some()
         };
@@ -988,7 +996,13 @@ impl Styles {
             let chain = self.para_chain(&style);
             let above = chain.split_last().map_or(&[][..], |(_, above)| above);
             let Some(names) = self.rule_names.get(&style) else { continue };
-            let useful = |k: &String, v: &String, bullet: bool| k != v || self.stand_in(above, k, bullet).is_some_and(|to| to != k);
+            let useful = |k: &String, v: &String, bullet: bool| {
+                k != v
+                    || above.iter().any(|s| {
+                        let names = self.rule_names.get(&s.name);
+                        names.and_then(|n| if bullet { &n.bullet } else { &n.chars }.get(k)).is_some_and(|to| to != k)
+                    })
+            };
             let mut kept = names.clone();
             kept.chars.retain(|k, v| useful(k, v, false));
             kept.bullet.retain(|k, v| useful(k, v, true));
@@ -1265,5 +1279,26 @@ mod tests {
         let names = ["Body", "Body 2"];
         assert_eq!(Styles::unique_name(|n| names.contains(&n), "Body"), "Body 3");
         assert_eq!(Styles::unique_name(|n| names.contains(&n), "Head"), "Head");
+    }
+
+    #[test]
+    fn prune_keeps_an_identity_entry_under_any_ancestor_that_maps_the_name() {
+        let mut st = Styles::default();
+        for (name, based_on) in [("G", None), ("M", Some("G")), ("Q", Some("M"))] {
+            st.paragraph.push(ParagraphStyle {
+                name: name.into(),
+                based_on: based_on.map(str::to_string),
+                next_style: None,
+                para: ParaAttrs::default(),
+                chars: CharAttrs::default(),
+                shortcut: String::new(),
+            });
+        }
+        for (style, to) in [("G", "C"), ("M", "B"), ("Q", "B")] {
+            let chars = [("B".to_string(), to.to_string())].into();
+            st.rule_names.insert(style.into(), RuleNames { chars, ..Default::default() });
+        }
+        st.prune_rule_names();
+        assert_eq!(st.rule_names.keys().collect::<Vec<_>>(), ["G", "M", "Q"]);
     }
 }

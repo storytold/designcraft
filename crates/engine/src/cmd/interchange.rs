@@ -527,7 +527,7 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
 
     let rew_bullet = bullet_fonts(styles);
 
-    let mut compensate_rule = |rule_style: &mut String,
+    let mut compensate_rule = |rule_style: &str,
                                context_label: &str,
                                // A bullet's own font (before and after the rewrite), over its character style.
                                bullet: Option<(FontPair<'_>, FontPair<'_>)>,
@@ -536,11 +536,12 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
                                orig_pk: FontPair<'_>,
                                new_pk: FontPair<'_>,
                                orig_pr: FontPair<'_>,
-                               new_pr: FontPair<'_>| {
+                               new_pr: FontPair<'_>|
+     -> String {
         if rule_style.is_empty() || rule_style == designcraft_doc::NO_CHAR_STYLE {
-            return;
+            return rule_style.to_string();
         }
-        let base_name = dedicated_origin.get(rule_style.as_str()).cloned().unwrap_or_else(|| rule_style.clone());
+        let base_name = dedicated_origin.get(rule_style).cloned().unwrap_or_else(|| rule_style.to_string());
         let (orig_b, new_b) = bullet.unwrap_or_default();
         let under_bullet = |b: FontPair<'_>, c: FontPair<'_>| -> (Option<String>, Option<String>) {
             (b.0.or(c.0).map(str::to_string), b.1.or(c.1).map(str::to_string))
@@ -563,17 +564,32 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
             aux_pair(chain_fonts(&rew_ruby_char, &base_name, STYLE_CHAIN_DEPTH)),
         );
         if ff.is_none() && fs.is_none() && kf.is_none() && ks.is_none() && rf.is_none() && rs.is_none() {
-            *rule_style = base_name;
-            return;
+            return base_name;
         }
         let key = (base_name.clone(), ff.clone(), fs.clone(), kf.clone(), ks.clone(), rf.clone(), rs.clone());
         if let Some(cached) = dedicated_cache.get(&key) {
-            *rule_style = cached.clone();
-            return;
+            return cached.clone();
         }
+        let chars = designcraft_doc::CharAttrs {
+            font_family: ff.clone(),
+            font_style: fs.clone(),
+            kenten_font: kf.clone(),
+            kenten_font_style: ks.clone(),
+            ruby_font: rf.clone(),
+            ruby_font_style: rs.clone(),
+            ..Default::default()
+        };
+        let based_on = Some(base_name.clone());
         let mut candidate = format!("{base_name} ({context_label})");
         let mut n = 2usize;
+        // An earlier import's stand-in of the same definition, back from a file, serves again.
         while !existing_char_names.insert(candidate.clone()) {
+            if styles.character.iter().any(|c| c.name == candidate && c.based_on == based_on && c.chars == chars) {
+                styles.stand_ins.insert(candidate.clone());
+                dedicated_cache.insert(key, candidate.clone());
+                dedicated_origin.insert(candidate.clone(), base_name);
+                return candidate;
+            }
             candidate = format!("{base_name} ({context_label} {n})");
             n += 1;
         }
@@ -594,21 +610,11 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         rew_char.insert(candidate.clone(), rew_c_entry);
         rew_kenten_char.insert(candidate.clone(), rew_kc_entry);
         rew_ruby_char.insert(candidate.clone(), rew_rc_entry);
-        let chars = designcraft_doc::CharAttrs {
-            font_family: ff,
-            font_style: fs,
-            kenten_font: kf,
-            kenten_font_style: ks,
-            ruby_font: rf,
-            ruby_font_style: rs,
-            ..Default::default()
-        };
-        let based_on = Some(base_name.clone());
         styles.character.push(designcraft_doc::CharacterStyle { name: candidate.clone(), based_on, chars, shortcut: String::new() });
         styles.stand_ins.insert(candidate.clone());
         dedicated_cache.insert(key, candidate.clone());
         dedicated_origin.insert(candidate.clone(), base_name);
-        *rule_style = candidate;
+        candidate
     };
 
     // Each paragraph style compensates the rules in effect for it, its own or inherited, for its
@@ -628,9 +634,7 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         let bullet = (bullet_override(&orig_bullet, &name), bullet_override(&rew_bullet, &name));
         let mut names = designcraft_doc::RuleNames::default();
         let mut compensate = |rule: &String, bullet: Option<(FontPair<'_>, FontPair<'_>)>| {
-            let mut to = rule.clone();
-            compensate_rule(&mut to, &name, bullet, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr);
-            (rule.clone(), to)
+            (rule.clone(), compensate_rule(rule, &name, bullet, orig_p, new_p, orig_pk, new_pk, orig_pr, new_pr))
         };
         let chars = rules.drop_cap_style.iter().chain(&rules.number_char_style);
         let chars = chars.chain(rules.nested_styles.iter().flatten().map(|r| &r.style));
@@ -3516,14 +3520,26 @@ mod nested_layer_tests {
     /// Paragraph style R3P (remapped to another family) with a GREP rule in bold, its child R3Q in
     /// a family of its own, and the styles of a PostScript-name import of them in a session.
     fn r3_session() -> Session {
+        r3_session_with_child("DC R3C", "Regular")
+    }
+
+    /// [`r3_session`] with R3Q in `family` `style`; `DC R3D` `Book` is remapped as R3P's is.
+    fn r3_session_with_child(family: &str, style: &str) -> Session {
         add_font(&[(1, "DC R3A"), (2, "Bold"), (6, "DCR3A-Bold")]);
         add_font(&[(1, "DC R3A Book"), (2, "Regular"), (6, "DCR3ABook-Regular")]);
         add_font(&[(1, "DC R3C"), (2, "Regular"), (6, "DCR3C-Regular")]);
         add_font(&[(1, "DC R3C"), (2, "Bold"), (6, "DCR3C-Bold")]);
-        let fonts = fonts_xml(&[("DC R3A", "Book", "DCR3ABook-Regular"), ("DC R3A", "Bold", "DCR3A-Bold")]);
+        add_font(&[(1, "DC R3D"), (2, "Bold"), (6, "DCR3D-Bold")]);
+        add_font(&[(1, "DC R3D Book"), (2, "Regular"), (6, "DCR3DBook-Regular")]);
+        let fonts = fonts_xml(&[
+            ("DC R3A", "Book", "DCR3ABook-Regular"),
+            ("DC R3A", "Bold", "DCR3A-Bold"),
+            ("DC R3D", "Book", "DCR3DBook-Regular"),
+            ("DC R3D", "Bold", "DCR3D-Bold"),
+        ]);
         let mut parent = para_style("R3P", None, Some("DC R3A"), Some("Book"));
         parent.para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "R3Bold".into(), pattern: "b".into() }]);
-        let child = para_style("R3Q", Some("R3P"), Some("DC R3C"), Some("Regular"));
+        let child = para_style("R3Q", Some("R3P"), Some(family), Some(style));
         let bold = char_style("R3Bold", None, Some("Bold"));
         let other = char_style("R3Other", None, None);
         let mut doc = font_doc(vec![parent, child], vec![bold, other], "abc", &["R3Q"], vec![run(3, "", None)]);
@@ -3565,10 +3581,18 @@ mod nested_layer_tests {
     #[test]
     fn idml_compensated_rule_follows_a_deleted_character_style_replacement() {
         let mut s = r3_session();
-        // Deleting a dedicated style leaves the authored rule.
+        // Deleting a dedicated style leaves its replacement where it stood.
         let (parent_style, _) = grep_of(&s, "R3P");
         s.execute("style.character.delete", &serde_json::json!({"name": parent_style, "replaceWith": "R3Other"})).unwrap();
-        assert_eq!(grep_of(&s, "R3P").0, "R3Bold");
+        assert_eq!(grep_of(&s, "R3P").0, "R3Other");
+        // A child's own stand-in too, rather than falling back to its parent's.
+        let mut s = r3_session_with_child("DC R3D", "Book");
+        let (parent_style, _) = grep_of(&s, "R3P");
+        let (child_style, _) = grep_of(&s, "R3Q");
+        assert!(child_style != parent_style && child_style != "R3Bold", "{child_style}");
+        s.execute("style.character.delete", &serde_json::json!({"name": child_style, "replaceWith": "R3Other"})).unwrap();
+        assert_eq!(grep_of(&s, "R3Q").0, "R3Other");
+        assert_eq!(grep_of(&s, "R3P").0, parent_style);
         let mut s = r3_session();
         s.execute("style.character.delete", &serde_json::json!({"name": "R3Bold", "replaceWith": "R3Other"})).unwrap();
         assert_eq!(grep_of(&s, "R3P").0, "R3Other");
@@ -3611,6 +3635,53 @@ mod nested_layer_tests {
         let name = back.styles.resolve_para_style("R3Q").0.grep_styles[0].style.clone();
         assert_eq!(rule_face(&back, "R3Q", &name, false), pair("DC R3C", "Bold"));
         assert_eq!(back.styles.para("R3Q").unwrap().para.grep_styles, None);
+        let again = import_idml_linking(&designcraft_idml::export_idml(&back), None).unwrap();
+        let copies: Vec<_> = again.styles.character.iter().filter(|c| c.name.ends_with(" 2)")).map(|c| &c.name).collect();
+        assert!(copies.is_empty(), "{copies:?}");
+    }
+
+    #[test]
+    fn idml_compensation_reuses_a_stand_in_already_in_the_file() {
+        add_font(&[(1, "DC ReuseFam"), (2, "Bold"), (6, "DCReuseFam-Bold")]);
+        add_font(&[(1, "DC ReuseFam Book"), (2, "Regular"), (6, "DCReuseFamBook-Regular")]);
+        let fonts = fonts_xml(&[("DC ReuseFam", "Book", "DCReuseFamBook-Regular"), ("DC ReuseFam", "Bold", "DCReuseFam-Bold")]);
+        let mut para = para_style("ReusePara", None, Some("DC ReuseFam"), Some("Book"));
+        para.para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "ReuseBold".into(), pattern: "b".into() }]);
+        let bold = char_style("ReuseBold", None, Some("Bold"));
+        let mut first = font_doc(vec![para.clone()], vec![bold.clone()], "abc", &["ReusePara"], vec![run(3, "", None)]);
+        resolve_idml_postscript_fonts(&mut first, &fonts, 0);
+        let name = first.styles.resolve_para_style("ReusePara").0.grep_styles[0].style.clone();
+        let stand_in = first.styles.char_style(&name).unwrap().clone();
+
+        // A file carries the stand-in as an ordinary style.
+        let mut doc = font_doc(vec![para], vec![bold, stand_in], "abc", &["ReusePara"], vec![run(3, "", None)]);
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+        assert_eq!(doc.styles.resolve_para_style("ReusePara").0.grep_styles[0].style, name);
+        assert_eq!(doc.styles.character.len(), first.styles.character.len());
+        assert!(doc.styles.stand_ins.contains(&name));
+    }
+
+    #[test]
+    fn idml_renaming_a_paragraph_style_drops_a_stale_entry_under_the_new_name() {
+        let mut s = r3_session();
+        s.execute("style.paragraph.create", &serde_json::json!({"name": "Plain"})).unwrap();
+        s.edit(|d, _| {
+            let st = d.styles_mut();
+            let names = st.rule_names.get("R3P").cloned().unwrap_or_default();
+            st.rule_names.insert("Renamed".into(), names);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("style.paragraph.edit", &serde_json::json!({"name": "Plain", "rename": "Renamed"})).unwrap();
+        assert!(!s.doc().unwrap().doc.styles.rule_names.contains_key("Renamed"));
+    }
+
+    #[test]
+    fn idml_deleting_a_paragraph_style_drops_its_entry() {
+        let mut s = r3_session();
+        assert!(s.doc().unwrap().doc.styles.rule_names.contains_key("R3Q"));
+        s.execute("style.paragraph.delete", &serde_json::json!({"name": "R3Q"})).unwrap();
+        assert!(!s.doc().unwrap().doc.styles.rule_names.contains_key("R3Q"));
     }
 
     #[test]
