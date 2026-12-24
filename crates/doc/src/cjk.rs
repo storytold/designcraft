@@ -120,6 +120,8 @@ impl Kinsoku {
         let mut no_start = "、。，．・：；？！）」』】〕〉》｝］〙〗’”!),.:;?]}".to_string();
         if hard {
             no_start.push_str("ーぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ々〻ゝゞヽヾ");
+            // The small kana of the supplementary plane (U+1B132 small ko to U+1B167 small n).
+            no_start.push_str("\u{1B132}\u{1B150}\u{1B151}\u{1B152}\u{1B155}\u{1B164}\u{1B165}\u{1B166}\u{1B167}");
         }
         Some(Self {
             name: name.into(),

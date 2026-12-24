@@ -9666,7 +9666,8 @@ fn upright_glyphs_hang_on_the_line_centre() {
 /// Hentaigana and the other kana of the supplementary plane (U+1AFF0 to U+1B16F) are set as
 /// kana are. All stand upright in vertical text; they were turned on their side. A line may break
 /// between two hentaigana, where a row of them was kept together as a roman word is. A small kana
-/// among them starts no line, as っ starts none, and the tone letters stay together as letters do.
+/// among them starts no line, as っ starts none (by the breaker's own rule, and by the built-in hard
+/// kinsoku set when the paragraph has it), and the tone letters stay together as letters do.
 #[test]
 fn supplementary_kana_stand_upright_and_break_as_kana_do() {
     const FAMILY: &str = "DC Test Supplementary Kana";
@@ -9680,8 +9681,9 @@ fn supplementary_kana_stand_upright_and_break_as_kana_do() {
     assert!(upright.len() == kana.len() && upright.iter().all(|&(_, up)| up), "{upright:?}");
 
     // `text` in characters all as wide, in a frame that holds five: the lines it is set in.
-    let lines = |text: &str, composer: Composer| -> Vec<String> {
-        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 36.0, 200.0), ParaAttrs { composer: Some(composer), ..Default::default() });
+    let lines = |text: &str, composer: Composer, kinsoku: Option<designcraft_doc::cjk::Kinsoku>| -> Vec<String> {
+        let para = ParaAttrs { composer: Some(composer), kinsoku: kinsoku.map(Some), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 36.0, 200.0), para);
         d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
             f.over.font_family = Some(FAMILY.into());
             f.over.size = Some(12.0);
@@ -9690,19 +9692,26 @@ fn supplementary_kana_stand_upright_and_break_as_kana_do() {
     };
     for composer in [Composer::Japanese, Composer::Paragraph, Composer::SingleLine] {
         // Three あ and then five of one character: how many characters the first line takes.
-        let first = |c: char| lines(&format!("あああ{}", c.to_string().repeat(5)), composer)[0].chars().count();
+        let first = |c: char| lines(&format!("あああ{}", c.to_string().repeat(5)), composer, None)[0].chars().count();
         // A roman word goes to the next line whole; kana fill the line.
         assert!(first('A') < first('あ'), "{composer:?}");
         assert_eq!(first(tone), first('A'), "{composer:?}: the tone letters stay together");
         for c in hentaigana {
             assert_eq!(first(c), first('あ'), "{composer:?} {c:?}");
         }
-        // The sixth character would start the second line: an ordinary kana does, a small one does not.
-        let second = |c: char| lines(&format!("あああああ{c}ああ"), composer)[1].chars().next();
-        assert_eq!(second(hentaigana[0]), Some(hentaigana[0]), "{composer:?}");
-        assert_ne!(second('っ'), Some('っ'), "{composer:?}");
-        for c in small {
-            assert_ne!(second(c), Some(c), "{composer:?} {c:?}");
+        // The sixth character would start the second line, after あ or after a hentaigana: an
+        // ordinary kana does, a small one does not. The same with the hard set, which rules the
+        // line starts by its own characters.
+        for set in [None, designcraft_doc::cjk::Kinsoku::named("HardKinsoku")] {
+            for before in ['あ', hentaigana[0]] {
+                let second = |c: char| lines(&format!("ああ{before}{before}{before}{c}あ"), composer, set.clone())[1].chars().next();
+                let rule = if set.is_some() { "hard set" } else { "no set" };
+                assert_eq!(second(hentaigana[1]), Some(hentaigana[1]), "{composer:?} {rule} {before:?}");
+                assert_ne!(second('っ'), Some('っ'), "{composer:?} {rule} {before:?}");
+                for c in small {
+                    assert_ne!(second(c), Some(c), "{composer:?} {rule} {before:?} {c:?}");
+                }
+            }
         }
     }
 }
