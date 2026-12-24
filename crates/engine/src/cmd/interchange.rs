@@ -583,12 +583,11 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         let mut candidate = format!("{base_name} ({context_label})");
         let mut n = 2usize;
         // An earlier import's stand-in of the same definition, back from a file, serves again.
+        let mut reused = false;
         while !existing_char_names.insert(candidate.clone()) {
-            if styles.character.iter().any(|c| c.name == candidate && c.based_on == based_on && c.chars == chars) {
-                styles.stand_ins.insert(candidate.clone());
-                dedicated_cache.insert(key, candidate.clone());
-                dedicated_origin.insert(candidate.clone(), base_name);
-                return candidate;
+            reused = styles.character.iter().any(|c| c.name == candidate && c.based_on == based_on && c.chars == chars);
+            if reused {
+                break;
             }
             candidate = format!("{base_name} ({context_label} {n})");
             n += 1;
@@ -610,7 +609,9 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
         rew_char.insert(candidate.clone(), rew_c_entry);
         rew_kenten_char.insert(candidate.clone(), rew_kc_entry);
         rew_ruby_char.insert(candidate.clone(), rew_rc_entry);
-        styles.character.push(designcraft_doc::CharacterStyle { name: candidate.clone(), based_on, chars, shortcut: String::new() });
+        if !reused {
+            styles.character.push(designcraft_doc::CharacterStyle { name: candidate.clone(), based_on, chars, shortcut: String::new() });
+        }
         styles.stand_ins.insert(candidate.clone());
         dedicated_cache.insert(key, candidate.clone());
         dedicated_origin.insert(candidate.clone(), base_name);
@@ -3634,7 +3635,9 @@ mod nested_layer_tests {
         let back = import_idml_linking(&bytes, None).unwrap();
         let name = back.styles.resolve_para_style("R3Q").0.grep_styles[0].style.clone();
         assert_eq!(rule_face(&back, "R3Q", &name, false), pair("DC R3C", "Bold"));
-        assert_eq!(back.styles.para("R3Q").unwrap().para.grep_styles, None);
+        // The parent keeps its own face too, though every font of the file is now installed.
+        let parent = back.styles.resolve_para_style("R3P").0.grep_styles[0].style.clone();
+        assert_eq!(rule_face(&back, "R3P", &parent, false), pair("DC R3A", "Bold"));
         let again = import_idml_linking(&designcraft_idml::export_idml(&back), None).unwrap();
         let copies: Vec<_> = again.styles.character.iter().filter(|c| c.name.ends_with(" 2)")).map(|c| &c.name).collect();
         assert!(copies.is_empty(), "{copies:?}");
