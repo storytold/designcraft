@@ -689,6 +689,9 @@ fn emit_tmpl(selector: u8, variation: u16, slots: &[MtefNode], out: &mut String)
 }
 
 fn emit_fence(selector: u8, variation: u16, slots: &[MtefNode], out: &mut String) -> Option<()> {
+    if slots.len() != 1 {
+        return None;
+    }
     let (open, close) = fence_delims(selector, variation)?;
     let body = opt_slot_str(slots.first())?;
     push_bounded(out, r"\left")?;
@@ -699,6 +702,9 @@ fn emit_fence(selector: u8, variation: u16, slots: &[MtefNode], out: &mut String
 }
 
 fn emit_root(slots: &[MtefNode], out: &mut String) -> Option<()> {
+    if !(1..=2).contains(&slots.len()) {
+        return None;
+    }
     let body = opt_slot_str(slots.first())?;
     let idx = opt_slot_str(slots.get(1))?;
     if idx.trim().is_empty() {
@@ -729,6 +735,9 @@ fn emit_frac(slots: &[MtefNode], out: &mut String) -> Option<()> {
 
 fn emit_big_op(selector: u8, variation: u16, slots: &[MtefNode], out: &mut String) -> Option<()> {
     // BigOpBoxClass slot order: slot 0 = main body, slot 1 = upper limit, slot 2 = lower limit.
+    if !(1..=3).contains(&slots.len()) {
+        return None;
+    }
     let op = match selector {
         15 => {
             // MTEF v5 tmINTEG count bits (0..=3): 0/1 = single, 2 = double (\iint), 3 = triple (\iiint).
@@ -1534,6 +1543,24 @@ mod tests {
         for crop in ["art", "trim", "bleed", "media", "contentVisible", "contentAll"] {
             let r = place_pdf(&mut s, &pdf, serde_json::json!({"equation": true, "pdfCrop": crop}));
             assert!(r.get("equation").is_none(), "{crop}");
+        }
+    }
+
+    #[test]
+    fn templates_with_the_wrong_slot_count_keep_the_graphic() {
+        let slot = || MtefNode::Line(vec![MtefNode::Char { mtcode: u16::from(b'x'), char8: None, char16: None, typeface: 3, embells: vec![] }]);
+        let emit = |selector: u8, n: usize| {
+            let slots = (0..n).map(|_| slot()).collect();
+            let mut out = String::new();
+            emit_node(&MtefNode::Tmpl { selector, variation: 0, slots }, &mut out)
+        };
+        for (selector, ok, bad) in [(1u8, 1usize..=1, [0usize, 2]), (10, 1..=2, [0, 3]), (16, 1..=3, [0, 4])] {
+            for n in ok {
+                assert_eq!(emit(selector, n), Some(()), "selector {selector}, {n} slots");
+            }
+            for n in bad {
+                assert_eq!(emit(selector, n), None, "selector {selector}, {n} slots");
+            }
         }
     }
 }
