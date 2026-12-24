@@ -64,6 +64,11 @@ pub struct Spacing {
     /// The paragraph has CJK text, so the 禁則 priority biases its breaks. A Latin paragraph's
     /// breaks are left alone by the (default) push-in-first policy.
     pub kinsoku_cjk: bool,
+    /// A justified line closes up its word spaces past the minimum word spacing when it fits no
+    /// other way (see [`UNDERFLOW_FLOOR`]): the Adobe Paragraph Composer's rule, as measured. Off
+    /// under the World-Ready and Japanese composers, which were not measured (and whose Arabic
+    /// lines stretch by kashidas the breaker does not see).
+    pub close_up_past_min: bool,
 }
 
 impl Default for Spacing {
@@ -89,6 +94,7 @@ impl Default for Spacing {
             korean_char_breaks: false,
             kinsoku_priority: 1,
             kinsoku_cjk: false,
+            close_up_past_min: false,
         }
     }
 }
@@ -141,6 +147,19 @@ impl Spacing {
         }
         g.space * (self.word_max - self.word_desired).max(OVERFLOW_STRETCH)
     }
+    /// How the word spaces of a justified line close up past the minimum word spacing, from `shrink`,
+    /// the word-space shrink they have down to the minimum: `(unit, room)`, the unit in which that
+    /// closing up is rated (see [`tiered_ratio`]) and how far it may go. `(0, 0)` keeps shrink past
+    /// the minimum infeasible (a ragged line, a composer that doesn't close up, or no shrink range to
+    /// tell the spaces' width from).
+    fn space_underflow(&self, shrink: f64) -> (f64, f64) {
+        let range = self.word_desired - self.word_min;
+        if !self.justify || !self.close_up_past_min || range <= 1e-9 || shrink <= 1e-9 {
+            return (0.0, 0.0);
+        }
+        let spaces = shrink / range;
+        (spaces * range.max(UNDERFLOW_UNIT), spaces * (self.word_min - UNDERFLOW_FLOOR).max(0.0))
+    }
     /// The unit in which a justified line without word spaces rates stretch past every tier, for
     /// its CJK character `g`. Such a line is set by opening its characters evenly (追い出し), so a
     /// line a little short of its measure is far better than one a few characters long; without a
@@ -159,15 +178,31 @@ const CJK_OVERFLOW: f64 = 0.25;
 /// past the maximum word spacing (the default range's 133% − 100%).
 const OVERFLOW_STRETCH: f64 = 0.33;
 
+/// The narrowest a word space of a justified line closes up to past the minimum word spacing, as
+/// a fraction of its width. InDesign treats the minimum as soft: a line that fits only below it is
+/// closed up further (rated like stretch past the maximum, in units of [`UNDERFLOW_UNIT`] of the
+/// space), down to about a quarter of the space (measured on InDesign 2026: a line ending in a
+/// forced break was set at 63% and at 27% word spacing, and stopped closing up near 23%).
+pub const UNDERFLOW_FLOOR: f64 = 0.25;
+
+/// The unit in which closing up past the minimum word spacing is rated, as a fraction of the word
+/// spaces' width: half a space. Fitted to InDesign 2026 exports: from 0.5 to 0.6 the breaker
+/// matches InDesign's breaks on the synthetic sweep (98 of 99 lines) and on a book paragraph
+/// whose lines InDesign closed up to 56% rather than set a run of lines past the maximum; at 0.33
+/// (the overflow stretch unit) that paragraph broke one word earlier on every line, at 0.45 too,
+/// and from 0.65 the sweep loses lines.
+pub const UNDERFLOW_UNIT: f64 = 0.5;
+
 /// Relative cost of using each tier of elastic material (word, letter, glyph).
 pub const TIER_COST: [f64; 3] = [1.0, 0.75, 1.0];
 
 /// Effective adjustment ratio for `d` points of stretch (`d > 0`) or shrink (`d < 0`), consuming
-/// the tiers in priority order. Returns `(r, feasible)`; shrinking beyond all tiers is infeasible.
-/// Stretch past every tier goes into the word spaces and is rated in units of `over` (their
-/// overflow stretch, see [`Spacing::space_overflow`]); a line without word spaces rates it
-/// against its letter and glyph stretch.
-pub fn tiered_ratio(d: f64, y: [f64; 3], z: [f64; 3], over: f64) -> (f64, bool) {
+/// the tiers in priority order. Returns `(r, feasible)`. Stretch past every tier goes into the word
+/// spaces and is rated in units of `over` (their overflow stretch, see [`Spacing::space_overflow`]);
+/// a line without word spaces rates it against its letter and glyph stretch. Shrink past every tier
+/// closes up the word spaces past their minimum, rated in units of `under.0`, as far as `under.1`
+/// (see [`Spacing::space_underflow`]); beyond that it is infeasible.
+pub fn tiered_ratio(d: f64, y: [f64; 3], z: [f64; 3], over: f64, under: (f64, f64)) -> (f64, bool) {
     const EPS: f64 = 1e-9;
     if d.abs() < EPS {
         return (0.0, true);
@@ -182,6 +217,10 @@ pub fn tiered_ratio(d: f64, y: [f64; 3], z: [f64; 3], over: f64) -> (f64, bool) 
         }
     }
     if d < 0.0 {
+        if rem > 1e-6 && under.0 > EPS && rem <= under.1 + 1e-6 {
+            r += rem / under.0;
+            rem = 0.0;
+        }
         return (-r, rem <= 1e-6);
     }
     if rem > 1e-6 {
@@ -225,6 +264,12 @@ struct Item {
     cjk: f64,
     /// A word space set as a box (a no-break space): its line has a word space.
     space_box: bool,
+    /// Word-space shrink down to the minimum word spacing (a glue, or a word space set as a box),
+    /// excluding mojikumi and line-edge shrink: what a line can close up past the minimum.
+    ws_shrink: f64,
+    /// A forced break whose line is set justified: its stretch is held to the pass's tolerance
+    /// like any other line's, instead of being taken whatever it is.
+    rated: bool,
 }
 
 const NONE: usize = usize::MAX;
@@ -247,6 +292,8 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            ws_shrink: 0.0,
+            rated: false,
         }
     }
     fn glue(w: f64, st: f64, sh: f64) -> Item {
@@ -266,6 +313,8 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            ws_shrink: 0.0,
+            rated: false,
         }
     }
     fn penalty(w: f64, p: f64, flagged: bool) -> Item {
@@ -285,6 +334,8 @@ impl Item {
             over: 0.0,
             cjk: 0.0,
             space_box: false,
+            ws_shrink: 0.0,
+            rated: false,
         }
     }
 }
@@ -305,6 +356,51 @@ const TAB_FIT_EPS: f64 = 0.1;
 /// (no glyph on the line yet) takes `FIT_EPS`.
 fn glyph_fit_eps(g: Option<&Glyph>) -> f64 {
     if g.is_some_and(|g| g.ch == '\t') { TAB_FIT_EPS } else { FIT_EPS }
+}
+
+/// Is a line ended by the forced break `c` set justified, as the line layout does? A forced line
+/// break leaves a justified paragraph's line justified; a column, frame or page break ends the
+/// paragraph's last line, justified only in a Fully Justified paragraph. A line that is set
+/// justified cannot take the unlimited stretch of a ragged last line: its stretch is rated, so the
+/// paragraph is not broken to leave a lone word that the layout then spreads across the measure.
+fn line_end_is_justified(c: char, sp: &Spacing) -> bool {
+    sp.justify_last || (sp.justify && c == designcraft_doc::story::FORCED_LINE_BREAK)
+}
+
+/// Is the line from the break at item `from` to the forced break at item `to` empty: only spaces
+/// and forced breaks, started by the paragraph start or a forced break (not the fill glue before
+/// one, whose "line" is the break itself, nor a hyphen or other penalty: a line that ends in a
+/// hyphen and then holds only the forced break is the hyphen's line, not an empty one)?
+fn is_empty_line(items: &[Item], glyphs: &[Glyph], item_glyphs: &[usize], from: usize, to: usize) -> bool {
+    (from == 0 || (items[from].kind == Kind::Penalty && items[from].p <= -INF))
+        && glyphs[item_glyphs[from]..item_glyphs[to]].iter().all(|g| g.is_space() || is_forced(g.ch))
+}
+
+/// Does the line layout leave the line from item `from` to the forced break at item `to` unjustified:
+/// its last tab (as in `layout_line`) is a right-indent tab, which no justification stretches?
+fn ends_after_right_indent_tab(glyphs: &[Glyph], item_glyphs: &[usize], from: usize, to: usize) -> bool {
+    let is_tab = |g: &&Glyph| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB;
+    glyphs[item_glyphs[from]..item_glyphs[to]].iter().rev().find(is_tab).is_some_and(|g| g.ch == designcraft_doc::story::RIGHT_INDENT_TAB)
+}
+
+/// The rating `(r, feasible)` of the line from item `from` to the break at item `to`, whose spare
+/// width is `d`. A line ending in a forced break that the layout does not stretch (an empty line, or
+/// one whose last tab is a right-indent tab) has no stretch to rate: 0 when it fits. The layout never
+/// shrinks it either, so one that would have to shrink (`d < 0`) is no candidate: it would overflow.
+fn unjustified_line_rating(
+    (r, feasible): (f64, bool),
+    d: f64,
+    forced: bool,
+    items: &[Item],
+    glyphs: &[Glyph],
+    item_glyphs: &[usize],
+    (from, to): (usize, usize),
+) -> (f64, bool) {
+    if forced && (is_empty_line(items, glyphs, item_glyphs, from, to) || ends_after_right_indent_tab(glyphs, item_glyphs, from, to)) {
+        (0.0, feasible && d >= 0.0)
+    } else {
+        (r, feasible)
+    }
 }
 
 /// Penalty for an emergency break inside a word wider than the measure: high, so a paragraph
@@ -556,16 +652,22 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[u8], emergency_after: &[boo
         if is_forced(g.ch) {
             // The fill glue is a break opportunity of its own: it carries the hang of the break after
             // it, or a line that only fits by hanging its last glyph would be given up here.
-            let mut fill = Item::glue(0.0, INF, 0.0);
-            fill.hang = prev_hang;
+            let rated = line_end_is_justified(g.ch, sp);
+            if !rated {
+                let mut fill = Item::glue(0.0, INF, 0.0);
+                fill.hang = prev_hang;
+                if let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) {
+                    fill.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
+                }
+                it.push(fill);
+                ig.push(i);
+            }
             let mut p = Item::penalty(0.0, -INF, false);
             p.hang = prev_hang;
+            p.rated = rated;
             if let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) {
                 p.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
-                fill.edge_elastic = p.edge_elastic;
             }
-            it.push(fill);
-            ig.push(i);
             it.push(p);
             ig.push(i + 1);
             last_space = NONE;
@@ -581,6 +683,7 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[u8], emergency_after: &[boo
                     gl.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
                 }
                 gl.over = sp.space_overflow(g);
+                gl.ws_shrink = sh;
                 last_space = it.len();
                 it.push(gl);
                 ig.push(i);
@@ -625,6 +728,9 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[u8], emergency_after: &[boo
         bx.start_elastic = crate::mojikumi::start_elastic(g, sp.justify, !sp.push_out_only());
         bx.cjk = sp.cjk_overflow(g);
         bx.space_box = g.is_justify_space();
+        if bx.space_box {
+            bx.ws_shrink = sp.space_elastic(g).1;
+        }
         it.push(bx);
         ig.push(i);
         let next_is_space = glyphs.get(i + 1).is_none_or(|n| n.is_space());
@@ -667,13 +773,17 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[u8], emergency_after: &[boo
     let last = (0..n).rev().find(|&i| !hangs[i]);
     let end_hang = last.map_or(0.0, |i| right_hang(&glyphs[i], track_hang(last_visible, sp, true), sp));
     let end_elastic = last.map_or([0.0; 2], |i| crate::mojikumi::end_elastic(&glyphs[i], sp.justify, !sp.push_out_only()));
-    let mut fill = Item::glue(0.0, INF, 0.0);
-    fill.hang = end_hang;
-    fill.edge_elastic = end_elastic;
-    it.push(fill);
-    ig.push(n);
+    let end_rated = sp.justify_last;
+    if !end_rated {
+        let mut fill = Item::glue(0.0, INF, 0.0);
+        fill.hang = end_hang;
+        fill.edge_elastic = end_elastic;
+        it.push(fill);
+        ig.push(n);
+    }
     let mut p = Item::penalty(0.0, -INF, false);
     p.hang = end_hang;
+    p.rated = end_rated;
     p.edge_elastic = end_elastic;
     it.push(p);
     ig.push(n);
@@ -688,6 +798,7 @@ struct Node {
     tw: f64,
     ty: [f64; 3],
     tz: [f64; 3],
+    tq: f64,
     to: f64,
     /// What the first box of the line starting here can close up of the gap before it.
     start_shrink: f64,
@@ -841,14 +952,26 @@ fn break_demerits(n: Node, r: f64, pp: f64, flagged: bool, priority: u8, cjk: bo
             _ => 1.0,
         }
     };
-    let bad = preference * 100.0 * r.abs().powi(3);
-    let lp = 10.0 + bad;
-    let mut d = if pp >= 0.0 {
-        lp * lp + pp * pp
-    } else if pp > -INF {
-        lp * lp - pp * pp
+    // A justified forced-break line with only one word and no stretch rates `INF` (`10000.0`).
+    // Computing `(100 * INF^3)^2` gives `1e28`, whose `f64` ULP (~2e12) wipes out all other lines'
+    // demerits. Bound finite `r` at 50.0 (even with the 4x CJK preference multiplier,
+    // `(10 + 400 * 50^3)^2 ~ 2.5e15 < 1e16`, so loose lines in the final pass still balance) and
+    // give `INF` a fixed `1e16`: still worse than any clamped finite line and `< f64::INFINITY`,
+    // while preserving Knuth–Plass optimization across the rest of the paragraph.
+    let mut d = if r.abs() >= INF {
+        1e16
     } else {
-        lp * lp
+        let r_abs = r.abs();
+        let bad = preference * 100.0 * r_abs.min(50.0).powi(3);
+        let lp = 10.0 + bad;
+        let base = if pp >= 0.0 {
+            lp * lp + pp * pp
+        } else if pp > -INF {
+            lp * lp - pp * pp
+        } else {
+            lp * lp
+        };
+        if r_abs > 50.0 { base + r_abs } else { base }
     };
     if flagged && n.flagged {
         d += 3000.0;
@@ -877,6 +1000,8 @@ struct PrefixSums {
     sc: Vec<f64>,
     /// Word spaces set as boxes before each item.
     sb: Vec<u32>,
+    /// Word-space shrink only (see [`Item::ws_shrink`]).
+    sq: Vec<f64>,
 }
 
 fn prefix_sums(items: &[Item]) -> PrefixSums {
@@ -886,6 +1011,7 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
     let mut so = vec![0.0; items.len() + 1];
     let mut sc = vec![0.0; items.len() + 1];
     let mut sb = vec![0; items.len() + 1];
+    let mut sq = vec![0.0; items.len() + 1];
     for (i, it) in items.iter().enumerate() {
         let (w, y, z) = match it.kind {
             Kind::Box | Kind::Glue => (it.w, it.st, it.sh),
@@ -895,12 +1021,13 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
         so[i + 1] = so[i] + it.over;
         sc[i + 1] = sc[i] + it.cjk;
         sb[i + 1] = sb[i] + u32::from(it.space_box);
+        sq[i + 1] = sq[i] + it.ws_shrink;
         for t in 0..3 {
             sy[i + 1][t] = sy[i][t] + y[t];
             sz[i + 1][t] = sz[i][t] + z[t];
         }
     }
-    PrefixSums { sw, sy, sz, so, sc, sb }
+    PrefixSums { sw, sy, sz, so, sc, sb, sq }
 }
 
 /// Glyph advances, word-space advances and word-space counts up to each glyph: the raw material
@@ -1065,7 +1192,7 @@ fn free_squeeze_of_line(sp: &Spacing, dz: (f64, f64), sqp: &[f64], span: (usize,
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
-    let PrefixSums { sw, sy, sz, so, sc, sb } = prefix_sums(items);
+    let PrefixSums { sw, sy, sz, so, sc, sb, sq } = prefix_sums(items);
     let sums = GlyphSums::new(glyphs);
     let cjk_sums = CjkLineSums::new(glyphs, sp.justify);
     let has_tabs = glyphs.iter().any(|g| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB);
@@ -1080,6 +1207,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         tw: first_hang,
         ty: [-first_elastic[0], 0.0, 0.0],
         tz: [-first_elastic[1], 0.0, 0.0],
+        tq: 0.0,
         to: 0.0,
         start_shrink: first_elastic[1],
         demerits: 0.0,
@@ -1136,7 +1264,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // space is a word space set as a box: its line rates as it did.
             let over = so[b] - n.to;
             let over = if over > 1e-9 || sb[b] > sb[n.pos] { over } else { sc[b] - sc[n.pos] };
-            let (mut r, feasible) = tiered_ratio(d, y, z, over);
+            let (mut r, feasible) = tiered_ratio(d, y, z, over, sp.space_underflow(sq[b] - n.tq));
             r = cjk_sums.rate_by_space_left(r, sp.justify, (d, target), item_glyphs[n.pos]..item_glyphs[b], n.pos == 0);
             if it.emergency && sp.justify && r > 0.0 {
                 // A piece of an overlong word usually has no elastic material: rate it by the
@@ -1148,7 +1276,15 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             } else {
                 last_removed = Some(a);
             }
-            if !feasible || (r > tol && !forced) {
+            // A line the layout does not stretch (only spaces and forced breaks, or ending after a
+            // right-indent tab) has no stretch to rate: it is never pushed to a later pass for it,
+            // and costs nothing.
+            let (r, feasible) = unjustified_line_rating((r, feasible), d, forced, items, glyphs, item_glyphs, (n.pos, b));
+            let forced_start = n.pos == 0 || (items[n.pos].kind == Kind::Penalty && items[n.pos].p <= -INF);
+            // A stretched first line is taken on any pass: a break inside it only makes a looser
+            // line, so escalating the paragraph for it gains nothing. One that has to be closed up
+            // can be broken instead, and is checked like any other.
+            if !feasible || (r.abs() > tol && (!forced || (it.rated && !(forced_start && r > 0.0)))) {
                 continue;
             }
             // Push out first: a line that would have to be closed up is not taken while the
@@ -1184,7 +1320,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             continue;
         }
         // Totals after the break: skip glue and penalties up to the next box.
-        let (mut tw, mut ty, mut tz, mut to) = (sw[b], sy[b], sz[b], so[b]);
+        let (mut tw, mut ty, mut tz, mut tq, mut to) = (sw[b], sy[b], sz[b], sq[b], so[b]);
         let mut start_shrink = 0.0;
         let mut i = b;
         while i < m {
@@ -1200,6 +1336,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                 Kind::Glue => {
                     tw += x.w;
                     to += x.over;
+                    tq += x.ws_shrink;
                     for t in 0..3 {
                         ty[t] += x.st[t];
                         tz[t] += x.sh[t];
@@ -1224,6 +1361,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                     tw,
                     ty,
                     tz,
+                    tq,
                     to,
                     start_shrink,
                     demerits: d,
@@ -1313,6 +1451,266 @@ fn word_break_after(last: Option<(usize, f64)>, a: &Glyph, b: &Glyph, pos: usize
     if overrun_word_break(a, b, sp) { Some((pos, x)) } else { last }
 }
 
+/// Candidate break evaluated by [`GreedyElastic::consider_break`].
+struct GreedyCandidate {
+    w: f64,
+    x_line: f64,
+    shrink_avail: f64,
+    eps: f64,
+    edge: [f64; 2],
+    pos: usize,
+    hyphen: bool,
+}
+
+/// Elastic material accumulated on the current line of [`greedy`], for rating breaks that
+/// close up word spaces past `word_min` against the previous break's stretch.
+struct GreedyElastic {
+    sp: Spacing,
+    y: [f64; 3],
+    z: [f64; 3],
+    over: f64,
+    cjk_over: f64,
+    has_space_box: bool,
+    ws_shrink: f64,
+    under: (f64, f64),
+    last_ok_ratio: f64,
+    disabled_after_tab: bool,
+    /// Letter-spacing stretch and shrink of the gap after the last added glyph that isn't a
+    /// justify space and has width. A line ending there, or at a U+00A0 after it, has no such
+    /// gap: layout does not distribute into it.
+    last_gap: [f64; 2],
+    /// Whether the glyph last added is a U+00A0 that would overrun the line as its last glyph.
+    nbsp_overruns: bool,
+}
+
+impl GreedyElastic {
+    fn new(sp: Spacing, start_el: [f64; 2]) -> Self {
+        Self {
+            sp,
+            y: [start_el[0], 0.0, 0.0],
+            z: [start_el[1], 0.0, 0.0],
+            over: 0.0,
+            cjk_over: 0.0,
+            has_space_box: false,
+            ws_shrink: 0.0,
+            under: (0.0, 0.0),
+            last_ok_ratio: INF,
+            disabled_after_tab: false,
+            last_gap: [0.0; 2],
+            nbsp_overruns: false,
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.sp.justify && self.sp.close_up_past_min && !self.disabled_after_tab
+    }
+
+    fn reset_at_tab(&mut self, disable_close_up: bool, shrink: &mut f64) {
+        self.disabled_after_tab = disable_close_up;
+        // Layout doesn't justify a line whose last tab isn't a left tab: nothing shrinks.
+        if disable_close_up || self.active() {
+            *shrink = 0.0;
+        }
+        self.y = [0.0; 3];
+        self.z = [0.0; 3];
+        self.over = 0.0;
+        self.cjk_over = 0.0;
+        self.has_space_box = false;
+        self.ws_shrink = 0.0;
+        self.under = (0.0, 0.0);
+        self.last_ok_ratio = INF;
+        self.last_gap = [0.0; 2];
+    }
+
+    /// Adds the space `g`; returns the shrink it gives the line, none after a tab that isn't a left
+    /// tab.
+    fn add_space(&mut self, g: &Glyph) -> f64 {
+        let (st, sh) = self.sp.space_elastic(g);
+        let shrink = if self.disabled_after_tab { 0.0 } else { sh };
+        if !self.active() {
+            return shrink;
+        }
+        self.y[0] += st;
+        self.z[0] += sh;
+        self.over += self.sp.space_overflow(g);
+        self.ws_shrink += sh;
+        self.under = self.sp.space_underflow(self.ws_shrink);
+        shrink
+    }
+
+    fn add_box(&mut self, g: &Glyph, box_st: [f64; 3], box_sh: [f64; 3], tab_left: Option<bool>, shrink: &mut f64) {
+        if let Some(left) = tab_left {
+            self.reset_at_tab(!left, shrink);
+            return;
+        }
+        if !g.is_justify_space() && g.adv > 0.0 {
+            self.last_gap = [box_st[1], box_sh[1]];
+        }
+        if !self.active() {
+            return;
+        }
+        for t in 0..3 {
+            self.y[t] += box_st[t];
+            self.z[t] += box_sh[t];
+        }
+        self.cjk_over += self.sp.cjk_overflow(g);
+        if g.is_justify_space() {
+            self.has_space_box = true;
+            self.ws_shrink += self.sp.space_elastic(g).1;
+            self.under = self.sp.space_underflow(self.ws_shrink);
+        }
+    }
+
+    /// Evaluate `c` against `w`: when inactive, records `last_ok` unconditionally (preserving
+    /// exact baseline behavior); when active, prefers breaks within `word_min` or underflow
+    /// breaks whose `|r|` beats `last_ok_ratio`, falling back to `last_ok.get_or_insert` so an
+    /// unlucky rounding edge never forces an emergency mid-word split.
+    fn consider_break(&mut self, c: GreedyCandidate, last_ok: &mut Option<(usize, bool)>) -> bool {
+        let cand = (c.pos, c.hyphen);
+        if !self.active() {
+            *last_ok = Some(cand);
+            return true;
+        }
+        // A drawn hyphen follows the last glyph, so the gap between them stays.
+        let [gap_st, gap_sh] = if c.hyphen { [0.0; 2] } else { self.last_gap };
+        let y_end = [(self.y[0] + c.edge[0]).max(0.0), self.y[1] - gap_st, self.y[2]];
+        let z_end = [(self.z[0] + c.edge[1]).max(0.0), self.z[1] - gap_sh, self.z[2]];
+        let ov = if self.over > 1e-9 || self.has_space_box { self.over } else { self.cjk_over };
+        let (r, ok) = tiered_ratio(c.w - c.x_line, y_end, z_end, ov, self.under);
+        if c.x_line <= c.w + (c.shrink_avail - gap_sh).max(0.0) + c.eps || (ok && r.abs() < self.last_ok_ratio) {
+            *last_ok = Some(cand);
+            self.last_ok_ratio = r.abs();
+            true
+        } else {
+            last_ok.get_or_insert(cand);
+            false
+        }
+    }
+
+    fn terminal_break(
+        &mut self,
+        prev: Option<&Glyph>,
+        pos: usize,
+        w: f64,
+        (x, shrink): (f64, f64),
+        last_visible: Option<&Glyph>,
+        last_ok: &mut Option<(usize, bool)>,
+    ) -> Option<(usize, bool, bool)> {
+        if !self.active() || last_ok.is_none() {
+            return None;
+        }
+        // Spaces ending the line hang: the break at the first of them already rated this line.
+        let p = prev.filter(|p| !is_break_space(p))?;
+        let hang_before = right_hang(p, track_hang(last_visible, &self.sp, true), &self.sp);
+        let end_el_before = crate::mojikumi::end_elastic(p, self.sp.justify, !self.sp.push_out_only());
+        let eps_before = glyph_fit_eps(prev);
+        if !self.consider_break(
+            GreedyCandidate {
+                w,
+                x_line: x - hang_before,
+                shrink_avail: shrink + end_el_before[1],
+                eps: eps_before,
+                edge: end_el_before,
+                pos,
+                hyphen: false,
+            },
+            last_ok,
+        ) && let Some((p, h)) = *last_ok
+        {
+            return Some((p, h, false));
+        }
+        None
+    }
+
+    /// Letter-spacing shrink a line ending at `g` can't use: its own gap, or for a justify space
+    /// (U+00A0) that `ends_line` the gap still counted before it (see [`GreedyElastic::last_gap`]).
+    fn end_gap_shrink(&self, g: &Glyph, box_sh: [f64; 3], ends_line: bool) -> f64 {
+        if g.is_justify_space() && ends_line { self.last_gap[1] } else { box_sh[1] }
+    }
+
+    /// Notes, for the glyph `g` being added, whether it `overruns` a line it ends.
+    fn note_nbsp(&mut self, g: &Glyph, overruns: bool) {
+        self.nbsp_overruns = g.is_justify_space() && overruns;
+    }
+
+    /// The shrink `g` adds as a box, the shrink of a line ending at it, and that of one it ends
+    /// only because nothing more fits. None after a tab that isn't a left tab.
+    fn shrink_room(&self, g: &Glyph, tab_left: Option<bool>, box_sh: [f64; 3], ends_line: bool, shrink: f64, end_shrink: f64) -> (f64, f64, f64) {
+        if self.disabled_after_tab || tab_left == Some(false) {
+            return (0.0, 0.0, 0.0);
+        }
+        let own = box_sh.iter().sum::<f64>();
+        let ending = |ends| shrink + own - self.end_gap_shrink(g, box_sh, ends) + end_shrink;
+        (own, ending(ends_line), ending(true))
+    }
+
+    /// How far past its shrink the line may run to take `g`. A non-left tab ends close-up for its
+    /// line, so it gets no room from it.
+    fn under_room(&self, g: &Glyph, tab_left: Option<bool>) -> f64 {
+        if !self.active() || tab_left == Some(false) {
+            return 0.0;
+        }
+        let pending_ws = if g.is_justify_space() { self.sp.space_elastic(g).1 } else { 0.0 };
+        self.sp.space_underflow(self.ws_shrink + pending_ws).1
+    }
+
+    /// Offers the hyphenation point `pos` if it fits; true when it is now `last_ok`.
+    fn consider_hyphen(&mut self, w: f64, x_hy: f64, shrink: f64, pos: usize, last_ok: &mut Option<(usize, bool)>) -> bool {
+        if x_hy <= w + shrink + FIT_EPS || (self.active() && x_hy <= w + shrink + self.under.1 + FIT_EPS) {
+            self.consider_break(GreedyCandidate { w, x_line: x_hy, shrink_avail: shrink, eps: FIT_EPS, edge: [0.0; 2], pos, hyphen: true }, last_ok);
+        }
+        *last_ok == Some((pos, true))
+    }
+}
+
+fn greedy_overflow_break(
+    el: &GreedyElastic,
+    last_ok: Option<(usize, bool)>,
+    glyphs: &[Glyph],
+    start: usize,
+    i: usize,
+    last_space: Option<(usize, f64)>,
+    w: f64,
+) -> (usize, bool, bool) {
+    let sp = &el.sp;
+    match last_ok {
+        // Hyphenation zone: break before the word if that leaves little space.
+        Some((_, true)) if !sp.justify && sp.hyph_zone > 0.0 && last_space.is_some_and(|(_, xs)| w - xs < sp.hyph_zone) => {
+            (last_space.map_or(i, |s| s.0), false, false)
+        }
+        Some((p, h)) => (p, h, false),
+        None => {
+            let end = emergency_split(glyphs, start, i);
+            // A U+00A0 left last has no letter gap before it to shrink: it may not fit after all.
+            let end = if el.nbsp_overruns && end == i && i > start + 1 { emergency_split(glyphs, start, i - 1) } else { end };
+            (end, false, false)
+        }
+    }
+}
+
+/// Whether a line ending in the justify space `i` shows nothing after it: no visible glyph
+/// follows before the next break. `scanned` is kept across calls, so a long run of spaces is
+/// scanned once: nothing in it is visible or ends a line.
+fn ends_line_at(glyphs: &[Glyph], i: usize, scanned: &mut std::ops::Range<usize>) -> bool {
+    let ends = |a: &Glyph| is_break_space(a) || is_forced(a.ch);
+    if !scanned.contains(&i) {
+        let stop = glyphs.iter().enumerate().skip(i + 1).find(|(_, a)| ends(a) || (!a.is_justify_space() && a.adv > 0.0));
+        *scanned = i..stop.map_or(glyphs.len(), |(j, _)| j);
+    }
+    glyphs.get(scanned.end).is_none_or(ends)
+}
+
+fn greedy_tab_step(g: &Glyph, line: usize, x: f64, i: usize, tab: &dyn Fn(usize, f64, usize) -> (f64, bool)) -> (f64, Option<bool>) {
+    if g.ch == '\t' {
+        let (w_tab, left) = tab(line, x, i);
+        (w_tab, Some(left))
+    } else if g.ch == designcraft_doc::story::RIGHT_INDENT_TAB {
+        (g.adv, Some(false))
+    } else {
+        (g.adv, None)
+    }
+}
+
 /// Greedy first-fit breaking (single-line composer; also used for paragraphs with tabs).
 ///
 /// `tab(line, x, i)` is the advance of the tab glyph `i` when it starts `x` from the start of
@@ -1325,12 +1723,24 @@ pub fn greedy(
     width: &dyn Fn(usize) -> f64,
     tab: &dyn Fn(usize, f64, usize) -> f64,
 ) -> Vec<Break> {
+    greedy_with_tab_align(text, glyphs, hyph_after, sp, width, &|line, x, i| (tab(line, x, i), true))
+}
+
+pub(crate) fn greedy_with_tab_align(
+    text: &str,
+    glyphs: &[Glyph],
+    hyph_after: &[u8],
+    sp: &Spacing,
+    width: &dyn Fn(usize) -> f64,
+    tab: &dyn Fn(usize, f64, usize) -> (f64, bool),
+) -> Vec<Break> {
     let n = glyphs.len();
     let mut out = Vec::new();
     let mut start = 0;
     let mut line = 0;
     let mut hyphens = 0u32;
     let mut hy_cache = Vec::new();
+    let mut scanned = 0..0;
     if n == 0 {
         return vec![Break { start: 0, end: 0, next: 0, hyphen: false, forced: true }];
     }
@@ -1341,7 +1751,9 @@ pub fn greedy(
     while start < n {
         let w = width(line).max(1.0);
         let mut x = -hang_left(&glyphs[start], sp) + glyphs[start].moji.start;
-        let mut shrink = crate::mojikumi::start_elastic(&glyphs[start], sp.justify, !sp.push_out_only())[1];
+        let start_el = crate::mojikumi::start_elastic(&glyphs[start], sp.justify, !sp.push_out_only());
+        let mut shrink = start_el[1];
+        let mut el = GreedyElastic::new(*sp, start_el);
         let mut last_natural: Option<(usize, bool)> = None;
         let mut last_ok: Option<(usize, bool)> = None; // (break position = end glyph, hyphen)
         // The rank of `last_ok` while it is a hyphenation point after the last word break: a
@@ -1353,6 +1765,7 @@ pub fn greedy(
         let mut last_word_break: Option<(usize, f64)> = None;
         let mut i = start;
         let mut brk: Option<(usize, bool, bool)> = None;
+        let mut last_visible: Option<&Glyph> = None;
         // The last glyph before `i` that is not a soft hyphen, kept as `i` advances.
         let mut plain = glyphs[..start].iter().rposition(|p| p.ch != SOFT_HYPHEN);
         while i < n {
@@ -1362,22 +1775,40 @@ pub fn greedy(
                 plain = Some(i);
             }
             if is_forced(g.ch) {
-                brk = Some((i + 1, false, true));
+                let prev = i.checked_sub(1).filter(|&j| j >= start).and_then(|j| glyphs.get(j));
+                brk = Some(el.terminal_break(prev, i, w, (x, shrink), last_visible, &mut last_ok).unwrap_or((i + 1, false, true)));
                 break;
             }
             if is_break_space(g) {
-                if sp.justify {
-                    shrink += sp.space_elastic(g).1;
-                }
-                last_ok = Some((i, false));
-                last_rank = None;
+                let prev = i.checked_sub(1).filter(|&j| j >= start).and_then(|j| glyphs.get(j));
                 // The tracking after the glyph before the space hangs, as at a hyphen below.
-                let hang_before = i
-                    .checked_sub(1)
-                    .filter(|&j| j >= start)
-                    .and_then(|j| glyphs.get(j))
-                    .map_or(0.0, |p| right_hang(p, track_hang(glyphs[start..i].iter().rev().find(|v| is_visible(v)), sp, false), sp));
-                if x - hang_before <= w + glyph_fit_eps(glyphs[start..i].last()) {
+                let hang_before = prev.map_or(0.0, |p| right_hang(p, track_hang(last_visible, sp, false), sp));
+                let end_el_before = prev.map_or([0.0; 2], |p| crate::mojikumi::end_elastic(p, sp.justify, !sp.push_out_only()));
+                let eps_before = glyph_fit_eps(glyphs[start..i].last());
+                // A later space of a run is no new candidate: the run hangs from its first space.
+                if !prev.is_some_and(is_break_space)
+                    && !el.consider_break(
+                        GreedyCandidate {
+                            w,
+                            x_line: x - hang_before,
+                            shrink_avail: shrink + end_el_before[1],
+                            eps: eps_before,
+                            edge: end_el_before,
+                            pos: i,
+                            hyphen: false,
+                        },
+                        &mut last_ok,
+                    )
+                    && let Some((p, h)) = last_ok
+                {
+                    brk = Some((p, h, false));
+                    break;
+                }
+                if sp.justify {
+                    shrink += el.add_space(g);
+                }
+                last_rank = None;
+                if x - hang_before <= w + eps_before {
                     last_natural = last_ok;
                 }
                 last_space = Some((i, x));
@@ -1385,10 +1816,18 @@ pub fn greedy(
                 i += 1;
                 continue;
             }
-            let hang_r = right_hang(g, track_hang(glyphs[start..=i].iter().rev().find(|v| is_visible(v)), sp, i + 1 == n), sp);
-            let adv = if g.ch == '\t' { tab(line, x, i) } else { g.adv };
-            let end_shrink = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only())[1];
-            let available = shrink + sp.box_elastic(g, glyphs.get(i + 1)).1.iter().sum::<f64>() + end_shrink;
+            if is_visible(g) {
+                last_visible = Some(g);
+            }
+            let hang_r = right_hang(g, track_hang(last_visible, sp, i + 1 == n), sp);
+            let (adv, tab_left) = greedy_tab_step(g, line, x, i, tab);
+            let end_el = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
+            let end_shrink = end_el[1];
+            let (box_st, box_sh) = sp.box_elastic(g, glyphs.get(i + 1));
+            let ends_line = g.is_justify_space() && ends_line_at(glyphs, i, &mut scanned);
+            // A line ending at this glyph has no letter gap after it to shrink.
+            // `available` for a line ending at `g`; `terminal` for one that turns out to, after all.
+            let (own_shrink, available, terminal) = el.shrink_room(g, tab_left, box_sh, ends_line, shrink, end_shrink);
             // InDesign tolerates a ragged line overrunning its measure by 1% of the word being
             // completed together with the space before it. A CJK character is a word of its own,
             // so a CJK run after the space counts from its last character, not as one long word.
@@ -1407,23 +1846,19 @@ pub fn greedy(
                 brk = Some((end, hyphen, false));
                 break;
             }
-            if x + adv - hang_r > w + available.max(0.0) + fit_eps
+            let under_room = el.under_room(g, tab_left);
+            if x + adv - hang_r > w + (available + under_room).max(0.0) + fit_eps
                 && i > start
                 && (last_ok.is_some() || glyphs.get(i - 1).is_none_or(|p| p.break_after != Some(false) && !p.no_break))
             {
                 // Overflow: break at the last opportunity, else before this glyph.
-                brk = Some(match last_ok {
-                    // Hyphenation zone: break before the word if that leaves little space.
-                    Some((_, true)) if !sp.justify && sp.hyph_zone > 0.0 && last_space.is_some_and(|(_, xs)| w - xs < sp.hyph_zone) => {
-                        (last_space.map_or(i, |s| s.0), false, false)
-                    }
-                    Some((p, h)) => (p, h, false),
-                    None => (emergency_split(glyphs, start, i), false, false),
-                });
+                brk = Some(greedy_overflow_break(&el, last_ok, glyphs, start, i, last_space, w));
                 break;
             }
+            el.note_nbsp(g, x + adv - hang_r > w + (terminal + under_room).max(0.0) + fit_eps);
             x += adv;
-            shrink += sp.box_elastic(g, glyphs.get(i + 1)).1.iter().sum::<f64>();
+            shrink += own_shrink;
+            el.add_box(g, box_st, box_sh, tab_left, &mut shrink);
             if i + 1 < n && !glyphs[i + 1].is_space() && !g.no_break && g.break_after != Some(false) {
                 if g.ch == SOFT_HYPHEN {
                     if may_hyphenate(hyphens) {
@@ -1434,8 +1869,7 @@ pub fn greedy(
                         let hw = if indic { 0.0 } else { hyphen_width(g, &mut hy_cache) };
                         let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
                         // A soft hyphen ranks best.
-                        if x + hy <= w + shrink + FIT_EPS {
-                            last_ok = Some((i + 1, true));
+                        if el.consider_hyphen(w, x + hy, shrink, i + 1, &mut last_ok) {
                             last_rank = Some(1);
                         }
                     }
@@ -1444,7 +1878,14 @@ pub fn greedy(
                     || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
                 {
                     last_word_break = word_break_after(last_word_break, g, &glyphs[i + 1], i + 1, x, sp);
-                    last_ok = Some((i + 1, false));
+                    if !el.consider_break(
+                        GreedyCandidate { w, x_line: x - hang_r, shrink_avail: shrink + end_shrink, eps, edge: end_el, pos: i + 1, hyphen: false },
+                        &mut last_ok,
+                    ) && let Some((p, h)) = last_ok
+                    {
+                        brk = Some((p, h, false));
+                        break;
+                    }
                     last_rank = None;
                     if x - hang_r <= w + eps {
                         last_natural = last_ok;
@@ -1453,15 +1894,17 @@ pub fn greedy(
                     let hw = hyphen_width(g, &mut hy_cache);
                     let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
                     let rank = hyph_after[i];
-                    if x + hy <= w + shrink + FIT_EPS && last_rank.is_none_or(|r| rank <= r) {
-                        last_ok = Some((i + 1, true));
+                    if last_rank.is_none_or(|r| rank <= r) && el.consider_hyphen(w, x + hy, shrink, i + 1, &mut last_ok) {
                         last_rank = Some(rank);
                     }
                 }
             }
             i += 1;
         }
-        let (end, hyphen, forced) = brk.unwrap_or((n, false, true));
+        let (end, hyphen, forced) = brk.unwrap_or_else(|| {
+            let prev = n.checked_sub(1).filter(|&j| j >= start).and_then(|j| glyphs.get(j));
+            el.terminal_break(prev, n, w, (x, shrink), last_visible, &mut last_ok).unwrap_or((n, false, true))
+        });
         hyphens = if hyphen { hyphens + 1 } else { 0 };
         let mut vis_end = end;
         while vis_end > start && glyphs[vis_end - 1].is_space() {
@@ -1541,16 +1984,60 @@ mod tests {
     #[test]
     fn tiers_are_used_in_order() {
         // Word stretch alone.
-        let (r, ok) = tiered_ratio(5.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0);
+        let (r, ok) = tiered_ratio(5.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0, (0.0, 0.0));
         assert!(ok && (r - 0.5).abs() < 1e-9);
         // Word saturated, half the letter tier.
-        let (r, _) = tiered_ratio(15.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0);
+        let (r, _) = tiered_ratio(15.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0, (0.0, 0.0));
         assert!((r - (1.0 + 0.5 * TIER_COST[1])).abs() < 1e-9);
         // Beyond every tier: unbounded word spacing.
-        let (r, _) = tiered_ratio(40.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0);
+        let (r, _) = tiered_ratio(40.0, [10.0, 10.0, 10.0], [0.0; 3], 10.0, (0.0, 0.0));
         assert!(r > 2.0);
         // Shrink beyond the tiers is infeasible.
-        assert!(!tiered_ratio(-25.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0).1);
-        assert!(tiered_ratio(-15.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0).1);
+        assert!(!tiered_ratio(-25.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0, (0.0, 0.0)).1);
+        assert!(tiered_ratio(-15.0, [0.0; 3], [10.0, 10.0, 0.0], 0.0, (0.0, 0.0)).1);
+    }
+
+    #[test]
+    fn word_spaces_close_up_past_the_minimum_as_far_as_their_room() {
+        // 5 points of word shrink at 80% minimum: 25 points of spaces, unit 0.5 x 25, room 0.55 x 25.
+        let sp = Spacing { justify: true, close_up_past_min: true, ..Spacing::default() };
+        let under = sp.space_underflow(5.0);
+        assert!((under.0 - 12.5).abs() < 1e-9 && (under.1 - 13.75).abs() < 1e-9, "{under:?}");
+        let (r, ok) = tiered_ratio(-7.0, [0.0; 3], [5.0, 0.0, 0.0], 0.0, under);
+        assert!(ok && (r + 1.0 + 2.0 / 12.5).abs() < 1e-9, "{r}");
+        assert!(!tiered_ratio(-19.0, [0.0; 3], [5.0, 0.0, 0.0], 0.0, under).1);
+        // A ragged line never closes up past the minimum.
+        assert_eq!(Spacing { justify: false, ..sp }.space_underflow(5.0), (0.0, 0.0));
+        assert_eq!(Spacing { close_up_past_min: false, ..sp }.space_underflow(5.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn balanced_loose_lines_beat_one_extreme_gappy_line_in_final_pass() {
+        let zero = Node {
+            pos: 0,
+            line: 0,
+            fitness: 1,
+            tw: 0.0,
+            ty: [0.0; 3],
+            tz: [0.0; 3],
+            tq: 0.0,
+            to: 0.0,
+            start_shrink: 0.0,
+            demerits: 0.0,
+            prev: None,
+            hyphens: 0,
+            flagged: false,
+        };
+        let d_13 = break_demerits(zero, 13.0, 0.0, false, 1, false).1;
+        let d_40 = break_demerits(zero, 40.0, 0.0, false, 1, false).1;
+        let d_3 = break_demerits(zero, 3.0, 0.0, false, 1, false).1;
+        let d_50 = break_demerits(zero, 50.0, 0.0, false, 1, false).1;
+        let d_cjk_50 = break_demerits(zero, 50.0, 0.0, false, 1, true).1;
+        let d_inf = break_demerits(zero, INF, 0.0, false, 1, false).1;
+        assert!(2.0 * d_13 < d_40 + d_3, "two r=13 lines ({}) must beat r=40 + r=3 ({})", 2.0 * d_13, d_40 + d_3);
+        assert!(
+            d_50 < d_inf && d_cjk_50 < d_inf && d_inf < f64::INFINITY,
+            "INF sentinel ({d_inf}) must exceed r=50 ({d_50}) and CJK r=50 ({d_cjk_50})"
+        );
     }
 }

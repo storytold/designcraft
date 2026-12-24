@@ -2513,9 +2513,10 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
             let breaks = if pp.composer.single_line() || gl.iter().any(|g| g.ch == '\t') || gl.len() > 4000 {
                 let tab = |j: usize, x: f64, i: usize| {
                     let ind = pp.left_indent + if j == 0 { pp.first_line_indent } else { 0.0 };
-                    tab_advance(&pp.tabs, pp.left_indent, ind + x, gl.get(i + 1..).unwrap_or_default()).0
+                    let (w, stop) = tab_advance(&pp.tabs, pp.left_indent, ind + x, gl.get(i + 1..).unwrap_or_default());
+                    (w, stop.is_none_or(|t| t.align == TabAlign::Left))
                 };
-                breaker::greedy(&story.text, &gl, &hy, &spacing, &width, &tab)
+                breaker::greedy_with_tab_align(&story.text, &gl, &hy, &spacing, &width, &tab)
             } else if pp.balance_ragged && !spacing.justify {
                 breaker::balanced(&story.text, &gl, &hy, &spacing, &width)
             } else {
@@ -2963,9 +2964,10 @@ fn choose_paragraph_breaks(input: BreakInput<'_>) -> Vec<Break> {
                     _ if line_no + j == 0 => pp.first_line_indent,
                     _ => 0.0,
                 };
-            tab_advance(&pp.tabs, pp.left_indent, x0 + indent + x - col.x0, glyphs.get(i + 1..).unwrap_or_default()).0
+            let (w, stop) = tab_advance(&pp.tabs, pp.left_indent, x0 + indent + x - col.x0, glyphs.get(i + 1..).unwrap_or_default());
+            (w, stop.is_none_or(|t| t.align == TabAlign::Left))
         };
-        breaker::greedy(text, glyphs, hyphens, spacing, &width, &tab)
+        breaker::greedy_with_tab_align(text, glyphs, hyphens, spacing, &width, &tab)
     } else if pp.balance_ragged && !spacing.justify {
         breaker::balanced(text, glyphs, hyphens, spacing, &width)
     } else {
@@ -5214,6 +5216,7 @@ fn spacing_for(pp: &ParaProps, base_size: f64, story: &Story, cjk: bool) -> Spac
         optical,
         optical_size,
         korean_char_breaks: pp.korean_char_breaks,
+        close_up_past_min: !pp.is_world_ready(),
         kinsoku_cjk: cjk,
         // JIS X 4051 禁則処理: the empty value is InDesign's default and the UI's "Push In First",
         // and 調整量優先 (adjustment amount) is the breaker's minimum-adjustment mode 0.
@@ -7378,9 +7381,26 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
     let tg = rem.min(yg);
     rem -= tg;
     let sign = if stretch { 1.0 } else { -1.0 };
+    // Shrink left over beyond every limit closes up the word spaces of a justified line past their
+    // minimum, in proportion to their width, down to [`breaker::UNDERFLOW_FLOOR`] of it (the
+    // breaker took such a line, see [`breaker::tiered_ratio`]); letter gaps and glyphs never shrink
+    // past theirs (that would overlap glyphs), so a line still overfull stays overfull.
+    if !stretch && rem > 1e-9 && sp.justify && sp.close_up_past_min && sp.word_desired - sp.word_min > 1e-9 {
+        let room: Vec<f64> = spaces
+            .iter()
+            .map(|&i| if line[i].is_word_space() { line[i].space * (sp.word_min - breaker::UNDERFLOW_FLOOR).max(0.0) } else { 0.0 })
+            .collect();
+        let total = room.iter().sum::<f64>();
+        if total > 1e-9 {
+            let take = rem.min(total);
+            for (k, &i) in spaces.iter().enumerate() {
+                add[i] -= take * room[k] / total;
+            }
+            rem -= take;
+        }
+    }
     // Stretch left over beyond every limit is shared equally by the word spaces (fixed-width spaces
-    // keep their width), else by the letter gaps; shrink never goes past the minimums (that would
-    // overlap glyphs), so an overfull line stays overfull.
+    // keep their width), else by the letter gaps.
     let elastic = spaces.iter().filter(|&&i| line[i].is_word_space()).count();
     let gaps = line.iter().enumerate().filter(|&(i, g)| is_box(i, g)).count();
     let (over, over_gap) = match (stretch && rem > 0.0, elastic, gaps) {
