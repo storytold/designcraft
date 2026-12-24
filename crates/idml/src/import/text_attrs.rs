@@ -111,19 +111,24 @@ impl<'r> Importer<'r> {
         a.strikethrough = appearance.strikethrough;
         a.ligatures = appearance.ligatures;
         // Underline / strikethrough options (-9999 = automatic).
+        let parse_num = |key: &str| e.prop(key).and_then(|raw| raw.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v > -9000.0);
         for (underline, values) in [(true, appearance.underline_options), (false, appearance.strikethrough_options)] {
             // An explicit Text Color resets an inherited swatch; absence still inherits.
             // Resolve the sentinel before swatch_ref, which maps unknown names to [None].
-            let color = values.color.map(|r| if r.trim() == "Text Color" { String::new() } else { self.swatch_ref(r.trim()) });
-            let tint = tint(values.tint);
+            let color_raw = values.color.or_else(|| (!underline).then(|| e.prop("StrikeThroughColor")).flatten());
+            let color = color_raw.map(|r| if r.trim() == "Text Color" { String::new() } else { self.swatch_ref(r.trim()) });
+            let weight = values.weight.or_else(|| (!underline).then(|| parse_num("StrikeThroughWeight")).flatten());
+            let offset = values.offset.or_else(|| (!underline).then(|| parse_num("StrikeThroughOffset")).flatten());
+            let tint_raw = values.tint.or_else(|| (!underline).then(|| parse_num("StrikeThroughTint")).flatten());
+            let tint = tint(tint_raw);
             if underline {
-                a.underline_weight = values.weight.map(Some);
-                a.underline_offset = values.offset.map(Some);
+                a.underline_weight = weight.map(Some);
+                a.underline_offset = offset.map(Some);
                 a.underline_color = color;
                 a.underline_tint = tint;
             } else {
-                a.strikethrough_weight = values.weight.map(Some);
-                a.strikethrough_offset = values.offset.map(Some);
+                a.strikethrough_weight = weight.map(Some);
+                a.strikethrough_offset = offset.map(Some);
                 a.strikethrough_color = color;
                 a.strikethrough_tint = tint;
             }

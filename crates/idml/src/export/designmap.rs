@@ -216,10 +216,67 @@ impl<'a> Ex<'a> {
 
 pub(super) const CONTAINER: &str = craft_idml::CONTAINER_XML;
 
+/// The custom text blocks for `text`. A block reading exactly `$ID/` means no text in IDML, so
+/// that literal is split over two blocks.
+fn custom_text_parts(text: &str) -> impl Iterator<Item = &str> {
+    let parts = if text == "$ID/" { [Some("$ID"), Some("/")] } else { [Some(text), None] };
+    parts.into_iter().flatten()
+}
+
 /// A cross-reference format as InDesign building blocks.
 fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> El {
     let me = xref_format_self(i);
-    crate::xml::from_craft(craft_idml::model::CrossReferenceFormatValues::to_el(&me, &f.name, &f.definition))
+    let mut el = El::new("CrossReferenceFormat").attr("Self", &me).attr("Name", &f.name).attr("AppliedCharacterStyle", "n");
+    let mut index = 0usize;
+    let mut push_block = |el: &mut El, kind: &str, text: &str, delimiter: &str, include: bool| {
+        el.push(
+            El::new("BuildingBlock")
+                .attr("Self", format!("{me}BuildingBlock{index}"))
+                .attr("BlockType", kind)
+                .attr("AppliedCharacterStyle", "n")
+                .attr("CustomText", if text.is_empty() { "$ID/" } else { text })
+                .attr("AppliedDelimiter", if delimiter.is_empty() { "$ID/" } else { delimiter })
+                .attr("IncludeDelimiter", if include { "true" } else { "false" }),
+        );
+        index += 1;
+    };
+    let mut rest = f.definition.as_str();
+    while let Some(start) = rest.find('<') {
+        let Some(end) = designcraft_doc::xref::tag_end(&rest[start..]) else { break };
+        if start > 0 {
+            for part in custom_text_parts(&rest[..start]) {
+                push_block(&mut el, "CustomStringBuildingBlock", part, "", false);
+            }
+        }
+        let tag = rest[start + 1..start + end].trim().trim_end_matches('/').trim();
+        match tag.split_whitespace().next().unwrap_or("") {
+            "fullPara" => push_block(&mut el, "FullParagraphBuildingBlock", "", "", false),
+            "paraText" => push_block(&mut el, "ParagraphTextBuildingBlock", "", "", false),
+            "paraNum" => push_block(&mut el, "ParagraphNumberBuildingBlock", "", "", false),
+            "pageNum" => push_block(&mut el, "PageNumberBuildingBlock", "", "", false),
+            "txtAnchrName" => push_block(&mut el, "BookmarkNameBuildingBlock", "", "", false),
+            "chapNum" => push_block(&mut el, "ChapterNumberBuildingBlock", "", "", false),
+            "fileName" => push_block(&mut el, "FileNameBuildingBlock", "", "", false),
+            "partialPara" => {
+                let delim = designcraft_doc::xref::attr(tag, "delim").unwrap_or_default();
+                let include = designcraft_doc::xref::attr(tag, "includeDelim").as_deref() == Some("true");
+                // `$ID/` means no delimiter in IDML, so a literal one keeps the tag as text.
+                if delim == "$ID/" {
+                    push_block(&mut el, "CustomStringBuildingBlock", &rest[start..start + end + 1], "", false);
+                } else {
+                    push_block(&mut el, "ParagraphTextBuildingBlock", "", &delim, include);
+                }
+            }
+            _ => push_block(&mut el, "CustomStringBuildingBlock", &rest[start..start + end + 1], "", false),
+        }
+        rest = &rest[start + end + 1..];
+    }
+    if !rest.is_empty() {
+        for part in custom_text_parts(rest) {
+            push_block(&mut el, "CustomStringBuildingBlock", part, "", false);
+        }
+    }
+    el
 }
 /// Package metadata: the creation and modification times that date variables show.
 pub(super) fn metadata_xmp(d: &Document) -> String {

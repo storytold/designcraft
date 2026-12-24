@@ -18342,3 +18342,32 @@ fn a_gap_on_a_word_space_gives_no_free_squeeze() {
         assert_eq!(lines(0.0), lines(0.5), "measure {measure}");
     }
 }
+
+/// Balancing lays paragraphs again: only the ranges of the final lines remain.
+#[test]
+fn laying_paragraphs_again_keeps_one_nested_line_style_range_each() {
+    let (mut d, sid, _) = balance_doc(4, 2, Rect::new(0.0, 0.0, 400.0, 600.0), true);
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "Lead".into(),
+        based_on: None,
+        chars: designcraft_doc::CharAttrs { fill: Some("[Registration]".into()), ..Default::default() },
+        shortcut: String::new(),
+    });
+    let len = d.story(sid).unwrap().len();
+    d.story_mut(sid).unwrap().format_paras(0..len, |p| {
+        p.para.nested_line_styles = Some(vec![designcraft_doc::NestedLineStyle { style: "Lead".into(), lines: 1 }]);
+    });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let got: Vec<(usize, usize)> = cs.line_style_ranges.iter().map(|(r, _)| (r.start, r.end)).collect();
+    // The style covers each paragraph's first final line: up to where its second one starts.
+    let lines = all_lines(&cs);
+    let want: Vec<(usize, usize)> = (0..d.story(sid).unwrap().para_ranges().len())
+        .map(|pi| {
+            let mut of_para = lines.iter().filter(|l| l.para == pi);
+            let first = of_para.next().expect("every paragraph is laid out");
+            (first.range.start, of_para.next().map_or(first.range.end, |l| l.range.start))
+        })
+        .collect();
+    assert_eq!(got, want);
+}

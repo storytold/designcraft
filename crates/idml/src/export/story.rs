@@ -246,8 +246,62 @@ impl<'a> Ex<'a> {
         let n = ranges.len();
         // The runs and the marker offsets, once: each paragraph (and each marker) searched them from the start.
         let runs: Vec<(std::ops::Range<usize>, &CharFormat)> = s.runs().collect();
-        let marks = Marks::of(s);
+        let mut marks = Marks::of(s);
+        marks.line_styles = self.line_style_overlays(s);
+        marks.note_ruby = self.note_mark_ruby(s);
         ranges.into_iter().enumerate().map(|(pi, r)| self.story_para(s, pi, r, pi + 1 == n, &runs, &marks)).collect()
+    }
+
+    /// The ranges of `s`'s nested line styles that supply ruby or conditions, by paragraph (empty
+    /// when none has such a style). IDML keeps neither on a character style, and the lines are
+    /// only known to composition, so the story is composed when one of its paragraphs has such a
+    /// style.
+    fn line_style_overlays(&mut self, s: &Story) -> Vec<Vec<(std::ops::Range<usize>, String)>> {
+        let styles = &self.d.styles;
+        let paras = s.para_ranges();
+        let wanted: Vec<usize> = paras
+            .iter()
+            .zip(&s.paras)
+            .enumerate()
+            .filter(|(_, (r, pf))| {
+                !r.is_empty()
+                    && styles.resolve_para(pf).0.nested_line_styles.iter().any(|n| {
+                        let a = styles.char_style_attrs(&n.style);
+                        n.lines > 0 && (a.ruby.is_some() || a.conditions.is_some())
+                    })
+            })
+            .map(|(pi, _)| pi)
+            .collect();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let composed = self.compose_top_level(s);
+        let mut by_para = vec![Vec::new(); paras.len()];
+        for range in composed.line_style_ranges {
+            if let Some(para) = by_para.get_mut(paras.partition_point(|p| p.end <= range.0.start)) {
+                para.push(range);
+            }
+        }
+        // A laid out paragraph may have no range: its first lines take no style, and it ends there.
+        let mut laid = vec![false; paras.len()];
+        for line in composed.frames.iter().flat_map(|f| &f.lines) {
+            if let Some(slot) = laid.get_mut(line.para) {
+                *slot = true;
+            }
+        }
+        if wanted.iter().any(|&pi| by_para.get(pi).is_none_or(Vec::is_empty) && laid.get(pi) != Some(&true)) {
+            self.warnings.push("nested line styles: ruby text and conditions are not written for text that isn't laid out here".into());
+        }
+        by_para
+    }
+
+    /// `s` composed; nothing for a table cell's or a note's story, which can't be composed by id.
+    fn compose_top_level(&self, s: &Story) -> designcraft_compose::ComposedStory {
+        if self.d.story(s.id).is_some_and(|top| std::ptr::eq(top, s)) {
+            designcraft_compose::compose_story(self.d, s.id, &Default::default())
+        } else {
+            Default::default()
+        }
     }
 
     fn paragraph_runs(
@@ -300,6 +354,38 @@ impl<'a> Ex<'a> {
         }
     }
 
+    /// [`Marks::note_ruby`] for `s`. Which mark a footnote takes depends on its number, which can
+    /// depend on layout, so the story is composed when a mark style sets ruby. A footnote that
+    /// composition didn't number (overset text, a table cell's or a note's story) gets none.
+    fn note_mark_ruby(&self, s: &Story) -> Vec<Option<String>> {
+        let o = &self.d.footnote_options;
+        let ruby = |style: &str| self.d.styles.char_style_attrs(style).ruby;
+        if s.notes.is_empty() || !o.custom().is_some_and(|c| c.marks.iter().any(|m| ruby(&m.char_style).is_some())) {
+            return Vec::new();
+        }
+        let composed = self.compose_top_level(s);
+        composed.note_numbers.iter().map(|&n| n.and_then(|n| o.mark_style(n)).and_then(|style| ruby(&style))).collect()
+    }
+
+    /// The range a footnote reference is written in. Composition sets the reference in the
+    /// custom mark's character style over the run's local formatting over the reference
+    /// character style, so ruby is resolved in that order; conditions still hide it by the run's.
+    fn footnote_ref_csr(&mut self, f: &CharFormat, overlays: &[String], mark_ruby: Option<&String>) -> El {
+        let mut f = f.clone();
+        if let Some(ruby) = mark_ruby {
+            f.over.ruby = Some(ruby.clone());
+        }
+        let d = self.d;
+        let ref_style = &d.footnote_options.ref_char_style;
+        let ruby_style = if ref_style == st::NO_CHAR_STYLE { &f.style } else { ref_style };
+        let mut c = self.csr_el_with_ruby_style(&f, overlays, ruby_style);
+        let pos = d.footnote_options.ref_position;
+        if pos != designcraft_doc::Position::Normal {
+            c.set("Position", names::position_out(pos));
+        }
+        c
+    }
+
     fn story_para(
         &mut self,
         s: &Story,
@@ -316,11 +402,28 @@ impl<'a> Ex<'a> {
         // A hyperlink on a run of text is written as a `HyperlinkTextSource` around the
         // ranges it covers, so the runs are cut at its edges first (#1446).
         let (links, segs) = self.cut_runs_at_links(s, &r, segs);
+        let (pp, _) = self.d.styles.resolve_para(&pf);
+        // Nested line styles first: composition lays the others over them.
+        let overlays: Vec<(std::ops::Range<usize>, String)> = marks
+            .line_styles
+            .get(pi)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .chain(designcraft_compose::paragraph_style_overlays(&s.text, r.clone(), &pp, s.vertical))
+            .filter(|(rr, st)| {
+                rr.start < rr.end && {
+                    let a = self.d.styles.char_style_attrs(st);
+                    a.ruby.is_some() || a.conditions.is_some()
+                }
+            })
+            .collect();
+        let segs = Self::cut_runs_at_overlays(segs, &overlays);
         let nseg = segs.len();
         // Each segment's ranges, with the link they belong to; wrapped once the paragraph is
         // built so that consecutive ranges of one link share a single source element.
         let mut psr_csrs: Vec<(Option<usize>, El)> = Vec::new();
-        for (k, (rr, f)) in segs.into_iter().enumerate() {
+        for (k, (rr, f, covering)) in segs.into_iter().enumerate() {
             let seg_start = rr.start;
             let text = &s.text[rr];
             // Split at break characters.
@@ -395,7 +498,7 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if !out.is_empty() {
-                        let mut c = self.csr_el(&f);
+                        let mut c = self.csr_el(&f, &covering);
                         c.children.append(&mut out);
                         csrs.push(c);
                     }
@@ -403,7 +506,7 @@ impl<'a> Ex<'a> {
                     if let Some(x) = s.xrefs.get(k) {
                         let me = self.fresh();
                         let fmt = self.d.xref_formats.iter().position(|ff| ff.name == x.format).map_or("n".to_string(), xref_format_self);
-                        let mut c = self.csr_el(&f);
+                        let mut c = self.csr_el(&f, &covering);
                         self.xref_content(&mut c, x);
                         let src = crate::xml::from_craft(craft_idml::model::CrossReferenceSource::to_el(
                             &me,
@@ -435,13 +538,13 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if !out.is_empty() {
-                        let mut c = self.csr_el(&f);
+                        let mut c = self.csr_el(&f, &covering);
                         c.children.append(&mut out);
                         csrs.push(c);
                     }
                     let k = u32::try_from(s.endnotes_before(seg_start + ci)).unwrap_or(u32::MAX);
                     let n = self.d.endnote_start(s.id).saturating_add(k);
-                    let mut c = self.csr_el(&f);
+                    let mut c = self.csr_el(&f, &covering);
                     c.set("Position", names::position_out(designcraft_doc::Position::Superscript));
                     let mut content = El::new("Content");
                     content.children.push(Node::Text(self.d.endnote_options.label(n)));
@@ -452,16 +555,13 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if !out.is_empty() {
-                        let mut c = self.csr_el(&f);
+                        let mut c = self.csr_el(&f, &covering);
                         c.children.append(&mut out);
                         csrs.push(c);
                     }
-                    if let Some(n) = s.notes.get(s.notes_before(seg_start + ci)) {
-                        let mut c = self.csr_el(&f);
-                        let pos = self.d.footnote_options.ref_position;
-                        if pos != designcraft_doc::Position::Normal {
-                            c.set("Position", names::position_out(pos));
-                        }
+                    let k = s.notes_before(seg_start + ci);
+                    if let Some(n) = s.notes.get(k) {
+                        let mut c = self.footnote_ref_csr(&f, &covering, marks.note_ruby.get(k).and_then(Option::as_ref));
                         c.push(self.footnote_el(&n.text));
                         csrs.push(c);
                     }
@@ -469,11 +569,11 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if !out.is_empty() {
-                        let mut c = self.csr_el(&f);
+                        let mut c = self.csr_el(&f, &covering);
                         c.children.append(&mut out);
                         csrs.push(c);
                     }
-                    let mut c = self.csr_el(&f);
+                    let mut c = self.csr_el(&f, &covering);
                     c.set("ParagraphBreakType", bt);
                     c.push(El::new("Br"));
                     csrs.push(c);
@@ -487,7 +587,7 @@ impl<'a> Ex<'a> {
             // A break character that ends the paragraph was written as its `Br`.
             let para_br = is_last_seg && !last && !ends_with_break;
             if !out.is_empty() || csrs.is_empty() || para_br {
-                let mut c = self.csr_el(&f);
+                let mut c = self.csr_el(&f, &covering);
                 c.children.extend(out);
                 csrs.push(c);
             }
@@ -574,11 +674,81 @@ impl<'a> Ex<'a> {
         let styles = &self.d.styles;
         let pa = with_list_tab(pf.para.clone(), || (styles.resolve_para(pf).0, styles.resolve_para_style(&pf.style).0));
         self.para_attrs(&mut el, &mut props, &pa, Some(&pf.style));
-        self.char_attrs(&mut el, &mut props, &pf.chars);
+        // `RubyFlag`/`RubyString` and `AppliedConditions` are invalid on `<ParagraphStyle>`, so
+        // materialize any non-empty style values onto the range when not locally overridden.
+        let mut ca = pf.chars.clone();
+        if ca.ruby.is_none() || ca.conditions.is_none() {
+            let style_chars = styles.resolve_para_style(&pf.style).1;
+            if ca.ruby.is_none() && !style_chars.ruby.is_empty() {
+                ca.ruby = Some(style_chars.ruby);
+            }
+            if ca.conditions.is_none() && !style_chars.conditions.is_empty() {
+                ca.conditions = Some(style_chars.conditions);
+            }
+        }
+        self.char_attrs(&mut el, &mut props, &ca, false);
         with_props(el, props)
     }
 
-    pub(super) fn csr_el(&mut self, f: &CharFormat) -> El {
+    fn cut_runs_at_overlays(
+        segs: Vec<(std::ops::Range<usize>, CharFormat)>,
+        overlays: &[(std::ops::Range<usize>, String)],
+    ) -> Vec<(std::ops::Range<usize>, CharFormat, Vec<String>)> {
+        if overlays.is_empty() {
+            return segs.into_iter().map(|(rr, f)| (rr, f, Vec::new())).collect();
+        }
+        // One sweep over the overlay boundaries: scanning every overlay for every piece was
+        // quadratic when a GREP style matched every character.
+        let mut starts: Vec<(usize, usize)> = Vec::new();
+        let mut ends: Vec<(usize, usize)> = Vec::new();
+        for (i, (or, _)) in overlays.iter().enumerate().filter(|(_, (or, _))| or.start < or.end) {
+            starts.push((or.start, i));
+            ends.push((or.end, i));
+        }
+        starts.sort_unstable();
+        ends.sort_unstable();
+        let mut cuts: Vec<usize> = starts.iter().chain(&ends).map(|x| x.0).collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        // For each boundary, the overlays covering the text from it to the next one, in
+        // application order, so a later overlay still wins.
+        let mut active = std::collections::BTreeSet::new();
+        let (mut starts, mut ends) = (starts.into_iter().peekable(), ends.into_iter().peekable());
+        let bands: Vec<(usize, Vec<usize>)> = cuts
+            .iter()
+            .map(|&at| {
+                while let Some((_, i)) = ends.next_if(|e| e.0 <= at) {
+                    active.remove(&i);
+                }
+                while let Some((_, i)) = starts.next_if(|s| s.0 <= at) {
+                    active.insert(i);
+                }
+                (at, active.iter().copied().collect())
+            })
+            .collect();
+        let covering = |at: usize| -> Vec<String> {
+            let band = bands.partition_point(|b| b.0 <= at).checked_sub(1).and_then(|i| bands.get(i));
+            band.map_or_else(Vec::new, |(_, ids)| ids.iter().filter_map(|&i| overlays.get(i)).map(|(_, st)| st.clone()).collect())
+        };
+        let mut out = Vec::with_capacity(segs.len());
+        for (rr, f) in segs {
+            let mut at = rr.start;
+            let inside = cuts.get(cuts.partition_point(|&c| c <= rr.start)..).unwrap_or_default();
+            for &c in inside.iter().take_while(|&&c| c < rr.end) {
+                out.push((at..c, f.clone(), covering(at)));
+                at = c;
+            }
+            out.push((at..rr.end, f, covering(at)));
+        }
+        out
+    }
+
+    pub(super) fn csr_el(&mut self, f: &CharFormat, overlays: &[String]) -> El {
+        self.csr_el_with_ruby_style(f, overlays, &f.style)
+    }
+
+    /// [`Self::csr_el`] for a range whose style-supplied ruby comes from `ruby_style`.
+    fn csr_el_with_ruby_style(&mut self, f: &CharFormat, overlays: &[String], ruby_style: &str) -> El {
         let id = if f.style.is_empty() || f.style == st::NO_CHAR_STYLE {
             NO_CHAR_ID.to_string()
         } else {
@@ -586,7 +756,29 @@ impl<'a> Ex<'a> {
         };
         let mut el = El::new("CharacterStyleRange").attr("AppliedCharacterStyle", id);
         let mut props = Vec::new();
-        self.char_attrs(&mut el, &mut props, &f.over);
+        // `RubyFlag`/`RubyString` and `AppliedConditions` are invalid on `<CharacterStyle>`, so
+        // materialize any style-supplied values onto the range when not locally overridden.
+        let mut over = f.over.clone();
+        if over.ruby.is_none() || over.conditions.is_none() {
+            let style_attrs = self.d.styles.char_style_attrs(&f.style);
+            let (mut overlay_ruby, mut overlay_conditions) = (None, None);
+            for st in overlays {
+                let a = self.d.styles.char_style_attrs(st);
+                if a.ruby.is_some() {
+                    overlay_ruby = a.ruby;
+                }
+                if a.conditions.is_some() {
+                    overlay_conditions = a.conditions;
+                }
+            }
+            if over.ruby.is_none() {
+                over.ruby = self.d.styles.char_style_attrs(ruby_style).ruby.or(overlay_ruby);
+            }
+            if over.conditions.is_none() {
+                over.conditions = style_attrs.conditions.or(overlay_conditions);
+            }
+        }
+        self.char_attrs(&mut el, &mut props, &over, false);
         with_props(el, props)
     }
 }
@@ -628,12 +820,16 @@ pub(super) fn with_list_tab(mut a: ParaAttrs, resolved: impl FnOnce() -> (design
     a
 }
 
-/// Byte offsets of a story's anchor, object, index and cross-reference markers, in text order.
+/// Byte offsets of a story's anchor, object, index and cross-reference markers, in text order,
+/// and its nested line style ranges by paragraph.
 pub(super) struct Marks {
     anchor: Vec<usize>,
     object: Vec<usize>,
     index: Vec<usize>,
     xref: Vec<usize>,
+    line_styles: Vec<Vec<(std::ops::Range<usize>, String)>>,
+    /// Ruby each footnote's custom mark style sets on its reference, in reference order.
+    note_ruby: Vec<Option<String>>,
 }
 
 impl Marks {
@@ -644,6 +840,44 @@ impl Marks {
             object: at(designcraft_doc::OBJECT_MARK),
             index: at(designcraft_doc::INDEX_MARK),
             xref: at(designcraft_doc::XREF_MARK),
+            line_styles: Vec::new(),
+            note_ruby: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CharFormat, Ex};
+
+    type Overlay = (std::ops::Range<usize>, String);
+
+    fn covering(run: std::ops::Range<usize>, overlays: &[Overlay]) -> Vec<(std::ops::Range<usize>, Vec<String>)> {
+        Ex::cut_runs_at_overlays(vec![(run, CharFormat::default())], overlays).into_iter().map(|(r, _, st)| (r, st)).collect()
+    }
+
+    /// Each piece of a run lists the overlays covering it, in application order.
+    #[test]
+    fn overlay_cuts_keep_application_order() {
+        let overlays: Vec<Overlay> = [(4..8, "a"), (0..6, "b"), (6..6, "empty"), (2..5, "c")].map(|(r, s)| (r, s.to_string())).into();
+        let got = covering(1..9, &overlays);
+        let want: [(_, &[&str]); 6] =
+            [(1..2, &["b"]), (2..4, &["b", "c"]), (4..5, &["a", "b", "c"]), (5..6, &["a", "b"]), (6..8, &["a"]), (8..9, &[])];
+        assert_eq!(got, want.map(|(r, st)| (r, st.iter().map(|s| s.to_string()).collect::<Vec<_>>())));
+        assert_eq!(covering(3..3, &overlays), [(3..3, vec!["b".to_string(), "c".to_string()])]);
+    }
+
+    /// A GREP style matching every character makes one overlay per character. Checking every
+    /// overlay for every piece takes many seconds at this size; one sweep takes milliseconds.
+    #[test]
+    fn overlay_cuts_do_not_scan_every_overlay_per_piece() {
+        const N: usize = 30_000;
+        let overlays: Vec<Overlay> = (0..N).map(|i| (i..i + 1, "s".to_string())).collect();
+        let started = std::time::Instant::now();
+        let got = covering(0..N, &overlays);
+        let took = started.elapsed();
+        assert_eq!(got.len(), N);
+        assert!(got.iter().all(|(_, st)| st.len() == 1));
+        assert!(took < std::time::Duration::from_secs(3), "took {took:?}");
     }
 }

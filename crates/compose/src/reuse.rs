@@ -12,6 +12,7 @@
 //! goes back over a paragraph (keep options, column balancing, hyphenation across columns)
 //! leaves no trace, and one that does so while it reuses a trace is abandoned for a full pass.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use designcraft_doc::{CharRun, ListCounter, Story, VerticalJustification};
@@ -237,6 +238,18 @@ fn returns(text: &str) -> usize {
     text.bytes().filter(|b| *b == b'\n').count()
 }
 
+/// The byte where paragraph `p` of `text` starts (the text's end when it has no such paragraph).
+fn para_start(text: &str, p: usize) -> usize {
+    let Some(k) = p.checked_sub(1) else { return 0 };
+    text.match_indices('\n').nth(k).map_or(text.len(), |(i, _)| i + 1)
+}
+
+/// How many of the nested line style ranges (which ascend) start before paragraph `p` of `text`.
+fn ranges_before(ranges: &[(Range<usize>, String)], text: &str, p: usize) -> usize {
+    let start = para_start(text, p);
+    ranges.partition_point(|(r, _)| r.start < start)
+}
+
 impl Reuse<'_> {
     /// Where composing `new` (the story after the edit) starts and may stop, or `None` when the
     /// edit changed something a trace does not cover.
@@ -310,6 +323,8 @@ impl Reuse<'_> {
         }
         let info = self.trace.info.get(..plan.resume)?.to_vec();
         *styles = before.styles.get(..mark.styles)?.to_vec();
+        let ranges = &before.line_style_ranges;
+        out.line_style_ranges = ranges.get(..ranges_before(ranges, &self.story.text, plan.resume))?.to_vec();
         for (i, (to, from)) in out.frames.iter_mut().zip(&before.frames).enumerate().take(mark.fi.saturating_add(1)) {
             let (lines, decos) = if i < mark.fi { (from.lines.len(), from.decos.len()) } else { (mark.lines, mark.decos) };
             to.lines = from.lines.get(..lines)?.iter().map(|l| moved_line(l, 0, 0)).collect();
@@ -350,6 +365,9 @@ impl Reuse<'_> {
             to.lines.extend(from.lines.get(lines..).unwrap_or_default().iter().map(|l| moved_line(l, plan.bytes, plan.paras)));
             to.decos.extend(from.decos.get(decos..).unwrap_or_default().iter().cloned());
         }
+        let at = |b: usize| b.wrapping_add_signed(plan.bytes);
+        let rest = before.line_style_ranges.get(ranges_before(&before.line_style_ranges, &self.story.text, k)..).unwrap_or_default();
+        out.line_style_ranges.extend(rest.iter().map(|(r, style)| (at(r.start)..at(r.end), style.clone())));
         out.overset_at = before.overset_at.map(|b| b.wrapping_add_signed(plan.bytes));
         styles.clone_from(&before.styles);
         info.extend(self.trace.info.get(k..).unwrap_or_default().iter().cloned());
@@ -623,6 +641,29 @@ mod tests {
         d.story_mut(sid).unwrap().insert(at, &format!(" {SENTENCE} {SENTENCE}"));
         let n = check(&cache, &d, sid, "two more lines in a chapter");
         assert!(n <= 6, "{n} of 100 paragraphs composed for lines added to one chapter");
+    }
+
+    /// The nested line style ranges of the lines copied from before an edit are kept, moved
+    /// with their text.
+    #[test]
+    fn copied_lines_keep_their_nested_line_style_ranges() {
+        let (mut d, sid, _) = threaded(60, 15);
+        let styles = std::sync::Arc::make_mut(&mut d.styles);
+        styles.character.push(designcraft_doc::CharacterStyle {
+            name: "Lead".into(),
+            based_on: None,
+            chars: designcraft_doc::CharAttrs { fill: Some("[Registration]".into()), ..Default::default() },
+            shortcut: String::new(),
+        });
+        let len = d.story(sid).unwrap().len();
+        d.story_mut(sid).unwrap().format_paras(0..len, |p| {
+            p.para.nested_line_styles = Some(vec![designcraft_doc::NestedLineStyle { style: "Lead".into(), lines: 1 }]);
+        });
+        let cache = Cache::new();
+        assert_eq!(cache.get(&d, sid, None).line_style_ranges.len(), 60);
+        d.story_mut(sid).unwrap().insert(len / 2, "x");
+        let n = check(&cache, &d, sid, "a character typed among nested line styles");
+        assert!(n <= 3, "{n} of 60 paragraphs composed");
     }
 
     #[test]

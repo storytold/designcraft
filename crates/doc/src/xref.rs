@@ -147,7 +147,7 @@ pub fn expand_within(definition: &str, v: &XrefValues, max: usize) -> Option<Str
 
 /// Byte index of the `>` that ends the tag starting at `s`, skipping quoted attribute values.
 /// An unterminated quote falls back to the first `>`, so only that malformed tag is affected.
-fn tag_end(s: &str) -> Option<usize> {
+pub fn tag_end(s: &str) -> Option<usize> {
     let mut in_quote = false;
     for (k, c) in s.char_indices() {
         match c {
@@ -157,6 +157,45 @@ fn tag_end(s: &str) -> Option<usize> {
         }
     }
     s.find('>')
+}
+
+/// Escape an attribute value for `<partialPara delim="..." />`.
+pub fn escape_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape_attr(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i..];
+        let decoded =
+            [("&amp;", '&'), ("&quot;", '"'), ("&lt;", '<'), ("&gt;", '>'), ("&apos;", '\'')].iter().find(|(ent, _)| after.starts_with(ent));
+        match decoded {
+            Some((ent, ch)) => {
+                out.push(*ch);
+                rest = &rest[i + ent.len()..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[i + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Straight double quotes in format text become typographer's quotes.
@@ -174,10 +213,11 @@ fn typographic_quotes(s: &str) -> String {
     out
 }
 
-fn attr(tag: &str, key: &str) -> Option<String> {
+/// Read an attribute value from a format tag, decoding XML entities.
+pub fn attr(tag: &str, key: &str) -> Option<String> {
     let k = tag.find(&format!("{key}=\""))? + key.len() + 2;
     let e = tag[k..].find('"')?;
-    Some(tag[k..k + e].to_string())
+    Some(unescape_attr(&tag[k..k + e]))
 }
 
 impl Story {
@@ -334,6 +374,14 @@ mod tests {
     fn gt_inside_quoted_attribute_does_not_end_tag() {
         let v = XrefValues { para: "Intro > the start".into(), ..Default::default() };
         assert_eq!(expand("<partialPara delim=\">\" includeDelim=\"false\" />|", &v), "Intro |");
+    }
+
+    #[test]
+    fn escaped_quote_and_amp_delimiters_decode_for_partial_para() {
+        let v = XrefValues { para: "Intro \" &quot; rest".into(), ..Default::default() };
+        assert_eq!(expand("<partialPara delim=\"&quot;\" includeDelim=\"true\" />", &v), "Intro \u{201C}");
+        assert_eq!(expand("<partialPara delim=\"&amp;quot;\" includeDelim=\"true\" />", &v), "Intro \u{201C} &quot;");
+        assert_eq!(escape_attr("\"&"), "&quot;&amp;");
     }
 
     #[test]
