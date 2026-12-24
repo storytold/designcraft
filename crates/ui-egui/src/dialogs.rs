@@ -7934,30 +7934,34 @@ pub(crate) fn draw_anchored_options(_app: &DesignApp, ui: &mut egui::Ui, d: &mut
             let mut rp = d.fields.get("refPoint").and_then(Value::as_u64).unwrap_or(4) as usize;
             let mut op = d.fields.get("objectPoint").and_then(Value::as_u64).unwrap_or(rp as u64) as usize;
             ui.horizontal(|ui| {
-                ui.label("Reference Point:");
-                egui::Grid::new("anchored_ref_grid").spacing([2.0, 2.0]).show(ui, |ui| {
-                    for row in 0..3 {
-                        for col in 0..3 {
-                            let idx = row * 3 + col;
-                            if ui.add_sized([18.0, 18.0], egui::Button::selectable(rp == idx, "■")).clicked() {
-                                rp = idx;
+                ui.vertical(|ui| {
+                    ui.label("Reference Point:");
+                    egui::Grid::new("anchored_ref_grid").spacing([2.0, 2.0]).show(ui, |ui| {
+                        for row in 0..3 {
+                            for col in 0..3 {
+                                let idx = row * 3 + col;
+                                if ui.add_sized([18.0, 18.0], egui::Button::selectable(rp == idx, "■")).clicked() {
+                                    rp = idx;
+                                }
                             }
+                            ui.end_row();
                         }
-                        ui.end_row();
-                    }
+                    });
                 });
-                ui.add_space(16.0);
-                ui.label("Object Point:");
-                egui::Grid::new("anchored_obj_grid").spacing([2.0, 2.0]).show(ui, |ui| {
-                    for row in 0..3 {
-                        for col in 0..3 {
-                            let idx = row * 3 + col;
-                            if ui.add_sized([18.0, 18.0], egui::Button::selectable(op == idx, "■")).clicked() {
-                                op = idx;
+                ui.add_space(24.0);
+                ui.vertical(|ui| {
+                    ui.label("Object Point:");
+                    egui::Grid::new("anchored_obj_grid").spacing([2.0, 2.0]).show(ui, |ui| {
+                        for row in 0..3 {
+                            for col in 0..3 {
+                                let idx = row * 3 + col;
+                                if ui.add_sized([18.0, 18.0], egui::Button::selectable(op == idx, "■")).clicked() {
+                                    op = idx;
+                                }
                             }
+                            ui.end_row();
                         }
-                        ui.end_row();
-                    }
+                    });
                 });
             });
             d.fields.insert("refPoint".into(), json!(rp));
@@ -7990,9 +7994,28 @@ pub(crate) fn draw_anchored_options(_app: &DesignApp, ui: &mut egui::Ui, d: &mut
             let mut yo = d.fields.get("yOffset").and_then(Value::as_f64).unwrap_or(0.0);
             ui.horizontal(|ui| {
                 ui.label("X Offset (pt):");
-                ui.add(egui::DragValue::new(&mut xo).speed(0.5));
+                ui.add(egui::DragValue::new(&mut xo).speed(0.5).suffix(" pt"));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if ui.add_sized([16.0, 11.0], egui::Button::new(egui::RichText::new("▲").size(7.0))).clicked() {
+                        xo += 1.0;
+                    }
+                    if ui.add_sized([16.0, 11.0], egui::Button::new(egui::RichText::new("▼").size(7.0))).clicked() {
+                        xo -= 1.0;
+                    }
+                });
+                ui.add_space(8.0);
                 ui.label("Y Offset (pt):");
-                ui.add(egui::DragValue::new(&mut yo).speed(0.5));
+                ui.add(egui::DragValue::new(&mut yo).speed(0.5).suffix(" pt"));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if ui.add_sized([16.0, 11.0], egui::Button::new(egui::RichText::new("▲").size(7.0))).clicked() {
+                        yo += 1.0;
+                    }
+                    if ui.add_sized([16.0, 11.0], egui::Button::new(egui::RichText::new("▼").size(7.0))).clicked() {
+                        yo -= 1.0;
+                    }
+                });
             });
             d.fields.insert("xOffset".into(), json!(xo));
             d.fields.insert("yOffset".into(), json!(yo));
