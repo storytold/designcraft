@@ -464,29 +464,34 @@ pub(super) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     refuse_graphic_cell(s, "text.delete")?;
     let forward = bool_or(p, "forward", false);
     let word = bool_or(p, "word", false);
-    let tracking = s.doc()?.doc.settings.track_changes;
+    let st = s.doc()?;
+    let tracking = st.doc.settings.track_changes;
+    let t = st.selection.text.ok_or_else(|| bad("text.delete", "no text"))?;
+    let text = &st.doc.text_story(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?.text;
+    let r = t.range();
+    let r = if !r.is_empty() {
+        r
+    } else if forward {
+        let end = if word { next_word(text, r.start) } else { next_char(text, r.start) };
+        r.start..end
+    } else {
+        let start = if word { prev_word(text, r.start) } else { prev_code_point(text, r.start) };
+        start..r.start
+    };
+    let r = with_break_pair(text, r);
+    let kept = keep_table_return(text, r.clone());
+    if kept.is_empty() && !r.is_empty() {
+        // Only that return was to go: the caret steps over it. The document is not edited, so there is no undo step.
+        let pos = if forward && t.range().is_empty() { r.end } else { r.start };
+        let st = s.doc_mut()?;
+        st.selection.text = Some(TextSel { anchor: pos, focus: pos, ..t });
+        st.bump_revision();
+        s.typing_format = None;
+        return ok();
+    }
+    let r = kept;
     s.edit(|d, sel| {
-        let t = sel.text.ok_or_else(|| bad("text.delete", "no text"))?;
         let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
-        let r = t.range();
-        let r = if !r.is_empty() {
-            r
-        } else if forward {
-            let end = if word { next_word(&st.text, r.start) } else { next_char(&st.text, r.start) };
-            r.start..end
-        } else {
-            let start = if word { prev_word(&st.text, r.start) } else { prev_code_point(&st.text, r.start) };
-            start..r.start
-        };
-        let r = with_break_pair(&st.text, r);
-        let kept = keep_table_return(&st.text, r.clone());
-        if kept.is_empty() && !r.is_empty() {
-            // Only that return was to go: the caret steps over it.
-            let pos = if forward && t.range().is_empty() { r.end } else { r.start };
-            sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
-            return ok();
-        }
-        let r = kept;
         if tracking && t.cell.is_none() {
             // Marked, not removed: the caret steps over the deleted text.
             let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone());
@@ -1194,10 +1199,13 @@ mod table_return_tests {
             // The start of the paragraph after the table, then of the table's own.
             for start in [after, table] {
                 s.execute("text.select", &json!({"story": sid.0, "anchor": start, "focus": start})).unwrap();
+                let doc = s.doc().unwrap().doc.clone();
                 s.execute("text.delete", &json!({})).unwrap();
                 assert_eq!((text(&s), caret(&s)), (before.clone(), start - 1));
                 s.execute("text.delete", &json!({"forward": true})).unwrap();
                 assert_eq!((text(&s), caret(&s)), (before.clone(), start));
+                // Stepping over the return is no edit: nothing to save or undo, and redo stays.
+                assert!(std::sync::Arc::ptr_eq(&doc, &s.doc().unwrap().doc));
             }
         }
         // An empty paragraph after the table still goes.
