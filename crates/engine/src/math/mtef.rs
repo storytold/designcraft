@@ -2089,6 +2089,48 @@ mod tests {
         assert_eq!(s.doc().unwrap().doc.item(id).unwrap().graphic().unwrap().source_asset, None);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_linked_file_outside_the_read_roots_is_not_recognized_from_cached_bytes() {
+        use crate::file_access::{AutomationRoots, confine};
+        let base = std::env::temp_dir().join(format!("dc-mtef-roots-{}", std::process::id()));
+        let (inside, other) = (base.join("in"), base.join("other"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let path = inside.join("eq.pdf");
+        std::fs::write(&path, mathtype_pdf("")).unwrap();
+        let allows = AutomationRoots::new(&[&inside], &[]).unwrap().unwrap();
+        let excludes = AutomationRoots::new(&[&other], &[]).unwrap().unwrap();
+        for embed in [false, true] {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let params = serde_json::json!({"path": path.to_string_lossy(), "link": !embed, "embed": embed, "x": 72, "y": 72});
+            let r = s.execute("file.place", &params).unwrap();
+            crate::cmd::native_links::wait(&mut s);
+            let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+            let d = s.doc().unwrap().doc.clone();
+            let asset = &d.assets[&d.item(id).unwrap().graphic().unwrap().asset];
+            assert_eq!(asset.data.linked_source().is_some(), !embed);
+            // No roots; this also leaves a linked file's bytes resident.
+            assert!(crate::math::equation(&d, id).is_some(), "no roots, embed={embed}");
+            assert!(asset.data.resident().is_some(), "embed={embed}");
+            assert!(confine(Some(&allows), || crate::math::equation(&d, id)).is_some(), "folder allowed, embed={embed}");
+            let before = d.item(id).unwrap().clone();
+            confine(Some(&excludes), || {
+                assert_eq!(crate::math::equation(&s.doc().unwrap().doc, id).is_some(), embed, "folder excluded, embed={embed}");
+                if embed {
+                    return;
+                }
+                let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+                assert_eq!(conv["converted"], serde_json::json!([]));
+                assert_eq!(conv["skipped"], serde_json::json!([id.0]));
+                assert!(s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "x"})).is_err());
+                assert_eq!(s.doc().unwrap().doc.item(id).unwrap(), &before);
+            });
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn a_graphic_with_a_clipping_path_keeps_the_graphic() {
         let eps = format!("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 60 24\n{}%%EOF\n", encode_mathtype_text(&sample_fraction_mtef()));

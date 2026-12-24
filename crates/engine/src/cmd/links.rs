@@ -773,11 +773,25 @@ pub(crate) fn status_cached(a: &designcraft_doc::Asset, document: Option<&Path>,
 fn may_read_link(a: &Asset, document: Option<&Path>) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        LinkedSource::of(a, document).is_some_and(|s| crate::asset_io::candidates(&s).iter().any(|p| crate::file_access::check_read(p).is_ok()))
+        LinkedSource::of(a, document).is_some_and(|s| may_read_source(&s))
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (a, document);
+        true
+    }
+}
+
+/// [`may_read_link`] for a linked source. Whoever hands out what linked bytes say asks this first:
+/// bytes the store already holds are returned without the loader, which applies the roots.
+pub(crate) fn may_read_source(source: &LinkedSource) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::asset_io::candidates(source).iter().any(|p| crate::file_access::check_read(p).is_ok())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = source;
         true
     }
 }
