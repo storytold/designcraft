@@ -1198,7 +1198,16 @@ fn start_band_below(cur: &mut Cursor, out: &ComposedStory, pp: &ParaProps, pi: u
     }
     let after = pp.space_after.max(pp.span_space_after);
     cur.pending += after - pp.space_after;
-    let above = Above { top: y, baseline: y, descent: 0.0, reference: cur.last_reference, aki_below: None, ruby_below: None, pending: cur.pending + pp.space_after, grid_next: None };
+    let above = Above {
+        top: y,
+        baseline: y,
+        descent: 0.0,
+        reference: cur.last_reference,
+        aki_below: None,
+        ruby_below: None,
+        pending: cur.pending + pp.space_after,
+        grid_next: None,
+    };
     cur.band = Band { para: pi + 1, line0: out.frames[cur.fi].lines.len(), above: Some(above), tail: None };
 }
 
