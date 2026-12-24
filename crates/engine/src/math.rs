@@ -971,7 +971,7 @@ pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) ->
     } else if matches!(asset.mime.as_str(), "application/postscript" | "application/pdf" | "image/svg+xml") {
         // MathType data is read without regard to clipping paths, layers or page boxes, and the
         // equation replacing the graphic sits upright in its frame.
-        if g.clip.is_some() || is_turned(g) {
+        if g.clip.is_some() || is_turned(g) || frame_hides_part(it, g) {
             return None;
         }
         let bytes = asset.data.load().ok()?;
@@ -1002,6 +1002,21 @@ pub(crate) fn is_turned(g: &designcraft_doc::Graphic) -> bool {
     let [a, b, c, d, _, _] = g.xf.as_coeffs();
     // Written so that NaN counts as turned.
     !(a > 0.0 && d > 0.0 && b.abs() <= 1e-9 * a && c.abs() <= 1e-9 * d)
+}
+
+/// Whether the frame of `it` shows less than the whole of its graphic `g`: it is smaller or
+/// moved off it, or is not a plain rectangle.
+pub(crate) fn frame_hides_part(it: &designcraft_doc::Item, g: &designcraft_doc::Graphic) -> bool {
+    use designcraft_geom::{Rect, Shape};
+    // Points; covers rounding where the frame was made to the graphic's own size.
+    const TOLERANCE: f64 = 0.01;
+    let frame = it.inner_bounds();
+    let full = g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1));
+    let Some(shown) = g.shown_bounds(frame) else { return true };
+    let edges = [shown.x0 - full.x0, shown.y0 - full.y0, shown.x1 - full.x1, shown.y1 - full.y1];
+    // A rectangle fills its bounds. Written so that NaN counts as hidden.
+    let rectangle = (it.path.to_bezpath().area().abs() - frame.area()).abs() <= 1e-6 * frame.area();
+    !(rectangle && it.corners.is_none() && edges.iter().all(|e| e.abs() <= TOLERANCE))
 }
 
 /// Whether `it` already is an equation: a `math.svg` graphic with its LaTeX as alt text.

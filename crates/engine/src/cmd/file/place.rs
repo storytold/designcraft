@@ -11,7 +11,7 @@ use designcraft_doc::{ImageColor, ImageProfile};
 use designcraft_images::colour::ImageKind;
 
 use crate::cmd::imagecolor;
-use crate::cmd::links::{FileLink, give_placed};
+use crate::cmd::links::{FileLink, give_bytes, give_placed};
 use crate::cmd::native_links::Pending;
 
 pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
@@ -142,11 +142,12 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     let lid = s.doc()?.active_layer;
     let px = p.get("x").and_then(Value::as_f64);
     let py = p.get("y").and_then(Value::as_f64);
+    let file = link.as_deref().map(|l| FileLink::of(std::path::Path::new(l), before));
     // An equation made from an embedded file keeps it, as a converted graphic does; a linked one
     // has no bytes in the document to keep.
     let source = (link.is_none() || embed).then(|| {
         let asset = Asset { page: pdf_page, name: name.clone(), mime: mime.clone(), pixels: Some((pw, ph)), ..Default::default() };
-        (asset, link.as_deref().map(|l| FileLink::of(std::path::Path::new(l), before)))
+        (asset, file.clone())
     });
     if open_as_equation
         && target_frame.is_none()
@@ -157,7 +158,6 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Ok(res);
     }
-    let file = link.as_deref().map(|l| FileLink::of(std::path::Path::new(l), before));
     let mut asset = Asset { page: pdf_page, name, mime, pixels: Some((pw, ph)), pdf_crop, ..Default::default() };
     // The graphic's natural size: the box in points (the whole page when the box can't be found,
     // and then the document says so).
@@ -282,8 +282,7 @@ fn try_place_equation(
     };
     let size = crate::math::estimate_size(&latex, target_h);
     let source = source.map(|(mut asset, file)| {
-        // Embedding leaves no background work to do.
-        let _ = give_placed(&mut asset, bytes.to_vec(), file, true, document_of(s).as_deref());
+        give_bytes(&mut asset, bytes.to_vec(), file, true, document_of(s).as_deref());
         asset
     });
     let r = s.edit(|d, sel| {

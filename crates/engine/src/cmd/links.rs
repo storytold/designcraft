@@ -478,6 +478,7 @@ pub(crate) fn loaded_fingerprint(before: Option<Fingerprint>, bytes: &[u8]) -> O
 pub(crate) const UNVERIFIED_MTIME: i64 = i64::MIN;
 
 /// The file bytes for a graphic were just read from.
+#[derive(Clone)]
 pub(crate) struct FileLink {
     /// The file's absolute path.
     path: String,

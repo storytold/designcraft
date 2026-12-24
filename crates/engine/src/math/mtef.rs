@@ -1681,6 +1681,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_frame_that_shows_only_part_of_a_graphic_keeps_the_graphic() {
+        use designcraft_geom::corners::{Corner, CornerOptions, CornerShape};
+        use designcraft_geom::{Rect, shapes};
+        type Change = fn(&mut designcraft_doc::Item, Rect);
+        let changes: [(&str, bool, Change); 6] = [
+            ("larger frame", true, |it, r| it.path = shapes::rectangle(r.inflate(5.0, 5.0))),
+            ("narrower frame", false, |it, r| it.path = shapes::rectangle(Rect::new(r.x0, r.y0, r.x1 - 1.0, r.y1))),
+            ("shorter frame", false, |it, r| it.path = shapes::rectangle(Rect::new(r.x0, r.y0 + 1.0, r.x1, r.y1))),
+            ("frame beside the graphic", false, |it, r| it.path = shapes::rectangle(r + designcraft_geom::Vec2::new(r.width() * 2.0, 0.0))),
+            ("oval frame", false, |it, r| it.path = shapes::ellipse(r)),
+            ("rounded corners", false, |it, _| it.corners = CornerOptions { corners: [Corner { shape: CornerShape::Rounded, size: 8.0 }; 4] }),
+        ];
+        for (name, converts, change) in changes {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let r = place_pdf(&mut s, &mathtype_pdf(""), serde_json::json!({}));
+            let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+            s.edit(|d, _| {
+                let it = d.item_mut(id).unwrap();
+                let full = it.inner_bounds();
+                change(it, full);
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            let before = s.doc().unwrap().doc.item(id).unwrap().clone();
+            assert_eq!(crate::math::equation(&s.doc().unwrap().doc, id).is_some(), converts, "dialog: {name}");
+            let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+            assert_eq!(conv["converted"] == serde_json::json!([id.0]), converts, "convert: {name}");
+            if converts {
+                continue;
+            }
+            assert_eq!(conv["skipped"], serde_json::json!([id.0]), "convert: {name}");
+            assert!(s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "x"})).is_err(), "insert: {name}");
+            assert_eq!(s.doc().unwrap().doc.item(id).unwrap(), &before, "{name}");
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_directly_placed_equation_keeps_an_embedded_source() {
