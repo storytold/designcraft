@@ -230,8 +230,9 @@ fn load_prefs(app: &mut DesignApp) {
     // Engine preferences (Preferences dialog, favourites…) live beside the UI state.
     if let Some(p) = prefs_path().map(|p| p.with_file_name("prefs.json"))
         && let Ok(bytes) = std::fs::read(&p)
-        && let Ok(prefs) = serde_json::from_slice::<designcraft_engine::Prefs>(&bytes)
+        && let Ok(mut prefs) = serde_json::from_slice::<designcraft_engine::Prefs>(&bytes)
     {
+        prefs.sanitize();
         app.session.prefs = prefs;
     }
 }
@@ -746,6 +747,16 @@ fn main() -> std::process::ExitCode {
                     app.status(format!("Recovered {n} unsaved document{} from the last session.", if n == 1 { "" } else { "s" }));
                 }
                 load_prefs(&mut app);
+                // Before the files below open, so their open follows the saved colour policies and Ask toggles.
+                app.apply_saved_color_settings();
+                // Named presets live in files beside the preferences; the legacy lists in prefs.json move there once.
+                // Without saved preferences or a config folder they stay in the session's in-memory place.
+                if !no_prefs()
+                    && let Some(dir) = profile::config_dir()
+                {
+                    app.session.set_preset_place(designcraft_engine::presets::Place::Folder(Some(dir)));
+                    designcraft_engine::presets::migrate_legacy(&mut app.session);
+                }
                 // The theme the Craft apps share; without saved preferences it stays in memory.
                 if !no_prefs() {
                     app.appearance = designcraft_ui_egui::appearance::Appearance::open(&cc.egui_ctx);

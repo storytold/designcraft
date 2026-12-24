@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::attrs::{NumberStyle, Position};
 use crate::ids::StoryId;
 use crate::item::FirstBaseline;
-use crate::story::{BASIC_PARAGRAPH, CharFormat, NO_CHAR_STYLE, ParaFormat, Story};
+use crate::marks::FootnoteKind;
+use crate::story::{BASIC_PARAGRAPH, NO_CHAR_STYLE, ParaFormat, Story};
 
 /// Footnote reference character (the number shown in the text).
 pub const FOOTNOTE_REF: char = '\u{E00A}';
@@ -253,8 +254,7 @@ impl FootnoteOptions {
 impl Story {
     /// Index (in [`Story::notes`]) of the footnote whose reference is the k-th reference before `pos`.
     pub fn notes_before(&self, pos: usize) -> usize {
-        let pos = crate::story::floor_char_boundary(&self.text, pos);
-        self.text[..pos].matches(FOOTNOTE_REF).count()
+        self.point_index_before::<FootnoteKind>(pos)
     }
 
     pub fn note(&self, id: u64) -> Option<&Footnote> {
@@ -271,57 +271,21 @@ impl Story {
     /// Byte offset of a footnote's reference character.
     pub fn note_anchor(&self, id: u64) -> Option<usize> {
         let k = self.notes.iter().position(|n| n.id == id)?;
-        self.text.match_indices(FOOTNOTE_REF).nth(k).map(|(i, _)| i)
+        self.point_pos::<FootnoteKind>(k)
     }
 
     /// Insert a footnote reference at `pos` with the given footnote text. Returns the footnote
     /// id, or `None` if the story has no footnote for the new reference.
     pub fn insert_note(&mut self, pos: usize, text: &str, para: ParaFormat) -> Option<u64> {
-        let pos = crate::story::floor_char_boundary(&self.text, pos.min(self.len()));
+        let pos = crate::story::floor_char_boundary(&self.text, pos);
         let fmt = self.char_format_at(pos).clone();
-        self.insert_with(pos, &FOOTNOTE_REF.to_string(), fmt);
-        // A file may hold fewer footnotes than references; give every reference one.
-        self.fix_notes();
-        let k = self.notes_before(pos);
-        let note = Arc::make_mut(self.notes.get_mut(k)?);
-        note.text = Story::with_text(StoryId(0), text, para);
-        Some(note.id)
+        let text = Story::with_text(StoryId(0), text, para);
+        let k = self.insert_point_with::<FootnoteKind>(pos, fmt, |blank| Footnote { id: blank.id, text });
+        self.notes.get(k).map(|n| n.id)
     }
 
-    pub(crate) fn next_note_id(&self) -> u64 {
-        crate::ids::next_local_id(self.notes.iter().map(|n| n.id))
-    }
-
-    /// Insert empty footnotes for `n` new reference characters before which `k` references sit.
-    pub(crate) fn notes_inserted(&mut self, k: usize, n: usize) {
-        // The largest id so far, kept as ids are given out (finding it again for every new note
-        // was quadratic in a batch); past the largest id, the free-id search as before.
-        let mut max = self.notes.iter().map(|x| x.id).max().unwrap_or(0);
-        for i in 0..n {
-            let id = max.checked_add(1).unwrap_or_else(|| self.next_note_id());
-            max = max.max(id);
-            let mut text = Story::new(StoryId(0));
-            text.chars[0].format = CharFormat::default();
-            self.notes.insert((k + i).min(self.notes.len()), Arc::new(Footnote { id, text }));
-        }
-    }
-
-    /// Make the footnote list match the reference characters (after wholesale text changes).
-    pub fn fix_notes(&mut self) {
-        let n = self.text.matches(FOOTNOTE_REF).count();
-        if n < self.notes.len() {
-            self.notes.truncate(n);
-        } else if n > self.notes.len() {
-            let k = self.notes.len();
-            self.notes_inserted(k, n - k);
-        }
-    }
-
+    /// Footnote ids are unique and footnote texts are sound (the counts are checked by `check_points`).
     pub(crate) fn check_notes(&self) -> Result<(), String> {
-        let n = self.text.matches(FOOTNOTE_REF).count();
-        if n != self.notes.len() {
-            return Err(format!("story {}: {n} footnote references, {} footnotes", self.id.0, self.notes.len()));
-        }
         let mut ids = std::collections::HashSet::new();
         for note in &self.notes {
             if !ids.insert(note.id) {
@@ -360,7 +324,8 @@ impl crate::Document {
         let loc = self.find(id)?;
         let crate::SpreadRef::Doc(si) = loc.spread else { return None };
         let sp = self.spread(loc.spread)?;
-        let c = self.item_at(&loc)?.bounds().center();
+        // A group's transform moves its members, so measure under the parent groups.
+        let c = self.item_at(&loc)?.bounds_under(self.parent_xf(&loc)).unwrap_or_default().center();
         Some(self.first_page_of_spread(si) + sp.page_at_x(c.x).unwrap_or(0))
     }
 }

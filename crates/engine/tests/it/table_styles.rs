@@ -637,3 +637,62 @@ fn deleting_a_region_cell_style_without_preserve_formatting_keeps_the_paragraph_
     s.execute("style.cell.delete", &json!({"name": "Head", "preserveFormatting": false})).unwrap();
     assert_eq!(styles(&header(&s)), before, "stripping the region style keeps the cell's paragraph style");
 }
+
+#[test]
+fn deleting_a_region_cell_style_without_preserve_formatting_gives_its_cells_the_body_style() {
+    let (mut s, sid, table) = table_session();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Black]", "insets": 6})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Left", "insets": 12})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "leftColumn": "Left"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    // One left column cell holds the style from its region, the other also applied it itself.
+    s.execute("style.cell.apply", &json!({"name": "Left", "table": table, "row": 1, "col": 0})).unwrap();
+
+    s.execute("style.cell.delete", &json!({"name": "Left", "preserveFormatting": false})).unwrap();
+    let t = &s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table];
+    for r in 0..2 {
+        let cell = t.cell(r, 0).unwrap();
+        assert_eq!((cell.style.as_str(), cell.style_direct, cell.fill.as_str(), cell.insets), ("Body", false, "[Black]", [6.0; 4]), "row {r}");
+    }
+}
+
+#[test]
+fn a_region_style_takes_over_a_stripped_cell_without_its_edge_priority_or_half_its_hand_set_fill() {
+    let (mut s, sid, table) = table_session();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Paper]", "tint": 0.25})).unwrap();
+    let left = json!({"name": "Left", "fill": "[Black]", "tint": 0.75, "stroke": {"weight": 2, "color": "[Black]"}});
+    s.execute("style.cell.create", &left).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "leftColumn": "Left"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    // Edges changed by hand and set back to the style's stroke keep a drawing priority.
+    for color in ["[Paper]", "[Black]"] {
+        s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "stroke": {"weight": 2, "color": color, "edges": ["all"]}})).unwrap();
+    }
+    s.execute("table.setCell", &json!({"table": table, "row": 1, "col": 0, "tint": 0.5})).unwrap();
+    let cell = |s: &Session, r: usize| s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(r, 0).unwrap().clone();
+    let blank = Cell::default();
+    assert_ne!(cell(&s, 0).stroke_priorities, blank.stroke_priorities);
+    let hand = cell(&s, 1);
+
+    s.execute("style.cell.delete", &json!({"name": "Left", "preserveFormatting": false})).unwrap();
+    let stripped = cell(&s, 0);
+    assert_eq!((stripped.style.as_str(), stripped.strokes), ("Body", blank.strokes));
+    assert_eq!(stripped.stroke_priorities, blank.stroke_priorities, "a stripped edge must not outrank the table's stroke pattern");
+    let kept = cell(&s, 1);
+    assert_eq!((kept.fill, kept.fill_tint), (hand.fill, hand.fill_tint), "the hand-set fill stays whole");
+}
+
+#[test]
+fn a_tint_within_the_tolerance_of_the_deleted_styles_is_not_a_hand_set_fill() {
+    let (mut s, sid, table) = table_session();
+    s.execute("style.cell.create", &json!({"name": "Body", "fill": "[Paper]", "tint": 0.25})).unwrap();
+    s.execute("style.cell.create", &json!({"name": "Left", "fill": "[Black]", "tint": 0.75})).unwrap();
+    s.execute("style.table.create", &json!({"name": "Data", "body": "Body", "leftColumn": "Left"})).unwrap();
+    s.execute("style.table.apply", &json!({"name": "Data", "table": table})).unwrap();
+    // A tint a hair off the style's, as a number typed in can be.
+    s.execute("table.setCell", &json!({"table": table, "row": 0, "col": 0, "tint": 0.7500001})).unwrap();
+
+    s.execute("style.cell.delete", &json!({"name": "Left", "preserveFormatting": false})).unwrap();
+    let cell = s.doc().unwrap().doc.story(StoryId(sid)).unwrap().tables[&table].cell(0, 0).unwrap().clone();
+    assert_eq!((cell.style.as_str(), cell.fill.as_str(), cell.fill_tint), ("Body", "[Paper]", 0.25));
+}

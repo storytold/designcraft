@@ -1228,6 +1228,7 @@ mod adjust_tests {
         );
         s.edit(|d, _| {
             let graphic = designcraft_doc::Graphic {
+                transparency: Default::default(),
                 layer_options: None,
                 asset: designcraft_doc::AssetId(1),
                 size: (40.0, 30.0),
@@ -1238,6 +1239,7 @@ mod adjust_tests {
                 crop: [0.0; 4],
                 wrap: Default::default(),
                 fill: designcraft_doc::Fill::none(),
+                color: None,
             };
             d.item_mut(gf_id).unwrap().content = designcraft_doc::Content::Graphic(graphic);
             Ok(())

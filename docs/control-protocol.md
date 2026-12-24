@@ -47,7 +47,8 @@ are not checked; the package it writes is), as is input it queues that would, an
 | `engine.execute` / `ui.menu.invoke` | `{command, params}` | Run any engine or UI command (see `engine.commands`). `ui.menu.invoke` without `params` acts like choosing the menu item: a command labelled "…" that takes parameters opens its dialog. A key the command's params description doesn't name is an error (`unknown parameter …`), not ignored |
 | `engine.commands` | — | Every command: id, label, menu path, shortcut, params doc, enabled |
 | `document.inspect` | — | Pages, spreads, items, stories (overset), styles, swatches, selection |
-| `ui.inspect` | — | Tool, UI state, view (zoom/origin), canvas rect, panel layout (`docking`), perf, Separations Preview (`separations`: plate, ink limit, each separated spread's plates), interface theme (`appearance`: the `window.appearance` report), the Control panel's mode (`controlBar.mode`: `page`, `text`, `table` or `object`) |
+| `object.levels` (through `engine.execute`) | `{ids?, content?}` | Transparency per level of the named or selected objects (with the Type tool and no `ids`: the frames showing the text): `{count, available, levels}`. `available` lists the levels every target has, in Effects panel order (`object`, `stroke`, `fill`, `text`; `graphic` alone for a Direct Selection of a placed graphic). `levels` has one entry per level any target has: `{level, opacity, blend, effects, mixed: {opacity, blend, effects}}`, where `effects` names the effects turned on (`dropShadow`, `innerGlow`, …) and a value the targets differ in is `null` with its `mixed` flag true. `content` stands for the Direct Selection of the graphic (default: the selection's). `object.opacity`, `object.effects`, the single-effect commands and `object.clearEffects` take `level` to edit one |
+| `ui.inspect` | — | Tool, UI state, view (zoom/origin), canvas rect, panel layout (`docking`), perf, Separations Preview (`separations`: plate, hidden and shown plates, ink limit, each separated spread's plates), interface theme (`appearance`: the `window.appearance` report), list panel selections (`listSelections`: `paragraphStyles`, `characterStyles`, `objectStyles`, `swatches` as names and `layers` as layer ids, each the active document's selected rows in the order they were picked; empty arrays when none), the Control panel's mode (`controlBar.mode`: `page`, `text`, `table` or `object`) |
 | `ui.docking` | — | The panel layout in use, the focused panel and the docking hit rects (see Shared panel docking) |
 | `ui.menu.list` / `ui.tool.list` | — | Menu tree / Tools panel groups |
 | `ui.tool.select` | `{tool}` | Select a tool (`selection`, `type`, `rectangleFrame`, …) |
@@ -79,6 +80,27 @@ selection.
 Data merge runs through `engine.execute` like any command: `data.source.select`, `data.fields`, `data.placeholder.add` /
 `.remove`, `data.options`, `data.preview` / `data.preview.stop`, `data.merge`. `data.merge` creates and activates a new
 merged document; the template stays as it was ([agents.md](agents.md#data-merge)).
+
+Story markers are read with `story.marks {story?, table?, row?, col?, from?, to?}`, which changes nothing and adds no
+undo step. It lists the point markers of a story, or of one of its table cells when `table`, `row` and `col` are all
+given: footnotes, endnotes, editorial notes, text anchors, cross-references, index markers and anchored objects, each
+as `{kind, pos, index, id?, target?, caption?}` (`pos` a byte offset in that text, `index` its place in that kind's list, `id`
+for kinds with ids, `target` the anchor a cross-reference points to, `caption` the item id of an anchored object's caption). `spans: [{start, end, conditions, change}]` are
+the stretches of text with conditions or a tracked change. `from` and `to` limit both lists to the characters that
+start inside them; `story` defaults to the story of the text selection.
+
+Document structure runs through `engine.execute` too: `xml.tags`, `xml.tag`, `xml.addUntagged`, `xml.newElement`,
+`xml.moveElement`, `xml.deleteElement`, `xml.setAttribute`, and `xml.structure` to read the tree back
+([agents.md](agents.md#structure-and-tags)).
+
+Linked files work the same way: `links.list`, `links.summary` (what is missing, modified or still being checked),
+`links.relink` (`asset`, `item` or `story`; `findOthers`), `links.relinkFolder`, `links.findMissing`, `links.update`,
+`links.unlink`, `links.embed`, `links.unembed` and `links.goTo` ([linked-artwork.md](linked-artwork.md)). The window's
+prompts over them are UI commands: `links.findMissingDialog` opens Find Missing Links (desktop, when a graphic is
+missing), `links.relinkExtensionDialog {asset?}` opens Relink File Extension (desktop), and
+`links.searchChosenFolder {on?}` sets Search for Missing Links in the Chosen Folder (toggles without `on`) and returns
+`{on}`. The warnings on open and before output are dialogs (`linkWarning`, `linkCheckOutput`); `ui.dialog.cancel`
+closes them.
 
 Headless window screenshots (locked screen, hidden window): `cargo run -p designcraft-ui-egui --example ui_shot -- script.jsonl`, where each line is one of the requests above, `{"shot": "/abs/out.png"}` or `{"steps": n}` (renders the whole UI offscreen with wgpu).
 

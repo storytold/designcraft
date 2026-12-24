@@ -183,8 +183,46 @@ pub fn replace_with(path: impl AsRef<Path>, staged: impl AsRef<Path>) -> std::io
     let path = path.as_ref();
     touch(path);
     crate::file_access::check_write(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    copy_staged(path, staged.as_ref(), || Ok(()))
+}
+
+/// [`replace_with`], replacing the file only when `verify` passes. `verify` runs after staging,
+/// just before the flush and rename, with the cross-session write lock on `path` held through both
+/// (#4290).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn replace_checked(path: impl AsRef<Path>, staged: impl AsRef<Path>, verify: impl FnOnce() -> Result<(), String>) -> std::io::Result<()> {
+    let path = path.as_ref();
+    touch(path);
+    crate::file_access::check_write(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    let _lock = write_lock(path);
+    copy_staged(path, staged.as_ref(), verify)
+}
+
+/// The cross-session write lock on `path`, shared by every DesignCraft process of this user, so a
+/// second writer's check runs only after the first has renamed. `None` when it can't be taken
+/// (no lock folder, or no file locks on this system): the write then goes ahead unlocked, as
+/// `craft_atomic::atomic_write_checked_locked` does.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_lock(path: &Path) -> Option<craft_atomic::WriteLock> {
+    craft_atomic::WriteLock::hold(&locks_dir()?, path).ok()
+}
+
+/// Beside the recovery folder; tests keep their locks out of the home folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn locks_dir() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join("designcraft-test-locks"));
+    }
+    crate::recovery::default_dir().map(|d| d.with_file_name("locks"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_staged(path: &Path, staged: &Path, verify: impl FnOnce() -> Result<(), String>) -> std::io::Result<()> {
     let mut input = std::fs::File::open(staged)?;
-    crate::atomic::write_atomic_with(path, |file| std::io::copy(&mut input, file).map(|_| ()))
+    crate::atomic::write_atomic_with(path, |file| {
+        std::io::copy(&mut input, file)?;
+        verify().map_err(std::io::Error::other)
+    })
 }
 
 /// Could the file at `path` be opened for writing (without truncating it)? Inside the automation
@@ -371,13 +409,15 @@ pub(crate) fn digest_stream(input: impl std::io::Read) -> std::io::Result<[u8; 3
 }
 
 /// Stage a document, then verify its known disk version before the atomic writer flushes and
-/// replaces it. A refused check cleans up staging and never replaces the destination.
+/// replaces it, holding the cross-session write lock through both. A refused check cleans up
+/// staging and never replaces the destination.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_file_checked(path: impl AsRef<Path>, bytes: &[u8], verify: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     use std::io::Write;
     let path = path.as_ref();
     touch(path);
     crate::file_access::check_write(path)?;
+    let _lock = write_lock(path);
     crate::atomic::write_atomic_with(path, |file| {
         file.write_all(bytes)?;
         verify().map_err(std::io::Error::other)
