@@ -192,7 +192,7 @@ fn paste_over_with<T>(
         let ts = styles.table_style_of(t);
         let owners = t.owners();
         let nc = t.ncols();
-        let (mut cells, mut skipped) = (0usize, 0usize);
+        let (mut written, mut skipped) = (Vec::new(), 0usize);
         for i in 0..rows {
             for j in 0..cols {
                 let (r, c) = (r0 + i, c0 + j);
@@ -203,15 +203,16 @@ fn paste_over_with<T>(
                 let regions = ts.region_styles(t, r, c);
                 let landing = Landing { cells: &styles.cell, regions: &regions };
                 if t.cell_mut(r, c).is_some_and(|cell| write(&ready, cell, i, j, &landing)) {
-                    cells += 1;
+                    written.push((r, c));
                 } else {
                     skipped += 1;
                 }
             }
         }
+        let cells = written.len();
         let area = t.expand_range(CellRange::new(r0, c0, r0 + rows - 1, c0 + cols - 1));
         let (row, col) = t.owner(area.r0, area.c0);
-        crate::cmd::object::put_cells_on_layers(d, &cache, story, table, CellRange::new(r0, c0, r0 + rows - 1, c0 + cols - 1));
+        crate::cmd::object::put_cells_on_layers(d, &cache, story, table, written);
         let frame = sel.text.filter(|x| x.story == story).and_then(|x| x.frame);
         *sel = Selection {
             cells: Some(TableSel { story, table, range: area }),

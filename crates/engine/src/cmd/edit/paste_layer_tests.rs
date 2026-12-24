@@ -335,6 +335,33 @@ fn objects_in_a_pasted_cell_without_room_follow_the_last_frame() {
     assert!(grown > 25.0, "the frame grew for the row: {grown}");
 }
 
+/// Pasted text leaves a graphic cell alone, so the objects anchored in its hidden text stay where they are too.
+#[test]
+fn objects_in_a_cell_the_paste_skips_keep_their_layer() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    let (_, story, table, [_, above]) = table_over_two_frames(&mut s, [300.0, 60.0]);
+    let at = |col: u64| json!({"story": story, "table": table, "rows": [0, 0], "cols": [col, col]});
+    anchor_box_in_box(&mut s, json!({"story": story, "table": table, "row": 0, "col": 1, "pos": 0}));
+    s.edit(|d, _| {
+        let st = d.story_mut(designcraft_doc::StoryId(story.as_u64().unwrap())).unwrap();
+        let cell = st.find_table_mut(table.as_u64().unwrap()).unwrap().cell_mut(0, 1).unwrap();
+        cell.text.for_each_anchored_item_mut(&mut |it| it.layer = above);
+        Ok(json!({}))
+    })
+    .unwrap();
+    let before = cell_layers(&s, &story, &table);
+    assert_eq!(before[0].2[0], above);
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![255; 64] }.to_png();
+    run(&mut s, "table.select", at(1));
+    run(&mut s, "table.placeGraphic", json!({"base64": crate::cmd::file::base64_encode(&png), "name": "r.png"}));
+    assert_eq!(cell_layers(&s, &story, &table), before, "the graphic cell keeps its text");
+    run(&mut s, "table.select", at(0));
+    let r = run(&mut s, "edit.paste", json!({"text": "a\tb"}));
+    assert_eq!((&r["cells"], &r["skipped"]), (&json!(1), &json!(1)));
+    assert_eq!(cell_layers(&s, &story, &table), before, "not moved to the layer of the frame");
+}
+
 #[test]
 fn objects_in_a_row_copied_by_dragging_follow_the_frame_the_copy_lands_in() {
     let mut s = Session::new();

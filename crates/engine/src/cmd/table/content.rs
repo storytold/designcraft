@@ -97,7 +97,7 @@ fn copy_tracks(s: &mut Session, ts: TableSel, rows: bool, lo: usize, hi: usize, 
         // above would otherwise leave the caret's row number naming a different row.
         let range = t.track_range(!rows, at, n);
         let (row, col) = t.owner(range.r0, range.c0);
-        crate::cmd::object::put_cells_on_layers(d, &cache, ts.story, ts.table, range);
+        crate::cmd::object::put_cells_on_layers(d, &cache, ts.story, ts.table, range.cells());
         *selm = Selection {
             cells: Some(TableSel { range, ..ts }),
             text: Some(TextSel { story: ts.story, anchor: 0, focus: 0, frame, cell: Some(CellAddr { table: ts.table, row, col }) }),
