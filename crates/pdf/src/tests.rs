@@ -2464,6 +2464,33 @@ fn compression_downsamples_per_class_and_sets_jpeg_quality() {
     assert!(uncompressed(&k, opts).contains("/ColorSpace/DeviceCMYK"));
 }
 
+/// A CMYK JPEG without an APP14 marker stores its inks as they are, so it is not passed through
+/// to be inverted: its samples go in unchanged, with Image Color Settings too (#4990).
+#[test]
+fn an_unmarked_cmyk_jpeg_keeps_its_inks() {
+    let inks = [26, 242, 230, 0];
+    let unmarked = cmyk_jpeg(inks, None);
+    let mut d = doc_with_text("x");
+    place(&mut d, unmarked, (8, 8));
+    let id = d.spreads[0].items.iter().find(|i| i.graphic().is_some()).unwrap().id;
+    for intent in [None, Some(designcraft_color::cms::Intent::Perceptual)] {
+        if let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content {
+            g.color = intent.map(|i| designcraft_doc::ImageColor { intent: Some(i), ..Default::default() });
+        }
+        for standard in [Standard::None, Standard::PdfX4] {
+            let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { standard, ..Default::default() }).unwrap();
+            assert_eq!(image_dicts(&bytes), [(8, 8, "FlateDecode".into())], "{standard:?}, {intent:?}");
+            assert_eq!(image_xobjects(&bytes), [("DeviceCMYK".to_string(), inks.repeat(64))], "{standard:?}, {intent:?}");
+        }
+    }
+    // With the marker, the file's own bytes are still passed through.
+    let marked = cmyk_jpeg(inks, Some(0));
+    let mut d = doc_with_text("x");
+    place(&mut d, marked.clone(), (8, 8));
+    let pdf = export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap();
+    assert!(pdf.windows(marked.len()).any(|w| w == marked.as_slice()));
+}
+
 /// The grey class governs grey images; monochrome ones take the monochrome class and are never
 /// JPEG.
 #[test]

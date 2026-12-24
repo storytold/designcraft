@@ -1475,8 +1475,8 @@ impl Session {
         if self.tool_id() == "freeTransform" && self.active().is_some_and(|st| st.selection.content) {
             self.free_transform_frame();
         }
-        // Most commands retain all existing success passes. The typed opt-in is used only
-        // by combined numbering: a genuine handler edit still runs EVERY pass in order,
+        // Most commands retain all existing success passes. With the typed opt-in,
+        // a genuine handler edit still runs EVERY pass in order,
         // while a true no-op cannot accidentally settle unrelated pending document work.
         let run_success_passes = match spec.success_passes {
             cmd::SuccessPasses::Always => true,
