@@ -34,6 +34,7 @@ struct Mark {
     last_descent: f64,
     last_reference: f64,
     aki_below: Option<f64>,
+    ruby_below: Option<(usize, usize, f64)>,
     pending: f64,
     band: Band,
     grid_next: Option<(f64, f64)>,
@@ -47,7 +48,11 @@ fn bits(v: Option<f64>) -> Option<u64> {
     v.map(f64::to_bits)
 }
 
-fn above_bits(a: Option<Above>) -> Option<[Option<u64>; 6]> {
+fn ruby_below_bits(r: Option<(usize, usize, f64)>) -> Option<(usize, usize, u64)> {
+    r.map(|(fi, col, v)| (fi, col, v.to_bits()))
+}
+
+fn above_bits(a: Option<Above>) -> Option<[Option<u64>; 8]> {
     a.map(|a| {
         [
             Some(a.top.to_bits()),
@@ -56,6 +61,8 @@ fn above_bits(a: Option<Above>) -> Option<[Option<u64>; 6]> {
             Some(a.reference.to_bits()),
             bits(a.aki_below),
             Some(a.pending.to_bits()),
+            bits(a.grid_next.map(|(baseline, _)| baseline)),
+            bits(a.grid_next.map(|(_, end)| end)),
         ]
     })
 }
@@ -75,6 +82,7 @@ impl Mark {
             last_descent: c.last_descent,
             last_reference: c.last_reference,
             aki_below: c.aki_below,
+            ruby_below: c.ruby_below,
             pending: c.pending,
             band: c.band,
             grid_next: c.grid_next,
@@ -91,8 +99,10 @@ impl Mark {
             col: self.col,
             last_baseline: self.last_baseline,
             last_descent: self.last_descent,
+            after_table: false,
             last_reference: self.last_reference,
             aki_below: self.aki_below,
+            ruby_below: self.ruby_below,
             pending: self.pending,
             pi,
             band: self.band,
@@ -119,6 +129,7 @@ impl Mark {
             && self.last_descent.to_bits() == other.last_descent.to_bits()
             && self.last_reference.to_bits() == other.last_reference.to_bits()
             && bits(self.aki_below) == bits(other.aki_below)
+            && ruby_below_bits(self.ruby_below) == ruby_below_bits(other.ruby_below)
             && self.pending.to_bits() == other.pending.to_bits()
             && a.para == b.para
             && a.line0 == b.line0
@@ -234,6 +245,7 @@ impl Reuse<'_> {
         if old.frames != new.frames
             || old.direction != new.direction
             || old.vertical != new.vertical
+            || old.frame_grid != new.frame_grid
             || old.optical_margin != new.optical_margin
             || old.anchors != new.anchors
             || old.xrefs != new.xrefs
@@ -501,6 +513,9 @@ mod tests {
     /// A story of `paras` paragraphs of two to five lines, threaded through `frames` frames of 31
     /// lines each.
     fn threaded(paras: usize, frames: usize) -> (Document, StoryId, Vec<ItemId>) {
+        // Reuse counts require stable font inputs: initial catalog publication legitimately
+        // invalidates the whole composition. The integration regression covers that transition.
+        let _ = designcraft_fonts::FontDb::global().families();
         let mut d = Document::new(&NewDocument::default());
         let lid = d.default_layer();
         let text = (0..paras).map(|i| vec![SENTENCE; 2 + i % 4].join(" ")).collect::<Vec<_>>().join("\n");
@@ -708,6 +723,22 @@ mod tests {
             d.story_mut(sid).unwrap().delete(mid / 2..mid);
             check(&cache, &d, sid, what);
         }
+    }
+
+    /// A change of the story's frame grid moves its grid-aligned lines, so none is reused.
+    #[test]
+    fn a_changed_frame_grid_composes_the_story_whole() {
+        use designcraft_doc::{FrameGrid, GridAlign};
+        let (mut d, sid, _) = threaded(12, 3);
+        let s = d.story_mut(sid).unwrap();
+        s.format_paras(0..s.len(), |p| p.para.grid_align = Some(GridAlign::AllLines));
+        s.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+        let cache = Cache::new();
+        cache.get(&d, sid, None);
+        let s = d.story_mut(sid).unwrap();
+        s.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 11.0, ..Default::default() });
+        s.rev = s.rev.wrapping_add(1);
+        check(&cache, &d, sid, "a changed frame grid");
     }
 
     #[test]

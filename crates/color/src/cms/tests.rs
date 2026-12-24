@@ -42,7 +42,8 @@ fn shown(c: &Cms, [cy, m, y, k]: [f32; 4]) -> [f32; 3] {
 const FOGRA39_ANCHORS: [([f32; 4], [f32; 3]); 4] = [
     ([0.0, 50.0, 100.0, 0.0], [243.0, 146.0, 0.0]),
     ([0.0, 60.0, 100.0, 0.0], [239.0, 123.0, 0.0]),
-    ([0.0, 0.0, 0.0, 100.0], [28.0, 28.0, 27.0]),
+    // Independent reference in craft-cms/tests/fogra39.rs (predates the new profile).
+    ([0.0, 0.0, 0.0, 100.0], [29.0, 29.0, 27.0]),
     ([100.0, 100.0, 0.0, 0.0], [48.0, 38.0, 131.0]),
 ];
 
@@ -160,7 +161,10 @@ fn intents_differ() {
     let rel = c.srgb_to_cmyk(g, Intent::RelativeColorimetric);
     let abs = c.srgb_to_cmyk(g, Intent::AbsoluteColorimetric);
     assert!(rel.iter().sum::<f32>() > abs.iter().sum::<f32>() + 0.02, "{rel:?} vs {abs:?}");
+    // Compare media-relative accuracy without BPC: BPC deliberately moves even in-gamut
+    // colours, while perceptual mapping may preserve this chromatic colour more closely.
     // Perceptual compresses in-gamut saturated colours too (relative leaves them alone).
+    let c = cms_no_bpc();
     let red = lab::srgb_to_lab([0.8, 0.25, 0.25]);
     let pr = c.cmyk_to_lab(c.srgb_to_cmyk([0.8, 0.25, 0.25], Intent::Perceptual));
     let rr = c.cmyk_to_lab(c.srgb_to_cmyk([0.8, 0.25, 0.25], Intent::RelativeColorimetric));
@@ -228,6 +232,72 @@ fn proof_lut_matches_direct_proof() {
     // Out-of-gamut blue gets visibly duller in the proof.
     let b = c.proof_srgb([0.0, 0.0, 1.0], &p);
     assert!(de(b, [0.0, 0.0, 1.0]) > 5.0, "{b:?}");
+}
+
+/// The integer proof pass gives the f32 table's colours within 1 per channel: over a gradient
+/// through the whole cube, every value along the cube's edges (the gamut's corners and its most
+/// saturated colours), partly transparent pixels, and runs of a colour whose alpha changes.
+#[test]
+fn integer_proof_pass_matches_the_table() {
+    let c = cms();
+    // The f32 pass on one premultiplied pixel.
+    let reference = |lut: &ProofLut, px: [u8; 4]| -> [u8; 4] {
+        let a = px[3];
+        if a == 0 {
+            return px;
+        }
+        let k = 255.0 / a as f32;
+        let out = lut.apply8([px[0], px[1], px[2]].map(|v| ((v as f32 * k).round()).min(255.0) as u8));
+        let [r, g, b] = [0, 1, 2].map(|i| ((out[i] as u32 * a as u32 + 127) / 255) as u8);
+        [r, g, b, a]
+    };
+    let mut colours: Vec<[u8; 3]> = vec![];
+    let steps: Vec<u8> = (0..=255).step_by(15).chain([1, 128, 254]).collect();
+    for &r in &steps {
+        for &g in &steps {
+            for &b in &steps {
+                colours.push([r, g, b]);
+            }
+        }
+    }
+    for v in 0..=255u8 {
+        for (x, y) in [(0, 0), (0, 255), (255, 0), (255, 255)] {
+            colours.extend([[v, x, y], [x, v, y], [x, y, v]]);
+        }
+    }
+    let mut pixels = vec![];
+    for rgb in &colours {
+        for a in [255u8, 254, 128, 3, 0, 255] {
+            let px = rgb.map(|v| ((v as u32 * a as u32 + 127) / 255) as u8);
+            // Twice: the second one repeats the first.
+            for _ in 0..2 {
+                pixels.extend([px[0], px[1], px[2], a]);
+            }
+        }
+    }
+    let setups = [
+        ProofSetup::default(),
+        ProofSetup { simulate_paper: true, ..Default::default() },
+        ProofSetup { target: ProofTarget::Protanopia, ..Default::default() },
+        ProofSetup { target: ProofTarget::LegacyMacRgb, ..Default::default() },
+        ProofSetup { target: ProofTarget::Srgb, ..Default::default() },
+    ];
+    for setup in setups {
+        let lut = c.proof_lut(&setup);
+        let mut fast = pixels.clone();
+        lut.apply_premul(&mut fast);
+        let mut changed = 0;
+        for (input, out) in pixels.as_chunks::<4>().0.iter().zip(fast.as_chunks::<4>().0) {
+            let want = reference(&lut, *input);
+            assert_eq!(out[3], input[3], "{setup:?}: alpha kept");
+            let off = (0..3).map(|i| out[i].abs_diff(want[i])).max().unwrap_or(0);
+            assert!(off <= 1, "{setup:?}: {input:?} gave {out:?}, the table {want:?}");
+            changed += usize::from(out != input);
+        }
+        if setup.target != ProofTarget::Srgb {
+            assert!(changed > pixels.len() / 64, "{setup:?}: the proof changed the colours");
+        }
+    }
 }
 
 #[test]

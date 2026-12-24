@@ -146,6 +146,7 @@ fn every_command_that_reads_a_path_is_refused_outside_the_read_root() {
         ("file.place", json!({"path": outside("pic.png")})),
         ("place.load", json!({"path": outside("pic.png")})),
         ("place.styles", json!({"path": outside("tags.xml")})),
+        ("place.sheets", json!({"path": outside("book.xlsx")})),
         ("links.relink", json!({"asset": asset, "path": outside("pic.png")})),
         ("links.relinkFolder", json!({"dir": s(&base.join("outside"))})),
         ("media.options", json!({"poster": {"path": outside("pic.png")}})),
@@ -221,6 +222,8 @@ fn every_writing_command_is_refused_outside_the_write_root() {
         ("file.saveAs", "path"),
         ("file.saveACopy", "path"),
         ("file.exportPdf", "path"),
+        ("file.exportPng", "path"),
+        ("file.exportJpeg", "path"),
         ("file.exportEpub", "path"),
         ("file.exportFixedEpub", "path"),
         ("file.exportHtml", "path"),
@@ -240,6 +243,8 @@ fn every_writing_command_is_refused_outside_the_write_root() {
     // A book with a chapter to export, so `book.exportPdf` gets as far as its path.
     run_ok(&mut server, "book.new", json!({"path": inside("first.dcbook")}));
     run_ok(&mut server, "book.add", json!({"path": s(&base.join("in/doc.designcraft"))}));
+    // Saved, so `book.new` below is refused for its path rather than for the open book's unsaved change.
+    run_ok(&mut server, "book.save", json!({}));
     for (command, key) in &writes {
         let target = if *key == "dir" { outside("folder") } else { outside(&format!("out-{command}")) };
         refused(&mut server, command, json!({*key: target}), "outside the write root");
