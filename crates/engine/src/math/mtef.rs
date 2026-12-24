@@ -688,7 +688,17 @@ fn emit_tmpl(selector: u8, variation: u16, slots: &[MtefNode], out: &mut String)
     }
 }
 
-fn emit_fence(selector: u8, variation: u16, slots: &[MtefNode], out: &mut String) -> Option<()> {
+/// The leading LINE/PILE slots of a template's object list, if nothing but up to `max_chars` CHAR
+/// records (its fence or operator symbols) follows them.
+fn split_slots(objects: &[MtefNode], max_chars: usize) -> Option<&[MtefNode]> {
+    let count = objects.iter().take_while(|o| matches!(o, MtefNode::Line(_) | MtefNode::Pile { .. })).count();
+    let (slots, chars) = objects.split_at_checked(count)?;
+    (chars.len() <= max_chars && chars.iter().all(|c| matches!(c, MtefNode::Char { .. }))).then_some(slots)
+}
+
+fn emit_fence(selector: u8, variation: u16, objects: &[MtefNode], out: &mut String) -> Option<()> {
+    // ParBoxClass: main slot, then the optional left and right fence characters.
+    let slots = split_slots(objects, 2)?;
     if slots.len() != 1 {
         return None;
     }
@@ -733,8 +743,10 @@ fn emit_frac(slots: &[MtefNode], out: &mut String) -> Option<()> {
     push_bounded(out, "}")
 }
 
-fn emit_big_op(selector: u8, variation: u16, slots: &[MtefNode], out: &mut String) -> Option<()> {
-    // BigOpBoxClass slot order: slot 0 = main body, slot 1 = upper limit, slot 2 = lower limit.
+fn emit_big_op(selector: u8, variation: u16, objects: &[MtefNode], out: &mut String) -> Option<()> {
+    // BigOpBoxClass slot order: slot 0 = main body, slot 1 = upper limit, slot 2 = lower limit,
+    // then the operator character.
+    let slots = split_slots(objects, 1)?;
     if !(1..=3).contains(&slots.len()) {
         return None;
     }
@@ -1566,6 +1578,34 @@ mod tests {
                 assert_eq!(emit(selector, n), None, "selector {selector}, {n} slots");
             }
         }
+    }
+
+    #[test]
+    fn fences_and_big_ops_may_end_in_their_symbol_characters() {
+        // MathType writes the fence or operator characters (typeface 22, fnEXPAND) after the slots.
+        let latex = |selector: u8, slots: &[Vec<u8>]| {
+            let mut v = mtef_header();
+            v.extend(mtef_line(&mtef_tmpl(selector, 0, slots)));
+            v.push(0);
+            mtef_to_latex(&v)
+        };
+        let line = |ch: char| mtef_line(&mtef_char(ch));
+        let sym = |ch: char| mtef_char_tf(ch, 22);
+
+        let fence = latex(1, &[line('a'), sym('('), sym(')')]).unwrap();
+        assert_eq!(fence.trim(), r"\left(a\right)");
+        assert!(latex(1, &[sym('('), sym(')')]).is_none(), "no slot");
+        assert!(latex(1, &[line('a'), line('b'), sym('('), sym(')')]).is_none(), "two slots");
+        assert!(latex(1, &[line('a'), sym('('), sym(')'), sym(')')]).is_none(), "three characters");
+        assert!(latex(1, &[sym('('), line('a'), sym(')')]).is_none(), "character before the slot");
+
+        let sum = latex(16, &[line('x'), line('n'), line('i'), sym('\u{2211}')]).unwrap();
+        assert_eq!(sum.trim(), r"\sum_{i}^{n} x");
+        let body_only = latex(16, &[line('x'), sym('\u{2211}')]).unwrap();
+        assert_eq!(body_only.trim(), r"\sum x");
+        assert!(latex(16, &[sym('\u{2211}')]).is_none(), "no slot");
+        assert!(latex(16, &[line('x'), line('n'), line('i'), line('j'), sym('\u{2211}')]).is_none(), "four slots");
+        assert!(latex(16, &[line('x'), sym('\u{2211}'), sym('\u{2211}')]).is_none(), "two characters");
     }
 
     #[test]

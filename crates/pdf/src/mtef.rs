@@ -19,6 +19,8 @@ const MAX_OBJECTS_SCANNED: usize = 4096;
 const MAX_CONTENTS_STREAMS: usize = 64;
 /// Maximum Form XObject nesting depth.
 const MAX_XOBJECT_DEPTH: usize = 16;
+/// How many `Parent` links are followed to find a page's inherited resources.
+const MAX_PAGE_TREE_DEPTH: usize = 16;
 
 /// Extract raw MTEF bytes or a `MathType!MTEF!...` text block from a PDF file for `page` (0-based).
 ///
@@ -220,7 +222,7 @@ fn resolve_page_resources<'a>(pdf: &'a Pdf, page_dict: &Dict<'a>) -> Result<Opti
     }
     let mut node = page_dict.clone();
     let mut seen_parents = HashSet::new();
-    for _ in 0..MAX_XOBJECT_DEPTH {
+    for _ in 0..MAX_PAGE_TREE_DEPTH {
         if !node.contains_key(b"Parent") {
             return Ok(None);
         }
