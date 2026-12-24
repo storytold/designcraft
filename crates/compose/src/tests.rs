@@ -9663,36 +9663,46 @@ fn upright_glyphs_hang_on_the_line_centre() {
     assert!((ink.x0 - l.glyphs[0].x - 2.4).abs() < 1e-6, "{ink:?} {}", l.glyphs[0].x);
 }
 
-/// The kana of the supplementary plane (hentaigana, the small kana extension) are set as other
-/// kana are: upright in vertical text, and a line may break between two of them. They were
-/// turned on their side, and a row of them was kept together as a roman word is.
+/// Hentaigana and the other kana of the supplementary plane (U+1AFF0 to U+1B16F) are set as
+/// kana are. All stand upright in vertical text; they were turned on their side. A line may break
+/// between two hentaigana, where a row of them was kept together as a roman word is. A small kana
+/// among them starts no line, as っ starts none, and the tone letters stay together as letters do.
 #[test]
 fn supplementary_kana_stand_upright_and_break_as_kana_do() {
     const FAMILY: &str = "DC Test Supplementary Kana";
-    let kana = ['あ', '\u{1AFF0}', '\u{1B001}', '\u{1B100}', '\u{1B150}'];
-    let glyphs: Vec<(char, char)> = kana.iter().chain(&['A']).map(|&c| (c, 'o')).collect();
+    let (tone, hentaigana, small) = ('\u{1AFF0}', ['\u{1B001}', '\u{1B100}'], ['\u{1B132}', '\u{1B150}', '\u{1B167}']);
+    let kana: Vec<char> = [tone].into_iter().chain(hentaigana).chain(small).collect();
+    let glyphs: Vec<(char, char)> = kana.iter().chain(&['あ', 'っ', 'A']).map(|&c| (c, 'o')).collect();
     designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(FAMILY, &glyphs).unwrap());
     let text: String = kana.iter().collect();
     let (l, _) = vertical_line(FAMILY, &text, |_| {});
     let upright: Vec<(char, bool)> = l.glyphs.iter().filter(|g| g.len > 0).map(|g| (text[g.byte..].chars().next().unwrap(), g.upright)).collect();
     assert!(upright.len() == kana.len() && upright.iter().all(|&(_, up)| up), "{upright:?}");
 
-    // Three あ and then five of one character, all as wide, in a frame that holds five: how many
-    // the first line takes.
-    let first_line = |tail: char, composer: Composer| {
-        let text = format!("あああ{}", tail.to_string().repeat(5));
-        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 36.0, 200.0), ParaAttrs { composer: Some(composer), ..Default::default() });
+    // `text` in characters all as wide, in a frame that holds five: the lines it is set in.
+    let lines = |text: &str, composer: Composer| -> Vec<String> {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 36.0, 200.0), ParaAttrs { composer: Some(composer), ..Default::default() });
         d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
             f.over.font_family = Some(FAMILY.into());
             f.over.size = Some(12.0);
         });
-        all_lines(&compose_story(&d, sid, &ComposeOptions::default()))[0].glyphs.iter().filter(|g| g.len > 0).count()
+        all_lines(&compose_story(&d, sid, &ComposeOptions::default())).iter().map(|l| text[l.range.clone()].to_owned()).collect()
     };
     for composer in [Composer::Japanese, Composer::Paragraph, Composer::SingleLine] {
+        // Three あ and then five of one character: how many characters the first line takes.
+        let first = |c: char| lines(&format!("あああ{}", c.to_string().repeat(5)), composer)[0].chars().count();
         // A roman word goes to the next line whole; kana fill the line.
-        assert!(first_line('A', composer) < first_line('あ', composer), "{composer:?}");
-        for &c in &kana[1..] {
-            assert_eq!(first_line(c, composer), first_line('あ', composer), "{composer:?} {c:?}");
+        assert!(first('A') < first('あ'), "{composer:?}");
+        assert_eq!(first(tone), first('A'), "{composer:?}: the tone letters stay together");
+        for c in hentaigana {
+            assert_eq!(first(c), first('あ'), "{composer:?} {c:?}");
+        }
+        // The sixth character would start the second line: an ordinary kana does, a small one does not.
+        let second = |c: char| lines(&format!("あああああ{c}ああ"), composer)[1].chars().next();
+        assert_eq!(second(hentaigana[0]), Some(hentaigana[0]), "{composer:?}");
+        assert_ne!(second('っ'), Some('っ'), "{composer:?}");
+        for c in small {
+            assert_ne!(second(c), Some(c), "{composer:?} {c:?}");
         }
     }
 }
