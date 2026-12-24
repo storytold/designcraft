@@ -13791,6 +13791,69 @@ fn spaces_at_the_end_of_a_paragraph_take_no_room() {
     }
 }
 
+/// The visible lines of `text` (hyphenation off) in a frame `width` wide, checked to fit it. A
+/// ragged line may overrun by 1% of its last word, which is far less than one word space.
+fn lines_that_fit(text: &str, width: f64, composer: Composer, align: Align) -> Vec<String> {
+    let para = ParaAttrs { composer: Some(composer), align: Some(align), hyphenate: Some(false), ..Default::default() };
+    let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, width, 700.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    for l in &lines {
+        let end = l.glyphs.iter().filter(|g| g.visible && !text[g.byte..].starts_with([' ', '\u{2028}'])).map(|g| g.x + g.adv).fold(0.0, f64::max);
+        assert!(end <= width + 1.0, "{composer:?} {align:?}: {:?} ends at {end} in {width}", &text[l.range.clone()]);
+    }
+    lines.iter().map(|l| text[l.range.clone()].to_string()).collect()
+}
+
+#[test]
+fn spaces_after_a_forced_line_break_take_room_on_the_next_line() {
+    let text = format!("First\u{2028}    {LOREM}");
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        for align in [Align::Left, Align::LeftJustified] {
+            for width in (100..300).step_by(10) {
+                let lines = lines_that_fit(&text, f64::from(width), composer, align);
+                assert!(lines[1].starts_with("    Typography"), "{composer:?} {align:?} {width}: {:?}", lines[1]);
+                assert!(lines.iter().all(|l| !l.trim().is_empty()), "{composer:?} {align:?} {width}: {lines:?}");
+            }
+        }
+    }
+}
+
+/// A word that fits the measure, but not after the spaces typed before it, goes to the next line.
+#[test]
+fn a_word_too_wide_after_the_spaces_that_follow_a_forced_line_break_wraps() {
+    let word = "Typographically";
+    let (d, sid, _) = doc_with(word, Rect::new(0.0, 0.0, 500.0, 100.0), ParaAttrs::default());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = all_lines(&cs)[0];
+    let width = l.end_x - l.x0 + 2.0;
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        for align in [Align::Left, Align::LeftJustified] {
+            let lines = lines_that_fit(&format!("One\u{2028}    {word} two"), width, composer, align);
+            assert!(lines.iter().any(|l| l.trim() == word), "{composer:?} {align:?}: {lines:?}");
+        }
+    }
+}
+
+/// The paragraph composer doesn't leave a line empty at the spaces after a forced line break to set
+/// the lines below it better.
+#[test]
+fn no_line_is_left_empty_at_the_spaces_after_a_forced_line_break() {
+    let text = "a\u{2028}    ab mmmmmm mmmmmmmmmm";
+    let glyphs = shape_for_script_test(text);
+    let adv = |s: &str| {
+        let at = text.find(s).unwrap();
+        glyphs.iter().filter(|g| (at..at + s.len()).contains(&g.byte)).map(|g| g.adv).sum::<f64>()
+    };
+    // The indented line is narrow (as beside a drop cap) and holds only "ab"; the lines below hold
+    // "ab mmmmmm" or the last word.
+    let (narrow, wide) = (adv("    ab") + 1.0, adv("mmmmmmmmmm") + 1.0);
+    assert!(adv("ab mmmmmm") < wide);
+    let width = |line: usize| if line == 1 { narrow } else { wide };
+    let breaks = breaker::knuth_plass(text, &glyphs, &vec![false; glyphs.len()], &Spacing::default(), &width);
+    assert!(breaks.iter().all(|b| b.end > b.start), "{breaks:?}");
+}
+
 /// A story that ends with a return isn't overset when only its empty last paragraph doesn't fit,
 /// as in InDesign (Montilla Design's file: a caption fitted to its three lines, "No errors"). Text
 /// that doesn't fit still is.

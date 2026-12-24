@@ -1013,6 +1013,17 @@ impl CjkLineSums {
     }
 }
 
+/// The width, penalty and flag of a break at item `b`, or `None` where the line cannot break.
+/// `indent`: the item is among the spaces typed after a forced break.
+fn break_at(items: &[Item], b: usize, indent: bool) -> Option<(f64, f64, bool)> {
+    let it = items[b];
+    match it.kind {
+        Kind::Penalty if it.p < INF => Some((it.w, it.p, it.flagged)),
+        Kind::Glue if (indent && it.w > 0.0) || (b > 0 && items[b - 1].kind == Kind::Box) => Some((0.0, 0.0, false)),
+        _ => None,
+    }
+}
+
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
@@ -1041,17 +1052,19 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let mut active: Vec<usize> = vec![0];
     let mut best: Vec<Option<(f64, usize)>> = vec![None; 4 * states];
     let mut keep = Vec::new();
+    // Among the spaces typed after a forced break, before the first box of the line they start.
+    let mut indent = false;
     for b in 0..m {
         let it = items[b];
-        let (is_break, pw, pp, flagged) = match it.kind {
-            Kind::Penalty if it.p < INF => (true, it.w, it.p, it.flagged),
-            Kind::Glue if b > 0 && items[b - 1].kind == Kind::Box => (true, 0.0, 0.0, false),
-            _ => (false, 0.0, 0.0, false),
-        };
-        if !is_break {
+        indent &= it.kind != Kind::Box;
+        let Some((pw, pp, flagged)) = break_at(items, b, indent) else { continue };
+        let forced = pp <= -INF;
+        // A break among those spaces leaves their line empty: it is only for a word that does not
+        // fit after them.
+        if indent && !forced && !emergency {
             continue;
         }
-        let forced = pp <= -INF;
+        indent |= forced;
         best.iter_mut().for_each(|x| *x = None);
         keep.clear();
         let mut last_removed: Option<usize> = None;
@@ -1124,7 +1137,8 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             }
             continue;
         }
-        // Totals after the break: skip glue and penalties up to the next box.
+        // Totals after the break: skip glue and penalties up to the next box. The spaces after a
+        // forced break stay on the line it starts (see [`breaks_from_positions`]).
         let (mut tw, mut ty, mut tz, mut to) = (sw[b], sy[b], sz[b], so[b]);
         let mut i = b;
         while i < m {
@@ -1136,6 +1150,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                     tz[0] -= x.start_elastic[1];
                     break;
                 }
+                Kind::Glue if forced => break,
                 Kind::Glue => {
                     tw += x.w;
                     to += x.over;
