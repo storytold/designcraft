@@ -2,7 +2,7 @@
 //! in fractions of a notch or in points, rather than as egui's own `Event::Zoom`. Since Ctrl/Cmd +
 //! wheel now pans sideways (`super::input::configure_wheel`), those events are turned back into
 //! a pinch before egui folds them into a horizontal scroll. A whole-notch Ctrl + wheel from a
-//! mouse is left alone and pans sideways.
+//! mouse, and any Ctrl + Shift + wheel, is left alone and pans sideways.
 
 use egui::{Context, Event, Id, MouseWheelUnit, RawInput, Vec2};
 
@@ -20,7 +20,7 @@ pub(super) fn fold_legacy_pinch(ctx: &Context, raw: &mut RawInput) {
     // or egui smooths it into a sideways pan after the zoom frame and moves the point under the
     // pointer. Ordinary wheel input without Ctrl stays.
     if raw.events.iter().any(|event| matches!(event, Event::Zoom(_))) {
-        raw.events.retain(|event| !matches!(event, Event::MouseWheel { modifiers, .. } if modifiers.ctrl));
+        raw.events.retain(|event| !matches!(event, Event::MouseWheel { modifiers, .. } if modifiers.ctrl && !modifiers.shift));
         ctx.data_mut(|d| d.remove::<f64>(pinch_id()));
         return;
     }
@@ -30,10 +30,10 @@ pub(super) fn fold_legacy_pinch(ctx: &Context, raw: &mut RawInput) {
     let now = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));
     let last: Option<f64> = ctx.data(|d| d.get_temp(pinch_id()));
 
-    // (delta, is a high-resolution Point event).
+    // (delta, is a high-resolution Point event). Ctrl + Shift + wheel stays a sideways scroll.
     let ctrl_wheel = |event: &Event| match event {
-        Event::MouseWheel { unit: MouseWheelUnit::Line, delta, modifiers, .. } if modifiers.ctrl => Some((*delta, false)),
-        Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers, .. } if modifiers.ctrl => Some((*delta, true)),
+        Event::MouseWheel { unit: MouseWheelUnit::Line, delta, modifiers, .. } if modifiers.ctrl && !modifiers.shift => Some((*delta, false)),
+        Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers, .. } if modifiers.ctrl && !modifiers.shift => Some((*delta, true)),
         _ => None,
     };
     let fraction = |d: Vec2| d.x.fract() != 0.0 || d.y.fract() != 0.0;
@@ -79,6 +79,47 @@ mod tests {
         let mut input = raw(1.0, vec![wheel(MouseWheelUnit::Point, Vec2::new(2.0, 0.0), Modifiers::CTRL)]);
         fold_legacy_pinch(&ctx, &mut input);
         assert!(matches!(input.events.as_slice(), [Event::Zoom(f)] if *f > 1.0));
+    }
+
+    #[test]
+    fn ctrl_shift_point_wheel_stays_a_sideways_scroll() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mods = Modifiers::CTRL | Modifiers::SHIFT;
+        let mut input = raw(1.0, vec![wheel(MouseWheelUnit::Point, Vec2::new(2.0, 0.0), mods)]);
+        fold_legacy_pinch(&ctx, &mut input);
+        assert!(matches!(
+            input.events.as_slice(),
+            [Event::MouseWheel { modifiers, .. }] if modifiers.ctrl && modifiers.shift
+        ));
+    }
+
+    #[test]
+    fn ctrl_shift_fractional_line_wheel_stays_a_sideways_scroll() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mods = Modifiers::CTRL | Modifiers::SHIFT;
+        let mut input = raw(1.0, vec![wheel(MouseWheelUnit::Line, Vec2::new(0.0, 0.5), mods)]);
+        fold_legacy_pinch(&ctx, &mut input);
+        assert!(matches!(
+            input.events.as_slice(),
+            [Event::MouseWheel { modifiers, .. }] if modifiers.ctrl && modifiers.shift
+        ));
+    }
+
+    #[test]
+    fn ctrl_shift_wheel_in_a_pinch_window_stays_a_sideways_scroll() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut first = raw(1.0, vec![wheel(MouseWheelUnit::Point, Vec2::new(1.0, 0.0), Modifiers::CTRL)]);
+        fold_legacy_pinch(&ctx, &mut first);
+        let mods = Modifiers::CTRL | Modifiers::SHIFT;
+        let mut second = raw(1.1, vec![wheel(MouseWheelUnit::Point, Vec2::new(2.0, 0.0), mods)]);
+        fold_legacy_pinch(&ctx, &mut second);
+        assert!(matches!(
+            second.events.as_slice(),
+            [Event::MouseWheel { modifiers, .. }] if modifiers.ctrl && modifiers.shift
+        ));
     }
 
     #[test]
@@ -137,15 +178,20 @@ mod tests {
             vec![
                 Event::Zoom(1.2),
                 wheel(MouseWheelUnit::Line, Vec2::new(0.0, 1.0), Modifiers::CTRL),
+                wheel(MouseWheelUnit::Line, Vec2::new(0.0, 1.0), Modifiers::CTRL | Modifiers::SHIFT),
                 wheel(MouseWheelUnit::Line, Vec2::new(0.0, 1.0), Modifiers::NONE),
             ],
         );
         fold_legacy_pinch(&ctx, &mut input);
         // The duplicate Ctrl + wheel is gone, so there is no smoothing tail to pan afterwards;
-        // the ordinary wheel stays.
+        // the Ctrl + Shift and ordinary wheel stay.
         assert!(matches!(
             input.events.as_slice(),
-            [Event::Zoom(_), Event::MouseWheel { modifiers, .. }] if !modifiers.ctrl
+            [
+                Event::Zoom(_),
+                Event::MouseWheel { modifiers: kept, .. },
+                Event::MouseWheel { modifiers: plain, .. }
+            ] if kept.ctrl && kept.shift && !plain.ctrl
         ));
     }
 

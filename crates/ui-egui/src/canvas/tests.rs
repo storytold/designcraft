@@ -1079,6 +1079,29 @@ fn play(h: &mut Harness<'_, DesignApp>, at: Pos2, events: &[egui::Event]) -> Vie
     *h.state().view().unwrap()
 }
 
+/// Runs one frame through `raw_input_hook`, as the shipping host does before egui reads it.
+fn hook_step(h: &mut Harness<'_, DesignApp>) {
+    let ctx = h.ctx.clone();
+    let mut raw = std::mem::take(h.input_mut());
+    h.state_mut().raw_input_hook(&ctx, &mut raw);
+    *h.input_mut() = raw;
+    h.step();
+}
+
+/// [`play`] with every frame going through the app's raw input hook.
+fn play_through_hook(h: &mut Harness<'_, DesignApp>, at: Pos2, events: &[egui::Event]) -> View {
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    hook_step(h);
+    for event in events {
+        h.input_mut().events.push(event.clone());
+        hook_step(h);
+    }
+    for _ in 0..30 {
+        hook_step(h);
+    }
+    *h.state().view().unwrap()
+}
+
 /// Alt + wheel scrolled the view like the plain wheel; it zooms at the pointer (#470).
 #[test]
 fn alt_wheel_zooms_at_the_pointer() {
@@ -1199,6 +1222,30 @@ fn shift_and_ctrl_shift_wheel_pan_sideways() {
     }
 }
 
+/// Physical Ctrl + Shift + wheel (Point or fractional Line, as Windows/Linux report it) passes
+/// through the raw input hook as a sideways pan, never as a legacy pinch zoom.
+#[test]
+fn ctrl_shift_wheel_through_the_input_hook_pans_sideways() {
+    use egui::{Modifiers, MouseWheelUnit, TouchPhase::Move};
+    let mods = Modifiers { ctrl: true, command: true, shift: true, ..Modifiers::NONE };
+    let fractional_line = egui::Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, 0.5),
+        phase: Move,
+        modifiers: mods,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    for delta in [wheel_delta(Move, vec2(0.0, 100.0), mods), fractional_line] {
+        let mut h = new_document_60fps();
+        let at = h.state().canvas_rect.unwrap().center() + vec2(150.0, 90.0);
+        let before = *h.state().view().unwrap();
+        let panned = play_through_hook(&mut h, at, &[held(mods), delta]);
+        assert_eq!(panned.zoom, before.zoom, "Ctrl + Shift + wheel does not zoom");
+        assert!(panned.origin.x < before.origin.x, "pans sideways: {:?} -> {:?}", before.origin, panned.origin);
+        assert!((panned.origin.y - before.origin.y).abs() < 1e-9, "no vertical pan: {:?} -> {:?}", before.origin, panned.origin);
+    }
+}
+
 /// A pinch (egui's own zoom event) still zooms at the pointer.
 #[test]
 fn pinch_zooms_at_the_pointer() {
@@ -1211,6 +1258,46 @@ fn pinch_zooms_at_the_pointer() {
     assert!(zoomed.zoom > before.zoom * 1.2, "{} -> {}", before.zoom, zoomed.zoom);
     let still = Xf::new(rect, &zoomed).to_canvas(at);
     assert!((still.x - under.x).abs() < 0.01 && (still.y - under.y).abs() < 0.01, "the point under the pointer stays: {under:?} -> {still:?}");
+}
+
+/// A pinch that lands while a Ctrl/Cmd pan is still smoothing keeps that frame's leftover pan:
+/// egui has already taken it out of the wheel state, so it would otherwise be lost.
+#[test]
+fn pinch_keeps_the_pan_tail_on_its_frame() {
+    use egui::{Modifiers, TouchPhase::Move};
+    let run_pan = |h: &mut Harness<'_, DesignApp>, at: Pos2| {
+        h.hover_at(at);
+        h.event(held(Modifiers::COMMAND));
+        h.step();
+        h.event(wheel(Move, 100.0, Modifiers::COMMAND));
+        h.step();
+    };
+    let mut tail = new_document_60fps();
+    let rect = tail.state().canvas_rect.unwrap();
+    let at = rect.center() + vec2(150.0, 90.0);
+    run_pan(&mut tail, at);
+    let before = *tail.state().view().unwrap();
+    tail.step();
+    let after = *tail.state().view().unwrap();
+    let residual = (before.origin.x - after.origin.x) * before.zoom;
+    assert!(residual > 0.0, "the wheel leaves a pan tail: {:?} -> {:?}", before.origin, after.origin);
+
+    let mut pinch = new_document_60fps();
+    run_pan(&mut pinch, at);
+    let start = *pinch.state().view().unwrap();
+    assert_eq!(start, before, "both runs reach the same panning frame");
+    pinch.event(egui::Event::Zoom(1.25));
+    pinch.step();
+    let zoomed = *pinch.state().view().unwrap();
+    let under = Xf::new(rect, &start).to_canvas(at);
+    let zoom_origin_x = under.x - (at.x - rect.min.x) as f64 / zoomed.zoom;
+    let expected_x = zoom_origin_x - residual / zoomed.zoom;
+    assert!(
+        (zoomed.origin.x - expected_x).abs() < 1e-5,
+        "the pinch frame applies the leftover pan: {} vs {expected_x} (zoom {})",
+        zoomed.origin.x,
+        zoomed.zoom
+    );
 }
 
 /// The plain wheel still pans both axes from its own horizontal and vertical deltas.
