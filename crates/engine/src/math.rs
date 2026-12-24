@@ -1034,9 +1034,10 @@ pub(crate) fn is_math_svg(doc: &designcraft_doc::Document, it: &designcraft_doc:
 }
 
 /// Whether `a` is an SVG typeset by `math.insert`, whatever the object's alt text says.
-/// A placed file with this name and type is treated as a generated equation.
+/// `math.insert` embeds what it typesets and writes no MathType data, so a linked file or one
+/// carrying that data is a placed file, whatever its name. Linked bytes are not read to tell.
 pub(crate) fn is_generated_svg(a: &designcraft_doc::Asset) -> bool {
-    a.mime == "image/svg+xml" && a.name == "math.svg"
+    a.mime == "image/svg+xml" && a.name == "math.svg" && a.data.embedded_bytes().is_some_and(|b| !mtef::carries_mathtype(&a.mime, b))
 }
 
 /// Estimate the point size of a LaTeX equation from its rendered height.

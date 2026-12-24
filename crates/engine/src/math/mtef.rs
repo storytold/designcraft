@@ -25,6 +25,11 @@ pub fn extract_mtef(mime: &str, bytes: &[u8], pdf_page: usize) -> Option<Vec<u8>
     None
 }
 
+/// Whether a placed graphic of this MIME type carries MathType data (on its first page, for a PDF).
+pub(crate) fn carries_mathtype(mime: &str, bytes: &[u8]) -> bool {
+    extract_mtef(mime, bytes, 0).is_some()
+}
+
 /// Extract raw MTEF binary bytes from a placed EPS (plain or DOS EPS) file.
 pub fn extract_mtef_from_eps(bytes: &[u8]) -> Option<Vec<u8>> {
     let ps = designcraft_images::eps_postscript_section(bytes);
@@ -2131,6 +2136,95 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    fn mathtype_svg() -> String {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><!-- {} --><rect width=\"40\" height=\"20\"/></svg>",
+            encode_mathtype_text(&sample_fraction_mtef()).replace('%', "")
+        )
+    }
+
+    /// Place [`mathtype_svg`] under the name `math.insert` gives its own graphics.
+    fn place_math_svg(s: &mut crate::Session) -> designcraft_doc::ItemId {
+        let params = serde_json::json!({"name": "math.svg", "base64": b64(mathtype_svg().as_bytes()), "x": 72, "y": 72});
+        let r = s.execute("file.place", &params).unwrap();
+        designcraft_doc::ItemId(r["id"].as_u64().unwrap())
+    }
+
+    #[test]
+    fn a_placed_mathtype_file_named_math_svg_is_converted_like_any_placed_file() {
+        for alt in ["", "a picture"] {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let id = place_math_svg(&mut s);
+            s.edit(|d, _| {
+                d.item_mut(id).unwrap().alt_text = alt.into();
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            let (latex, _) = crate::math::equation(&s.doc().unwrap().doc, id).unwrap();
+            assert_eq!(latex, r"\frac{a}{b}+\sqrt{x}", "dialog, alt={alt:?}");
+            let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+            assert_eq!(conv["converted"], serde_json::json!([id.0]), "alt={alt:?}");
+            let mut d = (*s.doc().unwrap().doc).clone();
+            d.compact_assets();
+            assert_eq!(d.item(id).unwrap().alt_text, latex, "alt={alt:?}");
+            let source = d.item(id).unwrap().graphic().unwrap().source_asset;
+            let bytes = source.and_then(|a| d.assets.get(&a)).and_then(|a| a.data.embedded_bytes());
+            assert_eq!(bytes.map(|b| b.as_slice()), Some(mathtype_svg().as_bytes()), "alt={alt:?}");
+        }
+    }
+
+    #[test]
+    fn a_placed_mathtype_file_named_math_svg_keeps_the_placed_file_checks() {
+        use designcraft_geom::{Affine, Rect, shapes};
+        for change in ["clipping path", "turned graphic", "narrower frame"] {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let id = place_math_svg(&mut s);
+            s.edit(|d, _| {
+                let it = d.item_mut(id).unwrap();
+                let (path, r) = (it.path.clone(), it.inner_bounds());
+                if change == "narrower frame" {
+                    it.path = shapes::rectangle(Rect::new(r.x0, r.y0, r.x1 - 1.0, r.y1));
+                }
+                let designcraft_doc::Content::Graphic(g) = &mut it.content else { panic!("graphic") };
+                if change == "turned graphic" {
+                    g.xf *= Affine::rotate(0.5);
+                }
+                if change == "clipping path" {
+                    let clip = serde_json::from_value(serde_json::json!({"kind": "userModifiedPath", "path": path})).unwrap();
+                    g.clip = Some(std::sync::Arc::new(clip));
+                }
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            let before = s.doc().unwrap().doc.item(id).unwrap().clone();
+            assert!(s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "x"})).is_err(), "{change}");
+            assert_eq!(s.doc().unwrap().doc.item(id).unwrap(), &before, "{change}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_linked_file_named_math_svg_is_not_a_generated_equation() {
+        let dir = std::env::temp_dir().join(format!("dc-mtef-mathsvg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("math.svg");
+        std::fs::write(&path, mathtype_svg()).unwrap();
+        let mut s = crate::Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        let r = s.execute("file.place", &serde_json::json!({"path": path.to_string_lossy(), "link": true, "x": 72, "y": 72})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        let d = s.doc().unwrap().doc.clone();
+        let asset = &d.assets[&d.item(id).unwrap().graphic().unwrap().asset];
+        assert!(asset.data.linked_source().is_some(), "control: linked");
+        assert!(!crate::math::is_generated_svg(asset));
+        let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(conv["converted"], serde_json::json!([id.0]));
+        assert_eq!(s.doc().unwrap().doc.item(id).unwrap().graphic().unwrap().source_asset, None);
+    }
     #[test]
     fn a_graphic_with_a_clipping_path_keeps_the_graphic() {
         let eps = format!("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 60 24\n{}%%EOF\n", encode_mathtype_text(&sample_fraction_mtef()));
