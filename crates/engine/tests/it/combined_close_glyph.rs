@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use designcraft_compose::Cache;
 use designcraft_doc::{Document, StoryId};
-use designcraft_engine::Session;
+use designcraft_engine::{Session, colormgmt::lock_settings};
 use designcraft_fonts::FontDb;
 use designcraft_render::Renderer;
 use serde_json::json;
@@ -25,6 +25,7 @@ fn text_document(s: &mut Session, text: &str) -> StoryId {
     StoryId(value["story"].as_u64().unwrap())
 }
 
+/// The caller holds [`lock_settings`]: colours are converted through settings the tests of this process share.
 fn checked_pixels(doc: &Document, cache: &Cache, renderer: &mut Renderer) -> Vec<u8> {
     let warm = renderer.render_page(doc, cache, 0, 1.0, false, &Default::default()).unwrap().pixels;
     let fresh = serial_renderer().render_page(doc, &Cache::new(), 0, 1.0, false, &Default::default()).unwrap().pixels;
@@ -34,6 +35,7 @@ fn checked_pixels(doc: &Document, cache: &Cache, renderer: &mut Renderer) -> Vec
 
 #[test]
 fn edited_history_closes_without_retaining_source_or_layout_but_keeps_glyph_paths() {
+    let _settings = lock_settings();
     let mut s = Session::new();
     let sid = text_document(&mut s, "Original visible text.");
     let mut renderer = serial_renderer();
@@ -73,6 +75,7 @@ fn edited_history_closes_without_retaining_source_or_layout_but_keeps_glyph_path
 
 #[test]
 fn in_flight_old_document_remains_valid_while_reopened_story_uses_a_new_cache() {
+    let _settings = lock_settings();
     let mut s = Session::new();
     let sid = text_document(&mut s, "Old in-flight text.");
     let mut renderer = serial_renderer();
@@ -121,6 +124,7 @@ fn scoped_font_jobs_and_owned_layouts_survive_close_and_same_story_reopen() {
     use designcraft_fonts::testing::font_with_glyph;
 
     const FAMILY: &str = "Memory Scoped Font";
+    let _settings = lock_settings();
     let root = std::env::temp_dir().join(format!("dc-memory-scoped-fonts-{}", std::process::id()));
     let old_folder = root.join("old");
     let new_folder = root.join("new");
