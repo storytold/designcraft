@@ -76,8 +76,20 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Where the graphic of `it` starts in the item's inner space: the top left of the graphic as
+/// placed, which a frame larger than its graphic doesn't share. The frame's own corner for an item
+/// without a graphic; `None` when neither is a place.
+fn content_origin(it: &Item) -> Option<(f64, f64)> {
+    let at = match it.graphic() {
+        Some(g) => g.xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1)),
+        None => it.path.bounds()?,
+    };
+    (at.x0.is_finite() && at.y0.is_finite()).then_some((at.x0, at.y0))
+}
+
 /// Turn item `id` into the equation `new` (from [`math_item`]), keeping a reference to the file a
-/// placed graphic came from when the document holds its bytes.
+/// placed graphic came from when the document holds its bytes, and the old graphic's own opacity,
+/// blend mode and effects.
 fn replace_content(d: &mut Document, id: ItemId, mut new: Item, cmd: &'static str) -> Result<()> {
     let old = d.item(id).ok_or_else(|| bad(cmd, "no such object"))?;
     // An equation whose alt text was cleared keeps its source too: its own `math.svg` isn't one.
@@ -87,8 +99,12 @@ fn replace_content(d: &mut Document, id: ItemId, mut new: Item, cmd: &'static st
         .graphic()
         .and_then(|g| g.source_asset.or_else(|| (!generated(&g.asset)).then_some(g.asset)))
         .filter(|a| d.assets.get(a).is_some_and(|a| a.storage == Storage::Embedded));
+    let transparency = old.graphic().map(|g| g.transparency.clone());
     if let Content::Graphic(g) = &mut new.content {
         g.source_asset = source;
+        if let Some(transparency) = transparency {
+            g.transparency = transparency;
+        }
     }
     let target = d.item_mut(id).ok_or_else(|| bad(cmd, "no such object"))?;
     target.path = new.path;
@@ -115,9 +131,9 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if super::object::path_editable(d, id, "math.convert").is_ok()
                 && let Some((latex, size)) = crate::math::equation(d, id)
-                && let Some(at) = old.path.bounds()
+                && let Some(at) = content_origin(old)
             {
-                plan.push((id, latex, size, (at.x0, at.y0)));
+                plan.push((id, latex, size, at));
             } else {
                 skipped.push(id.0);
             }
@@ -160,19 +176,17 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             if !generated && old.graphic().is_some_and(|g| crate::math::frame_hides_part(old, g)) {
                 return Err(bad("math.insert", "the frame shows only part of the graphic"));
             }
-            // Whatever else keeps `math.convert` from reading a placed file keeps it here too. A
-            // `math.svg` is let through by name: an equation with cleared alt text stays editable.
-            let placed_file = old
-                .graphic()
-                .and_then(|g| d.assets.get(&g.asset))
-                .is_some_and(|a| matches!(a.mime.as_str(), "application/postscript" | "application/pdf" | "image/svg+xml") && !is_generated_svg(a));
-            if placed_file && crate::math::equation(d, id).is_none() {
+            // Whatever else keeps `math.convert` from reading a placed file keeps it here too, and
+            // so does a graphic of any other kind: an image is no equation to edit, and would be
+            // kept as the new equation's source. A `math.svg` is let through by name: an equation
+            // with cleared alt text stays editable.
+            if old.graphic().is_some() && !generated && crate::math::equation(d, id).is_none() {
                 return Err(bad("math.insert", "the graphic can't be converted to an equation"));
             }
             // The path and graphic live in the item's inner space, which `xf` maps to the spread:
-            // build the new ones at the old inner corner and keep `xf`.
-            let at = old.path.bounds().ok_or_else(|| bad("math.insert", "equation has no geometry"))?;
-            let it = math_item(d, &latex, size, lid, (at.x0, at.y0));
+            // build the new ones where the old graphic starts there and keep `xf`.
+            let at = content_origin(old).ok_or_else(|| bad("math.insert", "equation has no geometry"))?;
+            let it = math_item(d, &latex, size, lid, at);
             replace_content(d, id, it, "math.insert")?;
             Ok(json!({"id": id.0}))
         });
@@ -260,6 +274,32 @@ mod tests {
         .unwrap();
         s.execute("math.insert", &json!({"id": id.0, "latex": "y"})).unwrap();
         assert_eq!(s.doc().unwrap().doc.item(id).unwrap().alt_text, "y");
+    }
+
+    #[test]
+    fn a_graphic_that_is_no_equation_is_not_replaced_by_one() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("math.insert", &json!({"latex": "x", "x": 100, "y": 100})).unwrap();
+        let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        // Any embedded artwork that is neither an equation nor a file with MathType data.
+        s.edit(|d, _| {
+            let aid = d.item(id).unwrap().graphic().unwrap().asset;
+            let asset = std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap());
+            asset.name = "photo.png".into();
+            asset.mime = "image/png".into();
+            d.item_mut(id).unwrap().alt_text = "A photo".into();
+            Ok(serde_json::Value::Null)
+        })
+        .unwrap();
+        let before = s.doc().unwrap().doc.item(id).unwrap().clone();
+        assert!(s.execute("math.insert", &json!({"id": id.0, "latex": "y"})).is_err());
+        assert_eq!(s.doc().unwrap().doc.item(id).unwrap(), &before);
+        // A frame without a graphic still takes one.
+        let f = s.execute("frame.create", &json!({"rect": [300, 300, 400, 400]})).unwrap();
+        s.execute("math.insert", &json!({"id": f["id"], "latex": "y"})).unwrap();
+        let framed = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f["id"].as_u64().unwrap())).unwrap().clone();
+        assert_eq!((framed.alt_text.as_str(), framed.graphic().unwrap().source_asset), ("y", None));
     }
 
     #[test]

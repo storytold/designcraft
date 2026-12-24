@@ -782,9 +782,32 @@ fn may_read_link(a: &Asset, document: Option<&Path>) -> bool {
     }
 }
 
-/// [`may_read_link`] for a linked source. Whoever hands out what linked bytes say asks this first:
-/// bytes the store already holds are returned without the loader, which applies the roots.
-pub(crate) fn may_read_source(source: &LinkedSource) -> bool {
+/// Whether this session may be told what `kept` says, the bytes held in memory for `source`: the
+/// store returns them without the loader, which applies the automation read roots. Always without
+/// roots in force. With them, a file this session may read has to hold those very bytes now, and
+/// it is read to tell: a path it may read doesn't vouch for bytes that were read from another of
+/// the link's paths, one it may not read, and neither does a file there that only has the size
+/// and time the link records.
+pub(crate) fn may_read_kept(source: &LinkedSource, kept: &[u8]) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::file_access::current().is_none()
+            || u64::try_from(kept.len()).is_ok_and(|len| {
+                crate::asset_io::candidates(source)
+                    .iter()
+                    .any(|p| crate::io::file_metadata(p).is_some_and(|m| m.len() == len) && crate::io::read_capped(p, len).is_ok_and(|b| b == kept))
+            })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (source, kept);
+        true
+    }
+}
+
+/// [`may_read_link`] for a linked source: whether any of its paths may be read. It says nothing
+/// of bytes already in memory ([`may_read_kept`]).
+fn may_read_source(source: &LinkedSource) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::asset_io::candidates(source).iter().any(|p| crate::file_access::check_read(p).is_ok())

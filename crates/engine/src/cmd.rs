@@ -44,7 +44,7 @@ pub mod library;
 mod linked;
 mod links;
 pub mod native_links;
-pub(crate) use links::may_read_source;
+pub(crate) use links::may_read_kept;
 pub use links::{
     FILES_PER_ROOT, LinkListChecks, MissingLink, MissingSearch, default_search_roots, list_document_links, preview_document_links,
     remember_link_files, search_missing,

@@ -2124,3 +2124,38 @@ fn relink_one_placement_to_a_linked_file_already_placed_takes_its_graphic() {
     assert_eq!(AssetId(r["asset"].as_u64().unwrap()), existing_b, "{r}");
     assert_eq!(s.doc().unwrap().doc.assets.len(), assets, "no second graphic for b.png");
 }
+
+/// Bytes held in memory for a link are vouched for only by a readable file that holds those very
+/// bytes: the file's size and time, which the link record also carries, say nothing of them.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn only_a_readable_file_with_the_kept_bytes_vouches_for_them() {
+    use crate::file_access::{AutomationRoots, confine};
+    let dir = std::env::temp_dir().join(format!("dc-may-read-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("eq.pdf");
+    let bytes = b"the bytes of the file".to_vec();
+    std::fs::write(&path, &bytes).unwrap();
+    let meta = std::fs::metadata(&path).unwrap();
+    let source = LinkedSource {
+        path: path.to_string_lossy().into_owned(),
+        relative: None,
+        document: None,
+        len: meta.len(),
+        fingerprint: Some(crate::asset_io::fingerprint_from(&meta)),
+        hash: None,
+    };
+    let other = b"OTHER bytes, same len".to_vec();
+    assert_eq!(other.len(), bytes.len(), "the test needs other bytes of the file's length");
+    let shorter = bytes.split_last().unwrap().1;
+    let roots = AutomationRoots::new(&[&dir], &[]).unwrap().unwrap();
+    confine(Some(&roots), || {
+        assert!(may_read_source(&source), "control: the file is inside the roots");
+        assert!(may_read_kept(&source, &bytes), "the file's own bytes");
+        assert!(!may_read_kept(&source, &other), "other bytes of the file's size");
+        assert!(!may_read_kept(&source, shorter), "a file that only starts with the bytes");
+    });
+    assert!(may_read_kept(&source, &other), "no roots in force");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

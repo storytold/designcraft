@@ -974,11 +974,11 @@ pub fn equation(doc: &designcraft_doc::Document, id: designcraft_doc::ItemId) ->
         if g.clip.is_some() || is_turned(g) || frame_hides_part(it, g) {
             return None;
         }
+        let bytes = asset.data.load().ok()?;
         // Cached bytes of a linked file come back without the loader and its read roots.
-        if asset.data.linked_source().is_some_and(|source| !crate::cmd::may_read_source(source)) {
+        if asset.data.linked_source().is_some_and(|source| !crate::cmd::may_read_kept(source, &bytes)) {
             return None;
         }
-        let bytes = asset.data.load().ok()?;
         let layer_choice = !it.pdf_hidden_layers.is_empty()
             || (!it.has_pdf_layer_override() && g.layer_options.as_ref().is_some_and(|o| o.has_visibility_overrides()));
         let other_box = asset.pdf_crop != PdfCrop::Crop;

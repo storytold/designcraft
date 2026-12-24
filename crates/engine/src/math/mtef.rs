@@ -528,10 +528,29 @@ fn push_bounded(out: &mut String, s: &str) -> Option<()> {
 
 fn emit_seq(nodes: &[MtefNode], out: &mut String) -> Option<()> {
     let mut i = 0;
+    // The sides (subscript, superscript) the atom emitted last already carries.
+    let mut scripted = (false, false);
     while i < nodes.len() {
         // Group consecutive fnTEXT (1) or fnFUNCTION (2) characters into \text{...} / \mathrm{...} / \sin etc.
         if let Some(consumed) = try_emit_upright_run(&nodes[i..], out)? {
             i += consumed;
+            scripted = (false, false);
+            continue;
+        }
+        // A script template that follows a scripted atom, or nothing, adds to what is there.
+        // math.rs lets a repeated script replace the earlier one, which would be lost: only a
+        // side still free is taken.
+        if let Some(MtefNode::Tmpl { selector: sel @ (27..=29), variation, slots }) = nodes.get(i) {
+            if variation & 0x01 != 0 {
+                return None;
+            }
+            let (sub, sup) = script_slots(*sel, slots)?;
+            if (scripted.0 && !sub.is_empty()) || (scripted.1 && !sup.is_empty()) {
+                return None;
+            }
+            push_scripts(&sub, &sup, out)?;
+            scripted = (scripted.0 || !sub.is_empty(), scripted.1 || !sup.is_empty());
+            i += 1;
             continue;
         }
         // MTEF v5 ScrBoxClass (TM_SUB=27, TM_SUP=28, TM_SUBSUP=29) always stores 2 slots
@@ -549,11 +568,17 @@ fn emit_seq(nodes: &[MtefNode], out: &mut String) -> Option<()> {
             push_bounded(out, "{")?;
             push_bounded(out, &base)?;
             push_bounded(out, "}")?;
-            emit_script_slots(*sel, slots, out)?;
+            let (sub, sup) = script_slots(*sel, slots)?;
+            push_scripts(&sub, &sup, out)?;
+            scripted = (!sub.is_empty(), !sup.is_empty());
             i += 2;
             continue;
         }
         emit_node(&nodes[i], out)?;
+        // A skipped record emits nothing, so the atom before it is still the last one.
+        if !matches!(nodes.get(i), Some(MtefNode::Skip)) {
+            scripted = (false, false);
+        }
         i += 1;
     }
     Some(())
@@ -616,6 +641,24 @@ fn is_slot(node: &MtefNode) -> bool {
 }
 
 fn emit_script_slots(selector: u8, slots: &[MtefNode], out: &mut String) -> Option<()> {
+    let (sub, sup) = script_slots(selector, slots)?;
+    push_scripts(&sub, &sup, out)
+}
+
+/// `_{sub}` and `^{sup}`, each only when it has content.
+fn push_scripts(sub: &str, sup: &str, out: &mut String) -> Option<()> {
+    for (mark, script) in [("_{", sub), ("^{", sup)] {
+        if !script.is_empty() {
+            push_bounded(out, mark)?;
+            push_bounded(out, script)?;
+            push_bounded(out, "}")?;
+        }
+    }
+    Some(())
+}
+
+/// The subscript and superscript of a script template as LaTeX, empty for an absent one.
+fn script_slots(selector: u8, slots: &[MtefNode]) -> Option<(String, String)> {
     if !(1..=2).contains(&slots.len()) || !slots.iter().all(is_slot) {
         return None;
     }
@@ -639,23 +682,9 @@ fn emit_script_slots(selector: u8, slots: &[MtefNode], out: &mut String) -> Opti
         (29, _) => (slots.first(), slots.get(1)),
         _ => (None, None),
     };
-    if let Some(sub) = sub_slot {
-        let s = slot_str(sub)?;
-        if !s.is_empty() {
-            push_bounded(out, "_{")?;
-            push_bounded(out, &s)?;
-            push_bounded(out, "}")?;
-        }
-    }
-    if let Some(sup) = sup_slot {
-        let s = slot_str(sup)?;
-        if !s.is_empty() {
-            push_bounded(out, "^{")?;
-            push_bounded(out, &s)?;
-            push_bounded(out, "}")?;
-        }
-    }
-    Some(())
+    let sub = sub_slot.map_or_else(|| Some(String::new()), slot_str)?;
+    let sup = sup_slot.map_or_else(|| Some(String::new()), slot_str)?;
+    Some((sub, sup))
 }
 
 fn slot_str(node: &MtefNode) -> Option<String> {
@@ -777,6 +806,9 @@ fn emit_root(slots: &[MtefNode], out: &mut String) -> Option<()> {
         push_bounded(out, r"\sqrt{")?;
         push_bounded(out, &body)?;
         push_bounded(out, "}")
+    } else if idx.contains(']') {
+        // math.rs ends the index at the first `]`: the rest would be read as the radicand.
+        None
     } else {
         push_bounded(out, r"\sqrt[")?;
         push_bounded(out, &idx)?;
@@ -1739,6 +1771,48 @@ mod tests {
     }
 
     #[test]
+    fn a_second_script_template_never_replaces_an_earlier_script() {
+        let a = |c: char| mtef_line(&mtef_char(c));
+        let empty = || vec![1, 1];
+        let latex = |templates: Vec<Vec<u8>>| {
+            let mut body = mtef_char('x');
+            for t in templates {
+                body.extend(t);
+            }
+            let mut v = mtef_header();
+            v.extend(mtef_line(&body));
+            v.push(0);
+            mtef_to_latex(&v)
+        };
+        let sub = |c| mtef_tmpl(27, 0, &[a(c), empty()]);
+        let sup = |c| mtef_tmpl(28, 0, &[empty(), a(c)]);
+        let both = |c, d| mtef_tmpl(29, 0, &[a(c), a(d)]);
+        assert_eq!(latex(vec![sub('a'), sup('b')]).as_deref(), Some("{x}_{a}^{b}"), "a subscript, then a superscript");
+        assert_eq!(latex(vec![sup('b'), sub('a')]).as_deref(), Some("{x}^{b}_{a}"), "a superscript, then a subscript");
+        assert_eq!(latex(vec![sub('a'), sub('b')]), None, "two subscripts");
+        assert_eq!(latex(vec![sup('a'), sup('b')]), None, "two superscripts");
+        assert_eq!(latex(vec![both('a', 'b'), sup('c')]), None, "a superscript after both");
+        assert_eq!(latex(vec![sub('a'), sup('b'), sub('c')]), None, "a third template");
+        // What math.rs would make of the repeated script: the earlier one gone.
+        let (twice, _) = crate::math::to_svg("{x}_{a}_{b}", 12.0);
+        let (once, _) = crate::math::to_svg("{x}_{b}", 12.0);
+        assert_eq!(twice, once, "control: math.rs keeps only the last subscript");
+    }
+
+    #[test]
+    fn a_root_index_with_a_closing_bracket_keeps_the_graphic() {
+        let latex = |index: Vec<u8>| {
+            let mut v = mtef_header();
+            v.extend(mtef_line(&mtef_tmpl(10, 0, &[mtef_line(&mtef_char('x')), mtef_line(&index)])));
+            v.push(0);
+            mtef_to_latex(&v)
+        };
+        assert_eq!(latex(mtef_char('3')).as_deref(), Some(r"\sqrt[3]{x}"));
+        assert_eq!(latex(mtef_char(']')), None, "a bracket character");
+        assert_eq!(latex(mtef_tmpl(3, 0, &[mtef_line(&mtef_char('n'))])), None, "a bracket fence");
+    }
+
+    #[test]
     fn a_trailing_symbol_of_another_template_keeps_the_graphic() {
         let emit = |selector: u8, symbols: &str| {
             let mut slots = vec![mtef_line(&mtef_char('x'))];
@@ -2253,5 +2327,109 @@ mod tests {
             let insert = s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "x"}));
             assert!(insert.is_err(), "insert {name}");
         }
+    }
+
+    /// Where the graphic of item `id` starts on the spread.
+    fn graphic_origin(s: &crate::Session, id: designcraft_doc::ItemId) -> designcraft_geom::Point {
+        let d = &s.doc().unwrap().doc;
+        let it = d.item(id).unwrap();
+        let g = it.graphic().unwrap();
+        let full = g.xf.transform_rect_bbox(designcraft_geom::Rect::new(0.0, 0.0, g.size.0, g.size.1));
+        it.xf * designcraft_geom::Point::new(full.x0, full.y0)
+    }
+
+    #[test]
+    fn a_graphic_inside_a_larger_frame_becomes_an_equation_where_it_was() {
+        for command in ["math.convert", "math.insert"] {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let id = place_math_svg(&mut s);
+            s.edit(|d, _| {
+                let it = d.item_mut(id).unwrap();
+                let r = it.inner_bounds();
+                it.path = designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(r.x0 - 20.0, r.y0 - 10.0, r.x1 + 20.0, r.y1 + 10.0));
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            let before = graphic_origin(&s, id);
+            let frame = s.doc().unwrap().doc.item(id).unwrap().inner_bounds();
+            assert!((frame.x0 - before.x).abs() > 19.0, "control: the frame starts left of its graphic");
+            let params = if command == "math.convert" { serde_json::json!({"ids": [id.0]}) } else { serde_json::json!({"id": id.0, "latex": "x"}) };
+            s.execute(command, &params).unwrap();
+            let it = s.doc().unwrap().doc.item(id).unwrap().clone();
+            assert!(!it.alt_text.is_empty(), "control: {command} made an equation");
+            let after = graphic_origin(&s, id);
+            assert!((before.x - after.x).abs() < 1e-6 && (before.y - after.y).abs() < 1e-6, "{command}: {before:?} -> {after:?}");
+        }
+    }
+
+    #[test]
+    fn an_equation_keeps_the_transparency_of_the_graphic_it_replaces() {
+        for command in ["math.convert", "math.insert"] {
+            let mut s = crate::Session::new();
+            s.execute("file.new", &serde_json::json!({})).unwrap();
+            let id = place_math_svg(&mut s);
+            let set = designcraft_doc::Transparency { opacity: 0.5, blend: designcraft_color::BlendMode::Multiply, ..Default::default() };
+            s.edit(|d, _| {
+                let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content else { panic!("graphic") };
+                *g.transparency = set.clone();
+                Ok(serde_json::Value::Null)
+            })
+            .unwrap();
+            let params = if command == "math.convert" { serde_json::json!({"ids": [id.0]}) } else { serde_json::json!({"id": id.0, "latex": "x"}) };
+            s.execute(command, &params).unwrap();
+            let it = s.doc().unwrap().doc.item(id).unwrap().clone();
+            assert!(!it.alt_text.is_empty(), "control: {command} made an equation");
+            assert_eq!(*it.graphic().unwrap().transparency, set, "{command}");
+            // Editing the equation keeps it as well.
+            s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "y"})).unwrap();
+            assert_eq!(*s.doc().unwrap().doc.item(id).unwrap().graphic().unwrap().transparency, set, "{command}, edited");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_readable_path_does_not_vouch_for_bytes_cached_from_an_excluded_one() {
+        use crate::file_access::{AutomationRoots, confine};
+        let base = std::env::temp_dir().join(format!("dc-mtef-relocated-{}", std::process::id()));
+        let (inside, outside) = (base.join("in"), base.join("out"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let path = outside.join("eq.pdf");
+        std::fs::write(&path, mathtype_pdf("")).unwrap();
+        let mut s = crate::Session::new();
+        s.execute("file.new", &serde_json::json!({})).unwrap();
+        let r = s.execute("file.place", &serde_json::json!({"path": path.to_string_lossy(), "link": true, "x": 72, "y": 72})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        // The link also names a path beside a document inside the roots.
+        s.edit(|d, _| {
+            let aid = d.item(id).unwrap().graphic().unwrap().asset;
+            let asset = std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap());
+            let mut source = asset.data.linked_source().unwrap().clone();
+            source.relative = Some("eq.pdf".into());
+            source.document = Some(inside.join("doc.designcraft"));
+            asset.data = asset.data.with_source(source);
+            Ok(serde_json::Value::Null)
+        })
+        .unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        let asset = &d.assets[&d.item(id).unwrap().graphic().unwrap().asset];
+        // No roots; this also leaves the bytes resident, read from the path outside.
+        assert!(crate::math::equation(&d, id).is_some(), "no roots");
+        assert!(asset.data.resident().is_some(), "control: bytes cached");
+        let roots = AutomationRoots::new(&[&inside], &[]).unwrap().unwrap();
+        let before = d.item(id).unwrap().clone();
+        confine(Some(&roots), || {
+            assert_eq!(crate::math::equation(&d, id), None, "no file at the path inside");
+            let conv = s.execute("math.convert", &serde_json::json!({"ids": [id.0]})).unwrap();
+            assert_eq!(conv["converted"], serde_json::json!([]));
+            assert!(s.execute("math.insert", &serde_json::json!({"id": id.0, "latex": "x"})).is_err());
+            assert_eq!(s.doc().unwrap().doc.item(id).unwrap(), &before);
+            // A file this session may read that holds the bytes is theirs to read.
+            std::fs::copy(&path, inside.join("eq.pdf")).unwrap();
+            assert!(crate::math::equation(&d, id).is_some(), "the file inside holds the bytes");
+        });
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
