@@ -689,11 +689,18 @@ fn emit_tmpl(selector: u8, variation: u16, slots: &[MtefNode], out: &mut String)
 }
 
 /// The leading LINE/PILE slots of a template's object list, if nothing but up to `max_chars` CHAR
-/// records (its fence or operator symbols) follows them.
+/// records (its fence or operator symbols) follows them. The template emits its own symbols, so
+/// these are dropped: each must be a plain character that [`emit_char`] maps.
 fn split_slots(objects: &[MtefNode], max_chars: usize) -> Option<&[MtefNode]> {
     let count = objects.iter().take_while(|o| matches!(o, MtefNode::Line(_) | MtefNode::Pile { .. })).count();
     let (slots, chars) = objects.split_at_checked(count)?;
-    (chars.len() <= max_chars && chars.iter().all(|c| matches!(c, MtefNode::Char { .. }))).then_some(slots)
+    let supported = |c: &MtefNode| match c {
+        MtefNode::Char { mtcode, char8, char16, typeface, embells } => {
+            embells.is_empty() && emit_char(*mtcode, *char8, *char16, *typeface).is_some_and(|s| !s.is_empty())
+        }
+        _ => false,
+    };
+    (chars.len() <= max_chars && chars.iter().all(supported)).then_some(slots)
 }
 
 fn emit_fence(selector: u8, variation: u16, objects: &[MtefNode], out: &mut String) -> Option<()> {
@@ -1606,6 +1613,21 @@ mod tests {
         assert!(latex(16, &[sym('\u{2211}')]).is_none(), "no slot");
         assert!(latex(16, &[line('x'), line('n'), line('i'), line('j'), sym('\u{2211}')]).is_none(), "four slots");
         assert!(latex(16, &[line('x'), sym('\u{2211}'), sym('\u{2211}')]).is_none(), "two characters");
+    }
+
+    #[test]
+    fn unsupported_trailing_symbols_keep_the_graphic() {
+        let symbol = |mtcode: u16, embells: Vec<u8>| MtefNode::Char { mtcode, char8: None, char16: None, typeface: 22, embells };
+        let emit = |selector: u8, last: MtefNode| {
+            let slot = MtefNode::Line(vec![MtefNode::Char { mtcode: u16::from(b'x'), char8: None, char16: None, typeface: 3, embells: vec![] }]);
+            emit_node(&MtefNode::Tmpl { selector, variation: 0, slots: vec![slot, last] }, &mut String::new())
+        };
+        for (selector, ok) in [(1u8, u16::from(b')')), (16, 0x2211)] {
+            assert_eq!(emit(selector, symbol(ok, vec![])), Some(()), "control, selector {selector}");
+            assert_eq!(emit(selector, symbol(0xF000, vec![])), None, "unmapped PUA, selector {selector}");
+            assert_eq!(emit(selector, symbol(0, vec![])), None, "no character, selector {selector}");
+            assert_eq!(emit(selector, symbol(ok, vec![9])), None, "embellished, selector {selector}");
+        }
     }
 
     #[test]
