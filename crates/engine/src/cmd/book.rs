@@ -776,7 +776,13 @@ fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
             // Their rules' stand-ins go with them, and a replaced style's old ones go.
             for &name in &paragraph_names {
                 match styles.rule_names.get(name) {
-                    Some(names) => st.rule_names.insert(name.to_string(), names.clone()),
+                    Some(names) => {
+                        // A source stand-in the chapter didn't get can be an ordinary style here.
+                        let mut names = names.clone();
+                        names.retain_held(&styles.stand_ins, &st.stand_ins);
+
+                        st.rule_names.insert(name.to_string(), names)
+                    }
                     None => st.rule_names.remove(name),
                 };
             }
