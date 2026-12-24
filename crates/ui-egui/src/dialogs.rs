@@ -7674,8 +7674,20 @@ pub(crate) fn sync_anchored_options_selection(app: &mut DesignApp, d: &mut Dialo
         return;
     }
     // Revert any un-OK'd preview on the previous object before switching.
-    if d.fields.contains_key(PREVIEWED) || d.fields.contains_key(PREVIEW_DOC) {
+    let had_preview = d.fields.contains_key(PREVIEWED);
+    let was_ours = had_preview
+        && d.fields
+            .get(PREVIEW_DOC)
+            .and_then(Value::as_u64)
+            .is_some_and(|uid| app.session.documents().iter().any(|st| st.uid == uid && is_preview_interaction(st, d)));
+    if had_preview || d.fields.contains_key(PREVIEW_DOC) {
         end_dialog_preview(app, d);
+    }
+    if had_preview && !was_ours
+        && let Some(orig) = d.fields.get("_originalParams").cloned()
+        && orig.is_object()
+    {
+        let _ = app.run("anchored.options", orig);
     }
     if let Some(st) = app.session.active() {
         populate_anchored_options_fields(d, sel, &st.doc);
@@ -7736,6 +7748,39 @@ pub(crate) fn anchored_options_preview(app: &mut DesignApp, d: &mut Dialog) {
     d.fields.insert(PREVIEWED.into(), params);
 }
 
+fn reset_anchored_options_fields(d: &mut Dialog) {
+    if let Some(Value::Object(orig)) = d.fields.get("_originalParams").cloned() {
+        for (k, v) in orig {
+            if !matches!(k.as_str(), "story" | "index" | "table" | "row" | "col") {
+                d.fields.insert(k, v);
+            }
+        }
+        d.fields.remove("status");
+    }
+}
+
+fn apply_anchored_options(app: &mut DesignApp, d: &mut Dialog) {
+    let params = match anchored_options_params(d) {
+        Ok(p) => p,
+        Err(e) => {
+            d.fields.insert("status".into(), json!(e));
+            return;
+        }
+    };
+    if d.fields.contains_key(PREVIEWED) || d.fields.contains_key(PREVIEW_DOC) {
+        take_off_dialog_preview(app, d);
+    }
+    match app.run("anchored.options", params.clone()) {
+        Ok(_) => {
+            d.fields.insert("_originalParams".into(), params);
+            d.fields.remove("status");
+        }
+        Err(e) => {
+            d.fields.insert("status".into(), json!(e));
+        }
+    }
+}
+
 fn show_anchored_options_window(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
     let Some(mut d) = app.ui.dialog.take() else { return };
     sync_anchored_options_selection(app, &mut d);
@@ -7776,12 +7821,18 @@ fn show_anchored_options_window(app: &mut DesignApp, ctx: &egui::Context, enable
                     });
                     d.fields.insert("preview".into(), json!(preview));
 
+                    if ui.add_enabled(!d.b("_noTarget"), egui::Button::new("Reset")).clicked() {
+                        reset_anchored_options_fields(&mut d);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Cancel").clicked() {
                             action = Some(false);
                         }
                         if ui.add_enabled(!d.b("_noTarget"), egui::Button::new("OK")).clicked() {
                             action = Some(true);
+                        }
+                        if ui.add_enabled(!d.b("_noTarget"), egui::Button::new("Apply")).clicked() {
+                            apply_anchored_options(app, &mut d);
                         }
                     });
                 });
@@ -7888,7 +7939,7 @@ pub(crate) fn draw_anchored_options(_app: &DesignApp, ui: &mut egui::Ui, d: &mut
                     for row in 0..3 {
                         for col in 0..3 {
                             let idx = row * 3 + col;
-                            if ui.selectable_label(rp == idx, "■").clicked() {
+                            if ui.add_sized([18.0, 18.0], egui::Button::selectable(rp == idx, "■")).clicked() {
                                 rp = idx;
                             }
                         }
@@ -7901,7 +7952,7 @@ pub(crate) fn draw_anchored_options(_app: &DesignApp, ui: &mut egui::Ui, d: &mut
                     for row in 0..3 {
                         for col in 0..3 {
                             let idx = row * 3 + col;
-                            if ui.selectable_label(op == idx, "■").clicked() {
+                            if ui.add_sized([18.0, 18.0], egui::Button::selectable(op == idx, "■")).clicked() {
                                 op = idx;
                             }
                         }
