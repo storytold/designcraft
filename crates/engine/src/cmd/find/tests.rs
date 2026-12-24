@@ -981,6 +981,27 @@ fn document_find_next_comes_back_to_the_text_before_the_caret() {
     assert_eq!(s.execute("find.next", &p).unwrap(), serde_json::Value::Null);
 }
 
+/// A Find Format search with nothing in Find what, from a caret inside a stretch that has the
+/// format: the rest of the stretch first and, on the way back, only its part before the caret. No
+/// text is selected twice, so Change/Find changes none twice.
+#[test]
+fn a_find_format_search_from_inside_a_stretch_selects_no_text_twice() {
+    let (mut s, a) = scope_session("one bold two");
+    s.execute("style.character.create", &json!({"name": "strong", "chars": {"fontStyle": "Bold"}})).unwrap();
+    scope_select(&mut s, a, 4, 8);
+    s.execute("style.character.apply", &json!({"name": "strong"})).unwrap();
+    scope_select(&mut s, a, 6, 6);
+    let p = json!({"find": "", "findFormat": {"charStyle": "strong"}, "scope": "document"});
+    let mut seen = vec![0; "one bold two".len()];
+    while let Some(hit) = s.execute("find.next", &p).unwrap().as_object() {
+        let (from, to) = (hit["start"].as_u64().unwrap() as usize, hit["end"].as_u64().unwrap() as usize);
+        assert!(from < to && seen.iter().sum::<usize>() < 100, "{hit:?}");
+        seen[from..to].iter_mut().for_each(|n| *n += 1);
+    }
+    let expected: Vec<usize> = (0..seen.len()).map(|i| usize::from((4..8).contains(&i))).collect();
+    assert_eq!(seen, expected, "each byte of the stretch once, and nothing else");
+}
+
 /// Switching to the parent pages to show a match keeps the match selected and the search's place,
 /// where `layout.parents.edit` alone would start the search again from the match.
 #[test]

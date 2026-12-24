@@ -1564,7 +1564,15 @@ fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("find", "invalid UTF-8 search cursor"));
         }
         let back = context.wrap.filter(|_| context.target > 0 && context.target + 1 == context.order.len());
-        if let Some((began, m)) = re.find_at(&st.doc, sid, cell, &r, text, from)?.filter(|(_, m)| back.is_none_or(|w| r.start + m.start < w)) {
+        let found = re.find_at(&st.doc, sid, cell, &r, text, from)?.filter(|(_, m)| back.is_none_or(|w| r.start + m.start < w));
+        // A Find Format stretch the search started inside was selected from the caret on: on the way
+        // back it ends at the caret, so no text is selected, or changed, twice. A pattern's match
+        // that begins before the caret was never found on the first pass, and stays whole.
+        let found = match back {
+            Some(w) if re.re.is_none() => found.map(|(began, m)| (began, m.start..m.end.min(w.saturating_sub(r.start)))),
+            _ => found,
+        };
+        if let Some((began, m)) = found {
             let (a, b) = (r.start + m.start, r.start + m.end);
             // Match find_iter/captures_iter: suppress an empty match adjacent to the
             // previous match's end, but keep adjacent nonempty matches.
