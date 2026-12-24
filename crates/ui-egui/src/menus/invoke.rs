@@ -24,7 +24,10 @@ pub fn activate(app: &mut DesignApp, id: &str, params: &Value) {
         return;
     }
     let was_find = app.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange");
+    let table_before = crate::canvas::table_selection(app);
     activate_inner(app, id, params);
+    // Select Cell and other menu commands change the selection away from the canvas's keys.
+    crate::canvas::announce_table_change_later(app, table_before);
     if was_find && app.ui.dialog.as_ref().is_none_or(|d| d.id != "findChange") {
         app.session.reset_find_scope();
     }
@@ -35,7 +38,8 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
     if params.is_null()
         && let Some(page) = crate::effects_dialog::page_of_command(id)
     {
-        crate::effects_dialog::open(app, page);
+        // A refusal is on the status line, except with no document open.
+        let _ = crate::effects_dialog::open(app, page);
         return;
     }
     if params.is_null() && id == "swatch.addColorTheme" {
@@ -50,8 +54,16 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         crate::dialogs::open_document_setup(app);
         return;
     }
+    if params.is_null() && id == "layout.adjust" {
+        crate::dialogs::open_adjust_layout(app);
+        return;
+    }
     if params.is_null() && id == "file.info" {
         crate::dialogs::open_file_info(app);
+        return;
+    }
+    if params.is_null() && id == crate::dialogs::INDEX_REFERENCE {
+        crate::dialogs::open_index_reference(app);
         return;
     }
     if params.is_null() && id == "toc.generate" {
@@ -71,6 +83,15 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         crate::dialogs::open_insert_pages(app, cur);
         return;
     }
+    if params.is_null() && id == "layout.pages.applyParent" {
+        let cur = crate::dialogs::apply_parent_target_page(app);
+        crate::dialogs::open_apply_parent(app, &[cur]);
+        return;
+    }
+    if params.is_null() && id == "layout.parents.new" {
+        crate::panels::pages::open_new_parent(app);
+        return;
+    }
     if params.is_null() && id == "layout.createGuides" {
         crate::dialogs::open_create_guides(app);
         return;
@@ -80,11 +101,19 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         return;
     }
     if params.is_null() && id == "object.textFrameOptions" {
-        app.ui.dialog = Some(crate::dialogs::Dialog::new("textFrameOptions", json!({})));
+        crate::dialogs::replace_dialog(app, crate::dialogs::Dialog::new("textFrameOptions", json!({})));
         return;
     }
     if params.is_null() && id == "table.goToRow" {
         crate::dialogs::open_go_to_row(app);
+        return;
+    }
+    if params.is_null() && id == "table.sortRows" {
+        crate::dialogs::table_sort_form::open(app);
+        return;
+    }
+    if params.is_null() && matches!(id, "table.insertRow" | "table.insertColumn") {
+        crate::dialogs::open_insert_tracks(app, id == "table.insertRow");
         return;
     }
     // New Paragraph/Character Style…: the style options for the new style.
@@ -100,6 +129,25 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
             crate::dialogs::open_style_options(app, para, &name);
             return;
         }
+    }
+    // Insert Math Expression… with one equation selected edits it: the dialog starts with its
+    // LaTeX and size, and OK replaces it in place.
+    if params.is_null()
+        && id == "math.insert"
+        && let Some(st) = app.session.active()
+        && st.selection.text.is_none()
+        && let [one] = st.selection.items[..]
+        && let Some((latex, size)) = designcraft_engine::math::equation(&st.doc, one)
+    {
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("cmd:math.insert", json!({"id": one.0, "latex": latex, "size": size.to_string()})));
+        return;
+    }
+    // Move Pages to Document…: the page in view, to the first other open document. With a parent
+    // spread in view there is no page in view: the form opens with the pages left to type.
+    if params.is_null() && id == crate::dialogs::MOVE_PAGES_TO_DOCUMENT {
+        let pages: Vec<usize> = crate::canvas::current_page(app).into_iter().collect();
+        crate::dialogs::open_move_pages_to_document(app, pages);
+        return;
     }
     if params.is_null()
         && ui_label(id).is_none()
@@ -120,6 +168,15 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         }
         return;
     }
+    // Split Spread into Single Pages: the spread in view, when run without a selector (Quick Apply).
+    if params.is_null() && id == "layout.pages.splitSpread" {
+        if let Some(page) = crate::canvas::current_page(app) {
+            let _ = app.run(id, json!({"page": page + 1}));
+        } else {
+            app.status("select a document page");
+        }
+        return;
+    }
     let p = if params.is_null() { json!({}) } else { params.clone() };
     // Update Link asks before replacing edits made to linked text in the layout.
     if id == "links.update" {
@@ -135,7 +192,7 @@ pub(super) fn guide_spread(app: &DesignApp) -> Option<Value> {
     let st = app.session.active()?;
     let page = crate::canvas::current_page(app).unwrap_or(0);
     Some(if st.editing_parents {
-        let layout = designcraft_tools::CanvasLayout::new(&st.doc, true);
+        let layout = st.canvas_layout_for(true);
         let shown = crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i)).map(|s| s.spread);
         json!(shown.unwrap_or(designcraft_doc::SpreadRef::Parent(0)))
     } else {
@@ -147,14 +204,26 @@ pub(super) fn guide_spread(app: &DesignApp) -> Option<Value> {
 /// ⌘A, ⌘C, ⌘X, ⌘V, ⌘Z and ⇧⌘Z before the window sees them, so while a text field has keyboard
 /// focus, Select All, Copy, Cut, Paste, Undo and Redo act on that field, as in any Mac app.
 pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, params: &Value) {
+    // A text field in a dialog's own window, when that window has the keyboard.
+    let field_window = super::window_fields::field_window(ctx);
+    if params.is_null()
+        && let Some(window) = field_window
+        && forward_to_window(ctx, window, id)
+    {
+        return;
+    }
     if params.is_null() && ctx.text_edit_focused() && forward_to_text_edit(app, ctx, id) {
         return;
     }
-    // The menu bar takes ⇧⌘M before the window: with a field focused (Story Editor, Find/Change),
-    // a dialog or Quick Apply open, an input method composing or a context menu open, the
-    // character would land at the canvas caret behind it. The window's shortcuts stop for the
-    // same cases.
-    if params.is_null() && (ctx.text_edit_focused() || super::keys::keys_taken(app, ctx)) && TEXT_INSERTS.contains(&id) {
+    // A key equivalent of an item greyed for Presentation, or a pick that raced the greying.
+    if !super::state::presentation_allows(app, id) {
+        return;
+    }
+    // The menu bar takes ⇧⌘M before the window: with a field focused (Story Editor, Find/Change,
+    // a field in a dialog's own window), a dialog or Quick Apply open, an input method composing
+    // or a context menu open, the character would land at the canvas caret behind it. The
+    // window's shortcuts stop for the same cases.
+    if params.is_null() && (ctx.text_edit_focused() || field_window.is_some() || super::keys::keys_taken(app, ctx)) && TEXT_INSERTS.contains(&id) {
         return;
     }
     // The canvas text editor is not an egui TextEdit, so its clipboard events must pass through
@@ -174,7 +243,7 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
 }
 
 /// Menu items that type a character at the canvas insertion point.
-const TEXT_INSERTS: [&str; 3] = ["app.insertCurrentPageNumber", "app.insertEmSpace", "app.insertEnSpace"];
+const TEXT_INSERTS: [&str; 4] = ["app.insertCurrentPageNumber", "app.insertEmSpace", "app.insertEnSpace", "app.insertIndentToHere"];
 
 /// Zoom In/Out from a key: the pointer's position (`at`), so the zoom keeps the point under it
 /// when it is over the canvas. `None` for other commands or with no pointer in the window.
@@ -186,22 +255,51 @@ pub(super) fn pointer_zoom_params(ctx: &egui::Context, id: &str) -> Option<Value
 /// The editing commands a focused text field takes from the native menu bar.
 pub(super) const TEXT_FIELD_COMMANDS: [&str; 6] = ["edit.selectAll", "edit.copy", "edit.cut", "edit.paste", "edit.undo", "edit.redo"];
 
+/// The input a standard editing command stands for in a text field.
+enum FieldEdit {
+    Events(Vec<egui::Event>),
+    /// Only the integration reads the system clipboard: it answers a paste request with an `Event::Paste`.
+    Paste,
+}
+
+fn field_edit(id: &str) -> Option<FieldEdit> {
+    let key = |key: egui::Key, modifiers: egui::Modifiers| {
+        FieldEdit::Events([true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).into())
+    };
+    Some(match id {
+        "edit.selectAll" => key(egui::Key::A, egui::Modifiers::COMMAND),
+        "edit.undo" => key(egui::Key::Z, egui::Modifiers::COMMAND),
+        "edit.redo" => key(egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
+        "edit.copy" => FieldEdit::Events(vec![egui::Event::Copy]),
+        "edit.cut" => FieldEdit::Events(vec![egui::Event::Cut]),
+        "edit.paste" => FieldEdit::Paste,
+        _ => return None,
+    })
+}
+
 /// Hand a standard editing command to the focused text field as next frame's input; false when
 /// `id` isn't one of them.
 fn forward_to_text_edit(app: &mut DesignApp, ctx: &egui::Context, id: &str) -> bool {
-    let key = |key: egui::Key, modifiers: egui::Modifiers| {
-        [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers })
-    };
-    match id {
-        "edit.selectAll" => app.synthetic.extend(key(egui::Key::A, egui::Modifiers::COMMAND)),
-        "edit.undo" => app.synthetic.extend(key(egui::Key::Z, egui::Modifiers::COMMAND)),
-        "edit.redo" => app.synthetic.extend(key(egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT)),
-        "edit.copy" => app.synthetic.push(egui::Event::Copy),
-        "edit.cut" => app.synthetic.push(egui::Event::Cut),
-        // Only the integration reads the system clipboard: it answers with an `Event::Paste`.
-        "edit.paste" => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
-        _ => return false,
+    match field_edit(id) {
+        Some(FieldEdit::Events(events)) => app.synthetic.extend(events),
+        Some(FieldEdit::Paste) => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+        None => return false,
     }
     ctx.request_repaint();
+    true
+}
+
+/// [`forward_to_text_edit`] for the focused text field of `window`, a dialog's own window: its next pass gets the
+/// input. The main window runs that pass, as it runs the dialog.
+fn forward_to_window(ctx: &egui::Context, window: egui::ViewportId, id: &str) -> bool {
+    match field_edit(id) {
+        Some(FieldEdit::Events(events)) => super::window_fields::send(ctx, window, events),
+        Some(FieldEdit::Paste) => {
+            super::window_fields::paste_to(ctx, window);
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
+        }
+        None => return false,
+    }
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
     true
 }
