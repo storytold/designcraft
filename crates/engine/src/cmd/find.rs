@@ -683,6 +683,10 @@ impl FindContext {
             live.push((sid, cell, r));
         }
         self.targets = live;
+        // With the story the search started in gone, there is no text before the caret to come back to.
+        if self.order.first().is_some_and(|i| index.get(*i).copied().flatten().is_none()) {
+            self.wrap = None;
+        }
         self.order = self.order.iter().filter_map(|i| index.get(*i).copied().flatten()).collect();
     }
 
@@ -717,7 +721,7 @@ impl FindContext {
             // The text before the caret is searched after every other story, as InDesign does.
             if self.domain == Domain::Document && self.offset > r.start {
                 self.wrap = Some(self.offset);
-                self.order.push(self.order[0]);
+                self.order.extend(self.order.first().copied());
             }
         }
         Ok(())
