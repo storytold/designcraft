@@ -180,6 +180,17 @@ fn x3_identification_leaves_the_title_alone() {
     assert_eq!(check_pdfx3(&r.bytes), Vec::<String>::new());
 }
 
+/// A title with the word that ends a PDF object doesn't hide the identification behind it.
+#[test]
+fn x3_identification_is_complete_after_a_title_with_endobj() {
+    let (mut d, opts) = transparent_doc();
+    d.title = "What endobj means".into();
+    let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfX3, ..opts }).unwrap();
+    let text = String::from_utf8_lossy(&r.bytes);
+    assert!(text.contains("GTS_PDFXVersion>PDF/X-3:2002</") && !text.contains("PDF/X-1"), "XMP");
+    assert_eq!(check_pdfx3(&r.bytes), Vec::<String>::new());
+}
+
 /// The check reports image compression PDF 1.3 lacks, in a file that is fine otherwise.
 #[test]
 fn x3_check_reports_image_filters_newer_than_pdf_1_3() {

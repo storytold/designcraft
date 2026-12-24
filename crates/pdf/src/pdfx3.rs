@@ -10,7 +10,7 @@
 //! any other condition keeps its ICC v2 profile in the file.
 
 use craft_pdf::syntax::Pdf;
-use craft_pdf::syntax::object::{Array, Dict, Name, Object, String as PdfString};
+use craft_pdf::syntax::object::{Array, Dict, Name, Object, Stream, String as PdfString};
 
 use crate::PdfError;
 use crate::pdfx1a::PageGraphics;
@@ -105,13 +105,14 @@ fn identify(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
         (info, catalog.get_ref(b"Metadata").and_then(|r| number(r.obj_number)), creator)
     };
     let table = Xref::read(&bytes)?;
-    let info = object(&bytes, &table, info)?;
-    let metadata = metadata.and_then(|id| object(&bytes, &table, id));
+    // Only where the objects start: a title that says `endobj` would end them early.
+    let info = object(&bytes, &table, info)?.start;
+    let metadata = metadata.and_then(|id| object(&bytes, &table, id)).and_then(|m| Some(m.start..find(&bytes, b"</rdf:RDF>", m.start)?));
     if !bytes.starts_with(b"%PDF-1.4") {
         return None;
     }
     bytes.get_mut(..8)?.copy_from_slice(b"%PDF-1.3");
-    let info = bytes.get_mut(info)?;
+    let info = bytes.get_mut(info..)?;
     overwrite(info, X1_INFO, X3_INFO)?;
     if creator {
         blank(info, X1_CONFORMANCE)?
@@ -127,10 +128,16 @@ fn identify(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
     identified(&bytes).then_some(bytes)
 }
 
-/// Whether a reader finds the PDF/X-3 identification, and no conformance level, in `bytes`.
+/// Whether a reader finds the PDF/X-3 identification, and no conformance level, in `bytes`, and
+/// nothing else in the XMP.
 fn identified(bytes: &[u8]) -> bool {
     let Ok(file) = Pdf::new(bytes.to_vec()) else { return false };
     let Some(info) = file.info() else { return false };
+    let xref = file.xref();
+    let xmp = xref.get::<Dict<'_>>(xref.root_id()).and_then(|c| c.get::<Stream<'_>>(b"Metadata")).and_then(|m| m.decoded().ok());
+    if xmp.is_some_and(|x| [X1_XMP, X1_CONFORMANCE_XMP].iter().any(|old| find(&x, old, 0).is_some())) {
+        return false;
+    }
     info.get::<PdfString<'_>>(b"GTS_PDFXVersion").is_some_and(|v| v.as_bytes() == X3_VERSION) && !info.contains_key(b"GTS_PDFXConformance")
 }
 

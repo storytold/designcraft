@@ -251,7 +251,7 @@ fn check_job(job: &mut ExportJob) -> std::result::Result<(), String> {
         v.ppi = v.ppi.clamp(36.0, 1200.0);
         v.quality = v.quality.clamp(1, 100);
         if designcraft_pdf::Standard::parse(&v.standard).is_none() {
-            return Err(format!("version `{}`: unknown standard `{}` (none, x4, a2b)", v.name, v.standard));
+            return Err(format!("version `{}`: unknown standard `{}` (none, x1a, x3, x4, a2b)", v.name, v.standard));
         }
     }
     Ok(())
