@@ -650,6 +650,54 @@ fn resolve_idml_postscript_fonts(doc: &mut Document, font_postscript: &std::coll
             styles.rule_names.insert(name.clone(), names);
         }
     }
+    // A paragraph's own bullet, number and nested-line rules are compensated too: unlike its
+    // other rules, no run takes their fonts.
+    let mut rewrite_local_rules = |st: &mut designcraft_doc::Story| {
+        for p in &mut st.paras {
+            if p.para.bullet_char_style.is_none() && p.para.number_char_style.is_none() && p.para.nested_line_styles.is_none() {
+                continue;
+            }
+            let local = p.para.clone();
+            let mut resolved = local.clone();
+            resolve_para_attrs(&mut resolved);
+            // The paragraph's own character attributes over its style's fonts.
+            let over = |f: &'_ Option<String>, s: &'_ Option<String>, under: FontPair<'_>| {
+                (f.clone().or(under.0.map(str::to_string)), s.clone().or(under.1.map(str::to_string)))
+            };
+            let c = &p.chars;
+            let name = p.style.as_str();
+            let orig_p = over(&c.font_family, &c.font_style, chain_fonts(&orig_para, name, STYLE_CHAIN_DEPTH));
+            let new_p = over(&c.font_family, &c.font_style, chain_fonts(&rew_para, name, STYLE_CHAIN_DEPTH));
+            let orig_pk = over(&c.kenten_font, &c.kenten_font_style, chain_fonts(&orig_kenten_para, name, STYLE_CHAIN_DEPTH));
+            let new_pk = over(&c.kenten_font, &c.kenten_font_style, chain_fonts(&rew_kenten_para, name, STYLE_CHAIN_DEPTH));
+            let orig_pr = over(&c.ruby_font, &c.ruby_font_style, chain_fonts(&orig_ruby_para, name, STYLE_CHAIN_DEPTH));
+            let new_pr = over(&c.ruby_font, &c.ruby_font_style, chain_fonts(&rew_ruby_para, name, STYLE_CHAIN_DEPTH));
+            let bullet = (local_bullet_override(&local, &orig_bullet, name), local_bullet_override(&resolved, &rew_bullet, name));
+            fn borrow(p: &(Option<String>, Option<String>)) -> FontPair<'_> {
+                (p.0.as_deref(), p.1.as_deref())
+            }
+            let mut compensate = |rule: &mut String, bullet: Option<(FontPair<'_>, FontPair<'_>)>| {
+                *rule = compensate_rule(
+                    rule,
+                    name,
+                    bullet,
+                    borrow(&orig_p),
+                    borrow(&new_p),
+                    borrow(&orig_pk),
+                    borrow(&new_pk),
+                    borrow(&orig_pr),
+                    borrow(&new_pr),
+                );
+            };
+            p.para.bullet_char_style.iter_mut().for_each(|r| compensate(r, Some(bullet)));
+            p.para.number_char_style.iter_mut().for_each(|r| compensate(r, None));
+            p.para.nested_line_styles.iter_mut().flatten().for_each(|r| compensate(&mut r.style, None));
+        }
+    };
+    for st in doc.stories.values_mut() {
+        std::sync::Arc::make_mut(st).for_each_text_mut(&mut rewrite_local_rules);
+    }
+
     styles.prune_rule_names();
 
     // The chains as they are now: what a run inherits is read from them, not predicted.
@@ -788,6 +836,18 @@ fn bullet_override<'a>(fonts: &'a std::collections::HashMap<String, (String, Str
         Some((family, style)) if !family.is_empty() => (Some(family), Some(style.as_str()).filter(|s| !s.is_empty())),
         _ => (None, None),
     }
+}
+
+/// [`bullet_override`] for a paragraph whose own attributes `local` sit over style `name`'s.
+fn local_bullet_override<'a>(
+    local: &'a designcraft_doc::ParaAttrs,
+    fonts: &'a std::collections::HashMap<String, (String, String)>,
+    name: &str,
+) -> FontPair<'a> {
+    let of_style = fonts.get(name);
+    let family = local.bullet_font.as_deref().or(of_style.map(|f| f.0.as_str())).filter(|f| !f.is_empty());
+    let style = local.bullet_font_style.as_deref().or(of_style.map(|f| f.1.as_str())).filter(|s| !s.is_empty());
+    (family, family.and(style))
 }
 
 /// The font family and style the Based On chain from style `start` gives, the nearest style that
@@ -3658,6 +3718,29 @@ mod nested_layer_tests {
         let mut doc = font_doc(vec![para, other], vec![bold, stand_in], "abc", &["SnapOther"], vec![run(3, &name, None)]);
         resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
         assert_eq!(drawn_fonts(&doc)[0].0, "DC SnapFam");
+    }
+
+    #[test]
+    fn idml_local_bullet_number_and_line_rules_are_compensated() {
+        add_font(&[(1, "DC LocFam"), (2, "Bold"), (6, "DCLocFam-Bold")]);
+        add_font(&[(1, "DC LocFam Book"), (2, "Regular"), (6, "DCLocFamBook-Regular")]);
+        let fonts = fonts_xml(&[("DC LocFam", "Book", "DCLocFamBook-Regular"), ("DC LocFam", "Bold", "DCLocFam-Bold")]);
+        let para = para_style("LocPara", None, Some("DC LocFam"), Some("Book"));
+        let bold = char_style("LocBold", None, Some("Bold"));
+        let mut doc = font_doc(vec![para], vec![bold], "abc", &["LocPara"], vec![run(3, "", None)]);
+        for st in doc.stories.values_mut() {
+            let p = &mut Arc::make_mut(st).paras[0].para;
+            p.bullet_char_style = Some("LocBold".into());
+            p.number_char_style = Some("LocBold".into());
+            p.nested_line_styles = Some(vec![designcraft_doc::NestedLineStyle { style: "LocBold".into(), lines: 1 }]);
+        }
+        resolve_idml_postscript_fonts(&mut doc, &fonts, 0);
+        let local = doc.stories.values().next().unwrap().paras[0].clone();
+        let (pp, base) = doc.styles.resolve_para(&local);
+        for (label, rule) in [("bullet", &pp.bullet_char_style), ("number", &pp.number_char_style), ("line", &pp.nested_line_styles[0].style)] {
+            let cp = doc.styles.resolve_char(&base, &designcraft_doc::CharFormat { style: rule.clone(), over: Default::default() });
+            assert_eq!((cp.font_family, cp.font_style), pair("DC LocFam", "Bold"), "{label}");
+        }
     }
 
     #[test]
