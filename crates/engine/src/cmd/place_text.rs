@@ -419,7 +419,8 @@ fn parent_clear(d: &Document, backgrounds: &Backgrounds, from: usize, page: usiz
         let Some((ss, sp)) = source else { return false };
         let start = &d.spreads[ss].pages[sp];
         // Unfilled decorative outlines may be overridden locally or paired on
-        // opposite sides. Never infer shared text from two similar rectangles.
+        // opposite sides: only ones with the same page-relative bounds and appearance
+        // count as shared. Never infer shared text from two similar rectangles.
         let outline = matches!(it.content, Content::Unassigned) && it.fill.is_none();
         if outline && start.overridden.contains(&it.id) {
             return true;
@@ -436,6 +437,13 @@ fn parent_clear(d: &Document, backgrounds: &Backgrounds, from: usize, page: usiz
                     || (outline
                         && matches!(item.content, Content::Unassigned)
                         && item.fill.is_none()
+                        && item.shape == it.shape
+                        && item.stroke == it.stroke
+                        && item.corners == it.corners
+                        && item.opacity == it.opacity
+                        && item.blend == it.blend
+                        && item.effects == it.effects
+                        && (a.x1 + other.dx - start.x - (b.x1 + shown.dx - candidate.x)).abs() < 0.01
                         && (a.y0 - b.y0).abs() < 0.01
                         && (a.y1 - b.y1).abs() < 0.01))
         })

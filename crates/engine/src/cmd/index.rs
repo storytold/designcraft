@@ -640,10 +640,57 @@ mod tests {
     /// Letter pages are 612 wide: of a facing parent's two pages, the left one has a box at x 40
     /// and the right one a different box at x 652.
     const MIRRORED: [[f64; 4]; 2] = [LIVE_BOX, [652.0, 100.0, 900.0, 200.0]];
+    /// The same box on both sides: x 40 to 300 from each page's left edge.
+    const EQUAL_OUTLINES: [[f64; 4]; 2] = [LIVE_BOX, [652.0, 100.0, 912.0, 200.0]];
+
+    #[test]
+    fn generated_lists_avoid_a_facing_outline_wider_than_the_margin_one() {
+        // Both start 10 from the page's left edge; only the right one reaches the text.
+        let boxes = [[10.0, 100.0, 30.0, 200.0], [622.0, 100.0, 900.0, 200.0]];
+        let mut failed = Vec::new();
+        for contents in [false, true] {
+            for empty_after in [0, 6] {
+                let o = long_list_over_parent_boxes(Setup { contents, empty_after, ..FACING }, &boxes, |_| {});
+                if !(o.added > 0 && o.overlaps == 0) {
+                    failed.push(format!("contents {contents}, empty after {empty_after}: {o:?}"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    #[test]
+    fn a_long_index_does_not_share_facing_outlines_that_differ() {
+        fn left(d: &mut Document) -> &mut designcraft_doc::Item {
+            std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut d.parents[0]).items[0])
+        }
+        let cases: [(&str, [[f64; 4]; 2], fn(&mut Document)); 7] = [
+            ("right edge", MIRRORED, |_| {}),
+            ("stroke", EQUAL_OUTLINES, |d| left(d).stroke = designcraft_doc::Stroke::none()),
+            ("shape", EQUAL_OUTLINES, |d| {
+                let item = left(d);
+                item.path = designcraft_geom::shapes::ellipse(item.path.bounds().unwrap());
+                item.shape = designcraft_doc::Shape::Oval;
+            }),
+            ("corners", EQUAL_OUTLINES, |d| left(d).corners.corners[0].shape = designcraft_geom::corners::CornerShape::Rounded),
+            ("opacity", EQUAL_OUTLINES, |d| left(d).opacity = 0.5),
+            ("effects", EQUAL_OUTLINES, |d| left(d).effects.drop_shadow.on = true),
+            ("blend", EQUAL_OUTLINES, |d| left(d).blend = designcraft_color::BlendMode::Multiply),
+        ];
+        let mut failed = Vec::new();
+        for (name, boxes, edit) in cases {
+            // The start page shows its own box, so only the added pages are in question.
+            let o = long_list_over_parent_boxes(FACING, &boxes, edit);
+            if o.added == 0 {
+                failed.push(format!("{name}: {o:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
 
     #[test]
     fn a_long_index_uses_pages_that_show_the_mirrored_boxes_a_new_page_would() {
-        let o = long_list_over_parent_boxes(FACING, &MIRRORED, |_| {});
+        let o = long_list_over_parent_boxes(FACING, &EQUAL_OUTLINES, |_| {});
         assert!(o.added == 0 && o.used_existing, "{o:?}");
     }
 
