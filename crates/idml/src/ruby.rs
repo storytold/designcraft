@@ -58,9 +58,8 @@ pub(crate) fn read_values(values: &craft_idml::model::RubyValues, a: &mut CharAt
     a.ruby_x_offset = values.x_offset.map(|v| v.clamp(-1000.0, 1000.0));
     a.ruby_y_offset = values.y_offset.map(|v| v.clamp(-1000.0, 1000.0));
     if let Some(f) = &values.font {
-        let f = f.trim();
-        let fam = f.split('\t').next().unwrap_or(f);
-        a.ruby_font = Some(if fam == "$ID/" { String::new() } else { fam.to_string() });
+        // As text keys its family: spaces are part of the name.
+        a.ruby_font = Some(crate::names::font_family_in(f).unwrap_or_default());
     }
     if let Some(s) = &values.font_style {
         let s = s.trim();

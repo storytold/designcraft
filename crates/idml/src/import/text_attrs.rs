@@ -15,7 +15,7 @@ const MAX_BULLET_WARNINGS: usize = 20;
 /// The bullet font family a `BulletsFont` value names: `$ID/` is none (the text font), a family
 /// may carry the `$ID/` prefix (`$ID/Webdings`), and only the family before a tab counts.
 fn bullet_font_in(font: &str) -> String {
-    names::font_family_in(font.trim()).unwrap_or_default()
+    names::font_family_in(font).unwrap_or_default()
 }
 
 /// The bullet font style a `BulletsFontStyle` value names: `Nothing` and `$ID/` are none.
@@ -624,8 +624,7 @@ impl Importer<'_> {
             }
         }
         if let Some(font) = values.kenten_font.as_deref() {
-            let font = font.trim();
-            a.kenten_font = Some(if font == "$ID/" { String::new() } else { font.to_string() });
+            a.kenten_font = Some(names::font_family_in(font).unwrap_or_default());
         }
         if let Some(style) = values.kenten_font_style.as_deref() {
             let style = style.trim();
