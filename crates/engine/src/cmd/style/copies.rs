@@ -1,7 +1,7 @@
 //! Copying styles of every kind: `style.duplicate` (a style or a group) and `style.copyToGroup`.
 //!
 //! A copy is a new style with no link to its original: the same definition and based-on, no
-//! shortcut (a chord belongs to one style), the original's Export Tagging and rule stand-ins. Based-on and next
+//! shortcut (a chord belongs to one style), the original's Export Tagging, rule stand-ins and stand-in mark. Based-on and next
 //! style references between styles copied together point at the copies. Every name is checked
 //! before anything changes, so one bad name refuses the whole call.
 
@@ -43,6 +43,9 @@ impl Copies {
                 && let Some(names) = st.rule_names.get(from).cloned()
             {
                 st.rule_names.insert(to.clone(), names);
+            }
+            if kind == StyleKind::Character && st.stand_ins.contains(from) {
+                st.stand_ins.insert(to.clone());
             }
         }
         let map: HashMap<&str, &str> = self.styles.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();

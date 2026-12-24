@@ -39,6 +39,21 @@ fn deleting_a_parent_with_preserve_formatting_keeps_the_childs_stand_ins() {
 }
 
 #[test]
+fn a_copy_of_a_stand_in_is_a_stand_in() {
+    let mut s = session();
+    s.edit(|d, _| {
+        d.styles_mut().stand_ins.insert("Bold (P)".into());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("style.duplicate", &json!({"kind": "character", "name": "Bold (P)", "to": "Copy"})).unwrap();
+    s.execute("style.duplicate", &json!({"kind": "character", "name": "Bold", "to": "Plain"})).unwrap();
+    let stand_ins = &s.doc().unwrap().doc.styles.stand_ins;
+    assert!(stand_ins.contains("Copy"), "{stand_ins:?}");
+    assert!(!stand_ins.contains("Plain"), "{stand_ins:?}");
+}
+
+#[test]
 fn a_copied_style_keeps_its_stand_ins() {
     let mut s = session();
     s.execute("style.duplicate", &json!({"kind": "paragraph", "name": "P", "to": "Copy"})).unwrap();
