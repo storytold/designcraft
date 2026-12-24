@@ -127,7 +127,10 @@ fn auto_tag(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "xml.autoTag";
     let kinds: Vec<String> = match p.get("kinds") {
         None | Some(Value::Null) => vec!["text".into(), "image".into()],
-        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|k| k.as_str().map(str::to_string).ok_or_else(|| bad(ID, format!("`kinds` takes \"text\" and \"image\", not {k}"))))
+            .collect::<Result<_>>()?,
         Some(_) => return Err(bad(ID, "`kinds` is a list: [\"text\", \"image\"]")),
     };
     if let Some(k) = kinds.iter().find(|k| !matches!(k.as_str(), "text" | "image")) {
@@ -2528,5 +2531,17 @@ mod tests {
         assert_eq!(after.0, before.0.replace("Intro", "Einleitung").replace("Close", "Schluss"));
         assert_eq!(after.1, before.1, "the paragraphs keep their styles");
         assert_eq!(after.2, ["eins", "two"]);
+    }
+
+    /// An entry of `kinds` that is no string is refused, as an unknown kind is.
+    #[test]
+    fn auto_tag_refuses_kinds_that_are_no_strings() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 300, 120], "content": "text", "text": "x", "caret": false})).unwrap();
+        for kinds in [json!([1]), json!([null]), json!(["text", 2])] {
+            assert!(s.execute("xml.autoTag", &json!({"kinds": kinds})).is_err(), "{kinds}");
+        }
+        assert_eq!(s.execute("xml.autoTag", &json!({"kinds": ["text"]})).unwrap()["tagged"].as_array().map(Vec::len), Some(1));
     }
 }
