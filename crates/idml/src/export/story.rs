@@ -275,12 +275,7 @@ impl<'a> Ex<'a> {
         if wanted.is_empty() {
             return Vec::new();
         }
-        // Table cells and notes hold their own stories, which can't be composed by id.
-        let composed = if self.d.story(s.id).is_some_and(|top| std::ptr::eq(top, s)) {
-            designcraft_compose::compose_story(self.d, s.id, &Default::default())
-        } else {
-            Default::default()
-        };
+        let composed = self.compose_top_level(s);
         let mut by_para = vec![Vec::new(); paras.len()];
         for range in composed.line_style_ranges {
             if let Some(para) = by_para.get_mut(paras.partition_point(|p| p.end <= range.0.start)) {
@@ -298,6 +293,15 @@ impl<'a> Ex<'a> {
             self.warnings.push("nested line styles: ruby text and conditions are not written for text that isn't laid out here".into());
         }
         by_para
+    }
+
+    /// `s` composed; nothing for a table cell's or a note's story, which can't be composed by id.
+    fn compose_top_level(&self, s: &Story) -> designcraft_compose::ComposedStory {
+        if self.d.story(s.id).is_some_and(|top| std::ptr::eq(top, s)) {
+            designcraft_compose::compose_story(self.d, s.id, &Default::default())
+        } else {
+            Default::default()
+        }
     }
 
     fn paragraph_runs(
@@ -351,15 +355,16 @@ impl<'a> Ex<'a> {
     }
 
     /// [`Marks::note_ruby`] for `s`. Which mark a footnote takes depends on its number, which can
-    /// depend on layout, so the story is composed when a mark style sets ruby.
+    /// depend on layout, so the story is composed when a mark style sets ruby. A footnote that
+    /// composition didn't number (overset text, a table cell's or a note's story) gets none.
     fn note_mark_ruby(&self, s: &Story) -> Vec<Option<String>> {
         let o = &self.d.footnote_options;
         let ruby = |style: &str| self.d.styles.char_style_attrs(style).ruby;
         if s.notes.is_empty() || !o.custom().is_some_and(|c| c.marks.iter().any(|m| ruby(&m.char_style).is_some())) {
             return Vec::new();
         }
-        let composed = designcraft_compose::compose_story(self.d, s.id, &Default::default());
-        composed.note_numbers.iter().map(|&n| o.mark_style(n).and_then(|style| ruby(&style))).collect()
+        let composed = self.compose_top_level(s);
+        composed.note_numbers.iter().map(|&n| n.and_then(|n| o.mark_style(n)).and_then(|style| ruby(&style))).collect()
     }
 
     /// The range a footnote reference is written in. Composition sets the reference in the

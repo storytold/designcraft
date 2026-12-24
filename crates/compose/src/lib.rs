@@ -387,8 +387,9 @@ pub struct ComposedStory {
     /// text. Paragraphs that weren't reached (overset, no frame) have none. The ranges ascend by
     /// start (composing again after an edit relies on it).
     pub line_style_ranges: Vec<(Range<usize>, String)>,
-    /// The number composition gave each footnote, in reference order.
-    pub note_numbers: Vec<u32>,
+    /// The number composition gave each footnote, in reference order; `None` for one in text it
+    /// never shaped (overset).
+    pub note_numbers: Vec<Option<u32>>,
 }
 
 impl ComposedStory {
@@ -4919,7 +4920,7 @@ struct FinishInput<'a> {
 fn finish_composition(input: FinishInput<'_>) -> ComposedStory {
     let FinishInput { doc, story, frames, cols, notes, out, boxes, span_paras, split_paras, grid_paras, styles_tab } = input;
     notes.finish(doc, story, frames, cols, out);
-    out.note_numbers = notes.numbers().to_vec();
+    out.note_numbers = notes.numbers();
     // The story byte of each anchored object's mark, found once for every frame that holds one.
     let mut marks: Option<Vec<usize>> = None;
     // Ranges, content heights and vertical justification.

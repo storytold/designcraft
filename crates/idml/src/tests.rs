@@ -1827,6 +1827,69 @@ fn footnote_reference_takes_ruby_from_its_custom_mark_style() {
     assert_eq!(got, [Some("mark".to_string()), Some("run".to_string())]);
 }
 
+/// A document with a "Mark" ruby style for the first of two alternating footnote marks, over a
+/// story whose text has the run ruby "run".
+fn custom_mark_ruby_doc(height: f64) -> (Document, designcraft_doc::StoryId) {
+    let mut d = Document::new(&NewDocument::default());
+    let chars = designcraft_doc::CharAttrs { ruby: Some("mark".into()), ..Default::default() };
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "Mark".into(),
+        based_on: None,
+        chars,
+        shortcut: String::new(),
+    });
+    d.footnote_options.custom_marks = Some(designcraft_doc::CustomMarks {
+        marks: vec![
+            designcraft_doc::NoteMark { text: "*".into(), char_style: "Mark".into() },
+            designcraft_doc::NoteMark { text: "+".into(), ..Default::default() },
+        ],
+        after: designcraft_doc::MarksAfter::Repeat,
+    });
+    let lid = d.default_layer();
+    let text = format!("One.{}Two.", "\nMore.".repeat(8));
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 40.0 + height), lid, &text, ParaFormat::default()).unwrap();
+    let s = d.story_mut(sid).unwrap();
+    s.insert_note(4, "One.", ParaFormat::default());
+    s.insert_note(s.text.len(), "Two.", ParaFormat::default());
+    s.format_chars(0..s.text.len(), |f| f.over.ruby = Some("run".into()));
+    (d, sid)
+}
+
+fn footnote_ref_rubies(s: &designcraft_doc::Story) -> Vec<Option<String>> {
+    // The format at a position is that of the character before it.
+    s.text.match_indices(designcraft_doc::FOOTNOTE_REF).map(|(at, m)| s.char_format_at(at + m.len()).over.ruby.clone()).collect()
+}
+
+/// A reference in overset text was never numbered, so no custom mark is picked for it.
+#[test]
+fn overset_footnote_reference_takes_no_custom_mark_ruby() {
+    let (d, _) = custom_mark_ruby_doc(40.0);
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let s = back.stories.values().find(|s| !s.notes.is_empty()).unwrap();
+    assert_eq!(footnote_ref_rubies(s), [Some("mark".to_string()), Some("run".to_string())]);
+}
+
+/// A table cell's story has the placeholder id 0: a story of the document under that id is not
+/// composed in its place.
+#[test]
+fn table_cell_footnote_reference_takes_no_custom_mark_ruby_from_another_story() {
+    let (mut d, sid) = custom_mark_ruby_doc(400.0);
+    let lid = d.default_layer();
+    let (_, host) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 420.0, 400.0, 700.0), lid, "Table", ParaFormat::default()).unwrap();
+    let mut other = (**d.stories.get(&sid).unwrap()).clone();
+    other.id = designcraft_doc::StoryId(0);
+    d.stories.insert(designcraft_doc::StoryId(0), std::sync::Arc::new(other));
+    let mut table = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 200.0);
+    let mut cell = designcraft_doc::Story::with_text(designcraft_doc::StoryId(0), "Cell", ParaFormat::default());
+    cell.insert_note(4, "Note.", ParaFormat::default());
+    cell.format_chars(0..cell.text.len(), |f| f.over.ruby = Some("run".into()));
+    table.cell_mut(0, 0).unwrap().text = cell;
+    d.story_mut(host).unwrap().insert_table(0, table);
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let cell = back.stories.values().flat_map(|s| s.tables.values()).find_map(|t| t.cell(0, 0)).unwrap();
+    assert_eq!(footnote_ref_rubies(&cell.text), [Some("run".to_string())]);
+}
+
 /// IDML has no endnote structure written yet, so each endnote reference keeps its number as
 /// superscript text: the place of the endnote isn't lost (#2753).
 #[test]
@@ -1970,7 +2033,7 @@ fn cross_reference_source_nesting_keeps_formatting() {
 
 /// Three review findings about hyperlinks whose text is not in a story of the document.
 ///
-/// A table cell's and a footnote's story are built under the `StoryId(0)` placeholder, so a link
+/// A table cell's and a footnote's story are built under the `designcraft_doc::StoryId(0)` placeholder, so a link
 /// recorded against one names a story nothing can look up, with offsets into text that is not
 /// there. Those links are dropped, and the report says where they were rather than claiming
 /// their source was not a run of text. And the index's topic cross-references go in at the start

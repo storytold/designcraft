@@ -75,6 +75,8 @@ pub(crate) struct Notes {
     refs: Vec<usize>,
     /// Number of each footnote (assigned when its paragraph is shaped).
     numbers: Vec<u32>,
+    /// Whether each footnote's entry in `numbers` was assigned, not the one it was filled with.
+    numbered: Vec<bool>,
     /// Next number and the restart unit (page / spread / section start) it counts in.
     pub num: u32,
     pub key: Option<usize>,
@@ -95,6 +97,7 @@ impl Notes {
         let start = if refs.is_empty() { 1 } else { starts() };
         Notes {
             numbers: vec![start; refs.len()],
+            numbered: vec![false; refs.len()],
             refs,
             num: start,
             key: None,
@@ -117,9 +120,9 @@ impl Notes {
         if self.span { cols.iter().copied().reduce(|a, b| a.union(b)) } else { cols.get(col.min(cols.len().saturating_sub(1))).copied() }
     }
 
-    /// The number of each footnote, as far as paragraphs were shaped.
-    pub fn numbers(&self) -> &[u32] {
-        &self.numbers
+    /// The number of each footnote; `None` for one whose paragraph wasn't shaped.
+    pub fn numbers(&self) -> Vec<Option<u32>> {
+        self.numbers.iter().zip(&self.numbered).map(|(&n, &numbered)| numbered.then_some(n)).collect()
     }
 
     pub fn active(&self) -> bool {
@@ -143,6 +146,7 @@ impl Notes {
                 self.num = o.start_at;
             }
             self.numbers[k] = self.num;
+            self.numbered[k] = true;
             self.num = self.num.saturating_add(1);
             sub.notes.insert(self.refs[k], o.label(self.numbers[k], false));
             if let Some(ms) = o.mark_style(self.numbers[k]) {
