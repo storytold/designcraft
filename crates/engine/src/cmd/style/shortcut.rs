@@ -8,30 +8,10 @@
 //! main digit.
 
 use craft_keymap::{Chord, Key, Mods, Platform, text_editing_chords};
-use designcraft_doc::Styles;
+use designcraft_doc::{StyleKind, Styles};
 use serde_json::Value;
 
 use super::{Result, bad};
-
-/// The kinds of style that take a shortcut.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum StyleKind {
-    Paragraph,
-    Character,
-    Cell,
-    Table,
-}
-
-impl StyleKind {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            StyleKind::Paragraph => "paragraph",
-            StyleKind::Character => "character",
-            StyleKind::Cell => "cell",
-            StyleKind::Table => "table",
-        }
-    }
-}
 
 /// `p.shortcut`: `None` when absent, `Some("")` to clear, else the chord in canonical text.
 pub(crate) fn param(cmd: &str, p: &Value) -> Result<Option<String>> {
@@ -74,7 +54,7 @@ fn folded(text: &str) -> Option<Chord> {
     Chord::parse(text).ok().map(fold)
 }
 
-/// Every style of the four kinds as `(kind, name, shortcut)`.
+/// Every style of the four kinds that take a shortcut (object styles have none) as `(kind, name, shortcut)`.
 fn shortcuts(styles: &Styles) -> impl Iterator<Item = (StyleKind, &str, &str)> {
     let paragraphs = styles.paragraph.iter().map(|s| (StyleKind::Paragraph, s.name.as_str(), s.shortcut.as_str()));
     let characters = styles.character.iter().map(|s| (StyleKind::Character, s.name.as_str(), s.shortcut.as_str()));
@@ -114,6 +94,7 @@ pub(crate) fn drop_taken(styles: &mut Styles, loaded: &[(StyleKind, String)]) ->
             StyleKind::Character => styles.character.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut),
             StyleKind::Cell => styles.cell.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut),
             StyleKind::Table => styles.table.iter_mut().find(|s| s.name == *name).map(|s| &mut s.shortcut),
+            StyleKind::Object => None,
         };
         let Some(sc) = shortcut else { continue };
         if sc.trim().is_empty() {

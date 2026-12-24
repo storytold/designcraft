@@ -52,6 +52,9 @@ pub(super) const CONTEXT_FITTING: &[&str] = &["menu:Object/Fitting"];
 
 pub(super) const CONTEXT_OBJECT_TAIL: &[&str] = &["menu:Object/Content", "menu:Object/Effects"];
 
+/// Added to the object menu when a graphic is selected (the command is enabled for placed raster images).
+pub(super) const CONTEXT_GRAPHIC: &[&str] = &["-", "ui:app.imageColorSettings"];
+
 /// Added to the object menu when a text frame is selected.
 pub(super) const CONTEXT_TEXT_FRAME: &[&str] = &["-", "cmd:type.fillWithPlaceholder", "cmd:object.textFrameOptions"];
 
@@ -67,6 +70,7 @@ pub(super) const CONTEXT_TEXT: &[&str] = &[
     "cmd:type.fillWithPlaceholder",
     "-",
     "menu:Type/Change Case",
+    "ui:app.loadGlyphInFind",
     "-",
     "ui:view.hiddenCharacters",
     "ui:app.storyEditor",
@@ -110,6 +114,9 @@ pub(super) fn context_entries(app: &DesignApp, kind: ContextMenu) -> Vec<&'stati
                 v.extend(CONTEXT_FITTING);
             }
             v.extend(CONTEXT_OBJECT_TAIL);
+            if graphic {
+                v.extend(CONTEXT_GRAPHIC);
+            }
             if text {
                 v.extend(CONTEXT_TEXT_FRAME);
             }

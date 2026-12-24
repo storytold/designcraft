@@ -1774,6 +1774,67 @@ fn a_low_icons_flyout_opens_with_its_room_inside_the_window() {
     assert!(flyout.expand(0.5).contains_rect(rect), "the last Attributes control {rect:?} is cut from the flyout {flyout:?}");
 }
 
+/// The History flyout is as tall as its rows and footer: with a few states every one shows and the list does not scroll;
+/// with more than the window holds it scrolls, and the footer stays inside the window. An open flyout at rest asks for no
+/// more frames.
+#[test]
+fn the_history_flyout_is_as_tall_as_its_states() {
+    let size = vec2(1280.0, 900.0);
+    // The height from the flyout's tab to the end of its last button, and how far the wheel moves the list.
+    let open = |frames: usize| {
+        let mut app = app();
+        app.run("file.new", json!({"width":480,"height":360})).unwrap();
+        for k in 0..frames {
+            app.run("frame.create", json!({"rect":[10 + k * 5, 10, 50 + k * 5, 50]})).unwrap();
+        }
+        app.run("window.panel", json!({"panel": "history"})).unwrap();
+        assert_eq!(app.ui.docking_flyout.as_deref(), Some("history"));
+        let mut h = harness(app, size);
+        h.run_steps(20);
+        assert!(h.output().viewport_output.values().all(|view| view.repaint_delay == std::time::Duration::MAX), "{frames} frames: it draws on");
+        let last = find(&h, Role::Button, "New Document").expect("the footer's last button");
+        assert!(last.bottom() <= size.y, "the footer's {last:?} is inside the window");
+        let height = last.bottom() - tab_rect(&h, "history").top();
+        let row = |h: &Harness<'static, DesignApp>| h.query_all_by_label("Create Frame").next().expect("a state's row").rect();
+        let before = row(&h);
+        h.event(Event::PointerMoved(before.center()));
+        h.run_steps(2);
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.run_steps(20);
+        (height, before.top() - row(&h).top())
+    };
+    let (few, more, many) = (open(2), open(8), open(80));
+    assert!(few.0 < size.y / 2.0, "a few states make a flyout {} tall", few.0);
+    assert!(few.0 < more.0 && more.0 < many.0, "more states make it taller: {few:?}, {more:?}, {many:?}");
+    assert_eq!((few.1, more.1), (0.0, 0.0), "lists that fit do not scroll");
+    assert!(many.1 > 0.0, "a list longer than the window scrolls");
+}
+
+/// A tab group with History in front floats at the same height with a few states as with many: its list fills the window.
+#[test]
+fn a_floated_history_group_is_as_tall_with_few_states_as_with_many() {
+    let height = |frames: usize| {
+        let mut app = app();
+        app.run("file.new", json!({"width":480,"height":360})).unwrap();
+        for k in 0..frames {
+            app.run("frame.create", json!({"rect":[10 + k * 5, 10, 50 + k * 5, 50]})).unwrap();
+        }
+        let below = json!({"MoveGroup": {"panel": "history", "to": {"At": {"anchor": "properties", "placement": {"Group": {"below": true}}}}}});
+        app.run("window.panel.layout", json!({"action": below})).unwrap();
+        let mut h = harness(app, vec2(1280.0, 800.0));
+        let bar = bar_rect(&h, "history");
+        drag(&mut h, bar.center(), egui::pos2(400.0, 200.0));
+        window_of(&h, "history").height()
+    };
+    assert_eq!(height(2), height(40));
+}
+
 /// The rect of the floating window that holds `panel`.
 fn window_of(h: &Harness<'static, DesignApp>, panel: &str) -> Rect {
     let key = panel.to_string();

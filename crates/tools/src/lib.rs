@@ -433,6 +433,8 @@ pub enum OverlayRole {
     MarkedText,
     /// The line between a gradient's two ends.
     GradientAxis,
+    /// The table cell the loaded place cursor places into: the selection colour, drawn wider.
+    PlaceTarget,
 }
 
 /// Visual feedback (canvas coordinates) drawn by the UI.

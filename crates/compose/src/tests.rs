@@ -5,6 +5,7 @@ use designcraft_geom::Rect;
 use super::*;
 
 mod framegrid;
+mod hyphen_ranks;
 
 #[test]
 fn long_wrapped_paragraph_rechecks_width_after_estimated_slots_end() {
@@ -1243,6 +1244,7 @@ fn an_alpha_channel_contour_stops_at_the_clipping_path() {
         let mut clip = designcraft_doc::ClippingPath::new(designcraft_doc::ClippingKind::DetectEdges, rect(0.0, 75.0));
         clip.invert = invert;
         it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+            transparency: Default::default(),
             layer_options: None,
             asset,
             size: (150.0, 200.0),
@@ -1253,6 +1255,7 @@ fn an_alpha_channel_contour_stops_at_the_clipping_path() {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            color: None,
         });
         it.wrap.mode = WrapMode::Contour;
         it.wrap.side = WrapSide::LeftSide;
@@ -1335,6 +1338,7 @@ fn same_as_clipping_wrap_follows_the_clipping_path() {
     );
     let triangle = PathData::single(SubPath::polyline(&[Point::new(75.0, 0.0), Point::new(150.0, 200.0), Point::new(0.0, 200.0)], true));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (150.0, 200.0),
@@ -1345,6 +1349,7 @@ fn same_as_clipping_wrap_follows_the_clipping_path() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.wrap.mode = WrapMode::Contour;
     it.wrap.side = WrapSide::LeftSide;
@@ -1524,6 +1529,7 @@ fn an_image_contour_stops_at_its_frame() {
     let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Polygon, frame);
     // The image overhangs the frame on every side.
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(d.alloc()),
         size: (300.0, 250.0),
@@ -1534,6 +1540,7 @@ fn an_image_contour_stops_at_its_frame() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.wrap.mode = WrapMode::Contour;
     it.wrap.side = WrapSide::RightSide;
@@ -1564,6 +1571,7 @@ fn a_graphic_contour_keeps_the_offset_alone_inside_a_thickly_stroked_frame() {
         designcraft_geom::shapes::rectangle(Rect::new(0.0, 50.0, 150.0, 150.0)),
     );
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(d.alloc()),
         size: (200.0, 200.0),
@@ -1574,6 +1582,7 @@ fn a_graphic_contour_keeps_the_offset_alone_inside_a_thickly_stroked_frame() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.stroke = designcraft_doc::Stroke { swatch: "Black".into(), weight: 10.0, align: designcraft_doc::StrokeAlign::Center, ..Default::default() };
     it.wrap.mode = WrapMode::Contour;
@@ -1607,6 +1616,7 @@ fn a_clipping_path_contour_stops_at_its_frame() {
         true,
     ));
     it.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (150.0, 200.0),
@@ -1617,6 +1627,7 @@ fn a_clipping_path_contour_stops_at_its_frame() {
         crop: [0.0; 4],
         wrap: Default::default(),
         fill: Default::default(),
+        color: None,
     });
     it.wrap.mode = WrapMode::Contour;
     it.wrap.side = WrapSide::LeftSide;
@@ -12469,6 +12480,7 @@ fn anchored_graphic_wrap_wraps_another_storys_text() {
     let wrap = designcraft_doc::TextWrap { mode: WrapMode::BoundingBox, ..Default::default() };
     let obj = std::sync::Arc::make_mut(&mut d.story_mut(a).unwrap().objects[0]);
     obj.item.content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset: designcraft_doc::AssetId(1),
         size: (100.0, 60.0),
@@ -12479,6 +12491,7 @@ fn anchored_graphic_wrap_wraps_another_storys_text() {
         crop: [0.0; 4],
         wrap,
         fill: Default::default(),
+        color: None,
     });
     let cs = compose_story(&d, b, &ComposeOptions::default());
     let band = lines_in_band(&cs, 100.0, 160.0);
@@ -16772,6 +16785,128 @@ fn editing_a_paragraph_style_rebuilds_the_numbering_starts() {
     assert_eq!(cache.number_starts(&d).lists_in(sid).count(), 1);
 }
 
+#[test]
+fn spacing_the_mojikumi_table_closes_up_costs_nothing_when_a_line_fits_by_squeezing() {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    // Every gap between two ideographs is half an em that may close up. A measure that holds the
+    // text only with the gaps most of the way closed is still one line: squeezing within the table
+    // is free, so the composer doesn't give the line up for two looser ones.
+    let text = "漢漢漢漢漢";
+    let (mut d, sid, fid) =
+        doc_with(text, Rect::new(0.0, 0.0, 600.0, 100.0), ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), ..Default::default() });
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: 12,
+            side_class: 12,
+            after: true,
+            minimum: 0.0,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    let width = |d: &Document| compose_story(d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.iter().map(|g| g.adv).sum::<f64>();
+    let natural = width(&d);
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = None;
+    let gaps = natural - width(&d);
+    assert!(gaps > 1.0, "the four gaps are in the advances: {gaps}");
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = Some("MojikumiTable/Gaps".into());
+    // The measure leaves room for a hundredth of the gaps.
+    let measure = natural - 0.99 * gaps;
+    d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, measure, 100.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs).len(), 1, "{:?}", all_lines(&cs).iter().map(|l| l.end_x).collect::<Vec<_>>());
+    // Squeezed to the last drop and a hair beyond (a rounding error): still one line.
+    d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, natural - gaps - 0.01, 100.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(all_lines(&cs).len(), 1, "a line that overruns by a rounding error once squeezed fits");
+}
+
+/// A document of ideographs under a mojikumi table whose only change is one half-em gap
+/// (between `target_class` and `side_class`), with the squeeze free to close it. Returns the story, the
+/// frame, the natural width of the text with the table, and how much of it the table added.
+fn gap_table_doc(target_class: i16, side_class: i16, kinsoku: Option<&str>) -> (Document, StoryId, ItemId, f64, f64) {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let (mut d, sid, fid) = doc_with(
+        "漢漢漢漢漢",
+        Rect::new(0.0, 0.0, 600.0, 100.0),
+        ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), kinsoku_type: kinsoku.map(Into::into), ..Default::default() },
+    );
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class,
+            side_class,
+            after: true,
+            minimum: 0.0,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    let width = |d: &Document| compose_story(d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.iter().map(|g| g.adv).sum::<f64>();
+    let natural = width(&d);
+    let para = &mut d.story_mut(sid).unwrap().paras[0].para;
+    let table = para.mojikumi.take();
+    let bare = width(&d);
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = table;
+    (d, sid, fid, natural, natural - bare)
+}
+
+fn lines_at(d: &mut Document, sid: StoryId, fid: ItemId, measure: f64) -> usize {
+    d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, measure, 100.0));
+    all_lines(&compose_story(d, sid, &ComposeOptions::default())).len()
+}
+
+#[test]
+fn the_free_squeeze_includes_the_gap_at_the_start_of_the_line() {
+    // A half-em gap opens the paragraph and may close up. A measure that holds the text only with
+    // that gap closed is one line, not two.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(23, 12, None);
+    assert!(gap > 1.0, "the start gap is in the advances: {gap}");
+    assert_eq!(lines_at(&mut d, sid, fid, natural - 0.99 * gap), 1);
+}
+
+#[test]
+fn the_free_squeeze_includes_the_gap_at_the_end_of_the_line() {
+    // A half-em gap closes the line, and may close up.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 22, None);
+    assert!(gap > 1.0, "the end gap is in the advances: {gap}");
+    assert_eq!(lines_at(&mut d, sid, fid, natural - 0.99 * gap), 1);
+}
+
+#[test]
+fn a_line_still_too_wide_after_the_free_squeeze_breaks() {
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 12, None);
+    // A whole character's width beyond what squeezing can give back.
+    let em = (natural - gap) / 5.0;
+    assert!(lines_at(&mut d, sid, fid, natural - gap - em) > 1);
+}
+
+#[test]
+fn push_out_first_gets_no_free_squeeze() {
+    // InDesign (20.4.1) ends the line before the character under "push out first" even where the
+    // line's punctuation could close up to take it in: squeezing within the table is free only
+    // for push in first (the default) and prioritize adjustment amount.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 12, Some("KinsokuPushOutFirst"));
+    assert!(gap > 1.0);
+    assert!(lines_at(&mut d, sid, fid, natural - 0.99 * gap) > 1);
+}
+
+#[test]
+fn push_out_only_gets_no_free_squeeze() {
+    // Under "push out only" the gaps aren't squeezed at all, so the same measure that holds the
+    // text squeezed doesn't hold it here.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 12, Some("KinsokuPushOutOnly"));
+    assert!(gap > 1.0);
+    assert!(lines_at(&mut d, sid, fid, natural - 0.99 * gap) > 1);
+}
+
 /// Colouring combining marks (a GREP style on each haraka, say) only paints: every glyph keeps the
 /// place it has in one style, with tracking, kashida justification and a mojikumi gap, while each
 /// mark takes its own colour.
@@ -17064,6 +17199,7 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
     let asset = AssetId(d.alloc());
     let mut frame = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(20.0, 20.0, 120.0, 120.0)));
     frame.content = Content::Graphic(Graphic {
+        transparency: Default::default(),
         layer_options: None,
         asset,
         size: (200.0, 200.0),
@@ -17074,6 +17210,7 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
         crop: [0.0; 4],
         wrap: designcraft_doc::TextWrap { mode: WrapMode::BoundingBox, offsets: [4.0, 6.0, 8.0, 10.0], ..Default::default() },
         fill: Default::default(),
+        color: None,
     });
     let g_rings = graphic_wrap_outline(&d, &frame, Affine::IDENTITY);
     assert_eq!(ring_bounds(&g_rings).unwrap(), Rect::new(14.0, 16.0, 130.0, 128.0));
@@ -17899,6 +18036,219 @@ fn a_kept_heading_moves_with_a_first_row_that_starts_in_the_next_column() {
     assert!(heading.baseline <= first.rect.y0 + 1e-6, "the heading is above the table");
 }
 
+/// The heading stands with the first row whether or not the table's paragraph keeps its lines
+/// together, where a frame holds the heading and the whole table.
+#[test]
+fn a_kept_heading_stands_where_the_first_row_of_a_kept_table_does() {
+    let started = StartParagraph::NextFrame;
+    // (text, frame heights, header rows, first body row's start, whether heading and first row meet)
+    for (text, heights, header, start, together) in [
+        ("One\nHeading", &[90.0, 69.0, 120.0][..], 0, started, true),
+        ("One\nHeading", &[90.0, 69.0, 120.0], 1, started, true),
+        // The heading starts in the first frame, and only its last lines go on.
+        ("One\nA\u{2028}B\u{2028}C\u{2028}Heading", &[23.0, 90.0, 69.0, 120.0], 0, started, true),
+        // The first frame would be left empty.
+        ("Heading", &[90.0, 69.0, 120.0], 0, started, false),
+        // No frame holds the heading and a row.
+        ("One\nHeading", &[90.0, 30.0, 30.0, 30.0], 0, started, false),
+    ] {
+        let layout = |kept: bool| {
+            let (mut d, sid, _, i) = text_then_table(text, heights, &[25.0; 2]);
+            let st = d.story_mut(sid).unwrap();
+            st.paras[i - 1].para.keep_with_next = Some(1);
+            st.paras[i].para.keep_all_lines = Some(kept);
+            let t = st.table_mut(77).unwrap();
+            t.set_header_footer(header, 0);
+            t.rows[header].start = start;
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            assert!(!cs.is_overset(), "{text:?} {heights:?}");
+            (last_line_frame(&cs, i - 1), first_fragment_frame(&cs))
+        };
+        let (heading, first) = layout(true);
+        assert_eq!(heading == first, together, "{text:?} {heights:?} header {header}: heading in {heading}, first row in {first}");
+        assert_eq!((heading, first), layout(false), "{text:?} {heights:?} header {header}: as without Keep All Lines");
+    }
+}
+
+/// The same where the first row starts on a page: the next one, or the next odd or even one.
+#[test]
+fn a_kept_heading_stands_on_the_page_where_the_first_row_of_a_kept_table_starts() {
+    for (start, page) in [(StartParagraph::NextPage, 1), (StartParagraph::NextEvenPage, 1), (StartParagraph::NextOddPage, 2)] {
+        for kept in [true, false] {
+            let mut d = Document::new(&NewDocument { pages: 4, facing_pages: false, ..Default::default() });
+            let lid = d.default_layer();
+            let frame = |d: &mut Document, page, text| {
+                d.add_text_frame(SpreadRef::Doc(page), Rect::new(0.0, 0.0, 200.0, 100.0), lid, text, ParaFormat::default()).unwrap()
+            };
+            let (mut last, sid) = frame(&mut d, 0, "One\nHeading");
+            for page in 1..4 {
+                let (next, _) = frame(&mut d, page, "");
+                d.thread(last, next).unwrap();
+                last = next;
+            }
+            let st = d.story_mut(sid).unwrap();
+            let end = st.len();
+            st.insert_table(end, designcraft_doc::Table::new(77, 2, 2, 0, 0, 150.0));
+            st.table_mut(77).unwrap().rows[0].start = start;
+            let i = st.paras.iter().position(|p| p.table.is_some()).unwrap();
+            st.paras[i - 1].para.keep_with_next = Some(1);
+            st.paras[i].para.keep_all_lines = Some(kept);
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (page, page), "{start:?}, kept whole: {kept}");
+        }
+    }
+}
+
+/// A table after the kept one matters to the heading only while every paragraph up to it is kept
+/// with the next.
+#[test]
+fn a_table_that_is_not_in_the_kept_chain_leaves_the_heading_with_its_table() {
+    // (the kept table's own Keep with Next, that of the two paragraphs after it, Keep with Previous
+    // on the first of them, whether heading and table meet)
+    for (table, after, previous, together) in [
+        (true, [false, false], false, true),
+        (true, [true, false], false, true),
+        (false, [false, false], true, true),
+        (true, [true, true], false, false),
+        (false, [true, true], true, false),
+    ] {
+        let (mut d, sid, _, i) = text_then_table("One\nHeading", &[90.0, 69.0, 120.0, 120.0], &[25.0; 2]);
+        let st = d.story_mut(sid).unwrap();
+        st.insert(st.len(), "Body\nBody\n");
+        let end = st.len();
+        st.insert_table(end, designcraft_doc::Table::new(78, 1, 2, 0, 0, 150.0));
+        assert_eq!(st.paras.iter().rposition(|p| p.table.is_some()), Some(i + 3));
+        for (p, kept) in [(i - 1, true), (i, table), (i + 1, after[0]), (i + 2, after[1])] {
+            st.paras[p].para.keep_with_next = Some(u32::from(kept));
+        }
+        st.paras[i + 1].para.keep_with_previous = Some(previous);
+        st.paras[i].para.keep_all_lines = Some(true);
+        st.table_mut(77).unwrap().rows[0].start = StartParagraph::NextFrame;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let heading = last_line_frame(&cs, i - 1);
+        assert_eq!((heading == 1, first_fragment_frame(&cs)), (together, 1), "table {table}, after {after:?}, previous {previous}: {heading}");
+    }
+}
+
+/// A table that tracked changes delete takes no room, so it doesn't part the heading from the
+/// table after it.
+#[test]
+fn a_deleted_table_leaves_a_kept_heading_with_the_table_after_it() {
+    let (mut d, sid, _, i) = text_then_table("One\nHeading", &[90.0, 69.0, 120.0], &[25.0; 2]);
+    let st = d.story_mut(sid).unwrap();
+    let at = st.para_ranges()[i].start;
+    st.insert_table(at, designcraft_doc::Table::new(78, 1, 2, 0, 0, 150.0));
+    let ranges = st.para_ranges();
+    assert!(st.para_table(i).is_some_and(|t| t.id == 78) && st.para_table(i + 1).is_some_and(|t| t.id == 77));
+    st.format_chars(ranges[i].start..ranges[i + 1].start, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    assert!(st.deleted_paras(&ranges)[i]);
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.paras[i + 1].para.keep_all_lines = Some(true);
+    st.table_mut(77).unwrap().rows[0].start = StartParagraph::NextFrame;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (1, 1));
+}
+
+/// A heading and its kept table go on together past a frame that holds only the table, whether the
+/// first row's start option or a lack of room moves the table. A second table can then no longer fit.
+#[test]
+fn a_kept_table_that_takes_its_heading_along_can_leave_a_later_table_no_room() {
+    let layout = |first_frame: f64, start: StartParagraph| {
+        let (mut d, sid, _, i) = text_then_table("Text\nOne\nTwo\nHeading", &[first_frame, 50.0, 70.0], &[20.0]);
+        let st = d.story_mut(sid).unwrap();
+        let mut second = designcraft_doc::Table::new(78, 2, 2, 0, 0, 90.0);
+        for row in &mut second.rows {
+            row.mode = designcraft_doc::RowHeightMode::Exactly;
+            row.height = 20.0;
+        }
+        let end = st.len();
+        st.insert_table(end, second);
+        let j = st.paras.iter().rposition(|p| p.table.is_some()).unwrap();
+        for para in &mut st.paras[1..i] {
+            para.para.keep_with_next = Some(1);
+        }
+        st.paras[i].para.keep_all_lines = Some(true);
+        st.paras[j].para.keep_all_lines = Some(true);
+        st.table_mut(77).unwrap().rows[0].start = start;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let second_placed = cs.frames.iter().any(|f| f.tables.iter().any(|t| t.table == 78));
+        (last_line_frame(&cs, 0), last_line_frame(&cs, i - 1), first_fragment_frame(&cs), second_placed, cs.is_overset())
+    };
+    let moved = layout(130.0, StartParagraph::NextColumn);
+    assert_eq!(moved, (0, 2, 2, false, true));
+    assert_eq!(moved, layout(60.0, StartParagraph::Anywhere), "as when the first frame has no room for the table");
+}
+
+/// A heading that spans the columns goes on from the top of its frame with a table kept whole,
+/// which stands below it in a later column of the same frame.
+#[test]
+fn a_spanning_heading_at_the_top_of_a_frame_moves_with_a_kept_table() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[50.0, 130.0, 200.0], &[16.0; 8]);
+    for id in ids {
+        d.item_mut(id).unwrap().text_frame_mut().unwrap().options.columns = 3;
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.paras[i - 1].para.span_columns = Some(SpanColumns::Span(0));
+    st.paras[i].para.keep_all_lines = Some(true);
+    let t = st.table_mut(77).unwrap();
+    for column in &mut t.columns {
+        column.width = 25.0;
+    }
+    t.set_header_footer(1, 0);
+    t.rows[1].start = StartParagraph::NextColumn;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (2, 2));
+    assert_eq!(cs.frames[2].tables[0].rows.len(), 8, "the table is whole");
+}
+
+/// Balancing the columns doesn't split a kept table that its first row's start option moved to the
+/// column after the heading.
+#[test]
+fn a_kept_table_that_starts_in_the_next_balanced_column_stays_whole() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[130.0, 50.0, 200.0], &[16.0; 4]);
+    for id in ids {
+        let options = &mut d.item_mut(id).unwrap().text_frame_mut().unwrap().options;
+        options.columns = 3;
+        options.balance_columns = true;
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.paras[i - 1].para.keep_with_next = Some(1);
+    st.paras[i].para.keep_all_lines = Some(true);
+    let t = st.table_mut(77).unwrap();
+    for column in &mut t.columns {
+        column.width = 25.0;
+    }
+    t.rows[0].start = StartParagraph::NextColumn;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (0, 0));
+    let first = &cs.frames[0].tables[0];
+    assert_eq!((first.column, first.rows.len()), (1, 4), "whole, in the column after the heading");
+}
+
+/// Two tables kept with a heading, each kept whole and with a start option: the first stands in the
+/// heading's frame, and the second one's start doesn't take it from there.
+#[test]
+fn a_heading_before_two_kept_tables_stays_with_the_first() {
+    let (mut d, sid, ids, i) = text_then_table("Heading", &[50.0, 50.0, 50.0, 200.0], &[16.0; 2]);
+    for id in ids {
+        d.item_mut(id).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    }
+    let st = d.story_mut(sid).unwrap();
+    let end = st.len();
+    st.insert_table(end, designcraft_doc::Table::new(78, 2, 2, 0, 0, 90.0));
+    let j = st.paras.iter().rposition(|p| p.table.is_some()).unwrap();
+    for (p, table) in [(i, 77), (j, 78)] {
+        st.paras[p - 1].para.keep_with_next = Some(1);
+        st.paras[p].para.keep_all_lines = Some(true);
+        st.table_mut(table).unwrap().rows[0].start = StartParagraph::NextColumn;
+    }
+    st.paras[i].para.keep_with_next = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!((last_line_frame(&cs, i - 1), first_fragment_frame(&cs)), (0, 0));
+}
+
 /// Frames of 48, 48 and 48 pt and a last one that only takes the empty paragraph after the table:
 /// a 45 pt row fits a frame alone, never below a heading moved to its top.
 const NO_ROOM_FOR_HEADING_AND_ROW: [f64; 4] = [48.0, 48.0, 48.0, 20.0];
@@ -17934,4 +18284,61 @@ fn a_tracked_deleted_paragraph_does_not_pull_the_heading_forward() {
     st.paras[i - 2].para.keep_with_next = Some(1);
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(!cs.is_overset());
+}
+
+/// The glyphs on each line of `text` in a frame `measure` wide, under a mojikumi table whose only change is a half-em
+/// gap after `pair.0` before `pair.1` that may close up to `minimum` of an em.
+fn lines_under_a_gap(text: &str, pair: (i16, i16), minimum: f64, attrs: ParaAttrs, measure: f64) -> Vec<usize> {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, measure, 800.0), ParaAttrs { mojikumi: Some("MojikumiTable/Gaps".into()), ..attrs });
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Gaps".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: pair.0,
+            side_class: pair.1,
+            after: true,
+            minimum,
+            desired: 0.5,
+            maximum: 0.5,
+            priority: 1,
+            does_not_float: false,
+        }],
+    });
+    all_lines(&compose_story(&d, sid, &ComposeOptions::default())).iter().map(|l| l.glyphs.len()).collect()
+}
+
+#[test]
+fn a_paragraph_without_cjk_text_breaks_the_same_under_every_kinsoku_type() {
+    // The gap between two Latin letters may close up. The kinsoku type is a setting for CJK text: whatever it is, a
+    // Latin paragraph breaks at the same places, at every measure.
+    for align in [Align::Left, Align::LeftJustified] {
+        for step in 0..40 {
+            let measure = 30.0 + 5.0 * f64::from(step);
+            let lines = |kinsoku: Option<&str>| {
+                let attrs = ParaAttrs { kinsoku_type: kinsoku.map(Into::into), align: Some(align), ..Default::default() };
+                lines_under_a_gap("AA AA AA AA AA AA", (18, 18), 0.0, attrs, measure)
+            };
+            let push_in_first = lines(None);
+            for kinsoku in ["KinsokuPushOutFirst", "KinsokuPushOutOnly", "KinsokuPrioritizeAdjustmentAmount"] {
+                assert_eq!(lines(Some(kinsoku)), push_in_first, "{kinsoku}, {align:?}, measure {measure}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gap_on_a_word_space_gives_no_free_squeeze() {
+    // The ideographic space is a word space here, and the gap after it may close up. A word space is glue, not a
+    // character of the line: the shrink of its gap isn't in the line's shrink, so it must not make the word spaces'
+    // own compression free. The paragraph breaks as it does where that gap can't close up at all.
+    let text = "漢 漢漢漢 漢漢\u{3000}漢漢漢漢 漢 漢漢\u{3000}漢漢漢 漢 漢漢漢漢\u{3000}漢漢 漢 漢漢漢 漢漢\u{3000}漢 漢漢漢漢";
+    for step in 0..300 {
+        let measure = 60.0 + 0.5 * f64::from(step);
+        let lines = |minimum: f64| {
+            let attrs = ParaAttrs { align: Some(Align::LeftJustified), treat_ideographic_space_as_space: Some(true), ..Default::default() };
+            lines_under_a_gap(text, (10, 12), minimum, attrs, measure)
+        };
+        assert_eq!(lines(0.0), lines(0.5), "measure {measure}");
+    }
 }

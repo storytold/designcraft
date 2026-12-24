@@ -194,7 +194,7 @@ pub(super) fn describe_fonts(d: &Document, used: FontTally) -> Vec<UsedFont> {
             let missing = !db.has_family(&family);
             let style_missing = !missing && !db.has_style(&family, &style);
             let resolved = db.face(&family, &style);
-            let characters: Vec<char> = characters.into_iter().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
+            let characters: Vec<char> = characters.into_iter().filter(|c| !designcraft_doc::is_story_marker(*c)).collect();
             let replacement = db.replacement_face(&family, &style, &characters);
             let fs_type = (!missing).then(|| resolved.fs_type()).flatten();
             let bit = |mask: u16| fs_type.map(|t| t & mask != 0);

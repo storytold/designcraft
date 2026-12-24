@@ -6584,3 +6584,12 @@ fn enter_places_the_armed_table_cursors_table() {
     assert_eq!(n, 2, "Enter without the pointer over the canvas makes a table too");
     assert!(corner_near(frame, Point::new(margin.x0, margin.y0)), "the frame's top left {frame:?} is at the margin corner {margin:?}");
 }
+
+#[test]
+fn a_new_document_with_short_pages_opens_on_its_first_page() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 252, "height": 144, "pages": 6, "facingPages": false})).unwrap();
+    let h = harness(app);
+    assert_eq!(current_spread(h.state()), Some(SpreadRef::Doc(0)));
+    assert_eq!(page_box(h.state()).unwrap().current, 0, "the page box shows the first page");
+}
