@@ -3753,6 +3753,20 @@ mod nested_layer_tests {
     }
 
     #[test]
+    fn idml_reset_to_base_reads_a_resent_stand_in_as_its_authored_style() {
+        let mut s = r3_session_with_child("DC R3D", "Book");
+        let stand_in = grep_of(&s, "R3Q").0;
+        assert!(stand_in != "R3Bold" && stand_in != grep_of(&s, "R3P").0, "{stand_in}");
+        let grep = serde_json::json!([{"style": stand_in, "pattern": "x"}]);
+        s.execute("style.paragraph.edit", &serde_json::json!({"name": "R3Q", "resetToBase": true, "para": {"grepStyles": grep}})).unwrap();
+        let st = &s.doc().unwrap().doc.styles;
+        let own = st.para("R3Q").unwrap().para.grep_styles.clone().unwrap();
+        assert_eq!((own[0].style.as_str(), own[0].pattern.as_str()), ("R3Bold", "x"));
+        assert!(!st.rule_names.contains_key("R3Q"));
+        assert_eq!(grep_of(&s, "R3Q"), (grep_of(&s, "R3P").0, "x".into()));
+    }
+
+    #[test]
     fn idml_compensated_rule_resent_by_the_child_still_follows_its_parent() {
         let mut s = r3_session();
         let grep = serde_json::json!([{"style": grep_of(&s, "R3Q").0, "pattern": "b"}]);

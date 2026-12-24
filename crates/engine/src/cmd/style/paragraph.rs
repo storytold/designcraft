@@ -755,8 +755,6 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
             let st = d.styles_mut().para_mut(&name).ok_or_else(|| bad("style.paragraph.edit", format!("no style `{name}`")))?;
             st.para = ParaAttrs::default();
             st.chars = CharAttrs::default();
-            // Its stand-ins were for what it set.
-            d.styles_mut().rule_names.remove(&name);
         }
         // A new Based On first, so the fields below resolve over the new parent.
         if based.is_some() {
@@ -783,6 +781,11 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
         check_grep_styles("style.paragraph.edit", &para)?;
         crate::cmd::text::validate_para_values(&para, "style.paragraph.edit")?;
         d.styles.authored_rules(&name, &mut para);
+        // Reset To Base: the stand-ins were for what the style set. They go only now, the edit's
+        // rules having been read through them.
+        if reset {
+            d.styles_mut().rule_names.remove(&name);
+        }
         let st = d.styles_mut().para_mut(&name).ok_or_else(|| bad("style.paragraph.edit", format!("no style `{name}`")))?;
         st.para.merge(&para);
         st.chars.merge(&chars);
