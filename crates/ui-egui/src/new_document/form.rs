@@ -3,7 +3,8 @@
 //! browser window does, so Create and Close go through the host to [`create`](super::create) and the dialog's cancel.
 
 use super::{
-    Card, DEFAULT_CARD, EDGES, NEW_DOCUMENT_UNITS, TABS, cards, link_edges, measure, paint_page, save_preset, select, set_units, size_text, units,
+    Card, DEFAULT_CARD, EDGES, EDIT_PRESET, NEW_DOCUMENT_UNITS, TABS, cards, link_edges, measure, paint_page, save_preset, select, set_units,
+    size_text, units,
 };
 use crate::DesignApp;
 use crate::dialogs::Dialog;
@@ -24,13 +25,13 @@ use craft_ui_widgets::layout_components::{Grid, Row, Stack};
 use craft_ui_widgets::list::ThumbAspect;
 use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::popover::Popover;
-use craft_ui_widgets::primitives::{ContentPainterCx, Glyph, IconSpec};
-use craft_ui_widgets::style::{SurfaceKind, TypeRole, UiTokens};
+use craft_ui_widgets::primitives::{ContentPainterCx, IconSpec};
+use craft_ui_widgets::style::{SurfaceKind, TypeRole};
 use craft_ui_widgets::tabs::{Tab, TabKind, TabStrip};
 use craft_ui_widgets::text::{NumberField, StepArrows, TextField};
 use craft_ui_widgets::tile_grid::{CardText, GridZoom, Tile, TileGrid};
 use designcraft_geom::Unit;
-use egui::{Color32, Rect, Ui};
+use egui::{Rect, Ui};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
@@ -39,6 +40,9 @@ pub(crate) const FORM: Form = Form::new(show).width(960.0).opens_at_width().foot
 
 /// Whether the Save Document Preset popover is open: a draft field, as the dialog's other transient state.
 const PRESET_POPOVER: &str = "_presetPopover";
+/// Set while the popover opens with the dialog (Edit… and Edit a Copy… in the preset manager): the dialog places its
+/// first focus a few passes after it opens, which would close the popover again.
+const PRESET_POPOVER_OPENING: &str = "_presetPopoverOpening";
 /// How high the presets and the details may grow before they scroll.
 const PANE_ROOM: f32 = 560.0;
 /// The least room the one column keeps in a very short window.
@@ -76,25 +80,6 @@ const CARD_THUMB_SIDE: f32 = 160.0;
 /// The grid's zoom for [`CARD_PICTURE_SIDE`].
 const CARD_ZOOM: f64 = (CARD_PICTURE_SIDE / CARD_THUMB_SIDE) as f64;
 
-/// One of the app's icons, by its name in `crate::icons`.
-#[derive(craft_ui::contract::MemoProps)]
-struct AppIcon(&'static str);
-
-impl Glyph for AppIcon {
-    fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
-        crate::icons::paint(painter, rect, self.0, color);
-    }
-}
-
-static CLOCK: AppIcon = AppIcon("clock");
-static PORTRAIT: AppIcon = AppIcon("orient-portrait");
-static LANDSCAPE: AppIcon = AppIcon("orient-landscape");
-static BIND_LTR: AppIcon = AppIcon("bind-ltr");
-static BIND_RTL: AppIcon = AppIcon("bind-rtl");
-static LINKED: AppIcon = AppIcon("link");
-static UNLINKED: AppIcon = AppIcon("link-broken");
-static PRESET_SAVE: AppIcon = AppIcon("preset-save");
-
 fn tr(app: &DesignApp, s: &str) -> String {
     crate::i18n::tr(&app.ui.language, s).to_owned()
 }
@@ -125,8 +110,9 @@ impl ItemSource<usize> for Cards<'_> {}
 /// [`PANE_ROOM`], and a window too narrow for the two panes side by side shows the details, then the presets, in one
 /// column that the dialog's body scrolls.
 fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    edit_preset(app, d);
     let mut create = false;
-    let window = ui.ctx().content_rect();
+    let window = crate::dialogs::framework::main_window_rect(ui.ctx());
     if one_column(ui.ctx()) {
         // The column scrolls in the room the window leaves under the title and over the footer, so Close and Create stay
         // in view: a body that only the dialog's own scroll held grew past the window and took the footer with it.
@@ -207,7 +193,7 @@ fn preview_check(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
 /// Whether the window is too small for the presets beside the details: too narrow for the two panes, or too short for
 /// their least room. The details, then the presets, stand in one column that the dialog's body scrolls.
 fn one_column(ctx: &egui::Context) -> bool {
-    let window = ctx.content_rect();
+    let window = crate::dialogs::framework::main_window_rect(ctx);
     window.width() * DIALOG_WIDTH_SHARE < TWO_PANES || window.height() * DIALOG_HEIGHT_SHARE - DIALOG_CHROME_H < LEAST_PANE_ROOM
 }
 
@@ -223,7 +209,7 @@ fn tabs(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         &mut |key, _| {
             let label = TABS.iter().find(|(held, _)| held == key).map_or("", |(_, label)| *label);
             let tab = Tab::new(tr(app, label));
-            if *key == "recent" { tab.icon(IconSpec::glyph(&CLOCK)) } else { tab }
+            if *key == "recent" { tab.icon(IconSpec::svg(crate::icons::id("clock"))) } else { tab }
         },
     );
     for event in strip.response.events {
@@ -309,7 +295,7 @@ fn presets(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                 }
             }
             CollectionEvent::Delete(keys) => {
-                delete = keys.iter().filter_map(|at| list.get(*at)).find(|card| card.key != DEFAULT_CARD).map(|card| card.nd.title.clone());
+                delete = keys.iter().filter_map(|at| list.get(*at)).find_map(|card| card.saved.clone());
             }
             _ => {}
         }
@@ -318,13 +304,19 @@ fn presets(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> bool {
         let chosen = list.iter().find(|card| card.key == current && card.key != DEFAULT_CARD);
         let label = tr(app, "Delete Preset");
         if Button::new(label).id_salt("new_document_delete_preset").enabled(chosen.is_some()).show(ui).clicked() {
-            delete = chosen.map(|card| card.nd.title.clone());
+            delete = chosen.and_then(|card| card.saved.clone());
         }
     }
-    if let Some(name) = delete
-        && let Err(e) = app.run("file.deletePreset", json!({"name": name}))
-    {
-        app.status(e);
+    if let Some(name) = delete {
+        match app.run("file.deletePreset", json!({"name": name})) {
+            // Deleted, but a default or old name naming it could not be cleared.
+            Ok(r) => {
+                if let Some(warning) = r["warning"].as_str() {
+                    app.status(warning.to_owned());
+                }
+            }
+            Err(e) => app.status(e),
+        }
     }
     create
 }
@@ -411,15 +403,32 @@ fn cell(ui: &mut Ui, caption: String, add: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// The saved preset `editPreset` names, once: picked on the Saved tab, with Save Document Preset open on its name.
+fn edit_preset(app: &DesignApp, d: &mut Dialog) {
+    let Some(name) = d.fields.remove(EDIT_PRESET).and_then(|v| v.as_str().map(str::to_owned)) else { return };
+    d.fields.insert("tab".into(), json!("saved"));
+    let key = format!("saved:{name}");
+    if let Some(card) = cards(app, "saved").into_iter().find(|card| card.key == key) {
+        select(d, &card);
+    }
+    d.fields.insert("presetName".into(), json!(name));
+    d.fields.insert(PRESET_POPOVER.into(), json!(true));
+    d.fields.insert(PRESET_POPOVER_OPENING.into(), json!(true));
+}
+
 /// The Save Document Preset button and its popover: the preset's name, then Save Preset (or Enter in the name).
 fn save_preset_control(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let label = tr(app, "Save Document Preset");
-    let button = IconButton::new(IconSpec::glyph(&PRESET_SAVE)).id_salt("new_document_save_preset").label(label.clone()).tooltip(label).show(ui);
+    let button = IconButton::new(IconSpec::svg(crate::icons::id("preset-save")))
+        .id_salt("new_document_save_preset")
+        .label(label.clone())
+        .tooltip(label)
+        .show(ui);
     let was_open = d.b(PRESET_POPOVER);
     let mut open = was_open != button.clicked();
     let mut save = None;
     let title = tr(app, "Save Document Preset As:");
-    Popover::new(title.clone(), Bind::bound(&mut open)).opened_by(&button.response).show(ui, |ui, _| {
+    let popover = Popover::new(title.clone(), Bind::bound(&mut open)).opened_by(&button.response).show(ui, |ui, _| {
         Text::new(title.clone()).show(ui);
         let mut name = d.s("presetName");
         let out = TextField::new(tr(app, "Preset Name"), Bind::given(name.clone()))
@@ -439,6 +448,15 @@ fn save_preset_control(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
             save = Some(if name.trim().is_empty() { tr(app, "Custom") } else { name });
         }
     });
+    if let Some(closed) = popover.closed {
+        // The dialog's own first focus, moved by code with no press, reopens the popover once; any other close is the
+        // user's.
+        use craft_ui_widgets::runtime::{focus::FocusMove, overlay::CloseReason};
+        let placed = closed == CloseReason::FocusLeft(FocusMove::Other) && !ui.input(|i| i.pointer.any_pressed());
+        if d.fields.remove(PRESET_POPOVER_OPENING).is_some() && placed {
+            open = true;
+        }
+    }
     if let Some(name) = save {
         match save_preset(app, d, &name) {
             Ok(()) => open = false,
@@ -471,8 +489,8 @@ fn edges(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, group: &str) {
         });
         let out = ToggleButton::new(tr(app, "Make all settings the same"), Bind::given(linked))
             .id_salt(("new_document_link", group))
-            .icon(IconSpec::glyph(&UNLINKED))
-            .on_icon(IconSpec::glyph(&LINKED))
+            .icon(IconSpec::svg(crate::icons::id("link-broken")))
+            .on_icon(IconSpec::svg(crate::icons::id("link")))
             .icon_only()
             .show(ui);
         if let Some(on) = out.events.committed() {
@@ -523,8 +541,8 @@ fn details(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
         cell(ui, tr(app, "Orientation"), |ui| {
             let portrait = !matches!((measure(d, "width"), measure(d, "height")), (Some(w), Some(h)) if w > h);
             let entries = [
-                Entry::new(true, tr(app, "Portrait")).icon(IconSpec::glyph(&PORTRAIT)),
-                Entry::new(false, tr(app, "Landscape")).icon(IconSpec::glyph(&LANDSCAPE)),
+                Entry::new(true, tr(app, "Portrait")).icon(IconSpec::svg(crate::icons::id("orient-portrait"))),
+                Entry::new(false, tr(app, "Landscape")).icon(IconSpec::svg(crate::icons::id("orient-landscape"))),
             ];
             let out =
                 Segmented::new(tr(app, "Orientation"), Bind::given(Mixed::Same(portrait)), &entries).id_salt("new_document_orientation").show(ui);
@@ -541,8 +559,8 @@ fn details(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
             cell(ui, tr(app, "Binding"), |ui| {
                 let right_to_left = d.s("binding") == "rightToLeft";
                 let entries = [
-                    Entry::new(false, tr(app, "Left to Right")).icon(IconSpec::glyph(&BIND_LTR)),
-                    Entry::new(true, tr(app, "Right to Left")).icon(IconSpec::glyph(&BIND_RTL)),
+                    Entry::new(false, tr(app, "Left to Right")).icon(IconSpec::svg(crate::icons::id("bind-ltr"))),
+                    Entry::new(true, tr(app, "Right to Left")).icon(IconSpec::svg(crate::icons::id("bind-rtl"))),
                 ];
                 let out =
                     Segmented::new(tr(app, "Binding"), Bind::given(Mixed::Same(right_to_left)), &entries).id_salt("new_document_binding").show(ui);
@@ -581,7 +599,6 @@ fn details(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
 mod tests {
     use super::super::params;
     use crate::DesignApp;
-    use crate::theme::Tokens;
     use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::{Value, json};
@@ -601,7 +618,7 @@ mod tests {
             move |ui, app: &mut DesignApp| {
                 if !ready {
                     crate::theme::install_fonts(ui.ctx(), &app.ui.language);
-                    crate::theme::apply(ui.ctx(), &Tokens::for_brightness(Default::default()));
+                    crate::theme::apply(ui.ctx(), &crate::theme::default_tokens());
                     ready = true;
                     return;
                 }
@@ -743,7 +760,9 @@ mod tests {
         type_into(&mut h, "Preset Name", "Flyer");
         key(&mut h, Key::Enter, Modifiers::NONE);
         assert_eq!(journal(&h, "file.savePreset").len(), 1);
-        assert!(h.state().session.prefs.document_presets.iter().any(|p| p.title == "Flyer"));
+        assert!(
+            designcraft_engine::presets::saved::<designcraft_doc::build::NewDocument>(&h.state().session).iter().any(|(name, _)| name == "Flyer")
+        );
         let d = draft(&h);
         assert_eq!((d.s("tab"), d.s("preset")), ("saved".into(), "saved:Flyer".into()));
         assert!(journal(&h, "file.new").is_empty(), "saving a preset creates no document");

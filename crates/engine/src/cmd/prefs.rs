@@ -1,13 +1,14 @@
 //! Preferences: the application's (`prefs.set`, kept by the session) and the ones InDesign stores
 //! with the document (`document.preferences`: units, keyboard increment, grids, guide colours).
 
+use designcraft_doc::DocSettings;
 use serde_json::{Map, Value};
 
 use super::{CommandSpec, bad, cmd, has_doc};
 use crate::Result;
 
 /// Document settings that Preferences edits (Document Setup edits the rest).
-const DOC_KEYS: &[&str] = &[
+pub const DOC_KEYS: &[&str] = &[
     "horizontalUnits",
     "verticalUnits",
     "keyboardIncrement",
@@ -23,6 +24,23 @@ const DOC_KEYS: &[&str] = &[
     "overprintBlack",
     "glyphFallback",
     "rulerOrigin",
+    "composeUsing",
+];
+
+/// The `DOC_KEYS` that `Prefs::document_defaults` keeps for new documents: all but the five
+/// `DefaultUnits` owns, which keep their own storage so `prefs.json` stays readable by earlier
+/// builds.
+pub const DOCUMENT_DEFAULT_KEYS: &[&str] = &[
+    "baselineGrid",
+    "grid",
+    "pasteboard",
+    "marginColor",
+    "columnColor",
+    "bleedColor",
+    "slugColor",
+    "advancedType",
+    "overprintBlack",
+    "glyphFallback",
 ];
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -50,16 +68,58 @@ pub fn specs() -> Vec<CommandSpec> {
             "Preferences",
             [],
             None,
-            "{showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text Files), recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents)} → all application preferences",
+            "{showHiddenCharacters?, typographersQuotes?, polygonSides?, starInset?, scaleStrokes?, dimensionsIncludeStroke?, transformationsAreTotals?, absolutePageNumbers?, highlightHj?, highlightKeeps?, highlightCustomTracking?, highlightSubstitutedFonts?, richBlackOutput?, favoriteFonts?: [family], recentFonts?: [family], showFontNamesInEnglish?, smartTextReflow?, autocorrect?, autocorrectList?: [[word, correction]], showAddedText?, showNoteAnchors?, cjkFeatures?: bool|null (CJK-only menu items and dialogs shown; null follows the interface language), rtlFeatures?: bool|null (right-to-left controls shown; null follows the interface language), linkTextFiles? (Create Links When Placing Text and Spreadsheet Files), relinkPreservesDimensions? (a relinked graphic keeps its box; off: its scale), relinkFolder?: original|recent|document (where relink pickers start), findMissingLinks?: auto|ask|off (on open), checkLinksOnOpen?, recoveryMinutes?, recentFilesMax?: 0–100, saveFormat?: designcraft|idml (Save documents as), defaultUnits?: {horizontalUnits?, verticalUnits?, rulerOrigin?, keyboardIncrement? (pt), kerningIncrement? (1/1000 em)} (Units & Increments of new documents), clipboardPaste?: formatted|textOnly (content from other applications pastes with its formatting or as plain text), documentDefaults?: {baselineGrid?, grid?, pasteboard?, marginColor?, columnColor?, bleedColor?, slugColor?, advancedType?, overprintBlack?, glyphFallback?} (what new documents start with, in document.preferences form; objects merge one level deep; null restores the factory value)} → all application preferences",
             super::always,
             |s, p| {
+                // The enum preferences get a message naming their values, not serde's.
+                let one_of = |key: &str, values: &[&str]| p.get(key).is_none_or(|v| v.as_str().is_some_and(|v| values.contains(&v)));
+                if !one_of("relinkFolder", &["original", "recent", "document"]) {
+                    return Err(bad("prefs.set", "relinkFolder must be original, recent or document"));
+                }
+                if !one_of("findMissingLinks", &["auto", "ask", "off"]) {
+                    return Err(bad("prefs.set", "findMissingLinks must be auto, ask or off"));
+                }
+                // `documentDefaults` is absent from the serialized prefs while empty, and its
+                // `null`s remove keys, so `merge` doesn't take it.
+                let mut p = p.clone();
+                let given = p.as_object_mut().and_then(|o| o.remove("documentDefaults"));
                 let cur = serde_json::to_value(&s.prefs).map_err(|e| bad("prefs.set", e.to_string()))?;
-                let new = merge("prefs.set", cur, p, None)?;
-                let prefs: crate::Prefs = serde_json::from_value(new).map_err(|e| bad("prefs.set", e.to_string()))?;
+                let new = merge("prefs.set", cur, &p, None)?;
+                let mut prefs: crate::Prefs = serde_json::from_value(new).map_err(|e| bad("prefs.set", e.to_string()))?;
                 prefs.default_units.check().map_err(|e| bad("prefs.set", e))?;
+                if let Some(given) = given {
+                    prefs.document_defaults = set_document_defaults(&prefs.document_defaults, &given)?;
+                }
                 s.prefs = prefs;
                 s.prefs.trim_recent_files();
                 serde_json::to_value(&s.prefs).map_err(|e| bad("prefs.set", e.to_string()))
+            }
+        ),
+        cmd!(
+            query "prefs.documentDefaults",
+            "New Document Defaults",
+            [],
+            None,
+            "{} → the settings a new document starts with (Preferences with no document open), every document.preferences key",
+            super::always,
+            |s, _| {
+                // Starting in the default horizontal units lets `DefaultUnits::apply` give the
+                // vertical ones too, as `file.new` without a preset or units does.
+                let mut st = DocSettings { horizontal_units: s.prefs.default_units.horizontal_units, ..Default::default() };
+                s.prefs.apply_new_document(&mut st, false);
+                let all = serde_json::to_value(&st).map_err(|e| bad("prefs.documentDefaults", e.to_string()))?;
+                let mut out: Map<String, Value> = all
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| DOC_KEYS.contains(&k.as_str()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                // The save leaves out the default, `both`; as in `document.preferences`, the
+                // response always names it. Compose Using is chosen per document, so it is not
+                // among the `DOCUMENT_DEFAULT_KEYS` and every new document starts with `both`.
+                out.insert("composeUsing".into(), serde_json::to_value(st.compose_using).unwrap_or_default());
+                Ok(Value::Object(out))
             }
         ),
         cmd!(
@@ -67,10 +127,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "Document Preferences",
             [],
             None,
-            "{horizontalUnits?, verticalUnits?: points|picas|inches|millimeters|…, keyboardIncrement? (pt), kerningIncrement? (1/1000 em: Alt+Left/Right in text), baselineGrid?: {start, increment, relativeTo, color, viewThreshold}, grid?: {horizontal, vertical, subdivisions, color, inBack}, pasteboard?: [h, v], marginColor?, columnColor?, bleedColor?, slugColor?: [r, g, b], advancedType?: {superscriptSize, superscriptPosition, subscriptSize, subscriptPosition} (%), overprintBlack?, glyphFallback? (draw characters the font lacks from fallback fonts; off: as the font's missing-glyph box), rulerOrigin?: spread|page|spine (what rulers and X/Y measure from, with the zero point)} → those settings",
+            "{horizontalUnits?, verticalUnits?: points|picas|inches|millimeters|…, keyboardIncrement? (pt), kerningIncrement? (1/1000 em: Alt+Left/Right in text), baselineGrid?: {start, increment, relativeTo, color, viewThreshold}, grid?: {horizontal, vertical, subdivisions, color, inBack}, pasteboard?: [h, v], marginColor?, columnColor?, bleedColor?, slugColor?: [r, g, b], advancedType?: {superscriptSize, superscriptPosition, subscriptSize, subscriptPosition} (%), overprintBlack?, glyphFallback? (draw characters the font lacks from fallback fonts; off: as the font's missing-glyph box), rulerOrigin?: spread|page|spine (what rulers and X/Y measure from, with the zero point), composeUsing?: userDictionary|document|both (the hyphenation exceptions that compose the document: the user dictionaries', the document's, or both with the document's entry first)} → those settings",
             has_doc,
             |s, p| {
-                let cur = serde_json::to_value(&s.doc()?.doc.settings).map_err(|e| bad("document.preferences", e.to_string()))?;
+                let settings = &s.doc()?.doc.settings;
+                let mut cur = serde_json::to_value(settings).map_err(|e| bad("document.preferences", e.to_string()))?;
+                // The save leaves out the default, `both`; the command always names it.
+                if let Some(o) = cur.as_object_mut() {
+                    o.insert("composeUsing".into(), serde_json::to_value(settings.compose_using).unwrap_or_default());
+                }
                 let new = merge("document.preferences", cur, p, Some(DOC_KEYS))?;
                 let settings = serde_json::from_value(new.clone()).map_err(|e| bad("document.preferences", e.to_string()))?;
                 if p.as_object().is_some_and(|o| !o.is_empty()) {
@@ -90,6 +155,60 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
     ]
+}
+
+/// `base` with `entries` (`document.preferences` keys among `DOCUMENT_DEFAULT_KEYS`) merged in as
+/// `document.preferences` merges them. The one check new-document defaults go through: when
+/// `prefs.set` takes them, when a new document gets them and when `prefs.json` is loaded.
+pub(crate) fn merged_settings(base: &DocSettings, entries: &Map<String, Value>) -> std::result::Result<DocSettings, String> {
+    let cur = serde_json::to_value(base).map_err(|e| e.to_string())?;
+    let new = merge("prefs.set", cur, &Value::Object(entries.clone()), Some(DOCUMENT_DEFAULT_KEYS)).map_err(|e| match e {
+        crate::EngineError::BadParams { msg, .. } => msg,
+        e => e.to_string(),
+    })?;
+    let settings: DocSettings = serde_json::from_value(new).map_err(|e| e.to_string())?;
+    // A spacing of 0 or less would draw grid lines without end in every new document.
+    for (key, v) in [
+        ("grid.horizontal", settings.grid.horizontal),
+        ("grid.vertical", settings.grid.vertical),
+        ("baselineGrid.increment", settings.baseline_grid.increment),
+    ] {
+        if !(v.is_finite() && v > 0.0) {
+            return Err(format!("{key} must be more than 0"));
+        }
+    }
+    Ok(settings)
+}
+
+/// `stored` with `prefs.set`'s `documentDefaults` applied: objects merge one level deep into the
+/// stored or factory value, `null` removes a key, and keys left at the factory value are dropped.
+fn set_document_defaults(stored: &Map<String, Value>, given: &Value) -> Result<Map<String, Value>> {
+    let Some(given) = given.as_object() else {
+        return Err(bad("prefs.set", "`documentDefaults` must be an object of document preferences"));
+    };
+    if let Some(k) = given.keys().find(|k| !DOCUMENT_DEFAULT_KEYS.contains(&k.as_str())) {
+        return Err(bad("prefs.set", format!("unknown preference documentDefaults.{k}")));
+    }
+    let refuse = |e: String| bad("prefs.set", format!("documentDefaults: {e}"));
+    let mut kept = stored.clone();
+    let mut changes = Map::new();
+    for (k, v) in given {
+        if v.is_null() {
+            kept.remove(k);
+        } else {
+            changes.insert(k.clone(), v.clone());
+        }
+    }
+    let factory = DocSettings::default();
+    let settings = merged_settings(&merged_settings(&factory, &kept).map_err(refuse)?, &changes).map_err(refuse)?;
+    // Compared in serialized form, so a value matches the factory's however it was written
+    // (`72` or `72.0`).
+    let (Value::Object(now), Value::Object(fresh)) =
+        (serde_json::to_value(&settings).map_err(|e| refuse(e.to_string()))?, serde_json::to_value(&factory).map_err(|e| refuse(e.to_string()))?)
+    else {
+        return Ok(Map::new());
+    };
+    Ok(now.into_iter().filter(|(k, v)| DOCUMENT_DEFAULT_KEYS.contains(&k.as_str()) && fresh.get(k) != Some(v)).collect())
 }
 
 /// `cur` with the keys of `p` replaced (objects merged one level deep); unknown keys are errors.
@@ -193,6 +312,86 @@ mod tests {
         // Kept with the application preferences.
         let saved: crate::Prefs = serde_json::from_slice(&serde_json::to_vec(&s.prefs).unwrap()).unwrap();
         assert_eq!(saved.default_units, s.prefs.default_units);
+    }
+
+    /// Grids, guide colours and the rest set with no document open are what new documents start
+    /// with, preset ones too; documents already open keep their own.
+    #[test]
+    fn document_defaults_are_what_new_documents_start_with() {
+        let factory = designcraft_doc::DocSettings::default();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let subdivisions = factory.grid.subdivisions + 3;
+        let margin = factory.margin_color.map(|c| 255 - c);
+        s.execute("prefs.set", &json!({"documentDefaults": {"grid": {"subdivisions": subdivisions}, "marginColor": margin}})).unwrap();
+        let q = s.execute("prefs.documentDefaults", &json!({})).unwrap();
+        assert_eq!((&q["grid"]["subdivisions"], &q["marginColor"]), (&json!(subdivisions), &json!(margin)));
+        assert_eq!(q["horizontalUnits"], serde_json::to_value(s.prefs.default_units.horizontal_units).unwrap(), "units from defaultUnits");
+        for p in [json!({}), json!({"preset": "A4"})] {
+            s.execute("file.new", &p).unwrap();
+            let st = &s.doc().unwrap().doc.settings;
+            assert_ne!((st.grid.subdivisions, st.margin_color), (factory.grid.subdivisions, factory.margin_color), "{p}");
+            assert_eq!((st.grid.subdivisions, st.margin_color), (subdivisions, margin), "{p}");
+            assert_eq!(st.grid.horizontal, factory.grid.horizontal, "the rest of the grid is the factory's");
+            assert!(!s.doc().unwrap().is_dirty(), "made so, not edited");
+        }
+        let first = &s.docs[0].doc.settings;
+        assert_eq!((first.grid.subdivisions, first.margin_color), (factory.grid.subdivisions, factory.margin_color));
+    }
+
+    /// A refused `prefs.set` changes nothing, however much of it was good.
+    #[test]
+    fn refused_document_defaults_change_nothing() {
+        let factory = designcraft_doc::DocSettings::default();
+        let mut s = Session::new();
+        s.execute("prefs.set", &json!({"documentDefaults": {"grid": {"subdivisions": factory.grid.subdivisions + 2}}})).unwrap();
+        let before = s.execute("prefs.set", &json!({})).unwrap();
+        let unknown = s.execute("prefs.set", &json!({"documentDefaults": {"nope": 1}})).unwrap_err().to_string();
+        assert!(unknown.contains("documentDefaults.nope"), "{unknown}");
+        for bad in [
+            json!({"documentDefaults": {"horizontalUnits": "inches"}}),
+            json!({"documentDefaults": {"grid": {"nope": 1}}}),
+            json!({"scaleStrokes": false, "documentDefaults": {"marginColor": "red"}}),
+            json!({"documentDefaults": {"grid": {"subdivisions": "many"}}}),
+            json!({"documentDefaults": {"overprintBlack": !factory.overprint_black}, "defaultUnits": {"keyboardIncrement": 0}}),
+            json!({"documentDefaults": {"grid": {"horizontal": 0}}}),
+            json!({"documentDefaults": 3}),
+        ] {
+            assert!(s.execute("prefs.set", &bad).is_err(), "{bad}");
+            assert_eq!(s.execute("prefs.set", &json!({})).unwrap(), before, "{bad}");
+        }
+    }
+
+    /// Only values that differ from the factory settings are kept: `null` and a factory value
+    /// both leave nothing, and `prefs.json` gets no `documentDefaults`.
+    #[test]
+    fn document_defaults_keep_only_changes() {
+        let factory = designcraft_doc::DocSettings::default();
+        let mut s = Session::new();
+        let (subdivisions, overprint) = (factory.grid.subdivisions, factory.overprint_black);
+        s.execute("prefs.set", &json!({"documentDefaults": {"grid": {"subdivisions": subdivisions + 2}, "overprintBlack": !overprint}})).unwrap();
+        assert_eq!(s.prefs.document_defaults.len(), 2);
+        let back = json!({"grid": {"subdivisions": subdivisions}, "overprintBlack": null, "pasteboard": factory.pasteboard});
+        let r = s.execute("prefs.set", &json!({"documentDefaults": back})).unwrap();
+        assert!(s.prefs.document_defaults.is_empty(), "{:?}", s.prefs.document_defaults);
+        assert!(r.get("documentDefaults").is_none());
+    }
+
+    /// A `prefs.json` with bad new-document defaults loads; only the bad entries are lost.
+    #[test]
+    fn hostile_document_defaults_lose_only_themselves() {
+        let subdivisions = designcraft_doc::DocSettings::default().grid.subdivisions + 2;
+        let file = json!({"scaleStrokes": false, "documentDefaults": {"nope": 1, "marginColor": "red", "grid": {"subdivisions": subdivisions}}});
+        let mut prefs: crate::Prefs = serde_json::from_slice(&serde_json::to_vec(&file).unwrap()).unwrap();
+        prefs.sanitize();
+        assert_eq!(prefs.document_defaults.keys().collect::<Vec<_>>(), ["grid"]);
+        assert!(!prefs.scale_strokes, "the rest of the file is kept");
+        let mut st = designcraft_doc::DocSettings::default();
+        prefs.apply_new_document(&mut st, false);
+        assert_eq!(st.grid.subdivisions, subdivisions);
+        let file = json!({"scaleStrokes": false, "documentDefaults": null});
+        let prefs: crate::Prefs = serde_json::from_slice(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(prefs.document_defaults.is_empty() && !prefs.scale_strokes, "a documentDefaults that isn't an object loses only itself");
     }
 }
 

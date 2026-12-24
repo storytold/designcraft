@@ -167,6 +167,9 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let sources: Vec<HyperlinkSource> = if let Some(ids) = super::ids_param(p, "ids") {
         ids.into_iter().map(|id| HyperlinkSource::Item { id }).collect()
     } else if let Some(t) = st.selection.text.filter(|t| !t.is_caret()) {
+        if t.cell.is_some() {
+            return Err(bad("hyperlink.create", "hyperlinks on text in table cells and footnotes are not supported yet"));
+        }
         vec![HyperlinkSource::Text { story: t.story, start: t.range().start, end: t.range().end }]
     } else {
         st.selection.items.iter().map(|id| HyperlinkSource::Item { id: *id }).collect()

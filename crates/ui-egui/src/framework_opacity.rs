@@ -14,7 +14,6 @@
 //! - a locked object's opacity stays editable.
 
 use crate::DesignApp;
-use crate::framework_transform::Artwork;
 use crate::panels::properties::sub;
 use crate::widgets::FIELD_H;
 use craft_behavior::EditEvent;
@@ -151,7 +150,8 @@ fn slider(ui: &mut egui::Ui, label: &str, opacity: f64) -> (Option<Gesture>, Opt
 /// is one undo step.
 fn chevron(app: &mut DesignApp, ui: &mut egui::Ui, at: Rect, label: &str, opacity: f64) {
     let id = ui.scope_id().with("framework-opacity-more");
-    let opener = IconButton::new(IconSpec::glyph(&Artwork("chevron-right"))).id(id).label(label.to_owned()).popup(PopupKind::Dialog).show_at(ui, at);
+    let opener =
+        IconButton::new(IconSpec::svg(crate::icons::id("chevron-right"))).id(id).label(label.to_owned()).popup(PopupKind::Dialog).show_at(ui, at);
     app.framework_opacity_fields.push(("more".to_string(), opener.response.rect));
     // The open state is the popover's own, kept in its opener's slot: a click on the chevron opens and closes it, and
     // Escape, a press outside or the focus leaving close it.
