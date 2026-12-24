@@ -1184,9 +1184,13 @@ mod table_return_tests {
     #[test]
     fn deleting_keeps_text_out_of_a_tables_paragraph() {
         let mut s = Session::new();
-        s.execute("file.new", &json!({})).unwrap();
-        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "ABCDEFGH IJ"})).unwrap();
-        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        s.execute("file.new", &json!({"primaryTextFrame": true})).unwrap();
+        let sid = s.doc().unwrap().doc.settings.primary_story.unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("text.insert", &json!({"text": "ABCDEFGH IJ"})).unwrap();
+        // An empty threaded frame: Smart Text Reflow looks for a page to remove after an edit.
+        let first = s.doc().unwrap().doc.stories[&sid].frames[0];
+        s.execute("text.thread", &json!({"from": first.0, "rect": [72, 72, 400, 200]})).unwrap();
         s.execute("text.select", &json!({"story": sid.0, "anchor": 2, "focus": 2})).unwrap();
         s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
         let text = |s: &Session| s.doc().unwrap().doc.stories[&sid].text.clone();
