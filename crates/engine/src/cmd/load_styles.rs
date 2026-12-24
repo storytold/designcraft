@@ -135,12 +135,16 @@ fn para_swatches(p: &ParaAttrs) -> impl Iterator<Item = &String> {
 
 /// Do the styles define the same thing? A shortcut isn't part of the definition: the file's copy often has none (IDML
 /// import never sets one), and the document's own would be lost to a replace for no other difference.
-fn same_para(mine: &ParagraphStyle, theirs: &ParagraphStyle) -> bool {
+/// The stand-ins of a style's rules ([`Styles::rule_names`]) and its being one
+/// ([`Styles::stand_ins`]) are part of the definition.
+fn same_para(ours: &Styles, src: &Styles, mine: &ParagraphStyle, theirs: &ParagraphStyle) -> bool {
     ParagraphStyle { shortcut: theirs.shortcut.clone(), ..mine.clone() } == *theirs
+        && ours.rule_names.get(&mine.name) == src.rule_names.get(&theirs.name)
 }
 
-fn same_char(mine: &CharacterStyle, theirs: &CharacterStyle) -> bool {
+fn same_char(ours: &Styles, src: &Styles, mine: &CharacterStyle, theirs: &CharacterStyle) -> bool {
     CharacterStyle { shortcut: theirs.shortcut.clone(), ..mine.clone() } == *theirs
+        && ours.stand_ins.contains(&mine.name) == src.stand_ins.contains(&theirs.name)
 }
 
 /// Decide what happens to every asked-for style and to the styles those name. A style the
@@ -185,10 +189,10 @@ fn plan(doc: &Document, src: &Document, paragraph: Option<&[String]>, character:
             let stand_ins = theirs.rule_names.get(name).into_iter().flat_map(|n| n.chars.values().chain(n.bullet.values()));
             let mut refs = para_refs(s);
             refs.extend(stand_ins.map(|n| (false, n.clone())));
-            (mine.para(name).map(|m| same_para(m, s)), refs)
+            (mine.para(name).map(|m| same_para(mine, theirs, m, s)), refs)
         } else {
             let Some(s) = theirs.char_style(name).filter(|s| s.name != NO_CHAR_STYLE) else { continue };
-            (mine.char_style(name).map(|m| same_char(m, s)), s.based_on.iter().map(|b| (false, b.clone())).collect())
+            (mine.char_style(name).map(|m| same_char(mine, theirs, m, s)), s.based_on.iter().map(|b| (false, b.clone())).collect())
         };
         let action = match same {
             None => Action::Add,
@@ -469,14 +473,14 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
         .paragraph
         .iter()
         .filter(|x| x.name != NO_PARA_STYLE)
-        .map(|x| row(&x.name, mine.para(&x.name).is_some_and(|m| !same_para(m, x))))
+        .map(|x| row(&x.name, mine.para(&x.name).is_some_and(|m| !same_para(mine, &src.styles, m, x))))
         .collect();
     let character: Vec<Value> = src
         .styles
         .character
         .iter()
         .filter(|x| x.name != NO_CHAR_STYLE)
-        .map(|x| row(&x.name, mine.char_style(&x.name).is_some_and(|m| !same_char(m, x))))
+        .map(|x| row(&x.name, mine.char_style(&x.name).is_some_and(|m| !same_char(mine, &src.styles, m, x))))
         .collect();
     Ok(json!({"paragraph": paragraph, "character": character}))
 }

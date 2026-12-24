@@ -496,3 +496,34 @@ fn the_stand_ins_of_a_style_load_and_leave_with_it() {
     assert!(st.rule_names.is_empty());
     assert!(st.stand_ins.is_empty());
 }
+
+#[test]
+fn a_difference_in_stand_ins_alone_is_a_conflict() {
+    let mut file = new_doc();
+    file.edit(|d, _| {
+        let st = d.styles_mut();
+        st.character.push(chars("Bold (Body)", None, 9.0));
+        st.paragraph.push(para("Body", None, 10.0));
+        Ok(())
+    })
+    .unwrap();
+    let mut s = new_doc();
+    s.execute("style.load", &json!({"base64": file_of(&file)})).unwrap();
+    file.edit(|d, _| {
+        let st = d.styles_mut();
+        st.stand_ins.insert("Bold (Body)".into());
+        let entry = [("Bold".to_string(), "Bold (Body)".to_string())].into();
+        st.rule_names.insert("Body".into(), designcraft_doc::RuleNames { chars: entry, ..Default::default() });
+        Ok(())
+    })
+    .unwrap();
+    let listed = s.execute("style.load.list", &json!({"base64": file_of(&file)})).unwrap();
+    for (kind, name) in [("paragraph", "Body"), ("character", "Bold (Body)")] {
+        let row = listed[kind].as_array().unwrap().iter().find(|r| r["name"] == name).unwrap();
+        assert_eq!(row["conflict"], true, "{kind}");
+    }
+    s.execute("style.load", &json!({"base64": file_of(&file)})).unwrap();
+    let st = styles(&s);
+    assert!(st.stand_ins.contains("Bold (Body)"));
+    assert!(st.rule_names.contains_key("Body"));
+}
