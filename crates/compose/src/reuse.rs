@@ -52,7 +52,7 @@ fn ruby_below_bits(r: Option<(usize, usize, f64)>) -> Option<(usize, usize, u64)
     r.map(|(fi, col, v)| (fi, col, v.to_bits()))
 }
 
-fn above_bits(a: Option<Above>) -> Option<[Option<u64>; 6]> {
+fn above_bits(a: Option<Above>) -> Option<[Option<u64>; 8]> {
     a.map(|a| {
         [
             Some(a.top.to_bits()),
@@ -61,6 +61,8 @@ fn above_bits(a: Option<Above>) -> Option<[Option<u64>; 6]> {
             Some(a.reference.to_bits()),
             bits(a.aki_below),
             Some(a.pending.to_bits()),
+            bits(a.grid_next.map(|(baseline, _)| baseline)),
+            bits(a.grid_next.map(|(_, end)| end)),
         ]
     })
 }
@@ -97,6 +99,7 @@ impl Mark {
             col: self.col,
             last_baseline: self.last_baseline,
             last_descent: self.last_descent,
+            after_table: false,
             last_reference: self.last_reference,
             aki_below: self.aki_below,
             ruby_below: self.ruby_below,
@@ -242,6 +245,7 @@ impl Reuse<'_> {
         if old.frames != new.frames
             || old.direction != new.direction
             || old.vertical != new.vertical
+            || old.frame_grid != new.frame_grid
             || old.optical_margin != new.optical_margin
             || old.anchors != new.anchors
             || old.xrefs != new.xrefs
@@ -719,6 +723,22 @@ mod tests {
             d.story_mut(sid).unwrap().delete(mid / 2..mid);
             check(&cache, &d, sid, what);
         }
+    }
+
+    /// A change of the story's frame grid moves its grid-aligned lines, so none is reused.
+    #[test]
+    fn a_changed_frame_grid_composes_the_story_whole() {
+        use designcraft_doc::{FrameGrid, GridAlign};
+        let (mut d, sid, _) = threaded(12, 3);
+        let s = d.story_mut(sid).unwrap();
+        s.format_paras(0..s.len(), |p| p.para.grid_align = Some(GridAlign::AllLines));
+        s.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+        let cache = Cache::new();
+        cache.get(&d, sid, None);
+        let s = d.story_mut(sid).unwrap();
+        s.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 11.0, ..Default::default() });
+        s.rev = s.rev.wrapping_add(1);
+        check(&cache, &d, sid, "a changed frame grid");
     }
 
     #[test]

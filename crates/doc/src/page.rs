@@ -495,6 +495,16 @@ impl Spread {
             Some(if x < self.pages[l].x { l } else { r })
         })
     }
+    /// Index of the page that owns spread x when pages move or go: the page under x; for a point
+    /// in a gap between pages, the next page to its right (the one that follows it, so the point
+    /// is never given to a page far away); for the pasteboard beyond the outer pages, the outer page.
+    pub fn owning_page_at_x(&self, x: f64) -> Option<usize> {
+        if let Some(i) = self.pages.iter().position(|p| x >= p.x && x < p.x + p.width) {
+            return Some(i);
+        }
+        let next = self.pages.iter().enumerate().filter(|(_, p)| p.x > x).min_by(|(_, a), (_, b)| a.x.total_cmp(&b.x)).map(|(i, _)| i);
+        next.or_else(|| self.outer_page_indices().map(|(_, r)| r))
+    }
     /// The page a spread guide at `pos`, stored on page `stored`, lies over: the last page
     /// starting at or before it (the leftmost, when it is left of all), the storing page when
     /// positions tie across spreads.
@@ -508,11 +518,17 @@ impl Spread {
         best.or_else(|| (0..self.pages.len()).min_by(|&a, &b| self.pages[a].x.total_cmp(&self.pages[b].x))).unwrap_or(stored)
     }
     /// Lay the pages out with no gaps from x = 0: left to right, or right to left for a
-    /// right-to-left bound pair (its first page is the right one). Vertical ruler guides move
+    /// right-to-left bound pair (its first page is the right one). A parent spread of more pages
+    /// is bound right to left when its pages list the Right ones first, then the Left ones; a
+    /// document spread of more pages is always left to right. Vertical ruler guides move
     /// with their page ([`Page::move_to`]); a spread guide moves with the page it lay over in the
     /// old layout, whichever page stores it.
     pub fn relayout(&mut self) {
-        let rtl = self.pages.len() == 2 && self.pages[0].side == PageSide::Right && self.pages[1].side == PageSide::Left;
+        let (first, last) = (self.pages.first().map(|p| p.side), self.pages.last().map(|p| p.side));
+        let bound_rtl = first == Some(PageSide::Right) && last == Some(PageSide::Left);
+        let rtl = bound_rtl
+            && (self.pages.len() == 2
+                || (self.parent.is_some() && self.pages.windows(2).all(|w| !(w[0].side == PageSide::Left && w[1].side == PageSide::Right))));
         let old_x: Vec<f64> = self.pages.iter().map(|p| p.x).collect();
         let mut order: Vec<usize> = (0..self.pages.len()).collect();
         if rtl {
@@ -736,6 +752,33 @@ mod tests {
         assert_eq!(s.page_at_x(700.0), Some(1));
         assert_eq!(s.page_at_x(-50.0), Some(0));
         assert_eq!(s.page_at_x(5000.0), Some(1));
+    }
+
+    /// Only parent spreads are bound right to left beyond a pair: a document spread of three or
+    /// more pages that starts Right and ends Left keeps its left-to-right layout.
+    #[test]
+    fn relayout_keeps_a_document_spread_of_three_pages_left_to_right() {
+        let pages = vec![page(PageSide::Right, 0.0), page(PageSide::Left, 612.0), page(PageSide::Left, 1224.0)];
+        let mut sp = Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
+        sp.relayout();
+        assert!(sp.pages[0].x < sp.pages[1].x && sp.pages[1].x < sp.pages[2].x);
+        sp.parent = Some(ParentInfo { prefix: "A".into(), name: "Parent".into(), based_on: None });
+        sp.relayout();
+        assert!(sp.pages[0].x > sp.pages[1].x && sp.pages[1].x > sp.pages[2].x, "a parent spread is bound right to left");
+    }
+
+    #[test]
+    fn owning_page_goes_to_the_next_page_for_a_gap_and_the_outer_page_beyond() {
+        let mut pages = vec![page(PageSide::Single, 0.0), page(PageSide::Single, 700.0), page(PageSide::Single, 1400.0)];
+        for p in &mut pages {
+            p.width = 100.0;
+        }
+        let s = Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
+        assert_eq!(s.owning_page_at_x(50.0), Some(0));
+        assert_eq!(s.owning_page_at_x(300.0), Some(1), "in the gap before page 1");
+        assert_eq!(s.owning_page_at_x(1000.0), Some(2), "in the gap before page 2");
+        assert_eq!(s.owning_page_at_x(-30.0), Some(0));
+        assert_eq!(s.owning_page_at_x(5000.0), Some(2));
     }
 
     /// A spread guide goes with the page it lies over, not the page that stores it; a page guide

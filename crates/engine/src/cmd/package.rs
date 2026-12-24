@@ -230,7 +230,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Package…",
             ["File"],
             None,
-            "{dir: folder to create, idml?: true, pdf?: false|true|{…options of file.exportPdf}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link and PDF export warnings, and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}",
+            "{dir: folder to create, idml?: true, pdf?: false|true|{…options of file.exportPdf, pageNumbering?, preset? and useDocumentSettings? included (the document's sections and stored PDF export settings)}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link, IDML and PDF export warnings (the IDML copy's include settings it can't hold, such as those of inks without a swatch), and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}",
             has_doc,
             package
         ),
@@ -344,6 +344,10 @@ fn write_links(
             continue;
         }
         let Some(a) = d.assets.get(&id) else { continue };
+        // A document profile's ICC bytes stay embedded in the packaged document.
+        if a.is_icc_profile() {
+            continue;
+        }
         // A missing link has no bytes: an empty file under its name would read as present, so it
         // keeps its old (missing) path instead.
         // Bytes that can't be had are left like a missing link.
@@ -405,26 +409,34 @@ fn copy_font(root: &OutputRoot, face: &FontFace, dir: &Path, copied: &mut Vec<Pa
     let from = match &face.source {
         FontSource::Bundled => return " — included with DesignCraft".into(),
         FontSource::Memory => return " — not copied: no font file".into(),
-        FontSource::Installed(p) | FontSource::Document(p) => p,
+        FontSource::Installed(p) | FontSource::Document(p) => p.clone(),
+        // Named by its path in what was handed over: a key and a file name here, not a file to read.
+        FontSource::DocumentContents(name) => PathBuf::from(name),
     };
     if face.restricted_licence() {
         return " — not copied: its licence doesn't allow it".into();
     }
-    if copied.contains(from) {
+    if copied.contains(&from) {
         return String::new();
     }
     // A document's font file is read under the automation roots in force now; installed fonts
     // are the system's, outside any root.
     if matches!(face.source, FontSource::Document(_))
-        && let Err(e) = crate::file_access::check_read(from)
+        && let Err(e) = crate::file_access::check_read(&from)
     {
         return format!(" — not copied: {e}");
     }
     let name = safe_component(&from.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), "font");
     let to = dir.join(unique_name(font_file_name(name, face.data()), taken));
-    match root.validate_directory(dir).and_then(|_| root.copy(from, face.data(), &to)) {
+    // A font handed over as contents is written from them; a font file is copied, keeping its
+    // permissions.
+    let written = root.validate_directory(dir).and_then(|_| match &face.source {
+        FontSource::DocumentContents(_) => root.write(&to, face.data()),
+        _ => root.copy(&from, face.data(), &to),
+    });
+    match written {
         Ok(()) => {
-            copied.push(from.clone());
+            copied.push(from);
             files.push(to);
             String::new()
         }
@@ -481,8 +493,16 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
         Some(Value::Bool(true)) => Some(json!({})),
         Some(o @ Value::Object(_)) => {
-            super::export::check_pdf_options("file.exportPdf", o, st.doc.page_count())?;
-            Some(o.clone())
+            // `pageNumbering`, `preset` and `useDocumentSettings` resolve here; the packaged copy has the document's
+            // sections and stored settings.
+            let o = super::export::effective_params_with(
+                super::export::Stored::Document(&st.doc),
+                "file.package",
+                designcraft_doc::OutputKind::PdfExport,
+                o,
+            )?;
+            super::export::check_pdf_options("file.exportPdf", &o, st.doc.page_count())?;
+            Some(o)
         }
         Some(v) => return Err(bad("file.package", format!("`pdf` is true, false or PDF export options, not {v}"))),
     };
@@ -531,11 +551,13 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("idml").and_then(Value::as_bool).unwrap_or(true) {
         let path = package_output_path(&dir, &title, "idml")?;
         // The images are in Links/ beside it: link them there, without embedded copies.
-        let opts = designcraft_idml::ExportOptions { embed_images: false };
+        let opts = designcraft_idml::ExportOptions { embed_images: false, ink_densities: super::interchange::idml_ink_densities(&packed) };
         // Bounding Box crops get the box they are drawn with, as Export IDML writes them.
         let (boxed, unread) = super::interchange::with_recorded_boxes(&packed);
-        root.write(&path, &designcraft_idml::export_idml_with(&boxed, &opts))?;
+        let (bytes, idml_warnings) = designcraft_idml::export_idml_report(&boxed, &opts);
+        root.write(&path, &bytes)?;
         warnings.extend(unread);
+        warnings.extend(idml_warnings);
         files.push(path);
         if super::interchange::has_applicable_pdf_layer_overrides(&packed) {
             idml_layer_note = "\nPlaced PDF layers\nThe IDML copy links the placed PDFs, so it shows their file defaults. The DesignCraft document keeps each placement's Object Layer Options choice.\n";
