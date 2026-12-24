@@ -524,8 +524,38 @@ impl DesignApp {
                 _ => None,
             }),
         );
+        if self.dialog_window_closing() {
+            return;
+        }
         self.file_dialogs.show_pending(parent);
         self.file_panels.pump(parent);
+    }
+
+    /// Whether the window of a dialog that closed may still be there, keeping the main window disabled on Windows:
+    /// native dialogs wait until it has gone.
+    ///
+    /// egui destroys the window, which enables the main window again, after the frame that no longer shows the dialog:
+    /// the one after the frame the dialog closed in. A native dialog runs on a thread of its own, notes whether its
+    /// owner is enabled, disables it, and puts back what it noted. Opened during that change, it can note "disabled"
+    /// and leave the main window refusing every click once it closes.
+    ///
+    /// A dialog that stays open while it asks for a file doesn't hold it back: its window keeps the main window disabled
+    /// throughout.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn dialog_window_closing(&mut self) -> bool {
+        let Some(ctx) = self.dialog_wake.get().filter(|ctx| !ctx.embed_viewports()) else { return false };
+        // Frames, not calls: egui can run a frame's ui more than once.
+        let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        if self.ui.dialog.is_some() {
+            self.dialog_open_frame = Some(frame);
+            return false;
+        }
+        // The last frame that ended with the dialog open, the one it closed in, and the one that destroys its window.
+        let closing = self.dialog_open_frame.is_some_and(|open| frame <= open + 2);
+        if closing {
+            ctx.request_repaint();
+        }
+        closing
     }
 
     /// Runs the continuations of the dialogs that have answered, and of answers held until the
@@ -945,8 +975,57 @@ pub(crate) mod testing {
 mod tests {
     use std::path::PathBuf;
 
-    use super::testing::answer_with;
+    use super::testing::{NoWindow, answer_with};
     use super::{ALL_FILES, open_filters, picked_save_path, save_dialog_start, suggested_extension};
+
+    /// Export PDF closes its dialog and asks where to save. On Windows the dialog's window keeps the main window disabled
+    /// until the end of the next frame, and a native dialog opened before then can leave it disabled for good.
+    #[test]
+    fn a_save_dialog_waits_until_the_window_of_the_dialog_that_asked_has_gone() {
+        use crate::app::file_dialogs::Bound;
+        let shown = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut app = crate::DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        let (saw, mut cancel) = (shown.clone(), answer_with(None));
+        app.answer_dialogs(move |request| {
+            saw.set(true);
+            cancel(request)
+        });
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let _ = app.dialog_wake.set(ctx.clone());
+        let ask = |app: &mut crate::DesignApp| app.ask_save("Export.pdf", Bound::App, |_, _| Ok(serde_json::Value::Null)).unwrap();
+        // One frame, whose ui runs twice: `act` in the first run, the host's call at the end of both.
+        let frame = |app: &mut crate::DesignApp, act: &dyn Fn(&mut crate::DesignApp)| {
+            let mut runs = 0;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                if runs == 0 {
+                    act(app);
+                    ui.ctx().request_discard("a second run in the frame");
+                }
+                runs += 1;
+                app.show_file_dialogs(None::<&NoWindow>);
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(runs, 2, "the frame's ui ran twice");
+            app.handle_file_dialog_answers();
+        };
+
+        frame(&mut app, &|app| app.ui.dialog = Some(crate::dialogs::Dialog::new("alert", serde_json::json!({}))));
+        frame(&mut app, &|app| {
+            ask(app);
+        });
+        assert!(shown.replace(false), "a dialog that stays open gets its file dialog at once");
+
+        frame(&mut app, &|app| {
+            app.ui.dialog = None;
+            ask(app);
+        });
+        assert!(!shown.get(), "the frame the dialog closes in still shows its window");
+        frame(&mut app, &|_| {});
+        assert!(!shown.get(), "its window goes only after the next frame");
+        frame(&mut app, &|_| {});
+        assert!(shown.get(), "with the window gone, the save dialog shows");
+    }
 
     #[test]
     fn relink_open_dialog_lists_graphics() {

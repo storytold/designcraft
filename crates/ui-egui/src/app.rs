@@ -116,6 +116,8 @@ impl DesignApp {
             held_answers: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             dialog_wake,
+            #[cfg(not(target_arch = "wasm32"))]
+            dialog_open_frame: None,
             session,
             ui: UiState::default(),
             services,
