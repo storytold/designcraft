@@ -100,8 +100,8 @@ fn an_empty_cell_in_a_low_row_is_not_reported() {
     assert!(!w.iter().any(|w| w.contains("cell")), "{w:?}");
 }
 
-/// A header cell that repeats is cut in every frame: an export of any one of them warns, and
-/// preflight still lists the cell once.
+/// A header cell that repeats is cut in every frame: an export warns about each exported page, and
+/// preflight lists the cell once with all of them.
 #[test]
 fn a_cut_repeated_header_is_reported_for_each_exported_page() {
     let mut s = Session::new();
@@ -119,12 +119,16 @@ fn a_cut_repeated_header_is_reported_for_each_exported_page() {
     let issues = overset(&mut s);
     assert_eq!(issues.len(), 1, "{issues:?}");
     let cell = format!("cell 0,0 of table {tid}");
+    assert!(issues[0]["message"].as_str().unwrap().contains(&format!("{cell} on pages 1, 2:")), "{issues:?}");
     for page in ["1", "2"] {
         let w = warnings(&mut s, json!({"pages": page}));
         assert!(w.iter().any(|w| w.starts_with(&format!("page {page}:")) && w.contains(&cell)), "page {page}: {w:?}");
     }
-    let w = warnings(&mut s, json!({}));
-    assert_eq!(w.iter().filter(|w| w.contains(&cell)).count(), 1, "{w:?}");
+    let w: Vec<String> = warnings(&mut s, json!({})).into_iter().filter(|w| w.contains(&cell)).collect();
+    assert_eq!(w.len(), 2, "{w:?}");
+    for page in ["page 1:", "page 2:"] {
+        assert!(w.iter().any(|w| w.starts_with(page)), "{page} {w:?}");
+    }
 }
 
 /// Hidden text after the cut is lost in no row height, so it isn't counted.
