@@ -330,6 +330,7 @@ pub fn system(c: Cursor) -> egui::CursorIcon {
     match c {
         Cursor::Arrow | Cursor::ArrowHollow => C::Default,
         Cursor::Move => C::Move,
+        Cursor::Copy => C::Copy,
         Cursor::Crosshair => C::Crosshair,
         Cursor::ResizeH => C::ResizeHorizontal,
         Cursor::ResizeV => C::ResizeVertical,

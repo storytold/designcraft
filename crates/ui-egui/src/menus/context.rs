@@ -1,5 +1,5 @@
 use super::bar::{in_app_env, menu_bar_submenu, menu_column, row_label};
-use super::tree::{menu_tree, parse_entries};
+use super::tree::{parse_entries, shared_menu_tree};
 use super::{DesignApp, Item};
 
 /// What a right-click on the canvas opens a menu for.
@@ -52,6 +52,9 @@ pub(super) const CONTEXT_FITTING: &[&str] = &["menu:Object/Fitting"];
 
 pub(super) const CONTEXT_OBJECT_TAIL: &[&str] = &["menu:Object/Content", "menu:Object/Effects"];
 
+/// Added to the object menu when a graphic is selected (the command is enabled for placed raster images).
+pub(super) const CONTEXT_GRAPHIC: &[&str] = &["-", "ui:app.imageColorSettings"];
+
 /// Added to the object menu when a text frame is selected.
 pub(super) const CONTEXT_TEXT_FRAME: &[&str] = &["-", "cmd:type.fillWithPlaceholder", "cmd:object.textFrameOptions"];
 
@@ -67,6 +70,7 @@ pub(super) const CONTEXT_TEXT: &[&str] = &[
     "cmd:type.fillWithPlaceholder",
     "-",
     "menu:Type/Change Case",
+    "ui:app.loadGlyphInFind",
     "-",
     "ui:view.hiddenCharacters",
     "ui:app.storyEditor",
@@ -110,6 +114,9 @@ pub(super) fn context_entries(app: &DesignApp, kind: ContextMenu) -> Vec<&'stati
                 v.extend(CONTEXT_FITTING);
             }
             v.extend(CONTEXT_OBJECT_TAIL);
+            if graphic {
+                v.extend(CONTEXT_GRAPHIC);
+            }
             if text {
                 v.extend(CONTEXT_TEXT_FRAME);
             }
@@ -124,14 +131,14 @@ pub(super) fn context_entries(app: &DesignApp, kind: ContextMenu) -> Vec<&'stati
 /// submenu). Returns runs of items with the menu path they are hidden by: `Context`, or for an
 /// inserted submenu its menu bar menu, so hiding a row in the menu bar hides it here too.
 pub(super) fn context_parse(entries: &[&str]) -> Vec<(String, Vec<Item>)> {
-    let tree = menu_tree();
+    let tree = shared_menu_tree();
     let mut out = Vec::new();
     let mut run: Vec<&str> = Vec::new();
     for e in entries {
         if let Some(path) = e.strip_prefix("menu:") {
             out.push((CONTEXT_PATH.to_owned(), parse_entries(&std::mem::take(&mut run))));
             let menu = path.rsplit_once('/').map_or(path, |(menu, _)| menu);
-            out.push((menu.to_owned(), menu_bar_submenu(&tree, path).into_iter().collect()));
+            out.push((menu.to_owned(), menu_bar_submenu(tree, path).into_iter().collect()));
         } else {
             run.push(e);
         }

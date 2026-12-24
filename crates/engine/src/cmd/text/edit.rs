@@ -66,16 +66,43 @@ fn raise_after_note_ref(
     }
 }
 
+/// The Start Row a text made of one break character gives a table row.
+fn row_start_of(text: &str) -> Option<designcraft_doc::StartParagraph> {
+    use designcraft_doc::StartParagraph as S;
+    let mut chars = text.chars();
+    let start = match chars.next()? {
+        designcraft_doc::COLUMN_BREAK => S::NextColumn,
+        designcraft_doc::FRAME_BREAK => S::NextFrame,
+        designcraft_doc::PAGE_BREAK => S::NextPage,
+        designcraft_doc::ODD_PAGE_BREAK => S::NextOddPage,
+        designcraft_doc::EVEN_PAGE_BREAK => S::NextEvenPage,
+        _ => return None,
+    };
+    chars.next().is_none().then_some(start)
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = crate::cmd::text_param(p, "text");
-    // Tab in a table cell moves to the next cell (Shift-Tab: `table.prevCell`). Footnote text is
+    let raw = p.get("raw").and_then(Value::as_bool).unwrap_or(false);
+    // The Tab key in a table cell moves to the next cell (Shift-Tab: `table.prevCell`); a raw tab
+    // (Insert Special Character, the Special Characters panel) is typed. Footnote text is
     // addressed as a cell too: a Tab there is typed.
-    if text == "\t" && s.doc()?.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none())) {
+    if text == "\t" && !raw && s.doc()?.selection.text.is_some_and(|t| t.cell.is_some_and(|c| c.footnote_id().is_none())) {
         return crate::cmd::table::step_cell(s, true);
+    }
+    // The caret of a cell selection is in its first cell, so this also covers a selected graphic cell.
+    // An empty insert over a range is a deletion, so it is refused too.
+    if !text.is_empty() || s.doc()?.selection.text.is_some_and(|t| !t.is_caret()) {
+        refuse_graphic_cell(s, "text.insert")?;
+    }
+    // A lone column, frame or page break in a table body cell sets the row's Start Row instead.
+    if let Some(start) = row_start_of(&text)
+        && let Some(r) = crate::cmd::table::start_caret_row(s, start)
+    {
+        return r;
     }
     // Typing with one cell selected replaces its text, as InDesign.
     crate::cmd::table::one_selected_cell_to_text(s)?;
-    let raw = p.get("raw").and_then(Value::as_bool).unwrap_or(false);
     let text = if s.prefs.typographers_quotes && !raw { smart_quotes(s, &text) } else { text };
     let tracking = s.doc()?.doc.settings.track_changes;
     let autocorrect = (s.prefs.autocorrect && !tracking && !raw).then(|| s.prefs.autocorrect_list.clone());
@@ -127,9 +154,9 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             text.clone()
         };
-        // Typing next to a table anchor starts a paragraph of its own.
+        // Typing next to a table anchor (in story text or a cell) starts a paragraph of its own.
         let mut trail = 0;
-        if t.cell.is_none() && !text.is_empty() && st.table_at(r.start).is_some() {
+        if !text.is_empty() && st.table_at(r.start).is_some() {
             let pi = st.para_at(r.start);
             let pr = st.para_ranges()[pi].clone();
             let anchor_at = pr.start + st.text[pr.clone()].find(designcraft_doc::TABLE_ANCHOR).unwrap_or(0);
@@ -154,7 +181,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             follows_ref = after_ref.is_some();
             let after_ref = after_ref.filter(|_| !chosen_position);
             fmt.over.change = Some(designcraft_doc::ChangeMark::Inserted);
+            let caption = if r.is_empty() && text.contains('\n') { st.prepare_caption_typing(at) } else { None };
             st.insert_with(at, &text, fmt);
+            if let Some(c) = caption {
+                st.finish_caption_typing(c, at, &text);
+            }
             if let Some(after) = after_ref {
                 raise_after_note_ref(st, at, &text, after);
             }
@@ -173,7 +204,12 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let after_ref = after_note_ref(st, r.start, footnote_position);
         follows_ref = after_ref.is_some();
         let after_ref = after_ref.filter(|_| !chosen_position);
+        // A return at a table caption's outer end types past the caption.
+        let caption = if r.is_empty() && text.contains('\n') { st.prepare_caption_typing(r.start) } else { None };
         st.replace(r.clone(), &text);
+        if let Some(c) = caption {
+            st.finish_caption_typing(c, r.start, &text);
+        }
         if let Some(f) = &typing
             && !text.is_empty()
         {
@@ -186,6 +222,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let pos = r.start + text.len() - trail;
         sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
+        // Typed text goes into the caret's cell; the cells selected before are left, so a
+        // following Backspace edits that text instead of emptying them.
+        if !text.is_empty() {
+            sel.cells = None;
+        }
         if t.cell.is_none() {
             if let Some((range, len)) = auto_edit {
                 d.adjust_text_ranges(t.story, range, len);
@@ -209,6 +250,7 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
 /// over it. One undo step for the whole batch, through the normal command pipeline (preview
 /// restoration, panic guard, undo, auto-size and the journal), unlike a private edit.
 pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_graphic_cell(s, "text.deleteSurrounding")?;
     let count = |key: &str| -> Result<usize> {
         match p.get(key).and_then(Value::as_u64) {
             Some(v) => usize::try_from(v).map_err(|_| bad("text.deleteSurrounding", format!("{key} is out of range"))),
@@ -315,7 +357,13 @@ fn smart_quotes(s: &Session, text: &str) -> String {
             Some(st.doc.styles.resolve_char(&base, story.char_format_at(pos)).language)
         })
         .unwrap_or_default();
-    let [dq_open, dq_close, sq_open, sq_close] = quote_marks(&language);
+    curl_quotes(text, prev, quote_marks(&language))
+}
+
+/// `text` with straight quotes turned into `marks` ([double open, double close, single open,
+/// single close]), `prev` being the character before it: a quote after a space or an opening
+/// bracket or dash opens, any other closes, and an apostrophe inside a word stays one.
+pub(crate) fn curl_quotes(text: &str, prev: char, [dq_open, dq_close, sq_open, sq_close]: [char; 4]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = prev;
     for c in text.chars() {
@@ -370,7 +418,17 @@ pub fn quote_marks(language: &str) -> [char; 4] {
     }
 }
 
+/// A graphic cell's text is hidden: no edit reaches it.
+fn refuse_graphic_cell(s: &Session, id: &str) -> Result<()> {
+    let st = s.doc()?;
+    if st.selection.text.is_some_and(|t| crate::cmd::table::is_graphic_cell(&st.doc, t.story, t.cell)) {
+        return Err(bad(id, crate::cmd::table::GRAPHIC_CELL_HOLDS_NO_TEXT));
+    }
+    Ok(())
+}
+
 pub(crate) fn delete_selection(s: &mut Session) -> Result<Value> {
+    refuse_graphic_cell(s, "text.delete")?;
     let tracking = s.doc()?.doc.settings.track_changes;
     s.edit(|d, sel| {
         let t = sel.text.ok_or_else(|| bad("text.delete", "no text"))?;
@@ -399,23 +457,41 @@ pub(crate) fn delete_selection(s: &mut Session) -> Result<Value> {
 }
 
 pub(super) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
+    // With cells selected, Backspace and Delete empty them.
+    if s.doc()?.selection.cells.is_some() {
+        return crate::cmd::table::clear_cells(s, &json!({}));
+    }
+    refuse_graphic_cell(s, "text.delete")?;
     let forward = bool_or(p, "forward", false);
     let word = bool_or(p, "word", false);
-    let tracking = s.doc()?.doc.settings.track_changes;
+    let st = s.doc()?;
+    let tracking = st.doc.settings.track_changes;
+    let t = st.selection.text.ok_or_else(|| bad("text.delete", "no text"))?;
+    let text = &st.doc.text_story(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?.text;
+    let r = t.range();
+    let r = if !r.is_empty() {
+        r
+    } else if forward {
+        let end = if word { next_word(text, r.start) } else { next_char(text, r.start) };
+        r.start..end
+    } else {
+        let start = if word { prev_word(text, r.start) } else { prev_code_point(text, r.start) };
+        start..r.start
+    };
+    let r = with_break_pair(text, r);
+    let kept = keep_table_return(text, r.clone());
+    if kept.is_empty() && !r.is_empty() {
+        // Only that return was to go: the caret steps over it. The document is not edited, so there is no undo step.
+        let pos = if forward && t.range().is_empty() { r.end } else { r.start };
+        let st = s.doc_mut()?;
+        st.selection.text = Some(TextSel { anchor: pos, focus: pos, ..t });
+        st.bump_revision();
+        s.typing_format = None;
+        return ok();
+    }
+    let r = kept;
     s.edit(|d, sel| {
-        let t = sel.text.ok_or_else(|| bad("text.delete", "no text"))?;
         let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
-        let r = t.range();
-        let r = if !r.is_empty() {
-            r
-        } else if forward {
-            let end = if word { next_word(&st.text, r.start) } else { next_char(&st.text, r.start) };
-            r.start..end
-        } else {
-            let start = if word { prev_word(&st.text, r.start) } else { prev_code_point(&st.text, r.start) };
-            start..r.start
-        };
-        let r = with_break_pair(&st.text, r);
         if tracking && t.cell.is_none() {
             // Marked, not removed: the caret steps over the deleted text.
             let (at, removed) = crate::cmd::changes::mark_deleted_reporting(st, r.clone());
@@ -446,6 +522,27 @@ fn with_break_pair(text: &str, r: std::ops::Range<usize>) -> std::ops::Range<usi
         },
         (Some(b), None) if designcraft_doc::is_break_char(b) && text.get(r.end..).is_some_and(|t| t.starts_with('\n')) => r.start..r.end + 1,
         _ => r,
+    }
+}
+
+/// `r` without the return that keeps text out of a table's paragraph: only the table is drawn there, so text joined to
+/// it would disappear from the page. An empty paragraph beside the table can still go.
+fn keep_table_return(text: &str, r: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let Some(del) = text.get(r.clone()).filter(|t| t.contains('\n')) else { return r };
+    // What the deletion would join: the rest of the paragraph before it and of the one after it.
+    let head = text.get(..r.start).and_then(|t| t.rsplit('\n').next()).unwrap_or_default();
+    let tail = text.get(r.end..).and_then(|t| t.split('\n').next()).unwrap_or_default();
+    let table = |t: &str| t.contains(designcraft_doc::TABLE_ANCHOR);
+    // Two tables that meet get a paragraph each again (`Story::delete`).
+    if head.is_empty() || tail.is_empty() || table(head) == table(tail) {
+        return r;
+    }
+    if table(head) && del.starts_with('\n') {
+        r.start + 1..r.end
+    } else if del.ends_with('\n') {
+        r.start..r.end - 1
+    } else {
+        r
     }
 }
 
@@ -1074,5 +1171,57 @@ mod note_reference_tests {
             s.execute("text.insert", &json!({"text": ",", "raw": true})).unwrap();
             assert_eq!(position(&s, sid, ","), Position::Superscript, "{insert}: the tracked comma");
         }
+    }
+}
+
+#[cfg(test)]
+mod table_return_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    /// Backspace and Delete at the returns around a table keep the text beside it in its own paragraph.
+    #[test]
+    fn deleting_keeps_text_out_of_a_tables_paragraph() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"primaryTextFrame": true})).unwrap();
+        let sid = s.doc().unwrap().doc.settings.primary_story.unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("text.insert", &json!({"text": "ABCDEFGH IJ"})).unwrap();
+        // An empty threaded frame: Smart Text Reflow looks for a page to remove after an edit.
+        let first = s.doc().unwrap().doc.stories[&sid].frames[0];
+        s.execute("text.thread", &json!({"from": first.0, "rect": [72, 72, 400, 200]})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 2, "focus": 2})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        let text = |s: &Session| s.doc().unwrap().doc.stories[&sid].text.clone();
+        let caret = |s: &Session| s.doc().unwrap().selection.text.unwrap().focus;
+        let before = text(&s);
+        let table = before.find(designcraft_doc::TABLE_ANCHOR).unwrap();
+        let after = before.find("CDEFGH").unwrap();
+        for tracking in [true, false] {
+            s.execute("changes.track", &json!({"on": tracking})).unwrap();
+            // The start of the paragraph after the table, then of the table's own.
+            for start in [after, table] {
+                s.execute("text.select", &json!({"story": sid.0, "anchor": start, "focus": start})).unwrap();
+                let doc = s.doc().unwrap().doc.clone();
+                s.execute("text.delete", &json!({})).unwrap();
+                assert_eq!((text(&s), caret(&s)), (before.clone(), start - 1));
+                s.execute("text.delete", &json!({"forward": true})).unwrap();
+                assert_eq!((text(&s), caret(&s)), (before.clone(), start));
+                // Stepping over the return is no edit: nothing to save or undo, and redo stays.
+                assert!(std::sync::Arc::ptr_eq(&doc, &s.doc().unwrap().doc));
+            }
+        }
+        // An empty paragraph after the table still goes.
+        s.execute("text.select", &json!({"story": sid.0, "anchor": after, "focus": after})).unwrap();
+        s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+        assert_ne!(text(&s), before);
+        s.execute("text.select", &json!({"story": sid.0, "anchor": after, "focus": after})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+        assert_eq!(text(&s), before);
+        // Deleting a word past the return takes the word and leaves the return.
+        s.execute("text.select", &json!({"story": sid.0, "anchor": after - 1, "focus": after - 1})).unwrap();
+        s.execute("text.delete", &json!({"forward": true, "word": true})).unwrap();
+        assert_eq!(text(&s), before.replace("CDEFGH", ""));
     }
 }

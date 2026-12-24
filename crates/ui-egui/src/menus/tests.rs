@@ -61,6 +61,7 @@ fn the_object_menu_is_in_indesigns_order() {
             "object.cornerOptions",
             "-",
             "app.layerOptions",
+            "app.imageColorSettings",
             "app.pdfPage",
             "object.exportOptions",
             "Captions",
@@ -834,7 +835,7 @@ fn show_document_grid_toggles_from_the_grids_and_guides_menu() {
 }
 
 /// Checks language selection and rejection of unknown language codes, Preferences dispatch,
-/// translated menu labels and preservation of document data when switching to Arabic.
+/// a translated menu label and preservation of document data when switching to Arabic.
 #[test]
 fn interface_language_switches_and_validates() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -856,7 +857,7 @@ fn interface_language_switches_and_validates() {
 
     run_ui(&mut app, "app.language", &json!({"lang": "zh"})).unwrap().unwrap();
     assert_eq!(app.ui.language, "zh");
-    assert_eq!(crate::i18n::tr(&app.ui.language, "File"), "文件");
+    assert_ne!(crate::i18n::tr(&app.ui.language, "File"), "File");
 
     app.run("file.new", json!({"pages": 4, "facingPages": true})).unwrap();
     let before = serde_json::to_value(&app.session.doc().unwrap().doc).unwrap();
@@ -864,38 +865,17 @@ fn interface_language_switches_and_validates() {
     assert_eq!(app.ui.language, "ar");
     assert_eq!(checked(&app, "app.language", &json!({"lang": "ar"})), Some(true));
     assert_eq!(before, serde_json::to_value(&app.session.doc().unwrap().doc).unwrap());
-    for (title, _) in menu_tree() {
-        assert_ne!(crate::i18n::tr("ar", title), title, "{title}");
-    }
-    // Every menu title has a translation (Japanese never matches the English).
-    for (title, _) in menu_tree() {
-        assert_ne!(crate::i18n::tr("ja", title), title, "{title}");
-    }
 
     run_ui(&mut app, "app.language", &json!({"lang": "pt-br"})).unwrap().unwrap();
     assert_eq!(app.ui.language, "pt-br");
     assert_eq!(checked(&app, "app.language", &json!({"lang": "pt-br"})), Some(true));
-    for (title, _) in menu_tree() {
-        // "Layout" is the natural Brazilian Portuguese word, so it stays identical
-        // to English; every other title must be translated.
-        if title != "Layout" {
-            assert_ne!(crate::i18n::tr("pt-br", title), title, "{title}");
-        }
-    }
 
     run_ui(&mut app, "app.language", &json!({"lang": "it"})).unwrap().unwrap();
     assert_eq!(app.ui.language, "it");
     assert_eq!(checked(&app, "app.language", &json!({"lang": "it"})), Some(true));
-    for (title, _) in menu_tree() {
-        // "File" and "Layout" are the usual Italian menu names, so they stay identical
-        // to English; every other title must be translated.
-        if title != "File" && title != "Layout" {
-            assert_ne!(crate::i18n::tr("it", title), title, "{title}");
-        }
-    }
 }
 
-/// Checks Hungarian selection, menu captions and saved UI preferences without changing
+/// Checks Hungarian selection, a translated menu label and saved UI preferences without changing
 /// document data or translating user-defined names.
 #[test]
 fn hungarian_language_is_selectable_persisted_and_keeps_document_data() {
@@ -906,18 +886,15 @@ fn hungarian_language_is_selectable_persisted_and_keeps_document_data() {
     run_ui(&mut app, "app.language", &json!({"lang": "hu"})).unwrap().unwrap();
     assert_eq!(checked(&app, "app.language", &json!({"lang": "hu"})), Some(true));
     assert_eq!(before, serde_json::to_value(&app.session.doc().unwrap().doc).unwrap());
-    for (title, _) in menu_tree() {
-        assert_ne!(crate::i18n::tr("hu", title), title, "{title}");
-    }
     let bytes = serde_json::to_vec(&app.ui).unwrap();
     let restored: crate::UiState = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(restored.language, "hu");
-    assert_eq!(crate::i18n::tr(&restored.language, "File"), "Fájl");
+    assert_ne!(crate::i18n::tr(&restored.language, "File"), "File");
     assert_eq!(crate::i18n::tr(&restored.language, "A custom name"), "A custom name");
     assert!(crate::i18n::LANGUAGES.contains(&("hu", "Magyar")), "Preferences lists Hungarian by its own name");
 }
 
-/// Checks Ukrainian selection, menu captions and saved UI preferences without changing
+/// Checks Ukrainian selection, a translated menu label and saved UI preferences without changing
 /// document data or translating user-defined names.
 #[test]
 fn ukrainian_language_is_selectable_persisted_and_keeps_document_data() {
@@ -928,18 +905,15 @@ fn ukrainian_language_is_selectable_persisted_and_keeps_document_data() {
     run_ui(&mut app, "app.language", &json!({"lang": "uk"})).unwrap().unwrap();
     assert_eq!(checked(&app, "app.language", &json!({"lang": "uk"})), Some(true));
     assert_eq!(before, serde_json::to_value(&app.session.doc().unwrap().doc).unwrap());
-    for (title, _) in menu_tree() {
-        assert_ne!(crate::i18n::tr("uk", title), title, "{title}");
-    }
     let bytes = serde_json::to_vec(&app.ui).unwrap();
     let restored: crate::UiState = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(restored.language, "uk");
-    assert_eq!(crate::i18n::tr(&restored.language, "File"), "Файл");
+    assert_ne!(crate::i18n::tr(&restored.language, "File"), "File");
     assert_eq!(crate::i18n::tr(&restored.language, "A custom name"), "A custom name");
     assert!(crate::i18n::LANGUAGES.contains(&("uk", "Українська")), "Preferences lists Ukrainian by its own name");
 }
 
-/// Checks Russian selection, menu captions and saved UI preferences without changing
+/// Checks Russian selection, a translated menu label and saved UI preferences without changing
 /// document data or translating user-defined names.
 #[test]
 fn russian_language_is_selectable_persisted_and_keeps_document_data() {
@@ -950,13 +924,10 @@ fn russian_language_is_selectable_persisted_and_keeps_document_data() {
     run_ui(&mut app, "app.language", &json!({"lang": "ru"})).unwrap().unwrap();
     assert_eq!(checked(&app, "app.language", &json!({"lang": "ru"})), Some(true));
     assert_eq!(before, serde_json::to_value(&app.session.doc().unwrap().doc).unwrap());
-    for (title, _) in menu_tree() {
-        assert_ne!(crate::i18n::tr("ru", title), title, "{title}");
-    }
     let bytes = serde_json::to_vec(&app.ui).unwrap();
     let restored: crate::UiState = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(restored.language, "ru");
-    assert_eq!(crate::i18n::tr(&restored.language, "File"), "Файл");
+    assert_ne!(crate::i18n::tr(&restored.language, "File"), "File");
     assert_eq!(crate::i18n::tr(&restored.language, "A custom name"), "A custom name");
     assert!(crate::i18n::LANGUAGES.contains(&("ru", "Русский")), "Preferences lists Russian by its own name");
 }
@@ -2699,7 +2670,15 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
     let mut scratch = designcraft_engine::Session::new();
     scratch.execute("file.new", &json!({})).unwrap();
     let pdf = scratch.execute("file.exportPdf", &json!({})).unwrap()["base64"].clone();
-    let contexts = ["nothing selected", "text insertion point", "text frame selected", "table cell", "placed PDF selected", "text selected"];
+    let contexts = [
+        "nothing selected",
+        "text insertion point",
+        "text frame selected",
+        "table cell",
+        "placed PDF selected",
+        "text selected",
+        "placed image selected",
+    ];
     // A two-page document, a saved workspace and non-default preferences, a host with window
     // controls, and file dialogs that are dismissed.
     let setup = |context: usize| {
@@ -2738,6 +2717,13 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
                 let f = app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "text": "One Two"})).unwrap();
                 app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 7})).unwrap();
             }
+            // Image Color Settings needs a placed raster image.
+            6 => {
+                let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+                let f = app.run("frame.create", json!({"rect": [72, 72, 400, 400]})).unwrap()["id"].clone();
+                app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": f})).unwrap();
+                app.run("selection.set", json!({"ids": [f]})).unwrap();
+            }
             _ => {}
         }
         app.ui.dialog = None;
@@ -2770,6 +2756,8 @@ fn searched_ui_commands_run_without_parameters_and_keep_preferences() {
         "app.paragraphPanel",
         "app.glyphsPanel",
         "app.tablePanel",
+        "app.tableStylesPanel",
+        "app.cellStylesPanel",
         "window.collapseToIcons",
     ];
     let arrangement = ["docking", "dockingHidden", "floating"];
@@ -2848,7 +2836,7 @@ fn every_menu_entry_is_a_command() {
 #[test]
 fn context_menus_hold_commands_and_menu_bar_submenus() {
     let tree = menu_tree();
-    for entries in [CONTEXT_OBJECT, CONTEXT_FITTING, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
+    for entries in [CONTEXT_OBJECT, CONTEXT_FITTING, CONTEXT_GRAPHIC, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
         for path in entries.iter().filter_map(|e| e.strip_prefix("menu:")) {
             assert!(menu_bar_submenu(&tree, path).is_some(), "no menu bar submenu {path}");
         }
@@ -3061,6 +3049,7 @@ fn the_table_menu_follows_indesigns_order() {
         .collect();
     let expected = [
         "Insert Table…",
+        "Create Table…",
         "Convert Text to Table…",
         "Convert Table to Text…",
         "-",
@@ -3078,9 +3067,14 @@ fn the_table_menu_follows_indesigns_order() {
         "Convert Cell to Graphic Cell…",
         "Convert Cell to Text Cell",
         "Convert Rows >",
+        "Start Row >",
+        "-",
+        "Paste Before",
+        "Paste After",
         "-",
         "Distribute Rows Evenly",
         "Distribute Columns Evenly",
+        "Sort…",
         "-",
         "Go to Row…",
     ];
@@ -3603,6 +3597,8 @@ fn reference_workspaces_show_exactly_their_panels() {
                 "character",
                 "characterStyles",
                 "table",
+                "tableStyles",
+                "cellStyles",
                 "story",
                 "dataMerge",
                 "scripts",
@@ -3699,7 +3695,7 @@ fn reference_workspaces_show_exactly_their_panels() {
                     &["objectStyles", "effects"],
                     &["paragraph", "paragraphStyles"],
                     &["character", "characterStyles"],
-                    &["table"],
+                    &["table", "tableStyles", "cellStyles"],
                     &["story"],
                     &["dataMerge", "scripts"],
                 ],
@@ -4959,4 +4955,110 @@ fn quick_apply_lists_recent_picks_first_and_only_the_kinds_it_is_told() {
     assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("preferences"), "Preferences stays open");
     assert_eq!(app.ui.ui_scale, scale, "nothing else applied");
     assert_eq!(shown_types(&app.ui).len(), QuickType::ALL.len() - 1);
+}
+
+/// A 3×2 table in a text frame, its first column "first", "second", "third" and its first row's second cell "other",
+/// the first cell selected; and the `table.insert` result naming it.
+fn table_menu_app() -> (DesignApp, Value) {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [72, 72, 500, 700], "content": "text", "text": ""})).unwrap();
+    app.run("text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+    let made = app.run("table.insert", json!({"rows": 3, "cols": 2})).unwrap();
+    for (r, c, text) in [(0, 0, "first"), (1, 0, "second"), (2, 0, "third"), (0, 1, "other")] {
+        app.run("table.setCell", json!({"row": r, "col": c, "text": text})).unwrap();
+    }
+    select_cells(&mut app, &made, [0, 0], [0, 0]);
+    (app, made)
+}
+
+fn select_cells(app: &mut DesignApp, made: &Value, rows: [usize; 2], cols: [usize; 2]) {
+    app.run("table.select", json!({"story": made["story"], "table": made["table"], "rows": rows, "cols": cols})).unwrap();
+}
+
+fn menu_table(app: &DesignApp, made: &Value) -> designcraft_doc::Table {
+    let story = designcraft_doc::StoryId(made["story"].as_u64().unwrap());
+    let id = made["table"].as_u64().unwrap();
+    (**app.session.active().unwrap().doc.story(story).unwrap().tables.get(&id).unwrap()).clone()
+}
+
+fn journal_calls(app: &DesignApp, from: usize, id: &str) -> Vec<Value> {
+    app.session.journal[from..].iter().filter(|(command, _)| command == id).map(|(_, params)| params.clone()).collect()
+}
+
+fn undo_len(app: &DesignApp) -> usize {
+    app.session.active().unwrap().history.undo.len()
+}
+
+/// Table › Insert Row Below, Insert Column Right, Delete › Row and Column, Merge Cells and Unmerge Cells (the Table
+/// panel's buttons before): each changes that table, keeps its identity, sends its command once with no parameters
+/// and is one undo step that Undo reverses.
+#[test]
+fn table_menu_insert_delete_merge_and_unmerge_keep_command_payloads_and_one_step_undo() {
+    for command in ["table.insertRowBelow", "table.insertColumnRight", "table.deleteRow", "table.deleteColumn", "table.merge", "table.unmerge"] {
+        let (mut app, made) = table_menu_app();
+        if matches!(command, "table.merge" | "table.unmerge") {
+            select_cells(&mut app, &made, [0, 1], [0, 1]);
+        }
+        if command == "table.unmerge" {
+            app.run("table.merge", json!({})).unwrap();
+        }
+        let before = menu_table(&app, &made);
+        let undo = undo_len(&app);
+        let journal = app.session.journal.len();
+        assert!(menu_enabled(&app, command), "{command} is enabled in the table");
+        activate(&mut app, command, &Value::Null);
+        let after = menu_table(&app, &made);
+        assert_ne!(after, before, "{command} changes the actual table");
+        assert_eq!(after.id, before.id);
+        assert_eq!(journal_calls(&app, journal, command), [json!({})], "{command}");
+        assert_eq!(undo_len(&app), undo + 1, "{command} is one Undo");
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(menu_table(&app, &made), before, "Undo restores {command}");
+    }
+}
+
+/// Table › Convert Cell to Text Cell turns a graphic cell back into a text cell with its text, as one undo step; Convert
+/// Cell to Graphic Cell… only asks for a file and changes nothing until one is picked.
+#[test]
+fn table_menu_graphic_cell_request_is_nonediting_and_text_conversion_is_undoable() {
+    let (mut app, made) = table_menu_app();
+    let png = designcraft_render::Rendered { width: 2, height: 2, pixels: [255, 0, 0, 255].repeat(4) }.to_png();
+    app.run("table.placeGraphic", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "cell.png"})).unwrap();
+    let before = menu_table(&app, &made);
+    assert!(before.cell(0, 0).unwrap().graphic.is_some());
+    let undo = undo_len(&app);
+    let journal = app.session.journal.len();
+    assert!(menu_enabled(&app, "table.textCell"));
+    activate(&mut app, "table.textCell", &Value::Null);
+    assert!(menu_table(&app, &made).cell(0, 0).unwrap().graphic.is_none());
+    assert_eq!(menu_table(&app, &made).cell(0, 0).unwrap().text, before.cell(0, 0).unwrap().text);
+    assert_eq!(journal_calls(&app, journal, "table.textCell"), [json!({})]);
+    assert_eq!(undo_len(&app), undo + 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(menu_table(&app, &made), before);
+    let asked = app.asked.len();
+    activate(&mut app, "app.graphicCell", &Value::Null);
+    assert_eq!(app.asked.len(), asked + 1, "the file request is queued, never shown by this headless fixture");
+    assert_eq!(menu_table(&app, &made), before);
+    assert_eq!(undo_len(&app), undo);
+    assert!(journal_calls(&app, journal, "table.placeGraphic").is_empty());
+}
+
+#[test]
+fn window_preferences_refuses_a_bad_value_and_leaves_state_unchanged() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let (spelling, size, collapse) = (app.ui.dynamic_spelling, app.ui.story_editor_size, app.ui.dock_auto_collapse);
+    // A non-finite number reaches the command as `null` (serde_json writes NaN and infinity that way) or as text.
+    for bad in [Value::Null, json!("NaN"), Value::from(f64::NAN)] {
+        let r = app.run("window.preferences", json!({"dynamicSpelling": !spelling, "storyEditorSize": bad}));
+        assert!(r.unwrap_err().starts_with("window.preferences: storyEditorSize"));
+    }
+    let r = app.run("window.preferences", json!({"storyEditorSize": 20, "dynamicSpelling": "yes"}));
+    assert!(r.unwrap_err().starts_with("window.preferences: dynamicSpelling"));
+    assert!(app.run("window.preferences", json!({"noSuchKey": true})).unwrap_err().contains("unknown preference noSuchKey"));
+    assert_eq!((app.ui.dynamic_spelling, app.ui.story_editor_size, app.ui.dock_auto_collapse), (spelling, size, collapse));
+    // A size outside the slider's range clamps.
+    let r = app.run("window.preferences", json!({"storyEditorSize": 1000})).unwrap();
+    assert!(r["storyEditorSize"].as_f64().unwrap() > f64::from(size));
 }

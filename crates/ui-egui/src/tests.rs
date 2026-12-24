@@ -2840,6 +2840,47 @@ fn run_ui_pass(app: &mut DesignApp, ctx: &egui::Context, raw: egui::RawInput) {
     .clear();
 }
 
+/// A paste refused away from the keyboard focus (cells too few for the copied rows) is said
+/// aloud through the live region, not only shown in the status bar.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refused_paste_is_announced() {
+    let (mut app, ctx, _) = screenshot_app();
+    app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text"})).unwrap();
+    app.run("text.insert", json!({"text": "Intro"})).unwrap();
+    app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+    app.run("table.select", json!({"rows": [0, 0], "cols": [1, 1]})).unwrap();
+    assert!(app.run("edit.paste", json!({"text": "a\tb\nc\td"})).is_err());
+    run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+    let said = craft_ui::runtime::frame::take_output(&ctx).announcements;
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "{said:?}");
+}
+
+/// The table notes the status bar shows away from the keyboard focus are said aloud through the
+/// live region: a text cursor in a header row Skip First hides, and Create Table's arming text.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn table_status_notes_are_announced() {
+    let (mut app, ctx, _) = screenshot_app();
+    app.run("frame.create", json!({"rect": [72, 72, 400, 300], "content": "text"})).unwrap();
+    app.run("text.insert", json!({"text": "Intro"})).unwrap();
+    app.run("table.insert", json!({"rows": 2, "cols": 1, "headerRows": 1})).unwrap();
+    app.run("table.options", json!({"skipFirstHeader": true})).unwrap();
+    assert!(app.session.hidden_row_note().is_some(), "the caret is in the hidden header row");
+    // The canvas notes the row as it draws; the next pass says it.
+    let mut said = Vec::new();
+    for _ in 0..2 {
+        run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+        said.extend(craft_ui::runtime::frame::take_output(&ctx).announcements);
+    }
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "hidden row: {:?} not in {said:?}", app.ui.status);
+
+    canvas::table_cursor::arm(&mut app, json!({"rows": 2, "cols": 2})).unwrap();
+    run_ui_pass(&mut app, &ctx, egui::RawInput::default());
+    let said = craft_ui::runtime::frame::take_output(&ctx).announcements;
+    assert!(!app.ui.status.is_empty() && said.contains(&app.ui.status), "arming: {:?} not in {said:?}", app.ui.status);
+}
+
 /// A reliable position fills the existing ellipse; an unknown one leaves the layout alone and
 /// loads the image for an explicit placement instead of guessing the centre of the view.
 #[cfg(not(target_arch = "wasm32"))]
@@ -3011,13 +3052,44 @@ fn the_eyedropper_samples_an_image_still_decoding() {
     assert_eq!(canvas::color_at(&mut app, &ctx, at), Some([255, 0, 0]));
 }
 
+/// `png` (a PNG file's bytes) made larger than the auto-embed limit for small bitmaps (48 KiB) by
+/// a private ancillary chunk of noise before `IEND`, which decoders skip: placed or relinked from
+/// disk, it links instead of being kept in the document. Its pixels stay as they were, so two
+/// files of one length stay of one length.
+pub(crate) fn past_auto_embed(png: &[u8]) -> Vec<u8> {
+    const PAD: u32 = 64 * 1024;
+    let iend = png.len().checked_sub(12).filter(|&at| png.starts_with(b"\x89PNG\r\n\x1a\n") && &png[at + 4..at + 8] == b"IEND");
+    let at = iend.expect("a PNG ending in IEND");
+    let crc32 = |bytes: &[u8]| {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    };
+    // Ancillary, private, safe to copy; xorshift bytes, which don't compress.
+    let mut body = b"dcPd".to_vec();
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    body.extend((0..PAD).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()[0]
+    }));
+    let crc = crc32(&body);
+    [&png[..at], &PAD.to_be_bytes()[..], &body[..], &crc.to_be_bytes()[..], &png[at..]].concat()
+}
+
 /// A save asked for while the open-time checks of linked files run waits for them (the status
 /// line counts them), then writes; Esc writes at once.
 #[test]
 fn a_save_waits_for_the_checks_of_linked_files() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("art.png");
-    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    std::fs::write(&image, past_auto_embed(&designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png())).unwrap();
     let doc = dir.path().join("doc.designcraft");
     let mut first = DesignApp::new(Session::new(), Services::default());
     first.run("file.new", json!({})).unwrap();
@@ -3062,7 +3134,7 @@ fn a_save_waits_for_the_checks_of_linked_files() {
 fn link_checks_wait_for_an_ime_composition() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("art.png");
-    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    std::fs::write(&image, past_auto_embed(&designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png())).unwrap();
     let doc = dir.path().join("doc.designcraft");
     let mut first = DesignApp::new(Session::new(), Services::default());
     first.run("file.new", json!({})).unwrap();
