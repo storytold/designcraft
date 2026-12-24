@@ -160,17 +160,21 @@ fn match_mtef(decoded: Vec<u8>) -> Option<Vec<u8>> {
     looks_like_ole_mtef(&decoded).then_some(decoded)
 }
 
+/// Keep `decoded`'s MTEF payload in `found`, unless an earlier stream already gave one.
+fn note_mtef(decoded: &[u8], found: &mut Option<Vec<u8>>) {
+    if found.is_none() {
+        *found = find_mathtype_text(decoded).or_else(|| looks_like_ole_mtef(decoded).then(|| decoded.to_vec()));
+    }
+}
+
+/// The page's equation payload, given only once every `Contents` stream and invoked Form has been
+/// read: a scan that cannot finish aborts, whatever it found on the way.
 fn scan_page_for_mtef(pdf: &Pdf, page_dict: &Dict<'_>, budget: &mut Budget) -> Scan {
+    let mut found = None;
     let mut content_buf = Vec::new();
     if let Some(stream) = page_dict.get::<Stream<'_>>(b"Contents") {
-        let decoded = budget.decode(&stream, MAX_STREAM_BYTES).map_err(|_| Aborted)?;
-        if let Some(found) = find_mathtype_text(&decoded) {
-            return Ok(Some(found));
-        }
-        if looks_like_ole_mtef(&decoded) {
-            return Ok(Some(decoded));
-        }
-        content_buf = decoded;
+        content_buf = budget.decode(&stream, MAX_STREAM_BYTES).map_err(|_| Aborted)?;
+        note_mtef(&content_buf, &mut found);
     } else if let Some(arr) = page_dict.get::<Array<'_>>(b"Contents") {
         let listed = arr.raw_iter().take(MAX_CONTENTS_STREAMS + 1).count();
         let mut read = 0;
@@ -180,12 +184,7 @@ fn scan_page_for_mtef(pdf: &Pdf, page_dict: &Dict<'_>, budget: &mut Budget) -> S
             // `Do` with a name it never followed, so give up instead.
             let decoded = budget.decode(&item, remaining).map_err(|_| Aborted)?;
             read += 1;
-            if let Some(found) = find_mathtype_text(&decoded) {
-                return Ok(Some(found));
-            }
-            if looks_like_ole_mtef(&decoded) {
-                return Ok(Some(decoded));
-            }
+            note_mtef(&decoded, &mut found);
             // Only a line break ends a `%` comment left open by the previous stream.
             let is_eol = |b: &u8| matches!(b, b'\n' | b'\r');
             let needs_sep = !decoded.is_empty() && content_buf.last().is_some_and(|b| !is_eol(b)) && !decoded.first().is_some_and(is_eol);
@@ -203,42 +202,54 @@ fn scan_page_for_mtef(pdf: &Pdf, page_dict: &Dict<'_>, budget: &mut Budget) -> S
         return Err(Aborted);
     }
     if content_buf.is_empty() {
-        return Ok(None);
+        return Ok(found);
     }
-    let Some(resources) = resolve_page_resources(pdf, page_dict) else {
-        return Ok(None);
+    let Some(resources) = resolve_page_resources(pdf, page_dict)? else {
+        return Ok(found);
     };
     let mut seen = HashSet::new();
-    scan_content_for_mtef(&content_buf, &resources, 0, &mut seen, budget)
+    scan_content_for_mtef(&content_buf, &resources, 0, &mut seen, budget, &mut found)?;
+    Ok(found)
 }
 
-fn resolve_page_resources<'a>(pdf: &'a Pdf, page_dict: &Dict<'a>) -> Option<Dict<'a>> {
+/// The page's `Resources`, its own or inherited. `Ok(None)` only when the `Parent` chain ends
+/// without any.
+fn resolve_page_resources<'a>(pdf: &'a Pdf, page_dict: &Dict<'a>) -> Result<Option<Dict<'a>>, Aborted> {
     if let Some(res) = page_dict.get::<Dict<'_>>(b"Resources") {
-        return Some(res);
+        return Ok(Some(res));
     }
-    let mut parent_ref = page_dict.get_ref(b"Parent");
+    let mut node = page_dict.clone();
     let mut seen_parents = HashSet::new();
     for _ in 0..MAX_XOBJECT_DEPTH {
-        let r = parent_ref?;
-        let parent_id: ObjectIdentifier = r.into();
+        if !node.contains_key(b"Parent") {
+            return Ok(None);
+        }
+        let parent_id: ObjectIdentifier = node.get_ref(b"Parent").ok_or(Aborted)?.into();
         if !seen_parents.insert(parent_id) {
-            return None;
+            return Err(Aborted);
         }
-        let parent = pdf.xref().get::<Dict<'_>>(parent_id)?;
-        if let Some(res) = parent.get::<Dict<'_>>(b"Resources") {
-            return Some(res);
+        node = pdf.xref().get::<Dict<'_>>(parent_id).ok_or(Aborted)?;
+        if let Some(res) = node.get::<Dict<'_>>(b"Resources") {
+            return Ok(Some(res));
         }
-        parent_ref = parent.get_ref(b"Parent");
     }
-    None
+    if node.contains_key(b"Parent") { Err(Aborted) } else { Ok(None) }
 }
 
-fn scan_content_for_mtef(data: &[u8], resources: &Dict<'_>, depth: usize, seen: &mut HashSet<usize>, budget: &mut Budget) -> Scan {
+/// Read every Form `data` invokes, keeping the first equation payload in `found`.
+fn scan_content_for_mtef(
+    data: &[u8],
+    resources: &Dict<'_>,
+    depth: usize,
+    seen: &mut HashSet<usize>,
+    budget: &mut Budget,
+    found: &mut Option<Vec<u8>>,
+) -> Result<(), Aborted> {
     if depth >= MAX_XOBJECT_DEPTH {
         return Err(Aborted);
     }
     let Some(xobjs) = resources.get::<Dict<'_>>(b"XObject") else {
-        return Ok(None);
+        return Ok(());
     };
     let mut ops = UntypedIter::new(data);
     while let Some(op) = ops.next() {
@@ -261,12 +272,7 @@ fn scan_content_for_mtef(data: &[u8], resources: &Dict<'_>, depth: usize, seen: 
             continue;
         }
         let decoded = budget.decode(&stream, MAX_STREAM_BYTES).map_err(|_| Aborted)?;
-        if let Some(found) = find_mathtype_text(&decoded) {
-            return Ok(Some(found));
-        }
-        if looks_like_ole_mtef(&decoded) {
-            return Ok(Some(decoded));
-        }
+        note_mtef(&decoded, found);
         // Nothing is left to read what follows, so the scan cannot finish.
         if budget.0 == 0 {
             return Err(Aborted);
@@ -274,12 +280,10 @@ fn scan_content_for_mtef(data: &[u8], resources: &Dict<'_>, depth: usize, seen: 
         if subtype.is_some_and(|n| n.as_ref() == b"Form") {
             let form_res = stream.dict().get::<Dict<'_>>(b"Resources");
             let next_res = form_res.as_ref().unwrap_or(resources);
-            if let Some(found) = scan_content_for_mtef(&decoded, next_res, depth + 1, seen, budget)? {
-                return Ok(Some(found));
-            }
+            scan_content_for_mtef(&decoded, next_res, depth + 1, seen, budget, found)?;
         }
     }
-    Ok(None)
+    Ok(())
 }
 
 fn scan_dict_strings(dict: &Dict<'_>) -> Option<Vec<u8>> {
@@ -748,5 +752,64 @@ mod tests {
         let big = flate_stream("", &vec![0u8; MAX_STREAM_BYTES]);
         assert!(extract_mtef_payload(&pdf(vec![big; MAX_SCAN_BYTES / MAX_STREAM_BYTES + 1]), 0).is_none(), "byte budget");
         assert!(extract_mtef_payload(&pdf(vec![b"<< >>".to_vec(); MAX_OBJECTS_SCANNED]), 0).is_none(), "object cap");
+    }
+
+    #[test]
+    fn an_equation_is_returned_only_once_the_whole_page_is_scanned() {
+        const LZW: &str = "/Subtype /Form /Filter /LZWDecode";
+        let good = flate_stream(EQ_FORM, b"q Q\n");
+        let bad = plain_stream(LZW, b"????");
+        // In a Form, ahead of another Form.
+        assert!(extract_mtef_payload(&forms_pdf(vec![flate_stream(EQ_FORM, TEXT), good]), 0).is_some());
+        assert_eq!(extract_mtef_payload(&forms_pdf(vec![flate_stream(EQ_FORM, TEXT), bad.clone()]), 0), None);
+        // In the page contents, ahead of a Form it invokes.
+        let page = |form: Vec<u8>| {
+            build_pdf(
+                &[
+                    b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                    b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+                    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 24] /Contents 4 0 R /Resources << /XObject << /F0 5 0 R >> >> >>".to_vec(),
+                    plain_stream("", &[TEXT, b"/F0 Do\n"].concat()),
+                    form,
+                ],
+                1,
+            )
+        };
+        assert!(extract_mtef_payload(&page(flate_stream(EQ_FORM, b"q Q\n")), 0).is_some());
+        assert_eq!(extract_mtef_payload(&page(bad), 0), None);
+        // In one Contents stream, ahead of another.
+        let second = |s: Vec<u8>| one_page_pdf(vec![plain_stream("", TEXT), s]);
+        assert!(extract_mtef_payload(&second(plain_stream("", b"q Q\n")), 0).is_some());
+        assert_eq!(extract_mtef_payload(&second(plain_stream("/Filter /LZWDecode", b"????")), 0), None);
+    }
+
+    #[test]
+    fn a_broken_parent_chain_aborts_the_scan() {
+        // A page with no `Resources` of its own; `parents` are objects 5 onwards.
+        let pdf = |parents: Vec<String>| {
+            let mut objects = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+                b"<< /Type /Page /Parent 5 0 R /MediaBox [0 0 60 24] /Contents 4 0 R >>".to_vec(),
+                plain_stream("", TEXT),
+            ];
+            objects.extend(parents.into_iter().map(String::into_bytes));
+            build_pdf(&objects, 1)
+        };
+        let chain = |n: usize| {
+            let mut v: Vec<String> = (0..n - 1).map(|i| format!("<< /Parent {} 0 R >>", i + 6)).collect();
+            v.push("<< >>".to_string());
+            v
+        };
+        assert!(extract_mtef_payload(&pdf(chain(1)), 0).is_some(), "the chain ends");
+        assert!(extract_mtef_payload(&pdf(chain(MAX_XOBJECT_DEPTH)), 0).is_some(), "the chain ends at the limit");
+        for (name, parents) in [
+            ("repeated", vec!["<< /Parent 5 0 R >>".to_string()]),
+            ("unreadable", vec!["<< /Parent 99 0 R >>".to_string()]),
+            ("missing", vec![]),
+            ("too deep", chain(MAX_XOBJECT_DEPTH + 1)),
+        ] {
+            assert_eq!(extract_mtef_payload(&pdf(parents), 0), None, "{name}");
+        }
     }
 }
