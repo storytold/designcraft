@@ -7930,15 +7930,25 @@ fn export_warns_about_next_and_previous_page_number_markers() {
     assert!(!warnings.iter().any(|w| w.contains("page number marker")), "{warnings:?}");
 }
 
+/// The paragraph style still names the list, and the document still defines it.
+fn assert_named_list_survived(doc: &Document, style: &str, list: &str) {
+    let para = doc.styles.paragraph.iter().find(|p| p.name == style).unwrap();
+    assert_eq!(para.para.list_name.as_deref(), Some(list));
+    assert!(doc.settings.lists.iter().any(|l| l.name == list), "{:?}", doc.settings.lists);
+}
+
 #[test]
 fn exported_styles_and_designmap_conform_to_relaxng_rules() {
     let mut d = Document::new(&NewDocument::default());
+    d.settings.lists.push(designcraft_doc::NumberedList { name: "Steps".into(), continue_across_stories: false });
+    d.swatches.push(designcraft_color::Swatch::color("U", designcraft_color::Color::rgb(1.0, 0.0, 0.0)));
+    d.swatches.push(designcraft_color::Swatch::color("S", designcraft_color::Color::rgb(0.0, 0.0, 1.0)));
     let mut styles = (*d.styles).clone();
     styles.paragraph.push(designcraft_doc::ParagraphStyle {
         name: "Body".into(),
         based_on: None,
         next_style: None,
-        para: designcraft_doc::ParaAttrs::default(),
+        para: designcraft_doc::ParaAttrs { list_name: Some("Steps".into()), ..Default::default() },
         chars: CharAttrs::default(),
         shortcut: String::new(),
     });
@@ -7950,10 +7960,10 @@ fn exported_styles_and_designmap_conform_to_relaxng_rules() {
             conditions: Some(vec!["Cond".into()]),
             glyph_form: Some(String::new()),
             positional_form: Some(String::new()),
-            underline_color: Some("[Black]".into()),
+            underline_color: Some("U".into()),
             strikethrough_weight: Some(Some(1.5)),
             strikethrough_offset: Some(Some(3.0)),
-            strikethrough_color: Some("[Black]".into()),
+            strikethrough_color: Some("S".into()),
             strikethrough_tint: Some(0.5),
             ..Default::default()
         },
@@ -8076,11 +8086,33 @@ fn exported_styles_and_designmap_conform_to_relaxng_rules() {
     assert_eq!(accent.chars.strikethrough_weight, Some(Some(1.5)));
     assert_eq!(accent.chars.strikethrough_offset, Some(Some(3.0)));
     assert_eq!(accent.chars.strikethrough_tint, Some(0.5));
-    assert_eq!(accent.chars.strikethrough_color.as_deref(), Some("[Black]"));
-    assert_eq!(accent.chars.underline_color.as_deref(), Some("[Black]"));
+    assert_eq!(accent.chars.strikethrough_color.as_deref(), Some("S"));
+    assert_eq!(accent.chars.underline_color.as_deref(), Some("U"));
+    assert_named_list_survived(&back, "Body", "Steps");
     let reset = back.styles.char_style("ResetUnderline").unwrap();
     assert_eq!(reset.chars.underline_color.as_deref(), Some(""));
     assert_eq!(back.xref_format("PartialColon").unwrap().definition, "(<partialPara delim=\":\" includeDelim=\"true\" />)");
+}
+
+#[test]
+fn strikethrough_numbers_with_surrounding_whitespace_are_imported() {
+    let styles = STYLES.replace(
+        "</RootCharacterStyleGroup>",
+        r#"<CharacterStyle Self="CharacterStyle/Padded" Name="Padded" StrikeThroughWeight=" 1.5 " StrikeThroughTint=" 50 "/></RootCharacterStyleGroup>"#,
+    );
+    let doc = import_idml(&zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", &styles),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]))
+    .unwrap();
+    let padded = doc.styles.char_style("Padded").unwrap();
+    assert_eq!(padded.chars.strikethrough_weight, Some(Some(1.5)));
+    assert_eq!(padded.chars.strikethrough_tint, Some(0.5));
 }
 
 #[test]
@@ -8148,10 +8180,22 @@ fn style_supplied_ruby_and_conditions_survive_roundtrip_without_style_attrs() {
     d.conditions.push(designcraft_doc::Condition { name: "ParaCond".into(), color: [255, 0, 0], visible: true });
     d.conditions.push(designcraft_doc::Condition { name: "CharCond".into(), color: [0, 0, 255], visible: true });
     let sid = designcraft_doc::StoryId(1);
-    let mut story = designcraft_doc::Story::with_text(sid, "AB", ParaFormat { style: "RubyPara".into(), ..Default::default() });
+    let mut story = designcraft_doc::Story::with_text(sid, "ABCD", ParaFormat { style: "RubyPara".into(), ..Default::default() });
     story.chars = vec![
         designcraft_doc::CharRun { len: 1, format: designcraft_doc::CharFormat::default() },
         designcraft_doc::CharRun { len: 1, format: designcraft_doc::CharFormat { style: "RubyChar".into(), ..Default::default() } },
+        designcraft_doc::CharRun {
+            len: 1,
+            format: designcraft_doc::CharFormat {
+                style: "RubyChar".into(),
+                over: CharAttrs { ruby: Some("local".into()), conditions: Some(vec!["ParaCond".into()]), ..Default::default() },
+            },
+        },
+        // An empty local ruby removes the style's ruby.
+        designcraft_doc::CharRun {
+            len: 1,
+            format: designcraft_doc::CharFormat { style: "RubyChar".into(), over: CharAttrs { ruby: Some(String::new()), ..Default::default() } },
+        },
     ];
     d.stories.insert(sid, std::sync::Arc::new(story));
 
@@ -8168,6 +8212,12 @@ fn style_supplied_ruby_and_conditions_survive_roundtrip_without_style_attrs() {
     assert_eq!(run0.conditions, vec!["ParaCond"]);
     assert_eq!(run1.ruby, "char_ru");
     assert_eq!(run1.conditions, vec!["CharCond"]);
+    let run2 = back.styles.resolve_char(&para_chars, &s.chars[2].format);
+    let run3 = back.styles.resolve_char(&para_chars, &s.chars[3].format);
+    assert_eq!(run2.ruby, "local");
+    assert_eq!(run2.conditions, vec!["ParaCond"]);
+    assert_eq!(run3.ruby, "");
+    assert_eq!(run3.conditions, vec!["CharCond"]);
 }
 
 #[test]
