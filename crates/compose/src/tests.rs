@@ -15375,6 +15375,25 @@ fn an_overfull_squeezed_centred_last_line_hangs_out_on_both_sides() {
     assert!((mid - (l.x0 + l.x1) / 2.0).abs() < 0.01, "centre {mid} vs {}", (l.x0 + l.x1) / 2.0);
 }
 
+/// The cross-reference index is built from compositions kept per story. One whose story was
+/// deleted went on holding that story, its styles and its frames for as long as the cache lived.
+#[test]
+fn the_cross_reference_index_lets_go_of_a_deleted_story() {
+    let (mut d, sid, _) = doc_with("See . End", Rect::new(36.0, 36.0, 300.0, 400.0), ParaAttrs::default());
+    let st = d.story_mut(sid).unwrap();
+    st.insert_xref(4, designcraft_doc::CrossRef::default());
+    st.insert_anchor(st.text.len(), "End");
+    let cache = Cache::new();
+    cache.xref_index(&d);
+    let story = d.stories.get(&sid).unwrap().clone();
+    let mut without = d.clone();
+    without.stories.remove(&sid);
+    drop(d);
+    assert!(Arc::strong_count(&story) > 1, "the index keeps the composition it was built from");
+    cache.xref_index(&without);
+    assert_eq!(Arc::strong_count(&story), 1, "the cache still holds the deleted story");
+}
+
 /// A cross-reference's text breaks at its spaces like ordinary text (it is real text in
 /// InDesign), not inside words; edited text whose destination is gone shows its saved page.
 #[test]

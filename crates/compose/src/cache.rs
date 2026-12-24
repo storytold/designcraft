@@ -718,7 +718,18 @@ impl Cache {
             return r.clone();
         }
         let Some(_building) = Building::start(self, true) else { return Arc::new(crate::xref::XrefIndex::default()) };
-        let r = Arc::new(crate::xref::XrefIndex::build_with(doc, &|sid| self.get(doc, sid, None), &|sid| self.plain(doc, sid)));
+        // The stories this build took an index-free composition for: the others' go, so a story
+        // that was deleted, or lost its cross-references or anchors, is not held from here on.
+        let used = std::cell::RefCell::new(HashSet::new());
+        let plain = |sid| {
+            let cs = self.plain(doc, sid);
+            if cs.is_some() {
+                used.borrow_mut().insert(sid);
+            }
+            cs
+        };
+        let r = Arc::new(crate::xref::XrefIndex::build_with(doc, &|sid| self.get(doc, sid, None), &plain));
+        self.plain.lock().unwrap_or_else(PoisonError::into_inner).retain(|sid, _| used.borrow().contains(sid));
         *self.xrefs.lock().unwrap_or_else(PoisonError::into_inner) = Some((sig, r.clone()));
         r
     }
