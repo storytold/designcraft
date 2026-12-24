@@ -17594,3 +17594,55 @@ fn wrap_edit_path_keeps_a_narrow_ring_and_a_backtracking_open_path() {
     let path = wrap_edit_path(&d, &open, Affine::IDENTITY, false).expect("an open path has an outline");
     assert!(path.bounds().unwrap().x1 >= 99.0, "the far end of a doubling-back path survives");
 }
+
+/// Turn `id` into a rectangular path frame whose text span is `span` points long.
+fn make_path_frame(d: &mut Document, id: ItemId, rect: Rect, span: f64) {
+    let it = d.item_mut(id).unwrap();
+    it.shape = designcraft_doc::Shape::Path;
+    it.path = designcraft_geom::shapes::rectangle(rect);
+    it.text_frame_mut().unwrap().options.path =
+        Some(designcraft_doc::PathType { start: 300.0, end: Some(300.0 + span), flip: false, align: designcraft_doc::PathAlign::Baseline });
+}
+
+#[test]
+fn path_candidate_page_number_is_measured_with_nested_line_styles() {
+    let text = format!("HELLO {} WORLD", story::PAGE_NUMBER);
+    let para =
+        ParaAttrs { nested_line_styles: Some(vec![designcraft_doc::NestedLineStyle { style: "Small".into(), lines: 1 }]), ..Default::default() };
+    let build = |rect: Rect| {
+        let (mut d, sid, fid) = doc_with(&text, rect, para.clone());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.no_break = Some(true));
+        let chars = designcraft_doc::CharAttrs { size: Some(2.0), ..Default::default() };
+        std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+            name: "Small".into(),
+            based_on: None,
+            chars,
+            shortcut: String::new(),
+        });
+        (d, sid, fid)
+    };
+    let (d, sid, _) = build(Rect::new(0.0, 0.0, 400.0, 100.0));
+    let mut specs = frame_specs(&d, sid);
+    specs[0].page_name = Some("2".into());
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    let last = cs.frames[0].lines[0].glyphs.iter().filter(|g| g.visible && g.adv > 0.0).map(|g| g.x + g.adv / 2.0).fold(0.0_f64, f64::max);
+
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let (mut d, sid, first) = build(rect);
+    make_path_frame(&mut d, first, rect, 5.0);
+    let lid = d.default_layer();
+    let (second, _) = d.add_text_frame(SpreadRef::Doc(0), rect, lid, "", ParaFormat::default()).unwrap();
+    make_path_frame(&mut d, second, rect, last + 1.5);
+    let (third, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(400.0, 0.0, 800.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(first, second).unwrap();
+    d.thread(second, third).unwrap();
+    let mut specs = frame_specs(&d, sid);
+    specs[0].page_name = Some("1".into());
+    specs[1].page_name = Some("2".into());
+    specs[2].page_name = Some("3".into());
+
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    assert_eq!(cs.frame(second).unwrap().lines.len(), 1, "the line fits the second path frame in its nested line style");
+    assert!(cs.frame(third).unwrap().lines.is_empty());
+}

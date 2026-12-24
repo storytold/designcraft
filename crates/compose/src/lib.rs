@@ -2359,7 +2359,8 @@ struct NestedLineStyleInput<'a, 'b, 'font> {
     cell_tab: bool,
 }
 
-fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
+/// Restyles `shaped` with the paragraph's nested line styles and returns the ranges it applied.
+fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) -> Vec<(Range<usize>, String)> {
     let NestedLineStyleInput {
         db,
         doc,
@@ -2386,6 +2387,7 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
         shaped: sp,
         cell_tab,
     } = input;
+    let mut lines: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     if !pp.nested_line_styles.is_empty()
         && cur.fi < frames.len()
         && let Some(col) = paragraph_column(cols, cur, pp)
@@ -2393,7 +2395,6 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
         // Nested line styles: find where the first lines end in this column, restyle them, and
         // look again (the style changes the widths) until the lines settle.
         let spacing = spacing_for(pp, base_chars.size, story, cjk);
-        let mut lines: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         for _ in 0..3 {
             // The same drop cap, spacing, hyphenation and breaker as the layout below.
             let mut gl = sp.glyphs.clone();
@@ -2471,6 +2472,7 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
             );
         }
     }
+    lines
 }
 
 struct PlacementShared<'a, 'font> {
@@ -2533,6 +2535,8 @@ struct ParagraphLines<'a> {
     list_align: ListAlign,
     /// The substitutions the paragraph was shaped with (its page numbers' pages).
     subst: &'a shape::SubstCtx,
+    /// The nested line style ranges the paragraph was shaped with.
+    nested_lines: &'a [(Range<usize>, String)],
 }
 
 enum LinePlacement {
@@ -3209,6 +3213,7 @@ struct CandidatePathOverflowInput<'a, 'font> {
     props: &'a ParaProps,
     base_chars: &'a designcraft_doc::CharProps,
     subst: &'a SubstCtx,
+    nested_lines: &'a [(Range<usize>, String)],
     glyphs: &'a [Glyph],
     lead: &'a [Glyph],
     line_glyphs: &'a [Glyph],
@@ -3245,6 +3250,7 @@ fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) 
         props,
         base_chars,
         subst,
+        nested_lines,
         glyphs,
         lead,
         line_glyphs,
@@ -3302,7 +3308,7 @@ fn path_line_overflow_byte_for_frame(input: CandidatePathOverflowInput<'_, '_>) 
             sub: &candidate_subst,
             nested: &props.nested_styles,
             grep: &props.grep_styles,
-            lines: &[],
+            lines: nested_lines,
             drop_cap: (drop_end, &props.drop_cap_style),
         },
         &mut table,
@@ -3451,6 +3457,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         label_tab,
         list_align,
         subst,
+        nested_lines,
     } = paragraph;
     let mut g0 = 0usize;
     let mut line_no = 0usize;
@@ -3722,6 +3729,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 props: pp,
                 base_chars,
                 subst,
+                nested_lines,
                 glyphs,
                 lead,
                 line_glyphs,
@@ -3991,6 +3999,8 @@ struct ShapedParagraph {
     mark_leading: f64,
     last_line_mark: Option<f64>,
     para_box: Option<ParaBox>,
+    /// The nested line style ranges the glyphs were shaped with.
+    nested_lines: Vec<(Range<usize>, String)>,
 }
 
 /// Shape one paragraph of a story: its glyphs and pieces, with a footnote label (and the custom
@@ -4079,7 +4089,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         && drop_end == prange.start
         && aligns_on_cell_tab(pp, &story.text[prange.clone()], cur_frame.is_some_and(|f| f.left_page))
         && paragraph_column(columns, cursor, pp).is_some_and(|col| cell_tab_fits(pp, &sp.glyphs, col.width()));
-    apply_nested_line_styles(NestedLineStyleInput {
+    let nested_lines = apply_nested_line_styles(NestedLineStyleInput {
         db,
         doc,
         story,
@@ -4271,6 +4281,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         mark_leading,
         last_line_mark,
         para_box,
+        nested_lines,
     }
 }
 
@@ -4749,6 +4760,7 @@ fn compose_run(
             mark_leading,
             last_line_mark,
             para_box: _,
+            nested_lines,
         } = shaped;
         let bidi_info = unicode_bidi::BidiInfo::new(&bidi_text, Some(bidi_level(&pp)));
         // A paragraph set across the columns moves on to the next frame where others move on to
@@ -4934,6 +4946,7 @@ fn compose_run(
                 label_tab,
                 list_align,
                 subst: &sub,
+                nested_lines: &nested_lines,
             },
         );
         let (line_no, col_first_line, first_line_rect) = match placement {
